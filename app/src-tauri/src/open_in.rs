@@ -625,6 +625,10 @@ pub fn open_url(url: &str) -> Result<(), String> {
     launch(system_opener(OsStr::new(url)))
 }
 
+pub(crate) fn open_folder(folder: &Path) -> Result<(), String> {
+    launch(system_opener(folder.as_os_str()))
+}
+
 /// Open the file in the app associated with its type by the system.
 pub fn open_default(path: &Path, window: crate::session::RepoRequest) -> Result<(), String> {
     let command = system_opener(path.as_os_str());

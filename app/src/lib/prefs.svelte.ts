@@ -349,6 +349,10 @@ class Prefs {
 
   pending(key: PrefKey): boolean { return key in this.#unsaved; }
 
+  settleWrites(): Promise<void> {
+    return this.#saves.settle();
+  }
+
   /** Whether the file holds the key, even if its value falls back to the default. */
   hasStored(key: PrefKey): boolean {
     return Object.hasOwn(this.#values, key);

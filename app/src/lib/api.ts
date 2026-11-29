@@ -433,7 +433,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   settingsText: () => invoke<string | null>("settings_text"),
   saveSettingsText: (base: string | null, text: string) => invoke<string>("save_settings_text", { base, text }),
   /** settings.json and the copy Restore Defaults keeps, as typed in a shell. */
-  settingsLocation: () => invoke<{ file: string; backup: string }>("settings_location"),
+  settingsLocation: () => invoke<{ file: string; backup: string; folder: string }>("settings_location"),
   restoreDefaultSettings: () => invoke<void>("restore_default_settings"),
   restoreSettingsBackup: () => invoke<void>("restore_settings_backup"),
   revealSettings: () => invoke<void>("reveal_settings"),
