@@ -9,6 +9,46 @@ export interface TabSlot {
   width: number;
 }
 
+export interface ProjectSlot extends TabSlot {
+  key: string;
+  path: string;
+  project?: string;
+  label?: boolean;
+}
+
+export interface ProjectDrop {
+  project: string | null;
+  before: string | null;
+}
+
+export function projectDrop(x: number, slots: readonly ProjectSlot[], key: string): ProjectDrop | null {
+  const source = slots.find(slot => slot.key === key);
+  if (!source) return null;
+  const midpoint = (slot: TabSlot) => slot.left + slot.width / 2;
+  if (source.label) {
+    const groups = slots.filter(slot => slot.label || !slot.project).filter(slot => slot.key !== key);
+    const target = groups.find(slot => {
+      const end = slot.project ? slots.filter(member => member.project === slot.project).at(-1) ?? slot : slot;
+      return x < (slot.left + end.left + end.width) / 2;
+    });
+    return { project: null, before: target?.path ?? null };
+  }
+  // Use the next tab's visible edge in the overlap, rather than the previous tab's background.
+  let hit = slots.length - 1;
+  while (hit >= 0 && (x < slots[hit].left || x > slots[hit].left + slots[hit].width)) hit--;
+  const target = slots[hit];
+  if (target?.key === key) return null;
+  if (target?.label) return { project: target.project ?? null, before: null };
+  if (target) {
+    const next = slots.slice(hit + 1).find(slot => slot.key !== key);
+    const before = x <= midpoint(target) ? target.path : next?.path ?? null;
+    return target.project
+      ? { project: target.project, before: x <= midpoint(target) || next?.project === target.project ? before : null }
+      : { project: null, before };
+  }
+  return { project: null, before: slots.find(slot => slot.key !== key && slot.left > x)?.path ?? null };
+}
+
 export function pastDragThreshold(dx: number, dy: number): boolean {
   return Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD;
 }

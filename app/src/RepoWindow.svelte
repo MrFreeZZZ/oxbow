@@ -1,17 +1,19 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow, type CloseRequestedEvent } from "@tauri-apps/api/window";
-  import { message } from "@tauri-apps/plugin-dialog";
+  import { ask, message } from "@tauri-apps/plugin-dialog";
   import { onDestroy, onMount, tick, type Snippet } from "svelte";
   import type App from "./App.svelte";
   import RepoTabView from "./RepoTabView.svelte";
-  import RepoTabStrip from "./lib/RepoTabStrip.svelte";
-  import { api, apiForSession, settings, type RepoSessionId } from "./lib/api";
+  import RepoTabStrip, { type ProjectTabActions } from "./lib/RepoTabStrip.svelte";
+  import { api, apiForSession, settings, type RepoProject, type RepoSessionId } from "./lib/api";
   import { keepCommitMessage, keepMessagesForRestart } from "./lib/commitDrafts.svelte";
   import { FIRST_HISTORY_PAGE } from "./lib/historyLoad.svelte";
   import type { RepoScope } from "./lib/repoScope";
   import { loadDetailsChrome } from "./lib/detailsChrome.svelte";
   import { nextTabNumberPhase, TAB_NUMBER_DELAY, type TabNumberPhase } from "./lib/repoTabNumbers";
+  import { projectForPath, visibleRepoTabs, type OpenRepoProject } from "./lib/repoProjects";
+  import { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
   import { prefs } from "./lib/prefs.svelte";
   import { DIALOG_IN_THE_WAY, isPending, readTabLayout, removeSavedWorktree, RepoTabs, saveTabLayout, type OpenFrom, type ShownTab } from "./lib/repoTabs";
   import { settleReviewSaves } from "./lib/reviewSaves";
@@ -27,6 +29,10 @@
   let localClose = $state(false);
   const blocked = $derived(preparing !== 0 || localClose);
   let tabs = $state.raw<readonly ShownTab[]>([]);
+  let projects = $state.raw<readonly OpenRepoProject[]>([]);
+  let savedProjects = $state.raw<RepoProject[]>([]);
+  const visibleTabs = $derived(visibleRepoTabs(tabs, projects));
+  const reopeningProjects = new Set<string>();
   let activeId = $state<RepoSessionId | null>(null);
   let highlightedId = $state<RepoSessionId | null>(null);
   let home = $state<"closed" | "open" | "selected">("closed");
@@ -61,13 +67,13 @@
     }, TAB_NUMBER_DELAY);
   }
   function onTabModifier(event: KeyboardEvent) {
-    if (!tabsEnabled || tabs.length < 2 || !canSwitch()) return setNumberPhase("idle");
+    if (!tabsEnabled || visibleTabs.length < 2 || !canSwitch()) return setNumberPhase("idle");
     const type = event.type === "keyup" ? "keyup" : "keydown";
     setNumberPhase(nextTabNumberPhase(numberPhase, event, type, mac));
   }
   onDestroy(() => clearTimeout(numberTimer));
   $effect(() => {
-    if (!tabsEnabled || tabs.length < 2) setNumberPhase("idle");
+    if (!tabsEnabled || visibleTabs.length < 2) setNumberPhase("idle");
   });
 
   async function tabDraftProblem(id: RepoSessionId) {
@@ -95,18 +101,23 @@
     activate: (id) => apiForSession(id).activateRepoTab(),
     publish: (id) => apiForSession(id).activateRepoTab(true),
     close: (id) => apiForSession(id).closeRepo(true),
-    closeBatch: (ids, active, previous) => api.closeRepoTabs(ids, active, previous),
+    closeBatch: (ids, active, previous, project) => api.closeRepoTabs(ids, active, previous, project),
   }, {
-    show(next, active, highlighted) {
+    show(next, active, highlighted, nextProjects) {
       if (main && launched && tabsEnabled && (active !== activeId || next.length !== tabs.length
-        || next.some((tab, i) => tab.id !== tabs[i].id))) saveTabLayout(next, manager.layoutActive);
+        || nextProjects !== projects || next.some((tab, i) => tab.id !== tabs[i].id))) {
+        saveTabLayout(next, manager.layoutActive, undefined, nextProjects);
+      }
       tabs = next;
+      projects = nextProjects;
       activeId = active;
       highlightedId = highlighted;
     },
     repoSelected() {
       if (showingHome) home = "open";
     },
+    showHome() { home = "selected"; },
+    projectEmptied(id) { void api.deleteRepoProject(id).catch(report); },
     restored: {
       live: () => true,
       trust: askOpenTrust,
@@ -153,6 +164,138 @@
     }).catch(report);
   }
 
+  function projectOpenSource(): OpenFrom {
+    return {
+      live: () => tabsEnabled && !preparing,
+      trust: askOpenTrust,
+      reopened: (id, repo) => screens.get(id)?.screen.reopenTab(id, repo),
+      fail: async (_path, error) => { await tick(); report(error); },
+    };
+  }
+
+  let projectsRead = 0;
+  async function refreshProjects() {
+    const request = ++projectsRead;
+    const next = await api.listRepoProjects();
+    if (request === projectsRead) savedProjects = next;
+  }
+
+  async function createProject(path: string) {
+    const id = crypto.randomUUID();
+    if (!canSwitch() || !(await api.claimRepoProject(id)).owned) return;
+    try {
+      if (tabsEnabled && canSwitch()) {
+        await manager.putProject({
+          id, name: "", color: prefs.repositoryTabTag(path) ?? "blue", paths: [path], collapsed: false,
+        });
+      }
+      if (manager.projects.some(project => project.id === id)) return id;
+    } finally {
+      if (!manager.projects.some(project => project.id === id)) await api.releaseRepoProject(id);
+    }
+  }
+
+  async function reopenProject(project: RepoProject) {
+    if (!canSwitch() || reopeningProjects.has(project.id)) return;
+    const existing = manager.projects.find(item => item.id === project.id);
+    if (existing) {
+      const tab = tabs.find(tab => tab.repo.canonicalPath === existing.paths[0]);
+      if (tab) await manager.activate(tab.id);
+      return;
+    }
+    reopeningProjects.add(project.id);
+    let claimed = false;
+    try {
+      const claim = await api.claimRepoProject(project.id, true, true);
+      claimed = claim.owned;
+      if (claim.project && !await manager.reopenProject(claim.project, projectOpenSource())) {
+        report(new Error("Couldn’t open every repository in the project."));
+      }
+    } catch (error) {
+      report(error);
+    } finally {
+      reopeningProjects.delete(project.id);
+      if (claimed && !manager.projects.some(item => item.id === project.id)) {
+        await api.releaseRepoProject(project.id).catch(report);
+      }
+    }
+  }
+
+  async function openIntoProject(id: string, path: string) {
+    let canonical: string | undefined;
+    await manager.open(path, { ...projectOpenSource(), opened: repo => { canonical = repo.canonicalPath; } });
+    if (canonical && manager.projects.some(project => project.id === id)) await manager.moveIntoProject(canonical, id, null);
+  }
+
+  function removeFromProject(path: string) {
+    const project = projectForPath(manager.projects, path);
+    if (!project) return Promise.resolve();
+    const end = tabs.findIndex(tab => tab.repo.canonicalPath === project.paths.at(-1));
+    return manager.moveIntoProject(path, null, tabs[end + 1]?.repo.canonicalPath ?? null);
+  }
+
+  async function ungroupProject(id: string) {
+    if (!canSwitch()) return;
+    await api.deleteRepoProject(id);
+    await manager.ungroupProject(id);
+  }
+
+  async function deleteProject(project: RepoProject) {
+    if (!canSwitch()) return;
+    const name = project.name || "this project";
+    if (!await ask(`Do you really want to delete ${name}?`, {
+      title: "Delete Project", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel",
+    })) return;
+    if (manager.projects.some(item => item.id === project.id)) await manager.closeProject(project.id, true);
+    else await api.deleteRepoProject(project.id);
+  }
+
+  async function reclaimProjects(restoring: readonly OpenRepoProject[]) {
+    const claimed: OpenRepoProject[] = [];
+    for (const project of restoring) {
+      try {
+        if ((await api.claimRepoProject(project.id, false)).owned) claimed.push(project);
+      } catch (error) {
+        report(error);
+      }
+    }
+    return claimed;
+  }
+
+  function projectMenuEntries(): MenuEntry[] {
+    if (!savedProjects.length) return [];
+    return [{ kind: "sub", label: "Projects", icon: menuIcons.folder, entries: savedProjects.flatMap(project => [
+      { id: project.id, label: project.name || "Unnamed Project", run: () => void reopenProject(project).catch(report) },
+      { id: project.id + "-delete", label: project.name ? `Delete ${project.name}…` : "Delete Project…",
+        run: () => void deleteProject(project).catch(report), danger: true },
+    ]) }];
+  }
+
+  const projectActions: ProjectTabActions = {
+    create: path => createProject(path).catch(error => { report(error); return undefined; }),
+    edit(id, fields) {
+      const project = manager.projects.find(item => item.id === id);
+      if (!project) return;
+      const name = fields.name?.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, "").trim();
+      void manager.editProject(id, name === undefined ? fields : { ...fields, name }).catch(report);
+    },
+    toggle: id => {
+      const selector = `[data-strip-item="p:${id}"] button`;
+      const hadFocus = document.activeElement?.matches(selector);
+      void manager.toggleProject(id, showingHome).then(async () => {
+        await tick();
+        if (hadFocus && document.activeElement === document.body) document.querySelector<HTMLButtonElement>(selector)?.focus();
+      }).catch(report);
+    },
+    moveTab: (path, project, before) => manager.moveIntoProject(path, project, before).catch(report),
+    move: (id, before) => manager.moveProject(id, before).catch(report),
+    remove: path => void removeFromProject(path).catch(report),
+    openRepository: (id, path) => void openIntoProject(id, path).catch(report),
+    ungroup: id => void ungroupProject(id).catch(report),
+    close: id => void manager.closeProject(id, false).catch(report),
+    delete: project => void deleteProject(project).catch(report),
+  };
+
   export function openTabs() { return tabs; }
   export function activeTab() { return activeId; }
   export const openRepository = (path: string) => activeScreen()?.startup(path);
@@ -171,12 +314,18 @@
     void tick().then(() => document.querySelector<HTMLButtonElement>('[data-tab-id="home"][aria-selected="true"]')?.focus());
   }
   async function closeHome() {
-    if (canSwitch()) home = "closed";
+    if (!canSwitch()) return;
+    if (showingHome && projects.length && !visibleTabs.some(tab => tab.id === activeId)) {
+      const next = visibleTabs[0] ?? tabs[0];
+      if (next) await manager.activate(next.id);
+      if (showingHome && projects.length && !visibleTabs.length) return;
+    }
+    home = "closed";
   }
   const closeOtherTabs = (id: RepoSessionId) => manager.closeOthers(id).catch(report);
   const stepTab = (by: 1 | -1) => manager.step(by, showingHome).catch(report);
   const jumpTab = (n: number) => {
-    const tab = tabs[n - 1];
+    const tab = visibleTabs[n - 1];
     if (tab) activateTab(tab.id);
   };
 
@@ -240,6 +389,7 @@
       window.listen<string>("menu-open", ({ payload }) => { if (!blocked) activeScreen()?.recentFromMenu(payload); }),
       window.onFocusChanged(({ payload }) => { if (payload) activeScreen()?.windowFocused(); }),
       listen("account-changed", () => { for (const { screen } of screens.values()) screen.accountChanged(); }),
+      listen("repo-projects-changed", () => void refreshProjects().catch(report)),
       listen<string>("trust-changed", ({ payload }) => { for (const { screen } of screens.values()) screen.trustChanged(payload); }),
       window.listen<string>("open-file-error", ({ payload }) => { if (activeId === null) report(payload); }),
       listen<string>("worktree-removed", ({ payload }) => {
@@ -271,8 +421,12 @@
         const enabling = payload.enabled && !tabsEnabled;
         tabsEnabled = payload.enabled;
         if (!tabsEnabled) home = "closed";
-        void manager.setMode(tabsEnabled, payload.closed).catch(report);
-        if (main && launched && enabling) saveTabLayout(tabs, manager.layoutActive);
+        void manager.setMode(tabsEnabled, payload.closed).then(async () => {
+          if (!enabling || !tabsEnabled) return;
+          const claimed = new Set((await reclaimProjects(manager.projects)).map(project => project.id));
+          for (const project of manager.projects) if (!claimed.has(project.id)) await manager.ungroupProject(project.id);
+          if (main && launched) saveTabLayout(tabs, manager.layoutActive, undefined, manager.projects);
+        }).catch(report);
       }),
     ];
     eventsReady = api.repoEvents((notice) => { void manager.receive(notice)?.catch(report); });
@@ -286,9 +440,11 @@
       }
       const { path, restoreTabs, explicit } = await api.initialRepo();
       if (!alive) return;
+      void refreshProjects().catch(report);
       const layout = restoreTabs ? readTabLayout() : null;
       if (layout && tabsEnabled) {
         restoringLayout = true;
+        if (layout.projects) layout.projects = await reclaimProjects(layout.projects);
         await manager.restore(layout, (folder) => openSaved(folder, true), explicit ? path : null);
       } else {
         const folder = path ?? layout?.active ?? layout?.paths.at(-1);
@@ -296,7 +452,7 @@
       }
     }).catch((error) => { if (alive) report(error); }).finally(() => {
       if (!alive) return;
-      if (main && tabsEnabled && (tabs.length || restoringLayout)) saveTabLayout(tabs, manager.layoutActive);
+      if (main && tabsEnabled && (tabs.length || restoringLayout)) saveTabLayout(tabs, manager.layoutActive, undefined, manager.projects);
       launched = true;
     });
     return () => {
@@ -312,9 +468,10 @@
 
 <span class="sr-only" role="status">{updates.actionLabel ? updates.notice.title : ""}</span>
 
-{#snippet tabStrip(openMenu: ((event: MouseEvent) => void) | undefined, openRecent: () => void, copyPath: (path: string) => void, update: Snippet | undefined)}
-  {#if tabs.length > 0 || home !== "closed"}
-    <RepoTabStrip {tabs} activeId={highlightedId} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath} {update}
+{#snippet tabStrip(openMenu: ((event: MouseEvent, extra: MenuEntry[]) => void) | undefined, openRecent: (pick?: (path: string) => void) => void, copyPath: (path: string) => void, update: Snippet | undefined)}
+  {#if tabs.length > 0 || home !== "closed" || savedProjects.length}
+    <RepoTabStrip {tabs} {projects} {projectActions} projectEntries={projectMenuEntries()}
+      activeId={highlightedId} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath} {update}
       home={home !== "closed"} homeSelected={showingHome && highlightedId === activeId} {showHome} {closeHome}
       activate={activateTab} close={closeTab} closeOthers={closeOtherTabs}
       canSwitch={canSwitch} activeNow={activeNow} move={moveTab}
@@ -324,17 +481,17 @@
 {/snippet}
 
 <RepoTabView {register} tab={null} active={showingHome || activeId === null} homePanel={home !== "closed"} {blocked} bind:sideHidden
-  {launched} tabStrip={tabsEnabled && launched && (showingHome || (activeId === null && (tabs.length > 0 || home !== "closed"))) ? tabStrip : undefined}
-  stepRepoTab={tabsEnabled && (showingHome ? tabs.length > 0 : tabs.length > 1) ? stepTab : undefined}
-  jumpRepoTab={showingHome && tabs.length > 1 ? jumpTab : undefined}
+  {launched} tabStrip={tabsEnabled && launched && (showingHome || (activeId === null && (tabs.length > 0 || home !== "closed" || savedProjects.length))) ? tabStrip : undefined}
+  stepRepoTab={tabsEnabled && (showingHome ? visibleTabs.length > 0 : visibleTabs.length > 1) ? stepTab : undefined}
+  jumpRepoTab={showingHome && visibleTabs.length > 1 ? jumpTab : undefined}
   {openPath} />
 {#each tabs as tab (tab.id)}
   {#if !isPending(tab)}
     <RepoTabView {register} {tab} active={!showingHome && activeId === tab.id} {blocked} {launched} bind:sideHidden
       tabStrip={tabsEnabled && !showingHome && activeId === tab.id ? tabStrip : undefined}
       showHome={tabsEnabled ? showHome : undefined}
-      stepRepoTab={tabsEnabled && tabs.length > 1 ? stepTab : undefined}
-      jumpRepoTab={tabsEnabled && tabs.length > 1 ? jumpTab : undefined}
+      stepRepoTab={tabsEnabled && visibleTabs.length > 1 ? stepTab : undefined}
+      jumpRepoTab={tabsEnabled && visibleTabs.length > 1 ? jumpTab : undefined}
       openPath={(path, from) => openPath(path, {
         ...from, live: () => from.live() && tabs.some(open => open.id === tab.id),
       })} closeTab={() => closeTab(tab.id)} lostTab={(gone) => lostTab(tab.id, gone)} />

@@ -19,7 +19,8 @@
       }
     /** Opens a submenu to the side, e.g. Reset ▸ Soft / Mixed / Hard. */
     | { kind: "sub"; label: string; icon: string; entries: SubEntry[] }
-    | { kind: "swatches"; label: string; choices: Swatch[] }
+    | { kind: "swatches"; label: string; choices: Swatch[]; keepOpen?: boolean }
+    | { kind: "field"; label: string; value: string; change: (value: string) => void }
     | { kind: "header"; label: string; keys?: string }
     | { kind: "note"; label: string }
     | { kind: "details"; label: string; path: string; color: number; branches: string; remotes: { label: string; lines: string[] }[] }
@@ -28,7 +29,7 @@
   type Swatch = { label: string; checked: boolean; run: () => void } & ({ color: string } | { icon: string });
 
   /** An item of a submenu, with an optional second line and a grey hint on the right. */
-  export type SubEntry = { label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
+  export type SubEntry = { id?: string; label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
 
   /** Icon paths of menu items, from the Branches design. */
   export const menuIcons = {
@@ -95,6 +96,7 @@
   let subLeft = $state(0);
   /** Moved through with the keyboard: the focused item shows its ×, not only the hovered one. */
   let keyed = $state(false);
+  let committedField: string | undefined;
   let subTop = $state(0);
 
   // Open at the pointer, kept inside the window.
@@ -110,7 +112,9 @@
     const observer = new ResizeObserver(position);
     observer.observe(element);
     window.addEventListener("resize", position);
-    box.querySelector<HTMLButtonElement>("button[role=menuitem]")?.focus();
+    const input = box.querySelector("input");
+    if (input) input.select();
+    else box.querySelector<HTMLButtonElement>("button[role=menuitem]")?.focus();
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", position);
@@ -153,6 +157,12 @@
     run();
   }
 
+  function commitField(input: HTMLInputElement, entry: Extract<MenuEntry, { kind: "field" }>) {
+    if (entry.value === input.value || committedField === input.value) return;
+    committedField = input.value;
+    entry.change(input.value);
+  }
+
   /** Take an item off its list; focus moves to the item that takes its place. */
   function remove(index: number, run: () => void) {
     const items = [...(box?.querySelectorAll<HTMLButtonElement>("button[role=menuitem]") ?? [])];
@@ -167,6 +177,16 @@
   function onKey(event: KeyboardEvent) {
     if (!scope.isActive()) return;
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (focused instanceof HTMLInputElement && box?.contains(focused)) {
+      if (event.key === "Enter") {
+        const field = entries.find(entry => entry.kind === "field");
+        if (field) commitField(focused, field);
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Escape" && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    }
     const removable = focused?.dataset.index ? entries[Number(focused.dataset.index)] : undefined;
     const swatches = focused?.closest<HTMLElement>(".swatches");
     if ((event.key === "Delete" || event.key === "Backspace") && removable?.kind === "item" && removable.remove) {
@@ -192,7 +212,7 @@
       event.preventDefault();
       keyed = true;
       const inSub = !!subBox?.contains(document.activeElement);
-      const items = [...((inSub ? subBox : box)?.querySelectorAll<HTMLElement>("button[role=menuitem], .swatches") ?? [])];
+      const items = [...((inSub ? subBox : box)?.querySelectorAll<HTMLElement>("button[role=menuitem], .swatches, input") ?? [])];
       const at = focused ? items.indexOf(swatches ?? focused) : -1;
       const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
       const item = items[next];
@@ -221,13 +241,16 @@
       <div class="sep"></div>
     {:else if entry.kind === "note"}
       <div class="note">{entry.label}</div>
+    {:else if entry.kind === "field"}
+      <input class="menu-field" type="text" aria-label={entry.label} placeholder={entry.label}
+        value={entry.value} maxlength={64} onchange={event => commitField(event.currentTarget, entry)} />
     {:else if entry.kind === "swatches"}
       <div class="swatches" role="group" aria-label={entry.label}>
         {#each entry.choices as choice}
           <button type="button" role="menuitemradio" aria-checked={choice.checked} aria-label={choice.label}
             title={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"icon" in choice}
             style:--swatch={"color" in choice ? choice.color : undefined}
-            onmouseenter={() => (sub = null)} onclick={() => choose(choice.run)}>
+            onmouseenter={() => (sub = null)} onclick={() => entry.keepOpen ? choice.run() : choose(choice.run)}>
             {#if "icon" in choice}
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
                 <path class="clear-tag" d={choice.icon} />
@@ -302,7 +325,7 @@
   {@const parent = entries[sub.index]}
   {#if parent?.kind === "sub"}
     <div class="menu submenu" role="menu" aria-label={parent.label} bind:this={subBox} style:left="{subLeft}px" style:top="{subTop}px">
-      {#each parent.entries as entry (entry.label)}
+      {#each parent.entries as entry (entry.id ?? entry.label)}
         <button role="menuitem" class:danger={entry.danger} class:two={entry.detail} class:off={entry.off} aria-disabled={entry.off} onclick={() => !entry.off && choose(entry.run)}>
           {#if entry.detail}
             <span class="lines">
@@ -320,6 +343,16 @@
 {/if}
 
 <style>
+  .menu-field {
+    width: calc(100% - 12px);
+    margin: 5px 6px;
+    padding: 5px 8px;
+    border: 1px solid var(--sep);
+    border-radius: var(--radius-m);
+    background: var(--field);
+    color: var(--text);
+    font: inherit;
+  }
   .catcher {
     position: fixed;
     inset: 0;

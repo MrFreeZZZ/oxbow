@@ -46,7 +46,7 @@
     openPath?: (path: string, from: OpenFrom) => Promise<void>;
     closeTab?: () => Promise<void>;
     lostTab?: (gone: Gone) => Promise<void>;
-    tabStrip?: Snippet<[((event: MouseEvent) => void) | undefined, () => void, (path: string) => void, Snippet | undefined]>;
+    tabStrip?: Snippet<[((event: MouseEvent, extra: MenuEntry[]) => void) | undefined, (pick?: (path: string) => void) => void, (path: string) => void, Snippet | undefined]>;
     showHome?: () => void;
     stepRepoTab?: (by: 1 | -1) => Promise<void>;
     /** Open repository tab 1–9. Present while two or more tabs are open. */
@@ -963,7 +963,7 @@
 
   /** The Command Palette, the list of recent repositories (⌃R), or Go to Branch… (⌘T) with
    *  the type it shows first, over the window. */
-  let picker = $state<{ kind: "commands"; initial: string } | { kind: "recent"; repos: RecentRepo[] } | { kind: "objects"; first: ObjectKind; query: string } | null>(null);
+  let picker = $state<{ kind: "commands"; initial: string } | { kind: "recent"; repos: RecentRepo[]; pick?: (path: string) => void } | { kind: "objects"; first: ObjectKind; query: string } | null>(null);
   /** What Quick Open starts with when the palette's ">" was taken away. */
   let quickInitial = $state("");
   let sidebar = $state<Sidebar>();
@@ -1066,10 +1066,10 @@
     }
   }
 
-  async function openRecent() {
+  async function openRecent(pick?: (path: string) => void) {
     nav.quickOpen = false;
     const repos = await api.recentRepos().catch(() => []);
-    picker = { kind: "recent", repos: repos.filter((r) => !r.missing && r.path !== repo?.path) };
+    picker = { kind: "recent", repos: repos.filter((r) => !r.missing && (pick || r.path !== repo?.path)), pick };
   }
 
   /** Changes, with the cursor in the commit's summary, as VS Code's Source Control view has it. */
@@ -1820,9 +1820,12 @@
     };
   });
 
-  async function chooseRepo() {
+  async function chooseRepo(pick?: (path: string) => void) {
     const path = await open({ directory: true, multiple: false, title: "Open Repository" });
-    if (typeof path === "string") await load(path);
+    if (typeof path === "string") {
+      if (pick) pick(path);
+      else await load(path);
+    }
   }
 
   /** A clone or a new repository is ready: open it. */
@@ -2120,7 +2123,7 @@
       <div class="repo-tabs">
         {@render tabStrip(
           undefined,
-          () => { if (windowCommandsFree()) void openRecent(); },
+          (pick) => { if (windowCommandsFree()) void openRecent(pick); },
           (path) => copyText(path, "Copied the repository path."),
           updates.actionLabel ? updateButton : undefined,
         )}
@@ -2206,8 +2209,8 @@
     {#if tabStrip}
       <div class="repo-tabs">
         {@render tabStrip(
-          (event) => { if (windowCommandsFree()) void sidebar?.repoMenu(event, true); },
-          () => { if (windowCommandsFree()) void openRecent(); },
+          (event, extra) => { if (windowCommandsFree()) void sidebar?.repoMenu(event, true, extra); },
+          (pick) => { if (windowCommandsFree()) void openRecent(pick); },
           (path) => copyText(path, "Copied the repository path."),
           updates.actionLabel ? updateButton : undefined,
         )}
@@ -2721,9 +2724,13 @@
 {:else if picker?.kind === "objects" && history}
   <ObjectPicker {history} tilde={shownPath} first={picker.first} initial={picker.query} {colorOf} onAct={(item, action) => void actOn(item, action)} onClose={() => (picker = null)} />
 {:else if picker?.kind === "recent"}
+  {@const pick = picker.pick}
   <CommandPalette
     commands={false}
-    items={picker.repos.map((r) => ({ id: r.path, title: r.name, detail: r.path, run: () => void load(r.path) }))}
+    items={[
+      ...(pick ? [{ id: "browse", title: "Open Local Repository…", run: () => void chooseRepo(pick) }] : []),
+      ...picker.repos.map((r) => ({ id: r.path, title: r.name, detail: r.path, run: () => pick ? pick(r.path) : void load(r.path) })),
+    ]}
     placeholder="Open a recent repository"
     empty={(query) => (query.trim() ? `No recent repository matches “${query.trim()}”.` : "No other repositories opened lately.")}
     onClose={() => (picker = null)}

@@ -81,6 +81,7 @@ pub(crate) fn raise_repo(app: &AppHandle, target: &Located) -> CommandResult<()>
 
 pub(crate) fn worktree_removed(app: &AppHandle, session: &Session, path: &Path) {
     let (tabs, windows) = session.finish_worktree_remove(path);
+    crate::repo_projects::worktree_removed(app, session, path);
     // A restored tab can still be a placeholder and therefore have no repository session.
     let _ = app.emit("worktree-removed", path.to_string_lossy());
     for address in &tabs {

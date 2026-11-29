@@ -20,6 +20,7 @@ mod preferences;
 mod pulls;
 mod recent;
 mod repo_files;
+mod repo_projects;
 mod repos;
 mod session;
 mod settings;
@@ -165,6 +166,10 @@ fn main() {
             session::repo_events,
             repos::close_repo,
             repos::close_repo_tabs,
+            repo_projects::list_repo_projects,
+            repo_projects::claim_repo_project,
+            repo_projects::release_repo_project,
+            repo_projects::delete_repo_project,
             tab_settings::repo_tabs_ready,
             tab_settings::repo_tabs_enabled,
             repos::trust_repo,

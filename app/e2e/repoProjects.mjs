@@ -1,0 +1,126 @@
+export async function exerciseRepositoryProjects(page, paths) {
+  const invoke = (command, payload) => window.__TAURI_INTERNALS__.invoke(command, payload);
+  const active = () => document.querySelector(".repo-tab-view.active");
+  const tab = (path) => [...active().querySelectorAll("[data-tab-id]")].find(button => button.title === path);
+  const label = () => active().querySelector("[data-project-button]");
+  const menuItem = (text) => page.until(() => [...active().querySelectorAll('[role="menuitem"]')]
+    .find(button => button.textContent.trim() === text), text);
+  const context = (button) => button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const selected = (path) => tab(path)?.getAttribute("aria-selected") === "true";
+  const check = (value, message) => { if (!value) throw new Error(message); };
+  const drag = async (source, destination, ready) => {
+    const start = source.getBoundingClientRect();
+    const x = start.left + start.width / 2;
+    const y = start.top + start.height / 2;
+    const pointer = (target, type, clientX, buttons) => target.dispatchEvent(new PointerEvent(type, {
+      pointerId: 1, pointerType: "mouse", button: 0, buttons, clientX, clientY: y, bubbles: true, cancelable: true,
+    }));
+    pointer(source, "pointerdown", x, 1);
+    if (ready) await page.until(ready, "dragged repository selected");
+    pointer(window, "pointermove", x - 12, 1);
+    await page.paint();
+    const target = destination().getBoundingClientRect();
+    const to = target.left + Math.min(8, target.width / 2);
+    pointer(window, "pointermove", to, 1);
+    await page.paint();
+    pointer(window, "pointerup", to, 0);
+  };
+  const size = (width) => invoke("plugin:window|set_size", { label: "main", value: { Logical: { width, height: 820 } } });
+
+  await size(1360);
+  await page.until(() => selected(paths.a), "standalone repository");
+  for (const path of [paths.b, paths.c]) {
+    await page.click("Open recent repository");
+    const option = await page.until(() => page.all('[aria-label="Open a recent repository"] [role=option]')
+      .find(item => item.querySelector(".detail")?.textContent === path), path);
+    option.click();
+    await page.until(() => selected(path), "selected repository");
+  }
+  context(tab(paths.b));
+  (await menuItem("Add Tab to Project")).click();
+  (await menuItem("New Project")).click();
+  const name = await page.until(() => active().querySelector('input[aria-label="Project name"]'), "project editor");
+  name.value = "Payments";
+  name.dispatchEvent(new Event("change", { bubbles: true }));
+  const blue = active().querySelector('[aria-label="Blue"][role="menuitemradio"]');
+  blue.click();
+  name.focus();
+  name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await page.until(() => label()?.textContent.trim() === "Payments", "renamed project");
+  check(document.activeElement === label(), "Keyboard renaming did not return focus to the project");
+  context(tab(paths.c));
+  (await menuItem("Add Tab to Project")).click();
+  (await menuItem("Payments")).click();
+  await page.until(() => active().querySelectorAll(".project-line").length === 2, "two grouped repositories");
+  await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: { blue: { label: "Blue", color: "#3159aa" } } });
+  await invoke("set_setting", { key: "oxbow.repositoryTabTags.assignments", value: { [paths.b]: "blue" } });
+  await page.until(() => getComputedStyle(label()).backgroundColor === "rgb(49, 89, 170)" &&
+    getComputedStyle(tab(paths.b).querySelector(".folder")).color === "rgb(49, 89, 170)", "shared customized tab palette");
+  check(getComputedStyle(active().querySelector(".project-line")).backgroundColor === "rgb(49, 89, 170)", "Project line uses another color");
+  await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: null });
+
+  for (const theme of ["light", "dark"]) {
+    await invoke("set_setting", { key: "oxbow.appearance", value: theme });
+    await page.paint();
+    const project = label().getBoundingClientRect();
+    const window = active().querySelector(".window");
+    const sidebarWidth = Number.parseFloat(getComputedStyle(window).getPropertyValue("--sidebar-width"));
+    check(project.x >= window.getBoundingClientRect().x + sidebarWidth, "Project begins left of the sidebar divider");
+    check(getComputedStyle(label()).backgroundColor === "rgb(0, 123, 237)", "Project does not use the tab palette");
+    label().click();
+    await page.until(() => label()?.getAttribute("aria-expanded") === "false" && selected(paths.a), "collapsed project and visible fallback");
+    check(!tab(paths.b) && !tab(paths.c), "A collapsed project's tabs are visible");
+    check(label().getBoundingClientRect().y === project.y, "Project jumped vertically during collapse");
+    label().click();
+    await page.until(() => tab(paths.b) && tab(paths.c), "expanded project");
+    check(label().getBoundingClientRect().y === project.y, "Project jumped vertically during expand");
+  }
+
+  async function checkWithoutPinnedSidebar() {
+    const before = label().getBoundingClientRect().y;
+    label().click();
+    await page.until(() => label()?.getAttribute("aria-expanded") === "false", "project collapsed");
+    check(label().getBoundingClientRect().y === before, "Project jumped while collapsing without a pinned sidebar");
+    label().click();
+    await page.until(() => label()?.getAttribute("aria-expanded") === "true", "project expanded");
+    check(label().getBoundingClientRect().y === before, "Project jumped while expanding without a pinned sidebar");
+  }
+  await page.click("Hide sidebar");
+  await page.until(() => active().querySelector(".window.side-hidden"), "hidden sidebar");
+  await checkWithoutPinnedSidebar();
+  await page.click("Show sidebar");
+  await size(1040);
+  await page.until(() => active().querySelector(".window.narrow"), "narrow window");
+  await checkWithoutPinnedSidebar();
+  await size(1360);
+  await page.until(() => active().querySelector(".window:not(.narrow)"), "wide window");
+
+  context(tab(paths.c));
+  (await menuItem("Remove from Project")).click();
+  await page.until(() => active().querySelectorAll(".project-line").length === 1, "tab removed from project");
+  check(tab(paths.c), "Removed tab should remain open");
+  await drag(tab(paths.c), label, () => selected(paths.c));
+  await page.until(() => active().querySelectorAll(".project-line").length === 2, "tab dragged into project");
+  await drag(tab(paths.c), () => tab(paths.a), () => selected(paths.c));
+  await page.until(() => active().querySelectorAll(".project-line").length === 1, "tab dragged out of project");
+  await drag(label(), () => tab(paths.c));
+  await page.until(() => active().querySelector("[data-strip-item]")?.hasAttribute("data-strip-label"), "whole project moved");
+  context(label());
+  (await menuItem("Close Project")).click();
+  await page.until(() => !label() && !tab(paths.b), "closed project");
+  check((await invoke("list_repo_projects")).some(project => project.name === "Payments"), "Closed project was not saved");
+  await page.click("Repository menu");
+  (await menuItem("Projects")).click();
+  (await menuItem("Payments")).click();
+  await page.until(() => label()?.textContent.trim() === "Payments" && selected(paths.b), "reopened project");
+  context(label());
+  (await menuItem("Open Repository in Project…")).click();
+  const existing = await page.until(() => page.all('[aria-label="Open a recent repository"] [role=option]')
+    .find(item => item.querySelector(".detail")?.textContent === paths.c), "already open repository in project picker");
+  existing.click();
+  await page.until(() => active().querySelectorAll(".project-line").length === 2, "existing repository added from project picker");
+  context(label());
+  (await menuItem("Ungroup Tabs")).click();
+  await page.until(() => !label() && tab(paths.b), "ungrouped tabs remain open");
+  check(!(await invoke("list_repo_projects")).some(project => project.name === "Payments"), "Ungroup should forget the saved project");
+}

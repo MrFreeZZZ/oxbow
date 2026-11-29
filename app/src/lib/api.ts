@@ -2,7 +2,7 @@ import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { MenuPart } from "./appMenu";
 import type { SettingsTarget } from "./settingsNavigation";
-import type { TabTagStyle } from "./repositoryTabTags";
+import type { RepositoryTabTagId, TabTagStyle } from "./repositoryTabTags";
 import type {
   AllSettings,
   ActionEvent,
@@ -114,6 +114,15 @@ export const stopped = (err: unknown) => String(err) === "stopped";
 
 export type RepoSessionId = number;
 
+export interface RepoProject {
+  id: string;
+  name: string;
+  color: RepositoryTabTagId;
+  paths: string[];
+}
+
+export type ProjectChange = { kind: "save"; project: RepoProject } | { kind: "delete"; id: string };
+
 export type RepoTabOpen =
   | { kind: "opened" | "existing"; session: RepoSessionId; repo: RepoSummary }
   | { kind: "otherWindow"; window: string }
@@ -153,8 +162,13 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   displayOptions: () => invoke<{ reduceTransparency: boolean; increaseContrast: boolean }>("display_options"),
   initialRepo: () => invoke<{ path: string | null; restoreTabs: boolean; explicit: boolean }>("initial_repo"),
   closeRepo: (provisional?: boolean) => invoke<void>("close_repo", { provisional }),
-  closeRepoTabs: (closing: RepoSessionId[], active: RepoSessionId | null, previous: RepoSessionId | null) =>
-    invoke<void>("close_repo_tabs", { closing, active, previous }),
+  closeRepoTabs: (closing: RepoSessionId[], active: RepoSessionId | null, previous: RepoSessionId | null, project?: ProjectChange) =>
+    invoke<void>("close_repo_tabs", { closing, active, previous, project }),
+  listRepoProjects: () => invoke<RepoProject[]>("list_repo_projects"),
+  claimRepoProject: (id: string, focus?: boolean, saved?: boolean) =>
+    invoke<{ owned: boolean; project: RepoProject | null }>("claim_repo_project", { id, focus, saved }),
+  releaseRepoProject: (id: string) => invoke<void>("release_repo_project", { id }),
+  deleteRepoProject: (id: string) => invoke<void>("delete_repo_project", { id }),
   repoTabsEnabled: () => invoke<boolean>("repo_tabs_enabled"),
   repoTabsReady: (generation: number, problem: string | null) =>
     invoke<void>("repo_tabs_ready", { generation, problem }),

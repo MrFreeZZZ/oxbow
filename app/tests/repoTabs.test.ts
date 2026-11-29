@@ -18,7 +18,7 @@ type TabBackend = ConstructorParameters<typeof RepoTabs>[0];
 function windowTabs(
   backend: Omit<TabBackend, "closeBatch" | "publish"> & Partial<Pick<TabBackend, "closeBatch" | "publish">>,
   beforeClose = async (_id: number) => true,
-  hooks: Partial<Pick<ConstructorParameters<typeof RepoTabs>[1], "canSwitch" | "switchProblem" | "repoSelected">> = {},
+  hooks: Partial<Pick<ConstructorParameters<typeof RepoTabs>[1], "canSwitch" | "switchProblem" | "repoSelected" | "showHome">> = {},
 ) {
   const state = { tabs: [] as readonly ShownTab[], active: null as number | null, highlighted: null as number | null, free: true };
   const errors: unknown[] = [];
@@ -42,6 +42,7 @@ function windowTabs(
     canSwitch: hooks.canSwitch ?? (() => state.free),
     switchProblem: hooks.switchProblem,
     repoSelected: hooks.repoSelected,
+    showHome: hooks.showHome,
     beforeClose,
     whileClosing: (run) => run(),
     notice: (notice) => notices.push(notice),
@@ -117,6 +118,110 @@ test("dragging a tab reorders the list and leaves the active repository in place
   await tabs.move(3, 0);
   await tabs.move(9, 1);
   assert.deepEqual(state.tabs.map(tab => tab.id), [3, 2, 1]);
+});
+
+test("collapsing the active project chooses a visible neighbor and keyboard stepping skips hidden tabs", async () => {
+  const { tabs, state, from } = windowTabs({
+    open: async (path) => opened(Number(path)),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+  });
+  for (const id of ["1", "2", "3", "4"]) await tabs.open(id, from);
+  await tabs.putProject({ id: "project", name: "", color: "blue", paths: ["/repo/2", "/repo/3"], collapsed: false });
+  await tabs.activate(3);
+  await tabs.toggleProject("project");
+  assert.equal(state.active, 4);
+  await tabs.step(-1);
+  assert.equal(state.active, 1);
+  await tabs.activate(3);
+  assert.equal(tabs.projects[0].collapsed, false);
+  await tabs.activate(2);
+  await tabs.toggleProject("project");
+  assert.equal(state.active, 1, "the preceding tab is closer than the next visible tab after the group");
+});
+
+test("external closure of the last visible repository shows Home while projects stay collapsed", async () => {
+  let home = false;
+  const { tabs, state, from } = windowTabs({
+    open: async path => opened(Number(path)),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+  }, undefined, { showHome: () => { home = true; } });
+  await tabs.open("1", from);
+  await tabs.open("2", from);
+  await tabs.putProject({ id: "project", name: "", color: "blue", paths: ["/repo/1"], collapsed: true });
+  await tabs.receive({ event: "repo-closed", session: 2, payload: null });
+  assert.equal(state.active, null);
+  assert.equal(home, true);
+  assert.equal(tabs.projects[0].collapsed, true);
+});
+
+test("reopening a project keeps existing membership and newly opened standalone tabs when a member belongs to another window", async () => {
+  const { tabs, state, from } = windowTabs({
+    open: async (path) => path === "/repo/3" ? { kind: "otherWindow", window: "second" } : opened(Number(path.split("/").at(-1))),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+  });
+  await tabs.open("/repo/1", from);
+  await tabs.putProject({ id: "original", name: "Original", color: "gray", collapsed: false, paths: ["/repo/1"] });
+  assert.equal(await tabs.reopenProject({ id: "saved", name: "Saved", color: "orange", paths: ["/repo/1", "/repo/2", "/repo/3"] }, from), false);
+  assert.deepEqual(state.tabs.map(tab => tab.id), [1, 2]);
+  assert.deepEqual(tabs.projects.map(project => project.id), ["original"]);
+  assert.equal(state.active, 1);
+});
+
+test("a failed project reopen preserves another project's pending member", async () => {
+  const { tabs, state, from } = windowTabs({
+    open: async path => path === "/repo/2" ? { kind: "otherWindow", window: "second" } : opened(1),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+  });
+  const original = { id: "original", name: "", color: "blue", collapsed: false, paths: ["/repo/2"] } as const;
+  await tabs.restore({ paths: ["/repo/1", "/repo/2"], active: "/repo/1",
+    projects: [{ ...original, paths: [...original.paths] }] }, path => tabs.open(path, from));
+  assert.equal(await tabs.reopenProject({ id: "saved", name: "", color: "orange", paths: ["/repo/2"] }, from), false);
+  assert.equal(tabs.projects[0].id, original.id);
+  assert.equal(state.tabs.length, 2);
+  assert.ok(isPending(state.tabs[1]));
+});
+
+test("collapse tries another visible repository when the nearest restored repository fails to open", async () => {
+  const { tabs, state, from } = windowTabs({
+    open: async path => {
+      if (path === "/repo/2") throw new Error("Missing repository");
+      return opened(Number(path.split("/").at(-1)));
+    },
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+  });
+  await tabs.restore({ paths: ["/repo/1", "/repo/2", "/repo/3"], active: "/repo/1",
+    projects: [{ id: "group", name: "Group", color: "blue", collapsed: false, paths: ["/repo/1"] }] },
+  path => tabs.open(path, from));
+  await tabs.toggleProject("group");
+  assert.equal(state.active, 3);
+});
+
+test("closing a project with a blocked draft keeps the tabs and skips the catalog update", async () => {
+  const changes: unknown[] = [];
+  const { tabs, state, from } = windowTabs({
+    open: async (path) => opened(Number(path)),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+    closeBatch: async (_ids, _next, _previous, change) => { changes.push(change); },
+  }, async id => id !== 2);
+  await tabs.open("1", from);
+  await tabs.open("2", from);
+  await tabs.putProject({ id: "project", name: "", color: "blue", paths: ["/repo/1", "/repo/2"], collapsed: false });
+  await tabs.closeProject("project", false);
+  assert.deepEqual(changes, []);
+  assert.equal(state.tabs.length, 2);
+  assert.equal(tabs.projects.length, 1);
 });
 
 test("the next run opens only the active repository and keeps the others until they are shown", async () => {

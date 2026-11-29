@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { exerciseRepositoryTabQueue } from "./repoTabQueue.mjs";
+import { exerciseRepositoryProjects } from "./repoProjects.mjs";
 import { git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
 
 /** Waits until `test()` gives something truthy, and gives it back. */
@@ -131,6 +132,15 @@ export const SCENARIOS = [
       }, paths);
       const restored = await ctx.start(paths.a);
       await restored.js(exerciseRepositoryTabQueue, paths);
+    },
+  },
+  {
+    name: "repository projects",
+    async run(ctx) {
+      const paths = Object.fromEntries(["a", "b", "c"].map(name => [name, repo(`${ctx.dir}/project-${name}`, 1)]));
+      const app = await ctx.start(paths.a);
+      write(ctx.config, "recent-repositories.json", JSON.stringify([paths.b, paths.c].map(path => ({ path, opened: 1 }))));
+      await app.js(exerciseRepositoryProjects, paths);
     },
   },
   {
