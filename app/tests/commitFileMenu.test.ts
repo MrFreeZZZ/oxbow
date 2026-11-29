@@ -184,7 +184,7 @@ for (const split of [undefined, () => {}]) {
 // A hidden item stays in the model at its index and is not a menu button, so focus does not move.
 {
   const view = fs.readFileSync(new URL("../src/lib/Menu.svelte", import.meta.url), "utf8");
-  const list = view.slice(view.indexOf("{#each entries as entry, i (i)}"), view.indexOf("{#if sub}"));
+  const list = view.slice(view.indexOf("{#each entries as entry, i"), view.indexOf("{#if sub &&"));
   const shown = list.indexOf("{:else if !entry.hidden}");
   const index = list.indexOf("data-index={i}");
   assert.ok(shown > 0 && index > shown);

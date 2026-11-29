@@ -126,21 +126,40 @@ export async function exerciseRepositoryProjects(page, paths) {
   await page.until(() => active().querySelectorAll(".project-line").length === 1, "tab dragged out of project");
   await drag(label(), () => tab(paths.c));
   await page.until(() => active().querySelector("[data-strip-item]")?.hasAttribute("data-strip-label"), "whole project moved");
-  context(label());
+  const catalogProjectMenu = async () => {
+    await page.click("Repository menu");
+    (await menuItem("Projects")).dispatchEvent(new MouseEvent("mouseenter"));
+    const project = await menuItem("Payments");
+    check(project.getAttribute("aria-haspopup") === "menu", "The project name must open its own submenu");
+    project.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true }));
+    return page.until(() => active().querySelector('[role="menu"][aria-label="Payments"]'), "project submenu");
+  };
+  const openProjectMenu = await catalogProjectMenu();
+  check(openProjectMenu.querySelector('input[aria-label="Project name"]')?.value === "Payments" &&
+    openProjectMenu.querySelector('[aria-label="Blue"][aria-checked="true"]'), "Project editor is missing from the submenu");
+  await page.until(() => openProjectMenu.contains(document.activeElement), "keyboard focus in project submenu");
+  const green = openProjectMenu.querySelector('[aria-label="Green"]');
+  green.click();
+  await page.until(() => green.getAttribute("aria-checked") === "true", "project palette updates while submenu stays open");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", cancelable: true }));
+  await page.until(() => !openProjectMenu.isConnected && document.activeElement?.textContent.trim() === "Payments", "focus returned to project row");
+  document.activeElement.click();
   (await menuItem("Close Project")).click();
   await page.until(() => !label() && !tab(paths.b), "closed project");
   check((await invoke("list_repo_projects")).some(project => project.name === "Payments"), "Closed project was not saved");
-  await page.click("Repository menu");
-  (await menuItem("Projects")).click();
-  (await menuItem("Payments")).click();
+  const closedProjectMenu = await catalogProjectMenu();
+  check([...closedProjectMenu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent.trim()).join("|") ===
+    "Open Project|Delete Project…", "Closed project submenu must offer reopening and deletion");
+  (await menuItem("Open Project")).click();
   await page.until(() => label()?.textContent.trim() === "Payments" && selected(paths.b), "reopened project");
-  context(label());
+  await catalogProjectMenu();
   (await menuItem("Open Repository in Project…")).click();
   const existing = await page.until(() => page.all('[aria-label="Open a recent repository"] [role=option]')
     .find(item => item.querySelector(".detail")?.textContent === paths.c), "already open repository in project picker");
   existing.click();
   await page.until(() => active().querySelectorAll(".project-line").length === 2, "existing repository added from project picker");
-  context(label());
+  await catalogProjectMenu();
   (await menuItem("Ungroup Tabs")).click();
   await page.until(() => !label() && tab(paths.b), "ungrouped tabs remain open");
   check(!(await invoke("list_repo_projects")).some(project => project.name === "Payments"), "Ungroup should forget the saved project");

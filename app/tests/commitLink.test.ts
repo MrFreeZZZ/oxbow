@@ -38,7 +38,7 @@ for (const mode of ["confirmed", "unknown", "failure", "closed", "other-menu", "
 
 // Native button keyboard activation goes through the same guarded onclick as mouse clicks.
 const component = read("../src/lib/Menu.svelte");
-const submenu = component.slice(component.indexOf('{#each parent.entries'));
+const submenu = component.slice(component.indexOf('{#each subEntry.entries'));
 assert.match(submenu, /class:off=\{entry.off\} aria-disabled=\{entry.off\}/);
 const handler = submenu.match(/onclick=\{\(\) => ([^}]+)\}/)![1];
 for (const off of [true, false]) {

@@ -13,7 +13,7 @@
   import { loadDetailsChrome } from "./lib/detailsChrome.svelte";
   import { nextTabNumberPhase, TAB_NUMBER_DELAY, type TabNumberPhase } from "./lib/repoTabNumbers";
   import { projectForPath, visibleRepoTabs, type OpenRepoProject } from "./lib/repoProjects";
-  import { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
+  import type { MenuEntry } from "./lib/Menu.svelte";
   import { prefs } from "./lib/prefs.svelte";
   import { DIALOG_IN_THE_WAY, isPending, readTabLayout, removeSavedWorktree, RepoTabs, saveTabLayout, type OpenFrom, type ShownTab, type TabLayout } from "./lib/repoTabs";
   import { settleReviewSaves } from "./lib/reviewSaves";
@@ -282,15 +282,6 @@
     return { ...layout, paths: [...paths], projects: claimed, catalogProjects: true };
   }
 
-  function projectMenuEntries(): MenuEntry[] {
-    if (!savedProjects.length) return [];
-    return [{ kind: "sub", label: "Projects", icon: menuIcons.folder, entries: savedProjects.flatMap(project => [
-      { id: project.id, label: project.name || "Unnamed Project", run: () => void reopenProject(project).catch(report) },
-      { id: project.id + "-delete", label: project.name ? `Delete ${project.name}…` : "Delete Project…",
-        run: () => void deleteProject(project).catch(report), danger: true },
-    ]) }];
-  }
-
   const projectActions: ProjectTabActions = {
     create: path => createProject(path).catch(error => { report(error); return undefined; }),
     edit(id, fields) {
@@ -311,6 +302,7 @@
     move: (id, before) => manager.moveProject(id, before).catch(report),
     remove: path => void removeFromProject(path).catch(report),
     openRepository: (id, path) => void openIntoProject(id, path).catch(report),
+    reopen: project => void reopenProject(project).catch(report),
     ungroup: id => void ungroupProject(id).catch(report),
     close: id => void manager.closeProject(id, false).catch(report),
     delete: project => void deleteProject(project).catch(report),
@@ -487,7 +479,7 @@
 
 {#snippet tabStrip(openMenu: ((event: MouseEvent, extra: MenuEntry[]) => void) | undefined, openRecent: (pick?: (path: string) => void) => void, copyPath: (path: string) => void, update: Snippet | undefined)}
   {#if tabs.length > 0 || home !== "closed" || savedProjects.length}
-    <RepoTabStrip {tabs} {projects} {projectActions} projectEntries={projectMenuEntries()}
+    <RepoTabStrip {tabs} {projects} {savedProjects} {projectActions}
       activeId={highlightedId} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath} {update}
       home={home !== "closed"} homeSelected={showingHome && highlightedId === activeId} {showHome} {closeHome}
       activate={activateTab} close={closeTab} closeOthers={closeOtherTabs}

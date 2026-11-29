@@ -10,6 +10,7 @@
     move(id: string, before: string | null): Promise<void>;
     remove(path: string): void;
     openRepository(id: string, path: string): void;
+    reopen(project: RepoProject): void;
     ungroup(id: string): void;
     close(id: string): void;
     delete(project: RepoProject): void;
@@ -30,12 +31,12 @@
   import { keyFocus } from "./tabs";
   import { tick, type Snippet } from "svelte";
 
-  let { tabs, projects, projectActions, projectEntries, activeId, showNumbers, openMenu, openRecent, copyPath, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
+  let { tabs, projects, savedProjects, projectActions, activeId, showNumbers, openMenu, openRecent, copyPath, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
     home, homeSelected, showHome, closeHome, update }: {
     tabs: readonly ShownTab[];
     projects: readonly OpenRepoProject[];
     projectActions: ProjectTabActions;
-    projectEntries: MenuEntry[];
+    savedProjects: readonly RepoProject[];
     activeId: RepoSessionId | null;
     /** 1–9 in place of the folder icon, while ⌘ or Ctrl is held. */
     showNumbers: boolean;
@@ -63,6 +64,13 @@
   type Context = { x: number; y: number; anchor: HTMLButtonElement } &
     ({ tab: ShownTab } | { project: string } | { catalog: true });
   let menu = $state<Context | null>(null);
+  const projectEntries: MenuEntry[] = $derived(savedProjects.length ? [{
+    kind: "sub", label: "Projects", icon: menuIcons.folder, menu: () => savedProjects.map(project => ({
+      kind: "sub", id: project.id, label: project.name || "Unnamed Project",
+      menu: () => catalogEntries(project),
+    })),
+  }] : []);
+
   const activeSelector = '[data-repo-tab-list] [data-tab-id][aria-current="true"]';
   const entries = $derived.by(() => {
     const result: ({ key: number; tab: ShownTab; project?: OpenRepoProject } | { key: string; header: OpenRepoProject })[] = [];
@@ -201,6 +209,14 @@
     if (anchor) showProjectContext(anchor, id);
   }
 
+  function catalogEntries(project: RepoProject): MenuEntry[] {
+    const open = projects.find(item => item.id === project.id);
+    return open ? projectContextEntries(open) : [
+      { kind: "item", label: "Open Project", icon: menuIcons.open, run: () => projectActions.reopen(project) },
+      deleteProjectEntry(project),
+    ];
+  }
+
   function projectContextEntries(project: OpenRepoProject): MenuEntry[] {
     return [
       { kind: "field", label: "Project name", value: project.name,
@@ -213,8 +229,12 @@
         run: () => openRecent(path => projectActions.openRepository(project.id, path)) },
       { kind: "item", label: "Ungroup Tabs", icon: menuIcons.folder, run: () => projectActions.ungroup(project.id) },
       { kind: "item", label: "Close Project", icon: menuIcons.bad, run: () => projectActions.close(project.id) },
-      { kind: "item", label: "Delete Project…", icon: menuIcons.drop, danger: true, run: () => projectActions.delete(project) },
+      deleteProjectEntry(project),
     ];
+  }
+
+  function deleteProjectEntry(project: RepoProject): MenuEntry {
+    return { kind: "item", label: "Delete Project…", icon: menuIcons.drop, danger: true, run: () => projectActions.delete(project) };
   }
 
   function tabKey(event: KeyboardEvent, tab?: ShownTab, project?: OpenRepoProject) {
