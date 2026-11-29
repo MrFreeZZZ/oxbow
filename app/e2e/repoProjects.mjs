@@ -3,6 +3,7 @@ export async function exerciseRepositoryProjects(page, paths) {
   const active = () => document.querySelector(".repo-tab-view.active");
   const tab = (path) => [...active().querySelectorAll("[data-tab-id]")].find(button => button.title === path);
   const label = () => active().querySelector("[data-project-button]");
+  const add = () => active().querySelector('[aria-label="Open recent repository"]');
   const menuItem = (text) => page.until(() => [...active().querySelectorAll('[role="menuitem"]')]
     .find(button => button.textContent.trim() === text), text);
   const context = (button) => button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
@@ -56,9 +57,15 @@ export async function exerciseRepositoryProjects(page, paths) {
   check(catalogProject?.name === "Payments" && catalogProject.color === "blue" &&
     catalogProject.paths.join("\n") === [paths.b, paths.c].join("\n"), "The catalog does not match the open project");
   const strip = active().querySelector('[data-repo-tab-list][role="toolbar"]');
+  check(getComputedStyle(tab(paths.b).nextElementSibling).width === "16px", "Inactive tab is missing its close button");
+  check(getComputedStyle(tab(paths.c).parentElement, "::before").borderTopWidth === "2px", "Active project tab has no outline");
+  check(getComputedStyle(label().parentElement, "::after").height === "2px", "Expanded project has no line below its label");
+  check(Math.abs(add().getBoundingClientRect().left - tab(paths.c).parentElement.getBoundingClientRect().right) <= 1,
+    "Add button is detached from the final expanded tab");
   strip.style.maxWidth = "190px";
   check(strip.scrollWidth > strip.clientWidth &&
     tab(paths.c).parentElement.getBoundingClientRect().width >= 127.5, "Narrow grouped tabs did not scroll at their minimum width");
+  check(add().getBoundingClientRect().left >= strip.getBoundingClientRect().right - 1, "Add button overlaps the scrolling strip");
   strip.style.maxWidth = "";
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: { blue: { label: "Blue", color: "#3159aa" } } });
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.assignments", value: { [paths.b]: "blue" } });
@@ -68,6 +75,8 @@ export async function exerciseRepositoryProjects(page, paths) {
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: null });
 
   for (const theme of ["light", "dark"]) {
+    tab(paths.c).click();
+    await page.until(() => selected(paths.c), "active project tab");
     await invoke("set_setting", { key: "oxbow.appearance", value: theme });
     await page.paint();
     const project = label().getBoundingClientRect();
@@ -75,10 +84,13 @@ export async function exerciseRepositoryProjects(page, paths) {
     const sidebarWidth = Number.parseFloat(getComputedStyle(window).getPropertyValue("--sidebar-width"));
     check(project.x >= window.getBoundingClientRect().x + sidebarWidth, "Project begins left of the sidebar divider");
     check(getComputedStyle(label()).backgroundColor === "rgb(0, 123, 237)", "Project does not use the tab palette");
+    check(getComputedStyle(label()).color === "rgb(255, 255, 255)" && project.height === 20, "Blue project label has the wrong ink or height");
     label().click();
     await page.until(() => label()?.getAttribute("aria-expanded") === "false" && selected(paths.a), "collapsed project and visible fallback");
     check(!tab(paths.b) && !tab(paths.c), "A collapsed project's tabs are visible");
     check(label().getBoundingClientRect().y === project.y, "Project jumped vertically during collapse");
+    check(getComputedStyle(label().parentElement, "::after").content === "none", "Collapsed project still has a line");
+    check(Math.abs(add().getBoundingClientRect().left - label().getBoundingClientRect().right) <= 1, "Add button is detached from the collapsed project");
     label().click();
     await page.until(() => tab(paths.b) && tab(paths.c), "expanded project");
     check(label().getBoundingClientRect().y === project.y, "Project jumped vertically during expand");

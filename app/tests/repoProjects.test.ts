@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { moveProjectTab, normalizeProjectLayout, visibleRepoTabs, type OpenRepoProject } from "../src/lib/repoProjects.ts";
+import { moveProjectTab, normalizeProjectLayout, projectTextColor, visibleRepoTabs, type OpenRepoProject } from "../src/lib/repoProjects.ts";
 
 const one: OpenRepoProject = { id: "one", name: "One", color: "blue", collapsed: false, paths: ["/a", "/c"] };
 const two: OpenRepoProject = { id: "two", name: "Two", color: "red", collapsed: true, paths: ["/d"] };
+
+test("project labels use Chromium's contrast choice for palette and custom colors", () => {
+  assert.equal(projectTextColor("#007bed"), "#fff");
+  assert.equal(projectTextColor("#f5bf00"), "#202124");
+  assert.equal(projectTextColor("#3159aa"), "#fff");
+  assert.equal(projectTextColor("#808080"), "#202124");
+});
 
 test("project members stay contiguous and use canonical worktree paths", () => {
   const layout = normalizeProjectLayout(["/a", "/b", "/c", "/d"], [one, two]);

@@ -264,11 +264,12 @@
         <div class="project" class:project-dragging={offset !== undefined} role="presentation"
           class:drop-into={groupDrag?.destination?.project === project.id && groupDrag.destination.before === null}
           data-strip-item={entry.key} data-strip-path={project.paths[0]} data-strip-project={project.id} data-strip-label
+          style:--project-color={color}
           style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
           <button class="project-button" class:unnamed={!project.name} data-project-button type="button"
             aria-label={project.name ? `${project.name} project` : "Unnamed project"} aria-expanded={!project.collapsed}
             title={project.name || "Unnamed project"} tabindex={focused === entry.key || (!shownId && focused === null && index === 0) ? 0 : -1}
-            style:--project-color={color} style:--project-text={projectTextColor(color)}
+            style:--project-text={projectTextColor(color)}
             onclick={() => projectActions.toggle(project.id)} onfocus={() => focused = entry.key}
             onkeydown={event => tabKey(event, undefined, project)}
             oncontextmenu={event => { event.preventDefault(); showProjectContext(event.currentTarget, project.id); }}
@@ -288,6 +289,7 @@
         class:project-dragging={!!groupDrag && offset !== undefined}
         class:group-end={project && project.paths.at(-1) === tab.repo.canonicalPath}
         data-strip-item={tab.id} data-strip-path={tab.repo.canonicalPath} data-strip-project={project?.id}
+        style:--project-color={project ? prefs.repositoryTabTagStyle(project.color).color : undefined}
         style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
         <button class="tab-button" aria-current={selected} aria-controls={`repo-panel-${tab.id}`}
           aria-keyshortcuts={shownTabs.length > 1 && number < 9 ? `${mac ? "Meta" : "Control"}+${number + 1}` : undefined}
@@ -321,7 +323,7 @@
           <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.bad} /></svg>
         </button>
         {#if project}
-          <span class="project-line" style:--project-color={prefs.repositoryTabTagStyle(project.color).color} aria-hidden="true"></span>
+          <span class="project-line" aria-hidden="true"></span>
         {/if}
         {#if groupDrag?.destination?.before === tab.repo.canonicalPath}
           <span class="drop-marker" aria-hidden="true"></span>
@@ -375,6 +377,7 @@
     --tab-top: 10px;
     --tab-foot: 12px;
     --tab-bottom-inset: 6px;
+    --project-stroke: 2px;
     height: var(--repo-tabs-height);
     display: flex;
     align-items: flex-end;
@@ -403,7 +406,7 @@
     flex: 1 1 var(--tab-box);
     width: var(--tab-box);
     max-width: var(--tab-box);
-    min-width: 32px;
+    min-width: 76px;
     height: 34px;
     display: flex;
     align-items: center;
@@ -420,34 +423,48 @@
     flex: 0 0 auto;
     margin-inline: 3px 5px;
   }
+  .project:last-child { margin-inline-end: 0; }
   .project-button {
     display: grid;
     place-items: center;
-    height: 22px;
-    max-width: 150px;
-    margin-top: 3px;
-    padding: 0 8px;
+    height: 20px;
+    min-width: 20px;
+    max-width: calc((var(--tab-box) - var(--tab-overlap)) / 2 + 12px);
+    margin-top: 4px;
+    padding: 0 6px;
     border: 0;
-    border-radius: var(--radius-m);
+    border-radius: var(--radius-s);
     background: var(--project-color);
     color: var(--project-text);
     font: inherit;
-    font-weight: 600;
+    line-height: 16px;
   }
   .project-button:hover { background-image: linear-gradient(var(--hover-wash), var(--hover-wash)); }
   .project-button:focus-visible { box-shadow: var(--focus-ring); }
   .drop-into .project-button { outline: 2px solid var(--project-color); outline-offset: 2px; }
   .project-button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
-  .project-button.unnamed { width: 22px; border-radius: var(--radius-pill); }
+  .project-button.unnamed { border-radius: var(--radius-pill); }
+  .project:has(.project-button[aria-expanded="true"])::after,
   .project-line {
     position: absolute;
     z-index: 1;
     inset: auto 0 0;
-    height: 2px;
+    height: var(--project-stroke);
     background: var(--project-color);
     pointer-events: none;
   }
+  .project:has(.project-button[aria-expanded="true"])::after {
+    content: "";
+    inset-inline: 2px -5px;
+    border-start-start-radius: 1px;
+    border-end-start-radius: 1px;
+  }
   .group-end:has(+ .item) .project-line { right: var(--tab-overlap); }
+  .item.selected .project-line {
+    inset-inline-end: 0;
+    /* Join the outline at both feet and leave the active tab open to the toolbar. */
+    mask-image: linear-gradient(to right, #000 6px, transparent 6px calc(100% - 6px), #000 calc(100% - 6px));
+  }
   .project.project-dragging, .item.project-dragging { z-index: 4; }
   .drop-marker {
     position: absolute;
@@ -459,7 +476,7 @@
     pointer-events: none;
   }
   .item:hover { z-index: 1; }
-  .item.selected { z-index: 2; min-width: 56px; }
+  .item.selected { z-index: 2; }
   .grouped .item { min-width: calc(var(--tab-box) / 2); }
   .list.reordering .item {
     transition: transform 200ms ease;
@@ -516,6 +533,18 @@
       radial-gradient(circle at 0 0, transparent calc(var(--tab-foot) - .5px), var(--win) var(--tab-foot)) left / var(--tab-foot) 100% no-repeat,
       radial-gradient(circle at 100% 0, transparent calc(var(--tab-foot) - .5px), var(--win) var(--tab-foot)) right / var(--tab-foot) 100% no-repeat;
     pointer-events: none;
+  }
+  .item.selected[data-strip-project]::before {
+    border: var(--project-stroke) solid var(--project-color);
+    border-bottom: 0;
+  }
+  .item.selected[data-strip-project]::after {
+    --foot-colors: transparent calc(var(--tab-foot) - .5px), var(--project-color) var(--tab-foot),
+      var(--project-color) calc(var(--tab-foot) + var(--project-stroke) - .5px), var(--win) calc(var(--tab-foot) + var(--project-stroke));
+    --foot-width: calc(var(--tab-foot) + var(--project-stroke));
+    background:
+      radial-gradient(circle at 0 0, var(--foot-colors)) left / var(--foot-width) 100% no-repeat,
+      radial-gradient(circle at 100% 0, var(--foot-colors)) right / var(--foot-width) 100% no-repeat;
   }
   .item:not(.selected)::before {
     content: "";
@@ -613,13 +642,7 @@
     margin: 0 20px var(--tab-bottom-inset) 0;
     border-radius: var(--radius-s);
   }
-  .item:not(.selected):not(:hover):not(:focus-within) .close {
-    width: 0;
-    margin-right: 0;
-    opacity: 0;
-    overflow: hidden;
-    pointer-events: none;
-  }
   .close .icon { width: 14px; height: 14px; }
   .selected .close, .add { color: var(--text); }
+  .add { margin-inline-start: calc(-1 * var(--space-1)); }
 </style>
