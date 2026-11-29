@@ -1,4 +1,4 @@
-import type { ProjectChange, RepoNotice, RepoProject, RepoSessionId, RepoTabOpen } from "./api";
+import type { ProjectChange, ProjectUpdate, RepoNotice, RepoProject, RepoSessionId, RepoTabOpen } from "./api";
 import type { RepositoryTabTagId } from "./repositoryTabTags";
 import { moveProjectTab, normalizeProjectLayout, projectForPath, readProjects, visibleRepoTabs, type OpenRepoProject, type ProjectLayout } from "./repoProjects.ts";
 import type { History, RepoSummary, TrustFinding } from "./types";
@@ -24,11 +24,12 @@ export function isPending(tab: ShownTab): tab is PendingTab {
   return "pending" in tab;
 }
 
-interface TabLayout {
+export interface TabLayout {
   paths: string[];
   active: string | null;
   canonicalPaths?: Record<string, string>;
   projects?: OpenRepoProject[];
+  catalogProjects?: true;
 }
 
 const LAYOUT_KEY = "oxbow.repoTabs.layout";
@@ -53,7 +54,10 @@ function tabLayout(tabs: readonly ShownTab[], active: RepoSessionId | null, proj
   // Keep aliases usable for reopening while restored tabs already know their folder identity.
   const aliases = tabs.filter(({ repo }) => repo.canonicalPath !== repo.path);
   if (aliases.length) layout.canonicalPaths = Object.fromEntries(aliases.map(({ repo }) => [repo.path, repo.canonicalPath]));
-  if (projects.length) layout.projects = [...projects];
+  if (projects.length) {
+    layout.projects = [...projects];
+    layout.catalogProjects = true;
+  }
   return layout;
 }
 
@@ -72,6 +76,7 @@ function withoutWorktree(layout: TabLayout, path: string): TabLayout {
   if (paths.length === layout.paths.length) return layout;
   const aliases = Object.entries(layout.canonicalPaths ?? {}).filter(([folder]) => paths.includes(folder));
   return {
+    ...layout,
     paths,
     active: layout.active !== null && paths.includes(layout.active) ? layout.active : null,
     canonicalPaths: aliases.length ? Object.fromEntries(aliases) : undefined,
@@ -109,6 +114,7 @@ interface TabBackend {
   publish(id: RepoSessionId): Promise<void>;
   close(id: RepoSessionId): Promise<void>;
   closeBatch(ids: RepoSessionId[], active: RepoSessionId | null, previous: RepoSessionId | null, project?: ProjectChange): Promise<void>;
+  updateProjects(change: ProjectUpdate): Promise<void>;
 }
 
 /** Shown when a sheet is already open, so a new repository is not dropped without a word. */
@@ -118,7 +124,8 @@ interface WindowHooks {
   show(tabs: readonly ShownTab[], active: RepoSessionId | null, highlighted: RepoSessionId | null, projects: readonly OpenRepoProject[]): void;
   repoSelected?(): void;
   showHome?(): void;
-  projectEmptied?(id: string): void;
+  releaseProject?(id: string): void;
+  restoreProjects?(layout: TabLayout): Promise<TabLayout>;
   canSwitch(): boolean;
   /** Why a switch is refused, when the user should hear it. Null stays quiet, as a mode change does. */
   switchProblem?(): string | null;
@@ -204,7 +211,10 @@ export class RepoTabs {
     let selection: ShownTab | undefined;
     if (!enabled) this.#forget(this.#tabs.filter(isPending).map(tab => tab.id));
     else if (this.#hiddenLayout) {
-      const { paths, active, canonicalPaths, projects } = this.#hiddenLayout;
+      const hidden = this.#hiddenLayout;
+      const { paths, active, canonicalPaths, projects } = hidden.projects?.length && this.#hooks.restoreProjects
+        ? await this.#hooks.restoreProjects(hidden) : hidden;
+      if (!this.#enabled || this.#hiddenLayout !== hidden || this.#disposed) return;
       this.#hiddenLayout = null;
       const remaining = this.#tabs.slice();
       const restored = paths.map(path => {
@@ -237,26 +247,45 @@ export class RepoTabs {
   #show() {
     if (this.#projects.length && this.#projects.some(project =>
       project.paths.some(path => !this.#tabs.some(tab => tab.repo.canonicalPath === path)))) {
-      this.#applyProjects(this.#projects);
+      const layout = this.#projectLayout();
+      const removed = this.#projects.filter(project => !layout.projects.some(next => next.id === project.id));
+      this.#applyProjectLayout(layout);
+      for (const project of removed) this.#hooks.releaseProject?.(project.id);
     }
     if (this.#active !== null) this.#savedActive = null;
     if (!this.#disposed) this.#hooks.show(this.#tabs, this.#active, this.#armed ?? this.#active, this.#projects);
   }
 
-  #projectLayout(projects = this.#projects) {
-    return normalizeProjectLayout(this.#tabs.map(tab => tab.repo.canonicalPath), projects);
+  #projectLayout(projects = this.#projects, keepMemberOrder = false) {
+    return normalizeProjectLayout(this.#tabs.map(tab => tab.repo.canonicalPath), projects, keepMemberOrder);
   }
 
   #applyProjects(projects: OpenRepoProject[]) {
-    this.#applyProjectLayout(this.#projectLayout(projects));
+    this.#applyProjectLayout(this.#projectLayout(projects, true));
   }
 
   #applyProjectLayout(layout: ProjectLayout) {
     const positions = new Map(layout.paths.map((path, index) => [path, index]));
     this.#tabs = [...this.#tabs].sort((a, b) => positions.get(a.repo.canonicalPath)! - positions.get(b.repo.canonicalPath)!);
-    const removed = this.#projects.filter(project => !layout.projects.some(next => next.id === project.id));
     this.#projects = layout.projects;
-    for (const project of removed) this.#hooks.projectEmptied?.(project.id);
+  }
+
+  #projectUpdate(next: readonly OpenRepoProject[]): ProjectUpdate | undefined {
+    const projects: RepoProject[] = [];
+    for (const { id, name, color, paths } of next) {
+      const previous = this.#projects.find(project => project.id === id);
+      if (!previous || name !== previous.name || color !== previous.color ||
+        paths.length !== previous.paths.length || paths.some((path, index) => path !== previous.paths[index])) {
+        projects.push({ id, name, color, paths });
+      }
+    }
+    const removed = this.#projects.filter(project => !next.some(item => item.id === project.id)).map(project => project.id);
+    if (projects.length || removed.length) return { kind: "update", projects, removed };
+  }
+
+  async #saveProjects(next: readonly OpenRepoProject[]) {
+    const change = this.#projectUpdate(next);
+    if (change) await this.#backend.updateProjects(change);
   }
 
   #expandPath(path: string) {
@@ -267,12 +296,10 @@ export class RepoTabs {
   }
 
   putProject(project: OpenRepoProject) {
-    return this.#serialize(async () => {
-      this.#putProject(project);
-    });
+    return this.#serialize(() => this.#putProject(project));
   }
 
-  #putProject(project: OpenRepoProject) {
+  async #putProject(project: OpenRepoProject, restored = false) {
     const paths = this.#tabs.map(tab => tab.repo.canonicalPath);
     const members = new Set(project.paths);
     const start = paths.findIndex(path => members.has(path));
@@ -282,20 +309,25 @@ export class RepoTabs {
     }));
     const ordered = [...paths.slice(0, start), ...project.paths.filter(path => paths.includes(path)),
       ...paths.slice(start).filter(path => !members.has(path))];
-    this.#applyProjectLayout(normalizeProjectLayout(ordered, [...projects, project]));
+    const layout = normalizeProjectLayout(ordered, [...projects, project]);
+    if (!restored) await this.#saveProjects(layout.projects);
+    this.#applyProjectLayout(layout);
     this.#show();
   }
 
   async reopenProject(project: RepoProject, from: OpenFrom): Promise<boolean> {
     const available = (path: string) => this.#tabs.some(tab => !isPending(tab) && tab.repo.canonicalPath === path);
+    const overlaps = () => this.#projects.some(item => item.id !== project.id &&
+      item.paths.some(path => project.paths.includes(path)));
+    if (overlaps()) return false;
     for (const path of project.paths) {
       if (!available(path)) await this.open(path, { ...from, background: true });
       if (!available(path) || !from.live()) return false;
     }
     let first: ShownTab | undefined;
     await this.#serialize(async () => {
-      if (!from.live() || !this.#enabled || !project.paths.every(available)) return;
-      this.#putProject({ ...project, collapsed: false });
+      if (!from.live() || !this.#enabled || overlaps() || !project.paths.every(available)) return;
+      await this.#putProject({ ...project, collapsed: false }, true);
       first = this.#tabs.find(tab => tab.repo.canonicalPath === project.paths[0]);
     });
     if (!first) return false;
@@ -312,7 +344,9 @@ export class RepoTabs {
 
   editProject(id: string, fields: Partial<Pick<RepoProject, "name" | "color">>) {
     return this.#serialize(async () => {
-      this.#projects = this.#projects.map(project => project.id === id ? { ...project, ...fields } : project);
+      const next = this.#projects.map(project => project.id === id ? { ...project, ...fields } : project);
+      await this.#saveProjects(next);
+      this.#projects = next;
       this.#show();
     });
   }
@@ -320,7 +354,9 @@ export class RepoTabs {
   moveIntoProject(path: string, id: string | null, before: string | null) {
     return this.#serialize(async () => {
       const movingActive = this.#tabs.some(tab => tab.id === this.#active && tab.repo.canonicalPath === path);
-      this.#applyProjectLayout(moveProjectTab(this.#projectLayout(), path, id, before));
+      const layout = moveProjectTab(this.#projectLayout(), path, id, before);
+      await this.#saveProjects(layout.projects);
+      this.#applyProjectLayout(layout);
       if (movingActive) this.#expandPath(path);
       this.#show();
     });
@@ -478,7 +514,7 @@ export class RepoTabs {
   }
 
   open(path: string, from: OpenFrom) {
-    const claim = this.#pick(null);
+    const claim = from.background ? this.#focusToken : this.#pick(null);
     return this.#enqueueOpen(path, from, () => claim);
   }
 
@@ -648,20 +684,26 @@ export class RepoTabs {
     return this.#active === null ? pending : null;
   }
 
-  async #closeBatch(ids: RepoSessionId[], keep: RepoSessionId | null, after?: () => void, project?: ProjectChange): Promise<boolean> {
+  async #closeBatch(ids: RepoSessionId[], keep: RepoSessionId | null, after?: () => void,
+    project?: Exclude<ProjectChange, ProjectUpdate>): Promise<boolean> {
     let closed = false;
     await this.#hooks.whileClosing(async () => {
       for (const id of ids) if (!await this.#hooks.beforeClose(id)) return;
       const real = ids.filter(id => !this.#pending(id));
-      if (real.length || project) {
+      const layout = !project && this.#projects.length ? normalizeProjectLayout(
+        this.#tabs.filter(tab => !ids.includes(tab.id)).map(tab => tab.repo.canonicalPath), this.#projects,
+      ) : undefined;
+      const change = project ?? (layout && this.#projectUpdate(layout.projects));
+      if (real.length || change) {
         const previous = this.#active !== null && !this.#pending(this.#active) ? this.#active : null;
-        await this.#backend.closeBatch(real, keep, previous, project);
+        await this.#backend.closeBatch(real, keep, previous, change);
       }
       if (project) {
         const id = project.kind === "save" ? project.project.id : project.id;
         this.#projects = this.#projects.filter(item => item.id !== id);
       }
       this.#forget(ids);
+      if (layout) this.#applyProjectLayout(layout);
       if (after) after();
       else {
         this.#active = keep;
@@ -695,20 +737,15 @@ export class RepoTabs {
     return done;
   }
 
-  async #dropPending(ids: RepoSessionId[]) {
-    await this.#hooks.whileClosing(async () => {
-      for (const id of ids) if (!await this.#hooks.beforeClose(id)) return;
-      this.#forget(ids);
-      this.#show();
-    });
-  }
-
   close(id: RepoSessionId) {
     const claim = this.#focusToken;
     let follow: PendingTab | undefined;
     const done = this.#serialize(async () => {
       if (!this.#exists(id) || !this.#hooks.canSwitch()) return;
-      if (this.#pending(id)) return this.#dropPending([id]);
+      if (this.#pending(id)) {
+        await this.#closeBatch([id], this.#active);
+        return;
+      }
       const at = this.#tabs.findIndex(tab => tab.id === id);
       const neighbors = [...this.#tabs.slice(at + 1), ...this.#tabs.slice(0, at).reverse()]
         .filter(tab => this.#exists(tab.id) && !projectForPath(this.#projects, tab.repo.canonicalPath)?.collapsed);

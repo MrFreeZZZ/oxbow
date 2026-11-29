@@ -40,7 +40,7 @@ export function readProjects(value: unknown): OpenRepoProject[] {
 }
 
 /** Start a group at its first tab's slot and keep its members together. */
-export function normalizeProjectLayout(paths: readonly string[], projects: readonly OpenRepoProject[]): ProjectLayout {
+export function normalizeProjectLayout(paths: readonly string[], projects: readonly OpenRepoProject[], keepMemberOrder = false): ProjectLayout {
   const members = new Map<string, OpenRepoProject>();
   const known = new Set(paths);
   const kept: OpenRepoProject[] = [];
@@ -51,8 +51,10 @@ export function normalizeProjectLayout(paths: readonly string[], projects: reado
     kept.push(entry);
     for (const path of remaining) members.set(path, entry);
   }
-  const order = new Map(paths.map((path, index) => [path, index]));
-  for (const project of kept) project.paths.sort((a, b) => order.get(a)! - order.get(b)!);
+  if (!keepMemberOrder) {
+    const order = new Map(paths.map((path, index) => [path, index]));
+    for (const project of kept) project.paths.sort((a, b) => order.get(a)! - order.get(b)!);
+  }
   const used = new Set<string>();
   const next = paths.flatMap(path => {
     const project = members.get(path);

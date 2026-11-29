@@ -63,7 +63,7 @@
   type Context = { x: number; y: number; anchor: HTMLButtonElement } &
     ({ tab: ShownTab } | { project: string } | { catalog: true });
   let menu = $state<Context | null>(null);
-  const activeSelector = '[data-repo-tab-list] [role="tab"][aria-selected="true"]';
+  const activeSelector = '[data-repo-tab-list] [data-tab-id][aria-current="true"]';
   const entries = $derived.by(() => {
     const result: ({ key: number; tab: ShownTab; project?: OpenRepoProject } | { key: string; header: OpenRepoProject })[] = [];
     const added = new Set<string>();
@@ -227,7 +227,7 @@
       return;
     }
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-    const buttons = Array.from(list?.querySelectorAll<HTMLButtonElement>('[role="tab"], [data-project-button]') ?? []);
+    const buttons = Array.from(list?.querySelectorAll<HTMLButtonElement>('[data-tab-id], [data-project-button]') ?? []);
     const at = buttons.indexOf(event.currentTarget as HTMLButtonElement);
     const last = buttons.length - 1;
     const next = event.key === "ArrowLeft" ? (at + last) % buttons.length :
@@ -253,9 +253,8 @@
       <svg class="icon" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
     </button>
   {/if}
-  <div class="list" data-repo-tab-list role="tablist" aria-label="Repository tabs" bind:this={list}
-    class:reordering={!!offsets} class:settling
-    style:--tab-count={shownTabs.length + Number(home)} style:--project-count={projects.length}
+  <div class="list" data-repo-tab-list role="toolbar" aria-label="Repository tabs" bind:this={list}
+    class:reordering={!!offsets} class:settling class:grouped={projects.length > 0}
     onfocusout={(event) => { if (!list?.contains(event.relatedTarget as Node | null)) focused = null; }}>
     {#each entries as entry, index (entry.key)}
       {@const offset = dragOffset(entry.key, index, "tab" in entry ? entry.project : entry.header)}
@@ -290,7 +289,7 @@
         class:group-end={project && project.paths.at(-1) === tab.repo.canonicalPath}
         data-strip-item={tab.id} data-strip-path={tab.repo.canonicalPath} data-strip-project={project?.id}
         style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
-        <button class="tab-button" role="tab" aria-selected={selected} aria-controls={`repo-panel-${tab.id}`}
+        <button class="tab-button" aria-current={selected} aria-controls={`repo-panel-${tab.id}`}
           aria-keyshortcuts={shownTabs.length > 1 && number < 9 ? `${mac ? "Meta" : "Control"}+${number + 1}` : undefined}
           tabindex={tab.id === (focused ?? shownId) ? 0 : -1} data-tab-id={tab.id} title={tab.repo.path}
           onpointerdown={(event) => beginTabDrag(event, tab.id, entryIds, {
@@ -332,7 +331,7 @@
     {/each}
     {#if home}
       <div class="item home" class:selected={shownId === "home"} role="presentation">
-        <button class="tab-button" role="tab" aria-selected={shownId === "home"} aria-controls="repo-panel-home"
+        <button class="tab-button" aria-current={shownId === "home"} aria-controls="repo-panel-home"
           tabindex={(focused ?? shownId) === "home" ? 0 : -1} data-tab-id="home" title="Oxbow Home"
           onclick={showHome} onfocus={() => focused = "home"} onkeydown={tabKey}>
           <svg class="icon folder" viewBox="0 0 16 16"><path d={menuIcons.home} /></svg>
@@ -373,7 +372,6 @@
     --track: color-mix(in srgb, var(--accent) 15%, var(--win));
     --tab-box: 256px;
     --tab-overlap: 18px;
-    --tab-pitch: 238px;
     --tab-top: 10px;
     --tab-foot: 12px;
     --tab-bottom-inset: 6px;
@@ -389,7 +387,7 @@
   .list {
     display: flex;
     flex: 0 1 auto;
-    width: calc(var(--tab-count) * var(--tab-pitch) + var(--tab-overlap) + var(--project-count) * 100px);
+    width: max-content;
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
@@ -462,6 +460,7 @@
   }
   .item:hover { z-index: 1; }
   .item.selected { z-index: 2; min-width: 56px; }
+  .grouped .item { min-width: calc(var(--tab-box) / 2); }
   .list.reordering .item {
     transition: transform 200ms ease;
   }

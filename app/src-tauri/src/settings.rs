@@ -58,18 +58,43 @@ pub fn write_text(file: &Path, text: &str) -> Result<(), String> {
 
 /// Write `text` next to `file`, then move it over `file`, so `file` is never left half written.
 pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+    stage_replace(file, text)?.commit()
+}
+
+pub(crate) struct StagedReplace<'a> {
+    file: &'a Path,
+    next: std::path::PathBuf,
+    pending: bool,
+}
+
+pub(crate) fn stage_replace<'a>(file: &'a Path, text: &str) -> std::io::Result<StagedReplace<'a>> {
     std::fs::create_dir_all(file.parent().expect("file has a parent"))?;
     let mut next = file.as_os_str().to_owned();
     next.push(".new");
-    let next = std::path::PathBuf::from(next);
-    if let Err(err) = std::fs::write(&next, text) {
-        let _ = std::fs::remove_file(&next);
-        return Err(err);
+    let replace = StagedReplace {
+        file,
+        next: next.into(),
+        pending: true,
+    };
+    std::fs::write(&replace.next, text)?;
+    Ok(replace)
+}
+
+impl StagedReplace<'_> {
+    pub(crate) fn commit(&mut self) -> std::io::Result<()> {
+        // Replaces `file` on Windows too.
+        std::fs::rename(&self.next, self.file)?;
+        self.pending = false;
+        Ok(())
     }
-    // Replaces `file` on Windows too.
-    std::fs::rename(&next, file).inspect_err(|_| {
-        let _ = std::fs::remove_file(&next);
-    })
+}
+
+impl Drop for StagedReplace<'_> {
+    fn drop(&mut self) {
+        if self.pending {
+            let _ = std::fs::remove_file(&self.next);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -314,7 +314,7 @@ pub(crate) async fn close_repo(
 }
 
 #[tauri::command]
-pub(crate) fn close_repo_tabs(
+pub(crate) async fn close_repo_tabs(
     app: AppHandle,
     window: tauri::WebviewWindow,
     session: State<'_, Session>,
@@ -323,12 +323,12 @@ pub(crate) fn close_repo_tabs(
     previous: Option<u64>,
     project: Option<repo_projects::ProjectChange>,
 ) -> CommandResult<()> {
-    let path = session.close_tabs(window.label(), &closing, active, previous, || {
-        if let Some(project) = &project {
-            repo_projects::change(&app, &session, window.label(), project)?;
-        }
-        Ok(())
-    })?;
+    let path = match &project {
+        Some(project) => repo_projects::with_change(&app, &session, window.label(), project, |commit| {
+            session.close_tabs(window.label(), &closing, active, previous, commit)
+        })?,
+        None => session.close_tabs(window.label(), &closing, active, previous, || Ok(()))?,
+    };
     if let Some(path) = path {
         remember_main(&app, window.label(), &path.display().to_string());
     }

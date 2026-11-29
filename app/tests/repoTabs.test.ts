@@ -16,9 +16,9 @@ const opened = (session: number): RepoTabOpen => ({ kind: "opened", session, rep
 type TabBackend = ConstructorParameters<typeof RepoTabs>[0];
 
 function windowTabs(
-  backend: Omit<TabBackend, "closeBatch" | "publish"> & Partial<Pick<TabBackend, "closeBatch" | "publish">>,
+  backend: Omit<TabBackend, "closeBatch" | "publish" | "updateProjects"> & Partial<Pick<TabBackend, "closeBatch" | "publish" | "updateProjects">>,
   beforeClose = async (_id: number) => true,
-  hooks: Partial<Pick<ConstructorParameters<typeof RepoTabs>[1], "canSwitch" | "switchProblem" | "repoSelected" | "showHome">> = {},
+  hooks: Partial<Pick<ConstructorParameters<typeof RepoTabs>[1], "canSwitch" | "switchProblem" | "repoSelected" | "showHome" | "releaseProject">> = {},
 ) {
   const state = { tabs: [] as readonly ShownTab[], active: null as number | null, highlighted: null as number | null, free: true };
   const errors: unknown[] = [];
@@ -32,6 +32,7 @@ function windowTabs(
   };
   tabs = new RepoTabs({
     publish: async () => {},
+    updateProjects: async () => {},
     closeBatch: async (ids, next, previous) => {
       if (next !== null && next !== previous) await backend.activate(next);
       for (const id of ids) await backend.close(id);
@@ -43,6 +44,7 @@ function windowTabs(
     switchProblem: hooks.switchProblem,
     repoSelected: hooks.repoSelected,
     showHome: hooks.showHome,
+    releaseProject: hooks.releaseProject,
     beforeClose,
     whileClosing: (run) => run(),
     notice: (notice) => notices.push(notice),
@@ -167,7 +169,7 @@ test("reopening a project keeps existing membership and newly opened standalone 
   });
   await tabs.open("/repo/1", from);
   await tabs.putProject({ id: "original", name: "Original", color: "gray", collapsed: false, paths: ["/repo/1"] });
-  assert.equal(await tabs.reopenProject({ id: "saved", name: "Saved", color: "orange", paths: ["/repo/1", "/repo/2", "/repo/3"] }, from), false);
+  assert.equal(await tabs.reopenProject({ id: "saved", name: "Saved", color: "orange", paths: ["/repo/2", "/repo/3"] }, from), false);
   assert.deepEqual(state.tabs.map(tab => tab.id), [1, 2]);
   assert.deepEqual(tabs.projects.map(project => project.id), ["original"]);
   assert.equal(state.active, 1);
@@ -187,6 +189,67 @@ test("a failed project reopen preserves another project's pending member", async
   assert.equal(tabs.projects[0].id, original.id);
   assert.equal(state.tabs.length, 2);
   assert.ok(isPending(state.tabs[1]));
+});
+
+test("a failed project reopen leaves an in-flight tab selection intact", async () => {
+  const { tabs, state, from } = windowTabs({
+    open: async path => path === "/repo/3" ? { kind: "otherWindow", window: "second" } : opened(Number(path)),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+  });
+  await tabs.open("1", from);
+  await tabs.open("2", from);
+  const selecting = tabs.activate(1);
+  const reopening = tabs.reopenProject({ id: "saved", name: "", color: "blue", paths: ["/repo/3"] }, from);
+  assert.equal(await reopening, false);
+  await selecting;
+  assert.equal(state.active, 1);
+});
+
+test("project edits and ordinary closes publish the current catalog membership", async () => {
+  const changes: unknown[] = [];
+  const { tabs, from } = windowTabs({
+    open: async path => opened(Number(path)),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+    updateProjects: async change => { changes.push(change); },
+    closeBatch: async (_ids, _active, _previous, change) => { changes.push(change); },
+  });
+  await tabs.open("1", from);
+  await tabs.open("2", from);
+  const original = { id: "project", name: "Payments", color: "blue", paths: ["/repo/1"] } as const;
+  await tabs.putProject({ ...original, paths: [...original.paths], collapsed: false });
+  await tabs.editProject("project", { name: "Billing", color: "orange" });
+  await tabs.moveIntoProject("/repo/2", "project", null);
+  await tabs.close(2);
+  await tabs.close(1);
+  const edited = { ...original, name: "Billing", color: "orange" };
+  assert.deepEqual(changes, [
+    { kind: "update", projects: [original], removed: [] },
+    { kind: "update", projects: [edited], removed: [] },
+    { kind: "update", projects: [{ ...edited, paths: ["/repo/1", "/repo/2"] }], removed: [] },
+    { kind: "update", projects: [edited], removed: [] },
+    { kind: "update", projects: [], removed: ["project"] },
+  ]);
+});
+
+test("a restored group releases its claim when its only tab is in another window", async () => {
+  const released: string[] = [];
+  const { tabs, state, from } = windowTabs({
+    open: async () => ({ kind: "otherWindow", window: "second" }),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+    updateProjects: async () => { assert.fail("The saved project must remain intact"); },
+  }, undefined, { releaseProject: id => released.push(id) });
+  await tabs.restore({ paths: ["/repo/1"], active: "/repo/1",
+    projects: [{ id: "project", name: "Billing", color: "blue", paths: ["/repo/1"], collapsed: false }],
+  }, path => tabs.open(path, from));
+  assert.deepEqual(state.tabs, []);
+  assert.deepEqual(tabs.projects, []);
+  assert.deepEqual(released, ["project"]);
 });
 
 test("collapse tries another visible repository when the nearest restored repository fails to open", async () => {

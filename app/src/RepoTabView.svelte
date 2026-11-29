@@ -39,7 +39,7 @@
 
 <div class="repo-tab-view" class:active hidden={!active} inert={!active || blocked}
   id={tab ? `repo-panel-${tab.id}` : homePanel ? "repo-panel-home" : undefined}
-  role={tab || homePanel ? "tabpanel" : undefined} aria-label={tab?.repo.name ?? (homePanel ? "Oxbow Home" : undefined)}>
+  role={tab || homePanel ? "region" : undefined} aria-label={tab?.repo.name ?? (homePanel ? "Oxbow Home" : undefined)}>
   <App bind:this={screen} openedTab={tab ?? undefined} {launched} {openPath} {closeTab} {lostTab} {tabStrip} {showHome} {stepRepoTab} {jumpRepoTab} bind:sideHidden />
   <WordPopover />
 </div>

@@ -15,7 +15,7 @@
   import { projectForPath, visibleRepoTabs, type OpenRepoProject } from "./lib/repoProjects";
   import { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
   import { prefs } from "./lib/prefs.svelte";
-  import { DIALOG_IN_THE_WAY, isPending, readTabLayout, removeSavedWorktree, RepoTabs, saveTabLayout, type OpenFrom, type ShownTab } from "./lib/repoTabs";
+  import { DIALOG_IN_THE_WAY, isPending, readTabLayout, removeSavedWorktree, RepoTabs, saveTabLayout, type OpenFrom, type ShownTab, type TabLayout } from "./lib/repoTabs";
   import { settleReviewSaves } from "./lib/reviewSaves";
   import { REPOSITORY_TAB_TAGS_GROUP } from "./lib/settingsNavigation";
   import { mac, type ShortcutId } from "./lib/shortcuts";
@@ -102,6 +102,7 @@
     publish: (id) => apiForSession(id).activateRepoTab(true),
     close: (id) => apiForSession(id).closeRepo(true),
     closeBatch: (ids, active, previous, project) => api.closeRepoTabs(ids, active, previous, project),
+    updateProjects: api.updateRepoProjects,
   }, {
     show(next, active, highlighted, nextProjects) {
       if (main && launched && tabsEnabled && (active !== activeId || next.length !== tabs.length
@@ -117,7 +118,8 @@
       if (showingHome) home = "open";
     },
     showHome() { home = "selected"; },
-    projectEmptied(id) { void api.deleteRepoProject(id).catch(report); },
+    releaseProject(id) { void api.releaseRepoProject(id).catch(report); },
+    restoreProjects: reclaimProjects,
     restored: {
       live: () => true,
       trust: askOpenTrust,
@@ -250,16 +252,34 @@
     else await api.deleteRepoProject(project.id);
   }
 
-  async function reclaimProjects(restoring: readonly OpenRepoProject[]) {
+  async function reclaimProjects(layout: TabLayout): Promise<TabLayout> {
+    if (!layout.projects?.length) return layout;
     const claimed: OpenRepoProject[] = [];
-    for (const project of restoring) {
+    const paths = new Set(layout.paths);
+    const canonical = new Set(layout.paths.map(path => layout.canonicalPaths?.[path] ?? path));
+    for (const project of layout.projects) {
       try {
-        if ((await api.claimRepoProject(project.id, false)).owned) claimed.push(project);
+        const claim = await api.claimRepoProject(project.id, false, layout.catalogProjects);
+        if (!claim.owned) continue;
+        const restored = { ...(claim.project ?? project), collapsed: project.collapsed };
+        claimed.push(restored);
+        for (const path of restored.paths) {
+          if (!canonical.has(path)) paths.add(path);
+        }
       } catch (error) {
         report(error);
       }
     }
-    return claimed;
+    if (!layout.catalogProjects && claimed.length) {
+      try {
+        const projects = claimed.map(({ collapsed: _collapsed, ...project }) => project);
+        await api.updateRepoProjects({ kind: "update", projects, removed: [] });
+      } catch (error) {
+        await Promise.all(claimed.map(project => api.releaseRepoProject(project.id).catch(report)));
+        throw error;
+      }
+    }
+    return { ...layout, paths: [...paths], projects: claimed, catalogProjects: true };
   }
 
   function projectMenuEntries(): MenuEntry[] {
@@ -311,7 +331,7 @@
     if (!canSwitch()) return;
     home = "selected";
     manager.selectHome();
-    void tick().then(() => document.querySelector<HTMLButtonElement>('[data-tab-id="home"][aria-selected="true"]')?.focus());
+    void tick().then(() => document.querySelector<HTMLButtonElement>('[data-tab-id="home"][aria-current="true"]')?.focus());
   }
   async function closeHome() {
     if (!canSwitch()) return;
@@ -421,11 +441,8 @@
         const enabling = payload.enabled && !tabsEnabled;
         tabsEnabled = payload.enabled;
         if (!tabsEnabled) home = "closed";
-        void manager.setMode(tabsEnabled, payload.closed).then(async () => {
-          if (!enabling || !tabsEnabled) return;
-          const claimed = new Set((await reclaimProjects(manager.projects)).map(project => project.id));
-          for (const project of manager.projects) if (!claimed.has(project.id)) await manager.ungroupProject(project.id);
-          if (main && launched) saveTabLayout(tabs, manager.layoutActive, undefined, manager.projects);
+        void manager.setMode(tabsEnabled, payload.closed).then(() => {
+          if (enabling && tabsEnabled && main && launched) saveTabLayout(tabs, manager.layoutActive, undefined, manager.projects);
         }).catch(report);
       }),
     ];
@@ -443,9 +460,9 @@
       void refreshProjects().catch(report);
       const layout = restoreTabs ? readTabLayout() : null;
       if (layout && tabsEnabled) {
+        const restored = await reclaimProjects(layout);
         restoringLayout = true;
-        if (layout.projects) layout.projects = await reclaimProjects(layout.projects);
-        await manager.restore(layout, (folder) => openSaved(folder, true), explicit ? path : null);
+        await manager.restore(restored, (folder) => openSaved(folder, true), explicit ? path : null);
       } else {
         const folder = path ?? layout?.active ?? layout?.paths.at(-1);
         if (folder) await openRepository(folder);

@@ -21,6 +21,7 @@ use crate::{CommandResult, turns};
 pub(crate) struct Session {
     pub(crate) repositories: Mutex<Repositories>,
     pub(crate) projects: Mutex<crate::repo_projects::Catalog>,
+    pub(crate) project_writes: Mutex<()>,
     pub(crate) restored_startup_argument: AtomicBool,
     pub(crate) opening: tokio::sync::Mutex<()>,
     pub(crate) repo_topology: tokio::sync::RwLock<()>,

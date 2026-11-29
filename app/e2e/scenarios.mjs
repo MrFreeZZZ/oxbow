@@ -91,7 +91,7 @@ export const SCENARIOS = [
             return y + height / 2;
           };
           const menu = strip.querySelector('[aria-label="Repository menu"]');
-          const tab = strip.querySelector('[role="tab"][aria-selected="true"]');
+          const tab = strip.querySelector('[data-tab-id][aria-current="true"]');
           const closeIcon = tab.parentElement.querySelector(".close .icon");
           const { width, height } = position(closeIcon);
           return {
@@ -177,8 +177,8 @@ export const SCENARIOS = [
         await window.__TAURI_INTERNALS__.invoke("set_setting", { key: "oxbow.windows.repositoryTabs", value: true });
         const list = await page.until(() => document.querySelector("[data-repo-tab-list]"), "the restored tab strip");
         return {
-          paths: [...list.querySelectorAll('[role="tab"]')].map(tab => tab.title),
-          active: list.querySelector('[role="tab"][aria-selected="true"]')?.title,
+          paths: [...list.querySelectorAll('[data-tab-id]')].map(tab => tab.title),
+          active: list.querySelector('[data-tab-id][aria-current="true"]')?.title,
         };
       });
       assert.deepEqual(restored, layout);

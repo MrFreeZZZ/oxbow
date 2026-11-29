@@ -121,7 +121,8 @@ export interface RepoProject {
   paths: string[];
 }
 
-export type ProjectChange = { kind: "save"; project: RepoProject } | { kind: "delete"; id: string };
+export type ProjectUpdate = { kind: "update"; projects: RepoProject[]; removed: string[] };
+export type ProjectChange = ProjectUpdate | { kind: "save"; project: RepoProject } | { kind: "delete"; id: string };
 
 export type RepoTabOpen =
   | { kind: "opened" | "existing"; session: RepoSessionId; repo: RepoSummary }
@@ -165,6 +166,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   closeRepoTabs: (closing: RepoSessionId[], active: RepoSessionId | null, previous: RepoSessionId | null, project?: ProjectChange) =>
     invoke<void>("close_repo_tabs", { closing, active, previous, project }),
   listRepoProjects: () => invoke<RepoProject[]>("list_repo_projects"),
+  updateRepoProjects: (change: ProjectUpdate) => invoke<void>("update_repo_projects", { change }),
   claimRepoProject: (id: string, focus?: boolean, saved?: boolean) =>
     invoke<{ owned: boolean; project: RepoProject | null }>("claim_repo_project", { id, focus, saved }),
   releaseRepoProject: (id: string) => invoke<void>("release_repo_project", { id }),

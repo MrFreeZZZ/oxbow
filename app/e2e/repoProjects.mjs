@@ -6,7 +6,7 @@ export async function exerciseRepositoryProjects(page, paths) {
   const menuItem = (text) => page.until(() => [...active().querySelectorAll('[role="menuitem"]')]
     .find(button => button.textContent.trim() === text), text);
   const context = (button) => button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  const selected = (path) => tab(path)?.getAttribute("aria-selected") === "true";
+  const selected = (path) => tab(path)?.getAttribute("aria-current") === "true";
   const check = (value, message) => { if (!value) throw new Error(message); };
   const drag = async (source, destination, ready) => {
     const start = source.getBoundingClientRect();
@@ -52,6 +52,14 @@ export async function exerciseRepositoryProjects(page, paths) {
   (await menuItem("Add Tab to Project")).click();
   (await menuItem("Payments")).click();
   await page.until(() => active().querySelectorAll(".project-line").length === 2, "two grouped repositories");
+  const [catalogProject] = await invoke("list_repo_projects");
+  check(catalogProject?.name === "Payments" && catalogProject.color === "blue" &&
+    catalogProject.paths.join("\n") === [paths.b, paths.c].join("\n"), "The catalog does not match the open project");
+  const strip = active().querySelector('[data-repo-tab-list][role="toolbar"]');
+  strip.style.maxWidth = "190px";
+  check(strip.scrollWidth > strip.clientWidth &&
+    tab(paths.c).parentElement.getBoundingClientRect().width >= 127.5, "Narrow grouped tabs did not scroll at their minimum width");
+  strip.style.maxWidth = "";
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: { blue: { label: "Blue", color: "#3159aa" } } });
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.assignments", value: { [paths.b]: "blue" } });
   await page.until(() => getComputedStyle(label()).backgroundColor === "rgb(49, 89, 170)" &&
@@ -99,6 +107,7 @@ export async function exerciseRepositoryProjects(page, paths) {
   (await menuItem("Remove from Project")).click();
   await page.until(() => active().querySelectorAll(".project-line").length === 1, "tab removed from project");
   check(tab(paths.c), "Removed tab should remain open");
+  check((await invoke("list_repo_projects"))[0]?.paths.join("\n") === paths.b, "The catalog still contains the removed tab");
   await drag(tab(paths.c), label, () => selected(paths.c));
   await page.until(() => active().querySelectorAll(".project-line").length === 2, "tab dragged into project");
   await drag(tab(paths.c), () => tab(paths.a), () => selected(paths.c));

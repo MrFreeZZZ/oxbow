@@ -167,6 +167,7 @@ fn main() {
             repos::close_repo,
             repos::close_repo_tabs,
             repo_projects::list_repo_projects,
+            repo_projects::update_repo_projects,
             repo_projects::claim_repo_project,
             repo_projects::release_repo_project,
             repo_projects::delete_repo_project,
