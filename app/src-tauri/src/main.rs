@@ -62,8 +62,12 @@ fn main() {
     let builder = builder.menu(windows::app_menu);
     builder
         .plugin(tauri_plugin_dialog::init())
-        // Restores the window's size and position from the last session.
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // About always opens at its built-in size.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_denylist(&["about"])
+                .build(),
+        )
         .manage(Session::default())
         .manage(user_command_window::CommandWindows::default())
         .manage(commit_summary_window::SummaryWindows::default())
