@@ -772,7 +772,7 @@
   });
   /** The details panel shows Changes, which keeps its own width and Expand. */
   const onChanges = $derived(view === "history" && !showConflicts && !!selectedRow?.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
-  /** What the details panel shows, named in its bar. */
+  /** Only panels without their own toolbar need a separate bar. */
   const panelLabel = $derived(
     pickedSubmodule
       ? "Submodule"
@@ -783,7 +783,7 @@
           : pair
             ? "Two commits"
             : selectedRow
-              ? "Commit"
+              ? null
               : "Details",
   );
 
@@ -2599,7 +2599,7 @@
               </div>
             {/if}
           {/snippet}
-          {#if !onChanges}
+          {#if panelLabel}
             <!-- In line with the graph's column bar: what the panel shows, and the room it takes. -->
             <div class="columns panel-bar">
               <span class="what">{panelLabel}</span>
@@ -2668,6 +2668,8 @@
               />
             {:else if selectedRow}
               <CommitPanel row={selectedRow} childIds={childrenOf.get(selectedRow.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={jump} trunk={history.trunk} localTags={history.localTags} {version}
+                {panelActions}
+                {searchNote}
                 inHead={(id) => ancestors(history!, history!.head.commit).has(id)}
                 onSplit={!operation && headStack.has(selectedRow.id) && selectedRow.parents.length === 1 ? (path) => openSplit(selectedRow!, path) : null}
                 onUnshallow={history.shallow && history.defaultRemote ? () => run(unshallowRequest(history!.defaultRemote!)) : null}

@@ -37,59 +37,64 @@
   const color = $derived(row.graph.color);
 </script>
 
-<div class="chain" style:padding-left="{ARROW_TIP}px" style:gap="{contentGap}px" role="group" aria-label="Commit chain">
-  {#if shapes.length}
-    <svg class="shape" aria-hidden="true" width="100%" height={HEIGHT} viewBox="0 0 {width} {HEIGHT}" preserveAspectRatio="none">
-      {#each shapes as shape, i (blocks[i].kind)}
-        {@const current = blocks[i].kind === "current"}
-        <path
-          d={shape.path}
-          style:fill={current ? tint(color) : "var(--field)"}
-          style:stroke={current ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
-        />
-      {/each}
-    </svg>
-  {/if}
-  {#each blocks as block (block.kind)}
-    <div
-      class="content"
-      class:current={block.kind === "current"}
-      bind:clientWidth={null, (value) => (contentWidths[block.kind] = value ?? 0)}
-    >
-      <span class="ids">
-        {#if block.kind === "current"}
-          <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
-        {:else}
-          {#each block.ids.slice(0, MAX_IDS) as id (id)}
-            {@const target = lookup(id)}
-            <button class="id mono link" disabled={!target} onclick={() => onSelect(id)} title={target ? `${shortId(id)} ${target.summary}` : `${id} is not loaded`}
-              >{shortId(id)}</button
-            >
-          {/each}
-          {#if block.ids.length === 1}
-            {@const summary = lookup(block.ids[0])?.summary}
-            {#if summary}<span class="title" title={summary}>{summary}</span>{/if}
+<div class="chain-viewport">
+  <div class="chain" style:padding-left="{ARROW_TIP}px" style:gap="{contentGap}px" role="group" aria-label="Commit chain">
+    {#if shapes.length}
+      <svg class="shape" aria-hidden="true" width={width} height={HEIGHT} viewBox="0 0 {width} {HEIGHT}" preserveAspectRatio="none">
+        {#each shapes as shape, i (blocks[i].kind)}
+          {@const current = blocks[i].kind === "current"}
+          <path
+            d={shape.path}
+            style:fill={current ? tint(color) : "var(--field)"}
+            style:stroke={current ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
+          />
+        {/each}
+      </svg>
+    {/if}
+    {#each blocks as block (block.kind)}
+      <div
+        class="content"
+        class:current={block.kind === "current"}
+        bind:clientWidth={null, (value) => (contentWidths[block.kind] = value ?? 0)}
+      >
+        <span class="ids">
+          {#if block.kind === "current"}
+            <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
+          {:else}
+            {#each block.ids.slice(0, MAX_IDS) as id (id)}
+              {@const target = lookup(id)}
+              <button class="id mono link" disabled={!target} onclick={() => onSelect(id)} title={target ? `${shortId(id)} ${target.summary}` : `${id} is not loaded`}
+                >{shortId(id)}</button
+              >
+            {/each}
+            {#if block.ids.length === 1}
+              {@const summary = lookup(block.ids[0])?.summary}
+              {#if summary}<span class="title" title={summary}>{summary}</span>{/if}
+            {/if}
+            {#if block.ids.length > MAX_IDS}
+              <span class="more" title={block.ids.slice(MAX_IDS).map((id) => `${shortId(id)} ${lookup(id)?.summary ?? ""}`).join("\n")}
+                >+{block.ids.length - MAX_IDS}</span
+              >
+            {/if}
           {/if}
-          {#if block.ids.length > MAX_IDS}
-            <span class="more" title={block.ids.slice(MAX_IDS).map((id) => `${shortId(id)} ${lookup(id)?.summary ?? ""}`).join("\n")}
-              >+{block.ids.length - MAX_IDS}</span
-            >
-          {/if}
-        {/if}
-      </span>
-      <span class="label">{block.label}</span>
-    </div>
-  {/each}
+        </span>
+        <span class="label">{block.label}</span>
+      </div>
+    {/each}
+  </div>
 </div>
 
 <style>
+  .chain-viewport {
+    max-width: calc(100% + var(--space-1));
+    /* The rounded arrow tip sits inside its SVG box; align its visible edge with the subject. */
+    margin-left: calc(-1 * var(--space-1));
+    overflow-x: auto;
+  }
   .chain {
     position: relative;
     display: flex;
     height: 42px;
-    max-width: calc(100% + var(--space-1));
-    /* The rounded arrow tip sits inside its SVG box; align its visible edge with the subject. */
-    margin-left: calc(-1 * var(--space-1));
   }
   .shape {
     position: absolute;
@@ -110,6 +115,9 @@
     justify-content: center;
     gap: 1px;
     min-width: 72px; /* Keep room for the first SHA when a neighbor's title needs to shrink. */
+  }
+  .content:has(.id + .id) {
+    min-width: max-content; /* A group of SHAs has no title to shorten. */
   }
   .current {
     flex-shrink: 0;

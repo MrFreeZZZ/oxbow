@@ -39,6 +39,8 @@
     foundFiles = [],
     foundText = null,
     banner,
+    panelActions,
+    searchNote,
     version = 0,
     onUnshallow = null,
     inHead = null,
@@ -59,6 +61,8 @@
     foundText?: string | null;
     /** A card above the commit's details, e.g. where a commit from the reflog came from. */
     banner?: Snippet;
+    panelActions?: Snippet;
+    searchNote?: Snippet;
     /** Goes up with each reload of the repository. */
     version?: number;
     /** Fetch Full History, for a commit where a shallow clone stops. */
@@ -355,24 +359,6 @@
   let bodyWidth = $state(0);
   const stacked = $derived(bodyWidth > 0 && bodyWidth < TWO_COLUMNS);
 
-  /** Commit details folded to their heading; kept for every window. */
-  const DETAILS_KEY = "oxbow.commit.detailsShut";
-  let detailsShut = $state(readShut());
-  function readShut(): boolean {
-    try {
-      return localStorage.getItem(DETAILS_KEY) === "true";
-    } catch {
-      return false;
-    }
-  }
-  function toggleDetails() {
-    detailsShut = !detailsShut;
-    try {
-      localStorage.setItem(DETAILS_KEY, String(detailsShut));
-    } catch {
-      // Lasts until the app quits.
-    }
-  }
   function copy(text: string, what: string) {
     navigator.clipboard.writeText(text).then(() => confirm.say(`Copied ${what}.`, "done"), () => {});
   }
@@ -404,12 +390,13 @@
 
 {#if comparing && comparing.commit === row.id}
 <div class="panel">
-  <WorkingCopyPanel commit={row.id} summary={detail?.summary ?? row.summary} file={comparing.file} {color} {version} onClose={() => (comparing = null)} />
+  {@render searchNote?.()}
+  <WorkingCopyPanel commit={row.id} summary={detail?.summary ?? row.summary} file={comparing.file} {color} {version} {panelActions} onClose={() => (comparing = null)} />
 </div>
 {:else}
 <div class="panel">
   {@render banner?.()}
-  <div class="head" class:stacked>
+  <div class="head">
     <div class="head-meta">
       <h1 class="selectable">
         <span class="head-title">{detail?.summary ?? row.summary}</span>
@@ -427,15 +414,50 @@
         {/each}
       </h1>
       <div class="people">
-        <span class="avatar" style:background={person(row.authorEmail)}>{initials(row.authorName)}</span>
-        <span class="who">
-          <span class="author" title={row.authorEmail}>{row.authorName}</span>
-          <span class="date">{detail ? fullDate(detail.author.time, detail.author.offset) : ""}</span>
-        </span>
+        <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
+        <span class="author" title={row.authorEmail}>{row.authorName}</span>
+        {#if detail}
+          <span class="date">· {fullDate(detail.author.time, detail.author.offset)}</span>
+        {/if}
       </div>
+      {#if detail && committed}
+        <div class="date committer" title="{detail.committer.name} <{detail.committer.email}> · {fullDate(detail.committer.time, detail.committer.offset)}">
+          {#if committed.by}Committed by <b>{committed.by}</b> · {committed.when}{:else}Committed {committed.when}{/if}
+        </div>
+      {/if}
     </div>
-    <CommitChain {row} {childIds} {lookup} {onSelect} />
+    <div class="actions">
+      <div class="commit-actions">
+        <button class="button small" onclick={() => copy(row.id, shortId(row.id))} title="Copy SHA {row.id}">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" /></svg>
+          Copy SHA
+        </button>
+        <button class="button primary small summary-button" disabled={detail?.id !== id} onclick={openSummary}>
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={actionIcons.lines} /></svg>
+          Summary
+        </button>
+      </div>
+      {#if panelActions}
+        <div class="panel-actions">{@render panelActions()}</div>
+      {/if}
+    </div>
+    <div class="head-chain">
+      <CommitChain {row} {childIds} {lookup} {onSelect} />
+      {#if row.parents.length > 2}
+        <div class="more-parents">
+          More parents
+          {#each row.parents.slice(2) as parent (parent)}
+            {@const target = lookup(parent)}
+            <button class="parent mono" disabled={!target} onclick={() => onSelect(parent)} title={target ? `${shortId(parent)} ${target.summary}` : `${parent} is not loaded`}>{shortId(parent)}</button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+    {#if detail?.body}
+      <p class="message selectable">{detail.body}</p>
+    {/if}
   </div>
+  {@render searchNote?.()}
 
   <div class="body" class:stacked bind:clientWidth={bodyWidth}>
     <div class="files" bind:this={filesBox} data-history-files aria-label="Changed files" data-steps use:tabStepper={fileTabs(paths, tab, openTab)} style:width={stacked ? null : `${filesWidth(bodyWidth)}px`}>
@@ -505,52 +527,6 @@
           {#if needle && !shownFiles.length}<p class="empty">No files match the filter.</p>{/if}
         {/if}
       </div>
-
-      <!-- The description and who made the commit, as a card in the branch color like «this commit» in
-           the chain: the summary, author and date are over it already. -->
-      <div class="details" style:background={tint(color)} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
-        <div class="details-top">
-          <button class="details-head" aria-expanded={!detailsShut} onclick={toggleDetails} style:color={plate(color)}>
-            <svg class="chevron" class:open={!detailsShut} viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" /></svg>
-            Commit Details
-          </button>
-          <button class="sha mono" onclick={() => copy(row.id, shortId(row.id))} style:background={tint(color, "label")} aria-label="Copy the commit's SHA" title="Copy SHA {row.id}">
-            {shortId(row.id)}
-            <svg class="icon" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" /></svg>
-          </button>
-        </div>
-        {#if !detailsShut}
-          {#if detail?.body}<p class="message selectable">{detail.body}</p>{/if}
-          {#if (detail && detail.parents.length > 1) || committed}
-            {#if detail?.body}<div class="rule" style:background={`color-mix(in srgb, ${lane(color)} 25%, transparent)`}></div>{/if}
-            <div class="facts">
-              {#if detail && detail.parents.length > 1}
-                <div>
-                  <svg class="icon" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="8" r="1.5" /><path d="M4.5 5v6M4.5 5c0 2 2 3 5.5 3" /></svg>
-                  <span class="ellipsis">
-                    Merge of
-                    {#each detail.parents as parent, i (parent)}
-                      {#if i > 0}{i === detail.parents.length - 1 ? " and " : ", "}{/if}
-                      {@const target = lookup(parent)}
-                      <button class="parent mono" disabled={!target} onclick={() => onSelect(parent)} title={target ? `${shortId(parent)} ${target.summary}` : `${parent} is not loaded`}>{shortId(parent)}</button>
-                    {/each}
-                  </span>
-                </div>
-              {/if}
-              {#if detail && committed}
-                <div title="{detail.committer.name} <{detail.committer.email}> · {fullDate(detail.committer.time, detail.committer.offset)}">
-                  <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5" /><path d="M1.5 8h4M10.5 8h4" /></svg>
-                  <span class="ellipsis">{#if committed.by}Committed by <b>{committed.by}</b> · {committed.when}{:else}Committed {committed.when}{/if}</span>
-                </div>
-              {/if}
-            </div>
-          {/if}
-        {/if}
-        <button class="button primary small summary-button" disabled={detail?.id !== id} onclick={openSummary}>
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={actionIcons.lines} /></svg>
-          Summary
-        </button>
-      </div>
     </div>
 
     {#if !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
@@ -615,26 +591,97 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+    container: commit-panel / inline-size;
   }
-  /* The commit's subject, author and chain sit on the panel itself, with no frame; a hairline parts them from the files. */
   .head {
-    padding: var(--space-4) var(--space-4) var(--space-3);
-    display: flex;
-    flex-wrap: wrap;
+    padding: var(--space-3) var(--space-4);
+    display: grid;
+    grid-template: "meta chain message actions" / fit-content(35%) minmax(min-content, max-content) minmax(0, 1fr) max-content;
     align-items: center;
-    gap: var(--space-3) var(--space-6);
+    gap: var(--space-2) var(--space-4);
     border-bottom: 1px solid var(--sep);
   }
-  .head.stacked {
-    flex-direction: column;
-    align-items: flex-start;
+  .head:has(.message) {
+    grid-template-columns: fit-content(35%) minmax(min-content, max-content) minmax(120px, 1fr) max-content;
   }
   .head-meta {
+    grid-area: meta;
     min-width: 0;
-    max-width: 100%;
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
+    gap: var(--space-1);
+  }
+  .head-chain {
+    grid-area: chain;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-1);
+  }
+  .actions {
+    grid-area: actions;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .actions, .commit-actions, .panel-actions {
+    display: flex;
+    justify-self: end;
+  }
+  .commit-actions {
+    gap: var(--space-1);
+  }
+  .panel-actions {
+    align-items: center;
+    gap: 2px;
+    padding-inline-start: var(--space-2);
+    border-inline-start: 1px solid var(--sep);
+  }
+  .message {
+    grid-area: message;
+    margin: 0;
+    color: var(--text2);
+    font-size: var(--text-small);
+    line-height: 1.4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  @container commit-panel (width < 900px) {
+    .head, .head:has(.message) {
+      grid-template: "meta actions" "chain message" / minmax(0, 1fr) max-content;
+    }
+    .message {
+      max-width: 190px;
+    }
+  }
+  @container commit-panel (width < 600px) {
+    .head, .head:has(.message) {
+      grid-template-areas: "meta actions" "chain chain";
+    }
+    .message {
+      grid-area: auto / 1 / auto / -1;
+      max-width: none;
+    }
+  }
+  @container commit-panel (width < 460px) {
+    .head:has(.panel-actions) {
+      grid-template-areas: "meta panel-tools" "commit-tools commit-tools" "chain chain";
+    }
+    .actions:has(.panel-actions) {
+      display: contents;
+    }
+    .commit-actions {
+      grid-area: commit-tools;
+    }
+    .panel-actions {
+      grid-area: panel-tools;
+      padding-inline-start: 0;
+      border-inline-start: 0;
+    }
   }
   .branch {
     display: inline-flex;
@@ -684,34 +731,46 @@
   .people {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 0 6px;
     flex-wrap: wrap;
+    font-size: var(--text-caption);
+    overflow-wrap: anywhere;
   }
   .avatar {
-    width: 30px;
-    height: 30px;
+    width: 20px;
+    height: 20px;
     border-radius: var(--radius-pill);
     color: #fff;
     display: flex;
     align-items: center;
     justify-content: center;
     font-weight: 600;
-    font-size: var(--text-small);
+    font-size: 9px;
     flex-shrink: 0;
-  }
-  .who {
-    flex-grow: 1;
-    display: flex;
-    flex-direction: column;
-    line-height: 1.25;
-    min-width: 140px;
   }
   .author {
     font-weight: 600;
   }
-  .date {
+  .date, .more-parents {
     font-size: var(--text-caption);
     color: var(--text2);
+  }
+  .committer {
+    overflow-wrap: anywhere;
+  }
+  .more-parents {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 6px;
+  }
+  .parent {
+    color: var(--accent-ink);
+  }
+  .parent:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+  .parent:disabled {
+    color: inherit;
   }
 
   /* The files beside their diff; in a narrow panel, over it, scrolling as one with the details. */
@@ -875,108 +934,6 @@
   }
   .dir {
     color: var(--text2);
-  }
-
-  /* Commit Details, at the bottom of the files. */
-  .details {
-    flex-shrink: 0;
-    margin: var(--space-2) var(--space-3) var(--space-3);
-    padding: 10px 12px 12px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-m);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    font-size: var(--text-small);
-  }
-  .details-top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-  .details-head {
-    flex-grow: 1;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--text-caption);
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    text-align: left;
-  }
-  /* The short SHA, copied whole on a click. */
-  .sha {
-    height: 22px;
-    padding: 0 8px;
-    border-radius: var(--radius-s);
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    margin-inline-start: auto;
-    font-size: var(--text-caption);
-    color: var(--text);
-  }
-  .sha .icon {
-    width: 12px;
-    height: 12px;
-    color: var(--text2);
-  }
-  .sha:hover {
-    box-shadow: inset 0 0 0 100px var(--hover-wash);
-  }
-  .message {
-    margin: 0;
-    line-height: 1.45;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    max-height: 160px;
-    overflow-y: auto;
-  }
-  .rule {
-    height: 1px;
-    flex-shrink: 0;
-  }
-  .facts {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    color: var(--text2);
-    line-height: 1.4;
-  }
-  .facts > div {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .facts .icon {
-    width: 13px;
-    height: 13px;
-    flex-shrink: 0;
-  }
-  .facts b {
-    font-weight: 500;
-    color: var(--text);
-  }
-  .facts .ellipsis {
-    min-width: 0;
-  }
-  .parent {
-    font-size: var(--text-caption);
-    color: var(--accent-ink);
-  }
-  .parent:hover:not(:disabled) {
-    text-decoration: underline;
-  }
-  .parent:disabled {
-    color: inherit;
-  }
-  .summary-button {
-    align-self: flex-end;
   }
 
   /* Over the diff: how many files, and how the diff is drawn. */
