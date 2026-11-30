@@ -2284,6 +2284,23 @@
         </div>
         <div class="trail" data-tauri-drag-region>
           {#if error && !updateInMore}<span class="error" role="alert">{error}</span>{/if}
+          {#if showStatusLine}
+            <StatusLine
+              {history}
+              compact={narrow || (!tabStrip && !!updates.actionLabel)}
+              counts={worktreeCounts?.reading === history.snapshot ? worktreeCounts.counts : null}
+              {reads}
+              onRetry={retryRead}
+              color={headColor}
+              onChanges={showChanges}
+              onPush={() => sync("push")}
+              onPull={(mode) => sync("pull", mode)}
+              onFetch={() => sync("fetch")}
+              onTheirs={(upstream) => openCompare(compareRef("local", history!.head.branch!), compareRef("remote", upstream), "split")}
+              onPublish={publishToGitHub}
+              onPublishGitLab={labSignedIn ? publishToGitLab : null}
+            />
+          {/if}
           {#if history.remotes.length && remoteCtx}
             <SyncButtons
               {history}
@@ -2387,20 +2404,6 @@
         />
       {/if}
       {#if showStatusLine}
-        <StatusLine
-          {history}
-          counts={worktreeCounts?.reading === history.snapshot ? worktreeCounts.counts : null}
-          {reads}
-          onRetry={retryRead}
-          color={headColor}
-          onChanges={showChanges}
-          onPush={() => sync("push")}
-          onPull={(mode) => sync("pull", mode)}
-          onFetch={() => sync("fetch")}
-          onTheirs={(upstream) => openCompare(compareRef("local", history!.head.branch!), compareRef("remote", upstream), "split")}
-          onPublish={publishToGitHub}
-          onPublishGitLab={labSignedIn ? publishToGitLab : null}
-        />
         {@const t = history.tracking}
         {@const tip = ([t && t.behind > 0 && "fetchedOnly", t && t.ahead > 0 && !t.rewritten && "localCommits"] as const).find((id) => id && tips.shows(id))}
         {#if tip}<TipCard id={tip} wide />{/if}
@@ -2953,6 +2956,7 @@
      toolbar. In a narrow window the buttons on the right keep their size, and the title and then
      the search give way, rather than anything covering a button. */
   header {
+    position: relative;
     height: 56px;
     display: flex;
     align-items: center;

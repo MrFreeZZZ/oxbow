@@ -520,9 +520,15 @@ export const SCENARIOS = [
       write(r, "src/f1.txt", "changed\n");
       const app = await ctx.start(r);
       await shows(app, "1 changed");
+      await app.js(async (page) => {
+        const status = await page.until(() => page.all('header .trail button[aria-label="1 file"]')[0], "the History toolbar status");
+        status.click();
+        await page.until(() => page.all('[role="dialog"][aria-label="Where your work is"]')[0], "the status card");
+        status.click();
+      });
       fs.writeFileSync(path.join(r, ".git", "index"), "not an index");
       await app.keys("F5");
-      await shows(app, "Changes unknown");
+      await app.js((page) => page.until(() => !!page.all('header .trail button[aria-label^="Changes unknown"]')[0], "unknown worktree status"));
       assert.doesNotMatch(await screen(app), /No changes/);
       fs.rmSync(path.join(r, ".git", "index"));
       git(r, "reset", "-q");

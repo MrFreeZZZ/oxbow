@@ -1,10 +1,7 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
-  // Under the toolbar of History: where the work is, in one line. A click opens the card with the four
-  // places a change passes through: the working folder, the staging area, the local branch and
-  // the server, with when each remote was last fetched. The ahead and behind counts are only
-  // as fresh as that fetch, so the line always says how old they are.
+  import { menuIcons } from "./Menu.svelte";
 
   import type { History, ReadPart } from "./types";
   import { failureShort } from "./activity.svelte";
@@ -18,6 +15,7 @@
 
   let {
     history,
+    compact,
     counts = null,
     reads,
     onRetry,
@@ -31,6 +29,7 @@
     onPublishGitLab = null,
   }: {
     history: History;
+    compact: boolean;
     /** The detailed breakdown, including changelists, when read by the Changes panel. */
     counts?: WorktreeCounts | null;
     /** How well each part besides the commits was read; null before the first read. */
@@ -54,6 +53,7 @@
   } = $props();
 
   let open = $state(false);
+  let trigger: HTMLButtonElement;
   // The relative times move on while the window stays open.
   let now = $state(Date.now() / 1000);
   $effect(() => {
@@ -95,7 +95,7 @@
   }
   const exact = (time: number | null) => (time === null ? "No fetch from this clone yet" : `Last fetch: ${new Date(time * 1000).toLocaleString()}`);
 
-  /** The parts of the line after the branch name. */
+  /** The worktree counts and upstream status shown in the card. */
   const parts = $derived.by(() => {
     const out: { text: string; warn?: boolean; title?: string }[] = [];
     if (unknown) out.push({ text: "Changes unknown", warn: true, title: errorLine(reads?.changes.error ?? null) });
@@ -120,6 +120,23 @@
     return out;
   });
 
+  const fetchStatus = $derived(remote
+    ? activity.running ? "Fetching…" : activity.problem?.failure
+      ? `Fetch failed · ${failureShort(activity.problem.failure)}`
+      : checkedText(remote, checked)
+    : null);
+  const warning = $derived(
+    parts.slice(1).find((part) => part.warn)?.text ??
+    (remote && !activity.running && (activity.problem?.failure || stale) ? fetchStatus : null),
+  );
+  const label = $derived(parts[0].text);
+  const description = $derived([...parts.map((part) => part.text), fetchStatus].filter(Boolean).join(" · "));
+
+  function close() {
+    open = false;
+    trigger.focus();
+  }
+
   /** Close the card, then act. */
   const then = (action: () => void) => () => {
     open = false;
@@ -127,35 +144,31 @@
   };
 </script>
 
-<div class="status">
-  <button class="line" class:open onclick={() => (open = !open)} aria-expanded={open} aria-haspopup="dialog">
-    <span class="branch" style:color={plate(color)}><span class="dot" style:background={lane(color)}></span>{branch}</span>
-    {#each parts as part, i (i)}
-      <span class="sep">·</span><span class:warn={part.warn} title={part.title}>{part.text}</span>
-    {/each}
-    <span class="grow"></span>
-    {#if remote}
-      {#if activity.running}
-        <span class="when">Fetching…</span>
-      {:else if activity.problem?.failure}
-        <span class="when warn">Fetch failed · {failureShort(activity.problem.failure)}</span>
-      {:else}
-        <span class="when" class:warn={stale} title={exact(checked)}>
-          <svg class="clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></svg>
-          {checkedText(remote, checked)}
-        </span>
-      {/if}
+  <button class="toolbar-control toolbar-picker status" class:open bind:this={trigger}
+    onclick={() => (open = !open)} aria-expanded={open} aria-haspopup="dialog"
+    aria-label={warning ? `${label} · ${warning}` : label} title={description}>
+    {#if parts[0].warn || warning}
+      <svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8zM8 6.4v3M8 11.2v.1" /></svg>
+    {:else if compact}
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.patch} /></svg>
     {/if}
-    <svg class="chev" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+    {#if !compact}{label}{:else if !unknown && changes?.files}{changes.files}{/if}
+    <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
   </button>
 
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="catcher" onclick={() => (open = false)}></div>
-    <div class="card" role="dialog" use:popoverEscape={() => (open = false)} aria-label="Where your work is">
+    <div class="catcher" onclick={close}></div>
+    <div class="card" role="dialog" use:popoverEscape={close} aria-label="Where your work is">
       <div class="head">
         <span class="h">Where your work is</span>
         <span class="hint">{noTracking ? `Oxbow couldn’t read where ${branch} pushes and pulls` : upstream ? `${branch} tracks ${upstream}` : remote && history.head.commit ? `${branch} is not on ${remote} yet` : `${branch} is only on this computer`}</span>
+      </div>
+      <div class="summary">
+        {#each parts as part, i (i)}
+          {#if i}<span aria-hidden="true">·</span>{/if}
+          <span class:warn={part.warn} title={part.title}>{part.text}</span>
+        {/each}
       </div>
       <div class="flow">
         <div class="place">
@@ -291,57 +304,16 @@
       </div>
     </div>
   {/if}
-</div>
 
 <style>
   .status {
-    position: relative;
-    margin: 0;
-    flex-shrink: 0;
-  }
-  .line {
-    width: 100%;
-    height: 30px;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 0 14px 0 16px;
     color: var(--text2);
     font-size: var(--text-small);
     white-space: nowrap;
-    overflow: hidden;
-    text-align: left;
   }
-  .line:hover,
-  .line.open {
-    background: var(--field);
-  }
-  .branch {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-weight: 600;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-  .sep {
-    opacity: 0.6;
-  }
-  .grow {
-    flex-grow: 1;
-  }
-  .when {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    flex-shrink: 0;
+  .status.open {
+    position: relative;
+    z-index: 20;
   }
   .warn {
     color: var(--orange);
@@ -372,11 +344,13 @@
   }
   .card {
     position: absolute;
-    left: 0;
-    top: 36px;
+    right: var(--space-3);
+    top: 100%;
     z-index: 20;
     width: 760px;
-    max-width: 100%;
+    max-width: calc(100% - 2 * var(--space-3));
+    max-height: calc(100vh - 100px);
+    overflow: auto;
     padding: 16px 14px 10px;
     border-radius: var(--radius-sheet);
     background: var(--sheet);
@@ -395,6 +369,15 @@
     justify-content: space-between;
     gap: 12px;
     padding: 0 4px;
+  }
+  .summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+    padding: 0 var(--space-1);
+    font-size: var(--text-small);
+    color: var(--text2);
+    overflow-wrap: anywhere;
   }
   .h {
     font-size: var(--text-heading);
