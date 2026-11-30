@@ -40,6 +40,15 @@
   let launched = $state(false);
   const main = getCurrentWindow().label === "main";
   let sideHidden = $state(false);
+  let folderEditorName = $state<string | null>();
+  $effect(() => {
+    if (!prefs.get("oxbow.windows.showOpenInEditor")) return;
+    let current = true;
+    void api.folderEditorName(prefs.get("oxbow.openIn.editor")).catch(() => null).then((name) => {
+      if (current) folderEditorName = name;
+    });
+    return () => { current = false; };
+  });
   const screens = new Map<RepoSessionId | null, { screen: App; scope: RepoScope }>();
   function register(scope: RepoScope, screen: App) {
     screens.set(scope.id, { screen, scope });
@@ -489,14 +498,14 @@
   {/if}
 {/snippet}
 
-<RepoTabView {register} tab={null} active={showingHome || activeId === null} homePanel={home !== "closed"} {blocked} bind:sideHidden
+<RepoTabView {register} tab={null} active={showingHome || activeId === null} homePanel={home !== "closed"} {blocked} {folderEditorName} bind:sideHidden
   {launched} tabStrip={tabsEnabled && launched && (showingHome || (activeId === null && (tabs.length > 0 || home !== "closed" || savedProjects.length))) ? tabStrip : undefined}
   stepRepoTab={tabsEnabled && (showingHome ? visibleTabs.length > 0 : visibleTabs.length > 1) ? stepTab : undefined}
   jumpRepoTab={showingHome && visibleTabs.length > 1 ? jumpTab : undefined}
   {openPath} />
 {#each tabs as tab (tab.id)}
   {#if !isPending(tab)}
-    <RepoTabView {register} {tab} active={!showingHome && activeId === tab.id} {blocked} {launched} bind:sideHidden
+    <RepoTabView {register} {tab} active={!showingHome && activeId === tab.id} {blocked} {launched} {folderEditorName} bind:sideHidden
       tabStrip={tabsEnabled && !showingHome && activeId === tab.id ? tabStrip : undefined}
       showHome={tabsEnabled ? showHome : undefined}
       stepRepoTab={tabsEnabled && visibleTabs.length > 1 ? stepTab : undefined}

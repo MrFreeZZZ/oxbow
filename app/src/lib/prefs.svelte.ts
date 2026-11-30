@@ -25,6 +25,7 @@ export const defaults = {
   "oxbow.history.rowStyle": "twoLines" as "twoLines" | "compact",
   "oxbow.startup.reopenRepository": true,
   "oxbow.windows.repositoryTabs": true,
+  "oxbow.windows.showOpenInEditor": false,
   [TAB_TAG_COLOR_KEY]: {} as Partial<Record<RepositoryTabTagId, string>>,
   [TAB_TAG_STYLE_KEY]: {} as Partial<Record<RepositoryTabTagId, TabTagStyle>>,
   [TAB_TAG_ASSIGNMENT_KEY]: {} as Partial<Record<string, RepositoryTabTagId>>,

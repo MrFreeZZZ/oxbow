@@ -412,6 +412,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   pullSetup: () => invoke<PullSetup>("pull_setup"),
   workingFileStatuses: (paths: string[]) => invoke<WorkingFileStatus[]>("working_file_statuses", { paths }),
   openWorkingFile: (path: string, line: number | null) => invoke<void>("open_working_file", { path, line }),
+  folderEditorName: (preferred: string) => invoke<string | null>("folder_editor_name", { preferred }),
+  openRepositoryInEditor: () => invoke<void>("open_repository_in_editor"),
   revealFile: (path: string) => invoke<void>("reveal_file", { path }),
   /** Quick Look on macOS, the default app elsewhere. */
   quickLook: (path: string) => invoke<void>("quick_look", { path }),

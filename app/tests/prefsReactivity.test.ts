@@ -72,6 +72,15 @@ const Prefs = Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer",
 );
 const prefs = new Prefs();
 await prefs.reload();
+
+const editorButtonKey = "oxbow.windows.showOpenInEditor";
+assert.equal(defaults[editorButtonKey], false, "the editor button is opt-in");
+assert.equal(await prefs.set(editorButtonKey, true), true);
+assert.equal(stored[editorButtonKey], true);
+assert.equal(await prefs.reset(editorButtonKey), true);
+assert.equal(prefs.get(editorButtonKey), false);
+assert.equal(Object.hasOwn(stored, editorButtonKey), false);
+
 // Opening the JSON editor right after the tab toggle must wait for its disk write.
 const tabKey = "oxbow.windows.repositoryTabs";
 const tabsGate = Promise.withResolvers<void>();

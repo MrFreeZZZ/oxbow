@@ -58,9 +58,12 @@ export const generalSection: Section = {
     },
     {
       title: "Windows",
-      rows: [prefRow("oxbow.windows.repositoryTabs", "Show repository tabs", "switch", {
-        off: () => prefs.pending("oxbow.windows.repositoryTabs"),
-      })],
+      rows: [
+        prefRow("oxbow.windows.repositoryTabs", "Show repository tabs", "switch", {
+          off: () => prefs.pending("oxbow.windows.repositoryTabs"),
+        }),
+        prefRow("oxbow.windows.showOpenInEditor", "Show Open in Editor button", "switch"),
+      ],
     },
     {
       title: "Updates",

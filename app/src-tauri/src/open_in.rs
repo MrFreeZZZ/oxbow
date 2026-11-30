@@ -226,11 +226,31 @@ pub fn editors() -> Vec<App> {
         .collect()
 }
 
-pub fn default_editor_id(editors: &[App]) -> Option<&'static str> {
+pub fn default_editor_id<'a>(editors: impl IntoIterator<Item = &'a App>) -> Option<&'static str> {
     editors
-        .iter()
+        .into_iter()
         .find(|app| !cfg!(target_os = "macos") || app.id != "vim")
         .map(|app| app.id)
+}
+
+fn default_folder_editor_id(editors: &[App]) -> Option<&'static str> {
+    default_editor_id(editors.iter().filter(|app| supports_editor_folder(app.id)))
+}
+
+pub fn selected_editor(preferred: Option<&str>) -> Option<&str> {
+    preferred
+        .filter(|id| !id.is_empty())
+        .or_else(|| default_editor_id(&editors()))
+}
+
+pub fn selected_folder_editor(preferred: Option<&str>) -> Option<&str> {
+    preferred
+        .filter(|id| !id.is_empty())
+        .or_else(|| default_folder_editor_id(&editors()))
+}
+
+pub fn editor_name(id: &str) -> Option<&'static str> {
+    EDITORS.iter().find(|app| app.id == id).map(|app| app.name)
 }
 
 pub fn terminals() -> Vec<App> {
@@ -386,11 +406,46 @@ pub(crate) fn inspect_working_file(root: &Path, path: &str) -> Result<(PathBuf, 
 
 /// Open `path` in the editor, at `line` when the editor can.
 pub fn open_file(editor: &str, path: &Path, line: Option<u32>, terminal: Option<&str>) -> Result<(), String> {
+    launch_editor(editor, &file_args(editor, path, line), terminal)
+}
+
+pub fn open_editor_folder(editor: &str, folder: &Path, terminal: Option<&str>) -> Result<(), String> {
+    if !folder.is_dir() {
+        return Err("The repository folder is missing or inaccessible.".into());
+    }
+    launch_editor(editor, &editor_folder_args(editor, folder)?, terminal)
+}
+
+fn editor_folder_args(editor: &str, folder: &Path) -> Result<Vec<OsString>, String> {
+    if !supports_editor_folder(editor) {
+        return Err(format!(
+            "Oxbow cannot open a repository folder in {}. Choose another editor in Settings › External Tools.",
+            editor_name(editor).unwrap_or(editor)
+        ));
+    }
+    let folder = folder.as_os_str().to_owned();
+    match editor {
+        // The workspace flag is ignored by an already running single instance.
+        "notepad++" => Ok(vec![
+            "-multiInst".into(),
+            "-nosession".into(),
+            "-openFoldersAsWorkspace".into(),
+            folder,
+        ]),
+        _ => Ok(vec![folder]),
+    }
+}
+
+fn supports_editor_folder(editor: &str) -> bool {
+    // These integrations can open files; a folder needs a project or workspace launch path of its own.
+    !matches!(editor, "xcode" | "eclipse" | "visualstudio")
+}
+
+fn launch_editor(editor: &str, args: &[OsString], terminal: Option<&str>) -> Result<(), String> {
     let tool =
         editor_command(editor, &EditorDiscovery::default()).ok_or_else(|| format!("{editor} is not installed"))?;
-    let args = file_args(editor, path, line);
     if terminal_editor(editor) {
-        return open_terminal_editor(&tool, &args, terminal);
+        return open_terminal_editor(&tool, args, terminal);
     }
     #[cfg(target_os = "macos")]
     let mut command = if jetbrains(editor).is_some() || editor == "android-studio" {
@@ -883,6 +938,52 @@ mod tests {
         let output = Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, raw);
+    }
+
+    #[test]
+    fn the_default_folder_editor_skips_editors_with_file_only_launchers() {
+        let file_only = [
+            App {
+                id: "xcode",
+                name: "Xcode",
+            },
+            App {
+                id: "eclipse",
+                name: "Eclipse",
+            },
+            App {
+                id: "visualstudio",
+                name: "Visual Studio",
+            },
+        ];
+        assert_eq!(default_editor_id(&file_only), Some("xcode"));
+        assert_eq!(default_folder_editor_id(&file_only), None);
+        let mut installed = file_only.to_vec();
+        installed.push(App {
+            id: "cursor",
+            name: "Cursor",
+        });
+        assert_eq!(default_folder_editor_id(&installed), Some("cursor"));
+    }
+
+    #[test]
+    fn folder_launch_passes_the_checkout_as_one_argument_without_file_flags() {
+        let checkout = Path::new("/projects/linked worktree");
+        for editor in ["vscode", "cursor", "pycharm", "neovim"] {
+            assert_eq!(editor_folder_args(editor, checkout).unwrap(), [checkout.as_os_str()]);
+        }
+        assert_eq!(
+            editor_folder_args("notepad++", checkout).unwrap(),
+            [
+                OsStr::new("-multiInst"),
+                OsStr::new("-nosession"),
+                OsStr::new("-openFoldersAsWorkspace"),
+                checkout.as_os_str(),
+            ]
+        );
+        for editor in ["xcode", "eclipse", "visualstudio"] {
+            assert!(editor_folder_args(editor, checkout).is_err(), "{editor}");
+        }
     }
 
     #[test]
