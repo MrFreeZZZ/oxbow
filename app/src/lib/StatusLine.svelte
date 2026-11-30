@@ -1,8 +1,7 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
-  // Under the toolbar of History: where the work is, in one line. "feature/login · 3 changed ·
-  // 1 staged · 2 to push · origin checked 4 min ago". A click opens the card with the four
+  // Under the toolbar of History: where the work is, in one line. A click opens the card with the four
   // places a change passes through: the working folder, the staging area, the local branch and
   // the server, with when each remote was last fetched. The ahead and behind counts are only
   // as fresh as that fetch, so the line always says how old they are.
@@ -12,12 +11,14 @@
   import { PART_NAMES, errorLine, readAgo, troubled, type ReadStates } from "./reads";
   import { lane, plate, relativeTime, tint } from "./format";
   import { isProtected } from "./protect";
+  import { worktreeCountParts, type WorktreeCounts } from "./changesView";
 
   const scope = useRepoScope();
   const { activity } = scope;
 
   let {
     history,
+    counts = null,
     reads,
     onRetry,
     color,
@@ -30,6 +31,8 @@
     onPublishGitLab = null,
   }: {
     history: History;
+    /** The detailed breakdown, including changelists, when read by the Changes panel. */
+    counts?: WorktreeCounts | null;
     /** How well each part besides the commits was read; null before the first read. */
     reads: ReadStates | null;
     /** Read a part again after it failed. */
@@ -96,11 +99,8 @@
   const parts = $derived.by(() => {
     const out: { text: string; warn?: boolean; title?: string }[] = [];
     if (unknown) out.push({ text: "Changes unknown", warn: true, title: errorLine(reads?.changes.error ?? null) });
-    if (changes?.conflicted) out.push({ text: `${changes.conflicted} conflicted`, warn: true });
-    const changed = (changes?.unstaged ?? 0) - (changes?.conflicted ?? 0);
-    if (changed > 0) out.push({ text: `${changed} changed` });
-    if (changes?.staged) out.push({ text: `${changes.staged} staged` });
-    if (!changes) out.push({ text: "No changes" });
+    else if (changes) out.push(...worktreeCountParts(counts ?? { ...changes, unstaged: changes.unstaged - changes.untracked }));
+    else out.push({ text: "No changes" });
     if (!history.head.commit) out.push({ text: "No commits yet" });
     else if (!history.remotes.length) out.push({ text: "Local only" });
     else if (noTracking) out.push({ text: "Upstream unknown", warn: true, title: errorLine(reads?.tracking.error ?? null) });

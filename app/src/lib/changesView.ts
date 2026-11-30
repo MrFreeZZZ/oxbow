@@ -1,7 +1,19 @@
 // What the diff column of Changes shows, and how it follows the files as they are staged,
 // unstaged and committed.
 
-import type { FileChange, Side } from "./types";
+import type { FileChange, Side, WorktreeSummary } from "./types";
+
+export type WorktreeCounts = Omit<WorktreeSummary, "unknown"> & { listed?: number; lists?: number };
+
+export function worktreeCountParts({ files, staged, unstaged, untracked, conflicted, listed, lists }: WorktreeCounts): { text: string; warn?: boolean }[] {
+  if (!files) return [{ text: "No changes" }];
+  const parts: { text: string; warn?: boolean }[] = [{ text: `${files} ${files === 1 ? "file" : "files"}` }];
+  if (conflicted) parts.push({ text: `${conflicted} conflicted`, warn: true });
+  parts.push({ text: `${staged} staged` }, { text: `${unstaged} unstaged` });
+  if (listed) parts.push({ text: `${listed} in ${lists === 1 ? "a changelist" : `${lists} changelists`}` });
+  if (untracked) parts.push({ text: `${untracked} untracked` });
+  return parts;
+}
 
 /** One file on one side of the staging area, several files of one list selected together, or
  *  every file of a side: the unstaged edits, the new files git does not track yet (`untracked`),

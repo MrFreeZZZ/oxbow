@@ -58,7 +58,6 @@
     stageAndNext,
     hunkChip = null,
     onHunkChip,
-    fileCaption = null,
     listTitle = null,
   }: {
     color: number;
@@ -110,8 +109,6 @@
     hunkChip?: ((d: FileDiff, hunk: Hunk) => { label: string; listed: boolean }) | null;
     /** The chip's menu, which moves the hunk's changes to another list. */
     onHunkChip?: (event: MouseEvent, d: FileDiff, hunk: Hunk) => void;
-    /** Under the switch of an unstaged file in a changelist: what of it the list holds. */
-    fileCaption?: string | null;
     /** The changelist whose files are all shown. */
     listTitle?: string | null;
   } = $props();
@@ -121,15 +118,6 @@
 
   const openFile = $derived(shown?.kind === "file" ? shown : null);
   const sideTotals = $derived(sideFiles.reduce((sum, f) => ({ add: sum.add + f.additions, del: sum.del + f.deletions }), { add: 0, del: 0 }));
-
-  /** What the open file's side holds, under the switch. */
-  function caption(file: Shown & { kind: "file" }): string {
-    if (file.side === "staged") return "Goes into the commit";
-    const f = openUnstaged;
-    if (f?.status === "conflicted") return "Has conflicts to resolve";
-    if (f?.status === "untracked") return "New file git does not track yet";
-    return "Stays out of the commit";
-  }
 
   const hunkAction = (kind: LinesKind, path: string, hunk: Hunk) => act(hunkRequest(kind, path, hunk));
 
@@ -247,30 +235,18 @@
     </div>
     <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
   </div>
-{:else if shown}
-  <div class="dhead diff-toolbar" class:file-head={shown.kind === "file"} class:group-head={shown.kind !== "file"} bind:clientHeight={headerHeight}>
-    {#if shown.kind === "file"}
-      {@const file = shown}
-      <div class="segmented" role="radiogroup" aria-label="Which part of the file">
-        <button role="radio" aria-checked={file.side === "unstaged"} class:on={file.side === "unstaged"} disabled={!openUnstaged} onclick={() => onShow({ ...file, side: "unstaged" })} title={openUnstaged ? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
-        <button role="radio" aria-checked={file.side === "staged"} class:on={file.side === "staged"} disabled={!openStaged} onclick={() => onShow({ ...file, side: "staged" })} title={openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
-      </div>
-      <span class="file-context" title={file.path}>
-        <strong class="file-path">{file.path}</strong>
-        <span class="caption">{file.side === "unstaged" && fileCaption ? fileCaption : caption(file)}</span>
-      </span>
-    {:else}
-      {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}
-      {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
-      <div class="dtitle group-title" role="group" aria-label={label} aria-describedby={summaryHelpId} title={listTitle ? `${label}\n${help}` : help}>
-        <b>{label}</b>
-        <span class="n">{sideFiles.length} {sideFiles.length === 1 ? "file" : "files"}</span>
-        {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
-        <span id={summaryHelpId} hidden>{help}</span>
-      </div>
-    {/if}
+{:else if shown && shown.kind !== "file"}
+  {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}
+  {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
+  <div class="dhead group-head diff-toolbar" bind:clientHeight={headerHeight}>
+    <div class="dtitle group-title" role="group" aria-label={label} aria-describedby={summaryHelpId} title={listTitle ? `${label}\n${help}` : help}>
+      <b>{label}</b>
+      <span class="n">{sideFiles.length} {sideFiles.length === 1 ? "file" : "files"}</span>
+      {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
+      <span id={summaryHelpId} hidden>{help}</span>
+    </div>
     <div class="diff-actions">
-      {#if shown.kind !== "file" && diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
+      {#if diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
       <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
     </div>
   </div>
@@ -336,18 +312,6 @@
 {/if}
 
 <style>
-  .segmented button {
-    height: 22px;
-    min-width: 58px;
-    padding: 0 10px;
-    font-size: var(--text-small);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .segmented button:disabled:not(.on) {
-    opacity: 0.45;
-    cursor: default;
-  }
   /* Stage with its menu on the bar of the open file: two halves of one control. */
   .split {
     display: inline-flex;
@@ -370,17 +334,11 @@
   }
   /* Over the diff: which side of the file it is, or which side's files, and how it is drawn. */
   .dhead {
-    --file-context-line: 16px;
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: calc(26px + 2px + var(--file-context-line) + 2 * var(--space-2));
+    min-height: calc(44px + 2 * var(--space-2));
     flex-shrink: 0;
-  }
-  .dhead.file-head {
-    flex-wrap: wrap;
-    align-content: center;
-    row-gap: 2px;
   }
   .group-head {
     min-height: 0;
@@ -401,25 +359,6 @@
     gap: 10px;
     flex-shrink: 0;
     margin-left: auto;
-  }
-  .file-context {
-    order: 3;
-    flex-basis: 100%;
-    display: flex;
-    gap: var(--space-2);
-    min-width: 0;
-    font-size: var(--text-small);
-    line-height: var(--file-context-line);
-  }
-  .file-path {
-    min-width: 8ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .file-context .caption {
-    flex: 1;
-    text-align: right;
   }
   .caption {
     font-size: var(--text-small);

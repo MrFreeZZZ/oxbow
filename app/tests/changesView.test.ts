@@ -1,9 +1,16 @@
-import { countedFile, firstShown, keepShown, lineCounts, nextAfter, pickRange, stepShown, type Lists, type Shown } from "../src/lib/changesView.ts";
+import { countedFile, firstShown, keepShown, lineCounts, nextAfter, pickRange, stepShown, worktreeCountParts, type Lists, type Shown } from "../src/lib/changesView.ts";
 import type { FileChange } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
 const file = (path: string, status: FileChange["status"] = "modified") => ({ path, status, additions: 1, deletions: 0 }) as FileChange;
 const lists = (unstaged: FileChange[], staged: FileChange[] = [], conflicted: FileChange[] = []): Lists => ({ unstaged, staged, conflicted });
+
+const text = (counts: Parameters<typeof worktreeCountParts>[0]) => worktreeCountParts(counts).map((part) => part.text);
+assert.deepEqual(text({ files: 2, staged: 0, unstaged: 2, untracked: 0, conflicted: 0 }), ["2 files", "0 staged", "2 unstaged"]);
+assert.deepEqual(text({ files: 1, staged: 1, unstaged: 1, untracked: 0, conflicted: 0 }), ["1 file", "1 staged", "1 unstaged"]);
+assert.deepEqual(text({ files: 3, staged: 0, unstaged: 0, untracked: 1, conflicted: 1, listed: 1, lists: 1 }),
+  ["3 files", "1 conflicted", "0 staged", "0 unstaged", "1 in a changelist", "1 untracked"]);
+assert.deepEqual(text({ files: 0, staged: 0, unstaged: 0, untracked: 0, conflicted: 0 }), ["No changes"]);
 
 // Changes opens on the edits, else the next commit, else the first new file.
 assert.deepEqual(firstShown(lists([file("a")], [file("b")])), { kind: "all", side: "unstaged" });

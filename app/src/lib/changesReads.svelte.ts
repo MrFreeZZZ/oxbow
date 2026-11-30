@@ -44,7 +44,8 @@ export class ChangesReads {
   pending = $state(0);
 
   /** Which reading of the files `tree` is, for diffs of the same one; null for one of its own. */
-  #reading: number | null = null;
+  #reading = $state<number | null>(null);
+  get reading() { return this.#reading; }
   #load = 0;
   #asked: Ask | null = null;
   #loadingMore = false;

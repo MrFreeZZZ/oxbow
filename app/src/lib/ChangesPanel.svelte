@@ -16,6 +16,7 @@
   import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
   import { keyFocus as focusByKey, tabStepper } from "./tabs";
   import ChangesDiff from "./ChangesDiff.svelte";
+  import DiffTools from "./DiffTools.svelte";
   import type { LinePicker } from "./DiffView.svelte";
   import ChangesAmendFiles from "./ChangesAmendFiles.svelte";
   import ChangesGroupHeading from "./ChangesGroupHeading.svelte";
@@ -28,12 +29,13 @@
   import { discardRequest, stageRequest, stashFilesRequest, unstageRequest } from "./changes";
   import { discardPartRequest, groupFiles, hunkLists, idOf, keyOf, listName, nameRequest, runList, runsOfLines, shareOf, stagePartRequest, type ListKey } from "./changelists";
   import type { Changelist } from "./types";
-  import { countedFile, keepShown, lineCounts, nextAfter, pickRange, sameShown, stepShown, type Shown } from "./changesView";
+  import { countedFile, keepShown, lineCounts, nextAfter, pickRange, sameShown, stepShown, worktreeCountParts, type Shown, type WorktreeCounts } from "./changesView";
   import { draftFor, saveDraft } from "./commitDrafts.svelte";
   import { ChangesReads } from "./changesReads.svelte";
   import { byFolder, filesWidth, listView, resizeFiles, setFolders } from "./listView.svelte";
 
   const scope = useRepoScope();
+  const fileHelpId = $props.id();
   const { api, confirm } = scope;
   const fileMenu = fileMenuInRepo.bind(null, scope);
   const filesMenu = filesMenuInRepo.bind(null, scope);
@@ -48,6 +50,8 @@
     version,
     changes,
     snapshot,
+    showSummary = true,
+    onCounts,
     panelActions,
     searchNote,
     onChanged,
@@ -69,6 +73,9 @@
      *  to show why. */
     changes: WorkingTree | null;
     snapshot: number;
+    /** The History status line usually carries the counts. */
+    showSummary?: boolean;
+    onCounts?: (reading: number, counts: WorktreeCounts) => void;
     panelActions: Snippet;
     searchNote: Snippet;
     /** Called after an action changed the repository. */
@@ -140,6 +147,18 @@
   /** Unstaged files in a changelist. */
   const listedCount = $derived(new Set(grouped.lists.flatMap((g) => g.files.map((f) => f.path))).size);
   const fileCount = $derived(new Set([...conflicted, ...unstaged, ...staged].map((f) => f.path)).size);
+  const summaryCounts = $derived({
+    files: fileCount,
+    staged: staged.length,
+    unstaged: tracked.length,
+    untracked: untracked.length,
+    conflicted: conflicted.length,
+    listed: listedCount,
+    lists: grouped.lists.length,
+  });
+  $effect(() => {
+    if (reads.reading !== null) onCounts?.(reads.reading, summaryCounts);
+  });
   const branchPart = $derived<Part>(branch ? { branch, color } : { code: "HEAD" });
 
   const pending = $derived(reads.pending);
@@ -294,6 +313,10 @@
     if (group === "untracked") return { kind: "all", side: "unstaged", untracked: true };
     const list = idOf(group);
     return list ? { kind: "all", side: "unstaged", list } : { kind: "all", side: "unstaged" };
+  }
+  function showSide(side: Side) {
+    if (toolbarFile) show({ ...toolbarFile, side });
+    else if (lastOpen || shown?.side !== side) show(allOf(side));
   }
   /** The list the diff column shows, or the open file's. */
   const shownGroup = $derived.by((): List | null => {
@@ -784,7 +807,7 @@
     menu = { x: box.left, y: box.bottom + 4, entries, label: "Move this change menu" };
   }
 
-  /** Under the switch of a file a list shares with others: what of it is here. */
+  /** Explains which changes of a shared file belong to the selected changelist. */
   const fileCaption = $derived.by(() => {
     if (shown?.kind !== "file" || shown.side !== "unstaged" || !lists?.lists.length) return null;
     const list = shown.list ?? null;
@@ -799,6 +822,8 @@
   let lastFiles = $state<FileChange[]>([]);
   /** One of them, its diff in that commit shown instead of the working copy's. */
   let lastOpen = $state<string | null>(null);
+  const toolbarFile = $derived(!lastOpen && shown?.kind === "file" ? shown : null);
+  const toolbarSide = $derived(lastOpen ? "staged" : shown?.side ?? "unstaged");
   let lastDiffs = $state<FileDiff[]>([]);
   const amending = $derived(draft.amend && !!head && head.id === draft.amendOn ? head.id : null);
   $effect(() => {
@@ -958,7 +983,7 @@
 {/snippet}
 
 <div class="panel">
-  <div class="head">
+  <div class="head" class:file-mode={!!toolbarFile}>
     <div class="heading">
       <h1>
         <span class="head-title" title={title}>{title}</span>
@@ -969,18 +994,32 @@
           </span>
         {/if}
       </h1>
-      <span class="sub">
-        {fileCount}
-        {fileCount === 1 ? "file" : "files"}{#if conflicted.length} · {conflicted.length} conflicted{/if} · {staged.length} staged · {tracked.length} unstaged{#if listedCount}{` · ${listedCount} in ${grouped.lists.length === 1 ? "a changelist" : `${grouped.lists.length} changelists`}`}{/if}{#if untracked.length}{` · ${untracked.length} untracked`}{/if}
-      </span>
+      {#if showSummary && tree}
+        <span class="sub">{worktreeCountParts(summaryCounts).map((part) => part.text).join(" · ")}</span>
+      {/if}
+      <div class="segmented part-switch" role="radiogroup" aria-label={toolbarFile ? `Which part of ${toolbarFile.path}` : "Which changes to review"}>
+        <button role="radio" aria-checked={toolbarSide === "unstaged"} class:on={toolbarSide === "unstaged"} disabled={!!toolbarFile && !openUnstaged}
+          onclick={() => showSide("unstaged")}
+          aria-describedby={toolbarFile && fileCaption ? fileHelpId : undefined}
+          title={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
+        <button role="radio" aria-checked={toolbarSide === "staged"} class:on={toolbarSide === "staged"} disabled={!!toolbarFile && !openStaged}
+          onclick={() => showSide("staged")}
+          title={!toolbarFile ? "Show the next commit" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
+        {#if toolbarFile && fileCaption}<span id={fileHelpId} hidden>{fileCaption}</span>{/if}
+      </div>
     </div>
-    <div class="panel-actions">{@render panelActions()}</div>
+    <div class="panel-actions">
+      {#if toolbarFile}
+        <div class="file-tools"><DiffTools {whole} onToggleWhole={() => (whole = !whole)} working /></div>
+      {/if}
+      {@render panelActions()}
+    </div>
   </div>
   {@render searchNote()}
 
   <div class="body" class:stacked bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}>
     <div class="files" bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked ? null : `${filesWidth(bodyWidth)}px`}>
-      <div class="tools" style:height={!stacked && (shown || lastOpen) ? `${diffHeaderHeight}px` : null}>
+      <div class="tools" style:height={!stacked && !toolbarFile && (shown || lastOpen) ? `${diffHeaderHeight}px` : null}>
         <div class="filter"><FileFilter bind:value={filter} {color} /></div>
         <div class="segmented icons" role="radiogroup" aria-label="Show files">
           <button role="radio" aria-checked={!listView.folders} class:on={!listView.folders} onclick={() => setFolders(false)} aria-label="List" title="One list of paths">
@@ -1140,7 +1179,6 @@
         {stageAndNext}
         hunkChip={lists?.lists.length ? hunkChip : null}
         onHunkChip={openHunkMenu}
-        {fileCaption}
         listTitle={shown?.kind === "all" && shown.list ? listName(lists, shown.list) : null}
       />
     </div>
@@ -1175,8 +1213,10 @@
     min-height: 40px;
     padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
     display: flex;
-    align-items: flex-start;
-    gap: var(--space-3);
+    align-items: center;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
     border-bottom: 1px solid var(--sep);
   }
   .heading {
@@ -1190,8 +1230,25 @@
   }
   .panel-actions {
     display: flex;
+    align-items: center;
     gap: 2px;
     flex-shrink: 0;
+    margin-left: auto;
+  }
+  .file-mode .heading {
+    flex-basis: min(100%, 550px);
+  }
+  .file-tools {
+    padding-right: var(--space-2);
+    margin-right: var(--space-1);
+    border-right: 1px solid var(--sep);
+  }
+  .part-switch {
+    flex-shrink: 0;
+  }
+  .part-switch button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   h1 {
     display: flex;

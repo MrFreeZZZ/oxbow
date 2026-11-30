@@ -110,6 +110,7 @@
   import type { ForgeKind } from "./lib/forge";
   import LfsBanner from "./lib/LfsBanner.svelte";
   import StatusLine from "./lib/StatusLine.svelte";
+  import type { WorktreeCounts } from "./lib/changesView";
   import TipCard from "./lib/TipCard.svelte";
   import { fixChoices, fixRequest, fixStateLine, loadFixState as loadFixStateInRepo, type FixContext, type FixId } from "./lib/fixes";
   import { bisectMarkRequest, bisectResetRequest } from "./lib/bisect";
@@ -193,6 +194,7 @@
   const loader = session.loader;
   const repo = $derived(session.repo);
   const history = $derived(loader.history);
+  let worktreeCounts = $state.raw<{ reading: number; counts: WorktreeCounts } | null>(null);
   const showEditorButton = $derived(prefs.get("oxbow.windows.showOpenInEditor"));
   const editorButtonOff = $derived(folderEditorName === null && !prefs.get("oxbow.openIn.editor"));
   const reads = $derived(loader.reads);
@@ -818,6 +820,7 @@
 
   // Searching the history: the search runs again when the query, its filters or the commits change.
   const searching = $derived(!!history && view === "history" && !showConflicts && search.active);
+  const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
   /** Matching commits further down than the loaded history, newest first. */
   const olderMatches = $derived(
@@ -2383,9 +2386,10 @@
           onObjects={() => named && openObjects(named.kind, search.parsed.text)}
         />
       {/if}
-      {#if view === "history" && !showConflicts && !searching && !operation && !history.bisect && history.head.branch}
+      {#if showStatusLine}
         <StatusLine
           {history}
+          counts={worktreeCounts?.reading === history.snapshot ? worktreeCounts.counts : null}
           {reads}
           onRetry={retryRead}
           color={headColor}
@@ -2661,6 +2665,8 @@
                 {version}
                 changes={history.changes}
                 snapshot={history.snapshot}
+                showSummary={!showStatusLine}
+                onCounts={(reading, counts) => (worktreeCounts = { reading, counts })}
                 {panelActions}
                 {searchNote}
                 onChanged={refresh}
