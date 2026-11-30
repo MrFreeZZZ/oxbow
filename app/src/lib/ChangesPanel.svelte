@@ -16,6 +16,9 @@
   import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
   import { keyFocus as focusByKey, tabStepper } from "./tabs";
   import ChangesDiff from "./ChangesDiff.svelte";
+  import FilePaneButtons from "./FilePaneButtons.svelte";
+  import type { FilePaneMode } from "./filePaneMode";
+  import { diffScroll } from "./diffScroll";
   import DiffTools from "./DiffTools.svelte";
   import type { LinePicker } from "./DiffView.svelte";
   import ChangesAmendFiles from "./ChangesAmendFiles.svelte";
@@ -52,7 +55,6 @@
     snapshot,
     showSummary = true,
     onCounts,
-    panelActions,
     searchNote,
     onChanged,
     onResolve,
@@ -76,7 +78,6 @@
     /** The History status line usually carries the counts. */
     showSummary?: boolean;
     onCounts?: (reading: number, counts: WorktreeCounts) => void;
-    panelActions: Snippet;
     searchNote: Snippet;
     /** Called after an action changed the repository. */
     onChanged: () => void;
@@ -103,6 +104,13 @@
     // Picked lines belong to the hunks they were picked in.
     () => (sel = null),
   );
+  let paneMode = $state<FilePaneMode>("both");
+  const sectionReads = {
+    Conflicted: reads.section("conflicted"),
+    Unstaged: reads.section("unstaged"),
+    Untracked: reads.section("untracked"),
+    Staged: reads.section("staged"),
+  };
   const tree = $derived(reads.tree);
   const lists = $derived(reads.lists);
   /** The unstaged files sorted into Unstaged, Untracked and the changelists. */
@@ -129,6 +137,12 @@
   const staged = $derived(tree?.staged ?? []);
   const unstaged = $derived(tree?.unstaged ?? []);
   const conflicted = $derived(tree?.conflicted ?? []);
+  const sections = $derived([
+    { title: "Conflicted", side: "unstaged", files: conflicted, read: sectionReads.Conflicted },
+    { title: "Unstaged", side: "unstaged", files: unstaged.filter((f) => f.status !== "untracked"), read: sectionReads.Unstaged },
+    { title: "Untracked", side: "unstaged", files: unstaged.filter((f) => f.status === "untracked"), read: sectionReads.Untracked },
+    { title: "Staged", side: "staged", files: staged, read: sectionReads.Staged },
+  ] as const);
   /** Unstaged files split as Sublime Merge does: edits to tracked files, and new files git does
    *  not track yet; those in a changelist are listed in it. */
   const tracked = $derived(grouped.tracked);
@@ -271,7 +285,21 @@
     untrack(() => reads.load(changes, snapshot));
   });
 
-  $effect(() => reads.show(shown, whole, diffSettings(), grouped, () => diffNeedle));
+  $effect(() => {
+    if (paneMode === "both") reads.show(shown, whole, diffSettings(), grouped, () => diffNeedle);
+  });
+
+  $effect(() => {
+    if (paneMode !== "diff") return;
+    for (const { files, side, read } of sections) {
+      const target: Shown | null = files.length ? { kind: "files", side, paths: files.map((f) => f.path) } : null;
+      read.show(target, whole, diffSettings(), grouped, () => "");
+    }
+  });
+
+  $effect(() => {
+    if (paneMode === "diff") return () => Object.values(sectionReads).forEach((read) => read.stop());
+  });
 
   // The panel's reads stop when it closes: their answers would go nowhere.
   $effect(() => () => reads.stop());
@@ -359,7 +387,8 @@
   /** The side and file each hunk shown belongs to. */
   const hunkFile = $derived.by(() => {
     const map = new Map<Hunk, FileChange>();
-    for (const d of diffs) for (const h of d.hunks) map.set(h, d.file);
+    const visible = paneMode === "diff" ? sections.flatMap(({ read }) => read.diffs) : diffs;
+    for (const d of visible) for (const h of d.hunks) map.set(h, d.file);
     return map;
   });
 
@@ -872,7 +901,7 @@
   const TWO_COLUMNS = 600;
   let bodyWidth = $state(0);
   let bodyHeight = $state(0);
-  const stacked = $derived(bodyWidth > 0 && bodyWidth < TWO_COLUMNS);
+  const stacked = $derived(paneMode === "both" && bodyWidth > 0 && bodyWidth < TWO_COLUMNS);
   /** The height the staged files keep when the lists over them want the room too: four rows at
    *  first, then as the border over them is dragged. Kept for every window and repository. Room
    *  the lists over them leave empty, the staged files take, up to all of them. */
@@ -948,6 +977,11 @@
     }
     return shown.side === "staged" ? shownStaged : shown.list ? listOf(keyOf(shown.list)) : shown.untracked ? shownUntracked : [...shownConflicted, ...shownTracked];
   });
+  const diffProps = $derived({
+    color, counted: tree?.counted !== false, staged, tracked, untracked, conflicted, stagedByPath,
+    picker, onShow: show, onResolve, act, unstage, stageAndNext,
+    hunkChip: lists?.lists.length ? hunkChip : null, onHunkChip: openHunkMenu,
+  });
 </script>
 
 {#snippet fileRow(file: FileChange, group: List | "conflicted", nested: boolean)}
@@ -976,6 +1010,10 @@
   </ChangesFileList>
 {/snippet}
 
+{#snippet commitFormView(compact = false)}
+  <CommitForm bind:this={commitForm} {compact} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} lists={lists?.lists ?? null} listFiles={grouped.lists} />
+{/snippet}
+
 {#snippet dropRow(label: string)}
   <div class="drop-row" aria-hidden="true">
     <svg class="icon" viewBox="0 0 16 16"><path d="M8 3v9M4.5 8.5 8 12l3.5-3.5" /></svg>{label}
@@ -983,7 +1021,7 @@
 {/snippet}
 
 <div class="panel">
-  <div class="head" class:file-mode={!!toolbarFile}>
+  <div class="head" class:file-mode={paneMode === "diff" || (paneMode === "both" && !!toolbarFile)}>
     <div class="heading">
       <h1>
         <span class="head-title" title={title}>{title}</span>
@@ -997,29 +1035,31 @@
       {#if showSummary && tree}
         <span class="sub">{worktreeCountParts(summaryCounts).map((part) => part.text).join(" · ")}</span>
       {/if}
-      <div class="segmented part-switch" role="radiogroup" aria-label={toolbarFile ? `Which part of ${toolbarFile.path}` : "Which changes to review"}>
-        <button role="radio" aria-checked={toolbarSide === "unstaged"} class:on={toolbarSide === "unstaged"} disabled={!!toolbarFile && !openUnstaged}
-          onclick={() => showSide("unstaged")}
-          aria-describedby={toolbarFile && fileCaption ? fileHelpId : undefined}
-          title={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
-        <button role="radio" aria-checked={toolbarSide === "staged"} class:on={toolbarSide === "staged"} disabled={!!toolbarFile && !openStaged}
-          onclick={() => showSide("staged")}
-          title={!toolbarFile ? "Show the next commit" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
-        {#if toolbarFile && fileCaption}<span id={fileHelpId} hidden>{fileCaption}</span>{/if}
-      </div>
+      {#if paneMode === "both"}
+        <div class="segmented part-switch" role="radiogroup" aria-label={toolbarFile ? `Which part of ${toolbarFile.path}` : "Which changes to review"}>
+          <button role="radio" aria-checked={toolbarSide === "unstaged"} class:on={toolbarSide === "unstaged"} disabled={!!toolbarFile && !openUnstaged}
+            onclick={() => showSide("unstaged")}
+            aria-describedby={toolbarFile && fileCaption ? fileHelpId : undefined}
+            title={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
+          <button role="radio" aria-checked={toolbarSide === "staged"} class:on={toolbarSide === "staged"} disabled={!!toolbarFile && !openStaged}
+            onclick={() => showSide("staged")}
+            title={!toolbarFile ? "Show the next commit" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
+          {#if toolbarFile && fileCaption}<span id={fileHelpId} hidden>{fileCaption}</span>{/if}
+        </div>
+      {/if}
     </div>
     <div class="panel-actions">
-      {#if toolbarFile}
+      {#if paneMode === "diff" || (paneMode === "both" && toolbarFile)}
         <div class="file-tools"><DiffTools {whole} onToggleWhole={() => (whole = !whole)} working /></div>
       {/if}
-      {@render panelActions()}
+      <FilePaneButtons bind:mode={paneMode} />
     </div>
   </div>
   {@render searchNote()}
 
-  <div class="body" class:stacked bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}>
-    <div class="files" bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked ? null : `${filesWidth(bodyWidth)}px`}>
-      <div class="tools" style:height={!stacked && !toolbarFile && (shown || lastOpen) ? `${diffHeaderHeight}px` : null}>
+  <div class="body" class:stacked class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}>
+    <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
+      <div class="tools" style:height={paneMode === "both" && !stacked && !toolbarFile && (shown || lastOpen) ? `${diffHeaderHeight}px` : null}>
         <div class="filter"><FileFilter bind:value={filter} {color} /></div>
         <div class="segmented icons" role="radiogroup" aria-label="Show files">
           <button role="radio" aria-checked={!listView.folders} class:on={!listView.folders} onclick={() => setFolders(false)} aria-label="List" title="One list of paths">
@@ -1035,6 +1075,7 @@
       </div>
 
       <div class="lists" class:drop={dragging?.group === "staged"} class:over={dragging?.group === "staged" && dropOn === "unstaged"} data-drop={dragging?.group === "staged" ? "unstaged" : undefined} bind:this={listsBox}>
+        {#if paneMode === "files" && error}<p class="empty" role="alert">{error}</p>{/if}
         {#if dragging?.group === "staged"}{@render dropRow("Drop to Unstage")}{/if}
         {#if shownConflicted.length}
           <div class="group">
@@ -1134,17 +1175,51 @@
         {/if}
       </div>
 
-      <CommitForm bind:this={commitForm} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} lists={lists?.lists ?? null} listFiles={grouped.lists} />
+      {#if paneMode !== "diff"}{@render commitFormView()}{/if}
     </div>
 
     {#if stacked}
       <button class="grip across" tabindex="-1" onpointerdown={dragShare} aria-label="Resize the files and the diff" title="Drag to resize"></button>
     {/if}
 
-    {#if !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
-    <div class="diff" aria-label="Diff">
+    {#if paneMode === "both" && !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
+    {#if paneMode === "diff"}
+      <div class="diff" aria-label="Diff">
+        <div class="all-diffs" use:diffScroll={color}>
+          {#if error}<p class="empty" role="alert">{error}</p>{/if}
+          {#if tree && !fileCount}<p class="empty">No uncommitted changes.</p>{/if}
+          {#each sections as { title, files, read } (title)}
+            {#if files.length}
+              <ChangesDiff
+                {...diffProps}
+                sectionTitle={title}
+                shown={read.diffsOf}
+                diffs={read.diffs}
+                diffsOf={read.diffsOf}
+                pending={read.pending}
+                error={null}
+                diffError={read.diffError}
+                onRetry={read.canRetry ? () => read.retry() : undefined}
+                lastOpen={null}
+                lastDiffs={[]}
+                needle=""
+                bind:whole
+                bind:sel
+                openUnstaged={null}
+                openStaged={null}
+                sideFiles={files}
+                onMore={() => read.loadMore()}
+                {stage}
+                {discard}
+              />
+            {/if}
+          {/each}
+        </div>
+      </div>
+    {/if}
+    <div class="diff" class:pane-hidden={paneMode !== "both"} aria-label="Diff">
       <ChangesDiff
-        {color}
+        {...diffProps}
         {shown}
         {diffs}
         {diffsOf}
@@ -1162,27 +1237,14 @@
         {openUnstaged}
         {openStaged}
         {sideFiles}
-        counted={tree?.counted !== false}
-        {staged}
-        {tracked}
-        {untracked}
-        {conflicted}
-        {stagedByPath}
-        {picker}
-        onShow={show}
         onMore={() => reads.loadMore()}
-        {onResolve}
-        {act}
         stage={stageShown}
-        {unstage}
         discard={discardShown}
-        {stageAndNext}
-        hunkChip={lists?.lists.length ? hunkChip : null}
-        onHunkChip={openHunkMenu}
         listTitle={shown?.kind === "all" && shown.list ? listName(lists, shown.list) : null}
       />
     </div>
   </div>
+  {#if paneMode === "diff"}{@render commitFormView(true)}{/if}
 </div>
 
 {#if dragging}
@@ -1309,6 +1371,18 @@
     display: flex;
     flex-direction: column;
     border-right: 1px solid var(--sep);
+  }
+  .files-only .files {
+    width: 100%;
+    border-right: 0;
+  }
+  .files.pane-hidden, .diff.pane-hidden {
+    display: none;
+  }
+  .all-diffs {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
   }
   .stacked .files {
     width: auto;

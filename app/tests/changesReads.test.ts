@@ -34,15 +34,15 @@ const compiled = compileModule(js, { filename: "changesReads.svelte.js", generat
 
 function setup() {
   const reads: ReturnType<typeof deferred>[] = [], counts: ReturnType<typeof deferred>[] = [], files: ReturnType<typeof deferred>[] = [];
-  const pages: { paths: string[]; from: number; reply: ReturnType<typeof deferred> }[] = [];
+  const pages: { paths: string[]; from: number; side: string; reading: number | null; lane?: string; reply: ReturnType<typeof deferred> }[] = [];
   let listed = 0;
   const api = {
     changelists: () => { const d = deferred(); reads.push(d); return d.promise; },
     workingTree: () => { const d = deferred(); files.push(d); return d.promise; },
     workingCounts: () => { const d = deferred(); counts.push(d); return d.promise; },
-    workingDiffPage: (paths: string[], _side: string, _whole: boolean, _reading: number | null, from: number) => {
+    workingDiffPage: (paths: string[], side: string, _whole: boolean, reading: number | null, from: number, _budget: number, lane?: string) => {
       const reply = deferred();
-      pages.push({ paths, from, reply });
+      pages.push({ paths, from, side, reading, lane, reply });
       return reply.promise;
     },
     stopReads: async () => {},
@@ -51,7 +51,8 @@ function setup() {
     `${compiled}; return { ChangesReads, pagingView };`)(
     runtime, api, sameShown, (err: unknown) => err === "stopped", runtime.untrack);
   const state = new ChangesReads(api, () => listed++, () => {});
-  return { state, pagingView, reads, counts, files, pages, get listed() { return listed; } };
+  const section = (name: string) => state.section(name);
+  return { state, section, pagingView, reads, counts, files, pages, get listed() { return listed; } };
 }
 
 // An older changelist result, including an error, cannot replace the latest files and lists.
@@ -158,3 +159,33 @@ for (const staleFails of [false, true]) {
     }
   });
 }
+
+test("working diff sections use the same snapshot and separate read lanes", async () => {
+  const { state, section, reads, pages } = setup();
+  const unstaged = [{ path: "partly.txt" }, { path: "new.txt" }];
+  const staged = [{ path: "partly.txt" }];
+  const load = state.load({ ...tree(""), staged, unstaged }, 4);
+  reads[0].resolve(null);
+  await load;
+
+  const edits = section("unstaged");
+  const fresh = section("untracked");
+  const index = section("staged");
+  edits.show({ kind: "files", side: "unstaged", paths: ["partly.txt"] }, false, "", {}, () => "ignored");
+  fresh.show({ kind: "files", side: "unstaged", paths: ["new.txt"] }, false, "", {}, () => "ignored");
+  index.show({ kind: "all", side: "staged" }, false, "", {}, () => "");
+  const diff = (path: string) => ({ file: { path } });
+  assert.deepEqual(pages.map(({ paths, side, reading, lane }) => ({ paths, side, reading, lane })), [
+    { paths: ["partly.txt"], side: "unstaged", reading: 4, lane: "changes-section-unstaged" },
+    { paths: ["new.txt"], side: "unstaged", reading: 4, lane: "changes-section-untracked" },
+    { paths: ["partly.txt"], side: "staged", reading: 4, lane: "changes-section-staged" },
+  ]);
+  pages[0].reply.resolve({ diffs: [diff("partly.txt")], files: 1, next: null });
+  fresh.stop();
+  pages[1].reply.resolve({ diffs: [diff("new.txt")], files: 1, next: null });
+  pages[2].reply.resolve({ diffs: [diff("partly.txt")], files: 1, next: null });
+  await turn();
+  assert.equal(edits.diffsOf.side, "unstaged");
+  assert.deepEqual(fresh.diffs, []);
+  assert.equal(index.diffsOf.side, "staged");
+});

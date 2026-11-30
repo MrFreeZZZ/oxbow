@@ -2670,7 +2670,6 @@
                 snapshot={history.snapshot}
                 showSummary={!showStatusLine}
                 onCounts={(reading, counts) => (worktreeCounts = { reading, counts })}
-                {panelActions}
                 {searchNote}
                 onChanged={refresh}
                 onResolve={operation ? () => (resolving = true) : undefined}

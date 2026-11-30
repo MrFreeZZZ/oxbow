@@ -59,6 +59,7 @@
     hunkChip = null,
     onHunkChip,
     listTitle = null,
+    sectionTitle,
   }: {
     color: number;
     /** What the column shows: a file on one side, or every file of a side. */
@@ -111,6 +112,8 @@
     onHunkChip?: (event: MouseEvent, d: FileDiff, hunk: Hunk) => void;
     /** The changelist whose files are all shown. */
     listTitle?: string | null;
+    /** With the list hidden, this section shares the outer diff scroller and toolbar. */
+    sectionTitle?: string;
   } = $props();
 
   let diffView = $state<DiffView>();
@@ -227,7 +230,12 @@
   <button class="button mini text" onclick={() => unstage([d.file])} title="Take the whole file out of the next commit">Unstage</button>
 {/snippet}
 
-{#if lastOpen}
+{#if sectionTitle}
+  <div class="section-head diff-toolbar">
+    <h2 class="grow">{sectionTitle} <span>{sideFiles.length}</span></h2>
+    {#if diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
+  </div>
+{:else if lastOpen}
   <div class="dhead diff-toolbar" bind:clientHeight={headerHeight}>
     <div class="grow">
       <div class="dtitle"><b>From last commit</b></div>
@@ -251,7 +259,7 @@
     </div>
   </div>
 {/if}
-<div class="scroll" bind:this={scroller} use:diffScroll={color}>
+{#snippet contents()}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if diffError}
     <div class="error diff-error">
@@ -305,7 +313,13 @@
       tools={false}
     />
   {/if}
-</div>
+{/snippet}
+
+{#if sectionTitle}
+  {@render contents()}
+{:else}
+  <div class="scroll" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
+{/if}
 
 {#if menu}
   <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
@@ -388,6 +402,22 @@
     margin: 0 var(--space-3) var(--space-2);
     display: flex;
     flex-direction: column;
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    min-height: 34px;
+  }
+  .section-head h2 {
+    margin: 0;
+    font-size: var(--text-small);
+    font-weight: 650;
+    text-transform: uppercase;
+  }
+  .section-head h2 span {
+    margin-inline-start: var(--space-1);
+    color: var(--text2);
+    font-weight: 400;
   }
   .scroll {
     flex-grow: 1;

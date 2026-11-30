@@ -3,6 +3,8 @@
   import FileLineCounts from "./FileLineCounts.svelte";
   import { diffScroll } from "./diffScroll";
   import FileFilter from "./FileFilter.svelte";
+  import FilePaneButtons from "./FilePaneButtons.svelte";
+  import type { FilePaneMode } from "./filePaneMode";
   import { untrack, type Snippet } from "svelte";
   import { stopped } from "./api";
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
@@ -94,7 +96,9 @@
   let loadingMore = $state(false);
   /** Rows of the Summary's file list drawn: a commit of thousands of files draws the rest on request. */
   let listed = $state(LIST_STEP);
+  let paneMode = $state<FilePaneMode>("both");
   let tab = $state<string | null>(null); // null = All Changes, otherwise a file path
+  const diffTab = $derived(paneMode === "diff" ? null : tab);
   let whole = $state(wholeByDefault());
   // Diff & Text's default view applies again when it changes.
   $effect(() => {
@@ -187,7 +191,7 @@
       summary = null;
     }
     loadingMore = false;
-    const still = () => request === diffRequest && id === current && tab === path && whole === wholeFile && diffSettings() === settings;
+    const still = () => request === diffRequest && id === current && diffTab === path && whole === wholeFile && diffSettings() === settings;
     const show = (loaded: FileDiff[]) => {
       if (shownTab !== path && scroller) scroller.scrollTop = 0;
       shownTab = path;
@@ -225,13 +229,13 @@
   /** The next page of Summary's diffs. */
   function loadMore() {
     const page = summary;
-    if (!page || page.next === null || loadingMore || tab !== null || shownTab !== null) return;
+    if (!page || page.next === null || loadingMore || diffTab !== null || shownTab !== null) return;
     const current = id;
     const wholeFile = whole;
     const settings = diffSettings();
     if (summaryKey !== JSON.stringify([current, wholeFile, settings])) return;
     const request = diffRequest;
-    const still = () => request === diffRequest && id === current && tab === null && whole === wholeFile && diffSettings() === settings;
+    const still = () => request === diffRequest && id === current && diffTab === null && whole === wholeFile && diffSettings() === settings;
     loadingMore = true;
     api
       .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF)
@@ -268,7 +272,7 @@
 
   $effect(() => {
     const current = id;
-    const path = tab;
+    const path = diffTab;
     const wholeFile = whole;
     diffSettings();
     untrack(() => {
@@ -287,7 +291,7 @@
       const again = !!detail?.shallowEnd || error !== null;
       if (!again && !diffs.some((d) => d.submodule) && !summary?.diffs.some((d) => d.submodule)) return;
       if (again) loadDetail(id);
-      loadDiffs(id, tab, whole, true);
+      loadDiffs(id, diffTab, whole, true);
     });
   });
 
@@ -443,9 +447,7 @@
           Summary
         </button>
       </div>
-      {#if panelActions}
-        <div class="panel-actions">{@render panelActions()}</div>
-      {/if}
+      <div class="panel-actions"><FilePaneButtons bind:mode={paneMode} /></div>
     </div>
     <div class="head-chain">
       <CommitChain {row} {childIds} {lookup} {onSelect} />
@@ -465,8 +467,8 @@
   </div>
   {@render searchNote?.()}
 
-  <div class="body" class:stacked bind:clientWidth={bodyWidth}>
-    <div class="files" bind:this={filesBox} data-history-files aria-label="Changed files" data-steps use:tabStepper={fileTabs(paths, tab, openTab)} style:width={stacked ? null : `${filesWidth(bodyWidth)}px`}>
+  <div class="body" class:stacked={stacked && paneMode === "both"} class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth}>
+    <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} data-history-files aria-label="Changed files" data-steps use:tabStepper={fileTabs(paths, tab, openTab)} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
       <div class="tools">
         <div class="filter"><FileFilter bind:value={filter} {color} /></div>
         <div class="segmented" role="radiogroup" aria-label="Show files">
@@ -480,6 +482,11 @@
       </div>
 
       <div class="list" style:--file-deletion-width={fileDeletionWidth(files, totals?.del)} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
+        {#if paneMode === "files" && error}<p class="error" role="alert">{error}</p>{/if}
+        {#if paneMode === "files" && detail?.shallowEnd}
+          <p class="empty">This is a shallow clone. Fetch the full history to see the changed files.</p>
+          {#if onUnshallow}<button class="button small" onclick={() => onUnshallow?.()}>Fetch Full History…</button>{/if}
+        {/if}
         {#if detail && !detail.shallowEnd}
           <!-- The heading shows every file's diff, as Summary did. -->
           <button
@@ -535,52 +542,59 @@
       </div>
     </div>
 
-    {#if !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
-    <div class="diff" aria-label="Diff">
-      <div class="dhead diff-toolbar">
-        <span class="caption grow">
-          {#if shownTab === null}
-            {detail ? `${detail.files.length.toLocaleString()} ${detail.files.length === 1 ? "file" : "files"}` : ""}
-          {:else}
-            {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
-            {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
-          {/if}
-        </span>
-        {#if shownTab === null && diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
-        <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
-      </div>
-      <div class="scroll" bind:this={scroller} use:diffScroll={color}>
-        {#if error}
-          <p class="error" role="alert">{error}</p>
-        {/if}
-        {#if detail?.shallowEnd}
-          <div class="end">
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M8 7.2v4M8 4.9v.1" /></svg>
-            <span class="end-text">
-              History ends here
-              <span class="sub">This is a shallow clone, and the commit before this one isn’t downloaded, so its changes can’t be shown yet.</span>
+    {#if paneMode === "both" && !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
+    {#if paneMode !== "files"}
+      <div class="diff" aria-label="Diff">
+        <div class="dhead diff-toolbar" class:all-changes={paneMode === "diff"}>
+          <span class="caption grow">
+            {#if paneMode === "diff"}<b class="gtitle">All Changes</b>{/if}
+            <span class="diff-count">
+              {#if shownTab === null || paneMode === "diff"}
+                {#if detail}
+                  {paneMode === "diff" ? " · " : ""}{detail.files.length.toLocaleString()} {detail.files.length === 1 ? "file" : "files"}
+                {/if}
+              {:else}
+                {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
+                {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
+              {/if}
             </span>
-            {#if onUnshallow}<button class="button small" onclick={() => onUnshallow?.()}>Fetch Full History…</button>{/if}
-          </div>
-        {/if}
-        <DiffView
-          bind:this={diffView}
-          foldable={shownTab === null}
-          {diffs}
-          {color}
-          {whole}
-          {find}
-          commit={row.id}
-          pending={tab === null && shownTab === null && summary?.next != null ? summary.files - diffs.length : 0}
-          onMore={loadMore}
-          onToggleWhole={() => (whole = !whole)}
-          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL).then((all) => all[0])}
-          command={(d) =>
-            detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
-          tools={false}
-        />
+          </span>
+          {#if shownTab === null && diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
+          <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
+        </div>
+        <div class="scroll" bind:this={scroller} use:diffScroll={color}>
+          {#if error}
+            <p class="error" role="alert">{error}</p>
+          {/if}
+          {#if detail?.shallowEnd}
+            <div class="end">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M8 7.2v4M8 4.9v.1" /></svg>
+              <span class="end-text">
+                History ends here
+                <span class="sub">This is a shallow clone, and the commit before this one isn’t downloaded, so its changes can’t be shown yet.</span>
+              </span>
+              {#if onUnshallow}<button class="button small" onclick={() => onUnshallow?.()}>Fetch Full History…</button>{/if}
+            </div>
+          {/if}
+          <DiffView
+            bind:this={diffView}
+            foldable={shownTab === null}
+            diffs={paneMode === "diff" && shownTab !== null ? [] : diffs}
+            {color}
+            {whole}
+            {find}
+            commit={row.id}
+            pending={diffTab === null && shownTab === null && summary?.next != null ? summary.files - diffs.length : 0}
+            onMore={loadMore}
+            onToggleWhole={() => (whole = !whole)}
+            loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL).then((all) => all[0])}
+            command={(d) =>
+              detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
+            tools={false}
+          />
+        </div>
       </div>
-    </div>
+    {/if}
   </div>
 </div>
 
@@ -826,6 +840,13 @@
     flex-direction: column;
     border-right: 1px solid var(--sep);
   }
+  .files-only .files {
+    width: 100%;
+    border-right: 0;
+  }
+  .files.pane-hidden {
+    display: none;
+  }
   .stacked .files {
     width: auto;
     max-height: 50%;
@@ -979,6 +1000,20 @@
     gap: 10px;
     min-height: 46px;
     flex-shrink: 0;
+  }
+  @container commit-panel (width < 420px) {
+    .dhead.all-changes {
+      --diff-tool-width: 22px;
+      gap: 0;
+      padding-inline-end: var(--space-2);
+    }
+    .all-changes .diff-count {
+      display: none;
+    }
+    .all-changes .gtitle {
+      font-size: var(--text-caption);
+      letter-spacing: normal;
+    }
   }
   .caption {
     font-size: var(--text-small);
