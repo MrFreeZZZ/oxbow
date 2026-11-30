@@ -22,32 +22,34 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.png">
-    <img src="docs/images/history-light.png" width="100%" alt="Oxbow showing a colored commit graph, branches, commit details and a code diff in one window">
+    <img src="docs/images/history-light.png" width="100%" alt="Oxbow History with the Payments project expanded, the Web project collapsed, and a commit diff open">
   </picture>
 </p>
 
-<p align="center"><sub>Follow branches through the commit graph and inspect a change without leaving History.</sub></p>
+<p align="center"><sub>Follow the commit graph and inspect a diff in History. Click a project label to expand or collapse its repository tabs.</sub></p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/summer-dark.png">
-    <img src="docs/images/summer-light.png" width="100%" alt="Oxbow showing History with the Summer background and three demo repository tabs">
+    <img src="docs/images/summer-light.png" width="100%" alt="Oxbow History with the Summer background and four repository tabs grouped into the Payments and Web projects">
   </picture>
 </p>
 
-<p align="center"><sub>Make the window your own: Summer background, available in Settings → Appearance, with adjustable intensity.</sub></p>
+<p align="center"><sub>Payments and Web expanded over the Summer background. Adjust its intensity in Settings → Appearance.</sub></p>
 
 Oxbow is a quiet desktop window for the whole repository: the graph, the diff, the review and the way back. It stays quick on a large history because commits and diffs are read in the app. Coming back to a window where nothing has changed does not start git. The tools are current — command palette, keyboard throughout, light and dark themes, updates in place — and Git operations run your own git, using your hooks, SSH and credentials subject to Oxbow’s trust and hook settings.
 
 ## What you can do
 
-**Switch between repositories.** Open a recent or local repository in a tab, and drag tabs to reorder them. Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one; change either in Settings → Keyboard Shortcuts → Tabs. Hold Command, or Ctrl on Windows and Linux, and the first nine tabs show their numbers; that key with 1–9 opens one. Settings → Keyboard Shortcuts → Tabs lists the shortcut, and it can’t be changed. When you switch back, Oxbow returns you to the same screen and place in History, with your commit draft. Worktrees can still open in their own windows. Use **Settings → General → Windows → Show repository tabs** to return to one repository per window.
+**Switch between repositories.** Open a recent or local repository in a tab, and drag tabs to reorder them. Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one; change either in Settings → Keyboard Shortcuts → Tabs. Hold Command, or Ctrl on Windows and Linux, and the first nine repository tabs in the strip show their numbers; that key with 1–9 opens one. Settings → Keyboard Shortcuts → Tabs lists the shortcut, and it can’t be changed. When you switch back, Oxbow returns you to the same screen and place in History, with your commit draft. Oxbow Home is a tab of its own; closing it returns you to the last selected repository. Worktrees can still open in their own windows. Use **Settings → General → Windows → Show repository tabs** to return to one repository per window.
 
 With reopening enabled, Oxbow restores the main window’s tab order and loads the selected repository first. A folder passed at launch takes priority and the saved tabs keep their order.
 
 Right-click a repository tab to color its folder icon. Tags stay with each working folder, including linked worktrees. To edit the palette, choose **Customize Folder Tags…** from the tab menu.
 
-**Follow the history.** The trunk of the graph is the production branch: `main` or `master`, unless you choose another. The checked-out branch takes the left column down to the commit it forked from, and the trunk stays on the left when that branch is the one checked out. Every other branch keeps its own column and a stable color for as long as its line runs. Yellow is reserved for tags. A thin outer ring in the color of the commit's line marks a merge or a branch point. A commit that is both also has a small light center. Dashed lines show commits the remote does not have yet, with a thin hollow dot for ordinary commits. Compare branches and commits, search history and changed code, and open a file's history or blame. Browse the files at a commit. Back and Forward return you to the same place in History.
+**Group tabs into projects.** A project is a named run of neighboring repository tabs. Click its label to collapse or expand the group; the strip keeps its height, and an expanded group draws a colored line under its tabs. The color comes from the folder-tag palette, and folder tags stay on the tabs. Right-click the label to rename the project, pick a color, open a repository into it, ungroup the tabs, close it, or delete it. Add a tab from the tab’s menu, or drag it into the group; drag the label to move the whole project. **Close Project** keeps the saved group. Open it again from **Projects** in the repository menu. If it is already open, Oxbow shows the window that has it. Closing the last tab of an open project removes the saved group. One tab belongs to one project, and Oxbow Home stays outside projects.
+
+**Follow the history.** The trunk of the graph is the production branch: `main` or `master`, unless you choose another in **Settings → This Repository → Branches**. The checked-out branch takes the left column down to the commit it forked from, and the trunk stays on the left when that branch is the one checked out. Every other branch keeps its own column and a stable color for as long as its line runs. Yellow is reserved for tags. A thin outer ring in the color of the commit's line marks a merge or a branch point. A commit that is both also has a small light center. Dashed lines show commits the remote does not have yet, with a thin hollow dot for ordinary commits. Compare branches and commits, search history and changed code, and open a file's history or blame. Browse the files at a commit. Back and Forward return you to the same place in History.
 
 **Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit instead of adding a new one. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the folder. Before a commit, Oxbow checks staged lines for secrets unless you turn that off, and runs any checks this repository has set. Diffs sit side by side or in one column, file headers show line endings when they can be read, and selected code copies in one click.
 
@@ -59,13 +61,13 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 
 **Find the breaking commit.** Bisect starts from a commit that worked and one that is broken. Good and Bad narrow the remaining range; Skip moves past a commit you cannot test. Bisect finds the first bad commit, or reports several possible commits if skipped ones prevent a single answer. Git keeps the bisect, so one started in a terminal shows here too.
 
-**Keep the rest in one window.** Merge, rebase, cherry-pick and revert, and resolve conflicts in a three-way editor. Pull, push and fetch, with an explanation when a remote refuses. Clone a repository or initialize one. Publish a branch, or the repository itself, to GitHub or GitLab. Create a worktree and open it on its own. Create, delete and push tags. Stash what is staged, or a hunk or selected lines of a file; everything else stays, and Stashes brings it back. Save commits as patch files, or apply them: a mailbox of patches becomes commits, and a plain diff goes into the files uncommitted. Git LFS files are shown as pointers and downloaded into place when git-lfs is available; a tracking rule is written into `.gitattributes`. A submodule can be cloned, opened, updated to the commit this repository records, or pulled to the latest commit of the branch it follows. Run your own commands with live output and a Stop button. A repository does not run its own programs until you trust it. Recent repositories are in the same app.
+**Keep the rest in one window.** Merge, rebase, cherry-pick and revert, and resolve conflicts in a three-way editor. Pull, push and fetch, with an explanation when a remote refuses. Clone a repository or initialize one. Publish a branch, or the repository itself, to GitHub or GitLab. Create a worktree and open it on its own. Create, delete and push tags. Stash what is staged, or a hunk or selected lines of a file; everything else stays, and Stashes brings it back. Save commits as patch files, or apply them: a mailbox of patches becomes commits, and a plain diff goes into the files uncommitted. Git LFS files are shown as pointers and downloaded into place when git-lfs is available; a tracking rule is written into `.gitattributes`. A submodule can be cloned, opened, updated to the commit this repository records, or pulled to the latest commit of the branch it follows. Open a file from its diff in an editor installed on this computer, and open the repository in a terminal from the sidebar. Choose both in **Settings → External Tools**. Run your own commands with live output and a Stop button. A repository does not run its own programs until you trust it. Recent repositories are in the same app.
 
-**Shared rules.** Protected branches, by default `main`, `master` and the production branch, are never force-pushed. Commits a remote already has are not rewritten on them: Amend, Edit Stack, rebase and reset leave those commits, and Revert undoes one. Commits not pushed yet stay editable, and the list of names is yours to change. Shared files such as `.gitignore`, `.gitattributes`, `.mailmap` and `CODEOWNERS` are edited in Settings, checked as they are typed, and saved into the working copy so they show up in Changes.
+**Shared rules.** Protected branches, by default `main`, `master` and the production branch, are never force-pushed. Commits a remote already has are not rewritten on them: Amend, Edit Stack, rebase and reset leave those commits, and Revert undoes one. Commits not pushed yet stay editable. Change the list in **Settings → This Repository → Branches**. Shared files such as `.gitignore`, `.gitattributes`, `.mailmap` and `CODEOWNERS` are edited in Settings, checked as they are typed, and saved into the working copy so they show up in Changes.
 
 In Settings, choose **Reset Setting** from the gear menu to restore an Oxbow setting or group to its defaults. Oxbow asks before resetting a customized list such as branch prefixes or keyboard shortcuts.
 
-If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports the conflict and keeps your edits in the editor.
+If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports the conflict and keeps your edits in the editor. **Save** stays off while the JSON has an error.
 
 ## Why Oxbow
 
@@ -121,24 +123,24 @@ is configurable. It captures saves only while the repository is open.
 
 ## Project status
 
-Releases include packages for macOS Apple Silicon and Intel, Linux x64 and Windows x64. The macOS app is ad-hoc signed and is not notarized. Its update packages are signed separately. GitLab integration has automated tests against a test server; a check against a live GitLab service is still ahead.
+Releases include packages for macOS Apple Silicon and Intel, Linux x64 and Windows x64. The macOS app is ad-hoc signed and is not notarized. Windows builds are not Authenticode-signed. Update packages are signed separately. GitLab integration has automated tests against a test server; a check against a live GitLab service is still ahead.
 
-On Apple Silicon, choose Release or Preview in **Settings → General → Updates**. Use **Switch to Release** or **Switch to Preview** to see the latest available build in that channel, including an older version. Check Now offers newer versions only.
+On Apple Silicon, choose Release or Preview in **Settings → General → Updates**. **Switch to Release** or **Switch to Preview** installs the latest build of that channel after you confirm, including an older version. Check Now offers newer versions only.
 
 Development branches start from `preview` and target it with pull requests. `main` is reserved
-for releases. Merge a validated `preview` (or a temporary `release/*` branch) through a pull
+for releases. Merge a validated `preview`, `release/*` or `hotfix/*` branch through a pull
 request. Run `git fetch origin` and check out the merged commit. Use
 `node scripts/release.mjs prepare planned` or `node scripts/release.mjs prepare hotfix`
 to calculate the next `vYYYY.N.P` tag from the latest
-published Release, then tag the commit. Urgent `hotfix/*` branches start from `main`; merge
+published Release, then tag the commit. The published Latest, `v0.1.750`, is the last `v0.1.N`
+release and counts as `2026.8.0`. Urgent `hotfix/*` branches start from `main`; merge
 their fixes back into `preview` as well. Keep release merges as merge commits so both
 long-lived branches retain their shared history. Release notes and the changelog require
 approval before publication.
 
-CI checks pull requests and pushes to `main` on Linux. Pushes to `preview` run Preview, which checks Linux and tests
+CI checks pull requests and pushes to `main` on Linux. A manual run also builds the macOS app and runs the macOS tests. Pushes to `preview` run Preview, which checks Linux and tests
 macOS once before building and publishing a signed macOS Apple Silicon update.
-Version tags run a separate release workflow that checks the tagged commit, builds all three
-platforms and prepares a draft release for review. Release commits must belong to `main`.
+A `vYYYY.N.P` tag runs a separate release workflow that checks the tagged commit, builds macOS Apple Silicon and Intel, Linux x64 and Windows x64, and prepares a draft release for review. Release commits must belong to `main`.
 
 ## Build from source
 
