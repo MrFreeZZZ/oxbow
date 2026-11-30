@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { HistoryRow } from "./types";
   import { lane, plate, shortId, tint } from "./format";
-  import { softArrows } from "./shapes";
+  import { ARROW_GAP, ARROW_TIP, softArrows } from "./shapes";
 
   let {
     row,
@@ -13,73 +13,81 @@
   // Soft arrows, as in the design's stack strip: newest on the left, each arrow points left.
   const HEIGHT = 42;
   const MAX_IDS = 2;
+  const contentGap = ARROW_TIP + ARROW_GAP;
 
-  let width = $state(0);
-
-  type Block = { ids: string[]; label: string; current: boolean };
+  type BlockKind = "child" | "current" | "parent";
+  type Block = { ids: string[]; label: string; kind: BlockKind };
+  let contentWidths = $state<Partial<Record<BlockKind, number>>>({});
 
   const blocks = $derived.by(() => {
     const list: Block[] = [];
-    if (childIds.length) list.push({ ids: childIds, label: childIds.length === 1 ? "child" : `${childIds.length} children`, current: false });
-    list.push({ ids: [row.id], label: "this commit", current: true });
-    if (row.parents.length) list.push({ ids: row.parents, label: row.parents.length === 1 ? "parent" : `${row.parents.length} parents`, current: false });
+    if (childIds.length) list.push({ ids: childIds, label: childIds.length === 1 ? "child" : `${childIds.length} children`, kind: "child" });
+    list.push({ ids: [row.id], label: "this commit", kind: "current" });
+    if (row.parents.length) list.push({ ids: row.parents, label: row.parents.length === 1 ? "parent" : `${row.parents.length} parents`, kind: "parent" });
     return list;
   });
 
-  // The commit itself is shown above, so its block holds only the SHA and "this commit"; the
-  // neighbors get the rest of the room for their titles.
-  const CURRENT = 112;
-  const shapes = $derived.by(() => {
-    const others = Math.max(CURRENT, (width - CURRENT) / Math.max(1, blocks.length - 1));
-    const weights = blocks.map((b) => (b.current ? CURRENT : others));
-    return softArrows(blocks.length, width, HEIGHT, weights).map((shape, i) => ({ ...shape, block: blocks[i] }));
-  });
+  const widths = $derived(blocks.map((block) => contentWidths[block.kind] ?? 0));
+  const width = $derived(widths.reduce((sum, content) => sum + content, ARROW_TIP + contentGap * (blocks.length - 1)));
+  // Each arrow starts with a tip. All but the last also need room for the next arrow's notch.
+  const shapes = $derived(widths.every((content) => content > 0)
+    ? softArrows(blocks.length, width, HEIGHT, widths.map((content, i) => content + ARROW_TIP * (i < widths.length - 1 ? 2 : 1)))
+    : []);
 
   const color = $derived(row.graph.color);
 </script>
 
-<div class="chain" bind:clientWidth={width} role="group" aria-label="Commit chain">
-  {#if width > 0}
-    {#each shapes as shape (shape.block.label)}
-      <svg class="shape" aria-hidden="true" width={width} height={HEIGHT} viewBox="0 0 {width} {HEIGHT}">
+<div class="chain" style:padding-left="{ARROW_TIP}px" style:gap="{contentGap}px" role="group" aria-label="Commit chain">
+  {#if shapes.length}
+    <svg class="shape" aria-hidden="true" width="100%" height={HEIGHT} viewBox="0 0 {width} {HEIGHT}" preserveAspectRatio="none">
+      {#each shapes as shape, i (blocks[i].kind)}
+        {@const current = blocks[i].kind === "current"}
         <path
           d={shape.path}
-          style:fill={shape.block.current ? tint(color) : "var(--field)"}
-          style:stroke={shape.block.current ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
+          style:fill={current ? tint(color) : "var(--field)"}
+          style:stroke={current ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
         />
-      </svg>
-      <div class="content" style:left="{shape.left}px" style:width="{shape.width}px">
-        <span class="ids">
-          {#if shape.block.current}
-            <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
-          {:else}
-            {#each shape.block.ids.slice(0, MAX_IDS) as id (id)}
-              {@const target = lookup(id)}
-              <button class="id mono link" disabled={!target} onclick={() => onSelect(id)} title={target ? `${shortId(id)} ${target.summary}` : `${id} is not loaded`}
-                >{shortId(id)}</button
-              >
-            {/each}
-            {#if shape.block.ids.length === 1}
-              {@const summary = lookup(shape.block.ids[0])?.summary}
-              {#if summary}<span class="title" title={summary}>{summary}</span>{/if}
-            {/if}
-            {#if shape.block.ids.length > MAX_IDS}
-              <span class="more" title={shape.block.ids.slice(MAX_IDS).map((id) => `${shortId(id)} ${lookup(id)?.summary ?? ""}`).join("\n")}
-                >+{shape.block.ids.length - MAX_IDS}</span
-              >
-            {/if}
-          {/if}
-        </span>
-        <span class="label">{shape.block.label}</span>
-      </div>
-    {/each}
+      {/each}
+    </svg>
   {/if}
+  {#each blocks as block (block.kind)}
+    <div
+      class="content"
+      class:current={block.kind === "current"}
+      bind:clientWidth={null, (value) => (contentWidths[block.kind] = value ?? 0)}
+    >
+      <span class="ids">
+        {#if block.kind === "current"}
+          <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
+        {:else}
+          {#each block.ids.slice(0, MAX_IDS) as id (id)}
+            {@const target = lookup(id)}
+            <button class="id mono link" disabled={!target} onclick={() => onSelect(id)} title={target ? `${shortId(id)} ${target.summary}` : `${id} is not loaded`}
+              >{shortId(id)}</button
+            >
+          {/each}
+          {#if block.ids.length === 1}
+            {@const summary = lookup(block.ids[0])?.summary}
+            {#if summary}<span class="title" title={summary}>{summary}</span>{/if}
+          {/if}
+          {#if block.ids.length > MAX_IDS}
+            <span class="more" title={block.ids.slice(MAX_IDS).map((id) => `${shortId(id)} ${lookup(id)?.summary ?? ""}`).join("\n")}
+              >+{block.ids.length - MAX_IDS}</span
+            >
+          {/if}
+        {/if}
+      </span>
+      <span class="label">{block.label}</span>
+    </div>
+  {/each}
 </div>
 
 <style>
   .chain {
     position: relative;
+    display: flex;
     height: 42px;
+    max-width: calc(100% + var(--space-1));
     /* The rounded arrow tip sits inside its SVG box; align its visible edge with the subject. */
     margin-left: calc(-1 * var(--space-1));
   }
@@ -94,16 +102,17 @@
     stroke-width: 1.5;
   }
   .content {
-    position: absolute;
+    position: relative;
     padding-right: 6px;
-    top: 0;
-    height: 42px;
     padding-left: 12px;
     display: flex;
     flex-direction: column;
     justify-content: center;
     gap: 1px;
-    min-width: 0;
+    min-width: 72px; /* Keep room for the first SHA when a neighbor's title needs to shrink. */
+  }
+  .current {
+    flex-shrink: 0;
   }
   .ids {
     display: flex;
@@ -121,6 +130,7 @@
   /* The commit's title next to its id, cut short when the arrow is narrow. */
   .title {
     min-width: 0;
+    max-width: 42ch;
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: var(--text-small);

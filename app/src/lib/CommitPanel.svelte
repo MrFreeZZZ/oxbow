@@ -409,28 +409,30 @@
 {:else}
 <div class="panel">
   {@render banner?.()}
-  <div class="head">
-    <h1 class="selectable">
-      <span class="head-title">{detail?.summary ?? row.summary}</span>
-      {#if branchName}
-        <span class="branch" style:color={plate(color)} style:background={tint(color, "label")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} title="Branch of this commit">
-          <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
-          {branchName}
+  <div class="head" class:stacked>
+    <div class="head-meta">
+      <h1 class="selectable">
+        <span class="head-title">{detail?.summary ?? row.summary}</span>
+        {#if branchName}
+          <span class="branch" style:color={plate(color)} style:background={tint(color, "label")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} title="Branch of this commit">
+            <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
+            {branchName}
+          </span>
+        {/if}
+        {#each tags as name (name)}
+          <span class="branch tag" class:local={localTags.includes(name)} title={localTags.includes(name) ? "Tag on this commit, not pushed yet" : "Tag on this commit"}>
+            <svg class="icon tiny" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
+            {name}
+          </span>
+        {/each}
+      </h1>
+      <div class="people">
+        <span class="avatar" style:background={person(row.authorEmail)}>{initials(row.authorName)}</span>
+        <span class="who">
+          <span class="author" title={row.authorEmail}>{row.authorName}</span>
+          <span class="date">{detail ? fullDate(detail.author.time, detail.author.offset) : ""}</span>
         </span>
-      {/if}
-      {#each tags as name (name)}
-        <span class="branch tag" class:local={localTags.includes(name)} title={localTags.includes(name) ? "Tag on this commit, not pushed yet" : "Tag on this commit"}>
-          <svg class="icon tiny" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
-          {name}
-        </span>
-      {/each}
-    </h1>
-    <div class="people">
-      <span class="avatar" style:background={person(row.authorEmail)}>{initials(row.authorName)}</span>
-      <span class="who">
-        <span class="author" title={row.authorEmail}>{row.authorName}</span>
-        <span class="date">{detail ? fullDate(detail.author.time, detail.author.offset) : ""}</span>
-      </span>
+      </div>
     </div>
     <CommitChain {row} {childIds} {lookup} {onSelect} />
   </div>
@@ -618,9 +620,21 @@
   .head {
     padding: var(--space-4) var(--space-4) var(--space-3);
     display: flex;
-    flex-direction: column;
-    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-6);
     border-bottom: 1px solid var(--sep);
+  }
+  .head.stacked {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .head-meta {
+    min-width: 0;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
   }
   .branch {
     display: inline-flex;
