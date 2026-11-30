@@ -615,13 +615,13 @@
   .head {
     padding: var(--space-3) var(--space-4);
     display: grid;
-    grid-template: "meta chain message actions" / fit-content(35%) minmax(0, max-content) minmax(0, 1fr) max-content;
+    grid-template: "meta chain actions" / fit-content(35%) minmax(0, 1fr) max-content;
     align-items: center;
     gap: var(--space-2) var(--space-4);
     border-bottom: 1px solid var(--sep);
   }
   .head:has(.message) {
-    grid-template-columns: fit-content(35%) minmax(0, max-content) minmax(120px, 1fr) max-content;
+    grid-template: "meta chain message actions" / fit-content(35%) minmax(0, 1fr) minmax(120px, max-content) max-content;
   }
   .head-meta {
     grid-area: meta;
@@ -635,7 +635,6 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
     gap: var(--space-1);
   }
   .actions {
@@ -658,6 +657,7 @@
   }
   .message {
     grid-area: message;
+    max-width: 20cqw;
     margin: 0;
     color: var(--text2);
     font-size: var(--text-small);
@@ -670,7 +670,10 @@
     overflow: hidden;
   }
   @container commit-panel (width < 900px) {
-    .head, .head:has(.message) {
+    .head {
+      grid-template: "meta actions" "chain chain" / minmax(0, 1fr) max-content;
+    }
+    .head:has(.message) {
       grid-template: "meta actions" "chain message" / minmax(0, 1fr) max-content;
     }
     .head-meta {

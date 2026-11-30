@@ -55,7 +55,7 @@
       <div
         class="content"
         class:current={block.kind === "current"}
-        bind:clientWidth={null, (value) => (contentWidths[block.kind] = value ?? 0)}
+        bind:borderBoxSize={null, (size: ResizeObserverSize[]) => (contentWidths[block.kind] = size[0]?.inlineSize ?? 0)}
       >
         <span class="ids">
           {#if block.kind === "current"}
@@ -119,6 +119,10 @@
   .content:has(.id + .id) {
     min-width: max-content; /* A group of SHAs has no title to shorten. */
   }
+  .content:not(.current),
+  .current:only-of-type {
+    flex-grow: 1;
+  }
   .current {
     flex-shrink: 0;
   }
@@ -138,7 +142,6 @@
   /* The commit's title next to its id, cut short when the arrow is narrow. */
   .title {
     min-width: 0;
-    max-width: 42ch;
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: var(--text-small);
