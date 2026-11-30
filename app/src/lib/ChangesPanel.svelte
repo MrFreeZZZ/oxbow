@@ -7,7 +7,7 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
   import FileFilter from "./FileFilter.svelte";
-  import { tick, untrack } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { pressed } from "./shortcuts";
   import { stopped } from "./api";
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
@@ -40,6 +40,7 @@
 
   let {
     repo,
+    title,
     branch,
     color,
     head,
@@ -47,11 +48,14 @@
     version,
     changes,
     snapshot,
+    panelActions,
+    searchNote,
     onChanged,
     onResolve,
   }: {
     /** Path of the repository, whose commit message draft the panel shows. */
     repo: string;
+    title: string;
     branch: string | null;
     color: number;
     /** The checked-out commit, for Amend. */
@@ -65,6 +69,8 @@
      *  to show why. */
     changes: WorkingTree | null;
     snapshot: number;
+    panelActions: Snippet;
+    searchNote: Snippet;
     /** Called after an action changed the repository. */
     onChanged: () => void;
     /** Opens the Conflicts screen. */
@@ -953,20 +959,24 @@
 
 <div class="panel">
   <div class="head">
-    <h1>
-      <span class="head-title">Uncommitted changes</span>
-      {#if branch}
-        <span class="branch" style:color={plate(color)} style:background={tint(color, "label")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} title="Checked-out branch">
-          <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
-          {branch}
-        </span>
-      {/if}
-    </h1>
-    <span class="sub">
-      {fileCount}
-      {fileCount === 1 ? "file" : "files"}{#if conflicted.length} · {conflicted.length} conflicted{/if} · {staged.length} staged · {tracked.length} unstaged{#if listedCount}{` · ${listedCount} in ${grouped.lists.length === 1 ? "a changelist" : `${grouped.lists.length} changelists`}`}{/if}{#if untracked.length}{` · ${untracked.length} untracked`}{/if}
-    </span>
+    <div class="heading">
+      <h1>
+        <span class="head-title" title={title}>{title}</span>
+        {#if branch}
+          <span class="branch" style:color={plate(color)} style:background={tint(color, "label")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} title={branch}>
+            <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
+            <span class="branch-name">{branch}</span>
+          </span>
+        {/if}
+      </h1>
+      <span class="sub">
+        {fileCount}
+        {fileCount === 1 ? "file" : "files"}{#if conflicted.length} · {conflicted.length} conflicted{/if} · {staged.length} staged · {tracked.length} unstaged{#if listedCount}{` · ${listedCount} in ${grouped.lists.length === 1 ? "a changelist" : `${grouped.lists.length} changelists`}`}{/if}{#if untracked.length}{` · ${untracked.length} untracked`}{/if}
+      </span>
+    </div>
+    <div class="panel-actions">{@render panelActions()}</div>
   </div>
+  {@render searchNote()}
 
   <div class="body" class:stacked bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}>
     <div class="files" bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked ? null : `${filesWidth(bodyWidth)}px`}>
@@ -1163,18 +1173,30 @@
   }
   .head {
     min-height: 40px;
-    padding: var(--space-2) var(--space-4);
+    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--space-3);
     border-bottom: 1px solid var(--sep);
+  }
+  .heading {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+    min-height: 22px;
+  }
+  .panel-actions {
+    display: flex;
+    gap: 2px;
+    flex-shrink: 0;
   }
   h1 {
     display: flex;
     align-items: center;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
     margin: 0;
     font-size: var(--text-heading);
@@ -1182,12 +1204,16 @@
     line-height: 1.3;
   }
   .head-title {
+    min-width: 0;
+  }
+  .head-title, .branch-name {
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .branch {
     display: inline-flex;
     align-items: center;
+    min-width: 0;
     gap: 4px;
     height: 20px;
     margin-left: 6px;
@@ -1201,13 +1227,10 @@
   .tiny {
     width: 12px;
     height: 12px;
+    flex-shrink: 0;
   }
   .sub {
-    flex-shrink: 100;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     font-size: var(--text-caption);
     color: var(--text2);
   }

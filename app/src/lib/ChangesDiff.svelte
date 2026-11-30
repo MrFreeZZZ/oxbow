@@ -20,6 +20,7 @@
 
   const scope = useRepoScope();
   const { api, confirm } = scope;
+  const summaryHelpId = $props.id();
 
   let {
     color,
@@ -247,7 +248,7 @@
     <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
   </div>
 {:else if shown}
-  <div class="dhead diff-toolbar" class:file-head={shown.kind === "file"} bind:clientHeight={headerHeight}>
+  <div class="dhead diff-toolbar" class:file-head={shown.kind === "file"} class:group-head={shown.kind !== "file"} bind:clientHeight={headerHeight}>
     {#if shown.kind === "file"}
       {@const file = shown}
       <div class="segmented" role="radiogroup" aria-label="Which part of the file">
@@ -259,17 +260,19 @@
         <span class="caption">{file.side === "unstaged" && fileCaption ? fileCaption : caption(file)}</span>
       </span>
     {:else}
-      <div class="grow">
-        <div class="dtitle">
-          <b>{shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}</b>
-          <span class="n">{sideFiles.length} {sideFiles.length === 1 ? "file" : "files"}</span>
-          {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
-        </div>
-        <div class="caption">{shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}</div>
+      {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}
+      {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
+      <div class="dtitle group-title" role="group" aria-label={label} aria-describedby={summaryHelpId} title={listTitle ? `${label}\n${help}` : help}>
+        <b>{label}</b>
+        <span class="n">{sideFiles.length} {sideFiles.length === 1 ? "file" : "files"}</span>
+        {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
+        <span id={summaryHelpId} hidden>{help}</span>
       </div>
-      {#if diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
     {/if}
-    <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
+    <div class="diff-actions">
+      {#if shown.kind !== "file" && diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
+      <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
+    </div>
   </div>
 {/if}
 <div class="scroll" bind:this={scroller} use:diffScroll={color}>
@@ -371,7 +374,6 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    /* Reserve the file toolbar's two rows in the group view as well. */
     min-height: calc(26px + 2px + var(--file-context-line) + 2 * var(--space-2));
     flex-shrink: 0;
   }
@@ -380,7 +382,24 @@
     align-content: center;
     row-gap: 2px;
   }
-  .file-head :global(.tools) {
+  .group-head {
+    min-height: 0;
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+  .group-title {
+    flex: 1 1 max-content;
+    min-width: 0;
+  }
+  .group-title b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .diff-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
     margin-left: auto;
   }
   .file-context {

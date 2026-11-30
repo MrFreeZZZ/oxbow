@@ -782,11 +782,9 @@
           ? "Lost commit"
           : pair
             ? "Two commits"
-            : selectedRow?.worktree
-              ? (selectedRow.summary === "Uncommitted changes" ? "Changes" : selectedRow.summary)
-              : selectedRow
-                ? "Commit"
-                : "Details",
+            : selectedRow
+              ? "Commit"
+              : "Details",
   );
 
   /** ⌘-click: compare with the selected commit; on the selected one itself, or with nothing to compare against, just select. */
@@ -2582,9 +2580,7 @@
           {#if !expanded}
             <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
           {/if}
-          <!-- In line with the graph's column bar: what the panel shows, and the room it takes. -->
-          <div class="columns panel-bar">
-            <span class="what">{panelLabel}</span>
+          {#snippet panelActions()}
             <button class="bar-button" class:on={expanded} onclick={toggleExpanded} aria-pressed={expanded} aria-label={expanded ? "Show the graph again" : "Expand details"} title={withKeys(expanded ? "Show Graph" : "Expand Details", combo("expand"))}>
               <svg class="icon" viewBox="0 0 16 16"><path d={expanded ? "M13.5 2.5 9.5 6.5M9.5 3.2v3.3h3.3M2.5 13.5l4-4M6.5 12.8V9.5H3.2" : "M9.5 2.5h4v4M13.5 2.5 9.5 6.5M6.5 13.5h-4v-4M2.5 13.5l4-4"} /></svg>
             </button>
@@ -2593,13 +2589,23 @@
                 <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
               </button>
             {/if}
-          </div>
-          {#if offSearch}
-            <div class="off-search" role="status">
-              <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
-              <span class="grow">{matches.length ? "This commit doesn't match the search." : "No commit matches the search."} It stays here from before.</span>
-              <button class="button small" onclick={() => search.clear()}>Clear Search</button>
+          {/snippet}
+          {#snippet searchNote()}
+            {#if offSearch}
+              <div class="off-search" role="status">
+                <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+                <span class="grow">{matches.length ? "This commit doesn't match the search." : "No commit matches the search."} It stays here from before.</span>
+                <button class="button small" onclick={() => search.clear()}>Clear Search</button>
+              </div>
+            {/if}
+          {/snippet}
+          {#if !onChanges}
+            <!-- In line with the graph's column bar: what the panel shows, and the room it takes. -->
+            <div class="columns panel-bar">
+              <span class="what">{panelLabel}</span>
+              {@render panelActions()}
             </div>
+            {@render searchNote()}
           {/if}
           <div class="panel-body">
           <!-- A new repository starts the panels from scratch. -->
@@ -2647,6 +2653,7 @@
             {:else if selectedRow?.worktree}
               <ChangesPanel
                 repo={repo.path}
+                title={selectedRow.summary}
                 branch={history.head.branch}
                 color={selectedRow.graph.color}
                 head={headRow}
@@ -2654,6 +2661,8 @@
                 {version}
                 changes={history.changes}
                 snapshot={history.snapshot}
+                {panelActions}
+                {searchNote}
                 onChanged={refresh}
                 onResolve={operation ? () => (resolving = true) : undefined}
               />
@@ -3160,6 +3169,7 @@
   /* Over the details, while a search is on and they show a commit it didn't find. */
   .off-search {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: 8px;
     margin: var(--space-2) var(--space-3) 0;
