@@ -406,18 +406,24 @@
             {branchName}
           </span>
         {/if}
-        {#each tags as name (name)}
-          <span class="branch tag" class:local={localTags.includes(name)} title={localTags.includes(name) ? "Tag on this commit, not pushed yet" : "Tag on this commit"}>
-            <svg class="icon tiny" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
-            {name}
-          </span>
-        {/each}
       </h1>
-      <div class="people">
-        <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
-        <span class="author" title={row.authorEmail}>{row.authorName}</span>
-        {#if detail}
-          <span class="date">· {fullDate(detail.author.time, detail.author.offset)}</span>
+      <div class="byline">
+        <div class="people">
+          <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
+          <span class="author" title={row.authorEmail}>{row.authorName}</span>
+          {#if detail}
+            <span class="date">· {fullDate(detail.author.time, detail.author.offset)}</span>
+          {/if}
+        </div>
+        {#if tags.length}
+          <div class="tags">
+            {#each tags as name (name)}
+              <span class="branch tag" class:local={localTags.includes(name)} title={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
+                <svg class="icon tiny" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
+                <span class="tag-name">{name}</span>
+              </span>
+            {/each}
+          </div>
         {/if}
       </div>
       {#if detail && committed}
@@ -731,9 +737,36 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
+  .head-meta:has(.tags) h1 .branch {
+    margin-inline-start: auto;
+  }
+  .byline, .tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .byline {
+    column-gap: var(--space-2);
+  }
+  .tags {
+    /* A long tag takes the space left by the byline without sizing the metadata column. */
+    contain: inline-size;
+    flex: 1 1 72px;
+    min-width: 0;
+    justify-content: flex-end;
+  }
+  .tag .tiny {
+    flex: none;
+  }
+  .tag-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .people {
     display: flex;
     align-items: center;
+    min-width: 0;
     gap: 0 6px;
     flex-wrap: wrap;
     font-size: var(--text-caption);
