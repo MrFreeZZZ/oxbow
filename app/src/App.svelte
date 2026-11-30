@@ -40,17 +40,18 @@
   import { autoFetchScheduled, repoWorkOnFocus } from "./lib/tabWork";
   import type { OpenFrom, OpenTab } from "./lib/repoTabs";
 
-  let { openedTab, launched, openPath, closeTab, lostTab, tabStrip, showHome, stepRepoTab, jumpRepoTab, sideHidden = $bindable() }: {
+  let { openedTab, launched, openPath, closeTab, lostTab, tabStrip, showHome, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden = $bindable() }: {
     openedTab?: OpenTab;
     launched: boolean;
     openPath?: (path: string, from: OpenFrom) => Promise<void>;
     closeTab?: () => Promise<void>;
     lostTab?: (gone: Gone) => Promise<void>;
-    tabStrip?: Snippet<[((event: MouseEvent) => void) | undefined, () => void, (path: string) => void, Snippet | undefined]>;
+    tabStrip?: Snippet<[((event: MouseEvent, extra: MenuEntry[]) => void) | undefined, (pick?: (path: string) => void) => void, (path: string) => void, Snippet | undefined]>;
     showHome?: () => void;
     stepRepoTab?: (by: 1 | -1) => Promise<void>;
     /** Open repository tab 1–9. Present while two or more tabs are open. */
     jumpRepoTab?: (n: number) => void;
+    folderEditorName: string | null | undefined;
     /** The sidebar of a wide window put away with its button, kept between launches. */
     sideHidden: boolean;
   } = $props();
@@ -192,6 +193,8 @@
   const loader = session.loader;
   const repo = $derived(session.repo);
   const history = $derived(loader.history);
+  const showEditorButton = $derived(prefs.get("oxbow.windows.showOpenInEditor"));
+  const editorButtonOff = $derived(folderEditorName === null && !prefs.get("oxbow.openIn.editor"));
   const reads = $derived(loader.reads);
   const error = $derived(session.error);
   const loading = $derived(session.loading);
@@ -418,6 +421,7 @@
   );
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
+  const showBranchPicker = $derived((view !== "file" && view !== "browse") || showConflicts);
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
   let stackBranch = $state<string | null>(null);
 
@@ -963,7 +967,7 @@
 
   /** The Command Palette, the list of recent repositories (⌃R), or Go to Branch… (⌘T) with
    *  the type it shows first, over the window. */
-  let picker = $state<{ kind: "commands"; initial: string } | { kind: "recent"; repos: RecentRepo[] } | { kind: "objects"; first: ObjectKind; query: string } | null>(null);
+  let picker = $state<{ kind: "commands"; initial: string } | { kind: "recent"; repos: RecentRepo[]; pick?: (path: string) => void } | { kind: "objects"; first: ObjectKind; query: string } | null>(null);
   /** What Quick Open starts with when the palette's ">" was taken away. */
   let quickInitial = $state("");
   let sidebar = $state<Sidebar>();
@@ -1066,10 +1070,10 @@
     }
   }
 
-  async function openRecent() {
+  async function openRecent(pick?: (path: string) => void) {
     nav.quickOpen = false;
     const repos = await api.recentRepos().catch(() => []);
-    picker = { kind: "recent", repos: repos.filter((r) => !r.missing && r.path !== repo?.path) };
+    picker = { kind: "recent", repos: repos.filter((r) => !r.missing && (pick || r.path !== repo?.path)), pick };
   }
 
   /** Changes, with the cursor in the commit's summary, as VS Code's Source Control view has it. */
@@ -1820,9 +1824,12 @@
     };
   });
 
-  async function chooseRepo() {
+  async function chooseRepo(pick?: (path: string) => void) {
     const path = await open({ directory: true, multiple: false, title: "Open Repository" });
-    if (typeof path === "string") await load(path);
+    if (typeof path === "string") {
+      if (pick) pick(path);
+      else await load(path);
+    }
   }
 
   /** A clone or a new repository is ready: open it. */
@@ -2120,7 +2127,7 @@
       <div class="repo-tabs">
         {@render tabStrip(
           undefined,
-          () => { if (windowCommandsFree()) void openRecent(); },
+          (pick) => { if (windowCommandsFree()) void openRecent(pick); },
           (path) => copyText(path, "Copied the repository path."),
           updates.actionLabel ? updateButton : undefined,
         )}
@@ -2206,8 +2213,8 @@
     {#if tabStrip}
       <div class="repo-tabs">
         {@render tabStrip(
-          (event) => { if (windowCommandsFree()) void sidebar?.repoMenu(event, true); },
-          () => { if (windowCommandsFree()) void openRecent(); },
+          (event, extra) => { if (windowCommandsFree()) void sidebar?.repoMenu(event, true, extra); },
+          (pick) => { if (windowCommandsFree()) void openRecent(pick); },
           (path) => copyText(path, "Copied the repository path."),
           updates.actionLabel ? updateButton : undefined,
         )}
@@ -2230,14 +2237,27 @@
           {#if repo.restricted.length}
             <RestrictedBadge findings={repo.restricted} onTrust={() => session.trust()} />
           {/if}
-          <!-- File History is about one file, Browse Files about one commit: a plain back arrow and no branch picker, as in the design, leave room for Find in file. -->
-          {#if (view !== "file" && view !== "browse") || showConflicts}
-            <div class="joined branch" role="group" aria-label="Branch">
-              <BranchPicker bind:this={branchPicker} {history} {colorOf} onPick={(name) => branchCtx && run(switchRequest(branchCtx, name))} />
-              {#if !narrow}
-                <button class="toolbar-control" onclick={newBranch} aria-label="New branch" title={history.head.branch ? "New Branch…" : "Create a branch at HEAD…"}>
-                  <svg class="icon" viewBox="0 0 16 16"><path d={NEW_BRANCH_ICON} /></svg>
+          <!-- File History and Browse Files hide the branch picker. The editor shortcut still opens the checkout. -->
+          {#if showBranchPicker || showEditorButton}
+            <div class="joined branch" role="group" aria-label={showEditorButton ? "Repository tools" : "Branch"}>
+              {#if showEditorButton}
+                <button class="toolbar-control open-editor"
+                  onclick={() => !editorButtonOff && api.openRepositoryInEditor().catch((err) => confirm.fail(err))}
+                  aria-disabled={editorButtonOff}
+                  aria-label="Open Repository in Editor"
+                  title={folderEditorName ? `Open in ${folderEditorName}`
+                    : editorButtonOff ? "No installed editor can open repository folders"
+                    : "Open Repository in Editor"}>
+                  <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 4.5 1 8l3.5 3.5m7-7L15 8l-3.5 3.5M9.7 3l-3.4 10" /></svg>
                 </button>
+              {/if}
+              {#if showBranchPicker}
+                <BranchPicker bind:this={branchPicker} {history} {colorOf} onPick={(name) => branchCtx && run(switchRequest(branchCtx, name))} />
+                {#if !narrow}
+                  <button class="toolbar-control" onclick={newBranch} aria-label="New branch" title={history.head.branch ? "New Branch…" : "Create a branch at HEAD…"}>
+                    <svg class="icon" viewBox="0 0 16 16"><path d={NEW_BRANCH_ICON} /></svg>
+                  </button>
+                {/if}
               {/if}
             </div>
           {/if}
@@ -2721,9 +2741,13 @@
 {:else if picker?.kind === "objects" && history}
   <ObjectPicker {history} tilde={shownPath} first={picker.first} initial={picker.query} {colorOf} onAct={(item, action) => void actOn(item, action)} onClose={() => (picker = null)} />
 {:else if picker?.kind === "recent"}
+  {@const pick = picker.pick}
   <CommandPalette
     commands={false}
-    items={picker.repos.map((r) => ({ id: r.path, title: r.name, detail: r.path, run: () => void load(r.path) }))}
+    items={[
+      ...(pick ? [{ id: "browse", title: "Open Local Repository…", run: () => void chooseRepo(pick) }] : []),
+      ...picker.repos.map((r) => ({ id: r.path, title: r.name, detail: r.path, run: () => pick ? pick(r.path) : void load(r.path) })),
+    ]}
     placeholder="Open a recent repository"
     empty={(query) => (query.trim() ? `No recent repository matches “${query.trim()}”.` : "No other repositories opened lately.")}
     onClose={() => (picker = null)}
@@ -3016,6 +3040,13 @@
   }
   .joined.branch > button {
     margin-left: var(--space-1);
+  }
+  .joined.branch > .open-editor {
+    margin: 0 var(--space-1) 0 0;
+    padding-inline: 0;
+  }
+  .open-editor[aria-disabled="true"] {
+    opacity: 0.45;
   }
   .divider {
     flex-shrink: 0;

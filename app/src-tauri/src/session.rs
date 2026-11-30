@@ -20,6 +20,8 @@ use crate::{CommandResult, turns};
 #[derive(Default)]
 pub(crate) struct Session {
     pub(crate) repositories: Mutex<Repositories>,
+    pub(crate) projects: Mutex<crate::repo_projects::Catalog>,
+    pub(crate) project_writes: Mutex<()>,
     pub(crate) restored_startup_argument: AtomicBool,
     pub(crate) opening: tokio::sync::Mutex<()>,
     pub(crate) repo_topology: tokio::sync::RwLock<()>,
@@ -945,6 +947,7 @@ impl Session {
         ids: &[u64],
         active: Option<u64>,
         previous: Option<u64>,
+        before: impl FnOnce() -> CommandResult<()>,
     ) -> CommandResult<Option<PathBuf>> {
         let _topology = self.topology()?;
         let mut repositories = self.repositories.lock().expect("session lock");
@@ -959,6 +962,7 @@ impl Session {
             return Err("The open repositories changed. Try again.".into());
         }
         self.check_tab_writes(&repositories, ids, true)?;
+        before()?;
         let path = active.map(|id| {
             let slot = repositories.slots.get_mut(&id).expect("active tab");
             slot.published = true;
@@ -989,6 +993,9 @@ impl Session {
         write()?;
         let removed = self.detach_tabs(&mut repositories, ids);
         repositories.set_tabs_disabled(!enabled);
+        if !enabled {
+            self.projects.lock().expect("project lock").release_all();
+        }
         drop(repositories);
         drop(removed);
         Ok(())
@@ -1026,6 +1033,7 @@ impl Session {
         let (window, removed) = {
             let mut repositories = self.repositories.lock().expect("session lock");
             let window = repositories.windows.remove(label);
+            self.projects.lock().expect("project lock").release_window(label);
             if let Some(preparation) = &repositories.tab_transition {
                 preparation.window_removed(label);
             }
@@ -1958,7 +1966,13 @@ mod tests {
         let c_id = open(&session, "main", &c, false);
         session.activate(&a_id, None).unwrap();
         session.activate(&c_id, None).unwrap();
-        let close = || session.close_tabs("main", &[a_id.id, c_id.id], Some(b_id.id), Some(c_id.id));
+        let saved = std::cell::Cell::new(false);
+        let close = || {
+            session.close_tabs("main", &[a_id.id, c_id.id], Some(b_id.id), Some(c_id.id), || {
+                saved.set(true);
+                Ok(())
+            })
+        };
         assert!(close().is_err(), "a provisional slot cannot be the fallback");
         let wrong_owner = Address {
             window: "other".into(),
@@ -1981,6 +1995,7 @@ mod tests {
         );
         assert!(close().is_err());
         assert!(session.live(&a_id) && session.live(&c_id));
+        assert!(!saved.get());
         assert_eq!(session.resolve("main", None).unwrap(), Some(c_id.clone()));
         drop(write);
         let fetch = session.with_slot(&c_id, |slot| slot.start_fetch(1).unwrap()).unwrap();

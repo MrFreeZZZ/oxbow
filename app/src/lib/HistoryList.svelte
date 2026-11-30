@@ -88,7 +88,7 @@
     if (!opened) return;
     const copy = untrack(() => opened.entries.find((entry) => entry.kind === "sub" && entry.label === "Copy"));
     if (copy?.kind !== "sub") return;
-    const link = copy.entries.find((entry) => entry.label === "Commit Link");
+    const link = copy.entries?.find((entry) => entry.label === "Commit Link");
     if (!link) return;
     link.off = true;
     let active = true;

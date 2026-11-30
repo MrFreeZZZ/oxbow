@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import ts from "typescript";
-import { DRAG_THRESHOLD, draggedTabLeft, pastDragThreshold, tabDragOffsets, tabDropIndex, tabParkedLefts, type TabSlot } from "../src/lib/repoTabDrag.ts";
+import { DRAG_THRESHOLD, draggedTabLeft, pastDragThreshold, projectDrop, tabDragOffsets, tabDropIndex, tabParkedLefts, type ProjectSlot, type TabSlot } from "../src/lib/repoTabDrag.ts";
 
 /** Equal Chrome-sized tabs: 256px wide, 18px of overlap, so each starts 238px after the previous. */
 function pitch(count: number): TabSlot[] {
@@ -47,6 +47,21 @@ test("the dragged tab stays inside the strip", () => {
   assert.equal(draggedTabLeft(10, 40, 256, 732), 0);
   assert.equal(draggedTabLeft(400, 20, 256, 732), 380);
   assert.equal(draggedTabLeft(900, 20, 256, 732), 476);
+});
+
+test("project drops distinguish the label, a member gap, and the outer edge", () => {
+  const slots: ProjectSlot[] = [
+    { key: "1", left: 0, width: 90, path: "/one" },
+    { key: "p:work", left: 90, width: 48, path: "/api", project: "work", label: true },
+    { key: "2", left: 138, width: 90, path: "/api", project: "work" },
+    { key: "3", left: 218, width: 90, path: "/web", project: "work" },
+    { key: "4", left: 298, width: 90, path: "/last" },
+  ];
+  assert.deepEqual(projectDrop(112, slots, "1"), { project: "work", before: null });
+  assert.deepEqual(projectDrop(212, slots, "1"), { project: "work", before: "/web" });
+  assert.deepEqual(projectDrop(310, slots, "2"), { project: null, before: "/last" });
+  assert.deepEqual(projectDrop(10, slots, "p:work"), { project: null, before: "/one" });
+  assert.deepEqual(projectDrop(370, slots, "p:work"), { project: null, before: null });
 });
 
 test("switching tabs does not swallow the next independent click", async () => {

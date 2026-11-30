@@ -6,7 +6,7 @@
   import type { Gone } from "./lib/types";
   import type { OpenFrom, OpenTab } from "./lib/repoTabs";
 
-  let { register, tab, active, blocked, launched, openPath, closeTab, lostTab, tabStrip, showHome, homePanel = false, stepRepoTab, jumpRepoTab, sideHidden = $bindable() }: {
+  let { register, tab, active, blocked, launched, openPath, closeTab, lostTab, tabStrip, showHome, homePanel = false, stepRepoTab, jumpRepoTab, folderEditorName, sideHidden = $bindable() }: {
     register: (scope: RepoScope, screen: App) => () => void;
     tab: OpenTab | null;
     active: boolean;
@@ -20,6 +20,7 @@
     homePanel?: boolean;
     stepRepoTab?: ComponentProps<typeof App>["stepRepoTab"];
     jumpRepoTab?: ComponentProps<typeof App>["jumpRepoTab"];
+    folderEditorName: string | null | undefined;
     sideHidden: boolean;
   } = $props();
 
@@ -39,8 +40,8 @@
 
 <div class="repo-tab-view" class:active hidden={!active} inert={!active || blocked}
   id={tab ? `repo-panel-${tab.id}` : homePanel ? "repo-panel-home" : undefined}
-  role={tab || homePanel ? "tabpanel" : undefined} aria-label={tab?.repo.name ?? (homePanel ? "Oxbow Home" : undefined)}>
-  <App bind:this={screen} openedTab={tab ?? undefined} {launched} {openPath} {closeTab} {lostTab} {tabStrip} {showHome} {stepRepoTab} {jumpRepoTab} bind:sideHidden />
+  role={tab || homePanel ? "region" : undefined} aria-label={tab?.repo.name ?? (homePanel ? "Oxbow Home" : undefined)}>
+  <App bind:this={screen} openedTab={tab ?? undefined} {launched} {openPath} {closeTab} {lostTab} {tabStrip} {showHome} {stepRepoTab} {jumpRepoTab} {folderEditorName} bind:sideHidden />
   <WordPopover />
 </div>
 

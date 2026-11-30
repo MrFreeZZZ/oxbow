@@ -123,6 +123,7 @@ async fn write_setting(
     let mut settings = read_for_write(&file)?;
     let previous_appearance = appearance(&settings);
     let value = edit(settings.get(&key))?;
+    let previous_channel = crate::updates::Channel::configured(&settings, crate::updates::Channel::built());
     if value.is_null() {
         settings.remove(&key);
     } else {
@@ -132,6 +133,11 @@ async fn write_setting(
         settings::write(&file, &settings)
     })
     .await?;
+    crate::updates::channel_changed(
+        app,
+        previous_channel,
+        crate::updates::Channel::configured(&settings, crate::updates::Channel::built()),
+    );
     let mut revision = session.settings.lock().expect("session lock");
     *revision += 1;
     apply_settings(app, session, &settings, previous_appearance != appearance(&settings));
@@ -615,6 +621,11 @@ fn settings_replaced(
     before: &serde_json::Map<String, Value>,
     after: &serde_json::Map<String, Value>,
 ) {
+    crate::updates::channel_changed(
+        app,
+        crate::updates::Channel::configured(before, crate::updates::Channel::built()),
+        crate::updates::Channel::configured(after, crate::updates::Channel::built()),
+    );
     *revision += 1;
     apply_settings(app, session, after, appearance(before) != appearance(after));
     let removed = before.keys().filter(|key| !after.contains_key(*key));
@@ -647,6 +658,7 @@ pub(crate) struct SettingsLocation {
     /// settings.json and its backup as typed in a shell, with `~` for the home folder.
     file: String,
     backup: String,
+    folder: String,
 }
 
 #[tauri::command]
@@ -654,12 +666,14 @@ pub(crate) fn settings_location(app: AppHandle) -> CommandResult<SettingsLocatio
     let file = settings_file(&app)?;
     let home = app.path().home_dir().ok();
     let shown = |path: &Path| match home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     };
     Ok(SettingsLocation {
         file: shown(&file),
         backup: shown(&settings_backup(&file)),
+        folder: shown(file.parent().expect("settings folder")),
     })
 }
 
@@ -700,22 +714,11 @@ pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, S
     Ok(())
 }
 
-/// Show settings.json in Finder, Explorer or the file manager; an empty one is made first, so
-/// there is a file to show.
+/// Open the settings folder, including before any settings have been saved.
 #[tauri::command]
-pub(crate) async fn reveal_settings(app: AppHandle, session: State<'_, Session>) -> CommandResult<()> {
+pub(crate) fn reveal_settings(app: AppHandle) -> CommandResult<()> {
     let file = settings_file(&app)?;
-    {
-        let _writes = session.settings_writes.lock().await;
-        if !file.exists() {
-            std::fs::create_dir_all(file.parent().expect("settings file has a parent"))
-                .map_err(|err| err.to_string())?;
-            match std::fs::File::create_new(&file) {
-                Ok(mut file) => std::io::Write::write_all(&mut file, b"{}\n").map_err(|err| err.to_string())?,
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(err.to_string()),
-            }
-        }
-    }
-    open_in::reveal(&file)
+    let folder = file.parent().expect("settings folder");
+    std::fs::create_dir_all(folder).map_err(|err| err.to_string())?;
+    open_in::open_folder(folder)
 }

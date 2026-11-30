@@ -5,16 +5,16 @@ import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { check } from "../src/lib/jsonCheck.ts";
+import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
 import { isNewer, loadedOver, SaveQueue } from "../src/lib/settingSaves.ts";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagLabelProblem, tabTagSettingProblem, type TabTagStyle } from "../src/lib/repositoryTabTags.ts";
 
 const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
-const defaults = {
-  "oxbow.background.source": "none", "oxbow.background.image": "", "oxbow.background.intensity": 20,
-  "oxbow.diff.contextLines": 3, "oxbow.diff.ignoreWhitespace": false, "oxbow.diff.files": "smart",
-  [TAB_TAG_ASSIGNMENT_KEY]: {}, [TAB_TAG_COLOR_KEY]: {}, [TAB_TAG_STYLE_KEY]: {},
-};
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
+const defaults = Function("BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY",
+  ts.transpile(source.slice(source.indexOf("export const defaults"), source.indexOf("export type PrefKey")).replace("export const", "const")) + "return defaults;",
+)(BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY) as Record<string, unknown>;
+const isDefault = Function("defaults", ts.transpile(source.slice(source.indexOf("function isDefault"), source.indexOf("/** Read inside an effect that loads diffs"))) + "return isDefault;")(defaults);
 const cls = source.slice(source.indexOf("const tabTagSaveKey"), source.indexOf("export const prefs"));
 const compiled = compileModule(ts.transpile(cls, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "prefs.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
@@ -67,11 +67,36 @@ const Prefs = Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer",
     return Promise.resolve(() => {});
   }, defaults,
   SaveQueue, isNewer, loadedOver, (key: keyof typeof defaults, value: unknown) => typeof defaults[key] === typeof value ? null : "Wrong type",
-  (key: keyof typeof defaults, value: unknown) => defaults[key] === value,
+  isDefault,
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem,
 );
 const prefs = new Prefs();
 await prefs.reload();
+
+const editorButtonKey = "oxbow.windows.showOpenInEditor";
+assert.equal(defaults[editorButtonKey], false, "the editor button is opt-in");
+assert.equal(await prefs.set(editorButtonKey, true), true);
+assert.equal(stored[editorButtonKey], true);
+assert.equal(await prefs.reset(editorButtonKey), true);
+assert.equal(prefs.get(editorButtonKey), false);
+assert.equal(Object.hasOwn(stored, editorButtonKey), false);
+
+// Opening the JSON editor right after the tab toggle must wait for its disk write.
+const tabKey = "oxbow.windows.repositoryTabs";
+const tabsGate = Promise.withResolvers<void>();
+saving = tabsGate.promise;
+const tabSave = prefs.set(tabKey, false);
+const editorText = prefs.settleWrites().then(() => JSON.stringify(stored));
+assert.equal(prefs.get(tabKey), true);
+assert.equal(Object.hasOwn(stored, tabKey), false);
+tabsGate.resolve();
+assert.equal(JSON.parse(await editorText)[tabKey], false);
+assert.equal(await tabSave, true);
+assert.equal(prefs.get(tabKey), false);
+saving = undefined;
+assert.equal(await prefs.reset(tabKey), true);
+assert.equal(Object.hasOwn(stored, tabKey), false);
+
 let reads = 0;
 let folds = 0;
 let intensityChanges = 0;

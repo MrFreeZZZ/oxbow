@@ -1500,10 +1500,21 @@ export interface UpdateInfo {
   version: string;
   commit: string;
   buildChannel: UpdateChannel;
+  built: string;
+  baseRelease: string;
+  commitsSinceRelease: number | null;
   channel: UpdateChannel;
   platform: string | null;
   availableChannels: UpdateChannel[];
   canInstall: boolean;
+}
+
+export interface SwitchCandidate {
+  id: number;
+  channel: UpdateChannel;
+  currentVersion: string;
+  version: string;
+  older: boolean;
 }
 
 export interface UpdateRelease {

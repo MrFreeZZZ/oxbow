@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::preferences::read_settings;
 use crate::recent::{drafts_dir, forget_repo, known_repos, remember_repo};
 use crate::session::{Address, Located, Opened, RepoRequest, Session, blocking, logged, workdir_key};
-use crate::{CommandResult, drafts, trusted, turns};
+use crate::{CommandResult, drafts, repo_projects, trusted, turns};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -314,16 +314,26 @@ pub(crate) async fn close_repo(
 }
 
 #[tauri::command]
-pub(crate) fn close_repo_tabs(
+pub(crate) async fn close_repo_tabs(
     app: AppHandle,
     window: tauri::WebviewWindow,
     session: State<'_, Session>,
     closing: Vec<u64>,
     active: Option<u64>,
     previous: Option<u64>,
+    project: Option<repo_projects::ProjectChange>,
 ) -> CommandResult<()> {
-    if let Some(path) = session.close_tabs(window.label(), &closing, active, previous)? {
+    let path = match &project {
+        Some(project) => repo_projects::with_change(&app, &session, window.label(), project, |commit| {
+            session.close_tabs(window.label(), &closing, active, previous, commit)
+        })?,
+        None => session.close_tabs(window.label(), &closing, active, previous, || Ok(()))?,
+    };
+    if let Some(path) = path {
         remember_main(&app, window.label(), &path.display().to_string());
+    }
+    if project.is_some() {
+        repo_projects::changed(&app);
     }
     changed(&app);
     Ok(())

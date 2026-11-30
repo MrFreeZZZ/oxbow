@@ -270,10 +270,12 @@
       repoMenuAnchor = null;
     }
   });
-  export async function repoMenu(event: MouseEvent, belowAnchor = false) {
+  let repoMenuExtra: MenuEntry[] = [];
+  export async function repoMenu(event: MouseEvent, belowAnchor = false, extra: MenuEntry[] = []) {
     const anchor = event.currentTarget as HTMLElement;
     const box = anchor.getBoundingClientRect();
     repoMenuAnchor = anchor;
+    repoMenuExtra = extra;
     const path = repo.path;
     const request = ++repoMenuRequest;
     remoteDetails = null;
@@ -339,6 +341,7 @@
       { kind: "item", label: "New Repository…", icon: "M8 3v10M3 8h10", keys: shortcut("newRepo"), run: () => start.newRepo() },
       { kind: "sep" },
       { kind: "item", label: "Oxbow Home", icon: menuIcons.home, run: onWelcome },
+      ...repoMenuExtra,
     );
     if (recent.length) {
       entries.push({ kind: "sep" }, { kind: "header", label: "Recent", keys: shortcut("openRecent") });

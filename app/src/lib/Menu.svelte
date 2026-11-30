@@ -18,8 +18,10 @@
         remove?: { label: string; run: () => void };
       }
     /** Opens a submenu to the side, e.g. Reset ▸ Soft / Mixed / Hard. */
-    | { kind: "sub"; label: string; icon: string; entries: SubEntry[] }
-    | { kind: "swatches"; label: string; choices: Swatch[] }
+    | ({ kind: "sub"; id?: string; label: string; icon?: string } &
+        ({ entries: SubEntry[]; menu?: never } | { menu: () => MenuEntry[]; entries?: never }))
+    | { kind: "swatches"; label: string; choices: Swatch[]; keepOpen?: boolean }
+    | { kind: "field"; label: string; value: string; change: (value: string) => void }
     | { kind: "header"; label: string; keys?: string }
     | { kind: "note"; label: string }
     | { kind: "details"; label: string; path: string; color: number; branches: string; remotes: { label: string; lines: string[] }[] }
@@ -28,7 +30,7 @@
   type Swatch = { label: string; checked: boolean; run: () => void } & ({ color: string } | { icon: string });
 
   /** An item of a submenu, with an optional second line and a grey hint on the right. */
-  export type SubEntry = { label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
+  export type SubEntry = { id?: string; label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
 
   /** Icon paths of menu items, from the Branches design. */
   export const menuIcons = {
@@ -75,6 +77,7 @@
 </script>
 
 <script lang="ts">
+  import Menu from "./Menu.svelte";
   import { useRepoScope } from "./repoScope";
   import { lane, tint } from "./format";
 
@@ -82,24 +85,26 @@
 
   const scope = useRepoScope();
 
-  let { x, y, label, entries, onClose, belowAnchor = false }: {
+  let { x, y, label, entries, onClose, belowAnchor = false, onBack, box = $bindable() }: {
     x: number; y: number; label: string; entries: MenuEntry[]; onClose: () => void; belowAnchor?: boolean;
+    onBack?: () => void; box?: HTMLDivElement;
   } = $props();
 
-  let box = $state<HTMLDivElement>();
   let left = $state(0);
   let top = $state(0);
   /** The open submenu: its entry, and the item it hangs off. */
-  let sub = $state<{ index: number; item: HTMLElement } | null>(null);
+  let sub = $state<{ key: number | string; item: HTMLElement } | null>(null);
+  const subEntry = $derived(sub && entries.find((entry, i) => entry.kind === "sub" && (entry.id ?? i) === sub?.key));
   let subBox = $state<HTMLDivElement>();
   let subLeft = $state(0);
   /** Moved through with the keyboard: the focused item shows its ×, not only the hovered one. */
   let keyed = $state(false);
+  let committedField: string | undefined;
   let subTop = $state(0);
 
   // Open at the pointer, kept inside the window.
   $effect(() => {
-    if (!box) return;
+    if (!box || onBack) return;
     const element = box;
     const position = () => {
       const { width, height } = element.getBoundingClientRect();
@@ -110,7 +115,9 @@
     const observer = new ResizeObserver(position);
     observer.observe(element);
     window.addEventListener("resize", position);
-    box.querySelector<HTMLButtonElement>("button[role=menuitem]")?.focus();
+    const input = box.querySelector("input");
+    if (input) input.select();
+    else box.querySelector<HTMLButtonElement>("button[role=menuitem]")?.focus();
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", position);
@@ -123,13 +130,15 @@
     const menu = box;
     const item = sub.item;
     const popup = subBox;
+    const menuLeft = onBack ? x : left;
+    const menuTop = onBack ? y : top;
     const position = () => {
       const menuRect = menu.getBoundingClientRect();
       const { width, height } = popup.getBoundingClientRect();
-      const right = left + menuRect.width - 4;
+      const right = menuLeft + menuRect.width - 4;
       const maxLeft = window.innerWidth - width - 8;
-      subLeft = right <= maxLeft ? right : Math.max(8, left + 4 - width);
-      const itemTop = top + item.getBoundingClientRect().top - menuRect.top;
+      subLeft = right <= maxLeft ? right : Math.max(8, menuLeft + 4 - width);
+      const itemTop = menuTop + item.getBoundingClientRect().top - menuRect.top;
       subTop = Math.max(8, Math.min(itemTop - 5, window.innerHeight - height - 8));
     };
     position();
@@ -144,13 +153,28 @@
   });
 
   function openSub(index: number, item: HTMLElement, focus = false) {
-    sub = { index, item };
-    if (focus) requestAnimationFrame(() => subBox?.querySelector<HTMLButtonElement>("button")?.focus());
+    const entry = entries[index];
+    if (entry?.kind !== "sub") return;
+    if (sub?.item !== item) sub = { key: entry.id ?? index, item };
+    if (focus) requestAnimationFrame(() => {
+      if (sub?.item === item) subBox?.querySelector<HTMLButtonElement>("button[role=menuitem]")?.focus();
+    });
+  }
+
+  function closeSub() {
+    sub?.item.focus();
+    sub = null;
   }
 
   function choose(run: () => void) {
     onClose();
     run();
+  }
+
+  function commitField(input: HTMLInputElement, entry: Extract<MenuEntry, { kind: "field" }>) {
+    if (entry.value === input.value || committedField === input.value) return;
+    committedField = input.value;
+    entry.change(input.value);
   }
 
   /** Take an item off its list; focus moves to the item that takes its place. */
@@ -165,17 +189,33 @@
   }
 
   function onKey(event: KeyboardEvent) {
-    if (!scope.isActive()) return;
+    if (!scope.isActive() || event.defaultPrevented) return;
+    if (event.key === "Escape") {
+      if (!onBack) {
+        event.preventDefault();
+        onClose();
+      }
+      return;
+    }
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const inSub = subEntry?.kind === "sub" && !!subEntry.entries && !!subBox?.contains(focused);
+    if (!box?.contains(focused) && !inSub) return;
+    if (focused instanceof HTMLInputElement && box?.contains(focused)) {
+      if (event.key === "Enter") {
+        const field = entries.find(entry => entry.kind === "field");
+        if (field) commitField(focused, field);
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    }
     const removable = focused?.dataset.index ? entries[Number(focused.dataset.index)] : undefined;
     const swatches = focused?.closest<HTMLElement>(".swatches");
     if ((event.key === "Delete" || event.key === "Backspace") && removable?.kind === "item" && removable.remove) {
       event.preventDefault();
       keyed = true;
       remove(Number(focused!.dataset.index), removable.remove.run);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      onClose();
     } else if (swatches && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
       const choices = [...swatches.querySelectorAll("button")];
@@ -184,15 +224,14 @@
     } else if (event.key === "ArrowRight" && document.activeElement instanceof HTMLElement && document.activeElement.dataset.sub) {
       event.preventDefault();
       openSub(Number(document.activeElement.dataset.sub), document.activeElement, true);
-    } else if (event.key === "ArrowLeft" && sub && subBox?.contains(document.activeElement)) {
+    } else if (event.key === "ArrowLeft" && (inSub || onBack)) {
       event.preventDefault();
-      sub.item.focus();
-      sub = null;
+      if (inSub) closeSub();
+      else onBack?.();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       keyed = true;
-      const inSub = !!subBox?.contains(document.activeElement);
-      const items = [...((inSub ? subBox : box)?.querySelectorAll<HTMLElement>("button[role=menuitem], .swatches") ?? [])];
+      const items = [...((inSub ? subBox : box)?.querySelectorAll<HTMLElement>("button[role=menuitem], .swatches, input") ?? [])];
       const at = focused ? items.indexOf(swatches ?? focused) : -1;
       const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
       const item = items[next];
@@ -201,33 +240,39 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} onblur={onClose} />
+<svelte:window onkeydown={onKey} onblur={onBack ? undefined : onClose} />
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div
-  class="catcher"
-  onclick={onClose}
-  oncontextmenu={(e) => {
-    e.preventDefault();
-    onClose();
-  }}
-></div>
-<div class="menu" class:keyed role="menu" aria-label={label} bind:this={box} style:left="{left}px" style:top="{top}px"
+{#if !onBack}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div
+    class="catcher"
+    onclick={onClose}
+    oncontextmenu={(e) => {
+      e.preventDefault();
+      onClose();
+    }}
+  ></div>
+{/if}
+<div class="menu" class:keyed class:submenu={onBack} role="menu" aria-label={label} bind:this={box}
+  style:left="{onBack ? x : left}px" style:top="{onBack ? y : top}px"
   style:max-height={belowAnchor ? `calc(100vh - ${y + 8}px)` : undefined} onscroll={() => (sub = null)}>
-  {#each entries as entry, i (i)}
+  {#each entries as entry, i (entry.kind === "sub" ? entry.id ?? i : i)}
     {#if entry.kind === "header"}
       <div class="header"><span>{entry.label}</span>{#if entry.keys}<span class="keys">{entry.keys}</span>{/if}</div>
     {:else if entry.kind === "sep"}
       <div class="sep"></div>
     {:else if entry.kind === "note"}
       <div class="note">{entry.label}</div>
+    {:else if entry.kind === "field"}
+      <input class="menu-field" type="text" aria-label={entry.label} placeholder={entry.label}
+        value={entry.value} maxlength={64} onchange={event => commitField(event.currentTarget, entry)} />
     {:else if entry.kind === "swatches"}
       <div class="swatches" role="group" aria-label={entry.label}>
         {#each entry.choices as choice}
           <button type="button" role="menuitemradio" aria-checked={choice.checked} aria-label={choice.label}
             title={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"icon" in choice}
             style:--swatch={"color" in choice ? choice.color : undefined}
-            onmouseenter={() => (sub = null)} onclick={() => choose(choice.run)}>
+            onmouseenter={() => (sub = null)} onclick={() => entry.keepOpen ? choice.run() : choose(choice.run)}>
             {#if "icon" in choice}
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
                 <path class="clear-tag" d={choice.icon} />
@@ -254,13 +299,13 @@
       <button
         role="menuitem"
         aria-haspopup="menu"
-        aria-expanded={sub?.index === i}
-        class:open={sub?.index === i}
+        aria-expanded={sub?.key === (entry.id ?? i)}
+        class:open={sub?.key === (entry.id ?? i)}
         data-sub={i}
         onmouseenter={(e) => openSub(i, e.currentTarget)}
         onclick={(e) => openSub(i, e.currentTarget, true)}
       >
-        <svg class="icon" viewBox="0 0 16 16"><path d={entry.icon} /></svg>
+        {#if entry.icon}<svg class="icon" viewBox="0 0 16 16"><path d={entry.icon} /></svg>{/if}
         <span>{entry.label}</span>
         <svg class="icon chevron" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
       </button>
@@ -298,11 +343,14 @@
     {/if}
   {/each}
 </div>
-{#if sub}
-  {@const parent = entries[sub.index]}
-  {#if parent?.kind === "sub"}
-    <div class="menu submenu" role="menu" aria-label={parent.label} bind:this={subBox} style:left="{subLeft}px" style:top="{subTop}px">
-      {#each parent.entries as entry (entry.label)}
+{#if sub && subEntry?.kind === "sub"}
+  {#if subEntry.menu}
+    {#key sub.key}
+      <Menu x={subLeft} y={subTop} label={subEntry.label} entries={subEntry.menu()} {onClose} onBack={closeSub} bind:box={subBox} />
+    {/key}
+  {:else}
+    <div class="menu submenu plain" role="menu" aria-label={subEntry.label} bind:this={subBox} style:left="{subLeft}px" style:top="{subTop}px">
+      {#each subEntry.entries as entry (entry.id ?? entry.label)}
         <button role="menuitem" class:danger={entry.danger} class:two={entry.detail} class:off={entry.off} aria-disabled={entry.off} onclick={() => !entry.off && choose(entry.run)}>
           {#if entry.detail}
             <span class="lines">
@@ -320,6 +368,16 @@
 {/if}
 
 <style>
+  .menu-field {
+    width: calc(100% - 12px);
+    margin: 5px 6px;
+    padding: 5px 8px;
+    border: 1px solid var(--sep);
+    border-radius: var(--radius-m);
+    background: var(--field);
+    color: var(--text);
+    font: inherit;
+  }
   .catcher {
     position: fixed;
     inset: 0;
@@ -518,15 +576,15 @@
     min-width: 0;
     max-width: min(380px, calc(100vw - 16px));
   }
-  .submenu button {
+  .plain button {
     gap: 28px;
   }
-  .submenu button.two {
+  .plain button.two {
     height: auto;
     min-height: 38px;
     padding-block: var(--space-1);
   }
-  .submenu .detail {
+  .plain .detail {
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -536,7 +594,7 @@
     font-size: var(--text-small);
     color: var(--text2);
   }
-  .submenu .hint {
+  .plain .hint {
     flex-grow: 0;
     min-width: 0;
     overflow: hidden;
@@ -546,7 +604,7 @@
     color: var(--text2);
   }
   /* A long hint, such as a path, gives way; the label stays whole. */
-  .submenu button > span:first-child:not(.lines) {
+  .plain button > span:first-child:not(.lines) {
     flex-shrink: 0;
   }
   .row {

@@ -1,3 +1,22 @@
+<script module lang="ts">
+  import type { RepoProject } from "./api";
+  import type { OpenRepoProject } from "./repoProjects";
+
+  export interface ProjectTabActions {
+    create(path: string): Promise<string | undefined>;
+    edit(id: string, fields: Partial<Pick<RepoProject, "name" | "color">>): void;
+    toggle(id: string): void;
+    moveTab(path: string, project: string | null, before: string | null): Promise<void>;
+    move(id: string, before: string | null): Promise<void>;
+    remove(path: string): void;
+    openRepository(id: string, path: string): void;
+    reopen(project: RepoProject): void;
+    ungroup(id: string): void;
+    close(id: string): void;
+    delete(project: RepoProject): void;
+  }
+</script>
+
 <script lang="ts">
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import type { RepoSessionId } from "./api";
@@ -6,19 +25,23 @@
   import { REPOSITORY_TAB_TAGS, type RepositoryTabTagId } from "./repositoryTabTags";
   import { tabDragOffsets } from "./repoTabDrag";
   import { beginTabDrag, noteTabOrder, tabGesture } from "./repoTabDrag.svelte";
+  import { projectForPath, projectTextColor } from "./repoProjects";
   import { repoTabActions, type ShownTab } from "./repoTabs";
   import { combo, mac } from "./shortcuts";
   import { keyFocus } from "./tabs";
   import { tick, type Snippet } from "svelte";
 
-  let { tabs, activeId, showNumbers, openMenu, openRecent, copyPath, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
+  let { tabs, projects, savedProjects, projectActions, activeId, showNumbers, openMenu, openRecent, copyPath, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
     home, homeSelected, showHome, closeHome, update }: {
     tabs: readonly ShownTab[];
+    projects: readonly OpenRepoProject[];
+    projectActions: ProjectTabActions;
+    savedProjects: readonly RepoProject[];
     activeId: RepoSessionId | null;
     /** 1–9 in place of the folder icon, while ⌘ or Ctrl is held. */
     showNumbers: boolean;
-    openMenu?: (event: MouseEvent) => void;
-    openRecent: () => void;
+    openMenu?: (event: MouseEvent, extra: MenuEntry[]) => void;
+    openRecent: (pick?: (path: string) => void) => void;
     copyPath: (path: string) => void;
     activate: (id: RepoSessionId) => Promise<void>;
     close: (id: RepoSessionId) => Promise<void>;
@@ -37,18 +60,46 @@
   } = $props();
 
   let list = $state<HTMLDivElement>();
-  let focused = $state<RepoSessionId | "home" | null>(null);
-  let menu = $state<{ x: number; y: number; tab: ShownTab; anchor: HTMLButtonElement } | null>(null);
-  const activeSelector = '[data-repo-tab-list] [role="tab"][aria-selected="true"]';
-  const orderKey = $derived(tabs.map(tab => tab.id).join("\0"));
+  let focused = $state<RepoSessionId | string | null>(null);
+  type Context = { x: number; y: number; anchor: HTMLButtonElement } &
+    ({ tab: ShownTab } | { project: string } | { catalog: true });
+  let menu = $state<Context | null>(null);
+  const projectEntries: MenuEntry[] = $derived(savedProjects.length ? [{
+    kind: "sub", label: "Projects", icon: menuIcons.folder, menu: () => savedProjects.map(project => ({
+      kind: "sub", id: project.id, label: project.name || "Unnamed Project",
+      menu: () => catalogEntries(project),
+    })),
+  }] : []);
+
+  const activeSelector = '[data-repo-tab-list] [data-tab-id][aria-current="true"]';
+  const entries = $derived.by(() => {
+    const result: ({ key: number; tab: ShownTab; project?: OpenRepoProject } | { key: string; header: OpenRepoProject })[] = [];
+    const added = new Set<string>();
+    for (const tab of tabs) {
+      const project = projectForPath(projects, tab.repo.canonicalPath);
+      if (project && !added.has(project.id)) {
+        added.add(project.id);
+        result.push({ key: `p:${project.id}`, header: project });
+      }
+      if (!project?.collapsed) result.push({ key: tab.id, tab, project });
+    }
+    return result;
+  });
+  const shownTabs = $derived(entries.flatMap(entry => "tab" in entry ? [entry.tab] : []));
+  const entryIds = $derived(entries.map(entry => entry.key));
+  const orderKey = $derived(entryIds.join("\0"));
   const shownId = $derived.by(() => {
     const gesture = tabGesture.current;
-    return gesture && gesture.originKey === orderKey ? gesture.id : homeSelected ? "home" : activeId;
+    return gesture && typeof gesture.id === "number" && gesture.originKey === orderKey ? gesture.id : homeSelected ? "home" : activeId;
   });
   const offsets = $derived.by(() => {
     const gesture = tabGesture.current;
-    if (!gesture?.dragging || gesture.originKey !== orderKey || gesture.slots.length !== tabs.length) return null;
+    if (!gesture?.dragging || gesture.projectSlots || gesture.originKey !== orderKey || gesture.slots.length !== entries.length) return null;
     return tabDragOffsets(gesture.slots, gesture.from, gesture.to, gesture.left, gesture.overlap);
+  });
+  const groupDrag = $derived.by(() => {
+    const gesture = tabGesture.current;
+    return gesture?.dragging && gesture.projectSlots && gesture.originKey === orderKey ? gesture : null;
   });
   const settling = $derived.by(() => {
     const gesture = tabGesture.current;
@@ -94,6 +145,21 @@
       : { x: box.left, y: box.bottom + 4, tab, anchor };
   }
 
+  function showProjectContext(anchor: HTMLButtonElement, project: string) {
+    const box = anchor.getBoundingClientRect();
+    menu = { x: box.left, y: box.bottom + 4, project, anchor };
+  }
+
+  function showRepositoryMenu(event: MouseEvent) {
+    if (openMenu) {
+      openMenu(event, projectEntries);
+      return;
+    }
+    const anchor = event.currentTarget as HTMLButtonElement;
+    const box = anchor.getBoundingClientRect();
+    menu = { x: box.left, y: box.bottom + 4, catalog: true, anchor };
+  }
+
   function hideContext() {
     const anchor = menu?.anchor;
     menu = null;
@@ -108,6 +174,8 @@
       closeOthers: (id) => void withTabFocus(closeOthers(id)),
     });
     const selected = prefs.repositoryTabTag(tab.repo.canonicalPath);
+    const path = tab.repo.canonicalPath;
+    const project = projectForPath(projects, path);
     return [
       { kind: "item", icon: menuIcons.copy, ...actions.copy },
       { kind: "sep" },
@@ -119,18 +187,67 @@
       ] },
       { kind: "item", label: "Customize Folder Tags…", icon: menuIcons.tag, run: customizeTags },
       { kind: "sep" },
+      { kind: "sub", label: "Add Tab to Project", icon: menuIcons.folder, entries: [
+        { label: "New Project", run: () => void createAndEdit(path) },
+        ...projects.filter(item => item !== project).map(item => ({
+          id: item.id, label: item.name || "Unnamed Project", run: () => void projectActions.moveTab(path, item.id, null),
+        })),
+      ] },
+      ...(project ? [{ kind: "item" as const, label: "Remove from Project", icon: menuIcons.bad,
+        run: () => projectActions.remove(path) }] : []),
+      { kind: "sep" },
       { kind: "item", icon: menuIcons.bad, ...actions.close },
       { kind: "item", icon: menuIcons.bad, ...actions.others },
     ];
   }
 
-  function tabKey(event: KeyboardEvent, tab?: ShownTab) {
-    if (tab && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
-      showContext(event, tab);
+  async function createAndEdit(path: string) {
+    const id = await projectActions.create(path);
+    if (!id) return;
+    await tick();
+    const anchor = list?.querySelector<HTMLButtonElement>(`[data-strip-item="p:${id}"] button`);
+    if (anchor) showProjectContext(anchor, id);
+  }
+
+  function catalogEntries(project: RepoProject): MenuEntry[] {
+    const open = projects.find(item => item.id === project.id);
+    return open ? projectContextEntries(open) : [
+      { kind: "item", label: "Open Project", icon: menuIcons.open, run: () => projectActions.reopen(project) },
+      deleteProjectEntry(project),
+    ];
+  }
+
+  function projectContextEntries(project: OpenRepoProject): MenuEntry[] {
+    return [
+      { kind: "field", label: "Project name", value: project.name,
+        change: name => projectActions.edit(project.id, { name }) },
+      { kind: "swatches", label: "Project color", keepOpen: true, choices: REPOSITORY_TAB_TAGS.map(({ id }) => ({
+        ...prefs.repositoryTabTagStyle(id), checked: id === project.color, run: () => projectActions.edit(project.id, { color: id }),
+      })) },
+      { kind: "sep" },
+      { kind: "item", label: "Open Repository in Project…", icon: menuIcons.open,
+        run: () => openRecent(path => projectActions.openRepository(project.id, path)) },
+      { kind: "item", label: "Ungroup Tabs", icon: menuIcons.folder, run: () => projectActions.ungroup(project.id) },
+      { kind: "item", label: "Close Project", icon: menuIcons.bad, run: () => projectActions.close(project.id) },
+      deleteProjectEntry(project),
+    ];
+  }
+
+  function deleteProjectEntry(project: RepoProject): MenuEntry {
+    return { kind: "item", label: "Delete Project…", icon: menuIcons.drop, danger: true, run: () => projectActions.delete(project) };
+  }
+
+  function tabKey(event: KeyboardEvent, tab?: ShownTab, project?: OpenRepoProject) {
+    if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+      if (tab) showContext(event, tab);
+      else if (project) {
+        event.preventDefault();
+        showProjectContext(event.currentTarget as HTMLButtonElement, project.id);
+      }
       return;
     }
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-    const buttons = Array.from(list?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
+    const buttons = Array.from(list?.querySelectorAll<HTMLButtonElement>('[data-tab-id], [data-project-button]') ?? []);
     const at = buttons.indexOf(event.currentTarget as HTMLButtonElement);
     const last = buttons.length - 1;
     const next = event.key === "ArrowLeft" ? (at + last) % buttons.length :
@@ -141,31 +258,68 @@
     const button = buttons[next];
     if (button) keyFocus(button);
   }
+
+  function dragOffset(key: number | string, index: number, project?: OpenRepoProject) {
+    if (offsets) return offsets[index];
+    if (!groupDrag) return undefined;
+    if (key !== groupDrag.id && (!project || groupDrag.id !== `p:${project.id}`)) return undefined;
+    return groupDrag.left - groupDrag.slots[groupDrag.from].left;
+  }
 </script>
 
 <div class="strip" data-tauri-drag-region>
-  {#if openMenu}
-    <button class="control repository" onclick={openMenu} aria-label="Repository menu" aria-haspopup="menu" title="Repository menu">
+  {#if openMenu || projectEntries.length}
+    <button class="control repository" onclick={showRepositoryMenu} aria-label="Repository menu" aria-haspopup="menu" title="Repository menu">
       <svg class="icon" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
     </button>
   {/if}
-  <div class="list" data-repo-tab-list role="tablist" aria-label="Repository tabs" bind:this={list}
-    class:reordering={!!offsets} class:settling
-    style:--tab-count={tabs.length + Number(home)}
+  <div class="list" data-repo-tab-list role="toolbar" aria-label="Repository tabs" bind:this={list}
+    class:reordering={!!offsets} class:settling class:grouped={projects.length > 0}
     onfocusout={(event) => { if (!list?.contains(event.relatedTarget as Node | null)) focused = null; }}>
-    {#each tabs as tab, index (tab.id)}
+    {#each entries as entry, index (entry.key)}
+      {@const offset = dragOffset(entry.key, index, "tab" in entry ? entry.project : entry.header)}
+      {#if "header" in entry}
+        {@const project = entry.header}
+        {@const color = prefs.repositoryTabTagStyle(project.color).color}
+        <div class="project" class:project-dragging={offset !== undefined} role="presentation"
+          class:drop-into={groupDrag?.destination?.project === project.id && groupDrag.destination.before === null}
+          data-strip-item={entry.key} data-strip-path={project.paths[0]} data-strip-project={project.id} data-strip-label
+          style:--project-color={color}
+          style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
+          <button class="project-button" class:unnamed={!project.name} data-project-button type="button"
+            aria-label={project.name ? `${project.name} project` : "Unnamed project"} aria-expanded={!project.collapsed}
+            title={project.name || "Unnamed project"} tabindex={focused === entry.key || (!shownId && focused === null && index === 0) ? 0 : -1}
+            style:--project-text={projectTextColor(color)}
+            onclick={() => projectActions.toggle(project.id)} onfocus={() => focused = entry.key}
+            onkeydown={event => tabKey(event, undefined, project)}
+            oncontextmenu={event => { event.preventDefault(); showProjectContext(event.currentTarget, project.id); }}
+            onpointerdown={event => beginTabDrag(event, entry.key, entryIds, {
+              canSwitch, activate: async () => {}, isCurrent: () => true, move: async () => {},
+              moveProject: target => projectActions.move(project.id, target.before),
+            })}>
+            {#if project.name}<span>{project.name}</span>{/if}
+          </button>
+        </div>
+      {:else}
+      {@const { tab, project } = entry}
       {@const selected = tab.id === shownId}
       {@const tag = prefs.repositoryTabTag(tab.repo.canonicalPath)}
+      {@const number = shownTabs.indexOf(tab)}
       <div class="item" class:selected class:dragging={!!offsets && tab.id === shownId} role="presentation"
-        style:transform={offsets ? `translateX(${Math.round(offsets[index])}px)` : undefined}>
-        <button class="tab-button" role="tab" aria-selected={selected} aria-controls={`repo-panel-${tab.id}`}
-          aria-keyshortcuts={tabs.length > 1 && index < 9 ? `${mac ? "Meta" : "Control"}+${index + 1}` : undefined}
+        class:project-dragging={!!groupDrag && offset !== undefined}
+        class:group-end={project && project.paths.at(-1) === tab.repo.canonicalPath}
+        data-strip-item={tab.id} data-strip-path={tab.repo.canonicalPath} data-strip-project={project?.id}
+        style:--project-color={project ? prefs.repositoryTabTagStyle(project.color).color : undefined}
+        style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
+        <button class="tab-button" aria-current={selected} aria-controls={`repo-panel-${tab.id}`}
+          aria-keyshortcuts={shownTabs.length > 1 && number < 9 ? `${mac ? "Meta" : "Control"}+${number + 1}` : undefined}
           tabindex={tab.id === (focused ?? shownId) ? 0 : -1} data-tab-id={tab.id} title={tab.repo.path}
-          onpointerdown={(event) => beginTabDrag(event, tab.id, tabs.map(item => item.id), {
+          onpointerdown={(event) => beginTabDrag(event, tab.id, entryIds, {
             canSwitch,
             activate: () => activate(tab.id),
             isCurrent: () => activeNow() === tab.id,
             move: (to) => move(tab.id, to),
+            moveProject: projects.length ? target => projectActions.moveTab(tab.repo.canonicalPath, target.project, target.before) : undefined,
           })}
           onclick={(event) => {
             const picking = activate(tab.id);
@@ -173,8 +327,8 @@
           }}
           onfocus={() => focused = tab.id} onkeydown={(event) => tabKey(event, tab)}
           oncontextmenu={(event) => showContext(event, tab)}>
-          {#if showNumbers && index < 9}
-            <span class="number" aria-hidden="true">{index + 1}</span>
+          {#if showNumbers && number < 9}
+            <span class="number" aria-hidden="true">{number + 1}</span>
           {:else}
             <svg class="icon folder" viewBox="0 0 16 16" style:--tag-color={tag ? prefs.repositoryTabTagStyle(tag).color : undefined}><path d={menuIcons.folder} /></svg>
           {/if}
@@ -188,11 +342,18 @@
           }}>
           <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.bad} /></svg>
         </button>
+        {#if project}
+          <span class="project-line" aria-hidden="true"></span>
+        {/if}
+        {#if groupDrag?.destination?.before === tab.repo.canonicalPath}
+          <span class="drop-marker" aria-hidden="true"></span>
+        {/if}
       </div>
+      {/if}
     {/each}
     {#if home}
       <div class="item home" class:selected={shownId === "home"} role="presentation">
-        <button class="tab-button" role="tab" aria-selected={shownId === "home"} aria-controls="repo-panel-home"
+        <button class="tab-button" aria-current={shownId === "home"} aria-controls="repo-panel-home"
           tabindex={(focused ?? shownId) === "home" ? 0 : -1} data-tab-id="home" title="Oxbow Home"
           onclick={showHome} onfocus={() => focused = "home"} onkeydown={tabKey}>
           <svg class="icon folder" viewBox="0 0 16 16"><path d={menuIcons.home} /></svg>
@@ -205,7 +366,7 @@
       </div>
     {/if}
   </div>
-  <button class="control add" onclick={openRecent} aria-label="Open recent repository" aria-haspopup="dialog"
+  <button class="control add" onclick={() => openRecent()} aria-label="Open recent repository" aria-haspopup="dialog"
     title={withKeys("Open Recent…", combo("openRecent"))}>
     <svg class="icon" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg>
   </button>
@@ -214,7 +375,17 @@
   {/if}
 </div>
 {#if menu}
-  <Menu x={menu.x} y={menu.y} label={menu.tab.repo.name} entries={contextEntries(menu.tab)} onClose={hideContext} />
+  {#if "tab" in menu}
+    <Menu x={menu.x} y={menu.y} label={menu.tab.repo.name} entries={contextEntries(menu.tab)} onClose={hideContext} />
+  {:else if "project" in menu}
+    {@const id = menu.project}
+    {@const project = projects.find(item => item.id === id)}
+    {#if project}
+      <Menu x={menu.x} y={menu.y} label={project.name || "Unnamed project"} entries={projectContextEntries(project)} onClose={hideContext} />
+    {/if}
+  {:else}
+    <Menu x={menu.x} y={menu.y} label="Repository menu" entries={projectEntries} onClose={hideContext} />
+  {/if}
 {/if}
 
 <style>
@@ -223,10 +394,10 @@
     --track: color-mix(in srgb, var(--accent) 15%, var(--win));
     --tab-box: 256px;
     --tab-overlap: 18px;
-    --tab-pitch: 238px;
     --tab-top: 10px;
     --tab-foot: 12px;
     --tab-bottom-inset: 6px;
+    --project-stroke: 2px;
     height: var(--repo-tabs-height);
     display: flex;
     align-items: flex-end;
@@ -239,7 +410,7 @@
   .list {
     display: flex;
     flex: 0 1 auto;
-    width: calc(var(--tab-count) * var(--tab-pitch) + var(--tab-overlap));
+    width: max-content;
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
@@ -255,7 +426,7 @@
     flex: 1 1 var(--tab-box);
     width: var(--tab-box);
     max-width: var(--tab-box);
-    min-width: 32px;
+    min-width: 76px;
     height: 34px;
     display: flex;
     align-items: center;
@@ -265,8 +436,68 @@
     overflow: hidden;
   }
   .item:last-child { margin-right: 0; }
+  .item:has(+ .project) { margin-right: 0; }
+  .project {
+    position: relative;
+    height: 34px;
+    flex: 0 0 auto;
+    margin-inline: 3px 5px;
+  }
+  .project:last-child { margin-inline-end: 0; }
+  .project-button {
+    display: grid;
+    place-items: center;
+    height: 20px;
+    min-width: 20px;
+    max-width: calc((var(--tab-box) - var(--tab-overlap)) / 2 + 12px);
+    margin-top: 4px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-s);
+    background: var(--project-color);
+    color: var(--project-text);
+    font: inherit;
+    line-height: 16px;
+  }
+  .project-button:hover { background-image: linear-gradient(var(--hover-wash), var(--hover-wash)); }
+  .project-button:focus-visible { box-shadow: var(--focus-ring); }
+  .drop-into .project-button { outline: 2px solid var(--project-color); outline-offset: 2px; }
+  .project-button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
+  .project-button.unnamed { border-radius: var(--radius-pill); }
+  .project:has(.project-button[aria-expanded="true"])::after,
+  .project-line {
+    position: absolute;
+    z-index: 1;
+    inset: auto 0 0;
+    height: var(--project-stroke);
+    background: var(--project-color);
+    pointer-events: none;
+  }
+  .project:has(.project-button[aria-expanded="true"])::after {
+    content: "";
+    inset-inline: 2px -5px;
+    border-start-start-radius: 1px;
+    border-end-start-radius: 1px;
+  }
+  .group-end:has(+ .item) .project-line { right: var(--tab-overlap); }
+  .item.selected .project-line {
+    inset-inline-end: 0;
+    /* Join the outline at both feet and leave the active tab open to the toolbar. */
+    mask-image: linear-gradient(to right, #000 6px, transparent 6px calc(100% - 6px), #000 calc(100% - 6px));
+  }
+  .project.project-dragging, .item.project-dragging { z-index: 4; }
+  .drop-marker {
+    position: absolute;
+    z-index: 3;
+    inset: 2px auto 6px 5px;
+    width: 2px;
+    border-radius: var(--radius-pill);
+    background: var(--accent);
+    pointer-events: none;
+  }
   .item:hover { z-index: 1; }
-  .item.selected { z-index: 2; min-width: 56px; }
+  .item.selected { z-index: 2; }
+  .grouped .item { min-width: calc(var(--tab-box) / 2); }
   .list.reordering .item {
     transition: transform 200ms ease;
   }
@@ -322,6 +553,18 @@
       radial-gradient(circle at 0 0, transparent calc(var(--tab-foot) - .5px), var(--win) var(--tab-foot)) left / var(--tab-foot) 100% no-repeat,
       radial-gradient(circle at 100% 0, transparent calc(var(--tab-foot) - .5px), var(--win) var(--tab-foot)) right / var(--tab-foot) 100% no-repeat;
     pointer-events: none;
+  }
+  .item.selected[data-strip-project]::before {
+    border: var(--project-stroke) solid var(--project-color);
+    border-bottom: 0;
+  }
+  .item.selected[data-strip-project]::after {
+    --foot-colors: transparent calc(var(--tab-foot) - .5px), var(--project-color) var(--tab-foot),
+      var(--project-color) calc(var(--tab-foot) + var(--project-stroke) - .5px), var(--win) calc(var(--tab-foot) + var(--project-stroke));
+    --foot-width: calc(var(--tab-foot) + var(--project-stroke));
+    background:
+      radial-gradient(circle at 0 0, var(--foot-colors)) left / var(--foot-width) 100% no-repeat,
+      radial-gradient(circle at 100% 0, var(--foot-colors)) right / var(--foot-width) 100% no-repeat;
   }
   .item:not(.selected)::before {
     content: "";
@@ -419,13 +662,7 @@
     margin: 0 20px var(--tab-bottom-inset) 0;
     border-radius: var(--radius-s);
   }
-  .item:not(.selected):not(:hover):not(:focus-within) .close {
-    width: 0;
-    margin-right: 0;
-    opacity: 0;
-    overflow: hidden;
-    pointer-events: none;
-  }
   .close .icon { width: 14px; height: 14px; }
   .selected .close, .add { color: var(--text); }
+  .add { margin-inline-start: calc(-1 * var(--space-1)); }
 </style>

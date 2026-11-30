@@ -28,6 +28,11 @@ jobs:
     outputs:
       sha: ${{ steps.identity.outputs.sha }}
       version: ${{ steps.identity.outputs.version }}
+      base_release: ${{ steps.identity.outputs.base_release }}
+      base_tag: ${{ steps.identity.outputs.base_tag }}
+      base_commit: ${{ steps.identity.outputs.base_commit }}
+      base_source: ${{ steps.identity.outputs.base_source }}
+      commits_since_release: ${{ steps.identity.outputs.commits_since_release }}
       tag: ${{ steps.identity.outputs.tag }}
       epoch: ${{ steps.identity.outputs.epoch }}
       matrix: ${{ steps.identity.outputs.matrix }}
@@ -46,6 +51,7 @@ jobs:
       - name: Resolve and validate distribution identity
         id: identity
         env:
+          GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: node scripts/release.mjs resolve
@@ -84,7 +90,7 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: scripts/check.sh all
-      - uses: taiki-e/install-action@v2.90.8
+      - uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -137,6 +143,8 @@ jobs:
       OXBOW_BUILD_CHANNEL: ${{ inputs.channel }}
       OXBOW_BUILD_VERSION: ${{ needs.resolve.outputs.version }}
       OXBOW_BUILD_COMMIT: ${{ needs.resolve.outputs.sha }}
+      OXBOW_BASE_RELEASE: ${{ needs.resolve.outputs.base_release }}
+      OXBOW_COMMITS_SINCE_RELEASE: ${{ needs.resolve.outputs.commits_since_release }}
       PLATFORM: ${{ matrix.platform }}
       BUNDLE_DIR: target/${{ matrix.target }}/release/bundle
     steps:

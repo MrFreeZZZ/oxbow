@@ -1,5 +1,6 @@
-import type { RepoNotice, RepoSessionId, RepoTabOpen } from "./api";
+import type { ProjectChange, ProjectUpdate, RepoNotice, RepoProject, RepoSessionId, RepoTabOpen } from "./api";
 import type { RepositoryTabTagId } from "./repositoryTabTags";
+import { moveProjectTab, normalizeProjectLayout, projectForPath, readProjects, visibleRepoTabs, type OpenRepoProject, type ProjectLayout } from "./repoProjects.ts";
 import type { History, RepoSummary, TrustFinding } from "./types";
 
 type Answer = "trust" | "restricted";
@@ -23,10 +24,12 @@ export function isPending(tab: ShownTab): tab is PendingTab {
   return "pending" in tab;
 }
 
-interface TabLayout {
+export interface TabLayout {
   paths: string[];
   active: string | null;
   canonicalPaths?: Record<string, string>;
+  projects?: OpenRepoProject[];
+  catalogProjects?: true;
 }
 
 const LAYOUT_KEY = "oxbow.repoTabs.layout";
@@ -35,12 +38,15 @@ export function readTabLayout(storage?: Pick<Storage, "getItem">): TabLayout | n
   try {
     const layout = JSON.parse((storage ?? localStorage).getItem(LAYOUT_KEY) ?? "null");
     if (Array.isArray(layout?.paths) && layout.paths.every((path: unknown) => typeof path === "string" && path)
-      && (layout.active === null || layout.paths.includes(layout.active))) return layout;
+      && (layout.active === null || layout.paths.includes(layout.active))) {
+      if ("projects" in layout) layout.projects = readProjects(layout.projects);
+      return layout;
+    }
   } catch { /* An unavailable or invalid layout falls back to the last repository. */ }
   return null;
 }
 
-function tabLayout(tabs: readonly ShownTab[], active: RepoSessionId | null): TabLayout {
+function tabLayout(tabs: readonly ShownTab[], active: RepoSessionId | null, projects: readonly OpenRepoProject[] = []): TabLayout {
   const layout: TabLayout = {
     paths: tabs.map(tab => tab.repo.path),
     active: tabs.find(tab => tab.id === active)?.repo.path ?? null,
@@ -48,11 +54,15 @@ function tabLayout(tabs: readonly ShownTab[], active: RepoSessionId | null): Tab
   // Keep aliases usable for reopening while restored tabs already know their folder identity.
   const aliases = tabs.filter(({ repo }) => repo.canonicalPath !== repo.path);
   if (aliases.length) layout.canonicalPaths = Object.fromEntries(aliases.map(({ repo }) => [repo.path, repo.canonicalPath]));
+  if (projects.length) {
+    layout.projects = [...projects];
+    layout.catalogProjects = true;
+  }
   return layout;
 }
 
-export function saveTabLayout(tabs: readonly ShownTab[], active: RepoSessionId | null, storage?: Pick<Storage, "setItem">) {
-  writeTabLayout(tabLayout(tabs, active), storage);
+export function saveTabLayout(tabs: readonly ShownTab[], active: RepoSessionId | null, storage?: Pick<Storage, "setItem">, projects?: readonly OpenRepoProject[]) {
+  writeTabLayout(tabLayout(tabs, active, projects), storage);
 }
 
 function writeTabLayout(layout: TabLayout, storage?: Pick<Storage, "setItem">) {
@@ -66,9 +76,13 @@ function withoutWorktree(layout: TabLayout, path: string): TabLayout {
   if (paths.length === layout.paths.length) return layout;
   const aliases = Object.entries(layout.canonicalPaths ?? {}).filter(([folder]) => paths.includes(folder));
   return {
+    ...layout,
     paths,
     active: layout.active !== null && paths.includes(layout.active) ? layout.active : null,
     canonicalPaths: aliases.length ? Object.fromEntries(aliases) : undefined,
+    projects: layout.projects?.map(project => ({
+      ...project, paths: project.paths.filter(member => member !== path),
+    })).filter(project => project.paths.length),
   };
 }
 
@@ -99,15 +113,19 @@ interface TabBackend {
   activate(id: RepoSessionId): Promise<void>;
   publish(id: RepoSessionId): Promise<void>;
   close(id: RepoSessionId): Promise<void>;
-  closeBatch(ids: RepoSessionId[], active: RepoSessionId | null, previous: RepoSessionId | null): Promise<void>;
+  closeBatch(ids: RepoSessionId[], active: RepoSessionId | null, previous: RepoSessionId | null, project?: ProjectChange): Promise<void>;
+  updateProjects(change: ProjectUpdate): Promise<void>;
 }
 
 /** Shown when a sheet is already open, so a new repository is not dropped without a word. */
 export const DIALOG_IN_THE_WAY = "Close the open dialog first.";
 
 interface WindowHooks {
-  show(tabs: readonly ShownTab[], active: RepoSessionId | null, highlighted: RepoSessionId | null): void;
+  show(tabs: readonly ShownTab[], active: RepoSessionId | null, highlighted: RepoSessionId | null, projects: readonly OpenRepoProject[]): void;
   repoSelected?(): void;
+  showHome?(): void;
+  releaseProject?(id: string): void;
+  restoreProjects?(layout: TabLayout): Promise<TabLayout>;
   canSwitch(): boolean;
   /** Why a switch is refused, when the user should hear it. Null stays quiet, as a mode change does. */
   switchProblem?(): string | null;
@@ -119,6 +137,8 @@ interface WindowHooks {
 }
 
 export interface OpenFrom {
+  background?: boolean;
+  opened?(repo: RepoSummary): void;
   live(): boolean;
   trust(name: string, findings: TrustFinding[]): Promise<Answer | null>;
   reopened(id: RepoSessionId, repo: RepoSummary): void | Promise<void>;
@@ -133,6 +153,7 @@ interface PendingOpen {
 /** Owns this window's backend sessions. A restored tab stays in the strip and opens the first time it is shown. */
 export class RepoTabs {
   #tabs: ShownTab[] = [];
+  #projects: OpenRepoProject[] = [];
   #active: RepoSessionId | null = null;
   /** Remember the saved selection until a repository opens or that tab is removed. */
   #savedActive: RepoSessionId | null = null;
@@ -166,7 +187,12 @@ export class RepoTabs {
   }
 
   get settled() { return this.#queue; }
-  get layoutActive() { return this.#active ?? this.#savedActive; }
+  get layoutActive() {
+    const id = this.#active ?? this.#savedActive;
+    return this.visibleTabs.some(tab => tab.id === id) ? id : null;
+  }
+  get projects() { return this.#projects; }
+  get visibleTabs() { return visibleRepoTabs(this.#tabs, this.#projects); }
 
   /** Home takes focus while the last repository remains active on the backend. */
   selectHome() {
@@ -176,13 +202,19 @@ export class RepoTabs {
   }
 
   async setMode(enabled: boolean, closed: readonly RepoSessionId[] = [], savedLayout: TabLayout | null = null) {
-    if (!enabled && this.#enabled) this.#hiddenLayout = savedLayout ?? tabLayout(this.#tabs, this.layoutActive);
+    if (!enabled && this.#enabled) {
+      this.#hiddenLayout = savedLayout ?? tabLayout(this.#tabs, this.layoutActive, this.#projects);
+      this.#projects = [];
+    }
     this.#enabled = enabled;
     this.#forget(closed);
     let selection: ShownTab | undefined;
     if (!enabled) this.#forget(this.#tabs.filter(isPending).map(tab => tab.id));
     else if (this.#hiddenLayout) {
-      const { paths, active, canonicalPaths } = this.#hiddenLayout;
+      const hidden = this.#hiddenLayout;
+      const { paths, active, canonicalPaths, projects } = hidden.projects?.length && this.#hooks.restoreProjects
+        ? await this.#hooks.restoreProjects(hidden) : hidden;
+      if (!this.#enabled || this.#hiddenLayout !== hidden || this.#disposed) return;
       this.#hiddenLayout = null;
       const remaining = this.#tabs.slice();
       const restored = paths.map(path => {
@@ -194,6 +226,10 @@ export class RepoTabs {
       this.#savedActive = saved?.id ?? null;
       if (this.#active === null) selection = saved ?? restored.at(-1);
       this.#tabs = [...restored, ...remaining];
+      this.#applyProjects(projects ?? []);
+      if (this.#active !== null && !this.visibleTabs.some(tab => tab.id === this.#active)) this.#hooks.showHome?.();
+      if (selection && !this.visibleTabs.includes(selection)) selection = this.visibleTabs.at(-1);
+      if (!selection && this.#active === null && this.#projects.length && !this.visibleTabs.length) this.#hooks.showHome?.();
     }
     if (this.#armed !== null && !this.#exists(this.#armed)) this.#armed = null;
     this.#show();
@@ -209,8 +245,160 @@ export class RepoTabs {
   }
 
   #show() {
+    if (this.#projects.length && this.#projects.some(project =>
+      project.paths.some(path => !this.#tabs.some(tab => tab.repo.canonicalPath === path)))) {
+      const layout = this.#projectLayout();
+      const removed = this.#projects.filter(project => !layout.projects.some(next => next.id === project.id));
+      this.#applyProjectLayout(layout);
+      for (const project of removed) this.#hooks.releaseProject?.(project.id);
+    }
     if (this.#active !== null) this.#savedActive = null;
-    if (!this.#disposed) this.#hooks.show(this.#tabs, this.#active, this.#armed ?? this.#active);
+    if (!this.#disposed) this.#hooks.show(this.#tabs, this.#active, this.#armed ?? this.#active, this.#projects);
+  }
+
+  #projectLayout(projects = this.#projects, keepMemberOrder = false) {
+    return normalizeProjectLayout(this.#tabs.map(tab => tab.repo.canonicalPath), projects, keepMemberOrder);
+  }
+
+  #applyProjects(projects: OpenRepoProject[]) {
+    this.#applyProjectLayout(this.#projectLayout(projects, true));
+  }
+
+  #applyProjectLayout(layout: ProjectLayout) {
+    const positions = new Map(layout.paths.map((path, index) => [path, index]));
+    this.#tabs = [...this.#tabs].sort((a, b) => positions.get(a.repo.canonicalPath)! - positions.get(b.repo.canonicalPath)!);
+    this.#projects = layout.projects;
+  }
+
+  #projectUpdate(next: readonly OpenRepoProject[]): ProjectUpdate | undefined {
+    const projects: RepoProject[] = [];
+    for (const { id, name, color, paths } of next) {
+      const previous = this.#projects.find(project => project.id === id);
+      if (!previous || name !== previous.name || color !== previous.color ||
+        paths.length !== previous.paths.length || paths.some((path, index) => path !== previous.paths[index])) {
+        projects.push({ id, name, color, paths });
+      }
+    }
+    const removed = this.#projects.filter(project => !next.some(item => item.id === project.id)).map(project => project.id);
+    if (projects.length || removed.length) return { kind: "update", projects, removed };
+  }
+
+  async #saveProjects(next: readonly OpenRepoProject[]) {
+    const change = this.#projectUpdate(next);
+    if (change) await this.#backend.updateProjects(change);
+  }
+
+  #expandPath(path: string) {
+    const project = projectForPath(this.#projects, path);
+    if (project?.collapsed) {
+      this.#projects = this.#projects.map(item => item === project ? { ...item, collapsed: false } : item);
+    }
+  }
+
+  putProject(project: OpenRepoProject) {
+    return this.#serialize(() => this.#putProject(project));
+  }
+
+  async #putProject(project: OpenRepoProject, restored = false) {
+    const paths = this.#tabs.map(tab => tab.repo.canonicalPath);
+    const members = new Set(project.paths);
+    const start = paths.findIndex(path => members.has(path));
+    if (start < 0) return;
+    const projects = this.#projects.filter(item => item.id !== project.id).map(item => ({
+        ...item, paths: item.paths.filter(path => !project.paths.includes(path)),
+    }));
+    const ordered = [...paths.slice(0, start), ...project.paths.filter(path => paths.includes(path)),
+      ...paths.slice(start).filter(path => !members.has(path))];
+    const layout = normalizeProjectLayout(ordered, [...projects, project]);
+    if (!restored) await this.#saveProjects(layout.projects);
+    this.#applyProjectLayout(layout);
+    this.#show();
+  }
+
+  async reopenProject(project: RepoProject, from: OpenFrom): Promise<boolean> {
+    const available = (path: string) => this.#tabs.some(tab => !isPending(tab) && tab.repo.canonicalPath === path);
+    const overlaps = () => this.#projects.some(item => item.id !== project.id &&
+      item.paths.some(path => project.paths.includes(path)));
+    if (overlaps()) return false;
+    for (const path of project.paths) {
+      if (!available(path)) await this.open(path, { ...from, background: true });
+      if (!available(path) || !from.live()) return false;
+    }
+    let first: ShownTab | undefined;
+    await this.#serialize(async () => {
+      if (!from.live() || !this.#enabled || overlaps() || !project.paths.every(available)) return;
+      await this.#putProject({ ...project, collapsed: false }, true);
+      first = this.#tabs.find(tab => tab.repo.canonicalPath === project.paths[0]);
+    });
+    if (!first) return false;
+    await this.activate(first.id);
+    return true;
+  }
+
+  ungroupProject(id: string) {
+    return this.#serialize(async () => {
+      this.#projects = this.#projects.filter(project => project.id !== id);
+      this.#show();
+    });
+  }
+
+  editProject(id: string, fields: Partial<Pick<RepoProject, "name" | "color">>) {
+    return this.#serialize(async () => {
+      const next = this.#projects.map(project => project.id === id ? { ...project, ...fields } : project);
+      await this.#saveProjects(next);
+      this.#projects = next;
+      this.#show();
+    });
+  }
+
+  moveIntoProject(path: string, id: string | null, before: string | null) {
+    return this.#serialize(async () => {
+      const movingActive = this.#tabs.some(tab => tab.id === this.#active && tab.repo.canonicalPath === path);
+      const layout = moveProjectTab(this.#projectLayout(), path, id, before);
+      await this.#saveProjects(layout.projects);
+      this.#applyProjectLayout(layout);
+      if (movingActive) this.#expandPath(path);
+      this.#show();
+    });
+  }
+
+  moveProject(id: string, before: string | null) {
+    return this.#serialize(async () => {
+      const project = this.#projects.find(item => item.id === id);
+      if (!project || (before && project.paths.includes(before))) return;
+      const paths = this.#tabs.map(tab => tab.repo.canonicalPath).filter(path => !project.paths.includes(path));
+      const target = before && projectForPath(this.#projects, before)?.paths[0] || before;
+      const index = target === null ? -1 : paths.indexOf(target);
+      paths.splice(index < 0 ? paths.length : index, 0, ...project.paths);
+      this.#applyProjectLayout(normalizeProjectLayout(paths, this.#projects));
+      this.#show();
+    });
+  }
+
+  async toggleProject(id: string, homeSelected = false) {
+    let candidates: ShownTab[] | undefined;
+    const original = this.#focusToken;
+    await this.#serialize(async () => {
+      const project = this.#projects.find(item => item.id === id);
+      if (!project || this.#switchBlocked()) return;
+      const active = this.#tabs.find(tab => tab.id === this.#active);
+      this.#projects = this.#projects.map(item => item === project ? { ...item, collapsed: !item.collapsed } : item);
+      if (active && !homeSelected && !project.collapsed && project.paths.includes(active.repo.canonicalPath)) {
+        const positions = new Map(this.#tabs.map((tab, index) => [tab.id, index]));
+        const index = positions.get(active.id)!;
+        const distance = (tab: ShownTab) => Math.abs(positions.get(tab.id)! - index);
+        candidates = this.visibleTabs.sort((a, b) => distance(a) - distance(b) || positions.get(b.id)! - positions.get(a.id)!);
+      }
+      this.#show();
+    });
+    if (!candidates || this.#focusToken !== original) return;
+    for (const next of candidates) {
+      if (!this.#exists(next.id)) continue;
+      const before = this.#focusToken;
+      await this.activate(next.id);
+      if (this.#focusToken !== before + 1 || this.visibleTabs.some(tab => tab.id === this.#active)) return;
+    }
+    this.#hooks.showHome?.();
   }
 
   #exists(id: RepoSessionId) {
@@ -274,7 +462,10 @@ export class RepoTabs {
       }
       this.#active = id;
     }
-    if (this.#focusToken === claim) this.#hooks.repoSelected?.();
+    if (this.#focusToken === claim) {
+      this.#expandPath(tab.repo.canonicalPath);
+      this.#hooks.repoSelected?.();
+    }
     this.#show();
   }
 
@@ -291,17 +482,19 @@ export class RepoTabs {
   }
 
   async restore(layout: TabLayout, open: (path: string) => Promise<void>, explicit: string | null = null) {
-    const path = explicit ?? layout.active ?? layout.paths.at(-1);
     this.#tabs = layout.paths.map(path => this.#placeholder(path, layout.canonicalPaths?.[path]));
+    this.#applyProjects(layout.projects ?? []);
+    const path = explicit ?? layout.active ?? this.visibleTabs.at(-1)?.repo.path;
     this.#active = null;
     this.#savedActive = this.#tabs.find(tab => tab.repo.path === layout.active)?.id ?? null;
     this.#armed = null;
+    if (!path && this.#projects.length) this.#hooks.showHome?.();
     this.#show();
     if (!this.#disposed && path) await open(path);
   }
 
   step(by: 1 | -1, fromHome = false) {
-    const tabs = this.#tabs.filter(tab => this.#exists(tab.id));
+    const tabs = this.visibleTabs.filter(tab => this.#exists(tab.id));
     const at = tabs.findIndex(tab => tab.id === (this.#armed ?? (fromHome ? null : this.#active)));
     const next = at < 0 ? tabs.at(by === 1 ? 0 : -1) : tabs[(at + by + tabs.length) % tabs.length];
     return next ? this.activate(next.id) : Promise.resolve();
@@ -321,7 +514,7 @@ export class RepoTabs {
   }
 
   open(path: string, from: OpenFrom) {
-    const claim = this.#pick(null);
+    const claim = from.background ? this.#focusToken : this.#pick(null);
     return this.#enqueueOpen(path, from, () => claim);
   }
 
@@ -345,6 +538,7 @@ export class RepoTabs {
     const placeholder = pending ?? this.#tabs.find(tab => isPending(tab) && tab.repo.path === path)?.id;
     const focused = () => this.#focusToken === claim() || (pending === undefined && placeholder !== undefined &&
       this.#loading.get(placeholder)?.claim === this.#focusToken);
+    const selecting = () => !from.background && focused();
     if (!live()) return;
     let owned: RepoSessionId | null = null;
     this.#opening = true;
@@ -362,7 +556,7 @@ export class RepoTabs {
         result = await this.#backend.open(path, answer);
       }
       if (result.kind === "otherWindow") {
-        if (placeholder !== undefined) await this.#serialize(async () => {
+        if (placeholder !== undefined && !from.background) await this.#serialize(async () => {
           if (!this.#pending(placeholder)) return;
           this.#forget([placeholder]);
           this.#show();
@@ -371,18 +565,21 @@ export class RepoTabs {
       }
       if (result.kind === "untrusted") return;
       const { session: id, repo } = result;
+      const matches = (tab: ShownTab) => this.#matchesPlaceholder(tab, path, repo)
+        && (!from.background || tab.repo.canonicalPath === repo.canonicalPath);
       if (this.#exists(id)) {
         let reopened = false;
         await this.#serialize(async () => {
           if (!live()) return;
-          if (focused() && this.#exists(id)) {
+          if (selecting() && this.#exists(id)) {
             await this.#activate(id, claim());
             reopened = focused() && this.#active === id;
           }
-          this.#dropPlaceholder(path, repo);
+          this.#dropPlaceholder(matches);
           this.#show();
         });
         if (reopened) await from.reopened(id, repo);
+        if (live() && this.#exists(id)) from.opened?.(repo);
         return;
       }
       // Also reclaim an existing backend session if the WebView was reloaded.
@@ -393,14 +590,16 @@ export class RepoTabs {
         if (!live() || this.#closed.has(id) || this.#switchBlocked()) return;
         const attach = (force = false) => {
           const real: OpenTab = { id, repo, history };
-          const at = this.#tabs.findIndex(tab => this.#matchesPlaceholder(tab, path, repo));
+          const at = this.#tabs.findIndex(matches);
           if (at >= 0) {
             const next = this.#tabs.slice();
             next[at] = real;
             this.#tabs = next;
           } else this.#tabs = [...this.#tabs, real];
           owned = null;
-          if (force || focused()) {
+          from.opened?.(repo);
+          if (force || selecting()) {
+            this.#expandPath(repo.canonicalPath);
             this.#active = id;
             this.#armed = null;
             this.#hooks.repoSelected?.();
@@ -415,9 +614,9 @@ export class RepoTabs {
           }
           return;
         }
-        if (this.#enabled && !focused()) await this.#backend.publish(id);
+        if (this.#enabled && !selecting()) await this.#backend.publish(id);
         if (!live() || this.#closed.has(id)) return;
-        if (focused()) {
+        if (selecting()) {
           await this.#backend.activate(id);
           if (live() && !this.#closed.has(id)) {
             // Publish the tab before restoring focus so a newer pick can queue its activation.
@@ -445,8 +644,8 @@ export class RepoTabs {
       tab.repo.canonicalPath === repo.canonicalPath);
   }
 
-  #dropPlaceholder(path: string, repo: RepoSummary) {
-    this.#tabs = this.#tabs.filter(tab => !this.#matchesPlaceholder(tab, path, repo));
+  #dropPlaceholder(matches: (tab: ShownTab) => boolean) {
+    this.#tabs = this.#tabs.filter(tab => !matches(tab));
     if (this.#armed !== null && !this.#tabs.some(tab => tab.id === this.#armed)) this.#armed = null;
   }
 
@@ -463,7 +662,7 @@ export class RepoTabs {
     let pending: string | null = null;
     try {
       for (const next of [...this.#tabs.slice(at), ...this.#tabs.slice(0, at).reverse()]) {
-        if (!this.#exists(next.id)) continue;
+        if (!this.#exists(next.id) || projectForPath(this.#projects, next.repo.canonicalPath)?.collapsed) continue;
         if (isPending(next)) {
           pending ??= next.repo.path;
           continue;
@@ -479,24 +678,36 @@ export class RepoTabs {
         }
       }
     } finally {
+      if (this.#active === null && pending === null && this.#tabs.length && !this.visibleTabs.length) this.#hooks.showHome?.();
       this.#show();
     }
     return this.#active === null ? pending : null;
   }
 
-  async #closeBatch(ids: RepoSessionId[], keep: RepoSessionId | null, after?: () => void): Promise<boolean> {
+  async #closeBatch(ids: RepoSessionId[], keep: RepoSessionId | null, after?: () => void,
+    project?: Exclude<ProjectChange, ProjectUpdate>): Promise<boolean> {
     let closed = false;
     await this.#hooks.whileClosing(async () => {
       for (const id of ids) if (!await this.#hooks.beforeClose(id)) return;
       const real = ids.filter(id => !this.#pending(id));
-      if (real.length) {
+      const layout = !project && this.#projects.length ? normalizeProjectLayout(
+        this.#tabs.filter(tab => !ids.includes(tab.id)).map(tab => tab.repo.canonicalPath), this.#projects,
+      ) : undefined;
+      const change = project ?? (layout && this.#projectUpdate(layout.projects));
+      if (real.length || change) {
         const previous = this.#active !== null && !this.#pending(this.#active) ? this.#active : null;
-        await this.#backend.closeBatch(real, keep, previous);
+        await this.#backend.closeBatch(real, keep, previous, change);
+      }
+      if (project) {
+        const id = project.kind === "save" ? project.project.id : project.id;
+        this.#projects = this.#projects.filter(item => item.id !== id);
       }
       this.#forget(ids);
+      if (layout) this.#applyProjectLayout(layout);
       if (after) after();
       else {
         this.#active = keep;
+        if (keep === null && this.#tabs.length && !this.visibleTabs.length) this.#hooks.showHome?.();
         this.#show();
       }
       closed = true;
@@ -504,12 +715,26 @@ export class RepoTabs {
     return closed;
   }
 
-  async #dropPending(ids: RepoSessionId[]) {
-    await this.#hooks.whileClosing(async () => {
-      for (const id of ids) if (!await this.#hooks.beforeClose(id)) return;
-      this.#forget(ids);
-      this.#show();
+  async closeProject(id: string, remove: boolean) {
+    let follow: ShownTab | undefined;
+    let done = false;
+    await this.#serialize(async () => {
+      const project = this.#projects.find(item => item.id === id);
+      if (!project || this.#switchBlocked()) return;
+      const members = this.#tabs.filter(tab => project.paths.includes(tab.repo.canonicalPath));
+      const active = this.#active;
+      const closingActive = members.some(tab => tab.id === active);
+      const first = this.#tabs.indexOf(members[0]);
+      const neighbors = this.visibleTabs.filter(tab => !members.includes(tab));
+      const candidate = neighbors.find(tab => this.#tabs.indexOf(tab) > first) ?? neighbors.at(-1);
+      const ready = candidate && !isPending(candidate) ? candidate : neighbors.find(tab => !isPending(tab));
+      const { collapsed: _collapsed, ...saved } = project;
+      done = await this.#closeBatch(members.map(tab => tab.id), closingActive ? ready?.id ?? null : active,
+        undefined, remove ? { kind: "delete", id } : { kind: "save", project: saved });
+      if (done && closingActive && candidate && isPending(candidate)) follow = candidate;
     });
+    if (follow) await this.activate(follow.id);
+    return done;
   }
 
   close(id: RepoSessionId) {
@@ -517,10 +742,13 @@ export class RepoTabs {
     let follow: PendingTab | undefined;
     const done = this.#serialize(async () => {
       if (!this.#exists(id) || !this.#hooks.canSwitch()) return;
-      if (this.#pending(id)) return this.#dropPending([id]);
+      if (this.#pending(id)) {
+        await this.#closeBatch([id], this.#active);
+        return;
+      }
       const at = this.#tabs.findIndex(tab => tab.id === id);
       const neighbors = [...this.#tabs.slice(at + 1), ...this.#tabs.slice(0, at).reverse()]
-        .filter(tab => this.#exists(tab.id));
+        .filter(tab => this.#exists(tab.id) && !projectForPath(this.#projects, tab.repo.canonicalPath)?.collapsed);
       const next = neighbors[0];
       const keep = id === this.#active ? neighbors.find(tab => !isPending(tab))?.id ?? null : this.#active;
       const closingActive = id === this.#active;

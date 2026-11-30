@@ -1,6 +1,7 @@
 // Hide the extra console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about_window;
 mod accounts;
 mod actions;
 mod background;
@@ -19,6 +20,7 @@ mod preferences;
 mod pulls;
 mod recent;
 mod repo_files;
+mod repo_projects;
 mod repos;
 mod session;
 mod settings;
@@ -60,8 +62,12 @@ fn main() {
     let builder = builder.menu(windows::app_menu);
     builder
         .plugin(tauri_plugin_dialog::init())
-        // Restores the window's size and position from the last session.
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // About always opens at its built-in size.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_denylist(&["about"])
+                .build(),
+        )
         .manage(Session::default())
         .manage(user_command_window::CommandWindows::default())
         .manage(commit_summary_window::SummaryWindows::default())
@@ -90,6 +96,9 @@ fn main() {
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
+                    if label == "settings" {
+                        updates::settings_closed(window.app_handle());
+                    }
                     if commit_summary_window::is_summary_window(&label) {
                         window.state::<commit_summary_window::SummaryWindows>().remove(&label);
                     }
@@ -113,6 +122,10 @@ fn main() {
             }
             if event.id() == "settings" {
                 let _ = show_settings(app);
+            }
+            #[cfg(target_os = "macos")]
+            if event.id() == "about" {
+                let _ = about_window::show_about(app);
             }
             #[cfg(target_os = "macos")]
             if event.id() == "check-updates" {
@@ -157,6 +170,11 @@ fn main() {
             session::repo_events,
             repos::close_repo,
             repos::close_repo_tabs,
+            repo_projects::list_repo_projects,
+            repo_projects::update_repo_projects,
+            repo_projects::claim_repo_project,
+            repo_projects::release_repo_project,
+            repo_projects::delete_repo_project,
             tab_settings::repo_tabs_ready,
             tab_settings::repo_tabs_enabled,
             repos::trust_repo,
@@ -174,6 +192,9 @@ fn main() {
             updates::update_info,
             updates::update_status,
             updates::check_updates,
+            updates::prepare_channel_switch,
+            updates::confirm_channel_switch,
+            updates::cancel_channel_switch,
             updates::open_update_release,
             updates::download_update,
             updates::cancel_update_download,
@@ -271,6 +292,8 @@ fn main() {
             actions::pull_setup,
             outside::working_file_statuses,
             outside::open_working_file,
+            outside::folder_editor_name,
+            outside::open_repository_in_editor,
             outside::open_in_terminal,
             outside::reveal_worktree,
             windows::open_window,

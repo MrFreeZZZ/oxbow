@@ -1,5 +1,5 @@
 import { tick } from "svelte";
-import { draggedTabLeft, pastDragThreshold, tabDropIndex, tabParkedLefts, type TabSlot } from "./repoTabDrag";
+import { draggedTabLeft, pastDragThreshold, projectDrop, tabDropIndex, tabParkedLefts, type ProjectDrop, type ProjectSlot, type TabSlot } from "./repoTabDrag";
 
 /**
  * One drag for this window. Pressing a tab selects it, and the strip is remounted in the
@@ -12,7 +12,7 @@ const SLIDE_MS = 200;
 const EDGE = 28;
 
 export interface TabGesture {
-  id: number;
+  id: number | string;
   pointerId: number;
   originKey: string;
   clientX: number;
@@ -24,6 +24,8 @@ export interface TabGesture {
   to: number;
   left: number;
   slots: TabSlot[];
+  projectSlots: ProjectSlot[] | null;
+  destination: ProjectDrop | null;
   overlap: number;
   scroll: number;
   dragging: boolean;
@@ -37,9 +39,11 @@ interface DragHooks {
   activate(): Promise<void>;
   isCurrent(): boolean;
   move(to: number): Promise<void>;
+  moveProject?(destination: ProjectDrop): Promise<void>;
 }
 
 let dropMove: DragHooks["move"] | null = null;
+let dropProject: DragHooks["moveProject"] | null = null;
 let stillCurrent: DragHooks["isCurrent"] | null = null;
 let listening = false;
 let ending = false;
@@ -55,6 +59,17 @@ function measure(list: HTMLElement): TabSlot[] {
   return [...list.querySelectorAll<HTMLElement>(":scope > .item:not(.home)")].map(item => {
     const box = item.getBoundingClientRect();
     return { left: box.left - base + scroll, width: box.width };
+  });
+}
+
+function measureProjects(list: HTMLElement): ProjectSlot[] {
+  const base = list.getBoundingClientRect().left - list.scrollLeft;
+  return [...list.querySelectorAll<HTMLElement>(":scope > [data-strip-item]")].map(item => {
+    const box = item.getBoundingClientRect();
+    return {
+      key: item.dataset.stripItem!, path: item.dataset.stripPath!, project: item.dataset.stripProject,
+      label: item.hasAttribute("data-strip-label"), left: box.left - base, width: box.width,
+    };
   });
 }
 
@@ -74,7 +89,8 @@ function place(gesture: TabGesture, list: HTMLElement) {
   if (!slot || !last) return;
   const contentX = gesture.clientX - list.getBoundingClientRect().left + list.scrollLeft;
   gesture.left = draggedTabLeft(contentX, gesture.grab, slot.width, last.left + last.width);
-  gesture.to = tabDropIndex(gesture.left + slot.width / 2, gesture.slots, gesture.from);
+  if (gesture.projectSlots) gesture.destination = projectDrop(contentX, gesture.projectSlots, String(gesture.id));
+  else gesture.to = tabDropIndex(gesture.left + slot.width / 2, gesture.slots, gesture.from);
   gesture.scroll = list.scrollLeft;
 }
 
@@ -109,17 +125,20 @@ function clearClickGuard() {
   window.removeEventListener("pointerdown", clearClickGuard, true);
 }
 
-function attach() {
+function guardClick() {
+  clearClickGuard();
+  window.addEventListener("click", swallowClick, true);
+  window.addEventListener("pointerdown", clearClickGuard, true);
+}
+
+function attach(suppressClick: boolean) {
   if (listening) return;
   listening = true;
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
   window.addEventListener("pointercancel", onCancel);
   window.addEventListener("keydown", onKey);
-  clearClickGuard();
-  window.addEventListener("click", swallowClick, true);
-  // Switching tabs can remove the pressed element before it produces a click.
-  window.addEventListener("pointerdown", clearClickGuard, true);
+  if (suppressClick) guardClick();
 }
 
 function detach() {
@@ -138,6 +157,7 @@ export function cancelTabDrag() {
   detach();
   clearClickGuard();
   dropMove = null;
+  dropProject = null;
   stillCurrent = null;
   tabGesture.current = null;
 }
@@ -153,16 +173,19 @@ async function startDragging(gesture: TabGesture) {
   await tick();
   if (gesture.released || tabGesture.current !== gesture) return;
   const list = tabList();
-  const slots = list ? measure(list) : [];
-  const item = list?.querySelector<HTMLElement>(`[data-tab-id="${gesture.id}"]`)?.parentElement;
+  const projectSlots = list && dropProject ? measureProjects(list) : null;
+  const slots = projectSlots ?? (list ? measure(list) : []);
+  const item = slots[gesture.from];
   if (!list || !item || slots.length !== gesture.originKey.split("\0").length) {
     cancelTabDrag();
     return;
   }
   gesture.slots = slots;
+  gesture.projectSlots = projectSlots;
   gesture.overlap = overlapOf(slots);
-  gesture.grab = gesture.clientX - item.getBoundingClientRect().left;
+  gesture.grab = gesture.clientX - list.getBoundingClientRect().left + list.scrollLeft - item.left;
   gesture.scroll = list.scrollLeft;
+  if (typeof gesture.id === "string") guardClick();
   gesture.dragging = true;
   place(gesture, list);
   if (!frame) frame = requestAnimationFrame(onFrame);
@@ -221,6 +244,13 @@ async function finish(commit: boolean) {
   ending = true;
   detach();
   try {
+    if (gesture.projectSlots) {
+      if (commit && gesture.destination) {
+        gesture.settling = true;
+        await dropProject?.(gesture.destination);
+      }
+      return;
+    }
     if (!commit) gesture.to = gesture.from;
     const parked = tabParkedLefts(gesture.slots, gesture.from, gesture.to, gesture.overlap)[gesture.from];
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -237,12 +267,13 @@ async function finish(commit: boolean) {
     ending = false;
     if (tabGesture.current === gesture) tabGesture.current = null;
     dropMove = null;
+    dropProject = null;
     stillCurrent = null;
   }
 }
 
 /** Select the tab on press. Movement after the slop reorders it. */
-export function beginTabDrag(event: PointerEvent, id: number, ids: readonly number[], hooks: DragHooks) {
+export function beginTabDrag(event: PointerEvent, id: number | string, ids: readonly (number | string)[], hooks: DragHooks) {
   if (event.button !== 0 || event.ctrlKey || ids.length < 2 || !ids.includes(id) || !hooks.canSwitch()) return;
   if (tabGesture.current?.dragging) return;
   const from = ids.indexOf(id);
@@ -259,6 +290,8 @@ export function beginTabDrag(event: PointerEvent, id: number, ids: readonly numb
     to: from,
     left: 0,
     slots: [],
+    projectSlots: null,
+    destination: null,
     overlap: 18,
     scroll: 0,
     dragging: false,
@@ -268,8 +301,9 @@ export function beginTabDrag(event: PointerEvent, id: number, ids: readonly numb
   };
   const gesture = tabGesture.current;
   dropMove = hooks.move;
+  dropProject = hooks.moveProject;
   stillCurrent = hooks.isCurrent;
-  attach();
+  attach(typeof id === "number");
   void hooks.activate().then(() => {
     if (tabGesture.current !== gesture) return;
     if (!hooks.isCurrent()) cancelTabDrag();

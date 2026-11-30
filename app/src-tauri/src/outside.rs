@@ -164,14 +164,41 @@ pub(crate) async fn open_working_file(
             return open_in::open_default(&file, window);
         }
         let settings = read_settings(&app);
-        let editor = settings
-            .get("oxbow.openIn.editor")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .or_else(|| open_in::default_editor_id(&open_in::editors()))
+        let editor = open_in::selected_editor(preferred_editor(&settings))
             .ok_or("Choose an editor in Settings › External Tools.")?;
         let terminal = settings.get("oxbow.openIn.terminal").and_then(Value::as_str);
         open_in::open_file(editor, &file, line, terminal)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+fn preferred_editor(settings: &serde_json::Map<String, Value>) -> Option<&str> {
+    settings.get("oxbow.openIn.editor").and_then(Value::as_str)
+}
+
+#[tauri::command]
+pub(crate) async fn folder_editor_name(preferred: String) -> CommandResult<Option<&'static str>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_in::selected_folder_editor(Some(&preferred)).and_then(open_in::editor_name)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn open_repository_in_editor(
+    app: AppHandle,
+    window: RepoRequest,
+    session: State<'_, Session>,
+) -> CommandResult<()> {
+    let folder = current(&session, &window)?.workdir().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = read_settings(&app);
+        let editor = open_in::selected_folder_editor(preferred_editor(&settings))
+            .ok_or("No installed editor can open repository folders.")?;
+        let terminal = settings.get("oxbow.openIn.terminal").and_then(Value::as_str);
+        open_in::open_editor_folder(editor, &folder, terminal)
     })
     .await
     .map_err(|err| err.to_string())?

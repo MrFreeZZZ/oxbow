@@ -4,8 +4,8 @@ export async function exerciseRepositoryTabQueue(page, paths) {
   const { a, b, c, d, missing, extra } = paths;
   const tab = (folder) => page.all(".repo-tab-view.active [data-tab-id]").find(el => el.title === folder);
   const label = (folder) => folder.split("/").at(-1);
-  const selected = (folder) => tab(folder)?.getAttribute("aria-selected") === "true";
-  const panel = (folder) => document.querySelector(".repo-tab-view.active[role=tabpanel]")?.getAttribute("aria-label") === label(folder);
+  const selected = (folder) => tab(folder)?.getAttribute("aria-current") === "true";
+  const panel = (folder) => document.querySelector(".repo-tab-view.active[role=region]")?.getAttribute("aria-label") === label(folder);
   const welcome = () => page.all(".repo-tab-view.active .welcome-body").length > 0;
   const shown = (folder) => page.until(() => selected(folder) && panel(folder), `${label(folder)} selected and visible`);
   const key = (shiftKey = false) => window.dispatchEvent(new KeyboardEvent("keydown", {

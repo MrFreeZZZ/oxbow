@@ -26,6 +26,11 @@ export class SaveQueue {
   #newest = new Map<string, number>();
   #count = 0;
 
+  /** Wait for writes already queued by this window before reading their result from disk. */
+  async settle(): Promise<void> {
+    while (this.#tails.size) await Promise.all(this.#tails.values());
+  }
+
   /** `work` gets whether its save is still the newest of its key, asked as it finishes. */
   run<T>(key: string, work: (newest: () => boolean) => Promise<T>, skipped: T): Promise<T> {
     const id = ++this.#count;

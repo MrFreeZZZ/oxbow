@@ -2,7 +2,7 @@ import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { MenuPart } from "./appMenu";
 import type { SettingsTarget } from "./settingsNavigation";
-import type { TabTagStyle } from "./repositoryTabTags";
+import type { RepositoryTabTagId, TabTagStyle } from "./repositoryTabTags";
 import type {
   AllSettings,
   ActionEvent,
@@ -10,6 +10,7 @@ import type {
   OutputLine,
   UpdateInfo,
   UpdateStatus,
+  SwitchCandidate,
   FileCheck,
   RepoFileKind,
   RepoFileSaved,
@@ -113,6 +114,16 @@ export const stopped = (err: unknown) => String(err) === "stopped";
 
 export type RepoSessionId = number;
 
+export interface RepoProject {
+  id: string;
+  name: string;
+  color: RepositoryTabTagId;
+  paths: string[];
+}
+
+export type ProjectUpdate = { kind: "update"; projects: RepoProject[]; removed: string[] };
+export type ProjectChange = ProjectUpdate | { kind: "save"; project: RepoProject } | { kind: "delete"; id: string };
+
 export type RepoTabOpen =
   | { kind: "opened" | "existing"; session: RepoSessionId; repo: RepoSummary }
   | { kind: "otherWindow"; window: string }
@@ -152,8 +163,14 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   displayOptions: () => invoke<{ reduceTransparency: boolean; increaseContrast: boolean }>("display_options"),
   initialRepo: () => invoke<{ path: string | null; restoreTabs: boolean; explicit: boolean }>("initial_repo"),
   closeRepo: (provisional?: boolean) => invoke<void>("close_repo", { provisional }),
-  closeRepoTabs: (closing: RepoSessionId[], active: RepoSessionId | null, previous: RepoSessionId | null) =>
-    invoke<void>("close_repo_tabs", { closing, active, previous }),
+  closeRepoTabs: (closing: RepoSessionId[], active: RepoSessionId | null, previous: RepoSessionId | null, project?: ProjectChange) =>
+    invoke<void>("close_repo_tabs", { closing, active, previous, project }),
+  listRepoProjects: () => invoke<RepoProject[]>("list_repo_projects"),
+  updateRepoProjects: (change: ProjectUpdate) => invoke<void>("update_repo_projects", { change }),
+  claimRepoProject: (id: string, focus?: boolean, saved?: boolean) =>
+    invoke<{ owned: boolean; project: RepoProject | null }>("claim_repo_project", { id, focus, saved }),
+  releaseRepoProject: (id: string) => invoke<void>("release_repo_project", { id }),
+  deleteRepoProject: (id: string) => invoke<void>("delete_repo_project", { id }),
   repoTabsEnabled: () => invoke<boolean>("repo_tabs_enabled"),
   repoTabsReady: (generation: number, problem: string | null) =>
     invoke<void>("repo_tabs_ready", { generation, problem }),
@@ -183,6 +200,9 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   updateInfo: () => invoke<UpdateInfo>("update_info"),
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   checkUpdates: () => invoke<UpdateStatus>("check_updates"),
+  prepareChannelSwitch: () => invoke<SwitchCandidate>("prepare_channel_switch"),
+  confirmChannelSwitch: (id: number) => invoke<UpdateStatus>("confirm_channel_switch", { id }),
+  cancelChannelSwitch: (id: number) => invoke<void>("cancel_channel_switch", { id }),
   downloadUpdate: () => invoke<UpdateStatus>("download_update"),
   cancelUpdateDownload: () => invoke<void>("cancel_update_download"),
   installUpdate: () => invoke<UpdateStatus>("install_update"),
@@ -392,6 +412,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   pullSetup: () => invoke<PullSetup>("pull_setup"),
   workingFileStatuses: (paths: string[]) => invoke<WorkingFileStatus[]>("working_file_statuses", { paths }),
   openWorkingFile: (path: string, line: number | null) => invoke<void>("open_working_file", { path, line }),
+  folderEditorName: (preferred: string) => invoke<string | null>("folder_editor_name", { preferred }),
+  openRepositoryInEditor: () => invoke<void>("open_repository_in_editor"),
   revealFile: (path: string) => invoke<void>("reveal_file", { path }),
   /** Quick Look on macOS, the default app elsewhere. */
   quickLook: (path: string) => invoke<void>("quick_look", { path }),
@@ -429,7 +451,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   settingsText: () => invoke<string | null>("settings_text"),
   saveSettingsText: (base: string | null, text: string) => invoke<string>("save_settings_text", { base, text }),
   /** settings.json and the copy Restore Defaults keeps, as typed in a shell. */
-  settingsLocation: () => invoke<{ file: string; backup: string }>("settings_location"),
+  settingsLocation: () => invoke<{ file: string; backup: string; folder: string }>("settings_location"),
   restoreDefaultSettings: () => invoke<void>("restore_default_settings"),
   restoreSettingsBackup: () => invoke<void>("restore_settings_backup"),
   revealSettings: () => invoke<void>("reveal_settings"),

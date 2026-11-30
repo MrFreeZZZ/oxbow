@@ -200,6 +200,8 @@
 
   // settings.json as text, like VS Code.
   let json = $state(false);
+  let openingJson = $state(false);
+  let jsonFolder = $state("");
   let jsonText = $state("");
   let jsonBaseline = $state<{ raw: string | null; text: string }>({ raw: null, text: "" });
   onDestroy(beforeUpdateRestart(() => {
@@ -236,18 +238,27 @@
   }
 
   async function openJson() {
+    if (openingJson) return;
+    openingJson = true;
     menu = null;
     try {
-      await readJson();
+      await Promise.all([
+        readJson(),
+        api.settingsLocation().then(({ folder }) => { jsonFolder = folder; }),
+      ]);
       json = true;
     } catch (err) {
       confirm.fail(err);
+    } finally {
+      openingJson = false;
     }
   }
 
   async function readJson() {
+    await saveIntensity();
+    await prefs.settleWrites();
     const raw = await api.settingsText();
-    // The textarea normalizes line endings; keep the disk text for the Save comparison.
+    // CodeMirror uses LF; keep the disk text for the Save comparison.
     const text = raw?.replace(/\r\n?/g, "\n") ?? "{}\n";
     jsonBaseline = { raw, text };
     jsonText = text;
@@ -402,13 +413,16 @@
             <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reveal} /></svg>
           </button>
         {/if}
+      {:else if json}
+        <div class="json-title">
+          <h1 data-tauri-drag-region><span aria-hidden="true">{`{}`}</span> settings.json</h1>
+          <button class="folder" onclick={reveal} title="Open Containing Folder" aria-label="Open Containing Folder">
+            <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reveal} /></svg>
+          </button>
+          <span class="json-folder selectable" title={jsonFolder}>{jsonFolder}</span>
+        </div>
       {:else}
-        <h1 data-tauri-drag-region>{json ? "settings.json" : needle ? "Search" : labelOf(current)}</h1>
-      {/if}
-      {#if json}
-        <button class="folder" onclick={reveal} title={revealLabel} aria-label={revealLabel}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reveal} /></svg>
-        </button>
+        <h1 data-tauri-drag-region>{needle ? "Search" : labelOf(current)}</h1>
       {/if}
       <span class="spacer" data-tauri-drag-region></span>
       {#if !fileOpen}
@@ -420,7 +434,7 @@
             <svg class="icon small" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" /></svg>Open Settings UI
           </button>
         {:else}
-          <button class="button pill" onclick={openJson} title="The same settings as a JSON file">
+          <button class="button pill" onclick={openJson} disabled={openingJson} title="The same settings as a JSON file">
             <svg class="icon small" viewBox="0 0 16 16"
               ><path
                 d="M5.5 2.5c-1.6 0-2 .7-2 2v1.6c0 .9-.5 1.5-1.5 1.9 1 .4 1.5 1 1.5 1.9v1.6c0 1.3.4 2 2 2M10.5 2.5c1.6 0 2 .7 2 2v1.6c0 .9.5 1.5 1.5 1.9-1 .4-1.5 1-1.5 1.9v1.6c0 1.3-.4 2-2 2"
@@ -748,6 +762,32 @@
     font-weight: 600;
   }
 
+  .json-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .json-title h1 {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .json-title h1 span {
+    font-family: var(--mono);
+    color: var(--icon);
+  }
+
+  .json-folder {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text2);
+    font-size: var(--text-small);
+  }
+
   .scroll {
     flex-grow: 1;
     min-height: 0;
@@ -852,6 +892,7 @@
   }
 
   .folder {
+    flex: none;
     display: grid;
     place-items: center;
     width: 26px;

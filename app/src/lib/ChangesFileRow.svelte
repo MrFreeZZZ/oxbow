@@ -125,7 +125,8 @@
   .discard {
     position: absolute;
     right: 2px;
-    top: 2px;
+    top: 50%;
+    transform: translateY(-50%);
     width: 24px;
     height: 24px;
     border-radius: var(--radius-s);
