@@ -10,14 +10,13 @@
   import { tick, untrack, type Snippet } from "svelte";
   import { pressed } from "./shortcuts";
   import { stopped } from "./api";
-  import { diffSettings, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, filePaneMode, wholeByDefault } from "./prefs.svelte";
   import { type Part, type Request } from "./confirm.svelte";
   import type { ChangelistEdit, FileChange, FileDiff, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
   import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
   import { keyFocus as focusByKey, tabStepper } from "./tabs";
   import ChangesDiff from "./ChangesDiff.svelte";
   import FilePaneButtons from "./FilePaneButtons.svelte";
-  import type { FilePaneMode } from "./filePaneMode";
   import { diffScroll } from "./diffScroll";
   import DiffTools from "./DiffTools.svelte";
   import type { LinePicker } from "./DiffView.svelte";
@@ -104,7 +103,7 @@
     // Picked lines belong to the hunks they were picked in.
     () => (sel = null),
   );
-  let paneMode = $state<FilePaneMode>("both");
+  const paneMode = $derived.by(filePaneMode);
   const sectionReads = {
     Conflicted: reads.section("conflicted"),
     Unstaged: reads.section("unstaged"),
@@ -1052,7 +1051,7 @@
       {#if paneMode === "diff" || (paneMode === "both" && toolbarFile)}
         <div class="file-tools"><DiffTools {whole} onToggleWhole={() => (whole = !whole)} working /></div>
       {/if}
-      <FilePaneButtons bind:mode={paneMode} />
+      <FilePaneButtons />
     </div>
   </div>
   {@render searchNote()}

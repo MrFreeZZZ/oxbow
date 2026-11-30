@@ -64,6 +64,90 @@ const openChanged = (app, name) =>
 
 export const SCENARIOS = [
   {
+    name: "history keeps file pane visibility between changes and commits",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/file-panes`, 1);
+      write(dir, "src/f1.txt", "working copy edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const select = async (label, panel) => {
+          const row = await page.until(() => page.all("[aria-label=Commits] [role=option]", label)[0], label);
+          row.click();
+          await page.until(() => document.querySelector(`aside.panel ${panel}`), `details for ${label}`);
+          await page.paint();
+        };
+        const files = '[aria-label="Working copy"]';
+        const changed = '[aria-label="Changed files"]';
+        const expectButton = (label) => {
+          if (!page.button(label)) throw new Error(`Expected ${label} after switching panels`);
+        };
+        await select("Uncommitted changes", files);
+        await page.click("Hide File List");
+        await select("Commit 1", changed);
+        expectButton("Show File List");
+        if (!page.all("aside.panel .diff .gtitle").length) throw new Error("Commit diff should show All Changes");
+        await page.click("Show File List");
+        await page.click("Hide File List");
+        await select("Uncommitted changes", files);
+        expectButton("Show File List");
+        if (!page.all("aside.panel .all-diffs").length) throw new Error("Working copy should show grouped diffs");
+        await page.click("Show File List");
+        await page.click("Hide Diff");
+        await select("Commit 1", changed);
+        expectButton("Show Diff");
+        await page.click("Show Diff");
+      });
+    },
+  },
+  {
+    name: "history saves file pane visibility across repository tabs and restarts",
+    async run(ctx) {
+      const a = repo(`${ctx.dir}/panes-a`, 1);
+      const b = repo(`${ctx.dir}/panes-b`, 1);
+      const setup = await ctx.start(a);
+      await setup.js(async (_page, a, b) => {
+        localStorage.setItem("oxbow.repoTabs.layout", JSON.stringify({ paths: [a, b], active: a }));
+      }, a, b);
+
+      const app = await ctx.start(a);
+      await app.js(async (page, a, b) => {
+        const select = async (path) => {
+          const tab = await page.until(() => page.all("[data-tab-id]").find(el => el.title === path), path);
+          tab.click();
+          await page.until(() => tab.getAttribute("aria-current") === "true", `${path} selected`);
+          await page.paint();
+        };
+        await select(b);
+        await page.until(() => page.button("Hide File List"), "the second repository's commit details");
+        await select(a);
+        await page.click("Hide File List");
+        await select(b);
+        await page.until(() => page.button("Show File List"), "the second repository with the list hidden", 2500);
+      }, a, b);
+      const settings = path.join(ctx.config, "settings.json");
+      const expectSaved = async (pane) => {
+        const visibility = await eventually(() => {
+          if (!fs.existsSync(settings)) return false;
+          const value = JSON.parse(fs.readFileSync(settings, "utf8"))["oxbow.diff.panes"];
+          return value?.[pane] === true && value;
+        }, `${pane} saved`);
+        assert.deepEqual(visibility, { fileListHidden: pane === "fileListHidden", diffHidden: pane === "diffHidden" });
+      };
+      await expectSaved("fileListHidden");
+
+      const restarted = await ctx.start(a);
+      await restarted.js(async (page) => {
+        await page.until(() => page.button("Show File List"), "the hidden list restored");
+        await page.click("Hide Diff");
+      });
+      await expectSaved("diffHidden");
+      const again = await ctx.start(a);
+      await again.js(async (page) => {
+        await page.until(() => page.button("Show Diff"), "the hidden diff restored");
+      });
+    },
+  },
+  {
     name: "repository tab strip geometry",
     async run(ctx) {
       const app = await ctx.start(repo(`${ctx.dir}/tab-geometry`, 1));

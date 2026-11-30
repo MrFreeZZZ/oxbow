@@ -8,6 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BRANCH_PALETTES, branchPaletteById, branchVariables, type BranchPaletteId } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
+import type { FilePaneMode } from "./filePaneMode";
 import {
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagSettingProblem,
   type RepositoryTabTagId, type TabTagKey, type TabTagStyle,
@@ -49,6 +50,7 @@ export const defaults = {
   "oxbow.diff.view": "changes" as "changes" | "full",
   /** Old and new lines one under the other, or next to each other. */
   "oxbow.diff.layout": "unified" as "unified" | "split",
+  "oxbow.diff.panes": { fileListHidden: false, diffHidden: false },
   "oxbow.diff.contextLines": 3,
   /** The Conflicts screen shows the version both sides started from beside them. */
   "oxbow.conflicts.showBase": false,
@@ -183,6 +185,11 @@ export function problemOf(key: string, value: unknown): string | null {
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);
+  if (key === "oxbow.diff.panes") {
+    const { fileListHidden, diffHidden } = value as Record<string, unknown>;
+    if (typeof fileListHidden !== "boolean" || typeof diffHidden !== "boolean") return "Expected true or false for fileListHidden and diffHidden";
+    if (fileListHidden && diffHidden) return "Keep the file list or diff visible";
+  }
   if (key === "oxbow.tips.seen" && (value as unknown[]).some((id) => typeof id !== "string")) return "Expected a list of tip names";
   const rule = rules[key as PrefKey];
   if (!rule) return null;
@@ -490,6 +497,11 @@ export function diffSettings(): string {
 /** Whether code views start on the whole file, from Diff & Text. */
 export function wholeByDefault(): boolean {
   return prefs.get("oxbow.diff.view") === "full";
+}
+
+export function filePaneMode(): FilePaneMode {
+  const { fileListHidden, diffHidden } = prefs.get("oxbow.diff.panes");
+  return fileListHidden ? "diff" : diffHidden ? "files" : "both";
 }
 
 /** Light or dark, after following the system when the setting says so. */

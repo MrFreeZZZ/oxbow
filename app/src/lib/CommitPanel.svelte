@@ -4,10 +4,9 @@
   import { diffScroll } from "./diffScroll";
   import FileFilter from "./FileFilter.svelte";
   import FilePaneButtons from "./FilePaneButtons.svelte";
-  import type { FilePaneMode } from "./filePaneMode";
   import { untrack, type Snippet } from "svelte";
   import { stopped } from "./api";
-  import { diffSettings, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, filePaneMode, wholeByDefault } from "./prefs.svelte";
   import type { CommitDetail, DiffPage, FileChange, FileDiff, HistoryRow } from "./types";
   import { fullDate, initials, relativeTime, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
   import { fileTabs, keyFocus, tabStepper } from "./tabs";
@@ -96,7 +95,7 @@
   let loadingMore = $state(false);
   /** Rows of the Summary's file list drawn: a commit of thousands of files draws the rest on request. */
   let listed = $state(LIST_STEP);
-  let paneMode = $state<FilePaneMode>("both");
+  const paneMode = $derived.by(filePaneMode);
   let tab = $state<string | null>(null); // null = All Changes, otherwise a file path
   const diffTab = $derived(paneMode === "diff" ? null : tab);
   let whole = $state(wholeByDefault());
@@ -447,7 +446,7 @@
           Summary
         </button>
       </div>
-      <div class="panel-actions"><FilePaneButtons bind:mode={paneMode} /></div>
+      <div class="panel-actions"><FilePaneButtons /></div>
     </div>
     <div class="head-chain">
       <CommitChain {row} {childIds} {lookup} {onSelect} />
