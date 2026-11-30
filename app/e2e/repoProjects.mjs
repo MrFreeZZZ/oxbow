@@ -58,7 +58,8 @@ export async function exerciseRepositoryProjects(page, paths) {
     catalogProject.paths.join("\n") === [paths.b, paths.c].join("\n"), "The catalog does not match the open project");
   const strip = active().querySelector('[data-repo-tab-list][role="toolbar"]');
   check(getComputedStyle(tab(paths.b).nextElementSibling).width === "16px", "Inactive tab is missing its close button");
-  check(getComputedStyle(tab(paths.c).parentElement, "::before").borderTopWidth === "2px", "Active project tab has no outline");
+  const outline = await page.until(() => tab(paths.c).parentElement.querySelector(".project-outline path[stroke]"), "active project outline");
+  check(getComputedStyle(outline).strokeWidth === "2px", "Active project tab has the wrong outline width");
   check(getComputedStyle(label().parentElement, "::after").height === "2px", "Expanded project has no line below its label");
   check(Math.abs(add().getBoundingClientRect().left - tab(paths.c).parentElement.getBoundingClientRect().right) <= 1,
     "Add button is detached from the final expanded tab");
