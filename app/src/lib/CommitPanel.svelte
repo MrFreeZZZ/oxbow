@@ -586,6 +586,7 @@
           <DiffView
             bind:this={diffView}
             foldable={shownTab === null}
+            compactFileHeaders
             diffs={shownDiffs}
             {color}
             {whole}

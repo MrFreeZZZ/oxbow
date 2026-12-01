@@ -244,6 +244,7 @@
     history = true,
     picker = null,
     foldable = false,
+    compactFileHeaders = false,
     loadFull,
     command,
     working = false,
@@ -279,6 +280,7 @@
     picker?: LinePicker | null;
     /** Each file folds to its header; Smart, Expanded or Collapsed in Settings › Diff & Text says which start folded. */
     foldable?: boolean;
+    compactFileHeaders?: boolean;
     /** The file's diff past the line limit in Settings, for Show Diff Anyway. */
     loadFull?: (diff: FileDiff) => Promise<FileDiff>;
     /** The `git diff` that shows a file's change, for the binary card. */
@@ -942,7 +944,7 @@
   {@const why = isShut ? foldReason(diff) : null}
   {@const kind = isShut ? null : special(diff)}
   {@const open = workingFileAction(statusOf(diff.file.path), !working)}
-  <section class="file" class:shut={isShut} data-path={diff.file.path}>
+  <section class="file" class:shut={isShut} class:compact={compactFileHeaders} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <div class="bar" style:background={tint(color, "head")} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:--name={plate(color)}>
@@ -1196,6 +1198,12 @@
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
   }
+  .file.compact.shut:has(+ .file.compact.shut) > header {
+    padding-bottom: 0.5px;
+  }
+  .file.compact.shut + .file.compact.shut > header {
+    padding-top: 0.5px;
+  }
   .bar {
     display: flex;
     align-items: center;
@@ -1220,6 +1228,9 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .file.compact .path {
+    font-weight: 400;
   }
   .dir {
     color: var(--text2);

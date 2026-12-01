@@ -268,7 +268,7 @@
   {/if}
   {#if openFile && openUnstaged && openStaged && !lastOpen}<div class="tip"><TipCard id="partlyStaged" /></div>{/if}
   {#if lastOpen}
-    <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} />
+    <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
   {:else if !shown}
     <p class="nothing">No uncommitted changes.</p>
   {:else if shown.kind === "all" && !sideFiles.length && !needle}
@@ -296,6 +296,7 @@
     <DiffView
       bind:this={diffView}
       foldable={diffsOf.kind !== "file"}
+      compactFileHeaders
       {diffs}
       {color}
       {whole}
