@@ -1147,6 +1147,9 @@
   .file.shut {
     padding-bottom: 0;
   }
+  .file.compact:not(.shut):has(+ .file.compact) {
+    padding-bottom: 0.5px;
+  }
   .file-toggle {
     align-self: stretch;
     margin-left: -6px;
@@ -1197,10 +1200,10 @@
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
   }
-  .file.compact.shut:has(+ .file.compact.shut) > header {
+  .file.compact.shut:has(+ .file.compact) > header {
     padding-bottom: 0.5px;
   }
-  .file.compact.shut + .file.compact.shut > header {
+  .file.compact + .file.compact > header {
     padding-top: 0.5px;
   }
   .bar {
