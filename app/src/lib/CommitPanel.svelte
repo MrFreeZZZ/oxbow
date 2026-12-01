@@ -340,10 +340,16 @@
     untrack(() => (comparing = null));
   });
 
-  /** Only files whose path has this text are listed. */
+  /** Filter the list, or the full-width diff when the list is hidden. */
   let filter = $state("");
   const needle = $derived(filter.trim().toLowerCase());
-  const shownFiles = $derived(needle ? files.filter((f) => f.path.toLowerCase().includes(needle) || !!f.oldPath?.toLowerCase().includes(needle)) : files);
+  const matches = (file: FileChange) => file.path.toLowerCase().includes(needle) || !!file.oldPath?.toLowerCase().includes(needle);
+  const shownFiles = $derived(needle ? files.filter(matches) : files);
+  const filterDiff = $derived(paneMode === "diff" && !!needle);
+  const shownDiffs = $derived(paneMode === "diff" && shownTab !== null ? [] : filterDiff ? diffs.filter(({ file }) => matches(file)) : diffs);
+  const pendingDiffs = $derived(diffTab === null && shownTab === null && summary?.next != null
+    ? filterDiff && detail ? Math.max(0, shownFiles.length - shownDiffs.length) : summary.files - diffs.length
+    : 0);
   /** Folders closed in the list. */
   let folded = $state(new Set<string>());
   function fold(dir: string) {
@@ -399,7 +405,7 @@
 {:else}
 <div class="panel">
   {@render banner?.()}
-  <div class="head">
+  <div class="head" class:filter-visible={paneMode === "diff"}>
     <div class="head-meta">
       <h1 class="selectable">
         <span class="head-title">{detail?.summary ?? row.summary}</span>
@@ -446,7 +452,7 @@
           Summary
         </button>
       </div>
-      <div class="panel-actions"><FilePaneButtons /></div>
+      <div class="panel-actions"><FilePaneButtons bind:filter {color} /></div>
     </div>
     <div class="head-chain">
       <CommitChain {row} {childIds} {lookup} {onSelect} />
@@ -469,7 +475,7 @@
   <div class="body" class:stacked={stacked && paneMode === "both"} class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth}>
     <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} data-history-files aria-label="Changed files" data-steps use:tabStepper={fileTabs(paths, tab, openTab)} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
       <div class="tools">
-        <div class="filter"><FileFilter bind:value={filter} {color} /></div>
+        {#if paneMode !== "diff"}<div class="filter"><FileFilter bind:value={filter} {color} /></div>{/if}
         <div class="segmented" role="radiogroup" aria-label="Show files">
           <button role="radio" aria-checked={!listView.folders} class:on={!listView.folders} onclick={() => setFolders(false)} aria-label="List" title="One list of paths">
             <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01" /></svg>
@@ -550,7 +556,7 @@
             <span class="diff-count">
               {#if shownTab === null || paneMode === "diff"}
                 {#if detail}
-                  {paneMode === "diff" ? " · " : ""}{detail.files.length.toLocaleString()} {detail.files.length === 1 ? "file" : "files"}
+                  {paneMode === "diff" ? " · " : ""}{filterDiff ? `${shownFiles.length.toLocaleString()} of ` : ""}{detail.files.length.toLocaleString()} {detail.files.length === 1 ? "file" : "files"}
                 {/if}
               {:else}
                 {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
@@ -558,7 +564,7 @@
               {/if}
             </span>
           </span>
-          {#if shownTab === null && diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
+          {#if shownTab === null && shownDiffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
         </div>
         <div class="scroll" bind:this={scroller} use:diffScroll={color}>
@@ -574,16 +580,18 @@
               </span>
               {#if onUnshallow}<button class="button small" onclick={() => onUnshallow?.()}>Fetch Full History…</button>{/if}
             </div>
+          {:else if filterDiff && detail && !shownFiles.length}
+            <p class="empty">No files match the filter.</p>
           {/if}
           <DiffView
             bind:this={diffView}
             foldable={shownTab === null}
-            diffs={paneMode === "diff" && shownTab !== null ? [] : diffs}
+            diffs={shownDiffs}
             {color}
             {whole}
             {find}
             commit={row.id}
-            pending={diffTab === null && shownTab === null && summary?.next != null ? summary.files - diffs.length : 0}
+            pending={pendingDiffs}
             onMore={loadMore}
             onToggleWhole={() => (whole = !whole)}
             loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL).then((all) => all[0])}
@@ -687,6 +695,9 @@
     .head, .head:has(.message) {
       grid-template-areas: "meta actions" "chain chain";
     }
+    .head.filter-visible {
+      grid-template-areas: "meta meta" "actions actions" "chain chain";
+    }
     .message {
       grid-area: auto / 1 / auto / -1;
       max-width: none;
@@ -695,6 +706,9 @@
   @container commit-panel (width < 460px) {
     .head:has(.panel-actions) {
       grid-template-areas: "meta panel-tools" "commit-tools commit-tools" "chain chain";
+    }
+    .head.filter-visible:has(.panel-actions) {
+      grid-template-areas: "meta meta" "commit-tools commit-tools" "panel-tools panel-tools" "chain chain";
     }
     .actions:has(.panel-actions) {
       display: contents;

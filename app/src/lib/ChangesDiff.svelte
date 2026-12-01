@@ -59,7 +59,7 @@
     hunkChip = null,
     onHunkChip,
     listTitle = null,
-    sectionTitle,
+    embedded = false,
   }: {
     color: number;
     /** What the column shows: a file on one side, or every file of a side. */
@@ -113,7 +113,7 @@
     /** The changelist whose files are all shown. */
     listTitle?: string | null;
     /** With the list hidden, this section shares the outer diff scroller and toolbar. */
-    sectionTitle?: string;
+    embedded?: boolean;
   } = $props();
 
   let diffView = $state<DiffView>();
@@ -121,6 +121,10 @@
 
   const openFile = $derived(shown?.kind === "file" ? shown : null);
   const sideTotals = $derived(sideFiles.reduce((sum, f) => ({ add: sum.add + f.additions, del: sum.del + f.deletions }), { add: 0, del: 0 }));
+
+  export function setAll(fold: boolean) {
+    diffView?.setAll(fold);
+  }
 
   const hunkAction = (kind: LinesKind, path: string, hunk: Hunk) => act(hunkRequest(kind, path, hunk));
 
@@ -230,12 +234,7 @@
   <button class="button mini text" onclick={() => unstage([d.file])} title="Take the whole file out of the next commit">Unstage</button>
 {/snippet}
 
-{#if sectionTitle}
-  <div class="section-head diff-toolbar">
-    <h2 class="grow">{sectionTitle} <span>{sideFiles.length}</span></h2>
-    {#if diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
-  </div>
-{:else if lastOpen}
+{#if !embedded && lastOpen}
   <div class="dhead diff-toolbar" bind:clientHeight={headerHeight}>
     <div class="grow">
       <div class="dtitle"><b>From last commit</b></div>
@@ -243,7 +242,7 @@
     </div>
     <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
   </div>
-{:else if shown && shown.kind !== "file"}
+{:else if !embedded && shown && shown.kind !== "file"}
   {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}
   {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
   <div class="dhead group-head diff-toolbar" bind:clientHeight={headerHeight}>
@@ -254,7 +253,7 @@
       <span id={summaryHelpId} hidden>{help}</span>
     </div>
     <div class="diff-actions">
-      {#if diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
+      {#if diffs.length > 1}<FoldAll onFold={setAll} />{/if}
       <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
     </div>
   </div>
@@ -315,7 +314,7 @@
   {/if}
 {/snippet}
 
-{#if sectionTitle}
+{#if embedded}
   {@render contents()}
 {:else}
   <div class="scroll" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
@@ -402,22 +401,6 @@
     margin: 0 var(--space-3) var(--space-2);
     display: flex;
     flex-direction: column;
-  }
-  .section-head {
-    display: flex;
-    align-items: center;
-    min-height: 34px;
-  }
-  .section-head h2 {
-    margin: 0;
-    font-size: var(--text-small);
-    font-weight: 650;
-    text-transform: uppercase;
-  }
-  .section-head h2 span {
-    margin-inline-start: var(--space-1);
-    color: var(--text2);
-    font-weight: 400;
   }
   .scroll {
     flex-grow: 1;

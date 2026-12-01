@@ -47,6 +47,7 @@
             d={shape.path}
             style:fill={current ? tint(color) : "var(--field)"}
             style:stroke={current ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
+            stroke-dasharray={current && row.worktree ? "3 3" : undefined}
           />
         {/each}
       </svg>
@@ -59,7 +60,11 @@
       >
         <span class="ids">
           {#if block.kind === "current"}
-            <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
+            {#if row.worktree}
+              <span class="id worktree-label">Uncommitted<br /> changes</span>
+            {:else}
+              <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
+            {/if}
           {:else}
             {#each block.ids.slice(0, MAX_IDS) as id (id)}
               {@const target = lookup(id)}
@@ -78,7 +83,9 @@
             {/if}
           {/if}
         </span>
-        <span class="label">{block.label}</span>
+        {#if block.kind !== "current" || !row.worktree}
+          <span class="label">{block.label}</span>
+        {/if}
       </div>
     {/each}
   </div>
@@ -138,6 +145,9 @@
     font-size: var(--text-small);
     font-weight: 600;
     flex-shrink: 0;
+  }
+  .worktree-label {
+    font-weight: 400;
   }
   /* The commit's title next to its id, cut short when the arrow is narrow. */
   .title {

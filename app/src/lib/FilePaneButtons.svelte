@@ -1,6 +1,9 @@
 <script lang="ts">
   import { toggleFilePane } from "./filePaneMode";
   import { filePaneMode, prefs } from "./prefs.svelte";
+  import FileFilter from "./FileFilter.svelte";
+
+  let { filter = $bindable(), color }: { filter: string; color: number } = $props();
 
   const mode = $derived.by(filePaneMode);
   const files = $derived(mode !== "diff");
@@ -15,6 +18,9 @@
   }
 </script>
 
+{#if !files}
+  <div class="filter"><FileFilter bind:value={filter} {color} /></div>
+{/if}
 <button type="button" aria-label={filesLabel} title={filesLabel} aria-expanded={files} onclick={() => toggle("files")}>
   <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
     <rect x="2" y="3" width="12" height="10" rx="2" />
@@ -29,6 +35,13 @@
 </button>
 
 <style>
+  .filter {
+    display: flex;
+    width: clamp(112px, 16cqw, 190px);
+    padding-inline-end: var(--space-2);
+    margin-inline-end: var(--space-1);
+    border-inline-end: 1px solid var(--sep);
+  }
   button {
     display: inline-flex;
     align-items: center;

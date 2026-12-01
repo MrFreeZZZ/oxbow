@@ -2660,10 +2660,11 @@
             {:else if selectedRow?.worktree}
               <ChangesPanel
                 repo={repo.path}
-                title={selectedRow.summary}
+                row={selectedRow}
                 branch={history.head.branch}
-                color={selectedRow.graph.color}
                 head={headRow}
+                lookup={(id) => rowsById.get(id)}
+                onSelect={jump}
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}
                 {version}
                 changes={history.changes}
