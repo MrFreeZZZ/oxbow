@@ -799,7 +799,7 @@
   </div>
 {/snippet}
 
-<!-- A hunk's lines, or unchanged lines opened around hunks, in blocks drawn near the screen. -->
+<!-- Diff reads replace the line objects. Keep each block's height while its line count is stable. -->
 {#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, language: ReturnType<typeof languageOf>, picking: boolean, picked: number[])}
   {#if split}
     {@const rows = rowsOf(hunk, count)}
@@ -807,7 +807,6 @@
       {@const end = Math.min(rows.length, start + BLOCK)}
       <Lazy
         lines={end - start}
-        of={hunk.lines[rows[start].left ?? rows[start].right ?? 0]}
         name={blockKey(diff, h, start)}
         force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)}
         marks={rowMarks(rows, start, end)}
@@ -828,7 +827,7 @@
   {:else}
     {#each blocks(count) as start (start)}
       {@const end = Math.min(count, start + BLOCK)}
-      <Lazy lines={end - start} of={hunk.lines[start]} name={blockKey(diff, h, start)} force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)} marks={lineMarks(hunk, start, end)}>
+      <Lazy lines={end - start} name={blockKey(diff, h, start)} force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)} marks={lineMarks(hunk, start, end)}>
         {#each hunk.lines.slice(start, end) as line, j (j)}
           {@const i = start + j}
           {@const on = picked.includes(i)}
