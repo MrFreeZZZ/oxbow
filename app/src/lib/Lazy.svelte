@@ -118,7 +118,13 @@
   let drawn = false;
   $effect.pre(() => {
     const now = live;
-    if (drawn && !now && box) height = box.offsetHeight;
+    if (drawn && !now && box) {
+      const measured = box.offsetHeight;
+      // Flush the reserved height before removing rows so WebKit cannot clamp scrolling.
+      box.style.height = `${measured}px`;
+      box.getBoundingClientRect();
+      height = measured;
+    }
     drawn = now;
   });
 
