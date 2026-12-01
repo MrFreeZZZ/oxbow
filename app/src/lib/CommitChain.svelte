@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { HistoryRow } from "./types";
+  import { WORKTREE_ID, type HistoryRow } from "./types";
   import { lane, plate, shortId, tint } from "./format";
   import { ARROW_GAP, ARROW_TIP, softArrows } from "./shapes";
 
@@ -15,12 +15,13 @@
   const MAX_IDS = 2;
   const contentGap = ARROW_TIP + ARROW_GAP;
 
-  type BlockKind = "child" | "current" | "parent";
+  type BlockKind = "worktree" | "child" | "current" | "parent";
   type Block = { ids: string[]; label: string; kind: BlockKind };
   let contentWidths = $state<Partial<Record<BlockKind, number>>>({});
 
   const blocks = $derived.by(() => {
     const list: Block[] = [];
+    if (lookup(WORKTREE_ID)?.parents.includes(row.id)) list.push({ ids: [], label: "", kind: "worktree" });
     if (childIds.length) list.push({ ids: childIds, label: childIds.length === 1 ? "child" : `${childIds.length} children`, kind: "child" });
     list.push({ ids: [row.id], label: "this commit", kind: "current" });
     if (row.parents.length) list.push({ ids: row.parents, label: row.parents.length === 1 ? "parent" : `${row.parents.length} parents`, kind: "parent" });
@@ -37,17 +38,20 @@
   const color = $derived(row.graph.color);
 </script>
 
+{#snippet worktreeLabel()}Uncommitted<br /> changes{/snippet}
+
 <div class="chain-viewport">
   <div class="chain" style:padding-left="{ARROW_TIP}px" style:gap="{contentGap}px" role="group" aria-label="Commit chain">
     {#if shapes.length}
       <svg class="shape" aria-hidden="true" width={width} height={HEIGHT} viewBox="0 0 {width} {HEIGHT}" preserveAspectRatio="none">
         {#each shapes as shape, i (blocks[i].kind)}
           {@const current = blocks[i].kind === "current"}
+          {@const worktree = blocks[i].kind === "worktree" || (current && !!row.worktree)}
           <path
             d={shape.path}
             style:fill={current ? tint(color) : "var(--field)"}
-            style:stroke={current ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
-            stroke-dasharray={current && row.worktree ? "3 3" : undefined}
+            style:stroke={current || worktree ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
+            stroke-dasharray={worktree ? "3 3" : undefined}
           />
         {/each}
       </svg>
@@ -56,12 +60,15 @@
       <div
         class="content"
         class:current={block.kind === "current"}
+        class:worktree={block.kind === "worktree"}
         bind:borderBoxSize={null, (size: ResizeObserverSize[]) => (contentWidths[block.kind] = size[0]?.inlineSize ?? 0)}
       >
         <span class="ids">
-          {#if block.kind === "current"}
+          {#if block.kind === "worktree"}
+            <button type="button" class="id link worktree-label" onclick={() => onSelect(WORKTREE_ID)}>{@render worktreeLabel()}</button>
+          {:else if block.kind === "current"}
             {#if row.worktree}
-              <span class="id worktree-label">Uncommitted<br /> changes</span>
+              <span class="id worktree-label">{@render worktreeLabel()}</span>
             {:else}
               <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
             {/if}
@@ -83,7 +90,7 @@
             {/if}
           {/if}
         </span>
-        {#if block.kind !== "current" || !row.worktree}
+        {#if block.kind !== "worktree" && (block.kind !== "current" || !row.worktree)}
           <span class="label">{block.label}</span>
         {/if}
       </div>
@@ -131,11 +138,12 @@
   .content:has(.id + .id) {
     min-width: max-content; /* A group of SHAs has no title to shorten. */
   }
-  .content:not(.current),
+  .content:not(.current, .worktree),
   .current:only-of-type {
     flex-grow: 1;
   }
-  .current {
+  .current,
+  .worktree {
     flex-shrink: 0;
   }
   .ids {
@@ -153,6 +161,7 @@
   }
   .worktree-label {
     font-weight: 400;
+    text-align: start;
   }
   /* The commit's title next to its id, cut short when the arrow is narrow. */
   .title {
