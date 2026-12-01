@@ -96,7 +96,12 @@
     max-width: calc(100% + var(--space-1));
     /* The rounded arrow tip sits inside its SVG box; align its visible edge with the subject. */
     margin-left: calc(-1 * var(--space-1));
-    overflow-x: auto;
+    overflow: auto hidden;
+    /* Keep the arrow row centered even when the chain scrolls horizontally. */
+    scrollbar-width: none;
+  }
+  .chain-viewport::-webkit-scrollbar {
+    display: none;
   }
   .chain {
     position: relative;
