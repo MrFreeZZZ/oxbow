@@ -16,10 +16,13 @@ import {
 import { isNewer, loadedOver, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
 import { paletteOf, THEMES, themeById, themeVariables } from "./themes";
+import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 
 export const defaults = {
   "oxbow.commands": [] as UserCommand[],
   "oxbow.appearance": "system" as "system" | "light" | "dark",
+  "oxbow.notifications.position": "bottomCenter" as NotificationPosition,
+  "oxbow.notifications.style": "softGraphite" as NotificationStyle,
   "oxbow.background.source": "none" as "none" | "spring" | "summer" | "autumn" | "winter" | "custom",
   "oxbow.background.image": "",
   "oxbow.background.intensity": 20,
@@ -140,6 +143,8 @@ type Rule = { oneOf?: readonly string[]; min?: number; max?: number; whole?: boo
 
 export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.appearance": { oneOf: ["system", "light", "dark"] },
+  "oxbow.notifications.position": { oneOf: NOTIFICATION_POSITIONS.map((item) => item.value) },
+  "oxbow.notifications.style": { oneOf: NOTIFICATION_STYLES.map((item) => item.value) },
   "oxbow.background.source": { oneOf: ["none", "spring", "summer", "autumn", "winter", "custom"] },
   "oxbow.background.intensity": { min: 0, max: 100, whole: true },
   "oxbow.history.rowStyle": { oneOf: ["twoLines", "compact"] },
@@ -521,6 +526,9 @@ export function followLook() {
     $effect(() => {
       const appearance = prefs.get("oxbow.appearance");
       root.dataset.theme = appearance === "system" ? (system ? "dark" : "light") : appearance;
+    });
+    $effect(() => {
+      root.dataset.toastStyle = prefs.get("oxbow.notifications.style");
     });
     // The code theme, from Settings › Appearance.
     $effect(() => {

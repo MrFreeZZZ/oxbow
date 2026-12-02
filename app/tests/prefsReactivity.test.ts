@@ -91,6 +91,26 @@ assert.equal(await prefs.reset(boldDiffNamesKey), true);
 assert.equal(prefs.get(boldDiffNamesKey), true);
 assert.equal(Object.hasOwn(stored, boldDiffNamesKey), false);
 
+const notificationPositionKey = "oxbow.notifications.position";
+assert.equal(defaults[notificationPositionKey], "bottomCenter");
+assert.equal(prefs.get(notificationPositionKey), "bottomCenter");
+assert.equal(await prefs.set(notificationPositionKey, "topCenter"), true);
+assert.equal(stored[notificationPositionKey], "topCenter");
+assert.equal(prefs.get(notificationPositionKey), "topCenter");
+assert.equal(await prefs.reset(notificationPositionKey), true);
+assert.equal(prefs.get(notificationPositionKey), "bottomCenter");
+assert.equal(Object.hasOwn(stored, notificationPositionKey), false);
+
+const notificationStyleKey = "oxbow.notifications.style";
+assert.equal(defaults[notificationStyleKey], "softGraphite");
+assert.equal(prefs.get(notificationStyleKey), "softGraphite");
+assert.equal(await prefs.set(notificationStyleKey, "classic"), true);
+assert.equal(stored[notificationStyleKey], "classic");
+assert.equal(prefs.get(notificationStyleKey), "classic");
+assert.equal(await prefs.reset(notificationStyleKey), true);
+assert.equal(prefs.get(notificationStyleKey), "softGraphite");
+assert.equal(Object.hasOwn(stored, notificationStyleKey), false);
+
 // Opening the JSON editor right after the tab toggle must wait for its disk write.
 const tabKey = "oxbow.windows.repositoryTabs";
 const tabsGate = Promise.withResolvers<void>();

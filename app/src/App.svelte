@@ -2738,7 +2738,13 @@
       onClose={() => (fixing = null)}
     />
   {/if}
-  <ConfirmSheet repo={repo.name} branch={history.head.branch ?? operation?.branch ?? null} color={headColor} />
+  <ConfirmSheet
+    repo={repo.name}
+    branch={history.head.branch ?? operation?.branch ?? null}
+    color={headColor}
+    toastTop={tabStrip ? 104 : mac ? 48 : 64}
+    toastInsetLeft={!narrow && !sideHidden ? SIDEBAR : 0}
+  />
 {/if}
 {#if session.trustAsk}
   <TrustSheet name={session.trustAsk.name} findings={session.trustAsk.findings} opening={session.trustAsk.opening} home={start.info?.home ?? ""} onAnswer={session.trustAsk.answer} />

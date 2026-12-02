@@ -541,7 +541,7 @@
   <Menu x={menu.x} y={menu.y} label="Setting {text(menu.row.label)}" entries={menuEntries(menu.row)} onClose={closeMenu} />
 {/if}
 
-<ConfirmSheet repo={model.repo?.name ?? ""} branch={null} color={0} />
+<ConfirmSheet repo={model.repo?.name ?? ""} branch={null} color={0} toastTop={60} />
 {#if model.signIn}
   <GitHubSignIn
     tokenFirst={model.signIn.tokenFirst}
