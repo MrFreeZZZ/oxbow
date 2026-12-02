@@ -10,6 +10,7 @@
   import WhyNote from "./WhyNote.svelte";
   import PrefixField from "./PrefixField.svelte";
   import { splitPrefix, type BranchPrefix } from "./branchPrefixes";
+  import { clampToastCenter } from "./notifications";
   import { prefs } from "./prefs.svelte";
   import CommandWords from "./CommandWords.svelte";
   import TipCard from "./TipCard.svelte";
@@ -27,14 +28,77 @@
     color,
     toastTop = 60,
     toastInsetLeft = 0,
-  }: { repo: string; branch: string | null; color: number; toastTop?: number; toastInsetLeft?: number } = $props();
+    toastHeader = null,
+    toastAnchor = null,
+  }: {
+    repo: string;
+    branch: string | null;
+    color: number;
+    toastTop?: number;
+    toastInsetLeft?: number;
+    toastHeader?: HTMLElement | null;
+    toastAnchor?: HTMLElement | null;
+  } = $props();
 
   let copied = $state(false);
   let goButton = $state<HTMLButtonElement>();
   let fieldsBox = $state<HTMLDivElement>();
   let linesBox = $state<HTMLDivElement>();
+  let toastEl = $state<HTMLDivElement>();
+  let measuredTop = $state<number | null>(null);
+  let measuredCenterX = $state<number | null>(null);
 
   const toastPosition = $derived(prefs.get("oxbow.notifications.position"));
+
+  function measureToastPlacement() {
+    if (toastHeader) {
+      const headerRect = toastHeader.getBoundingClientRect();
+      measuredTop = headerRect.height > 0 ? Math.round(headerRect.bottom + 8) : null;
+    } else {
+      measuredTop = null;
+    }
+    if (toastPosition !== "topCenter" && toastPosition !== "bottomCenter") {
+      measuredCenterX = null;
+      return;
+    }
+    const target = (toastAnchor?.firstElementChild as HTMLElement | null) ?? toastAnchor;
+    const rect = target?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) {
+      measuredCenterX = null;
+      return;
+    }
+    const rawCenter = rect.left + rect.width / 2;
+    const width = toastEl?.offsetWidth ?? 0;
+    measuredCenterX = width > 0 ? clampToastCenter(rawCenter, width, window.innerWidth) : Math.round(rawCenter);
+  }
+
+  $effect.pre(() => {
+    if (!confirm.toast) return;
+    void toastPosition;
+    void toastHeader;
+    void toastAnchor;
+    measureToastPlacement();
+  });
+
+  $effect(() => {
+    if (!confirm.toast || toastPosition === "bottomRight") return;
+    void confirm.toast.id;
+    measureToastPlacement();
+    const elements = new Set<Element>(
+      [toastHeader, toastAnchor, toastAnchor?.firstElementChild, toastEl].filter((el): el is Element => !!el),
+    );
+    const observer = new ResizeObserver(() => measureToastPlacement());
+    for (const el of elements) observer.observe(el);
+    const onResize = () => measureToastPlacement();
+    window.addEventListener("resize", onResize);
+    const mainEl = toastHeader?.closest(".main") ?? null;
+    mainEl?.addEventListener("transitionend", onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onResize);
+      mainEl?.removeEventListener("transitionend", onResize);
+    };
+  });
 
   const request = $derived(confirm.request);
   /** The prefix a new branch's name has, for the words under its box. */
@@ -645,9 +709,11 @@
   {@const toast = confirm.toast}
   {#key toast.id}
     <div
+      bind:this={toastEl}
       class="toast {toast.tone} pos-{toastPosition}"
-      style:--toast-top="{toastTop}px"
+      style:--toast-top="{measuredTop ?? toastTop}px"
       style:--toast-inset-left="{toastInsetLeft}px"
+      style:--toast-center-x={measuredCenterX === null ? undefined : `${measuredCenterX}px`}
       role={toast.tone === "error" ? "alert" : "status"}
       onpointerenter={() => confirm.hold()}
       onpointerleave={() => confirm.release()}
@@ -1307,7 +1373,7 @@
   }
   .toast.pos-bottomCenter {
     bottom: 16px;
-    left: 50%;
+    left: var(--toast-center-x, calc(50% + var(--toast-inset-left, 0px) / 2));
     transform: translateX(-50%);
     animation-name: toast-in-bottom-center;
   }
@@ -1323,9 +1389,9 @@
   }
   .toast.pos-topCenter {
     top: var(--toast-top, 60px);
-    left: calc(50% + var(--toast-inset-left, 0px) / 2);
+    left: var(--toast-center-x, calc(50% + var(--toast-inset-left, 0px) / 2));
     transform: translateX(-50%);
-    max-width: min(480px, calc(100vw - var(--toast-inset-left, 0px) - 32px));
+    max-width: min(480px, calc(100vw - 32px));
     animation-name: toast-in-top-center;
   }
   .toast.done {

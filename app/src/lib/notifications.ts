@@ -29,3 +29,13 @@ export function notificationStyleLabel(value: NotificationStyle): string {
 export function notificationPreviewText(position: NotificationPosition, style: NotificationStyle): string {
   return `${notificationPositionLabel(position)} · ${notificationStyleLabel(style)}.`;
 }
+
+/** Horizontal center (in viewport px) for a top-center toast aligned to the search bar,
+ *  clamped so the toast keeps at least `margin` px from both edges of the window. */
+export function clampToastCenter(targetCenter: number, toastWidth: number, viewportWidth: number, margin = 16): number {
+  const half = toastWidth / 2;
+  const min = half + margin;
+  const max = viewportWidth - half - margin;
+  if (min >= max) return Math.round(viewportWidth / 2);
+  return Math.round(Math.min(max, Math.max(min, targetCenter)));
+}

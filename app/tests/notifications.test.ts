@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   NOTIFICATION_POSITIONS,
   NOTIFICATION_STYLES,
+  clampToastCenter,
   notificationPositionLabel,
   notificationPreviewText,
   notificationStyleLabel,
@@ -20,4 +21,11 @@ test("notification position and style options match expected defaults and labels
   assert.equal(notificationPositionLabel("topCenter"), "Top center");
   assert.equal(notificationStyleLabel("softGraphite"), "Soft graphite");
   assert.equal(notificationPreviewText("bottomRight", "classic"), "Bottom right · Classic.");
+});
+
+test("clampToastCenter keeps top-center toast aligned with search and inside viewport bounds", () => {
+  assert.equal(clampToastCenter(610, 320, 1400), 610);
+  assert.equal(clampToastCenter(100, 320, 1400), 176);
+  assert.equal(clampToastCenter(1350, 320, 1400), 1224);
+  assert.equal(clampToastCenter(100, 380, 400), 200);
 });
