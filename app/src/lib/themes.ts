@@ -109,9 +109,17 @@ export function paletteOf(theme: Theme, variant: "auto" | "light" | "dark", look
   return { palette: theme.light!, dark: false };
 }
 
-function rgba(hex: string, alpha: number): string {
+function parseHex(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** Blend opaque `tint` over opaque `base` in sRGB to avoid double-composited semi-transparent layers. */
+export function blendHex(base: string, tint: string, alpha: number): string {
+  const [br, bg, bb] = parseHex(base);
+  const [tr, tg, tb] = parseHex(tint);
+  const mix = (a: number, b: number) => Math.round(a * (1 - alpha) + b * alpha).toString(16).padStart(2, "0");
+  return `#${mix(br, tr)}${mix(bg, tg)}${mix(bb, tb)}`;
 }
 
 /** CSS variables for code views; an empty value means the app's own. Oxbow's theme in the
@@ -148,6 +156,10 @@ export function themeVariables(theme: Theme, palette: Palette, dark: boolean, lo
       "--fold-bg": diff.hunk,
     };
   }
+  const lineAlpha = tint.line + 0.04;
+  const wordAlpha = tint.word + 0.08;
+  const addLine = blendHex(palette.bg, palette.add, lineAlpha);
+  const delLine = blendHex(palette.bg, palette.del, lineAlpha);
   return {
     "--code-ln": "",
     "--code-filler": "",
@@ -155,10 +167,10 @@ export function themeVariables(theme: Theme, palette: Palette, dark: boolean, lo
     "--code-bg": palette.bg,
     "--code-fg": palette.fg,
     "--code-dim": palette.com,
-    "--add": rgba(palette.add, tint.line + 0.04),
-    "--del": rgba(palette.del, tint.line + 0.04),
-    "--add-word": rgba(palette.add, tint.word + 0.08),
-    "--del-word": rgba(palette.del, tint.word + 0.08),
-    "--fold-bg": rgba(palette.fg, 0.08),
+    "--add": addLine,
+    "--del": delLine,
+    "--add-word": blendHex(addLine, palette.add, wordAlpha),
+    "--del-word": blendHex(delLine, palette.del, wordAlpha),
+    "--fold-bg": blendHex(palette.bg, palette.fg, 0.08),
   };
 }

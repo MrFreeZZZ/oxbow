@@ -183,10 +183,10 @@
   --tag-fg: #5c4a00;
 
   /* Diff style B: soft blocks, no +/- markers. */
-  --add: rgba(46, 158, 79, 0.09);
-  --add-word: rgba(46, 158, 79, 0.22);
-  --del: rgba(215, 58, 58, 0.09);
-  --del-word: rgba(215, 58, 58, 0.22);
+  --add: #ecf6ef;
+  --add-word: #c2e3cc;
+  --del: #fbeded;
+  --del-word: #f3c6c6;
 
   /* Type: seven sizes. 11 for badges and hints, 12 for secondary text and small buttons, 13 the body,
      15 headings, 17 panel titles, 22 big numbers, 28 the app name and one-time codes. */
@@ -370,10 +370,10 @@
   --found-ring: rgba(235, 235, 245, 0.5);
   --tag-fg: #f2d77a;
 
-  --add: rgba(63, 185, 80, 0.13);
-  --add-word: rgba(63, 185, 80, 0.3);
-  --del: rgba(248, 81, 73, 0.13);
-  --del-word: rgba(248, 81, 73, 0.3);
+  --add: #223227;
+  --add-word: #2b5a33;
+  --del: #3a2526;
+  --del-word: #733230;
 }
 
 :root[data-toast-style="softSteel"] {
