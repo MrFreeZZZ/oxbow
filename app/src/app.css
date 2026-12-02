@@ -45,6 +45,27 @@
   --accent-quiet: rgba(74, 102, 128, 0.14);
   --accent-ink: #3b5266;
   --accent-text: #0066cc;
+  /* Top-bar Update / Restart button: Telegram-style shimmering blue callout. */
+  --update-bg: linear-gradient(
+    115deg,
+    #197bd8 0%,
+    #2398e6 28%,
+    #37bdf8 50%,
+    #1f8ee0 74%,
+    #197bd8 100%
+  );
+  --update-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.3), 0 1px 3px rgba(20, 118, 212, 0.28);
+  --update-shadow-hover: inset 0 0.5px 0 rgba(255, 255, 255, 0.38), 0 2px 6px rgba(34, 158, 217, 0.38);
+  --update-text-shadow: 0 1px 1px rgba(0, 45, 95, 0.22);
+  --update-sheen: linear-gradient(
+    110deg,
+    transparent 15%,
+    rgba(255, 255, 255, 0.08) 34%,
+    rgba(255, 255, 255, 0.44) 50%,
+    rgba(255, 255, 255, 0.08) 66%,
+    transparent 85%
+  );
+  --update-focus: #2aabee;
   --green: #1a7f37;
   --red: #c4282c;
   --lead-in: #bcc0c7;
@@ -243,6 +264,8 @@
   --accent-quiet: rgba(148, 178, 204, 0.16);
   --accent-ink: #a9c4dc;
   --accent-text: #5ab0ff;
+  --update-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.26), 0 1px 4px rgba(0, 0, 0, 0.35);
+  --update-shadow-hover: inset 0 0.5px 0 rgba(255, 255, 255, 0.34), 0 2px 7px rgba(34, 158, 217, 0.4);
   --green: #56d364;
   --red: #ff7b72;
   --lead-in: #5c5f66;
@@ -538,7 +561,7 @@ button {
    buttons match, so a row or header that shares a class name stays still. */
 :root
   button:is(
-    .button,
+    .button:not(.update-cta),
     .toolbar-control,
     .group > button,
     .segmented > button:not([aria-checked="true"], [aria-selected="true"]),
@@ -570,7 +593,7 @@ button {
 }
 :root
   button:is(
-    .button,
+    .button:not(.update-cta),
     .toolbar-control,
     .group > button,
     .segmented > button,
@@ -697,6 +720,48 @@ button.key-focus {
 .button.primary.danger {
   background: var(--danger);
 }
+.button.primary.update-cta {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--update-bg);
+  background-size: 240% 100%;
+  background-position: 0% 50%;
+  box-shadow: var(--update-shadow);
+  text-shadow: var(--update-text-shadow);
+  animation: update-cta-flow 4.5s ease-in-out infinite;
+  transition: filter 0.15s ease, box-shadow 0.15s ease;
+}
+.button.primary.update-cta::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--update-sheen);
+  transform: translateX(-140%);
+  animation: update-cta-sheen 3.6s ease-in-out infinite;
+  pointer-events: none;
+}
+.button.primary.update-cta:not(:disabled):hover {
+  filter: brightness(1.06);
+  box-shadow: var(--update-shadow-hover);
+}
+.button.primary.update-cta:not(:disabled):active {
+  filter: brightness(0.92);
+}
+.button.primary.update-cta:focus-visible,
+.button.primary.update-cta.key-focus {
+  outline: 2px solid var(--update-focus);
+  outline-offset: 2px;
+}
+@keyframes update-cta-flow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+@keyframes update-cta-sheen {
+  0%, 48% { transform: translateX(-140%); }
+  82%, 100% { transform: translateX(140%); }
+}
 .button.quiet {
   background: var(--accent-quiet);
   color: var(--accent-ink);
@@ -778,6 +843,14 @@ button.key-focus {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  .button.primary.update-cta {
+    animation: none;
+    background-position: 0% 50%;
+  }
+  .button.primary.update-cta::after {
+    animation: none;
+    display: none;
+  }
 }
 
 /* Reduce Transparency (data-transparency, set in prefs.svelte.ts from the system): glass turns
@@ -812,6 +885,23 @@ button.key-focus {
   --toast-bg: #363940;
   --toast-border: rgba(255, 255, 255, 0.45);
   --toast-text2: #e5e7ec;
+  --update-bg: linear-gradient(
+    115deg,
+    #0e5fa8 0%,
+    #1470c2 28%,
+    #1877cc 50%,
+    #1369b8 74%,
+    #0e5fa8 100%
+  );
+  --update-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.32), 0 1px 3px rgba(0, 0, 0, 0.25);
+  --update-sheen: linear-gradient(
+    110deg,
+    transparent 18%,
+    rgba(255, 255, 255, 0.06) 36%,
+    rgba(255, 255, 255, 0.28) 50%,
+    rgba(255, 255, 255, 0.06) 64%,
+    transparent 82%
+  );
 }
 :root[data-contrast="more"][data-theme="dark"] {
   --text2: #c8c8ce;
@@ -847,6 +937,9 @@ button.key-focus {
   --toast-text2: #e5e7ec;
 }
 :root[data-contrast="more"] button:focus-visible {
+  outline-width: 3px;
+}
+:root[data-contrast="more"] .button.primary.update-cta:focus-visible {
   outline-width: 3px;
 }
 

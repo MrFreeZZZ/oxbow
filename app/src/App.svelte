@@ -2119,7 +2119,7 @@
 />
 
 {#snippet updateButton()}
-  <button class="button small primary" title={updates.notice.title}
+  <button class="button small primary update-cta" title={updates.notice.title}
     aria-label={`${updates.actionLabel}: ${updates.notice.title}. Open Updates settings`}
     onclick={openUpdates}>{updates.actionLabel}</button>
 {/snippet}
