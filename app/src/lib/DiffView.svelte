@@ -32,7 +32,7 @@
   import { useRepoScope } from "./repoScope";
   import type { Snippet } from "svelte";
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
-  import { lane, plate, splitPath, tint } from "./format";
+  import { lane, plate, splitPath } from "./format";
   import { prefs } from "./prefs.svelte";
   import { stopped } from "./api";
   import { languageOf, occurrences, paint } from "./syntax";
@@ -956,8 +956,6 @@
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <div
         class="bar"
-        style:background={tint(color, "head")}
-        style:border-color={`color-mix(in srgb, ${lane(color)} 44%, transparent)`}
         style:--lane={lane(color)}
         style:--name={plate(color)}
       >
@@ -1253,13 +1251,20 @@
     gap: 8px;
     height: var(--diff-header-height);
     padding: 0 var(--space-1) 0 14px;
-    border: 1px solid transparent;
+    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
+    border: 1px solid color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
     border-radius: var(--radius-m);
     box-shadow: inset 3px 0 0 var(--lane);
-    transition: box-shadow 120ms ease;
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     font-size: var(--text-small);
   }
+  .file.shut > header .bar {
+    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-fill), transparent);
+    border-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-border), transparent);
+    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--lane) var(--diff-bar-shut-stripe), transparent);
+  }
   .file:global([data-stuck]) > header .bar {
+    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-stuck-fill), transparent);
     box-shadow: inset 3px 0 0 var(--lane), var(--diff-sticky-shadow);
   }
   .bar:has(> .file-toggle:hover) {

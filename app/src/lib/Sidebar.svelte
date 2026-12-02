@@ -1127,7 +1127,7 @@
     font-weight: 600;
   }
   .item.branch-selected {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) 40%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) var(--tint-head-border), transparent);
   }
   /* A clean working tree: Changes stays in its place, greyed. */
   .item:disabled {

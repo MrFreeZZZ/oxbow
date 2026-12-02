@@ -814,7 +814,7 @@
      elsewhere or the window is in the background, as macOS lists do. */
   .row.picked {
     background: var(--sel-idle);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) 40%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) var(--tint-head-border), transparent);
     outline: none;
   }
   .viewport:focus-within .row.picked {

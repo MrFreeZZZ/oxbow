@@ -50,7 +50,7 @@
           <path
             d={shape.path}
             style:fill={current ? tint(color, "head") : "var(--field)"}
-            style:stroke={current || worktree ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
+            style:stroke={current || worktree ? `color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)` : "transparent"}
             stroke-dasharray={worktree ? "3 3" : undefined}
           />
         {/each}

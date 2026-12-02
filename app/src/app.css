@@ -84,8 +84,16 @@
   --tint-soft: 10%;
   --tint-label: 12%;
   --tint-bar: 16%;
-  /* File headers, header branch badges, the current chain block, and selected rows share this branch tint. */
-  --tint-head: 16%;
+  /* Header branch badges, the current chain block, selected rows, and expanded diff file headers share this branch tint. */
+  --tint-head: 10%;
+  --tint-head-border: 28%;
+  /* Diff file headers: expanded bars match --tint-head, collapsed bars stay quiet, sticky bars stay legible over code. */
+  --diff-bar-fill: var(--tint-head);
+  --diff-bar-border: var(--tint-head-border);
+  --diff-bar-shut-fill: 4.5%;
+  --diff-bar-shut-border: 14%;
+  --diff-bar-shut-stripe: 45%;
+  --diff-bar-stuck-fill: 12%;
   --diff-sticky-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
 
   --dim: rgba(0, 0, 0, 0.16);
@@ -250,7 +258,14 @@
   --tint-soft: 19%;
   --tint-label: 18%;
   --tint-bar: 15%;
-  --tint-head: 15%;
+  --tint-head: 11%;
+  --tint-head-border: 30%;
+  --diff-bar-fill: var(--tint-head);
+  --diff-bar-border: var(--tint-head-border);
+  --diff-bar-shut-fill: 5.5%;
+  --diff-bar-shut-border: 16%;
+  --diff-bar-shut-stripe: 45%;
+  --diff-bar-stuck-fill: 13%;
   --diff-sticky-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
 
   --dim: rgba(0, 0, 0, 0.35);
@@ -635,6 +650,8 @@ button.key-focus {
   --panel-border: rgba(0, 0, 0, 0.24);
   --field: rgba(0, 0, 0, 0.08);
   --focus-ring: 0 0 0 2px var(--accent);
+  --tint-head-border: 42%;
+  --diff-bar-shut-border: 30%;
 }
 :root[data-contrast="more"][data-theme="dark"] {
   --text2: #c8c8ce;

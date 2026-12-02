@@ -59,9 +59,30 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   assert.match(diffView, /\.file\.compact:has\(\+ \.file\.compact\)\s*\{\s*padding-bottom:\s*0;\s*\}/);
   assert.match(diffView, /\.file\.compact:not\(\.shut\):not\(:has\(\+ \.file\.compact\)\)\s*\{\s*padding-bottom:\s*var\(--diff-last-file-bottom,\s*var\(--space-4\)\);\s*\}/);
   assert.match(diffView, /\.file\.compact:not\(\.shut\):has\(\+ \.file\.compact\)\s*\{\s*margin-bottom:\s*14px;\s*\}/);
-  assert.match(diffView, /\.bar\s*\{[\s\S]*box-shadow:\s*inset 3px 0 0 var\(--lane\);/);
-  assert.match(diffView, /\.file:global\(\[data-stuck\]\)\s*>\s*header \.bar\s*\{[\s\S]*var\(--diff-sticky-shadow\)/);
+  assert.match(diffView, /\.bar\s*\{[\s\S]*--diff-bar-fill[\s\S]*--diff-bar-border[\s\S]*box-shadow:\s*inset 3px 0 0 var\(--lane\);/);
+  assert.match(diffView, /\.file\.shut\s*>\s*header \.bar\s*\{[\s\S]*--diff-bar-shut-fill[\s\S]*--diff-bar-shut-border[\s\S]*--diff-bar-shut-stripe/);
+  assert.doesNotMatch(diffView, /--bar-fg/);
+  assert.match(diffView, /\.file:global\(\[data-stuck\]\)\s*>\s*header \.bar\s*\{[\s\S]*--diff-bar-stuck-fill[\s\S]*var\(--diff-sticky-shadow\)/);
   assert.match(changesDiff, /\.hunk\s*\{[\s\S]*margin:\s*var\(--hunk-top,\s*var\(--space-2\)\)\s+0\s+var\(--space-1\);/);
+
+  const appCss = fs.readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  assert.match(appCss, /--tint-head:\s*10%;/);
+  assert.match(appCss, /--tint-head-border:\s*28%;/);
+  assert.match(appCss, /--diff-bar-fill:\s*var\(--tint-head\);/);
+  assert.match(appCss, /--diff-bar-border:\s*var\(--tint-head-border\);/);
+  assert.match(appCss, /--diff-bar-shut-fill:\s*4\.5%;/);
+  assert.match(appCss, /--diff-bar-shut-border:\s*14%;/);
+  assert.match(appCss, /--diff-bar-shut-stripe:\s*45%;/);
+  assert.match(appCss, /--diff-bar-stuck-fill:\s*12%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--tint-head:\s*11%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--tint-head-border:\s*30%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-fill:\s*var\(--tint-head\);/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-border:\s*var\(--tint-head-border\);/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-fill:\s*5\.5%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-border:\s*16%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-stripe:\s*45%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-stuck-fill:\s*13%;/);
+  assert.match(appCss, /data-contrast="more"[\s\S]*--tint-head-border:\s*42%;/);
 
   const changesPanel = fs.readFileSync(new URL("../src/lib/ChangesPanel.svelte", import.meta.url), "utf8");
   assert.match(changesPanel, /--diff-first-file-top:\s*6px;/);
@@ -70,19 +91,29 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   assert.match(changesPanel, /\.diff-section\s*\+\s*\.diff-section\s*\{\s*margin-top:\s*5px;\s*\}/);
 });
 
-test("highlighted branch elements share the head tint strength with file headers", () => {
+test("highlighted branch elements share --tint-head and --tint-head-border with expanded diff bars", () => {
   const read = (file: string) => fs.readFileSync(new URL(`../src/lib/${file}`, import.meta.url), "utf8");
 
-  assert.match(read("DiffView.svelte"), /style:background=\{tint\(color,\s*"head"\)\}/);
-  assert.match(read("HistoryList.svelte"), /style:--flash=\{tint\(row\.graph\.color,\s*"head"\)\}/);
-  assert.match(read("CommitChain.svelte"), /style:fill=\{current \? tint\(color,\s*"head"\) : "var\(--field\)"\}/);
-  assert.match(read("CommitPanel.svelte"), /class="branch"[\s\S]*style:background=\{tint\(color,\s*"head"\)\}/);
-  assert.match(read("CommitPanel.svelte"), /style:--selection-fill=\{tint\(color,\s*"head"\)\}/);
-  assert.match(read("ChangesPanel.svelte"), /class="branch"[\s\S]*style:background=\{tint\(color,\s*"head"\)\}/);
-  assert.match(read("ChangesPanel.svelte"), /style:--selection-fill=\{tint\(color,\s*"head"\)\}/);
+  assert.doesNotMatch(read("DiffView.svelte"), /tint\([^)]*"head"\)/);
+  const history = read("HistoryList.svelte");
+  assert.match(history, /style:--flash=\{tint\(row\.graph\.color,\s*"head"\)\}/);
+  assert.match(history, /\.row\.picked\s*\{[\s\S]*var\(--tint-head-border\)/);
+
+  const chain = read("CommitChain.svelte");
+  assert.match(chain, /style:fill=\{current \? tint\(color,\s*"head"\) : "var\(--field\)"\}/);
+  assert.match(chain, /style:stroke=\{current \|\| worktree \? `color-mix\(in srgb, \$\{lane\(color\)\} var\(--tint-head-border\), transparent\)`/);
+
+  const commitPanel = read("CommitPanel.svelte");
+  assert.match(commitPanel, /class="branch"[\s\S]*style:background=\{tint\(color,\s*"head"\)\}[\s\S]*var\(--tint-head-border\)/);
+  assert.match(commitPanel, /style:--selection-fill=\{tint\(color,\s*"head"\)\}[\s\S]*var\(--tint-head-border\)/);
+
+  const changesPanel = read("ChangesPanel.svelte");
+  assert.match(changesPanel, /class="branch"[\s\S]*style:background=\{tint\(color,\s*"head"\)\}[\s\S]*var\(--tint-head-border\)/);
+  assert.match(changesPanel, /style:--selection-fill=\{tint\(color,\s*"head"\)\}[\s\S]*var\(--tint-head-border\)/);
 
   const sidebar = read("Sidebar.svelte");
   assert.match(sidebar, /focused === "HEAD" \? tint\(color,\s*"head"\)/);
   assert.match(sidebar, /focused === b\.ref\.name \|\| lens\.pointedRef === b\.ref\.name \? tint\(b\.color,\s*"head"\)/);
   assert.match(sidebar, /focused === rb\.ref\.name \|\| lens\.pointedRef === rb\.ref\.name \? tint\(rb\.color,\s*"head"\)/);
+  assert.match(sidebar, /\.item\.branch-selected\s*\{[\s\S]*var\(--tint-head-border\)/);
 });
