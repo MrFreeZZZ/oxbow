@@ -39,6 +39,7 @@
   import Lazy, { BLOCK, type FindHits } from "./Lazy.svelte";
   import { onDestroy, untrack } from "svelte";
   import { foldReason, startsFolded } from "./diffFold";
+  import { hasExpandedFile } from "./diffFoldState";
   import { diffLineEndingLabel } from "./diffLineEndings";
   import { changeBadge } from "./changesList";
   import { addKnown, blockText, changedRow, changeStarts, pieces, rowsOf, sideKind, splitFindLine, type Known, type Piece, type Row } from "./diffRows";
@@ -392,6 +393,12 @@
   });
 
   const isFolded = (diff: FileDiff) => foldable && !!own(folded, diff.file.path);
+  const anyExpanded = $derived(hasExpandedFile(diffs.map((d) => d.file.path), folded, foldable));
+
+  /** Whether any loaded file in this diff view is currently expanded. */
+  export function hasExpanded(): boolean {
+    return anyExpanded;
+  }
 
   /** Fold or unfold one file, as when a review ticks it Viewed. */
   export function fold(path: string, shut: boolean) {
@@ -1147,8 +1154,20 @@
   .file.shut {
     padding-bottom: 0;
   }
-  .file.compact:not(.shut):has(+ .file.compact) {
-    padding-bottom: 0.5px;
+  .file.compact {
+    display: flow-root;
+  }
+  .file.compact:first-of-type {
+    margin-top: var(--diff-first-file-top, var(--space-2));
+  }
+  .file.compact:has(+ .file.compact) {
+    padding-bottom: 0;
+  }
+  .file.compact:not(.shut):not(:has(+ .file.compact)) {
+    padding-bottom: var(--diff-last-file-bottom, var(--space-4));
+  }
+  .file.compact:has(+ .file.compact) > :global(:last-child:not(header)) {
+    margin-bottom: 1px;
   }
   .file-toggle {
     align-self: stretch;
@@ -1200,11 +1219,23 @@
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
   }
-  .file.compact.shut:has(+ .file.compact) > header {
-    padding-bottom: 0.5px;
+  .file.compact > header {
+    padding: 0 0 1px;
   }
-  .file.compact + .file.compact > header {
-    padding-top: 0.5px;
+  .file.compact > header + .banner {
+    margin-top: 0;
+  }
+  .file.compact .code {
+    display: flow-root;
+  }
+  .file.compact .code > :first-child {
+    --hunk-top: 0px;
+  }
+  .file.compact .code > .fold:first-child {
+    margin-top: 0;
+  }
+  .file.compact .code > .fold:last-child {
+    margin-bottom: 0;
   }
   .bar {
     display: flex;

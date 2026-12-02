@@ -19,6 +19,7 @@
   import CommitChain from "./CommitChain.svelte";
   import FilePaneButtons from "./FilePaneButtons.svelte";
   import { diffScroll } from "./diffScroll";
+  import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import DiffTools from "./DiffTools.svelte";
   import FoldAll from "./FoldAll.svelte";
   import type { LinePicker } from "./DiffView.svelte";
@@ -207,8 +208,12 @@
     ? sections.map((section) => ({ ...section, files: section.files.filter((file) => matchesPath(file, diffNeedle)) }))
     : sections);
   const visibleSections = $derived(filteredSections.filter(({ files }) => files.length > 0));
-  const onlySection = $derived(visibleSections.length === 1 ? visibleSections[0] : null);
   const diffFileCount = $derived(diffNeedle ? new Set(visibleSections.flatMap(({ files }) => files.map((file) => file.path))).size : fileCount);
+  const totalLoadedSectionDiffs = $derived(visibleSections.reduce((count, { read }) => count + read.diffs.length, 0));
+  const anySectionExpanded = $derived(visibleSections.some(({ title }) => sectionDiffs[title]?.hasExpanded() ?? false));
+  function foldAllSections(fold: boolean) {
+    for (const { title } of visibleSections) sectionDiffs[title]?.setAll(fold);
+  }
 
   /** Rows drawn at first in each list, and more on each request: thousands of files draw the
    *  rest when asked. */
@@ -1199,15 +1204,17 @@
     {#if paneMode === "diff"}
       <div class="diff" aria-label="Diff">
         <div class="all-changes diff-toolbar">
-          <h2 class="diff-heading">
-            <b>{onlySection?.title ?? "All Changes"}</b>
-            <span>{onlySection ? onlySection.files.length : `· ${diffFileCount.toLocaleString()} ${diffFileCount === 1 ? "file" : "files"}`}</span>
-          </h2>
-          {#if visibleSections.reduce((count, { read }) => count + read.diffs.length, 0) > 1}
-            <FoldAll onFold={(fold) => {
-              for (const { title } of visibleSections) sectionDiffs[title]?.setAll(fold);
-            }} />
-          {/if}
+          <div class="heading-slot">
+            <DiffSectionHeading
+              label="All Changes"
+              expanded={anySectionExpanded}
+              disabled={totalLoadedSectionDiffs === 0}
+              onToggle={foldAllSections}
+            >
+              {#snippet meta()}{diffFileCount.toLocaleString()}{/snippet}
+            </DiffSectionHeading>
+          </div>
+          <FoldAll onFold={foldAllSections} disabled={totalLoadedSectionDiffs === 0} />
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
         </div>
         <div class="all-diffs" use:diffScroll={color}>
@@ -1216,34 +1223,43 @@
             <p class="empty">{fileCount ? "No files match the filter." : "No uncommitted changes."}</p>
           {/if}
           {#each visibleSections as { title, files, read } (title)}
-            {#if !onlySection}
-              <div class="section-head diff-toolbar">
-                <h2 class="diff-heading">{title} <span>{files.length}</span></h2>
+            {@const sectionExpanded = sectionDiffs[title]?.hasExpanded() ?? false}
+            <div class="diff-section">
+              <div class="section-head">
+                <DiffSectionHeading
+                  label={title}
+                  expanded={sectionExpanded}
+                  disabled={read.diffs.length === 0}
+                  title={sectionExpanded ? `Collapse all ${title} files` : `Expand all ${title} files`}
+                  onToggle={(fold) => sectionDiffs[title]?.setAll(fold)}
+                >
+                  {#snippet meta()}{files.length.toLocaleString()}{/snippet}
+                </DiffSectionHeading>
               </div>
-            {/if}
-            <ChangesDiff
-              {...diffProps}
-              bind:this={sectionDiffs[title]}
-              embedded
-              shown={read.diffsOf}
-              diffs={read.diffs}
-              diffsOf={read.diffsOf}
-              pending={read.pending}
-              error={null}
-              diffError={read.diffError}
-              onRetry={read.canRetry ? () => read.retry() : undefined}
-              lastOpen={null}
-              lastDiffs={[]}
-              needle=""
-              bind:whole
-              bind:sel
-              openUnstaged={null}
-              openStaged={null}
-              sideFiles={files}
-              onMore={() => read.loadMore()}
-              {stage}
-              {discard}
-            />
+              <ChangesDiff
+                {...diffProps}
+                bind:this={sectionDiffs[title]}
+                embedded
+                shown={read.diffsOf}
+                diffs={read.diffs}
+                diffsOf={read.diffsOf}
+                pending={read.pending}
+                error={null}
+                diffError={read.diffError}
+                onRetry={read.canRetry ? () => read.retry() : undefined}
+                lastOpen={null}
+                lastDiffs={[]}
+                needle=""
+                bind:whole
+                bind:sel
+                openUnstaged={null}
+                openStaged={null}
+                sideFiles={files}
+                onMore={() => read.loadMore()}
+                {stage}
+                {discard}
+              />
+            </div>
           {/each}
         </div>
       </div>
@@ -1426,6 +1442,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    --diff-first-file-top: 6px;
   }
   .all-changes, .section-head {
     display: flex;
@@ -1433,33 +1450,26 @@
   }
   .all-changes {
     gap: 10px;
-    min-height: 46px;
+    min-height: 34px;
+    padding-top: var(--space-2);
+    padding-bottom: var(--space-1);
     flex-shrink: 0;
   }
-  .section-head {
-    min-height: 34px;
-  }
-  .diff-heading {
-    min-width: 0;
-    margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--text-small);
-    font-weight: 650;
-    text-transform: uppercase;
-  }
-  .all-changes b {
-    letter-spacing: 0.05em;
-  }
-  .all-changes .diff-heading {
+  .heading-slot {
     flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
   }
-  .diff-heading span {
-    margin-inline-start: var(--space-1);
-    color: var(--text2);
-    font-weight: 400;
-    text-transform: none;
+  .section-head {
+    min-height: 22px;
+    padding: 0 var(--diff-file-inset);
+  }
+  .diff-section:not(:last-child) {
+    --diff-last-file-bottom: 1px;
+  }
+  .diff-section + .diff-section {
+    margin-top: 5px;
   }
   @container changes-panel (width < 420px) {
     .all-changes {
@@ -1467,10 +1477,10 @@
       gap: 0;
       padding-inline-end: var(--space-2);
     }
-    .all-changes .diff-heading span {
+    .all-changes :global(.meta) {
       display: none;
     }
-    .all-changes b {
+    .all-changes :global(.label) {
       font-size: var(--text-caption);
       letter-spacing: normal;
     }

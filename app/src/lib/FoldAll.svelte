@@ -1,14 +1,14 @@
 <script lang="ts">
   // Collapse All and Expand All for the diffs under a list of changed files.
 
-  let { onFold }: { onFold: (fold: boolean) => void } = $props();
+  let { onFold, disabled = false }: { onFold: (fold: boolean) => void; disabled?: boolean } = $props();
 </script>
 
 <span class="fold-all" role="group" aria-label="Fold diffs">
-  <button onclick={() => onFold(true)} aria-label="Collapse all files" title="Collapse All Files">
+  <button {disabled} onclick={() => onFold(true)} aria-label="Collapse all files" title="Collapse All Files">
     <svg class="icon" viewBox="0 0 16 16"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3" /></svg>
   </button>
-  <button onclick={() => onFold(false)} aria-label="Expand all files" title="Expand All Files">
+  <button {disabled} onclick={() => onFold(false)} aria-label="Expand all files" title="Expand All Files">
     <svg class="icon" viewBox="0 0 16 16"><path d="M5 5.5 8 2.5l3 3M5 10.5l3 3 3-3" /></svg>
   </button>
 </span>
@@ -27,6 +27,13 @@
     align-items: center;
     justify-content: center;
     color: var(--icon);
+  }
+  button:hover:not(:disabled) {
+    background: var(--field);
+  }
+  button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   .icon {
     width: 14px;

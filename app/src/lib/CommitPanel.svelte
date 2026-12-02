@@ -11,6 +11,7 @@
   import { fullDate, initials, relativeTime, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
   import { fileTabs, keyFocus, tabStepper } from "./tabs";
   import DiffView from "./DiffView.svelte";
+  import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import DiffTools from "./DiffTools.svelte";
   import FoldAll from "./FoldAll.svelte";
   import PathName from "./PathName.svelte";
@@ -352,6 +353,8 @@
   const shownFiles = $derived(needle ? files.filter(matches) : files);
   const filterDiff = $derived(paneMode === "diff" && !!needle);
   const shownDiffs = $derived(paneMode === "diff" && shownTab !== null ? [] : filterDiff ? diffs.filter(({ file }) => matches(file)) : diffs);
+  const showingAllChanges = $derived(shownTab === null || paneMode === "diff");
+  const commitExpanded = $derived(diffView?.hasExpanded() ?? false);
   const pendingDiffs = $derived(diffTab === null && shownTab === null && summary?.next != null
     ? filterDiff && detail ? Math.max(0, shownFiles.length - shownDiffs.length) : summary.files - diffs.length
     : 0);
@@ -555,22 +558,33 @@
 
     {#if paneMode === "both" && !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
     {#if paneMode !== "files"}
-      <div class="diff" aria-label="Diff">
-        <div class="dhead diff-toolbar" class:all-changes={paneMode === "diff"}>
-          <span class="caption grow">
-            {#if paneMode === "diff"}<b class="gtitle">All Changes</b>{/if}
-            <span class="diff-count">
-              {#if shownTab === null || paneMode === "diff"}
-                {#if detail}
-                  {paneMode === "diff" ? " · " : ""}{filterDiff ? `${shownFiles.length.toLocaleString()} of ` : ""}{detail.files.length.toLocaleString()} {detail.files.length === 1 ? "file" : "files"}
-                {/if}
-              {:else}
-                {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
+      <div class="diff" class:diff-only={paneMode === "diff"} aria-label="Diff">
+        <div class="dhead diff-toolbar" class:all-changes={showingAllChanges}>
+          {#if showingAllChanges}
+            <div class="heading-slot">
+              <DiffSectionHeading
+                label="All Changes"
+                labelClass="gtitle"
+                expanded={commitExpanded}
+                disabled={shownDiffs.length === 0}
+                onToggle={(fold) => diffView?.setAll(fold)}
+              >
+                {#snippet meta()}
+                  {#if detail}
+                    <span class="diff-count">{filterDiff ? `${shownFiles.length.toLocaleString()} of ` : ""}{detail.files.length.toLocaleString()}</span>
+                  {/if}
+                {/snippet}
+              </DiffSectionHeading>
+            </div>
+            <FoldAll onFold={(fold) => diffView?.setAll(fold)} disabled={shownDiffs.length === 0} />
+          {:else}
+            {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
+            <span class="caption grow">
+              <span class="diff-count">
                 {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
-              {/if}
+              </span>
             </span>
-          </span>
-          {#if shownTab === null && shownDiffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
+          {/if}
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
         </div>
         <div class="scroll" bind:this={scroller} use:diffScroll={color}>
@@ -937,7 +951,7 @@
     overflow-y: auto;
     padding: var(--space-2);
   }
-  .gtitle {
+  .list .gtitle {
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
@@ -1044,6 +1058,20 @@
     min-height: 46px;
     flex-shrink: 0;
   }
+  .diff.diff-only .dhead {
+    min-height: 34px;
+    padding-top: var(--space-2);
+    padding-bottom: var(--space-1);
+  }
+  .diff.diff-only .scroll {
+    --diff-first-file-top: 0px;
+  }
+  .heading-slot {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
   @container commit-panel (width < 420px) {
     .dhead.all-changes {
       --diff-tool-width: 22px;
@@ -1053,7 +1081,7 @@
     .all-changes .diff-count {
       display: none;
     }
-    .all-changes .gtitle {
+    .all-changes :global(.label) {
       font-size: var(--text-caption);
       letter-spacing: normal;
     }

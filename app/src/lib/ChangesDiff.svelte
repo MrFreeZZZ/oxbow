@@ -10,6 +10,7 @@
   import type { Shown } from "./changesView";
   import { type Request } from "./confirm.svelte";
   import DiffTools from "./DiffTools.svelte";
+  import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import DiffView, { type LinePicker } from "./DiffView.svelte";
   import FoldAll from "./FoldAll.svelte";
   import { shortcut } from "./keys";
@@ -124,6 +125,10 @@
 
   export function setAll(fold: boolean) {
     diffView?.setAll(fold);
+  }
+
+  export function hasExpanded(): boolean {
+    return diffView?.hasExpanded() ?? false;
   }
 
   const hunkAction = (kind: LinesKind, path: string, hunk: Hunk) => act(hunkRequest(kind, path, hunk));
@@ -245,15 +250,26 @@
 {:else if !embedded && shown && shown.kind !== "file"}
   {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}
   {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
+  {@const groupExpanded = diffView?.hasExpanded() ?? false}
   <div class="dhead group-head diff-toolbar" bind:clientHeight={headerHeight}>
-    <div class="dtitle group-title" role="group" aria-label={label} aria-describedby={summaryHelpId} title={listTitle ? `${label}\n${help}` : help}>
-      <b>{label}</b>
-      <span class="n">{sideFiles.length} {sideFiles.length === 1 ? "file" : "files"}</span>
-      {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
+    <div class="group-title">
+      <DiffSectionHeading
+        {label}
+        expanded={groupExpanded}
+        disabled={diffs.length === 0}
+        describedBy={summaryHelpId}
+        title={`${groupExpanded ? "Collapse" : "Expand"} all files\n${help}`}
+        onToggle={setAll}
+      >
+        {#snippet meta()}
+          <span class="n">{sideFiles.length.toLocaleString()}</span>
+          {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
+        {/snippet}
+      </DiffSectionHeading>
       <span id={summaryHelpId} hidden>{help}</span>
     </div>
     <div class="diff-actions">
-      {#if diffs.length > 1}<FoldAll onFold={setAll} />{/if}
+      <FoldAll onFold={setAll} disabled={diffs.length === 0} />
       <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
     </div>
   </div>
@@ -360,12 +376,10 @@
     row-gap: var(--space-1);
   }
   .group-title {
+    display: flex;
+    align-items: center;
     flex: 1 1 max-content;
     min-width: 0;
-  }
-  .group-title b {
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .diff-actions {
     display: flex;
@@ -391,11 +405,7 @@
     font-size: var(--text-body);
     font-weight: 600;
   }
-  .dtitle .n {
-    font-size: var(--text-small);
-    color: var(--text2);
-  }
-  .dtitle .mono {
+  .group-title .mono {
     font-size: var(--text-small);
   }
   .tip {
@@ -452,7 +462,7 @@
     align-items: center;
     gap: 8px;
     height: 34px;
-    margin: var(--space-2) 0 var(--space-1);
+    margin: var(--hunk-top, var(--space-2)) 0 var(--space-1);
     padding: 0 var(--space-2) 0 var(--space-3);
     border-radius: var(--radius-m);
     background: var(--hunk-bg);
