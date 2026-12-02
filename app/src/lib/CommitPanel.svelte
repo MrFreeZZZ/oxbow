@@ -413,20 +413,21 @@
   <div class="head" class:filter-visible={paneMode === "diff"}>
     <div class="head-meta">
       <h1 class="selectable">
-        <span class="head-title">{detail?.summary ?? row.summary}</span>
+        <span class="head-title" title={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
         {#if branchName}
-          <span class="branch" style:color={plate(color)} style:background={tint(color, "label")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} title="Branch of this commit">
-            <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
-            {branchName}
+          <span class="branch" style:color={plate(color)} style:background={tint(color, "label")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} title={branchName}>
+            <svg class="icon tiny" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
+            <span class="branch-name">{branchName}</span>
           </span>
         {/if}
       </h1>
       <div class="byline">
         <div class="people">
           <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
-          <span class="author" title={row.authorEmail}>{row.authorName}</span>
+          <span class="author" title={row.authorEmail ? `${row.authorName} <${row.authorEmail}>` : row.authorName}>{row.authorName}</span>
           {#if detail}
-            <span class="date">· {fullDate(detail.author.time, detail.author.offset)}</span>
+            {@const authorDate = fullDate(detail.author.time, detail.author.offset)}
+            <span class="date" title={authorDate}>· {authorDate}</span>
           {/if}
         </div>
         {#if tags.length}
@@ -640,6 +641,7 @@
   .head-meta {
     grid-area: meta;
     min-width: 200px;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
@@ -740,13 +742,14 @@
     font-weight: 500;
     line-height: 1;
     white-space: nowrap;
+    min-width: 0;
     max-width: 100%;
     overflow: hidden;
-    text-overflow: ellipsis;
     user-select: none;
   }
   /* Muted yellow with a brighter outline, as in the history rows: yellow is for tags only. */
   .branch.tag {
+    flex: 0 1 auto;
     background: var(--tag-bg);
     box-shadow: inset 0 0 0 1px var(--tag-border);
     color: var(--tag-fg);
@@ -759,12 +762,14 @@
   .tiny {
     width: 12px;
     height: 12px;
+    flex-shrink: 0;
   }
   h1 {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 4px 6px;
+    gap: 6px;
+    min-width: 0;
     margin: 0;
     font-size: var(--text-title);
     font-weight: 600;
@@ -772,31 +777,34 @@
   }
   .head-title {
     min-width: 0;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  h1 .branch {
+    flex-shrink: 0;
+    max-width: 45%;
   }
   .head-meta:has(.tags) h1 .branch {
     margin-inline-start: auto;
   }
   .byline, .tags {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     gap: var(--space-1);
+    min-width: 0;
   }
   .byline {
     column-gap: var(--space-2);
   }
   .tags {
-    /* A long tag takes the space left by the byline without sizing the metadata column. */
-    contain: inline-size;
-    flex: 1 1 72px;
-    min-width: 0;
+    flex: 1 1 0;
+    min-width: 72px;
     justify-content: flex-end;
+    overflow: hidden;
   }
-  .tag .tiny {
-    flex: none;
-  }
-  .tag-name {
+  .branch-name, .tag-name {
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -804,10 +812,10 @@
     display: flex;
     align-items: center;
     min-width: 0;
-    gap: 0 6px;
-    flex-wrap: wrap;
+    flex: 0 1 auto;
+    gap: 6px;
+    flex-wrap: nowrap;
     font-size: var(--text-caption);
-    overflow-wrap: anywhere;
   }
   .avatar {
     width: 20px;
@@ -823,6 +831,18 @@
   }
   .author {
     font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+  .people .date {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 4;
   }
   .date, .more-parents {
     font-size: var(--text-caption);
