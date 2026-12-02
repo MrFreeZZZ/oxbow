@@ -247,9 +247,9 @@
 
   const firstName = (name: string) => name.split(/\s+/)[0] ?? name;
 
-  function copy(text: string) {
+  function copy(text: string, done = `Copied ${text}.`) {
     navigator.clipboard.writeText(text).then(
-      () => confirm.say(`Copied ${text}.`, "done"),
+      () => confirm.say(done, "done"),
       () => confirm.say("Couldn’t copy to the clipboard.", "error"),
     );
   }
@@ -334,6 +334,7 @@
     entries.push(
       { kind: "item", label: "Reload", icon: RELOAD, keys: shortcut("reload"), run: onReload },
       ...(onActivity ? [{ kind: "item" as const, label: "Activity", icon: ACTIVITY, run: onActivity }] : []),
+      { kind: "item", label: "Copy Repository Path", icon: menuIcons.copy, run: () => copy(repo.path, "Copied the repository path.") },
       { kind: "item", label: "Open in Terminal", icon: menuIcons.terminal, run: () => api.openInTerminal().catch((err) => confirm.fail(err)) },
       { kind: "sep" },
       { kind: "item", label: "Clone Repository…", icon: "M8 2.5v8M5 7.5l3 3 3-3M3 13.5h10", keys: shortcut("clone"), run: () => start.clone() },
