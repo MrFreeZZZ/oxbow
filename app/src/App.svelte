@@ -110,6 +110,7 @@
   import type { ForgeKind } from "./lib/forge";
   import LfsBanner from "./lib/LfsBanner.svelte";
   import StatusLine from "./lib/StatusLine.svelte";
+  import type { WorktreeCounts } from "./lib/changesView";
   import TipCard from "./lib/TipCard.svelte";
   import { fixChoices, fixRequest, fixStateLine, loadFixState as loadFixStateInRepo, type FixContext, type FixId } from "./lib/fixes";
   import { bisectMarkRequest, bisectResetRequest } from "./lib/bisect";
@@ -193,6 +194,7 @@
   const loader = session.loader;
   const repo = $derived(session.repo);
   const history = $derived(loader.history);
+  let worktreeCounts = $state.raw<{ reading: number; counts: WorktreeCounts } | null>(null);
   const showEditorButton = $derived(prefs.get("oxbow.windows.showOpenInEditor"));
   const editorButtonOff = $derived(folderEditorName === null && !prefs.get("oxbow.openIn.editor"));
   const reads = $derived(loader.reads);
@@ -772,7 +774,7 @@
   });
   /** The details panel shows Changes, which keeps its own width and Expand. */
   const onChanges = $derived(view === "history" && !showConflicts && !!selectedRow?.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
-  /** What the details panel shows, named in its bar. */
+  /** Only panels without their own toolbar need a separate bar. */
   const panelLabel = $derived(
     pickedSubmodule
       ? "Submodule"
@@ -782,11 +784,9 @@
           ? "Lost commit"
           : pair
             ? "Two commits"
-            : selectedRow?.worktree
-              ? (selectedRow.summary === "Uncommitted changes" ? "Changes" : selectedRow.summary)
-              : selectedRow
-                ? "Commit"
-                : "Details",
+            : selectedRow
+              ? (expanded ? (selectedRow.worktree ? (selectedRow.summary === "Uncommitted changes" ? "Changes" : selectedRow.summary) : "Commit") : null)
+              : "Details",
   );
 
   /** ⌘-click: compare with the selected commit; on the selected one itself, or with nothing to compare against, just select. */
@@ -820,6 +820,7 @@
 
   // Searching the history: the search runs again when the query, its filters or the commits change.
   const searching = $derived(!!history && view === "history" && !showConflicts && search.active);
+  const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
   /** Matching commits further down than the loaded history, newest first. */
   const olderMatches = $derived(
@@ -2283,6 +2284,23 @@
         </div>
         <div class="trail" data-tauri-drag-region>
           {#if error && !updateInMore}<span class="error" role="alert">{error}</span>{/if}
+          {#if showStatusLine}
+            <StatusLine
+              {history}
+              compact={narrow || (!tabStrip && !!updates.actionLabel)}
+              counts={worktreeCounts?.reading === history.snapshot ? worktreeCounts.counts : null}
+              {reads}
+              onRetry={retryRead}
+              color={headColor}
+              onChanges={showChanges}
+              onPush={() => sync("push")}
+              onPull={(mode) => sync("pull", mode)}
+              onFetch={() => sync("fetch")}
+              onTheirs={(upstream) => openCompare(compareRef("local", history!.head.branch!), compareRef("remote", upstream), "split")}
+              onPublish={publishToGitHub}
+              onPublishGitLab={labSignedIn ? publishToGitLab : null}
+            />
+          {/if}
           {#if history.remotes.length && remoteCtx}
             <SyncButtons
               {history}
@@ -2385,20 +2403,7 @@
           onObjects={() => named && openObjects(named.kind, search.parsed.text)}
         />
       {/if}
-      {#if view === "history" && !showConflicts && !searching && !operation && !history.bisect && history.head.branch}
-        <StatusLine
-          {history}
-          {reads}
-          onRetry={retryRead}
-          color={headColor}
-          onChanges={showChanges}
-          onPush={() => sync("push")}
-          onPull={(mode) => sync("pull", mode)}
-          onFetch={() => sync("fetch")}
-          onTheirs={(upstream) => openCompare(compareRef("local", history!.head.branch!), compareRef("remote", upstream), "split")}
-          onPublish={publishToGitHub}
-          onPublishGitLab={labSignedIn ? publishToGitLab : null}
-        />
+      {#if showStatusLine}
         {@const t = history.tracking}
         {@const tip = ([t && t.behind > 0 && "fetchedOnly", t && t.ahead > 0 && !t.rewritten && "localCommits"] as const).find((id) => id && tips.shows(id))}
         {#if tip}<TipCard id={tip} wide />{/if}
@@ -2582,9 +2587,7 @@
           {#if !expanded}
             <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
           {/if}
-          <!-- In line with the graph's column bar: what the panel shows, and the room it takes. -->
-          <div class="columns panel-bar">
-            <span class="what">{panelLabel}</span>
+          {#snippet panelActions()}
             <button class="bar-button" class:on={expanded} onclick={toggleExpanded} aria-pressed={expanded} aria-label={expanded ? "Show the graph again" : "Expand details"} title={withKeys(expanded ? "Show Graph" : "Expand Details", combo("expand"))}>
               <svg class="icon" viewBox="0 0 16 16"><path d={expanded ? "M13.5 2.5 9.5 6.5M9.5 3.2v3.3h3.3M2.5 13.5l4-4M6.5 12.8V9.5H3.2" : "M9.5 2.5h4v4M13.5 2.5 9.5 6.5M6.5 13.5h-4v-4M2.5 13.5l4-4"} /></svg>
             </button>
@@ -2593,13 +2596,23 @@
                 <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
               </button>
             {/if}
-          </div>
-          {#if offSearch}
-            <div class="off-search" role="status">
-              <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
-              <span class="grow">{matches.length ? "This commit doesn't match the search." : "No commit matches the search."} It stays here from before.</span>
-              <button class="button small" onclick={() => search.clear()}>Clear Search</button>
+          {/snippet}
+          {#snippet searchNote()}
+            {#if offSearch}
+              <div class="off-search" role="status">
+                <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+                <span class="grow">{matches.length ? "This commit doesn't match the search." : "No commit matches the search."} It stays here from before.</span>
+                <button class="button small" onclick={() => search.clear()}>Clear Search</button>
+              </div>
+            {/if}
+          {/snippet}
+          {#if panelLabel}
+            <!-- In line with the graph's column bar: what the panel shows, and the room it takes. -->
+            <div class="columns panel-bar">
+              <span class="what">{panelLabel}</span>
+              {@render panelActions()}
             </div>
+            {@render searchNote()}
           {/if}
           <div class="panel-body">
           <!-- A new repository starts the panels from scratch. -->
@@ -2647,18 +2660,25 @@
             {:else if selectedRow?.worktree}
               <ChangesPanel
                 repo={repo.path}
+                row={selectedRow}
                 branch={history.head.branch}
-                color={selectedRow.graph.color}
                 head={headRow}
+                lookup={(id) => rowsById.get(id)}
+                onSelect={jump}
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}
                 {version}
                 changes={history.changes}
                 snapshot={history.snapshot}
+                showSummary={!showStatusLine}
+                onCounts={(reading, counts) => (worktreeCounts = { reading, counts })}
+                searchNote={panelLabel ? undefined : searchNote}
                 onChanged={refresh}
                 onResolve={operation ? () => (resolving = true) : undefined}
               />
             {:else if selectedRow}
               <CommitPanel row={selectedRow} childIds={childrenOf.get(selectedRow.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={jump} trunk={history.trunk} localTags={history.localTags} {version}
+                panelActions={panelLabel ? undefined : panelActions}
+                searchNote={panelLabel ? undefined : searchNote}
                 inHead={(id) => ancestors(history!, history!.head.commit).has(id)}
                 onSplit={!operation && headStack.has(selectedRow.id) && selectedRow.parents.length === 1 ? (path) => openSplit(selectedRow!, path) : null}
                 onUnshallow={history.shallow && history.defaultRemote ? () => run(unshallowRequest(history!.defaultRemote!)) : null}
@@ -2936,6 +2956,7 @@
      toolbar. In a narrow window the buttons on the right keep their size, and the title and then
      the search give way, rather than anything covering a button. */
   header {
+    position: relative;
     height: 56px;
     display: flex;
     align-items: center;
@@ -3160,6 +3181,7 @@
   /* Over the details, while a search is on and they show a commit it didn't find. */
   .off-search {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: 8px;
     margin: var(--space-2) var(--space-3) 0;

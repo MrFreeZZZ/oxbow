@@ -79,7 +79,7 @@
     flex-shrink: 0;
   }
   button {
-    width: 26px;
+    width: var(--diff-tool-width, 26px);
     height: 26px;
     border-radius: var(--radius-pill);
     display: flex;

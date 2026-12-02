@@ -20,6 +20,7 @@
 
   const scope = useRepoScope();
   const { api, confirm } = scope;
+  const summaryHelpId = $props.id();
 
   let {
     color,
@@ -57,8 +58,8 @@
     stageAndNext,
     hunkChip = null,
     onHunkChip,
-    fileCaption = null,
     listTitle = null,
+    embedded = false,
   }: {
     color: number;
     /** What the column shows: a file on one side, or every file of a side. */
@@ -109,10 +110,10 @@
     hunkChip?: ((d: FileDiff, hunk: Hunk) => { label: string; listed: boolean }) | null;
     /** The chip's menu, which moves the hunk's changes to another list. */
     onHunkChip?: (event: MouseEvent, d: FileDiff, hunk: Hunk) => void;
-    /** Under the switch of an unstaged file in a changelist: what of it the list holds. */
-    fileCaption?: string | null;
     /** The changelist whose files are all shown. */
     listTitle?: string | null;
+    /** With the list hidden, this section shares the outer diff scroller and toolbar. */
+    embedded?: boolean;
   } = $props();
 
   let diffView = $state<DiffView>();
@@ -121,13 +122,8 @@
   const openFile = $derived(shown?.kind === "file" ? shown : null);
   const sideTotals = $derived(sideFiles.reduce((sum, f) => ({ add: sum.add + f.additions, del: sum.del + f.deletions }), { add: 0, del: 0 }));
 
-  /** What the open file's side holds, under the switch. */
-  function caption(file: Shown & { kind: "file" }): string {
-    if (file.side === "staged") return "Goes into the commit";
-    const f = openUnstaged;
-    if (f?.status === "conflicted") return "Has conflicts to resolve";
-    if (f?.status === "untracked") return "New file git does not track yet";
-    return "Stays out of the commit";
+  export function setAll(fold: boolean) {
+    diffView?.setAll(fold);
   }
 
   const hunkAction = (kind: LinesKind, path: string, hunk: Hunk) => act(hunkRequest(kind, path, hunk));
@@ -238,7 +234,7 @@
   <button class="button mini text" onclick={() => unstage([d.file])} title="Take the whole file out of the next commit">Unstage</button>
 {/snippet}
 
-{#if lastOpen}
+{#if !embedded && lastOpen}
   <div class="dhead diff-toolbar" bind:clientHeight={headerHeight}>
     <div class="grow">
       <div class="dtitle"><b>From last commit</b></div>
@@ -246,33 +242,23 @@
     </div>
     <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
   </div>
-{:else if shown}
-  <div class="dhead diff-toolbar" class:file-head={shown.kind === "file"} bind:clientHeight={headerHeight}>
-    {#if shown.kind === "file"}
-      {@const file = shown}
-      <div class="segmented" role="radiogroup" aria-label="Which part of the file">
-        <button role="radio" aria-checked={file.side === "unstaged"} class:on={file.side === "unstaged"} disabled={!openUnstaged} onclick={() => onShow({ ...file, side: "unstaged" })} title={openUnstaged ? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
-        <button role="radio" aria-checked={file.side === "staged"} class:on={file.side === "staged"} disabled={!openStaged} onclick={() => onShow({ ...file, side: "staged" })} title={openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
-      </div>
-      <span class="file-context" title={file.path}>
-        <strong class="file-path">{file.path}</strong>
-        <span class="caption">{file.side === "unstaged" && fileCaption ? fileCaption : caption(file)}</span>
-      </span>
-    {:else}
-      <div class="grow">
-        <div class="dtitle">
-          <b>{shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}</b>
-          <span class="n">{sideFiles.length} {sideFiles.length === 1 ? "file" : "files"}</span>
-          {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
-        </div>
-        <div class="caption">{shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}</div>
-      </div>
-      {#if diffs.length > 1}<FoldAll onFold={(fold) => diffView?.setAll(fold)} />{/if}
-    {/if}
-    <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
+{:else if !embedded && shown && shown.kind !== "file"}
+  {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}
+  {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
+  <div class="dhead group-head diff-toolbar" bind:clientHeight={headerHeight}>
+    <div class="dtitle group-title" role="group" aria-label={label} aria-describedby={summaryHelpId} title={listTitle ? `${label}\n${help}` : help}>
+      <b>{label}</b>
+      <span class="n">{sideFiles.length} {sideFiles.length === 1 ? "file" : "files"}</span>
+      {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
+      <span id={summaryHelpId} hidden>{help}</span>
+    </div>
+    <div class="diff-actions">
+      {#if diffs.length > 1}<FoldAll onFold={setAll} />{/if}
+      <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
+    </div>
   </div>
 {/if}
-<div class="scroll" bind:this={scroller} use:diffScroll={color}>
+{#snippet contents()}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if diffError}
     <div class="error diff-error">
@@ -282,9 +268,9 @@
   {/if}
   {#if openFile && openUnstaged && openStaged && !lastOpen}<div class="tip"><TipCard id="partlyStaged" /></div>{/if}
   {#if lastOpen}
-    <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} />
+    <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
   {:else if !shown}
-    <p class="nothing">No uncommitted changes.</p>
+    {#if !embedded}<p class="nothing">No uncommitted changes.</p>{/if}
   {:else if shown.kind === "all" && !sideFiles.length && !needle}
     <!-- Nothing left on this side: a short line with the way on, not a big empty screen. -->
     <div class="done-strip">
@@ -310,6 +296,7 @@
     <DiffView
       bind:this={diffView}
       foldable={diffsOf.kind !== "file"}
+      compactFileHeaders
       {diffs}
       {color}
       {whole}
@@ -326,25 +313,19 @@
       tools={false}
     />
   {/if}
-</div>
+{/snippet}
+
+{#if embedded}
+  {@render contents()}
+{:else}
+  <div class="scroll" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
+{/if}
 
 {#if menu}
   <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
 {/if}
 
 <style>
-  .segmented button {
-    height: 22px;
-    min-width: 58px;
-    padding: 0 10px;
-    font-size: var(--text-small);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .segmented button:disabled:not(.on) {
-    opacity: 0.45;
-    cursor: default;
-  }
   /* Stage with its menu on the bar of the open file: two halves of one control. */
   .split {
     display: inline-flex;
@@ -367,40 +348,31 @@
   }
   /* Over the diff: which side of the file it is, or which side's files, and how it is drawn. */
   .dhead {
-    --file-context-line: 16px;
     display: flex;
     align-items: center;
     gap: 10px;
-    /* Reserve the file toolbar's two rows in the group view as well. */
-    min-height: calc(26px + 2px + var(--file-context-line) + 2 * var(--space-2));
+    min-height: calc(44px + 2 * var(--space-2));
     flex-shrink: 0;
   }
-  .dhead.file-head {
+  .group-head {
+    min-height: 0;
     flex-wrap: wrap;
-    align-content: center;
-    row-gap: 2px;
+    row-gap: var(--space-1);
   }
-  .file-head :global(.tools) {
-    margin-left: auto;
-  }
-  .file-context {
-    order: 3;
-    flex-basis: 100%;
-    display: flex;
-    gap: var(--space-2);
+  .group-title {
+    flex: 1 1 max-content;
     min-width: 0;
-    font-size: var(--text-small);
-    line-height: var(--file-context-line);
   }
-  .file-path {
-    min-width: 8ch;
+  .group-title b {
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
   }
-  .file-context .caption {
-    flex: 1;
-    text-align: right;
+  .diff-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    margin-left: auto;
   }
   .caption {
     font-size: var(--text-small);

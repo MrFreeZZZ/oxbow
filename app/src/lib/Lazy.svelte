@@ -87,7 +87,7 @@
 
   let {
     lines,
-    of,
+    of = lines,
     force = false,
     name,
     marks = [],
@@ -95,8 +95,8 @@
   }: {
     /** Lines in the block, for its height before it is drawn. */
     lines: number;
-    /** What the block shows: another one is measured afresh. */
-    of: unknown;
+    /** A change invalidates the last measured height. Defaults to the line count. */
+    of?: unknown;
     /** Draw the block wherever it is, e.g. as Find in file is on one of its matches. */
     force?: boolean;
     /** Name of the block, for Find in file to find it on the page. */
@@ -118,11 +118,17 @@
   let drawn = false;
   $effect.pre(() => {
     const now = live;
-    if (drawn && !now && box) height = box.offsetHeight;
+    if (drawn && !now && box) {
+      const measured = box.offsetHeight;
+      // Flush the reserved height before removing rows so WebKit cannot clamp scrolling.
+      box.style.height = `${measured}px`;
+      box.getBoundingClientRect();
+      height = measured;
+    }
     drawn = now;
   });
 
-  // Other content: its height is not known yet.
+  // Keep the measured height through refreshes until the block needs a new estimate.
   $effect(() => {
     of;
     height = null;

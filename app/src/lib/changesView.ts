@@ -1,7 +1,36 @@
 // What the diff column of Changes shows, and how it follows the files as they are staged,
 // unstaged and committed.
 
-import type { FileChange, Side } from "./types";
+import type { FileChange, Side, WorktreeSummary } from "./types";
+
+export type WorktreeCounts = Omit<WorktreeSummary, "unknown"> & { listed?: number; lists?: number };
+
+export function worktreeCountParts({ files, staged, unstaged, untracked, conflicted, listed, lists }: WorktreeCounts): { text: string; warn?: boolean }[] {
+  if (!files) return [{ text: "No changes" }];
+  const parts: { text: string; warn?: boolean }[] = [{ text: `${files} ${files === 1 ? "file" : "files"}` }];
+  if (conflicted) parts.push({ text: `${conflicted} conflicted`, warn: true });
+  parts.push({ text: `${staged} staged` }, { text: `${unstaged} unstaged` });
+  if (listed) parts.push({ text: `${listed} in ${lists === 1 ? "a changelist" : `${lists} changelists`}` });
+  if (untracked) parts.push({ text: `${untracked} untracked` });
+  return parts;
+}
+
+export interface CommitFooterState {
+  staged: number;
+  amend: boolean;
+  amendedCount: number;
+  changelist: { name: string; files: number } | null;
+}
+
+export function commitFooterText({ staged, amend, amendedCount, changelist }: CommitFooterState): string {
+  const count = (n: number) => `${n.toLocaleString()} ${n === 1 ? "file" : "files"}`;
+  if (amend) {
+    if (changelist) return `Amending · ${changelist.name} (${count(changelist.files)})`;
+    return staged ? `Amending · ${count(amendedCount)}` : "Amending · Message only";
+  }
+  if (changelist) return changelist.files ? `${changelist.name} · ${count(changelist.files)}` : `“${changelist.name}” has no changes`;
+  return staged ? `${staged.toLocaleString()} staged ${staged === 1 ? "file" : "files"}` : "Nothing staged yet";
+}
 
 /** One file on one side of the staging area, several files of one list selected together, or
  *  every file of a side: the unstaged edits, the new files git does not track yet (`untracked`),

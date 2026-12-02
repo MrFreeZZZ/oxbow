@@ -3,6 +3,7 @@
   // file on disk now, so it is plain what Take This Version would replace.
 
   import { useRepoScope } from "./repoScope";
+  import type { Snippet } from "svelte";
   import type { Comparison } from "./types";
   import { shortId, splitPath } from "./format";
   import { takeVersionRequest, type CommitFile } from "./commitFiles";
@@ -17,6 +18,7 @@
     file,
     color,
     version = 0,
+    panelActions,
     onClose,
   }: {
     commit: string;
@@ -25,6 +27,7 @@
     color: number;
     /** Goes up on every reload, so the comparison follows the file on disk. */
     version?: number;
+    panelActions?: Snippet;
     onClose: () => void;
   } = $props();
 
@@ -74,6 +77,7 @@
       <span class="count">Compare with Working Copy</span>
       <span class="hint">· {file.path}</span>
       <span class="grow"></span>
+      {@render panelActions?.()}
       <button class="close" onclick={onClose} aria-label="Close the comparison" title="Close (Esc)">
         <svg class="icon" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
       </button>

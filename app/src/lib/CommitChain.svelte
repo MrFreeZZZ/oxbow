@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { HistoryRow } from "./types";
+  import { WORKTREE_ID, type HistoryRow } from "./types";
   import { lane, plate, shortId, tint } from "./format";
-  import { softArrows } from "./shapes";
+  import { ARROW_GAP, ARROW_TIP, softArrows } from "./shapes";
 
   let {
     row,
@@ -13,75 +13,107 @@
   // Soft arrows, as in the design's stack strip: newest on the left, each arrow points left.
   const HEIGHT = 42;
   const MAX_IDS = 2;
+  const contentGap = ARROW_TIP + ARROW_GAP;
 
-  let width = $state(0);
-
-  type Block = { ids: string[]; label: string; current: boolean };
+  type BlockKind = "worktree" | "child" | "current" | "parent";
+  type Block = { ids: string[]; label: string; kind: BlockKind };
+  let contentWidths = $state<Partial<Record<BlockKind, number>>>({});
 
   const blocks = $derived.by(() => {
     const list: Block[] = [];
-    if (childIds.length) list.push({ ids: childIds, label: childIds.length === 1 ? "child" : `${childIds.length} children`, current: false });
-    list.push({ ids: [row.id], label: "this commit", current: true });
-    if (row.parents.length) list.push({ ids: row.parents, label: row.parents.length === 1 ? "parent" : `${row.parents.length} parents`, current: false });
+    if (lookup(WORKTREE_ID)?.parents.includes(row.id)) list.push({ ids: [], label: "", kind: "worktree" });
+    if (childIds.length) list.push({ ids: childIds, label: childIds.length === 1 ? "child" : `${childIds.length} children`, kind: "child" });
+    list.push({ ids: [row.id], label: "this commit", kind: "current" });
+    if (row.parents.length) list.push({ ids: row.parents, label: row.parents.length === 1 ? "parent" : `${row.parents.length} parents`, kind: "parent" });
     return list;
   });
 
-  // The commit itself is shown above, so its block holds only the SHA and "this commit"; the
-  // neighbors get the rest of the room for their titles.
-  const CURRENT = 112;
-  const shapes = $derived.by(() => {
-    const others = Math.max(CURRENT, (width - CURRENT) / Math.max(1, blocks.length - 1));
-    const weights = blocks.map((b) => (b.current ? CURRENT : others));
-    return softArrows(blocks.length, width, HEIGHT, weights).map((shape, i) => ({ ...shape, block: blocks[i] }));
-  });
+  const widths = $derived(blocks.map((block) => contentWidths[block.kind] ?? 0));
+  const width = $derived(widths.reduce((sum, content) => sum + content, ARROW_TIP + contentGap * (blocks.length - 1)));
+  // Each arrow starts with a tip. All but the last also need room for the next arrow's notch.
+  const shapes = $derived(widths.every((content) => content > 0)
+    ? softArrows(blocks.length, width, HEIGHT, widths.map((content, i) => content + ARROW_TIP * (i < widths.length - 1 ? 2 : 1)))
+    : []);
 
   const color = $derived(row.graph.color);
 </script>
 
-<div class="chain" bind:clientWidth={width} role="group" aria-label="Commit chain">
-  {#if width > 0}
-    {#each shapes as shape (shape.block.label)}
-      <svg class="shape" aria-hidden="true" width={width} height={HEIGHT} viewBox="0 0 {width} {HEIGHT}">
-        <path
-          d={shape.path}
-          style:fill={shape.block.current ? tint(color) : "var(--field)"}
-          style:stroke={shape.block.current ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
-        />
+{#snippet worktreeLabel()}Uncommitted<br /> changes{/snippet}
+
+<div class="chain-viewport">
+  <div class="chain" style:padding-left="{ARROW_TIP}px" style:gap="{contentGap}px" role="group" aria-label="Commit chain">
+    {#if shapes.length}
+      <svg class="shape" aria-hidden="true" width={width} height={HEIGHT} viewBox="0 0 {width} {HEIGHT}" preserveAspectRatio="none">
+        {#each shapes as shape, i (blocks[i].kind)}
+          {@const current = blocks[i].kind === "current"}
+          {@const worktree = blocks[i].kind === "worktree" || (current && !!row.worktree)}
+          <path
+            d={shape.path}
+            style:fill={current ? tint(color) : "var(--field)"}
+            style:stroke={current || worktree ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
+            stroke-dasharray={worktree ? "3 3" : undefined}
+          />
+        {/each}
       </svg>
-      <div class="content" style:left="{shape.left}px" style:width="{shape.width}px">
+    {/if}
+    {#each blocks as block (block.kind)}
+      <div
+        class="content"
+        class:current={block.kind === "current"}
+        class:worktree={block.kind === "worktree"}
+        bind:borderBoxSize={null, (size: ResizeObserverSize[]) => (contentWidths[block.kind] = size[0]?.inlineSize ?? 0)}
+      >
         <span class="ids">
-          {#if shape.block.current}
-            <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
+          {#if block.kind === "worktree"}
+            <button type="button" class="id link worktree-label" onclick={() => onSelect(WORKTREE_ID)}>{@render worktreeLabel()}</button>
+          {:else if block.kind === "current"}
+            {#if row.worktree}
+              <span class="id worktree-label">{@render worktreeLabel()}</span>
+            {:else}
+              <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
+            {/if}
           {:else}
-            {#each shape.block.ids.slice(0, MAX_IDS) as id (id)}
+            {#each block.ids.slice(0, MAX_IDS) as id (id)}
               {@const target = lookup(id)}
               <button class="id mono link" disabled={!target} onclick={() => onSelect(id)} title={target ? `${shortId(id)} ${target.summary}` : `${id} is not loaded`}
                 >{shortId(id)}</button
               >
             {/each}
-            {#if shape.block.ids.length === 1}
-              {@const summary = lookup(shape.block.ids[0])?.summary}
+            {#if block.ids.length === 1}
+              {@const summary = lookup(block.ids[0])?.summary}
               {#if summary}<span class="title" title={summary}>{summary}</span>{/if}
             {/if}
-            {#if shape.block.ids.length > MAX_IDS}
-              <span class="more" title={shape.block.ids.slice(MAX_IDS).map((id) => `${shortId(id)} ${lookup(id)?.summary ?? ""}`).join("\n")}
-                >+{shape.block.ids.length - MAX_IDS}</span
+            {#if block.ids.length > MAX_IDS}
+              <span class="more" title={block.ids.slice(MAX_IDS).map((id) => `${shortId(id)} ${lookup(id)?.summary ?? ""}`).join("\n")}
+                >+{block.ids.length - MAX_IDS}</span
               >
             {/if}
           {/if}
         </span>
-        <span class="label">{shape.block.label}</span>
+        {#if block.kind !== "worktree" && (block.kind !== "current" || !row.worktree)}
+          <span class="label">{block.label}</span>
+        {/if}
       </div>
     {/each}
-  {/if}
+  </div>
 </div>
 
 <style>
-  .chain {
-    position: relative;
-    height: 42px;
+  .chain-viewport {
+    max-width: calc(100% + var(--space-1));
     /* The rounded arrow tip sits inside its SVG box; align its visible edge with the subject. */
     margin-left: calc(-1 * var(--space-1));
+    overflow: auto hidden;
+    /* Keep the arrow row centered even when the chain scrolls horizontally. */
+    scrollbar-width: none;
+  }
+  .chain-viewport::-webkit-scrollbar {
+    display: none;
+  }
+  .chain {
+    position: relative;
+    display: flex;
+    height: 42px;
   }
   .shape {
     position: absolute;
@@ -94,16 +126,25 @@
     stroke-width: 1.5;
   }
   .content {
-    position: absolute;
+    position: relative;
     padding-right: 6px;
-    top: 0;
-    height: 42px;
     padding-left: 12px;
     display: flex;
     flex-direction: column;
     justify-content: center;
     gap: 1px;
-    min-width: 0;
+    min-width: 72px; /* Keep room for the first SHA when a neighbor's title needs to shrink. */
+  }
+  .content:has(.id + .id) {
+    min-width: max-content; /* A group of SHAs has no title to shorten. */
+  }
+  .content:not(.current, .worktree),
+  .current:only-of-type {
+    flex-grow: 1;
+  }
+  .current,
+  .worktree {
+    flex-shrink: 0;
   }
   .ids {
     display: flex;
@@ -117,6 +158,10 @@
     font-size: var(--text-small);
     font-weight: 600;
     flex-shrink: 0;
+  }
+  .worktree-label {
+    font-weight: 400;
+    text-align: start;
   }
   /* The commit's title next to its id, cut short when the arrow is narrow. */
   .title {

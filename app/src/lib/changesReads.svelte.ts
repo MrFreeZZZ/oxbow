@@ -44,7 +44,8 @@ export class ChangesReads {
   pending = $state(0);
 
   /** Which reading of the files `tree` is, for diffs of the same one; null for one of its own. */
-  #reading: number | null = null;
+  #reading = $state<number | null>(null);
+  get reading() { return this.#reading; }
   #load = 0;
   #asked: Ask | null = null;
   #loadingMore = false;
@@ -53,9 +54,19 @@ export class ChangesReads {
 
   /** `listed`: a new reading of the files is in, for what is shown and ticked to follow it.
    *  `diffsIn`: new diffs replaced the shown ones. */
-  constructor(private readonly api: RepoScope["api"], listed: (next: WorkingTree) => void, diffsIn: () => void) {
+  constructor(
+    private readonly api: RepoScope["api"],
+    listed: (next: WorkingTree) => void,
+    diffsIn: () => void,
+    private readonly sectionOf?: { source: ChangesReads; lane: string },
+  ) {
     this.#listed = listed;
     this.#diffsIn = diffsIn;
+  }
+
+  /** An independent diff section over the same working-copy snapshot. */
+  section(name: string) {
+    return new ChangesReads(this.api, this.#listed, this.#diffsIn, { source: this, lane: `changes-section-${name}` });
   }
 
   /** Show the files of the reload, `given` as reading `snapshot`, or read them when it has none. */
@@ -93,8 +104,9 @@ export class ChangesReads {
   /** Read the diffs of `target` for the diff column; `needle` filters every file of a side. Runs
    *  in an effect: it reads again when what it reads changes. */
   show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, needle: () => string) {
-    const round = this.loads;
-    const t = this.tree;
+    const source = this.sectionOf?.source ?? this;
+    const round = source.loads;
+    const t = source.tree;
     const g = grouped;
     if (!t || !target) {
       this.#start(null);
@@ -117,7 +129,7 @@ export class ChangesReads {
     const paths = pool
       .filter((f) => (target.kind === "file" ? f.path === target.path : chosen ? chosen.has(f.path) : !n || f.path.toLowerCase().includes(n) || !!f.oldPath?.toLowerCase().includes(n)))
       .map((f) => f.path);
-    const ask: Ask = { side: target.side, paths, whole: wholeFile, reading: this.#reading, settings, round, target };
+    const ask: Ask = { side: target.side, paths, whole: wholeFile, reading: source.reading, settings, round, target };
     // The counts of the same reading came in: the diffs shown or on their way are still the ones asked for.
     if (this.#asked && sameAsk(this.#asked, ask)) return;
     this.#start(ask);
@@ -138,8 +150,12 @@ export class ChangesReads {
     this.pending = 0;
     this.#loadingMore = false;
     this.diffError = null;
+    if (this.sectionOf && !ask) {
+      this.diffs = [];
+      this.diffsOf = null;
+    }
     if (!ask) return;
-    const first = ask.paths.length ? this.api.workingDiffPage(ask.paths, ask.side, ask.whole, ask.reading, 0, PAGE_LINES, LANES[ask.side]) : Promise.resolve({ diffs: [], next: null, files: 0 });
+    const first = ask.paths.length ? this.api.workingDiffPage(ask.paths, ask.side, ask.whole, ask.reading, 0, PAGE_LINES, this.sectionOf?.lane ?? LANES[ask.side]) : Promise.resolve({ diffs: [], next: null, files: 0 });
     first.then(
       (page) => {
         if (this.#asked !== ask) return;
@@ -162,7 +178,7 @@ export class ChangesReads {
     if (!ask || from === null || this.#loadingMore) return;
     this.#loadingMore = true;
     this.diffError = null;
-    this.api.workingDiffPage(ask.paths, ask.side, ask.whole, ask.reading, from, PAGE_LINES, LANES[ask.side]).then(
+    this.api.workingDiffPage(ask.paths, ask.side, ask.whole, ask.reading, from, PAGE_LINES, this.sectionOf?.lane ?? LANES[ask.side]).then(
       (page) => {
         if (this.#asked !== ask || this.more !== from) return;
         this.#loadingMore = false;
@@ -182,6 +198,6 @@ export class ChangesReads {
   stop() {
     this.#load++;
     this.#start(null);
-    this.api.stopReads(Object.values(LANES)).catch(() => {});
+    this.api.stopReads(this.sectionOf ? [this.sectionOf.lane] : Object.values(LANES)).catch(() => {});
   }
 }

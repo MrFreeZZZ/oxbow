@@ -5,6 +5,7 @@
   import { useRepoScope } from "./repoScope";
   import { tick } from "svelte";
   import { commitRecovery } from "./changes";
+  import { commitFooterText } from "./changesView";
   import type { Draft } from "./commitDrafts.svelte";
   import { type Part } from "./confirm.svelte";
   import { lane, plate, tint } from "./format";
@@ -34,6 +35,7 @@
     onResolve,
     lists = null,
     listFiles = [],
+    compact = false,
   }: {
     /** The repository's commit message, which outlives the panel. */
     draft: Draft;
@@ -58,7 +60,26 @@
     lists?: Changelist[] | null;
     /** Each changelist with its files. */
     listFiles?: { list: Changelist; files: FileChange[] }[];
+    /** Start with a single footer row when the file list is hidden. */
+    compact?: boolean;
   } = $props();
+
+  let expanded = $state(false);
+  let footerButton = $state<HTMLButtonElement>();
+
+  async function openForm(select = false) {
+    expanded = true;
+    await tick();
+    summaryBox?.focus();
+    if (select) summaryBox?.select();
+  }
+
+  async function collapseForm() {
+    expanded = false;
+    descOpen = false;
+    await tick();
+    footerButton?.focus();
+  }
 
   /** The changelist Commit takes, while it is there; null: the staged changes. */
   const target = $derived(draft.changelist ? (lists?.find((l) => l.id === draft.changelist) ?? null) : null);
@@ -78,11 +99,7 @@
     own.changelist = id;
     if (!own.amend && name && (named || !own.summary.trim())) own.summary = name;
     else if (named) own.summary = "";
-    if (focus)
-      tick().then(() => {
-        summaryBox?.focus();
-        summaryBox?.select();
-      });
+    if (focus) void openForm(true);
   }
 
   let menu = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
@@ -303,6 +320,12 @@
 
 </script>
 
+{#if compact && !expanded}
+  <div class="commit-footer">
+    <span class="footer-status">{commitFooterText({ staged: staged.length, amend: draft.amend, amendedCount, changelist: target ? { name: target.name, files: targetFiles.length } : null })}</span>
+    <button class="button small primary" bind:this={footerButton} aria-expanded="false" onclick={() => openForm()}>Commit…</button>
+  </div>
+{:else}
 <div class="commit" role="group" aria-label="Commit" style:--focus-ring={`0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:background={tint(color)} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
   <div class="row top">
     {#if lists?.length}
@@ -347,10 +370,13 @@
     {#if commitHint?.fix}
       <!-- The fix and Commit side by side, unseen, to tell whether they fit on one line. -->
       <div class="buttons measure" aria-hidden="true" inert bind:offsetWidth={buttonsWidth}>
-        <span class="button">{commitHint.fix.label}</span><span class="button primary go">{@render goLabel()}</span>
+        <span class="button">{commitHint.fix.label}</span>
+        {#if compact}<span class="button collapse">Collapse</span>{/if}
+        <span class="button primary go">{@render goLabel()}</span>
       </div>
       <div class="buttons" class:column={buttonsWidth > actionsWidth}>
         <button class="button" onclick={commitHint.fix.run}>{commitHint.fix.label}</button>
+        {#if compact}<button class="button collapse" onclick={collapseForm}>Collapse</button>{/if}
         <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint.text}>{@render goLabel()}</button>
       </div>
     {:else}
@@ -365,16 +391,36 @@
               : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`}</span
         >
       {/if}
+      {#if compact}<button class="button collapse" onclick={collapseForm}>Collapse</button>{/if}
       <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint?.text}>{@render goLabel()}</button>
     {/if}
   </div>
 </div>
+{/if}
 
 {#if menu}
   <Menu x={menu.x} y={menu.y} label="What to commit" entries={menu.entries} onClose={() => (menu = null)} />
 {/if}
 
 <style>
+  .commit-footer {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    height: 40px;
+    padding-inline: var(--space-3);
+    border-top: 1px solid var(--sep);
+    color: var(--text2);
+    font-size: var(--text-small);
+  }
+  .footer-status {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   /* The commit, as a card in the branch color, as «this commit» is in a commit's chain. */
   .commit {
     flex-shrink: 0;
@@ -550,6 +596,14 @@
   .go {
     margin-left: auto;
     gap: 8px;
+  }
+  .actions .collapse {
+    margin-left: auto;
+    min-width: 0;
+    padding-inline: var(--space-2);
+  }
+  .buttons .collapse, .collapse + .go {
+    margin-left: 0;
   }
   .buttons {
     display: flex;

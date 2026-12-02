@@ -389,3 +389,9 @@ await localSlider.saveIntensity();
 assert.equal(localSlider.timers.size, 0);
 assert.equal(Object.hasOwn(stored, intensityKey), false);
 assert.equal(other.get(intensityKey), 20);
+
+const panesKey = "oxbow.diff.panes";
+assert.equal(await prefs.set(panesKey, { fileListHidden: true, diffHidden: false }), true);
+assert.deepEqual(stored[panesKey], { fileListHidden: true, diffHidden: false });
+assert.equal(await prefs.set(panesKey, { fileListHidden: false, diffHidden: false }), true);
+assert.equal(Object.hasOwn(stored, panesKey), false);

@@ -8,6 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BRANCH_PALETTES, branchPaletteById, branchVariables, type BranchPaletteId } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
+import { diffPanesProblem, diffPanesToMode, type FilePaneMode } from "./filePaneMode";
 import {
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagSettingProblem,
   type RepositoryTabTagId, type TabTagKey, type TabTagStyle,
@@ -49,6 +50,7 @@ export const defaults = {
   "oxbow.diff.view": "changes" as "changes" | "full",
   /** Old and new lines one under the other, or next to each other. */
   "oxbow.diff.layout": "unified" as "unified" | "split",
+  "oxbow.diff.panes": { fileListHidden: false, diffHidden: false },
   "oxbow.diff.contextLines": 3,
   /** The Conflicts screen shows the version both sides started from beside them. */
   "oxbow.conflicts.showBase": false,
@@ -183,6 +185,7 @@ export function problemOf(key: string, value: unknown): string | null {
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);
+  if (key === "oxbow.diff.panes") return diffPanesProblem(value as Record<string, unknown>);
   if (key === "oxbow.tips.seen" && (value as unknown[]).some((id) => typeof id !== "string")) return "Expected a list of tip names";
   const rule = rules[key as PrefKey];
   if (!rule) return null;
@@ -477,8 +480,11 @@ useCustom(() => prefs.get("oxbow.keyboard.shortcuts"));
 function isDefault(key: PrefKey, value: unknown): boolean {
   const fallback = defaults[key];
   if (value === fallback) return true;
-  const empty = (v: unknown) => (Array.isArray(v) ? !v.length : !!v && typeof v === "object" && !Object.keys(v).length);
-  return empty(value) && empty(fallback);
+  if (!value || !fallback || typeof value !== "object" || typeof fallback !== "object") return false;
+  if (Array.isArray(value) || Array.isArray(fallback)) return Array.isArray(value) && Array.isArray(fallback) && !value.length && !fallback.length;
+  const keys = Object.keys(value);
+  const fallbackKeys = Object.keys(fallback);
+  return keys.length === fallbackKeys.length && fallbackKeys.every((k) => Object.hasOwn(value, k) && (value as Record<string, unknown>)[k] === (fallback as Record<string, unknown>)[k]);
 }
 
 /** Read inside an effect that loads diffs, so it loads them again when Diff & Text changes how
@@ -490,6 +496,10 @@ export function diffSettings(): string {
 /** Whether code views start on the whole file, from Diff & Text. */
 export function wholeByDefault(): boolean {
   return prefs.get("oxbow.diff.view") === "full";
+}
+
+export function filePaneMode(): FilePaneMode {
+  return diffPanesToMode(prefs.get("oxbow.diff.panes"));
 }
 
 /** Light or dark, after following the system when the setting says so. */

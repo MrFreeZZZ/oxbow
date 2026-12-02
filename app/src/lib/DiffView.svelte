@@ -244,6 +244,7 @@
     history = true,
     picker = null,
     foldable = false,
+    compactFileHeaders = false,
     loadFull,
     command,
     working = false,
@@ -279,6 +280,7 @@
     picker?: LinePicker | null;
     /** Each file folds to its header; Smart, Expanded or Collapsed in Settings › Diff & Text says which start folded. */
     foldable?: boolean;
+    compactFileHeaders?: boolean;
     /** The file's diff past the line limit in Settings, for Show Diff Anyway. */
     loadFull?: (diff: FileDiff) => Promise<FileDiff>;
     /** The `git diff` that shows a file's change, for the binary card. */
@@ -797,7 +799,7 @@
   </div>
 {/snippet}
 
-<!-- A hunk's lines, or unchanged lines opened around hunks, in blocks drawn near the screen. -->
+<!-- Diff reads replace the line objects. Keep each block's height while its line count is stable. -->
 {#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, language: ReturnType<typeof languageOf>, picking: boolean, picked: number[])}
   {#if split}
     {@const rows = rowsOf(hunk, count)}
@@ -805,7 +807,6 @@
       {@const end = Math.min(rows.length, start + BLOCK)}
       <Lazy
         lines={end - start}
-        of={hunk.lines[rows[start].left ?? rows[start].right ?? 0]}
         name={blockKey(diff, h, start)}
         force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)}
         marks={rowMarks(rows, start, end)}
@@ -826,7 +827,7 @@
   {:else}
     {#each blocks(count) as start (start)}
       {@const end = Math.min(count, start + BLOCK)}
-      <Lazy lines={end - start} of={hunk.lines[start]} name={blockKey(diff, h, start)} force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)} marks={lineMarks(hunk, start, end)}>
+      <Lazy lines={end - start} name={blockKey(diff, h, start)} force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)} marks={lineMarks(hunk, start, end)}>
         {#each hunk.lines.slice(start, end) as line, j (j)}
           {@const i = start + j}
           {@const on = picked.includes(i)}
@@ -942,7 +943,7 @@
   {@const why = isShut ? foldReason(diff) : null}
   {@const kind = isShut ? null : special(diff)}
   {@const open = workingFileAction(statusOf(diff.file.path), !working)}
-  <section class="file" class:shut={isShut} data-path={diff.file.path}>
+  <section class="file" class:shut={isShut} class:compact={compactFileHeaders} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <div class="bar" style:background={tint(color, "head")} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:--name={plate(color)}>
@@ -1146,6 +1147,9 @@
   .file.shut {
     padding-bottom: 0;
   }
+  .file.compact:not(.shut):has(+ .file.compact) {
+    padding-bottom: 0.5px;
+  }
   .file-toggle {
     align-self: stretch;
     margin-left: -6px;
@@ -1196,6 +1200,12 @@
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
   }
+  .file.compact.shut:has(+ .file.compact) > header {
+    padding-bottom: 0.5px;
+  }
+  .file.compact + .file.compact > header {
+    padding-top: 0.5px;
+  }
   .bar {
     display: flex;
     align-items: center;
@@ -1220,6 +1230,9 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .file.compact .path {
+    font-weight: 400;
   }
   .dir {
     color: var(--text2);

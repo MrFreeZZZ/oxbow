@@ -60,6 +60,14 @@
   } = $props();
 
   let list = $state<HTMLDivElement>();
+  let projectOutlineRect = $state<DOMRectReadOnly>();
+  const projectOutline = $derived.by(() => {
+    const width = projectOutlineRect?.width;
+    if (!width) return null;
+    // One stroke keeps the sides and feet aligned at fractional display scales.
+    return `M0 33 H5 C10 33 13 26 13 22 V10 A9 9 0 0 1 22 1 H${width - 22}
+      A9 9 0 0 1 ${width - 13} 10 V22 C${width - 13} 26 ${width - 10} 33 ${width - 5} 33 H${width}`;
+  });
   let focused = $state<RepoSessionId | string | null>(null);
   type Context = { x: number; y: number; anchor: HTMLButtonElement } &
     ({ tab: ShownTab } | { project: string } | { catalog: true });
@@ -311,6 +319,14 @@
         data-strip-item={tab.id} data-strip-path={tab.repo.canonicalPath} data-strip-project={project?.id}
         style:--project-color={project ? prefs.repositoryTabTagStyle(project.color).color : undefined}
         style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
+        {#if project && selected && !offsets}
+          <svg class="project-outline" aria-hidden="true" bind:contentRect={projectOutlineRect}>
+            {#if projectOutline}
+              <path d={`${projectOutline} V34 H0Z`} fill="var(--win)" />
+              <path d={projectOutline} fill="none" stroke="var(--project-color)" stroke-width="var(--project-stroke)" />
+            {/if}
+          </svg>
+        {/if}
         <button class="tab-button" aria-current={selected} aria-controls={`repo-panel-${tab.id}`}
           aria-keyshortcuts={shownTabs.length > 1 && number < 9 ? `${mac ? "Meta" : "Control"}+${number + 1}` : undefined}
           tabindex={tab.id === (focused ?? shownId) ? 0 : -1} data-tab-id={tab.id} title={tab.repo.path}
@@ -480,9 +496,9 @@
     border-end-start-radius: 1px;
   }
   .group-end:has(+ .item) .project-line { right: var(--tab-overlap); }
-  .item.selected .project-line {
+  .item.selected:not(.dragging) .project-line { display: none; }
+  .item.dragging .project-line {
     inset-inline-end: 0;
-    /* Join the outline at both feet and leave the active tab open to the toolbar. */
     mask-image: linear-gradient(to right, #000 6px, transparent 6px calc(100% - 6px), #000 calc(100% - 6px));
   }
   .project.project-dragging, .item.project-dragging { z-index: 4; }
@@ -554,17 +570,18 @@
       radial-gradient(circle at 100% 0, transparent calc(var(--tab-foot) - .5px), var(--win) var(--tab-foot)) right / var(--tab-foot) 100% no-repeat;
     pointer-events: none;
   }
-  .item.selected[data-strip-project]::before {
+  .item.dragging[data-strip-project]::before {
     border: var(--project-stroke) solid var(--project-color);
     border-bottom: 0;
   }
-  .item.selected[data-strip-project]::after {
-    --foot-colors: transparent calc(var(--tab-foot) - .5px), var(--project-color) var(--tab-foot),
-      var(--project-color) calc(var(--tab-foot) + var(--project-stroke) - .5px), var(--win) calc(var(--tab-foot) + var(--project-stroke));
-    --foot-width: calc(var(--tab-foot) + var(--project-stroke));
-    background:
-      radial-gradient(circle at 0 0, var(--foot-colors)) left / var(--foot-width) 100% no-repeat,
-      radial-gradient(circle at 100% 0, var(--foot-colors)) right / var(--foot-width) 100% no-repeat;
+  .item.selected[data-strip-project]:not(.dragging)::before,
+  .item.selected[data-strip-project]:not(.dragging)::after { content: none; }
+  .project-outline {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
   }
   .item:not(.selected)::before {
     content: "";

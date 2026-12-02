@@ -51,7 +51,7 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 
 **Follow the history.** The trunk of the graph is the production branch: `main` or `master`, unless you choose another in **Settings → This Repository → Branches**. The checked-out branch takes the left column down to the commit it forked from, and the trunk stays on the left when that branch is the one checked out. Every other branch keeps its own column and a stable color for as long as its line runs. Yellow is reserved for tags. A thin outer ring in the color of the commit's line marks a merge or a branch point. A commit that is both also has a small light center. Dashed lines show commits the remote does not have yet, with a thin hollow dot for ordinary commits. Compare branches and commits, search history and changed code, and open a file's history or blame. Browse the files at a commit. Back and Forward return you to the same place in History.
 
-**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit instead of adding a new one. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the folder. Before a commit, Oxbow checks staged lines for secrets unless you turn that off, and runs any checks this repository has set. Diffs sit side by side or in one column, file headers show line endings when they can be read, and selected code copies in one click.
+**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit instead of adding a new one. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the folder. Before a commit, Oxbow checks staged lines for secrets unless you turn that off, and runs any checks this repository has set. Diffs sit side by side or in one column, file headers show line endings when they can be read, and selected code copies in one click. Hide the file list or the diff from the panel header, and Oxbow remembers that layout across tabs and restarts; when the diff fills Uncommitted changes, the commit form folds into a single **Commit…** row until you open it.
 
 **Step back.** A confirmation for a risky action explains the effect and shows the exact Git command. The Console and Activity show what ran. The Operation Log records supported local actions and can undo them, including commits, rebases, merges, deleted branches, dropped stashes, hard resets and discards. Lost commits and the other ways back are described below.
 
@@ -132,7 +132,7 @@ for releases. Merge a validated `preview`, `release/*` or `hotfix/*` branch thro
 request. Run `git fetch origin` and check out the merged commit. Use
 `node scripts/release.mjs prepare planned` or `node scripts/release.mjs prepare hotfix`
 to calculate the next `vYYYY.N.P` tag from the latest
-published Release, then tag the commit. The published Latest, `v0.1.750`, is the last `v0.1.N`
+published Release, then tag the commit. The published Latest is `v2026.9.0`; `v0.1.750` was the last `v0.1.N`
 release and counts as `2026.8.0`. Urgent `hotfix/*` branches start from `main`; merge
 their fixes back into `preview` as well. Keep release merges as merge commits so both
 long-lived branches retain their shared history. Release notes and the changelog require
@@ -144,7 +144,7 @@ A `vYYYY.N.P` tag runs a separate release workflow that checks the tagged commit
 
 ## Build from source
 
-You need Rust 1.100.0 (pinned in `rust-toolchain.toml`), Node.js 26.13.1 or newer, npm 12.2.3 or newer, a system `git` and the
+You need Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 26.13.1 or newer, npm 12.2.3 or newer, a system `git` and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
 
 ```sh
