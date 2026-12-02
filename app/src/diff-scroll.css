@@ -37,8 +37,33 @@
   position: sticky;
   top: 0;
   height: 0;
+  flex-shrink: 0;
   margin-left: calc(-1 * var(--diff-rail-inset));
   z-index: 2;
+}
+.diff-rail[hidden],
+.diff-top[hidden] {
+  display: none;
+}
+.diff-top {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px 0 10px;
+  border-radius: var(--radius-m);
+  background: var(--sheet);
+  border: 0.5px solid var(--glass-border);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  color: var(--icon);
+  font-family: var(--font);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.diff-top span {
+  color: var(--text);
 }
 .diff-rail {
   position: absolute;

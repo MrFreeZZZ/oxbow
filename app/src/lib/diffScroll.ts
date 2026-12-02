@@ -22,6 +22,48 @@ export function changePreview(hunk: Hunk): string {
   })));
 }
 
+export const DIFF_TOP_THRESHOLD = 132;
+export const DIFF_TOP_HEIGHT = 32;
+export const DIFF_TOP_MARGIN = 16;
+
+export function shouldShowDiffTop(scrollTop: number): boolean {
+  return scrollTop > DIFF_TOP_THRESHOLD;
+}
+
+export function diffTopPlacement(clientHeight: number, paddingRight: number): { top: number; right: number } {
+  return {
+    top: Math.max(8, clientHeight - DIFF_TOP_MARGIN - DIFF_TOP_HEIGHT),
+    right: Math.max(0, DIFF_TOP_MARGIN - paddingRight),
+  };
+}
+
+export function diffTopBehavior(reducedMotion: boolean): ScrollBehavior {
+  return reducedMotion ? "instant" : "smooth";
+}
+
+function createDiffTopButton(): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "top diff-top";
+  button.setAttribute("aria-label", "Go to the top of the diff");
+  button.title = "Go to the Top of the Diff";
+  button.hidden = true;
+
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M8 13V3.5M3.5 8 8 3.5 12.5 8");
+  svg.append(path);
+
+  const label = document.createElement("span");
+  label.textContent = "Top";
+  button.append(svg, label);
+  return button;
+}
+
 /** One navigation rail for the entire scrolling diff, including lazy blocks in every file. */
 export function diffScroll(root: HTMLElement, color: number) {
   root.classList.add("diff-scroll", "thin-scroll");
@@ -31,7 +73,8 @@ export function diffScroll(root: HTMLElement, color: number) {
   rail.className = "diff-rail";
   rail.style.setProperty("--diff-rail-color", lane(color));
   rail.setAttribute("aria-label", "Changes in this diff");
-  anchor.append(rail);
+  const topButton = createDiffTopButton();
+  anchor.append(rail, topButton);
   root.prepend(anchor);
 
   type Mark = { element: HTMLElement; button: HTMLButtonElement; top: number; bottom: number; inset: number };
@@ -42,6 +85,8 @@ export function diffScroll(root: HTMLElement, color: number) {
   let hovered: Mark | null = null;
   let escaped = false;
   let dismissTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollingToTop = false;
+  let topSettleTimer: ReturnType<typeof setTimeout> | undefined;
   const preview = document.createElement("div");
   preview.className = "diff-preview";
   preview.id = `diff-preview-${crypto.randomUUID()}`;
@@ -103,7 +148,45 @@ export function diffScroll(root: HTMLElement, color: number) {
     if (!frame) frame = requestAnimationFrame(update);
   }
 
+  function clearScrollingToTop() {
+    scrollingToTop = false;
+    clearTimeout(topSettleTimer);
+    topSettleTimer = undefined;
+    delete root.dataset.scrollingToTop;
+  }
+
+  function toTop() {
+    hidePreview();
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior = diffTopBehavior(reduced);
+    if (behavior === "smooth") {
+      clearScrollingToTop();
+      scrollingToTop = true;
+      root.dataset.scrollingToTop = "1";
+      topSettleTimer = setTimeout(clearScrollingToTop, 1200);
+    } else {
+      clearScrollingToTop();
+    }
+    root.scrollTo({ top: 0, behavior });
+  }
+
+  function positionTop() {
+    const paddingRight = parseFloat(getComputedStyle(root).paddingRight) || 0;
+    const { top, right } = diffTopPlacement(root.clientHeight, paddingRight);
+    topButton.style.top = `${top}px`;
+    topButton.style.right = `${right}px`;
+  }
+
+  function syncTop() {
+    if (root.scrollTop <= 0) clearScrollingToTop();
+    const showTop = shouldShowDiffTop(root.scrollTop);
+    topButton.hidden = !showTop;
+    rail.hidden = marks.length === 0;
+    anchor.hidden = marks.length === 0 && !showTop;
+  }
+
   function jump(mark: Mark) {
+    clearScrollingToTop();
     // Read the position afresh: mounting a lazy block can correct its estimated height.
     const top = mark.element.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
     root.scrollTo({ top: Math.max(0, top - mark.inset), behavior: "instant" });
@@ -156,7 +239,8 @@ export function diffScroll(root: HTMLElement, color: number) {
     focused = Math.min(focused, Math.max(0, marks.length - 1));
     marks.forEach((mark, i) => (mark.button.tabIndex = i === focused ? 0 : -1));
     if (hovered && !marks.includes(hovered)) hidePreview();
-    anchor.hidden = marks.length === 0;
+    rail.hidden = marks.length === 0;
+    positionTop();
     rail.style.maxHeight = `${Math.max(0, root.clientHeight - 16)}px`;
     rail.style.top = `${Math.max(8, (root.clientHeight - rail.offsetHeight) / 2)}px`;
   }
@@ -167,6 +251,7 @@ export function diffScroll(root: HTMLElement, color: number) {
       dirty = false;
       measure();
     }
+    syncTop();
     let first: Mark | undefined;
     for (const mark of marks) {
       const visible = mark.bottom > root.scrollTop + mark.inset && mark.top < root.scrollTop + root.clientHeight;
@@ -201,8 +286,17 @@ export function diffScroll(root: HTMLElement, color: number) {
     if (records.some(record => !anchor.contains(record.target))) schedule(true);
   });
   changed.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-diff-change", "data-diff-preview"] });
-  const onScroll = () => { hidePreview(); schedule(); };
+  const onScroll = () => {
+    if (scrollingToTop && root.scrollTop <= 0) clearScrollingToTop();
+    hidePreview();
+    schedule();
+  };
   const onResize = () => { hidePreview(); schedule(true); };
+  const onInterrupt = (event: Event) => {
+    if (!scrollingToTop) return;
+    if (event.target instanceof Node && topButton.contains(event.target)) return;
+    clearScrollingToTop();
+  };
   const onEscape = (event: KeyboardEvent) => {
     if (root.closest("[inert]")) return;
     if (!hovered || event.key !== "Escape" || document.querySelector('[role="menu"]:not([inert] *)')) return;
@@ -221,12 +315,17 @@ export function diffScroll(root: HTMLElement, color: number) {
     const mark = marks.find(item => item.button === button);
     if (mark) showPreview(mark);
   });
+  topButton.addEventListener("click", toTop);
   preview.addEventListener("pointerenter", () => clearTimeout(dismissTimer));
   preview.addEventListener("pointerleave", dismissSoon);
   rail.addEventListener("scroll", hidePreview, { passive: true });
   window.addEventListener("resize", onResize);
   document.addEventListener("keydown", onEscape, true);
   root.addEventListener("scroll", onScroll, { passive: true });
+  root.addEventListener("wheel", onInterrupt, { passive: true });
+  root.addEventListener("touchstart", onInterrupt, { passive: true });
+  root.addEventListener("pointerdown", onInterrupt);
+  root.addEventListener("keydown", onInterrupt);
   rail.addEventListener("keydown", onKey);
   schedule(true);
   return {
@@ -235,10 +334,16 @@ export function diffScroll(root: HTMLElement, color: number) {
     },
     destroy() {
       hidePreview();
+      clearScrollingToTop();
       cancelAnimationFrame(frame);
       changed.disconnect();
       resized.disconnect();
+      topButton.removeEventListener("click", toTop);
       root.removeEventListener("scroll", onScroll);
+      root.removeEventListener("wheel", onInterrupt);
+      root.removeEventListener("touchstart", onInterrupt);
+      root.removeEventListener("pointerdown", onInterrupt);
+      root.removeEventListener("keydown", onInterrupt);
       window.removeEventListener("resize", onResize);
       document.removeEventListener("keydown", onEscape, true);
       rail.removeEventListener("keydown", onKey);
