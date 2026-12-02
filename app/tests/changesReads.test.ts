@@ -189,3 +189,44 @@ test("working diff sections use the same snapshot and separate read lanes", asyn
   assert.deepEqual(fresh.diffs, []);
   assert.equal(index.diffsOf.side, "staged");
 });
+
+test("working diff sections keep previous diffs while reloading and clear on show(null) or stop", async () => {
+  const { state, section, reads, pages } = setup();
+  const load1 = state.load({ ...tree(""), unstaged: [{ path: "a.txt" }] }, 1);
+  reads[0].resolve(null);
+  await load1;
+
+  const edits = section("unstaged");
+  const diff = (path: string, tag: string) => ({ file: { path }, tag });
+  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt"] }, false, "", {}, () => "");
+  pages[0].reply.resolve({ diffs: [diff("a.txt", "v1")], files: 1, next: null });
+  await turn();
+  assert.deepEqual(edits.diffs, [diff("a.txt", "v1")]);
+  assert.deepEqual(edits.diffsOf, { kind: "files", side: "unstaged", paths: ["a.txt"] });
+
+  const load2 = state.load({ ...tree(""), unstaged: [{ path: "a.txt" }, { path: "b.txt" }] }, 2);
+  reads[1].resolve(null);
+  await load2;
+
+  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt", "b.txt"] }, false, "", {}, () => "");
+  // While the new snapshot page is pending, previous diffs remain visible.
+  assert.deepEqual(edits.diffs, [diff("a.txt", "v1")]);
+  assert.deepEqual(edits.diffsOf, { kind: "files", side: "unstaged", paths: ["a.txt"] });
+
+  pages[1].reply.resolve({ diffs: [diff("a.txt", "v2"), diff("b.txt", "v2")], files: 2, next: null });
+  await turn();
+  assert.deepEqual(edits.diffs, [diff("a.txt", "v2"), diff("b.txt", "v2")]);
+  assert.deepEqual(edits.diffsOf, { kind: "files", side: "unstaged", paths: ["a.txt", "b.txt"] });
+
+  edits.show(null, false, "", {}, () => "");
+  assert.deepEqual(edits.diffs, []);
+  assert.equal(edits.diffsOf, null);
+
+  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt"] }, false, "", {}, () => "");
+  pages[2].reply.resolve({ diffs: [diff("a.txt", "v3")], files: 1, next: null });
+  await turn();
+  assert.deepEqual(edits.diffs, [diff("a.txt", "v3")]);
+  edits.stop();
+  assert.deepEqual(edits.diffs, []);
+  assert.equal(edits.diffsOf, null);
+});

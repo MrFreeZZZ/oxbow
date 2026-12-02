@@ -150,7 +150,7 @@ export class ChangesReads {
     this.pending = 0;
     this.#loadingMore = false;
     this.diffError = null;
-    if (this.sectionOf) {
+    if (this.sectionOf && !ask) {
       this.diffs = [];
       this.diffsOf = null;
     }

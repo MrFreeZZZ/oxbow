@@ -273,9 +273,14 @@
     const current = id;
     const path = diffTab;
     const wholeFile = whole;
+    const mode = paneMode;
     diffSettings();
     untrack(() => {
       error = null;
+      if (mode === "files") {
+        diffRequest++;
+        return;
+      }
       loadDiffs(current, path, wholeFile);
     });
   });
@@ -290,7 +295,7 @@
       const again = !!detail?.shallowEnd || error !== null;
       if (!again && !diffs.some((d) => d.submodule) && !summary?.diffs.some((d) => d.submodule)) return;
       if (again) loadDetail(id);
-      loadDiffs(id, diffTab, whole, true);
+      if (paneMode !== "files") loadDiffs(id, diffTab, whole, true);
     });
   });
 
@@ -676,6 +681,7 @@
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
   }
   @container commit-panel (width < 900px) {

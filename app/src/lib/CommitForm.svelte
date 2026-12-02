@@ -5,6 +5,7 @@
   import { useRepoScope } from "./repoScope";
   import { tick } from "svelte";
   import { commitRecovery } from "./changes";
+  import { commitFooterText } from "./changesView";
   import type { Draft } from "./commitDrafts.svelte";
   import { type Part } from "./confirm.svelte";
   import { lane, plate, tint } from "./format";
@@ -321,7 +322,7 @@
 
 {#if compact && !expanded}
   <div class="commit-footer">
-    <span>{staged.length ? `${staged.length.toLocaleString()} staged ${staged.length === 1 ? "file" : "files"}` : "Nothing staged yet"}</span>
+    <span class="footer-status">{commitFooterText({ staged: staged.length, amend: draft.amend, amendedCount, changelist: target ? { name: target.name, files: targetFiles.length } : null })}</span>
     <button class="button small primary" bind:this={footerButton} aria-expanded="false" onclick={() => openForm()}>Commit…</button>
   </div>
 {:else}
@@ -413,6 +414,12 @@
     border-top: 1px solid var(--sep);
     color: var(--text2);
     font-size: var(--text-small);
+  }
+  .footer-status {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* The commit, as a card in the branch color, as «this commit» is in a commit's chain. */
   .commit {

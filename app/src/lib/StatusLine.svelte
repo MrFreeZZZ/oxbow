@@ -53,7 +53,7 @@
   } = $props();
 
   let open = $state(false);
-  let trigger: HTMLButtonElement;
+  let trigger: HTMLButtonElement | undefined;
   // The relative times move on while the window stays open.
   let now = $state(Date.now() / 1000);
   $effect(() => {
@@ -134,7 +134,7 @@
 
   function close() {
     open = false;
-    trigger.focus();
+    trigger?.focus();
   }
 
   /** Close the card, then act. */

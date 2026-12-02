@@ -270,7 +270,7 @@
   {#if lastOpen}
     <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
   {:else if !shown}
-    <p class="nothing">No uncommitted changes.</p>
+    {#if !embedded}<p class="nothing">No uncommitted changes.</p>{/if}
   {:else if shown.kind === "all" && !sideFiles.length && !needle}
     <!-- Nothing left on this side: a short line with the way on, not a big empty screen. -->
     <div class="done-strip">

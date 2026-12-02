@@ -15,6 +15,23 @@ export function worktreeCountParts({ files, staged, unstaged, untracked, conflic
   return parts;
 }
 
+export interface CommitFooterState {
+  staged: number;
+  amend: boolean;
+  amendedCount: number;
+  changelist: { name: string; files: number } | null;
+}
+
+export function commitFooterText({ staged, amend, amendedCount, changelist }: CommitFooterState): string {
+  const count = (n: number) => `${n.toLocaleString()} ${n === 1 ? "file" : "files"}`;
+  if (amend) {
+    if (changelist) return `Amending · ${changelist.name} (${count(changelist.files)})`;
+    return staged ? `Amending · ${count(amendedCount)}` : "Amending · Message only";
+  }
+  if (changelist) return changelist.files ? `${changelist.name} · ${count(changelist.files)}` : `“${changelist.name}” has no changes`;
+  return staged ? `${staged.toLocaleString()} staged ${staged === 1 ? "file" : "files"}` : "Nothing staged yet";
+}
+
 /** One file on one side of the staging area, several files of one list selected together, or
  *  every file of a side: the unstaged edits, the new files git does not track yet (`untracked`),
  *  or the next commit. `list`: of the unstaged ones, the changelist they are in. */

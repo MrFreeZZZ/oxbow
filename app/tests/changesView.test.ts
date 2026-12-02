@@ -1,4 +1,4 @@
-import { countedFile, firstShown, keepShown, lineCounts, nextAfter, pickRange, stepShown, worktreeCountParts, type Lists, type Shown } from "../src/lib/changesView.ts";
+import { countedFile, commitFooterText, firstShown, keepShown, lineCounts, nextAfter, pickRange, stepShown, worktreeCountParts, type Lists, type Shown } from "../src/lib/changesView.ts";
 import type { FileChange } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
@@ -8,9 +8,29 @@ const lists = (unstaged: FileChange[], staged: FileChange[] = [], conflicted: Fi
 const text = (counts: Parameters<typeof worktreeCountParts>[0]) => worktreeCountParts(counts).map((part) => part.text);
 assert.deepEqual(text({ files: 2, staged: 0, unstaged: 2, untracked: 0, conflicted: 0 }), ["2 files", "0 staged", "2 unstaged"]);
 assert.deepEqual(text({ files: 1, staged: 1, unstaged: 1, untracked: 0, conflicted: 0 }), ["1 file", "1 staged", "1 unstaged"]);
-assert.deepEqual(text({ files: 3, staged: 0, unstaged: 0, untracked: 1, conflicted: 1, listed: 1, lists: 1 }),
-  ["3 files", "1 conflicted", "0 staged", "0 unstaged", "1 in a changelist", "1 untracked"]);
+assert.deepEqual(
+  worktreeCountParts({ files: 3, staged: 0, unstaged: 0, untracked: 1, conflicted: 1, listed: 1, lists: 1 }),
+  [
+    { text: "3 files" },
+    { text: "1 conflicted", warn: true },
+    { text: "0 staged" },
+    { text: "0 unstaged" },
+    { text: "1 in a changelist" },
+    { text: "1 untracked" },
+  ],
+);
+assert.deepEqual(text({ files: 4, staged: 1, unstaged: 1, untracked: 0, conflicted: 0, listed: 2, lists: 2 }),
+  ["4 files", "1 staged", "1 unstaged", "2 in 2 changelists"]);
 assert.deepEqual(text({ files: 0, staged: 0, unstaged: 0, untracked: 0, conflicted: 0 }), ["No changes"]);
+
+assert.equal(commitFooterText({ staged: 0, amend: false, amendedCount: 0, changelist: null }), "Nothing staged yet");
+assert.equal(commitFooterText({ staged: 1, amend: false, amendedCount: 0, changelist: null }), "1 staged file");
+assert.equal(commitFooterText({ staged: 3, amend: false, amendedCount: 0, changelist: null }), "3 staged files");
+assert.equal(commitFooterText({ staged: 0, amend: true, amendedCount: 2, changelist: null }), "Amending · Message only");
+assert.equal(commitFooterText({ staged: 1, amend: true, amendedCount: 3, changelist: null }), "Amending · 3 files");
+assert.equal(commitFooterText({ staged: 0, amend: true, amendedCount: 2, changelist: { name: "WIP", files: 2 } }), "Amending · WIP (2 files)");
+assert.equal(commitFooterText({ staged: 0, amend: false, amendedCount: 0, changelist: { name: "WIP", files: 1 } }), "WIP · 1 file");
+assert.equal(commitFooterText({ staged: 2, amend: false, amendedCount: 0, changelist: { name: "Empty", files: 0 } }), "“Empty” has no changes");
 
 // Changes opens on the edits, else the next commit, else the first new file.
 assert.deepEqual(firstShown(lists([file("a")], [file("b")])), { kind: "all", side: "unstaged" });

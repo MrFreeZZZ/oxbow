@@ -8,7 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BRANCH_PALETTES, branchPaletteById, branchVariables, type BranchPaletteId } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
-import type { FilePaneMode } from "./filePaneMode";
+import { diffPanesProblem, diffPanesToMode, type FilePaneMode } from "./filePaneMode";
 import {
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagSettingProblem,
   type RepositoryTabTagId, type TabTagKey, type TabTagStyle,
@@ -185,11 +185,7 @@ export function problemOf(key: string, value: unknown): string | null {
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);
-  if (key === "oxbow.diff.panes") {
-    const { fileListHidden, diffHidden } = value as Record<string, unknown>;
-    if (typeof fileListHidden !== "boolean" || typeof diffHidden !== "boolean") return "Expected true or false for fileListHidden and diffHidden";
-    if (fileListHidden && diffHidden) return "Keep the file list or diff visible";
-  }
+  if (key === "oxbow.diff.panes") return diffPanesProblem(value as Record<string, unknown>);
   if (key === "oxbow.tips.seen" && (value as unknown[]).some((id) => typeof id !== "string")) return "Expected a list of tip names";
   const rule = rules[key as PrefKey];
   if (!rule) return null;
@@ -484,8 +480,11 @@ useCustom(() => prefs.get("oxbow.keyboard.shortcuts"));
 function isDefault(key: PrefKey, value: unknown): boolean {
   const fallback = defaults[key];
   if (value === fallback) return true;
-  const empty = (v: unknown) => (Array.isArray(v) ? !v.length : !!v && typeof v === "object" && !Object.keys(v).length);
-  return empty(value) && empty(fallback);
+  if (!value || !fallback || typeof value !== "object" || typeof fallback !== "object") return false;
+  if (Array.isArray(value) || Array.isArray(fallback)) return Array.isArray(value) && Array.isArray(fallback) && !value.length && !fallback.length;
+  const keys = Object.keys(value);
+  const fallbackKeys = Object.keys(fallback);
+  return keys.length === fallbackKeys.length && fallbackKeys.every((k) => Object.hasOwn(value, k) && (value as Record<string, unknown>)[k] === (fallback as Record<string, unknown>)[k]);
 }
 
 /** Read inside an effect that loads diffs, so it loads them again when Diff & Text changes how
@@ -500,8 +499,7 @@ export function wholeByDefault(): boolean {
 }
 
 export function filePaneMode(): FilePaneMode {
-  const { fileListHidden, diffHidden } = prefs.get("oxbow.diff.panes");
-  return fileListHidden ? "diff" : diffHidden ? "files" : "both";
+  return diffPanesToMode(prefs.get("oxbow.diff.panes"));
 }
 
 /** Light or dark, after following the system when the setting says so. */

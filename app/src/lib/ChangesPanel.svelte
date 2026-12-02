@@ -81,7 +81,7 @@
     /** The History status line usually carries the counts. */
     showSummary?: boolean;
     onCounts?: (reading: number, counts: WorktreeCounts) => void;
-    searchNote: Snippet;
+    searchNote?: Snippet;
     /** Called after an action changed the repository. */
     onChanged: () => void;
     /** Opens the Conflicts screen. */
@@ -1068,7 +1068,7 @@
     </div>
     <div class="head-chain"><CommitChain {row} childIds={[]} {lookup} {onSelect} /></div>
   </div>
-  {@render searchNote()}
+  {@render searchNote?.()}
 
   <div class="body" class:stacked class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}>
     <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
