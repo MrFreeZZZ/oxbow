@@ -954,7 +954,13 @@
   <section class="file" class:shut={isShut} class:compact={compactFileHeaders} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
-      <div class="bar" style:background={tint(color, "head")} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:--name={plate(color)}>
+      <div
+        class="bar"
+        style:background={tint(color, "head")}
+        style:border-color={`color-mix(in srgb, ${lane(color)} 44%, transparent)`}
+        style:--lane={lane(color)}
+        style:--name={plate(color)}
+      >
         {#if foldable}
           <button
             class="file-toggle"
@@ -1167,8 +1173,8 @@
   .file.compact:not(.shut):not(:has(+ .file.compact)) {
     padding-bottom: var(--diff-last-file-bottom, var(--space-4));
   }
-  .file.compact:has(+ .file.compact) > :global(:last-child:not(header)) {
-    margin-bottom: 1px;
+  .file.compact:not(.shut):has(+ .file.compact) {
+    margin-bottom: 14px;
   }
   .file-toggle {
     align-self: stretch;
@@ -1223,6 +1229,9 @@
   .file.compact > header {
     padding: 0 0 1px;
   }
+  .file.compact:not(.shut) > header {
+    padding: 0 0 3px;
+  }
   .file.compact > header + .banner {
     margin-top: 0;
   }
@@ -1243,10 +1252,15 @@
     align-items: center;
     gap: 8px;
     height: var(--diff-header-height);
-    padding: 0 var(--space-1) 0 var(--space-3);
+    padding: 0 var(--space-1) 0 14px;
     border: 1px solid transparent;
     border-radius: var(--radius-m);
+    box-shadow: inset 3px 0 0 var(--lane);
+    transition: box-shadow 120ms ease;
     font-size: var(--text-small);
+  }
+  .file:global([data-stuck]) > header .bar {
+    box-shadow: inset 3px 0 0 var(--lane), var(--diff-sticky-shadow);
   }
   .bar:has(> .file-toggle:hover) {
     background-image: linear-gradient(var(--hover-wash), var(--hover-wash));

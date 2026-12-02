@@ -41,6 +41,10 @@ export function diffTopBehavior(reducedMotion: boolean): ScrollBehavior {
   return reducedMotion ? "instant" : "smooth";
 }
 
+export function isFileHeaderStuck(scrollTop: number, top: number, bottom: number, headerHeight: number): boolean {
+  return headerHeight > 0 && scrollTop > top + 1 && scrollTop + headerHeight < bottom;
+}
+
 function createDiffTopButton(): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
@@ -78,7 +82,9 @@ export function diffScroll(root: HTMLElement, color: number) {
   root.prepend(anchor);
 
   type Mark = { element: HTMLElement; button: HTMLButtonElement; top: number; bottom: number; inset: number };
+  type FileRange = { element: HTMLElement; top: number; bottom: number; headerHeight: number };
   let marks: Mark[] = [];
+  let files: FileRange[] = [];
   let frame = 0;
   let dirty = true;
   let focused = 0;
@@ -185,6 +191,14 @@ export function diffScroll(root: HTMLElement, color: number) {
     anchor.hidden = marks.length === 0 && !showTop;
   }
 
+  function syncStuck() {
+    for (const file of files) {
+      const stuck = isFileHeaderStuck(root.scrollTop, file.top, file.bottom, file.headerHeight);
+      if (stuck) file.element.dataset.stuck = "";
+      else delete file.element.dataset.stuck;
+    }
+  }
+
   function jump(mark: Mark) {
     clearScrollingToTop();
     // Read the position afresh: mounting a lazy block can correct its estimated height.
@@ -197,9 +211,25 @@ export function diffScroll(root: HTMLElement, color: number) {
   resized.observe(root);
   function measure() {
     const elements = [...root.querySelectorAll<HTMLElement>("[data-diff-change]")];
+    const fileElements = [...root.querySelectorAll<HTMLElement>("section.file")];
     const old = new Map(marks.map(mark => [mark.element, mark]));
     const view = root.getBoundingClientRect();
-    const nextObserved = new Set<Element>([...elements, ...root.querySelectorAll("section.file")]);
+    const nextObserved = new Set<Element>([...elements, ...fileElements]);
+    for (const oldFile of files) {
+      if (!nextObserved.has(oldFile.element)) delete oldFile.element.dataset.stuck;
+    }
+    files = [];
+    for (const file of fileElements) {
+      if (file.classList.contains("shut")) {
+        delete file.dataset.stuck;
+        continue;
+      }
+      const box = file.getBoundingClientRect();
+      const top = box.top - view.top + root.scrollTop;
+      const bottom = top + box.height;
+      const headerHeight = file.querySelector("header")?.getBoundingClientRect().height ?? 0;
+      files.push({ element: file, top, bottom, headerHeight });
+    }
     for (const element of observed) if (!nextObserved.has(element)) resized.unobserve(element);
     for (const element of nextObserved) if (!observed.has(element)) resized.observe(element);
     observed.clear();
@@ -252,6 +282,7 @@ export function diffScroll(root: HTMLElement, color: number) {
       measure();
     }
     syncTop();
+    syncStuck();
     let first: Mark | undefined;
     for (const mark of marks) {
       const visible = mark.bottom > root.scrollTop + mark.inset && mark.top < root.scrollTop + root.clientHeight;
@@ -347,6 +378,8 @@ export function diffScroll(root: HTMLElement, color: number) {
       window.removeEventListener("resize", onResize);
       document.removeEventListener("keydown", onEscape, true);
       rail.removeEventListener("keydown", onKey);
+      for (const file of files) delete file.element.dataset.stuck;
+      files = [];
       anchor.remove();
       root.classList.remove("diff-scroll", "thin-scroll");
     },

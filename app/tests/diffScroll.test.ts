@@ -5,6 +5,7 @@ import {
   diffTopBehavior,
   diffTopPlacement,
   dismissPreviewOnEscape,
+  isFileHeaderStuck,
   shouldShowDiffTop,
 } from "../src/lib/diffScroll.ts";
 
@@ -50,4 +51,16 @@ test("diff Top placement keeps a 16 px margin from the right and bottom edges", 
 test("diff Top scroll behavior respects reduced motion", () => {
   assert.equal(diffTopBehavior(false), "smooth");
   assert.equal(diffTopBehavior(true), "instant");
+});
+
+test("isFileHeaderStuck tracks when an expanded file header is pinned inside its range", () => {
+  assert.equal(isFileHeaderStuck(0, 100, 500, 37), false);
+  assert.equal(isFileHeaderStuck(100, 100, 500, 37), false);
+  assert.equal(isFileHeaderStuck(101, 100, 500, 37), false);
+  assert.equal(isFileHeaderStuck(102, 100, 500, 37), true);
+  assert.equal(isFileHeaderStuck(462, 100, 500, 37), true);
+  assert.equal(isFileHeaderStuck(463, 100, 500, 37), false);
+  assert.equal(isFileHeaderStuck(520, 100, 500, 37), false);
+  assert.equal(isFileHeaderStuck(120, 100, 500, 0), false);
+  assert.equal(isFileHeaderStuck(105, 100, 135, 35), false);
 });

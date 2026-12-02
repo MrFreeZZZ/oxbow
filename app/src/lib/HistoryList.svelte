@@ -495,7 +495,7 @@
           style:top="{PAD_TOP + index * ROW}px"
           style:padding-left="{textStart(row)}px"
           class:picked
-          style:--flash={tint(row.graph.color)}
+          style:--flash={tint(row.graph.color, "head")}
           style:--ring={lane(row.graph.color)}
           onclick={(e) => {
             viewport?.focus({ preventScroll: true });

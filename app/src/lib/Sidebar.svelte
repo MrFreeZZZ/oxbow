@@ -799,7 +799,7 @@
         class:branch-selected={focused === "HEAD"}
         class:menu-open={menu?.ref === "HEAD"}
         style:--ring={lane(color)}
-        style:background={focused === "HEAD" ? tint(color) : undefined}
+        style:background={focused === "HEAD" ? tint(color, "head") : undefined}
         onclick={() => onPick(detached.id)}
         oncontextmenu={(e) => detachedMenu(e, detached)}
       >
@@ -816,7 +816,7 @@
         class:branch-selected={focused === b.ref.name}
         class:menu-open={menu?.ref === b.ref.name || lens.pointedRef === b.ref.name}
         style:--ring={lane(b.color)}
-        style:background={focused === b.ref.name || lens.pointedRef === b.ref.name ? tint(b.color) : undefined}
+        style:background={focused === b.ref.name || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
         title={b.ref.name}
         aria-label={branchAccessibleName({
           name: b.ref.name,
@@ -1012,7 +1012,7 @@
               data-ref={rb.ref.name}
               class:menu-open={menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name}
               style:--ring={lane(rb.color)}
-              style:background={focused === rb.ref.name || lens.pointedRef === rb.ref.name ? tint(rb.color) : undefined}
+              style:background={focused === rb.ref.name || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
               title="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
               onclick={() => focus(rb.ref)}
               oncontextmenu={(e) => remoteMenu(e, rb.ref, rb.author)}

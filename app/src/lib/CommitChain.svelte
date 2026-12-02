@@ -49,7 +49,7 @@
           {@const worktree = blocks[i].kind === "worktree" || (current && !!row.worktree)}
           <path
             d={shape.path}
-            style:fill={current ? tint(color) : "var(--field)"}
+            style:fill={current ? tint(color, "head") : "var(--field)"}
             style:stroke={current || worktree ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"}
             stroke-dasharray={worktree ? "3 3" : undefined}
           />

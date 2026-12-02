@@ -84,8 +84,9 @@
   --tint-soft: 10%;
   --tint-label: 12%;
   --tint-bar: 16%;
-  /* A file's header bar over its diff: a whisper of the branch color, half of a banner's. */
-  --tint-head: 8%;
+  /* File headers, header branch badges, the current chain block, and selected rows share this branch tint. */
+  --tint-head: 16%;
+  --diff-sticky-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
 
   --dim: rgba(0, 0, 0, 0.16);
   --sheet: rgba(252, 252, 253, 0.98);
@@ -249,7 +250,8 @@
   --tint-soft: 19%;
   --tint-label: 18%;
   --tint-bar: 15%;
-  --tint-head: 8%;
+  --tint-head: 15%;
+  --diff-sticky-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
 
   --dim: rgba(0, 0, 0, 0.35);
   --sheet: rgba(44, 44, 48, 0.98);
