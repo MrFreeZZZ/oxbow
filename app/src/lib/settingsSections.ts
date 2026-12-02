@@ -298,6 +298,9 @@ export const diffSection: Section = {
         prefRow("oxbow.diff.ignoreWhitespace", "Ignore whitespace changes", "switch", {
           sub: "In commits and stashes. Changes stays exact, so staging matches what you see",
         }),
+        prefRow("oxbow.diff.boldFileNames", "Bold file names", "switch", {
+          sub: "In diff file headers; folder paths stay regular",
+        }),
       ],
     },
     {

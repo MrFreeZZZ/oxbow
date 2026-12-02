@@ -607,6 +607,7 @@
   /** Long lines wrap, or run on and scroll sideways: VS Code's Toggle Word Wrap, for every diff. */
   const wrap = $derived(prefs.get("oxbow.diff.wrap"));
   const toggleWrap = () => prefs.set("oxbow.diff.wrap", !wrap);
+  const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
   /** The sideways scrolling of a file's lines, under No Wrap only. */
   const sideways = (node: HTMLElement, layout: string | null) => (layout === null ? undefined : hscroll(node));
   const textLayout = $derived(JSON.stringify([prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth"), split]));
@@ -733,9 +734,9 @@
   {@const path = splitPath(diff.file.path)}
   {@const old = renamedName(diff)}
   {#if old}
-    <span class="path"><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
+    <span class="path" class:bold={boldFileNames}><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
   {:else}
-    <span class="path"><PathName path={diff.file.path} grow={false} /></span>
+    <span class="path" class:bold={boldFileNames}><PathName path={diff.file.path} grow={false} /></span>
     {#if diff.file.oldPath}<span class="from">from {diff.file.oldPath}</span>{/if}
   {/if}
 {/snippet}
@@ -1256,14 +1257,14 @@
   .path {
     min-width: 0;
     display: flex;
-    font-weight: 600;
+    font-weight: 400;
     color: var(--name);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .file.compact .path {
-    font-weight: 400;
+  .path.bold {
+    font-weight: 600;
   }
   .dir {
     color: var(--text2);

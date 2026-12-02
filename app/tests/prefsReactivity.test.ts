@@ -81,6 +81,16 @@ assert.equal(await prefs.reset(editorButtonKey), true);
 assert.equal(prefs.get(editorButtonKey), false);
 assert.equal(Object.hasOwn(stored, editorButtonKey), false);
 
+const boldDiffNamesKey = "oxbow.diff.boldFileNames";
+assert.equal(defaults[boldDiffNamesKey], true);
+assert.equal(prefs.get(boldDiffNamesKey), true);
+assert.equal(await prefs.set(boldDiffNamesKey, false), true);
+assert.equal(stored[boldDiffNamesKey], false);
+assert.equal(prefs.get(boldDiffNamesKey), false);
+assert.equal(await prefs.reset(boldDiffNamesKey), true);
+assert.equal(prefs.get(boldDiffNamesKey), true);
+assert.equal(Object.hasOwn(stored, boldDiffNamesKey), false);
+
 // Opening the JSON editor right after the tab toggle must wait for its disk write.
 const tabKey = "oxbow.windows.repositoryTabs";
 const tabsGate = Promise.withResolvers<void>();

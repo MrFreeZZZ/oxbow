@@ -55,6 +55,8 @@ export const defaults = {
   /** The Conflicts screen shows the version both sides started from beside them. */
   "oxbow.conflicts.showBase": false,
   "oxbow.diff.wordHighlight": true,
+  /** File names in diff headers are bold; folder paths stay regular. */
+  "oxbow.diff.boldFileNames": true,
   "oxbow.diff.ignoreWhitespace": false,
   /** Blame gives a line whose only change was whitespace to the commit before (-w). */
   "oxbow.blame.ignoreWhitespace": false,
