@@ -61,6 +61,8 @@
     onHunkChip,
     listTitle = null,
     embedded = false,
+    onFileMenu,
+    menuPath = null,
   }: {
     color: number;
     /** What the column shows: a file on one side, or every file of a side. */
@@ -115,6 +117,10 @@
     listTitle?: string | null;
     /** With the list hidden, this section shares the outer diff scroller and toolbar. */
     embedded?: boolean;
+    /** Opens a file's context menu from its diff header bar. */
+    onFileMenu?: (event: MouseEvent, diff: FileDiff, side: Side) => void;
+    /** File path whose header bar ⋯ button currently has its menu open in this diff. */
+    menuPath?: string | null;
   } = $props();
 
   let diffView = $state<DiffView>();
@@ -327,6 +333,8 @@
       working
       {side}
       tools={false}
+      onFileMenu={onFileMenu ? (e, d) => onFileMenu(e, d, side) : undefined}
+      {menuPath}
     />
   {/if}
 {/snippet}

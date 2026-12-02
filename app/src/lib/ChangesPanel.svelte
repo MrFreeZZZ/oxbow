@@ -27,7 +27,7 @@
   import ChangesGroupHeading from "./ChangesGroupHeading.svelte";
   import CommitForm from "./CommitForm.svelte";
   import Menu, { menuIcons, type MenuEntry, type SubEntry } from "./Menu.svelte";
-  import { fileMenu as fileMenuInRepo, filesMenu as filesMenuInRepo, type FileMenuActions } from "./changesMenu";
+  import { fileMenu as fileMenuInRepo, fileMenuAnchor, filesMenu as filesMenuInRepo, type FileMenuActions } from "./changesMenu";
   import ChangesFileRow from "./ChangesFileRow.svelte";
   import ChangesFileList from "./ChangesFileList.svelte";
   import { changeBadge as badge } from "./changesList";
@@ -135,7 +135,7 @@
   const error = $derived(reads.error);
   /** Lines picked in one hunk, with the one clicked last for Shift-click. */
   let sel = $state<{ hunk: Hunk; lines: number[]; anchor: number } | null>(null);
-  let menu = $state<{ x: number; y: number; entries: MenuEntry[]; label: string } | null>(null);
+  let menu = $state<{ x: number; y: number; alignRight?: boolean; owner?: string; path?: string; entries: MenuEntry[]; label: string } | null>(null);
   let diffScroller = $state<HTMLDivElement>();
   let diffHeaderHeight = $state(46);
 
@@ -742,6 +742,41 @@
     menu = { x: event.clientX, y: event.clientY, ...opened };
   }
 
+  /** Opens a single file's menu from its diff header bar (right-click or ⋯ button). */
+  function openDiffFileMenu(event: MouseEvent, diff: FileDiff, side: Side, owner: string, wholeUnstaged: boolean) {
+    event.preventDefault();
+    const file = diff.file;
+    const prefer = !wholeUnstaged && (diffsOf?.kind === "file" || diffsOf?.kind === "all") ? (diffsOf.list ?? null) : null;
+    const group: List | "conflicted" =
+      side === "staged"
+        ? "staged"
+        : file.status === "conflicted"
+          ? "conflicted"
+          : (groupOf(file.path, "unstaged", prefer) ?? (file.status === "untracked" ? "untracked" : "unstaged"));
+    const list = idOf(group);
+    const actions: FileMenuActions = {
+      stage: wholeUnstaged ? stage : (files) => stageIn(group, files),
+      unstage,
+      discard: wholeUnstaged ? discard : (files) => discardIn(group, files),
+      act,
+      actOnPicked: () => {},
+      stashCandidates,
+      stagedCount: () => staged.length,
+      extra: group === "conflicted" ? [] : [moveEntry([file], group)],
+      where: list ? `in ${listName(lists, list)}` : undefined,
+    };
+    const kind = group === "staged" || group === "conflicted" ? group : file.status === "untracked" ? "untracked" : "unstaged";
+    const at = fileMenuAnchor(event);
+    menu = {
+      x: at.x,
+      y: at.y,
+      alignRight: at.alignRight,
+      owner: at.fromButton ? owner : undefined,
+      path: at.fromButton ? file.path : undefined,
+      ...fileMenu(repo, file, kind, actions),
+    };
+  }
+
   /** Move to Changelist ▸: the other lists, Unstaged, and a new one. A staged file is unstaged into it. */
   function moveEntry(files: FileChange[], group: List): MenuEntry {
     const paths = files.map((f) => f.path);
@@ -1258,6 +1293,8 @@
                 onMore={() => read.loadMore()}
                 {stage}
                 {discard}
+                onFileMenu={(e, d, s) => openDiffFileMenu(e, d, s, title, true)}
+                menuPath={menu?.owner === title ? (menu.path ?? null) : null}
               />
             </div>
           {/each}
@@ -1288,6 +1325,8 @@
         stage={stageShown}
         discard={discardShown}
         listTitle={shown?.kind === "all" && shown.list ? listName(lists, shown.list) : null}
+        onFileMenu={(e, d, s) => openDiffFileMenu(e, d, s, "main", false)}
+        menuPath={menu?.owner === "main" ? (menu.path ?? null) : null}
       />
     </div>
   </div>
@@ -1307,7 +1346,7 @@
 {/if}
 
 {#if menu}
-  <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
+  <Menu x={menu.x} y={menu.y} alignRight={menu.alignRight} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
 {/if}
 
 <style>

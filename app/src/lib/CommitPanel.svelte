@@ -21,7 +21,7 @@
   import FileBadge from "./FileBadge.svelte";
   import { byFolder, filesWidth, listView, resizeFiles, setFolders } from "./listView.svelte";
   import Menu from "./Menu.svelte";
-  import { commitFileMenu as commitFileMenuInRepo, type FileMenu } from "./changesMenu";
+  import { commitFileMenu as commitFileMenuInRepo, fileMenuAnchor, type FileMenu } from "./changesMenu";
   import type { CommitFile } from "./commitFiles";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
   import { pressed } from "./shortcuts";
@@ -322,14 +322,15 @@
       });
   }
 
-  let menu = $state.raw<({ x: number; y: number } & FileMenu) | null>(null);
+  let menu = $state.raw<({ x: number; y: number; alignRight?: boolean; buttonPath?: string | null } & FileMenu) | null>(null);
   function openFileMenu(event: MouseEvent, file: FileChange) {
     event.preventDefault();
     const commit = row.id;
     const repo = nav.repo;
     let canBlame = $state(false);
     const ctx = { summary: detail?.summary ?? row.summary, inHead: inHead ? inHead(commit) : null, compare: (f: CommitFile) => (comparing = { commit, file: f }), split: onSplit };
-    const opened = { x: event.clientX, y: event.clientY, ...commitFileMenu(repo, file, commit, ctx, () => canBlame) };
+    const at = fileMenuAnchor(event);
+    const opened = { x: at.x, y: at.y, alignRight: at.alignRight, buttonPath: at.fromButton ? file.path : null, ...commitFileMenu(repo, file, commit, ctx, () => canBlame) };
     menu = opened;
     if (file.status === "deleted" || file.submodule) return;
     // The diff's binary flag describes both sides, and is missing until inspection.
@@ -619,6 +620,8 @@
             command={(d) =>
               detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
             tools={false}
+            onFileMenu={(e, d) => openFileMenu(e, d.file)}
+            menuPath={menu?.buttonPath ?? null}
           />
         </div>
       </div>
@@ -629,7 +632,7 @@
 {/if}
 
 {#if menu}
-  <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
+  <Menu x={menu.x} y={menu.y} alignRight={menu.alignRight} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
 {/if}
 
 <style>

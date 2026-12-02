@@ -257,6 +257,8 @@
     tools = true,
     shut,
     notes = null,
+    onFileMenu,
+    menuPath = null,
   }: {
     diffs: FileDiff[];
     color: number;
@@ -305,6 +307,10 @@
     shut?: (diff: FileDiff) => boolean;
     /** Comments on lines, for reviewing a pull request. */
     notes?: LineNotes | null;
+    /** Opens a file's context menu on right-click of its header bar or click on its ⋯ button. */
+    onFileMenu?: (event: MouseEvent, diff: FileDiff) => void;
+    /** File path whose header bar ⋯ button currently has its menu open. */
+    menuPath?: string | null;
   } = $props();
 
   /** Diffs loaded in full with Show Diff Anyway, by the very diff they stand in for: a diff
@@ -954,10 +960,12 @@
   <section class="file" class:shut={isShut} class:compact={compactFileHeaders} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="bar"
         style:--lane={lane(color)}
         style:--name={plate(color)}
+        oncontextmenu={onFileMenu ? (e) => onFileMenu(e, diff) : undefined}
       >
         {#if foldable}
           <button
@@ -1039,6 +1047,20 @@
             {#if whole}<path d="M3 5.5h10M3 10.5h10M8 1.5v2.5M8 12v2.5M6 3l2 1.5L10 3M6 13l2-1.5 2 1.5" />{:else}<path d="M3 3h10M3 13h10M3 8h10M8 4.5v-3M8 11.5v3" />{/if}
           </svg>
         </button>
+        {/if}
+        {#if onFileMenu}
+          {@const menuOpen = menuPath === diff.file.path}
+          <button
+            class="toggle"
+            class:on={menuOpen}
+            onclick={(e) => onFileMenu(e, diff)}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label={`More actions for ${splitPath(diff.file.path).name}`}
+            title="More actions"
+          >
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".6" /><circle cx="8" cy="8" r=".6" /><circle cx="12.5" cy="8" r=".6" /></svg>
+          </button>
         {/if}
         </div>
       </div>
