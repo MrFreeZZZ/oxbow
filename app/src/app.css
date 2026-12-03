@@ -45,6 +45,27 @@
   --accent-quiet: rgba(74, 102, 128, 0.14);
   --accent-ink: #3b5266;
   --accent-text: #0066cc;
+  /* Top-bar Update / Restart button: Telegram-style shimmering blue callout. */
+  --update-bg: linear-gradient(
+    115deg,
+    #197bd8 0%,
+    #2398e6 28%,
+    #37bdf8 50%,
+    #1f8ee0 74%,
+    #197bd8 100%
+  );
+  --update-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.3), 0 1px 3px rgba(20, 118, 212, 0.28);
+  --update-shadow-hover: inset 0 0.5px 0 rgba(255, 255, 255, 0.38), 0 2px 6px rgba(34, 158, 217, 0.38);
+  --update-text-shadow: 0 1px 1px rgba(0, 45, 95, 0.22);
+  --update-sheen: linear-gradient(
+    110deg,
+    transparent 15%,
+    rgba(255, 255, 255, 0.08) 34%,
+    rgba(255, 255, 255, 0.44) 50%,
+    rgba(255, 255, 255, 0.08) 66%,
+    transparent 85%
+  );
+  --update-focus: #2aabee;
   --green: #1a7f37;
   --red: #c4282c;
   --lead-in: #bcc0c7;
@@ -84,8 +105,17 @@
   --tint-soft: 10%;
   --tint-label: 12%;
   --tint-bar: 16%;
-  /* A file's header bar over its diff: a whisper of the branch color, half of a banner's. */
-  --tint-head: 8%;
+  /* Header branch badges, the current chain block, selected rows, and expanded diff file headers share this branch tint. */
+  --tint-head: 10%;
+  --tint-head-border: 28%;
+  /* Diff file headers: expanded bars match --tint-head, collapsed bars stay quiet, sticky bars stay legible over code. */
+  --diff-bar-fill: var(--tint-head);
+  --diff-bar-border: var(--tint-head-border);
+  --diff-bar-shut-fill: 4.5%;
+  --diff-bar-shut-border: 14%;
+  --diff-bar-shut-stripe: 45%;
+  --diff-bar-stuck-fill: 12%;
+  --diff-sticky-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
 
   --dim: rgba(0, 0, 0, 0.16);
   --sheet: rgba(252, 252, 253, 0.98);
@@ -114,6 +144,28 @@
   --orange-soft: rgba(240, 122, 16, 0.12);
   --green-soft: rgba(26, 127, 55, 0.12);
   --red-soft: rgba(196, 40, 44, 0.1);
+  /* Floating toasts: soft neutral graphite so done/error never blend into diff tints. */
+  --toast-bg: #4c5058;
+  --toast-border: rgba(255, 255, 255, 0.16);
+  --toast-border-tone: 0%;
+  --toast-stripe: 3px;
+  --toast-text: #ffffff;
+  --toast-text2: #c5c8cf;
+  --toast-shadow: 0 10px 28px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.12);
+  --toast-undo-bg: rgba(255, 255, 255, 0.15);
+  --toast-undo-border: rgba(255, 255, 255, 0.2);
+  --toast-undo-border-tone: 0%;
+  --toast-undo-hover: rgba(255, 255, 255, 0.23);
+  --toast-close-hover: rgba(255, 255, 255, 0.14);
+  --toast-done: #56d364;
+  --toast-done-soft: rgba(86, 211, 100, 0.2);
+  --toast-info: #8fb4d8;
+  --toast-info-soft: rgba(143, 180, 216, 0.22);
+  --toast-focus: var(--toast-info);
+  --toast-warn: #ffb340;
+  --toast-warn-soft: rgba(255, 179, 64, 0.22);
+  --toast-error: #ff7b72;
+  --toast-error-soft: rgba(255, 123, 114, 0.22);
   --switch-off: rgba(0, 0, 0, 0.16);
   /* Settings: grouped rows and their controls. */
   --panel: rgba(0, 0, 0, 0.028);
@@ -131,10 +183,10 @@
   --tag-fg: #5c4a00;
 
   /* Diff style B: soft blocks, no +/- markers. */
-  --add: rgba(46, 158, 79, 0.09);
-  --add-word: rgba(46, 158, 79, 0.22);
-  --del: rgba(215, 58, 58, 0.09);
-  --del-word: rgba(215, 58, 58, 0.22);
+  --add: #ecf6ef;
+  --add-word: #c2e3cc;
+  --del: #fbeded;
+  --del-word: #f3c6c6;
 
   /* Type: seven sizes. 11 for badges and hints, 12 for secondary text and small buttons, 13 the body,
      15 headings, 17 panel titles, 22 big numbers, 28 the app name and one-time codes. */
@@ -212,6 +264,8 @@
   --accent-quiet: rgba(148, 178, 204, 0.16);
   --accent-ink: #a9c4dc;
   --accent-text: #5ab0ff;
+  --update-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.26), 0 1px 4px rgba(0, 0, 0, 0.35);
+  --update-shadow-hover: inset 0 0.5px 0 rgba(255, 255, 255, 0.34), 0 2px 7px rgba(34, 158, 217, 0.4);
   --green: #56d364;
   --red: #ff7b72;
   --lead-in: #5c5f66;
@@ -249,7 +303,15 @@
   --tint-soft: 19%;
   --tint-label: 18%;
   --tint-bar: 15%;
-  --tint-head: 8%;
+  --tint-head: 11%;
+  --tint-head-border: 30%;
+  --diff-bar-fill: var(--tint-head);
+  --diff-bar-border: var(--tint-head-border);
+  --diff-bar-shut-fill: 5.5%;
+  --diff-bar-shut-border: 16%;
+  --diff-bar-shut-stripe: 45%;
+  --diff-bar-stuck-fill: 13%;
+  --diff-sticky-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
 
   --dim: rgba(0, 0, 0, 0.35);
   --sheet: rgba(44, 44, 48, 0.98);
@@ -277,6 +339,23 @@
   --orange-soft: rgba(255, 159, 10, 0.16);
   --green-soft: rgba(46, 160, 67, 0.2);
   --red-soft: rgba(248, 81, 73, 0.2);
+  --toast-bg: #3c3f46;
+  --toast-border: rgba(255, 255, 255, 0.18);
+  --toast-text: #f5f5f7;
+  --toast-text2: #bcbec5;
+  --toast-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.34);
+  --toast-undo-bg: rgba(255, 255, 255, 0.12);
+  --toast-undo-border: rgba(255, 255, 255, 0.2);
+  --toast-undo-hover: rgba(255, 255, 255, 0.2);
+  --toast-close-hover: rgba(255, 255, 255, 0.14);
+  --toast-done: #56d364;
+  --toast-done-soft: rgba(46, 160, 67, 0.22);
+  --toast-info: #94b2cc;
+  --toast-info-soft: rgba(148, 178, 204, 0.2);
+  --toast-warn: #ffb340;
+  --toast-warn-soft: rgba(255, 159, 10, 0.2);
+  --toast-error: #ff7b72;
+  --toast-error-soft: rgba(248, 81, 73, 0.22);
   --switch-off: rgba(255, 255, 255, 0.22);
   --panel: rgba(255, 255, 255, 0.04);
   --panel-border: rgba(255, 255, 255, 0.07);
@@ -291,10 +370,128 @@
   --found-ring: rgba(235, 235, 245, 0.5);
   --tag-fg: #f2d77a;
 
-  --add: rgba(63, 185, 80, 0.13);
-  --add-word: rgba(63, 185, 80, 0.3);
-  --del: rgba(248, 81, 73, 0.13);
-  --del-word: rgba(248, 81, 73, 0.3);
+  --add: #223227;
+  --add-word: #2b5a33;
+  --del: #3a2526;
+  --del-word: #733230;
+}
+
+:root[data-toast-style="softSteel"] {
+  --toast-bg: #3b4652;
+  --toast-border: rgba(255, 255, 255, 0.14);
+  --toast-text: #f5f7fa;
+  --toast-text2: #b8c2cc;
+  --toast-shadow: 0 10px 28px rgba(15, 23, 34, 0.22), 0 2px 6px rgba(15, 23, 34, 0.12);
+  --toast-undo-bg: rgba(255, 255, 255, 0.14);
+  --toast-undo-border: rgba(255, 255, 255, 0.18);
+  --toast-undo-hover: rgba(255, 255, 255, 0.22);
+}
+
+:root[data-theme="dark"][data-toast-style="softSteel"] {
+  --toast-bg: #333b44;
+  --toast-border: rgba(255, 255, 255, 0.16);
+  --toast-text: #f2f5f8;
+  --toast-text2: #b4bec9;
+  --toast-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --toast-undo-bg: rgba(255, 255, 255, 0.12);
+  --toast-undo-border: rgba(255, 255, 255, 0.2);
+  --toast-undo-hover: rgba(255, 255, 255, 0.2);
+}
+
+:root[data-toast-style="smoky"] {
+  --toast-bg: #e7ebf0;
+  --toast-border: transparent;
+  --toast-border-tone: 38%;
+  --toast-stripe: 4px;
+  --toast-text: var(--text);
+  --toast-text2: #5b5f66;
+  --toast-shadow: 0 10px 28px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.08);
+  --toast-undo-bg: rgba(255, 255, 255, 0.72);
+  --toast-undo-border: transparent;
+  --toast-undo-border-tone: 30%;
+  --toast-undo-hover: rgba(255, 255, 255, 0.92);
+  --toast-close-hover: rgba(0, 0, 0, 0.07);
+  --toast-focus: var(--accent);
+  --toast-done: var(--green);
+  --toast-done-soft: rgba(26, 127, 55, 0.14);
+  --toast-info: var(--accent);
+  --toast-info-soft: rgba(74, 102, 128, 0.14);
+  --toast-warn: var(--orange);
+  --toast-warn-soft: rgba(240, 122, 16, 0.14);
+  --toast-error: var(--red);
+  --toast-error-soft: rgba(196, 40, 44, 0.12);
+}
+
+:root[data-theme="dark"][data-toast-style="smoky"] {
+  --toast-bg: #34373d;
+  --toast-border: transparent;
+  --toast-border-tone: 42%;
+  --toast-stripe: 4px;
+  --toast-text: var(--text);
+  --toast-text2: #b4b7bf;
+  --toast-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.34);
+  --toast-undo-bg: rgba(255, 255, 255, 0.1);
+  --toast-undo-border: transparent;
+  --toast-undo-border-tone: 30%;
+  --toast-undo-hover: rgba(255, 255, 255, 0.18);
+  --toast-close-hover: rgba(255, 255, 255, 0.12);
+  --toast-focus: var(--toast-info);
+  --toast-done: #56d364;
+  --toast-done-soft: rgba(46, 160, 67, 0.2);
+  --toast-info: #94b2cc;
+  --toast-info-soft: rgba(148, 178, 204, 0.18);
+  --toast-warn: #ffb340;
+  --toast-warn-soft: rgba(255, 159, 10, 0.18);
+  --toast-error: #ff7b72;
+  --toast-error-soft: rgba(248, 81, 73, 0.2);
+}
+
+:root[data-toast-style="classic"] {
+  --toast-bg: #ffffff;
+  --toast-border: transparent;
+  --toast-border-tone: 42%;
+  --toast-stripe: 4px;
+  --toast-text: var(--text);
+  --toast-text2: var(--text2);
+  --toast-shadow: 0 12px 32px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.1);
+  --toast-undo-bg: var(--field);
+  --toast-undo-border: transparent;
+  --toast-undo-border-tone: 28%;
+  --toast-undo-hover: var(--hover-wash);
+  --toast-close-hover: var(--field);
+  --toast-focus: var(--accent);
+  --toast-done: var(--green);
+  --toast-done-soft: var(--green-soft);
+  --toast-info: var(--accent);
+  --toast-info-soft: rgba(74, 102, 128, 0.12);
+  --toast-warn: var(--orange);
+  --toast-warn-soft: var(--orange-soft);
+  --toast-error: var(--red);
+  --toast-error-soft: var(--red-soft);
+}
+
+:root[data-theme="dark"][data-toast-style="classic"] {
+  --toast-bg: #2c2c30;
+  --toast-border: transparent;
+  --toast-border-tone: 46%;
+  --toast-stripe: 4px;
+  --toast-text: var(--text);
+  --toast-text2: var(--text2);
+  --toast-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --toast-undo-bg: rgba(255, 255, 255, 0.08);
+  --toast-undo-border: transparent;
+  --toast-undo-border-tone: 30%;
+  --toast-undo-hover: rgba(255, 255, 255, 0.14);
+  --toast-close-hover: var(--field);
+  --toast-focus: var(--toast-info);
+  --toast-done: var(--green);
+  --toast-done-soft: var(--green-soft);
+  --toast-info: #94b2cc;
+  --toast-info-soft: rgba(148, 178, 204, 0.16);
+  --toast-warn: var(--orange);
+  --toast-warn-soft: var(--orange-soft);
+  --toast-error: var(--red);
+  --toast-error-soft: var(--red-soft);
 }
 
 * {
@@ -364,7 +561,7 @@ button {
    buttons match, so a row or header that shares a class name stays still. */
 :root
   button:is(
-    .button,
+    .button:not(.update-cta),
     .toolbar-control,
     .group > button,
     .segmented > button:not([aria-checked="true"], [aria-selected="true"]),
@@ -396,7 +593,7 @@ button {
 }
 :root
   button:is(
-    .button,
+    .button:not(.update-cta),
     .toolbar-control,
     .group > button,
     .segmented > button,
@@ -523,6 +720,48 @@ button.key-focus {
 .button.primary.danger {
   background: var(--danger);
 }
+.button.primary.update-cta {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--update-bg);
+  background-size: 240% 100%;
+  background-position: 0% 50%;
+  box-shadow: var(--update-shadow);
+  text-shadow: var(--update-text-shadow);
+  animation: update-cta-flow 4.5s ease-in-out infinite;
+  transition: filter 0.15s ease, box-shadow 0.15s ease;
+}
+.button.primary.update-cta::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--update-sheen);
+  transform: translateX(-140%);
+  animation: update-cta-sheen 3.6s ease-in-out infinite;
+  pointer-events: none;
+}
+.button.primary.update-cta:not(:disabled):hover {
+  filter: brightness(1.06);
+  box-shadow: var(--update-shadow-hover);
+}
+.button.primary.update-cta:not(:disabled):active {
+  filter: brightness(0.92);
+}
+.button.primary.update-cta:focus-visible,
+.button.primary.update-cta.key-focus {
+  outline: 2px solid var(--update-focus);
+  outline-offset: 2px;
+}
+@keyframes update-cta-flow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+@keyframes update-cta-sheen {
+  0%, 48% { transform: translateX(-140%); }
+  82%, 100% { transform: translateX(140%); }
+}
 .button.quiet {
   background: var(--accent-quiet);
   color: var(--accent-ink);
@@ -604,6 +843,14 @@ button.key-focus {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  .button.primary.update-cta {
+    animation: none;
+    background-position: 0% 50%;
+  }
+  .button.primary.update-cta::after {
+    animation: none;
+    display: none;
+  }
 }
 
 /* Reduce Transparency (data-transparency, set in prefs.svelte.ts from the system): glass turns
@@ -633,6 +880,25 @@ button.key-focus {
   --panel-border: rgba(0, 0, 0, 0.24);
   --field: rgba(0, 0, 0, 0.08);
   --focus-ring: 0 0 0 2px var(--accent);
+  --tint-head-border: 42%;
+  --diff-bar-shut-border: 30%;
+  --update-bg: linear-gradient(
+    115deg,
+    #0e5fa8 0%,
+    #1470c2 28%,
+    #1877cc 50%,
+    #1369b8 74%,
+    #0e5fa8 100%
+  );
+  --update-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.32), 0 1px 3px rgba(0, 0, 0, 0.25);
+  --update-sheen: linear-gradient(
+    110deg,
+    transparent 18%,
+    rgba(255, 255, 255, 0.06) 36%,
+    rgba(255, 255, 255, 0.28) 50%,
+    rgba(255, 255, 255, 0.06) 64%,
+    transparent 82%
+  );
 }
 :root[data-contrast="more"][data-theme="dark"] {
   --text2: #c8c8ce;
@@ -643,7 +909,44 @@ button.key-focus {
   --panel-border: rgba(255, 255, 255, 0.26);
   --field: rgba(255, 255, 255, 0.12);
 }
+:root[data-contrast="more"]:not([data-toast-style]),
+:root[data-contrast="more"][data-toast-style="softGraphite"] {
+  --toast-bg: #363940;
+  --toast-border: rgba(255, 255, 255, 0.45);
+  --toast-text2: #e5e7ec;
+}
+:root[data-contrast="more"][data-theme="dark"]:not([data-toast-style]),
+:root[data-contrast="more"][data-theme="dark"][data-toast-style="softGraphite"] {
+  --toast-bg: #363940;
+  --toast-border: rgba(255, 255, 255, 0.45);
+  --toast-text2: #e5e7ec;
+}
+:root[data-contrast="more"][data-toast-style="softSteel"] {
+  --toast-bg: #2d3742;
+  --toast-border: rgba(255, 255, 255, 0.45);
+  --toast-text2: #e5e7ec;
+}
+:root[data-contrast="more"][data-theme="dark"][data-toast-style="softSteel"] {
+  --toast-bg: #333b44;
+  --toast-border: rgba(255, 255, 255, 0.45);
+  --toast-text2: #e5e7ec;
+}
+:root[data-contrast="more"][data-toast-style="smoky"],
+:root[data-contrast="more"][data-toast-style="classic"] {
+  --toast-border-tone: 64%;
+  --toast-undo-border-tone: 52%;
+  --toast-text2: var(--text);
+}
+:root[data-contrast="more"][data-theme="dark"][data-toast-style="smoky"],
+:root[data-contrast="more"][data-theme="dark"][data-toast-style="classic"] {
+  --toast-border-tone: 64%;
+  --toast-undo-border-tone: 52%;
+  --toast-text2: #e5e7ec;
+}
 :root[data-contrast="more"] button:focus-visible {
+  outline-width: 3px;
+}
+:root[data-contrast="more"] .button.primary.update-cta:focus-visible {
   outline-width: 3px;
 }
 

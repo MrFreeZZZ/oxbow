@@ -5,9 +5,13 @@ import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { check } from "../src/lib/jsonCheck.ts";
+import { BRANCH_PALETTES } from "../src/lib/branchPalettes.ts";
 import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
+import { diffPanesProblem } from "../src/lib/filePaneMode.ts";
+import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES } from "../src/lib/notifications.ts";
 import { isNewer, loadedOver, SaveQueue } from "../src/lib/settingSaves.ts";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagLabelProblem, tabTagSettingProblem, type TabTagStyle } from "../src/lib/repositoryTabTags.ts";
+import { THEMES } from "../src/lib/themes.ts";
 
 const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
@@ -80,6 +84,36 @@ assert.equal(stored[editorButtonKey], true);
 assert.equal(await prefs.reset(editorButtonKey), true);
 assert.equal(prefs.get(editorButtonKey), false);
 assert.equal(Object.hasOwn(stored, editorButtonKey), false);
+
+const boldDiffNamesKey = "oxbow.diff.boldFileNames";
+assert.equal(defaults[boldDiffNamesKey], true);
+assert.equal(prefs.get(boldDiffNamesKey), true);
+assert.equal(await prefs.set(boldDiffNamesKey, false), true);
+assert.equal(stored[boldDiffNamesKey], false);
+assert.equal(prefs.get(boldDiffNamesKey), false);
+assert.equal(await prefs.reset(boldDiffNamesKey), true);
+assert.equal(prefs.get(boldDiffNamesKey), true);
+assert.equal(Object.hasOwn(stored, boldDiffNamesKey), false);
+
+const notificationPositionKey = "oxbow.notifications.position";
+assert.equal(defaults[notificationPositionKey], "bottomCenter");
+assert.equal(prefs.get(notificationPositionKey), "bottomCenter");
+assert.equal(await prefs.set(notificationPositionKey, "topCenter"), true);
+assert.equal(stored[notificationPositionKey], "topCenter");
+assert.equal(prefs.get(notificationPositionKey), "topCenter");
+assert.equal(await prefs.reset(notificationPositionKey), true);
+assert.equal(prefs.get(notificationPositionKey), "bottomCenter");
+assert.equal(Object.hasOwn(stored, notificationPositionKey), false);
+
+const notificationStyleKey = "oxbow.notifications.style";
+assert.equal(defaults[notificationStyleKey], "softGraphite");
+assert.equal(prefs.get(notificationStyleKey), "softGraphite");
+assert.equal(await prefs.set(notificationStyleKey, "classic"), true);
+assert.equal(stored[notificationStyleKey], "classic");
+assert.equal(prefs.get(notificationStyleKey), "classic");
+assert.equal(await prefs.reset(notificationStyleKey), true);
+assert.equal(prefs.get(notificationStyleKey), "softGraphite");
+assert.equal(Object.hasOwn(stored, notificationStyleKey), false);
 
 // Opening the JSON editor right after the tab toggle must wait for its disk write.
 const tabKey = "oxbow.windows.repositoryTabs";
@@ -395,3 +429,52 @@ assert.equal(await prefs.set(panesKey, { fileListHidden: true, diffHidden: false
 assert.deepEqual(stored[panesKey], { fileListHidden: true, diffHidden: false });
 assert.equal(await prefs.set(panesKey, { fileListHidden: false, diffHidden: false }), true);
 assert.equal(Object.hasOwn(stored, panesKey), false);
+
+const rulesSlice = source
+  .slice(source.indexOf("export const rules"), source.indexOf("/** The font stack for code"))
+  .replaceAll("export ", "");
+const realProblemOf = Function(
+  "defaults",
+  "NOTIFICATION_POSITIONS",
+  "NOTIFICATION_STYLES",
+  "THEMES",
+  "BRANCH_PALETTES",
+  "TAB_TAG_COLOR_KEY",
+  "TAB_TAG_STYLE_KEY",
+  "TAB_TAG_ASSIGNMENT_KEY",
+  "commandsProblem",
+  "patternsProblem",
+  "prefixesProblem",
+  "tabTagSettingProblem",
+  "shortcutsProblem",
+  "diffPanesProblem",
+  ts.transpile(rulesSlice, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }) + "\nreturn problemOf;",
+)(
+  defaults,
+  NOTIFICATION_POSITIONS,
+  NOTIFICATION_STYLES,
+  THEMES,
+  BRANCH_PALETTES,
+  TAB_TAG_COLOR_KEY,
+  TAB_TAG_STYLE_KEY,
+  TAB_TAG_ASSIGNMENT_KEY,
+  () => null,
+  () => null,
+  () => null,
+  tabTagSettingProblem,
+  () => null,
+  diffPanesProblem,
+) as (key: string, value: unknown) => string | null;
+
+assert.equal(realProblemOf("oxbow.notifications.position", "topCenter"), null);
+assert.match(realProblemOf("oxbow.notifications.position", "middle") ?? "", /Expected one of/);
+assert.match(realProblemOf("oxbow.notifications.position", 123) ?? "", /Expected a string/);
+
+assert.equal(realProblemOf("oxbow.notifications.style", "smoky"), null);
+assert.match(realProblemOf("oxbow.notifications.style", "neon") ?? "", /Expected one of/);
+assert.match(realProblemOf("oxbow.notifications.style", null) ?? "", /Expected a string/);
+
+assert.equal(realProblemOf("oxbow.diff.boldFileNames", false), null);
+assert.match(realProblemOf("oxbow.diff.boldFileNames", "yes") ?? "", /Expected true or false/);
+
+assert.match(source, /if\s*\(!prefs\.loaded\s*\|\|\s*prefs\.unreadable\)\s*return;[\s\S]*?writeLookCache\(values\)/);

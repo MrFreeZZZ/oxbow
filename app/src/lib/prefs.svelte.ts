@@ -16,10 +16,14 @@ import {
 import { isNewer, loadedOver, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
 import { paletteOf, THEMES, themeById, themeVariables } from "./themes";
+import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
+import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
 
 export const defaults = {
   "oxbow.commands": [] as UserCommand[],
   "oxbow.appearance": "system" as "system" | "light" | "dark",
+  "oxbow.notifications.position": "bottomCenter" as NotificationPosition,
+  "oxbow.notifications.style": "softGraphite" as NotificationStyle,
   "oxbow.background.source": "none" as "none" | "spring" | "summer" | "autumn" | "winter" | "custom",
   "oxbow.background.image": "",
   "oxbow.background.intensity": 20,
@@ -55,6 +59,8 @@ export const defaults = {
   /** The Conflicts screen shows the version both sides started from beside them. */
   "oxbow.conflicts.showBase": false,
   "oxbow.diff.wordHighlight": true,
+  /** File names in diff headers are bold; folder paths stay regular. */
+  "oxbow.diff.boldFileNames": true,
   "oxbow.diff.ignoreWhitespace": false,
   /** Blame gives a line whose only change was whitespace to the commit before (-w). */
   "oxbow.blame.ignoreWhitespace": false,
@@ -138,6 +144,8 @@ type Rule = { oneOf?: readonly string[]; min?: number; max?: number; whole?: boo
 
 export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.appearance": { oneOf: ["system", "light", "dark"] },
+  "oxbow.notifications.position": { oneOf: NOTIFICATION_POSITIONS.map((item) => item.value) },
+  "oxbow.notifications.style": { oneOf: NOTIFICATION_STYLES.map((item) => item.value) },
   "oxbow.background.source": { oneOf: ["none", "spring", "summer", "autumn", "winter", "custom"] },
   "oxbow.background.intensity": { min: 0, max: 100, whole: true },
   "oxbow.history.rowStyle": { oneOf: ["twoLines", "compact"] },
@@ -515,43 +523,68 @@ export function followLook() {
   const media = matchMedia("(prefers-color-scheme: dark)");
   let system = $state(media.matches);
   media.addEventListener("change", () => (system = media.matches));
+  const cached = readLookCache((key, value) => value !== null && problemOf(key, value) === null);
+  const pick = <K extends LookKey>(key: K): PrefValue<K> => (prefs.loaded ? prefs.get(key) : (cached[key] ?? defaults[key])) as PrefValue<K>;
+  const currentLook = () => {
+    const appearance = pick("oxbow.appearance");
+    return appearance === "system" ? (system ? "dark" : "light") : appearance;
+  };
+  const applyAppearance = () => {
+    root.dataset.theme = currentLook();
+  };
+  const applyToastStyle = () => {
+    root.dataset.toastStyle = pick("oxbow.notifications.style");
+  };
+  const applyTheme = () => {
+    const look = currentLook();
+    const theme = themeById(pick("oxbow.theme"));
+    const { palette, dark } = paletteOf(theme, pick("oxbow.theme.variant"), look);
+    for (const [name, value] of Object.entries(themeVariables(theme, palette, dark, look))) {
+      if (value) root.style.setProperty(name, value);
+      else root.style.removeProperty(name);
+    }
+  };
+  const applyBranchPalette = () => {
+    const look = currentLook();
+    for (const [name, value] of Object.entries(branchVariables(branchPaletteById(pick("oxbow.branchPalette")), look))) {
+      if (value) root.style.setProperty(name, value);
+      else root.style.removeProperty(name);
+    }
+  };
+  const applyCodeFont = () => {
+    const size = pick("oxbow.text.fontSize");
+    root.style.setProperty("--code-font", fontStack(pick("oxbow.text.font")));
+    root.style.setProperty("--code-size", `${size}px`);
+    root.style.setProperty("--code-line", `${Math.round(size * pick("oxbow.text.lineHeight"))}px`);
+    root.style.setProperty("--tab", String(pick("oxbow.text.tabWidth")));
+  };
+  const applyTermFont = () => {
+    root.style.setProperty("--term-font", fontStack(pick("oxbow.console.font") || pick("oxbow.text.font")));
+    root.style.setProperty("--term-size", `${pick("oxbow.console.fontSize")}px`);
+    root.style.setProperty("--term-line", String(pick("oxbow.console.lineHeight")));
+  };
+  // Apply cached (or default) tokens synchronously before mount so frame 0 does not flash.
+  applyAppearance();
+  applyToastStyle();
+  applyTheme();
+  applyBranchPalette();
+  applyCodeFont();
+  applyTermFont();
   $effect.root(() => {
-    $effect(() => {
-      const appearance = prefs.get("oxbow.appearance");
-      root.dataset.theme = appearance === "system" ? (system ? "dark" : "light") : appearance;
-    });
+    $effect(applyAppearance);
+    $effect(applyToastStyle);
     // The code theme, from Settings › Appearance.
-    $effect(() => {
-      const appearance = prefs.get("oxbow.appearance");
-      const look = appearance === "system" ? (system ? "dark" : "light") : appearance;
-      const theme = themeById(prefs.get("oxbow.theme"));
-      const { palette, dark } = paletteOf(theme, prefs.get("oxbow.theme.variant"), look);
-      for (const [name, value] of Object.entries(themeVariables(theme, palette, dark, look))) {
-        if (value) root.style.setProperty(name, value);
-        else root.style.removeProperty(name);
-      }
-    });
+    $effect(applyTheme);
     // Branch colors, from Settings › Appearance › Branches & graph. They follow the window's look.
-    $effect(() => {
-      const appearance = prefs.get("oxbow.appearance");
-      const look = appearance === "system" ? (system ? "dark" : "light") : appearance;
-      for (const [name, value] of Object.entries(branchVariables(branchPaletteById(prefs.get("oxbow.branchPalette")), look))) {
-        if (value) root.style.setProperty(name, value);
-        else root.style.removeProperty(name);
-      }
-    });
-    $effect(() => {
-      const size = prefs.get("oxbow.text.fontSize");
-      root.style.setProperty("--code-font", fontStack(prefs.get("oxbow.text.font")));
-      root.style.setProperty("--code-size", `${size}px`);
-      root.style.setProperty("--code-line", `${Math.round(size * prefs.get("oxbow.text.lineHeight"))}px`);
-      root.style.setProperty("--tab", String(prefs.get("oxbow.text.tabWidth")));
-    });
+    $effect(applyBranchPalette);
+    $effect(applyCodeFont);
     // Git commands and their output, from Diff & Text › Console & Activity.
+    $effect(applyTermFont);
     $effect(() => {
-      root.style.setProperty("--term-font", fontStack(prefs.get("oxbow.console.font") || prefs.get("oxbow.text.font")));
-      root.style.setProperty("--term-size", `${prefs.get("oxbow.console.fontSize")}px`);
-      root.style.setProperty("--term-line", String(prefs.get("oxbow.console.lineHeight")));
+      if (!prefs.loaded || prefs.unreadable) return;
+      const values: Partial<Record<LookKey, unknown>> = {};
+      for (const key of LOOK_KEYS) values[key] = prefs.get(key);
+      writeLookCache(values);
     });
   });
 }

@@ -6,6 +6,7 @@
   import type { InterLine, InterSection } from "./types";
   import { interRows, sameFiles, wordDiff, type WordPiece } from "./series";
   import { splitPath } from "./format";
+  import { prefs } from "./prefs.svelte";
 
   let {
     sections,
@@ -20,6 +21,7 @@
 
   const shown = $derived(sections.filter((s) => s.changed || s.kind === "message"));
   const same = $derived(sameFiles(sections));
+  const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
 
   /** The words of each side of a row, the ones the other side lacks marked. */
   function pieces(left: InterLine | null, right: InterLine | null): [WordPiece[], WordPiece[]] {
@@ -52,7 +54,7 @@
         {#if s.kind === "file"}
           {@const parts = splitPath(path(s))}
           <svg class="icon" viewBox="0 0 16 16"><path d="M4 2.5h5.5L12 5v8.5H4z" /></svg>
-          <span class="path"><span class="dir">{parts.dir}</span><b>{parts.name}</b></span>
+          <span class="path"><span class="dir">{parts.dir}</span><span class="file-name" class:bold={boldFileNames}>{parts.name}</span></span>
           {#if note(s)}<span class="note">{note(s).slice(1, -1)}</span>{/if}
         {:else}
           <svg class="icon" viewBox="0 0 16 16"
@@ -145,6 +147,9 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .file-name.bold {
+    font-weight: 600;
   }
   .dir {
     color: var(--text2);

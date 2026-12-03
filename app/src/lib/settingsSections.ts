@@ -5,6 +5,7 @@ import { backgroundIntensity, previewIntensity, saveIntensity } from "./backgrou
 import { BRANCH_PALETTES, branchPaletteById } from "./branchPalettes";
 import { confirm, type Request } from "./confirm.svelte";
 import { shortcut } from "./keys";
+import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, notificationPreviewText, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { prefs } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
 import { model, prefRow } from "./settingsModel.svelte";
@@ -17,6 +18,16 @@ import { channelDescription, installedVersion, updateChannels } from "./updates"
 import { updates } from "./updates.svelte";
 
 const confirmOff = () => !prefs.get("oxbow.confirm.enabled");
+
+function previewNotification() {
+  confirm.say(
+    notificationPreviewText(
+      prefs.get("oxbow.notifications.position"),
+      prefs.get("oxbow.notifications.style"),
+    ),
+    "done",
+  );
+}
 
 function tabTagRequest(id: RepositoryTabTagId, original: string, { label, color }: TabTagStyle): Request {
   const invalid = tabTagLabelProblem(label);
@@ -181,6 +192,37 @@ export const themeSection: Section = {
         ],
       },
       {
+        title: "Notifications",
+        rows: [
+          prefRow("oxbow.notifications.position", "Position", "popup", {
+            sub: "Where floating notifications appear",
+            stepPopupWithArrows: true,
+            control: {
+              type: "popup",
+              options: () => [...NOTIFICATION_POSITIONS],
+              get: () => prefs.get("oxbow.notifications.position"),
+              set: (value) => {
+                void prefs.set("oxbow.notifications.position", value as NotificationPosition);
+                previewNotification();
+              },
+            },
+          }),
+          prefRow("oxbow.notifications.style", "Style", "popup", {
+            sub: "Color surface of floating notifications",
+            stepPopupWithArrows: true,
+            control: {
+              type: "popup",
+              options: () => [...NOTIFICATION_STYLES],
+              get: () => prefs.get("oxbow.notifications.style"),
+              set: (value) => {
+                void prefs.set("oxbow.notifications.style", value as NotificationStyle);
+                previewNotification();
+              },
+            },
+          }),
+        ],
+      },
+      {
         title: "Background",
         setting: { kind: "prefGroup", keys: ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] },
         preview: "background",
@@ -297,6 +339,9 @@ export const diffSection: Section = {
         prefRow("oxbow.diff.wrap", "Wrap long lines", "switch", { sub: () => `Off, long lines run on and scroll sideways${shortcut("wrap") ? ` · ${shortcut("wrap")}` : ""}` }),
         prefRow("oxbow.diff.ignoreWhitespace", "Ignore whitespace changes", "switch", {
           sub: "In commits and stashes. Changes stays exact, so staging matches what you see",
+        }),
+        prefRow("oxbow.diff.boldFileNames", "Bold file names", "switch", {
+          sub: "In diff file headers; folder paths stay regular",
         }),
       ],
     },

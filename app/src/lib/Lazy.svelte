@@ -159,7 +159,7 @@
       // the list scrolls by as much, so the code on screen stays where it is.
       tick().then(() => {
         const grew = el.offsetHeight - before;
-        if (grew && root && el.getBoundingClientRect().top < root.getBoundingClientRect().top) root.scrollTop += grew;
+        if (grew && root && !(root instanceof HTMLElement && root.dataset.scrollingToTop === "1") && el.getBoundingClientRect().top < root.getBoundingClientRect().top) root.scrollTop += grew;
       });
     });
     observer.observe(el);

@@ -29,6 +29,7 @@
     text-overflow: ellipsis;
     direction: rtl;
     color: var(--text2);
+    font-weight: 400;
   }
   .file {
     flex: 0 0 auto;

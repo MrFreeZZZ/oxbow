@@ -39,6 +39,13 @@ export interface FileMenu {
   label: string;
 }
 
+/** Where to open a file's menu: at the pointer for a right-click, or right-aligned under its button. */
+export function fileMenuAnchor(event: MouseEvent): { x: number; y: number; alignRight: boolean; fromButton: boolean } {
+  if (event.type === "contextmenu") return { x: event.clientX, y: event.clientY, alignRight: false, fromButton: false };
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  return { x: box.right, y: box.bottom + 4, alignRight: true, fromButton: true };
+}
+
 const revealLabel = navigator.platform.startsWith("Mac") ? "Reveal in Finder" : navigator.platform.startsWith("Win") ? "Show in Explorer" : "Open Containing Folder";
 
 /** Copy Path/Reference, as in JetBrains IDEs: the path from the disk's root, the name, or the

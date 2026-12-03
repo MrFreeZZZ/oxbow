@@ -85,8 +85,8 @@
 
   const scope = useRepoScope();
 
-  let { x, y, label, entries, onClose, belowAnchor = false, onBack, box = $bindable() }: {
-    x: number; y: number; label: string; entries: MenuEntry[]; onClose: () => void; belowAnchor?: boolean;
+  let { x, y, label, entries, onClose, belowAnchor = false, alignRight = false, onBack, box = $bindable() }: {
+    x: number; y: number; label: string; entries: MenuEntry[]; onClose: () => void; belowAnchor?: boolean; alignRight?: boolean;
     onBack?: () => void; box?: HTMLDivElement;
   } = $props();
 
@@ -108,7 +108,8 @@
     const element = box;
     const position = () => {
       const { width, height } = element.getBoundingClientRect();
-      left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
+      const targetX = alignRight ? x - width : x;
+      left = Math.max(8, Math.min(targetX, window.innerWidth - width - 8));
       top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
     };
     position();

@@ -1,0 +1,64 @@
+// Startup cache of the look-only settings (theme, appearance, branch palette, toast style, code fonts)
+// so frame 0 renders with the user's saved choices while settings.json loads asynchronously.
+
+export const LOOK_CACHE_KEY = "oxbow.lookCache";
+
+export const LOOK_KEYS = [
+  "oxbow.appearance",
+  "oxbow.notifications.style",
+  "oxbow.theme",
+  "oxbow.theme.variant",
+  "oxbow.branchPalette",
+  "oxbow.text.font",
+  "oxbow.text.fontSize",
+  "oxbow.text.lineHeight",
+  "oxbow.text.tabWidth",
+  "oxbow.console.font",
+  "oxbow.console.fontSize",
+  "oxbow.console.lineHeight",
+] as const;
+
+export type LookKey = (typeof LOOK_KEYS)[number];
+
+/** Read cached look settings, dropping any missing, unknown, or invalid entries. */
+export function readLookCache(
+  valid: (key: LookKey, value: unknown) => boolean,
+  storage: Pick<Storage, "getItem"> | null = typeof localStorage !== "undefined" ? localStorage : null,
+): Partial<Record<LookKey, unknown>> {
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(LOOK_CACHE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const record = parsed as Record<string, unknown>;
+    const out: Partial<Record<LookKey, unknown>> = {};
+    for (const key of LOOK_KEYS) {
+      if (Object.hasOwn(record, key) && valid(key, record[key])) {
+        out[key] = record[key];
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Persist the current look settings for instant application on the next window launch. */
+export function writeLookCache(
+  values: Partial<Record<LookKey, unknown>>,
+  storage: Pick<Storage, "setItem"> | null = typeof localStorage !== "undefined" ? localStorage : null,
+): void {
+  if (!storage) return;
+  const out: Partial<Record<LookKey, unknown>> = {};
+  for (const key of LOOK_KEYS) {
+    if (Object.hasOwn(values, key) && values[key] !== undefined) {
+      out[key] = values[key];
+    }
+  }
+  try {
+    storage.setItem(LOOK_CACHE_KEY, JSON.stringify(out));
+  } catch {
+    // Ignore storage errors (private mode, quota); settings.json remains the source of truth.
+  }
+}

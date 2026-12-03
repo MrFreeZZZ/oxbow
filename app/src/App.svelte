@@ -973,6 +973,8 @@
   let quickInitial = $state("");
   let sidebar = $state<Sidebar>();
   let branchPicker = $state<BranchPicker>();
+  let toolbarEl = $state<HTMLElement>();
+  let toolbarCenterEl = $state<HTMLDivElement>();
   /** Your own keys come with Settings › Keyboard Shortcuts, through prefs. */
   const keymap = new Keymap();
   /** The toast saying a chord waits for its second key. */
@@ -2117,7 +2119,7 @@
 />
 
 {#snippet updateButton()}
-  <button class="button small primary" title={updates.notice.title}
+  <button class="button small primary update-cta" title={updates.notice.title}
     aria-label={`${updates.actionLabel}: ${updates.notice.title}. Open Updates settings`}
     onclick={openUpdates}>{updates.actionLabel}</button>
 {/snippet}
@@ -2222,7 +2224,7 @@
       </div>
     {/if}
     <div class="main">
-      <header class:has-search={(view === "history" || view === "file") && !showConflicts}
+      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file") && !showConflicts}
         class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
         <div class="lead" data-tauri-drag-region>
           {#if view !== "history" || showConflicts}
@@ -2274,7 +2276,7 @@
             </button>
           {/if}
         </div>
-        <div class="center" data-tauri-drag-region>
+        <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
           {#if view === "file" && !showConflicts}
             <FindField bind:this={findField} />
           {/if}
@@ -2738,7 +2740,15 @@
       onClose={() => (fixing = null)}
     />
   {/if}
-  <ConfirmSheet repo={repo.name} branch={history.head.branch ?? operation?.branch ?? null} color={headColor} />
+  <ConfirmSheet
+    repo={repo.name}
+    branch={history.head.branch ?? operation?.branch ?? null}
+    color={headColor}
+    toastTop={tabStrip ? 104 : mac ? 48 : 64}
+    toastInsetLeft={!narrow && !sideHidden ? SIDEBAR : 0}
+    toastHeader={toolbarEl ?? null}
+    toastAnchor={toolbarCenterEl ?? null}
+  />
 {/if}
 {#if session.trustAsk}
   <TrustSheet name={session.trustAsk.name} findings={session.trustAsk.findings} opening={session.trustAsk.opening} home={start.info?.home ?? ""} onAnswer={session.trustAsk.answer} />

@@ -247,9 +247,9 @@
 
   const firstName = (name: string) => name.split(/\s+/)[0] ?? name;
 
-  function copy(text: string) {
+  function copy(text: string, done = `Copied ${text}.`) {
     navigator.clipboard.writeText(text).then(
-      () => confirm.say(`Copied ${text}.`, "done"),
+      () => confirm.say(done, "done"),
       () => confirm.say("Couldn’t copy to the clipboard.", "error"),
     );
   }
@@ -334,6 +334,7 @@
     entries.push(
       { kind: "item", label: "Reload", icon: RELOAD, keys: shortcut("reload"), run: onReload },
       ...(onActivity ? [{ kind: "item" as const, label: "Activity", icon: ACTIVITY, run: onActivity }] : []),
+      { kind: "item", label: "Copy Repository Path", icon: menuIcons.copy, run: () => copy(repo.path, "Copied the repository path.") },
       { kind: "item", label: "Open in Terminal", icon: menuIcons.terminal, run: () => api.openInTerminal().catch((err) => confirm.fail(err)) },
       { kind: "sep" },
       { kind: "item", label: "Clone Repository…", icon: "M8 2.5v8M5 7.5l3 3 3-3M3 13.5h10", keys: shortcut("clone"), run: () => start.clone() },
@@ -799,7 +800,7 @@
         class:branch-selected={focused === "HEAD"}
         class:menu-open={menu?.ref === "HEAD"}
         style:--ring={lane(color)}
-        style:background={focused === "HEAD" ? tint(color) : undefined}
+        style:background={focused === "HEAD" ? tint(color, "head") : undefined}
         onclick={() => onPick(detached.id)}
         oncontextmenu={(e) => detachedMenu(e, detached)}
       >
@@ -816,7 +817,7 @@
         class:branch-selected={focused === b.ref.name}
         class:menu-open={menu?.ref === b.ref.name || lens.pointedRef === b.ref.name}
         style:--ring={lane(b.color)}
-        style:background={focused === b.ref.name || lens.pointedRef === b.ref.name ? tint(b.color) : undefined}
+        style:background={focused === b.ref.name || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
         title={b.ref.name}
         aria-label={branchAccessibleName({
           name: b.ref.name,
@@ -1012,7 +1013,7 @@
               data-ref={rb.ref.name}
               class:menu-open={menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name}
               style:--ring={lane(rb.color)}
-              style:background={focused === rb.ref.name || lens.pointedRef === rb.ref.name ? tint(rb.color) : undefined}
+              style:background={focused === rb.ref.name || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
               title="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
               onclick={() => focus(rb.ref)}
               oncontextmenu={(e) => remoteMenu(e, rb.ref, rb.author)}
@@ -1127,7 +1128,7 @@
     font-weight: 600;
   }
   .item.branch-selected {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) 40%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) var(--tint-head-border), transparent);
   }
   /* A clean working tree: Changes stays in its place, greyed. */
   .item:disabled {

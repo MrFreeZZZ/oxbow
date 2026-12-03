@@ -10,6 +10,7 @@
   import WhyNote from "./WhyNote.svelte";
   import PrefixField from "./PrefixField.svelte";
   import { splitPrefix, type BranchPrefix } from "./branchPrefixes";
+  import { clampToastCenter } from "./notifications";
   import { prefs } from "./prefs.svelte";
   import CommandWords from "./CommandWords.svelte";
   import TipCard from "./TipCard.svelte";
@@ -21,12 +22,83 @@
   const scope = useRepoScope();
   const { confirm, tips } = scope;
 
-  let { repo, branch, color }: { repo: string; branch: string | null; color: number } = $props();
+  let {
+    repo,
+    branch,
+    color,
+    toastTop = 60,
+    toastInsetLeft = 0,
+    toastHeader = null,
+    toastAnchor = null,
+  }: {
+    repo: string;
+    branch: string | null;
+    color: number;
+    toastTop?: number;
+    toastInsetLeft?: number;
+    toastHeader?: HTMLElement | null;
+    toastAnchor?: HTMLElement | null;
+  } = $props();
 
   let copied = $state(false);
   let goButton = $state<HTMLButtonElement>();
   let fieldsBox = $state<HTMLDivElement>();
   let linesBox = $state<HTMLDivElement>();
+  let toastEl = $state<HTMLDivElement>();
+  let measuredTop = $state<number | null>(null);
+  let measuredCenterX = $state<number | null>(null);
+
+  const toastPosition = $derived(prefs.get("oxbow.notifications.position"));
+
+  function measureToastPlacement() {
+    if (toastHeader) {
+      const headerRect = toastHeader.getBoundingClientRect();
+      measuredTop = headerRect.height > 0 ? Math.round(headerRect.bottom + 8) : null;
+    } else {
+      measuredTop = null;
+    }
+    if (toastPosition !== "topCenter" && toastPosition !== "bottomCenter") {
+      measuredCenterX = null;
+      return;
+    }
+    const target = toastAnchor?.firstElementChild as HTMLElement | null;
+    const rect = target?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) {
+      measuredCenterX = null;
+      return;
+    }
+    const rawCenter = rect.left + rect.width / 2;
+    const width = toastEl?.offsetWidth ?? 0;
+    measuredCenterX = width > 0 ? clampToastCenter(rawCenter, width, window.innerWidth) : Math.round(rawCenter);
+  }
+
+  $effect.pre(() => {
+    if (!confirm.toast) return;
+    void toastPosition;
+    void toastHeader;
+    void toastAnchor;
+    measureToastPlacement();
+  });
+
+  $effect(() => {
+    if (!confirm.toast || toastPosition === "bottomRight") return;
+    void confirm.toast.id;
+    measureToastPlacement();
+    const elements = new Set<Element>(
+      [toastHeader, toastAnchor, toastAnchor?.firstElementChild, toastEl].filter((el): el is Element => !!el),
+    );
+    const observer = new ResizeObserver(() => measureToastPlacement());
+    for (const el of elements) observer.observe(el);
+    const onResize = () => measureToastPlacement();
+    window.addEventListener("resize", onResize);
+    const mainEl = toastHeader?.closest(".main") ?? null;
+    mainEl?.addEventListener("transitionend", onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onResize);
+      mainEl?.removeEventListener("transitionend", onResize);
+    };
+  });
 
   const request = $derived(confirm.request);
   /** The prefix a new branch's name has, for the words under its box. */
@@ -637,7 +709,11 @@
   {@const toast = confirm.toast}
   {#key toast.id}
     <div
-      class="toast {toast.tone}"
+      bind:this={toastEl}
+      class="toast {toast.tone} pos-{toastPosition}"
+      style:--toast-top="{measuredTop ?? toastTop}px"
+      style:--toast-inset-left="{toastInsetLeft}px"
+      style:--toast-center-x={measuredCenterX === null ? undefined : `${measuredCenterX}px`}
       role={toast.tone === "error" ? "alert" : "status"}
       onpointerenter={() => confirm.hold()}
       onpointerleave={() => confirm.release()}
@@ -1273,47 +1349,105 @@
   .alt.danger {
     color: var(--red);
   }
-  /* Toasts come in at the top right, under the toolbar, where the eye already is after a click
-     on it. A tinted mark says at a glance whether it went well; a thin line runs down the time. */
+  /* Toasts follow the position and style chosen in Settings › Appearance › Notifications. */
   .toast {
     position: fixed;
-    top: 64px;
-    right: 16px;
     z-index: 42;
     display: flex;
     align-items: flex-start;
     gap: 10px;
     width: max-content;
-    min-width: 300px;
-    max-width: min(440px, calc(100vw - 32px));
-    padding: 12px 10px 13px 12px;
+    min-width: 280px;
+    max-width: min(480px, calc(100vw - 32px));
+    padding: 10px 10px 11px 14px;
     border-radius: var(--radius-l);
     overflow: hidden;
-    background: var(--sheet);
-    border: 0.5px solid var(--glass-border);
-    box-shadow:
-      0 12px 32px rgba(0, 0, 0, 0.18),
-      0 2px 6px rgba(0, 0, 0, 0.08);
-    animation: toast-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.1);
-    --tone: var(--text2);
-    --tone-soft: var(--field);
+    color: var(--toast-text);
+    background: var(--toast-bg);
+    border: 1px solid color-mix(in srgb, var(--tone) var(--toast-border-tone), var(--toast-border));
+    box-shadow: inset var(--toast-stripe) 0 0 var(--tone), var(--toast-shadow);
+    animation-duration: 0.22s;
+    animation-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1.1);
+    --tone: var(--toast-info);
+    --tone-soft: var(--toast-info-soft);
+  }
+  .toast.pos-bottomCenter {
+    bottom: 16px;
+    left: var(--toast-center-x, calc(50% + var(--toast-inset-left, 0px) / 2));
+    transform: translateX(-50%);
+    animation-name: toast-in-bottom-center;
+  }
+  .toast.pos-bottomRight {
+    bottom: 16px;
+    right: 16px;
+    animation-name: toast-in-bottom;
+  }
+  .toast.pos-topRight {
+    top: var(--toast-top, 60px);
+    right: 16px;
+    animation-name: toast-in-top;
+  }
+  .toast.pos-topCenter {
+    top: var(--toast-top, 60px);
+    left: var(--toast-center-x, calc(50% + var(--toast-inset-left, 0px) / 2));
+    transform: translateX(-50%);
+    max-width: min(480px, calc(100vw - 32px));
+    animation-name: toast-in-top-center;
   }
   .toast.done {
-    --tone: var(--green);
-    --tone-soft: var(--green-soft);
+    --tone: var(--toast-done);
+    --tone-soft: var(--toast-done-soft);
+  }
+  .toast.info {
+    --tone: var(--toast-info);
+    --tone-soft: var(--toast-info-soft);
   }
   .toast.warn {
-    --tone: var(--orange);
-    --tone-soft: var(--orange-soft);
+    --tone: var(--toast-warn);
+    --tone-soft: var(--toast-warn-soft);
   }
   .toast.error {
-    --tone: var(--red);
-    --tone-soft: var(--red-soft);
+    --tone: var(--toast-error);
+    --tone-soft: var(--toast-error-soft);
   }
-  @keyframes toast-in {
+  @keyframes toast-in-bottom-center {
     from {
       opacity: 0;
-      transform: translateX(24px);
+      transform: translate(-50%, 12px);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+  }
+  @keyframes toast-in-bottom {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @keyframes toast-in-top {
+    from {
+      opacity: 0;
+      transform: translateY(-12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @keyframes toast-in-top-center {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -12px);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, 0);
     }
   }
   .toast .mark {
@@ -1347,8 +1481,14 @@
     height: 24px;
     padding: 0 12px;
     border-radius: var(--radius-pill);
-    background: var(--field);
+    background: var(--toast-undo-bg);
+    border: 1px solid color-mix(in srgb, var(--tone) var(--toast-undo-border-tone), var(--toast-undo-border));
+    color: var(--toast-text);
+    font-size: var(--text-small);
     font-weight: 600;
+  }
+  .toast .undo:hover {
+    background: var(--toast-undo-hover);
   }
   .toast .close {
     flex-shrink: 0;
@@ -1357,11 +1497,17 @@
     width: 24px;
     height: 24px;
     border-radius: var(--radius-pill);
-    color: var(--text2);
+    color: var(--toast-text2);
   }
   .toast .close:hover {
     opacity: 1;
-    background: var(--field);
+    color: var(--toast-text);
+    background: var(--toast-close-hover);
+  }
+  .toast .undo:focus-visible,
+  .toast .close:focus-visible {
+    outline: 2px solid var(--toast-focus);
+    outline-offset: 2px;
   }
   .toast .close svg {
     stroke: currentColor;
@@ -1370,12 +1516,12 @@
   }
   .toast .time {
     position: absolute;
-    left: 0;
+    left: var(--toast-stripe);
+    right: 0;
     bottom: 0;
     height: 2px;
-    width: 100%;
     background: var(--tone);
-    opacity: 0.5;
+    opacity: 0.72;
     transform-origin: left;
     animation: toast-time linear forwards;
   }

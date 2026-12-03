@@ -24,7 +24,7 @@ type ChangesRequests = Pick<typeof import("../src/lib/changes.ts"),
 const requests = load<ChangesRequests>(
   "changes", "discardRequest, ignoreChoices, ignoreRequest, stashFilesRequest, stashMessageFor", { splitPath },
 );
-const scoped = load<Pick<typeof import("../src/lib/changesMenu.ts"), "fileMenu" | "filesMenu">>("changesMenu", "fileMenu, filesMenu", {
+const scoped = load<Pick<typeof import("../src/lib/changesMenu.ts"), "fileMenu" | "fileMenuAnchor" | "filesMenu">>("changesMenu", "fileMenu, fileMenuAnchor, filesMenu", {
   ...requests, splitPath, stashStagedRequest, navigator: { platform: "MacIntel" },
   menuIcons: new Proxy({}, { get: () => "" }),
   workingFileMenuItem: () => ({ kind: "item", label: "Open Working Copy", icon: "", run() {} }),
@@ -191,4 +191,44 @@ test("tracked Ignore names and confirms what Git will stop tracking", () => {
   const folderConfirmation = sent[1].body.filter((part) => typeof part === "string").join("");
   assert.match(folderConfirmation, /All tracked files in this folder stay on your disk\./);
   assert.match(folderConfirmation, /Git stages their removal from the repository for the next commit\./);
+});
+
+test("diff file header bars wire right-click and right-aligned ⋯ menu triggers", () => {
+  assert.deepEqual(
+    scoped.fileMenuAnchor({ type: "contextmenu", clientX: 120, clientY: 240 } as unknown as MouseEvent),
+    { x: 120, y: 240, alignRight: false, fromButton: false },
+  );
+  assert.deepEqual(
+    scoped.fileMenuAnchor({
+      type: "click",
+      currentTarget: { getBoundingClientRect: () => ({ right: 500, bottom: 80 }) },
+    } as unknown as MouseEvent),
+    { x: 500, y: 84, alignRight: true, fromButton: true },
+  );
+
+  const read = (name: string) => fs.readFileSync(new URL(`../src/lib/${name}`, import.meta.url), "utf8");
+  const menu = read("Menu.svelte");
+  assert.match(menu, /alignRight = false/);
+  assert.match(menu, /const targetX = alignRight \? x - width : x;/);
+
+  const diffView = read("DiffView.svelte");
+  assert.match(diffView, /class="bar"[\s\S]*?oncontextmenu=\{onFileMenu \? \(e\) => onFileMenu\(e, diff\) : undefined\}/);
+  assert.match(diffView, /\{#if onFileMenu\}[\s\S]*?aria-haspopup="menu"[\s\S]*?aria-expanded=\{menuOpen\}/);
+
+  const changesDiff = read("ChangesDiff.svelte");
+  assert.match(changesDiff, /onFileMenu=\{onFileMenu \? \(e, d\) => onFileMenu\(e, d, side\) : undefined\}[\s\S]*?\{menuPath\}/);
+
+  const changesPanel = read("ChangesPanel.svelte");
+  assert.match(changesPanel, /onFileMenu=\{\(e, d, s\) => openDiffFileMenu\(e, d, s, title, true\)\}/);
+  assert.match(changesPanel, /onFileMenu=\{\(e, d, s\) => openDiffFileMenu\(e, d, s, "main", false\)\}/);
+  assert.match(changesPanel, /const split = wholeUnstaged && side !== "staged" && !!lists\?\.split\.some\(\(s\) => s\.path === file\.path\);/);
+  assert.match(changesPanel, /extra: group === "conflicted" \? \[\] : \[moveEntry\(\[file\], group, wholeUnstaged\)\],/);
+  assert.match(changesPanel, /where: !split && list \? `in \$\{listName\(lists, list\)\}` : undefined,/);
+  assert.match(changesPanel, /const moving: Moving = group === "staged" \|\| whole \? \{ kind: "files", paths \} : \{ kind: "part", paths, from: idOf\(group\) \};/);
+  assert.match(changesPanel, /<Menu x=\{menu\.x\} y=\{menu\.y\} alignRight=\{menu\.alignRight\}/);
+
+  const commitPanel = read("CommitPanel.svelte");
+  assert.match(commitPanel, /onFileMenu=\{\(e, d\) => openFileMenu\(e, d\.file\)\}/);
+  assert.match(commitPanel, /menuPath=\{menu\?\.buttonPath \?\? null\}/);
+  assert.match(commitPanel, /<Menu x=\{menu\.x\} y=\{menu\.y\} alignRight=\{menu\.alignRight\}/);
 });

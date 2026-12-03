@@ -32,13 +32,14 @@
   import { useRepoScope } from "./repoScope";
   import type { Snippet } from "svelte";
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
-  import { lane, plate, splitPath, tint } from "./format";
+  import { lane, plate, splitPath } from "./format";
   import { prefs } from "./prefs.svelte";
   import { stopped } from "./api";
   import { languageOf, occurrences, paint } from "./syntax";
   import Lazy, { BLOCK, type FindHits } from "./Lazy.svelte";
   import { onDestroy, untrack } from "svelte";
   import { foldReason, startsFolded } from "./diffFold";
+  import { hasExpandedFile } from "./diffFoldState";
   import { diffLineEndingLabel } from "./diffLineEndings";
   import { changeBadge } from "./changesList";
   import { addKnown, blockText, changedRow, changeStarts, pieces, rowsOf, sideKind, splitFindLine, type Known, type Piece, type Row } from "./diffRows";
@@ -256,6 +257,8 @@
     tools = true,
     shut,
     notes = null,
+    onFileMenu,
+    menuPath = null,
   }: {
     diffs: FileDiff[];
     color: number;
@@ -304,6 +307,10 @@
     shut?: (diff: FileDiff) => boolean;
     /** Comments on lines, for reviewing a pull request. */
     notes?: LineNotes | null;
+    /** Opens a file's context menu on right-click of its header bar or click on its ⋯ button. */
+    onFileMenu?: (event: MouseEvent, diff: FileDiff) => void;
+    /** File path whose header bar ⋯ button currently has its menu open. */
+    menuPath?: string | null;
   } = $props();
 
   /** Diffs loaded in full with Show Diff Anyway, by the very diff they stand in for: a diff
@@ -392,6 +399,12 @@
   });
 
   const isFolded = (diff: FileDiff) => foldable && !!own(folded, diff.file.path);
+  const anyExpanded = $derived(hasExpandedFile(diffs.map((d) => d.file.path), folded, foldable));
+
+  /** Whether any loaded file in this diff view is currently expanded. */
+  export function hasExpanded(): boolean {
+    return anyExpanded;
+  }
 
   /** Fold or unfold one file, as when a review ticks it Viewed. */
   export function fold(path: string, shut: boolean) {
@@ -600,6 +613,7 @@
   /** Long lines wrap, or run on and scroll sideways: VS Code's Toggle Word Wrap, for every diff. */
   const wrap = $derived(prefs.get("oxbow.diff.wrap"));
   const toggleWrap = () => prefs.set("oxbow.diff.wrap", !wrap);
+  const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
   /** The sideways scrolling of a file's lines, under No Wrap only. */
   const sideways = (node: HTMLElement, layout: string | null) => (layout === null ? undefined : hscroll(node));
   const textLayout = $derived(JSON.stringify([prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth"), split]));
@@ -726,9 +740,9 @@
   {@const path = splitPath(diff.file.path)}
   {@const old = renamedName(diff)}
   {#if old}
-    <span class="path"><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
+    <span class="path" class:bold={boldFileNames}><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
   {:else}
-    <span class="path"><PathName path={diff.file.path} grow={false} /></span>
+    <span class="path" class:bold={boldFileNames}><PathName path={diff.file.path} grow={false} /></span>
     {#if diff.file.oldPath}<span class="from">from {diff.file.oldPath}</span>{/if}
   {/if}
 {/snippet}
@@ -946,7 +960,13 @@
   <section class="file" class:shut={isShut} class:compact={compactFileHeaders} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
-      <div class="bar" style:background={tint(color, "head")} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:--name={plate(color)}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="bar"
+        style:--lane={lane(color)}
+        style:--name={plate(color)}
+        oncontextmenu={onFileMenu ? (e) => onFileMenu(e, diff) : undefined}
+      >
         {#if foldable}
           <button
             class="file-toggle"
@@ -1027,6 +1047,20 @@
             {#if whole}<path d="M3 5.5h10M3 10.5h10M8 1.5v2.5M8 12v2.5M6 3l2 1.5L10 3M6 13l2-1.5 2 1.5" />{:else}<path d="M3 3h10M3 13h10M3 8h10M8 4.5v-3M8 11.5v3" />{/if}
           </svg>
         </button>
+        {/if}
+        {#if onFileMenu}
+          {@const menuOpen = menuPath === diff.file.path}
+          <button
+            class="toggle"
+            class:on={menuOpen}
+            onclick={(e) => onFileMenu(e, diff)}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label={`More actions for ${splitPath(diff.file.path).name}`}
+            title="More actions"
+          >
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".6" /><circle cx="8" cy="8" r=".6" /><circle cx="12.5" cy="8" r=".6" /></svg>
+          </button>
         {/if}
         </div>
       </div>
@@ -1147,8 +1181,20 @@
   .file.shut {
     padding-bottom: 0;
   }
+  .file.compact {
+    display: flow-root;
+  }
+  .file.compact:first-of-type {
+    margin-top: var(--diff-first-file-top, var(--space-2));
+  }
+  .file.compact:has(+ .file.compact) {
+    padding-bottom: 0;
+  }
+  .file.compact:not(.shut):not(:has(+ .file.compact)) {
+    padding-bottom: var(--diff-last-file-bottom, var(--space-4));
+  }
   .file.compact:not(.shut):has(+ .file.compact) {
-    padding-bottom: 0.5px;
+    margin-bottom: 14px;
   }
   .file-toggle {
     align-self: stretch;
@@ -1200,21 +1246,48 @@
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
   }
-  .file.compact.shut:has(+ .file.compact) > header {
-    padding-bottom: 0.5px;
+  .file.compact > header {
+    padding: 0 0 1px;
   }
-  .file.compact + .file.compact > header {
-    padding-top: 0.5px;
+  .file.compact:not(.shut) > header {
+    padding: 0 0 3px;
+  }
+  .file.compact > header + .banner {
+    margin-top: 0;
+  }
+  .file.compact .code {
+    display: flow-root;
+  }
+  .file.compact .code > :first-child {
+    --hunk-top: 0px;
+  }
+  .file.compact .code > .fold:first-child {
+    margin-top: 0;
+  }
+  .file.compact .code > .fold:last-child {
+    margin-bottom: 0;
   }
   .bar {
     display: flex;
     align-items: center;
     gap: 8px;
     height: var(--diff-header-height);
-    padding: 0 var(--space-1) 0 var(--space-3);
-    border: 1px solid transparent;
+    padding: 0 var(--space-1) 0 14px;
+    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
+    border: 1px solid color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
     border-radius: var(--radius-m);
+    box-shadow: inset 3px 0 0 var(--lane);
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     font-size: var(--text-small);
+  }
+  .file.shut > header .bar {
+    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-fill), transparent);
+    border-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-border), transparent);
+    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--lane) var(--diff-bar-shut-stripe), transparent);
+  }
+  .file:global([data-stuck]) > header .bar {
+    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-stuck-fill), transparent);
+    box-shadow: inset 3px 0 0 var(--lane), var(--diff-sticky-shadow);
   }
   .bar:has(> .file-toggle:hover) {
     background-image: linear-gradient(var(--hover-wash), var(--hover-wash));
@@ -1225,14 +1298,14 @@
   .path {
     min-width: 0;
     display: flex;
-    font-weight: 600;
+    font-weight: 400;
     color: var(--name);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .file.compact .path {
-    font-weight: 400;
+  .path.bold {
+    font-weight: 600;
   }
   .dir {
     color: var(--text2);
