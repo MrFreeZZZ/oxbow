@@ -754,6 +754,7 @@
           ? "conflicted"
           : (groupOf(file.path, "unstaged", prefer) ?? (file.status === "untracked" ? "untracked" : "unstaged"));
     const list = idOf(group);
+    const split = wholeUnstaged && side !== "staged" && !!lists?.split.some((s) => s.path === file.path);
     const actions: FileMenuActions = {
       stage: wholeUnstaged ? stage : (files) => stageIn(group, files),
       unstage,
@@ -762,8 +763,8 @@
       actOnPicked: () => {},
       stashCandidates,
       stagedCount: () => staged.length,
-      extra: group === "conflicted" ? [] : [moveEntry([file], group)],
-      where: list ? `in ${listName(lists, list)}` : undefined,
+      extra: group === "conflicted" ? [] : [moveEntry([file], group, wholeUnstaged)],
+      where: !split && list ? `in ${listName(lists, list)}` : undefined,
     };
     const kind = group === "staged" || group === "conflicted" ? group : file.status === "untracked" ? "untracked" : "unstaged";
     const at = fileMenuAnchor(event);
@@ -778,14 +779,21 @@
   }
 
   /** Move to Changelist ▸: the other lists, Unstaged, and a new one. A staged file is unstaged into it. */
-  function moveEntry(files: FileChange[], group: List): MenuEntry {
+  function moveEntry(files: FileChange[], group: List, wholeUnstaged = false): MenuEntry {
     const paths = files.map((f) => f.path);
     const what = files.length === 1 ? splitPath(files[0].path).name : `${files.length} files`;
-    const to = (list: string | null) => (group === "staged" ? unstageInto(files, list) : moveFiles(files, group, list));
+    const whole = wholeUnstaged && group !== "staged";
+    const split = whole && files.some((f) => lists?.split.some((s) => s.path === f.path));
+    const to = (list: string | null) =>
+      group === "staged"
+        ? unstageInto(files, list)
+        : whole
+          ? editLists({ kind: "move", moving: { kind: "files", paths }, to: list }, `Moved ${what} to ${listName(lists, list)}.`)
+          : moveFiles(files, group, list);
     const entries: SubEntry[] = [];
-    if (group !== "unstaged" && group !== "untracked") entries.push({ label: "Unstaged", hint: group === "staged" ? "unstage" : undefined, run: () => to(null) });
-    for (const l of lists?.lists ?? []) if (keyOf(l.id) !== group) entries.push({ label: l.name, hint: lists?.active === l.id ? "active" : undefined, run: () => to(l.id) });
-    const moving: Moving = group === "staged" ? { kind: "files", paths } : { kind: "part", paths, from: idOf(group) };
+    if (split || (group !== "unstaged" && group !== "untracked")) entries.push({ label: "Unstaged", hint: group === "staged" ? "unstage" : undefined, run: () => to(null) });
+    for (const l of lists?.lists ?? []) if (split || keyOf(l.id) !== group) entries.push({ label: l.name, hint: lists?.active === l.id ? "active" : undefined, run: () => to(l.id) });
+    const moving: Moving = group === "staged" || whole ? { kind: "files", paths } : { kind: "part", paths, from: idOf(group) };
     entries.push({ label: "New Changelist…", run: () => newList(moving, what, group === "staged" ? () => unstage(files) : null) });
     return { kind: "sub", label: "Move to Changelist", icon: menuIcons.changelist, entries };
   }

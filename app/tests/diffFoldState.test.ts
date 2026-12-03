@@ -31,7 +31,8 @@ test("diff headings always show All Changes, section headers, and FoldAll button
   assert.match(changesPanel, /<DiffSectionHeading[\s\S]*label="All Changes"/);
   assert.match(changesPanel, /<FoldAll\s+onFold=\{foldAllSections\}/);
 
-  assert.match(commitPanel, /<DiffSectionHeading[\s\S]*label="All Changes"[\s\S]*labelClass="gtitle"/);
+  assert.match(commitPanel, /<DiffSectionHeading[\s\S]*label="All Changes"/);
+  assert.doesNotMatch(commitPanel, /labelClass/);
   assert.doesNotMatch(commitPanel, /shownDiffs\.length\s*>\s*1/);
   assert.match(commitPanel, /<FoldAll\s+onFold=/);
 
@@ -116,4 +117,22 @@ test("highlighted branch elements share --tint-head and --tint-head-border with 
   assert.match(sidebar, /focused === b\.ref\.name \|\| lens\.pointedRef === b\.ref\.name \? tint\(b\.color,\s*"head"\)/);
   assert.match(sidebar, /focused === rb\.ref\.name \|\| lens\.pointedRef === rb\.ref\.name \? tint\(rb\.color,\s*"head"\)/);
   assert.match(sidebar, /\.item\.branch-selected\s*\{[\s\S]*var\(--tint-head-border\)/);
+});
+
+test("oxbow.diff.boldFileNames controls file name weight while keeping folder paths regular", () => {
+  const read = (file: string) => fs.readFileSync(new URL(`../src/lib/${file}`, import.meta.url), "utf8");
+
+  const diffView = read("DiffView.svelte");
+  assert.match(diffView, /const boldFileNames = \$derived\(prefs\.get\("oxbow\.diff\.boldFileNames"\)\);/);
+  assert.match(diffView, /class="path" class:bold=\{boldFileNames\}/);
+  assert.match(diffView, /\.path\s*\{[\s\S]*font-weight:\s*400;/);
+  assert.match(diffView, /\.path\.bold\s*\{[\s\S]*font-weight:\s*600;/);
+
+  const interDiff = read("InterDiff.svelte");
+  assert.match(interDiff, /const boldFileNames = \$derived\(prefs\.get\("oxbow\.diff\.boldFileNames"\)\);/);
+  assert.match(interDiff, /class="file-name" class:bold=\{boldFileNames\}/);
+  assert.match(interDiff, /\.file-name\.bold\s*\{\s*font-weight:\s*600;\s*\}/);
+
+  const pathName = read("PathName.svelte");
+  assert.match(pathName, /\.dir\s*\{[\s\S]*font-weight:\s*400;/);
 });

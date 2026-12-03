@@ -565,7 +565,6 @@
             <div class="heading-slot">
               <DiffSectionHeading
                 label="All Changes"
-                labelClass="gtitle"
                 expanded={commitExpanded}
                 disabled={shownDiffs.length === 0}
                 onToggle={(fold) => diffView?.setAll(fold)}

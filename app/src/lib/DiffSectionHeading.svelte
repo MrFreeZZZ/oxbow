@@ -4,7 +4,6 @@
 
   let {
     label,
-    labelClass = "",
     expanded,
     disabled = false,
     title,
@@ -13,7 +12,6 @@
     meta,
   }: {
     label: string;
-    labelClass?: string;
     expanded: boolean;
     disabled?: boolean;
     title?: string;
@@ -35,7 +33,7 @@
   <svg class="icon chevron" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true">
     <path d="M4.5 6 8 9.5 11.5 6" />
   </svg>
-  <span class="label {labelClass}">{label}</span>
+  <span class="label">{label}</span>
   {#if meta}<span class="meta">{@render meta()}</span>{/if}
 </button>
 

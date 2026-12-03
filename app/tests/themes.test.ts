@@ -6,6 +6,8 @@ const HEX = /^#[0-9a-f]{6}$/i;
 
 assert.equal(blendHex("#FBFBFB", "#08916A", 0), "#fbfbfb");
 assert.equal(blendHex("#FBFBFB", "#08916A", 1), "#08916a");
+assert.equal(blendHex("#FBFBFB", "#08916A", -0.25), "#fbfbfb");
+assert.equal(blendHex("#FBFBFB", "#08916A", 1.5), "#08916a");
 assert.equal(blendHex("#FBFBFB", "#08916A", 0.13), "#dbede8");
 assert.equal(blendHex("#dbede8", "#08916A", 0.30), "#9cd1c2");
 assert.equal(blendHex("#FBFBFB", "#403F53", 0.08), "#ececee");

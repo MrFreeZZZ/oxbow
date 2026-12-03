@@ -116,9 +116,10 @@ function parseHex(hex: string): [number, number, number] {
 
 /** Blend opaque `tint` over opaque `base` in sRGB to avoid double-composited semi-transparent layers. */
 export function blendHex(base: string, tint: string, alpha: number): string {
+  const t = Math.min(1, Math.max(0, alpha));
   const [br, bg, bb] = parseHex(base);
   const [tr, tg, tb] = parseHex(tint);
-  const mix = (a: number, b: number) => Math.round(a * (1 - alpha) + b * alpha).toString(16).padStart(2, "0");
+  const mix = (a: number, b: number) => Math.round(a * (1 - t) + b * t).toString(16).padStart(2, "0");
   return `#${mix(br, tr)}${mix(bg, tg)}${mix(bb, tb)}`;
 }
 

@@ -882,9 +882,6 @@ button.key-focus {
   --focus-ring: 0 0 0 2px var(--accent);
   --tint-head-border: 42%;
   --diff-bar-shut-border: 30%;
-  --toast-bg: #363940;
-  --toast-border: rgba(255, 255, 255, 0.45);
-  --toast-text2: #e5e7ec;
   --update-bg: linear-gradient(
     115deg,
     #0e5fa8 0%,
@@ -911,6 +908,16 @@ button.key-focus {
   --glass-border: rgba(255, 255, 255, 0.42);
   --panel-border: rgba(255, 255, 255, 0.26);
   --field: rgba(255, 255, 255, 0.12);
+}
+:root[data-contrast="more"]:not([data-toast-style]),
+:root[data-contrast="more"][data-toast-style="softGraphite"] {
+  --toast-bg: #363940;
+  --toast-border: rgba(255, 255, 255, 0.45);
+  --toast-text2: #e5e7ec;
+}
+:root[data-contrast="more"][data-theme="dark"]:not([data-toast-style]),
+:root[data-contrast="more"][data-theme="dark"][data-toast-style="softGraphite"] {
+  --toast-bg: #363940;
   --toast-border: rgba(255, 255, 255, 0.45);
   --toast-text2: #e5e7ec;
 }

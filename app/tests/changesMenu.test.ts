@@ -221,6 +221,10 @@ test("diff file header bars wire right-click and right-aligned ⋯ menu triggers
   const changesPanel = read("ChangesPanel.svelte");
   assert.match(changesPanel, /onFileMenu=\{\(e, d, s\) => openDiffFileMenu\(e, d, s, title, true\)\}/);
   assert.match(changesPanel, /onFileMenu=\{\(e, d, s\) => openDiffFileMenu\(e, d, s, "main", false\)\}/);
+  assert.match(changesPanel, /const split = wholeUnstaged && side !== "staged" && !!lists\?\.split\.some\(\(s\) => s\.path === file\.path\);/);
+  assert.match(changesPanel, /extra: group === "conflicted" \? \[\] : \[moveEntry\(\[file\], group, wholeUnstaged\)\],/);
+  assert.match(changesPanel, /where: !split && list \? `in \$\{listName\(lists, list\)\}` : undefined,/);
+  assert.match(changesPanel, /const moving: Moving = group === "staged" \|\| whole \? \{ kind: "files", paths \} : \{ kind: "part", paths, from: idOf\(group\) \};/);
   assert.match(changesPanel, /<Menu x=\{menu\.x\} y=\{menu\.y\} alignRight=\{menu\.alignRight\}/);
 
   const commitPanel = read("CommitPanel.svelte");

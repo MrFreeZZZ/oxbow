@@ -581,7 +581,7 @@ export function followLook() {
     // Git commands and their output, from Diff & Text › Console & Activity.
     $effect(applyTermFont);
     $effect(() => {
-      if (!prefs.loaded) return;
+      if (!prefs.loaded || prefs.unreadable) return;
       const values: Partial<Record<LookKey, unknown>> = {};
       for (const key of LOOK_KEYS) values[key] = prefs.get(key);
       writeLookCache(values);

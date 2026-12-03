@@ -61,7 +61,7 @@
       measuredCenterX = null;
       return;
     }
-    const target = (toastAnchor?.firstElementChild as HTMLElement | null) ?? toastAnchor;
+    const target = toastAnchor?.firstElementChild as HTMLElement | null;
     const rect = target?.getBoundingClientRect();
     if (!rect || rect.width <= 0) {
       measuredCenterX = null;
