@@ -15,33 +15,6 @@ export function nextFoldAll(expanded: boolean): boolean {
 
 export type DiffSectionTitle = "Conflicted" | "Unstaged" | "Untracked" | "Staged";
 
-export type DiffSectionShut = Partial<Record<DiffSectionTitle, boolean>>;
-
-/** Whether at least one visible diff section is currently open. */
-export function hasOpenSection(visible: readonly DiffSectionTitle[], shut: DiffSectionShut): boolean {
-  return visible.some((title) => !shut[title]);
-}
-
-/** Return an updated section-shut map after toggling a single section. */
-export function toggleSectionShut(
-  shut: DiffSectionShut,
-  title: DiffSectionTitle,
-  fold: boolean,
-): DiffSectionShut {
-  return { ...shut, [title]: fold };
-}
-
-/** Return an updated section-shut map with every visible section set to `fold`. */
-export function setAllSectionsShut(
-  visible: readonly DiffSectionTitle[],
-  shut: DiffSectionShut,
-  fold: boolean,
-): DiffSectionShut {
-  const next: DiffSectionShut = { ...shut };
-  for (const title of visible) next[title] = fold;
-  return next;
-}
-
 /** Whether opening Commit… in compact mode should collapse other sections and focus STAGED. */
 export function shouldFocusStagedOnCommit(params: {
   compact: boolean;
@@ -51,12 +24,11 @@ export function shouldFocusStagedOnCommit(params: {
   return params.compact && !params.hasChangelistTarget && params.visible.includes("Staged");
 }
 
-/** Collapse all visible sections except STAGED, opening STAGED. */
-export function focusStagedSections(
+/** Fold target for each visible section when focusing STAGED on Commit…: collapse others to bars, expand STAGED. */
+export function stagedCommitFolds(
   visible: readonly DiffSectionTitle[],
-  shut: DiffSectionShut,
-): DiffSectionShut {
-  const next: DiffSectionShut = { ...shut };
+): Partial<Record<DiffSectionTitle, boolean>> {
+  const next: Partial<Record<DiffSectionTitle, boolean>> = {};
   for (const title of visible) next[title] = title !== "Staged";
   return next;
 }
