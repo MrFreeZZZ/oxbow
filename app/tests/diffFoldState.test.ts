@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import { hasExpandedFile, nextFoldAll } from "../src/lib/diffFoldState.ts";
+import {
+  focusStagedSections,
+  hasExpandedFile,
+  hasOpenSection,
+  needsScrollToSection,
+  nextFoldAll,
+  setAllSectionsShut,
+  shouldFocusStagedOnCommit,
+  toggleSectionShut,
+} from "../src/lib/diffFoldState.ts";
 
 test("hasExpandedFile reports whether at least one loaded file is expanded", () => {
   assert.equal(hasExpandedFile([], {}, true), false);
@@ -135,4 +144,81 @@ test("oxbow.diff.boldFileNames controls file name weight while keeping folder pa
 
   const pathName = read("PathName.svelte");
   assert.match(pathName, /\.dir\s*\{[\s\S]*font-weight:\s*400;/);
+});
+
+test("diff section folding helpers track open sections without mutating input", () => {
+  assert.equal(hasOpenSection([], {}), false);
+  assert.equal(hasOpenSection(["Unstaged", "Staged"], {}), true);
+  assert.equal(hasOpenSection(["Unstaged", "Staged"], { Unstaged: true }), true);
+  assert.equal(hasOpenSection(["Unstaged", "Staged"], { Unstaged: true, Staged: true }), false);
+
+  const initial = { Unstaged: false };
+  const toggled = toggleSectionShut(initial, "Untracked", true);
+  assert.deepEqual(initial, { Unstaged: false });
+  assert.deepEqual(toggled, { Unstaged: false, Untracked: true });
+
+  const allShut = setAllSectionsShut(["Unstaged", "Untracked"], toggled, true);
+  assert.deepEqual(toggled, { Unstaged: false, Untracked: true });
+  assert.deepEqual(allShut, { Unstaged: true, Untracked: true });
+
+  const allOpen = setAllSectionsShut(["Unstaged", "Untracked"], allShut, false);
+  assert.deepEqual(allOpen, { Unstaged: false, Untracked: false });
+});
+
+test("shouldFocusStagedOnCommit requires compact mode, staged target, and visible Staged section", () => {
+  assert.equal(
+    shouldFocusStagedOnCommit({ compact: true, hasChangelistTarget: false, visible: ["Unstaged", "Staged"] }),
+    true,
+  );
+  assert.equal(
+    shouldFocusStagedOnCommit({ compact: false, hasChangelistTarget: false, visible: ["Unstaged", "Staged"] }),
+    false,
+  );
+  assert.equal(
+    shouldFocusStagedOnCommit({ compact: true, hasChangelistTarget: true, visible: ["Unstaged", "Staged"] }),
+    false,
+  );
+  assert.equal(
+    shouldFocusStagedOnCommit({ compact: true, hasChangelistTarget: false, visible: ["Unstaged", "Untracked"] }),
+    false,
+  );
+});
+
+test("focusStagedSections collapses other sections and opens Staged without mutating input", () => {
+  const before = { Staged: true, Untracked: false };
+  const after = focusStagedSections(["Conflicted", "Unstaged", "Untracked", "Staged"], before);
+  assert.deepEqual(before, { Staged: true, Untracked: false });
+  assert.deepEqual(after, {
+    Conflicted: true,
+    Unstaged: true,
+    Untracked: true,
+    Staged: false,
+  });
+});
+
+test("needsScrollToSection detects when STAGED heading or body needs scrolling into view", () => {
+  const container = { top: 100, bottom: 500 };
+  // Heading inside viewport and at least 120px available for body
+  assert.equal(needsScrollToSection({ top: 150, bottom: 172 }, { top: 150, bottom: 400 }, container), false);
+  // Short section that fits completely
+  assert.equal(needsScrollToSection({ top: 430, bottom: 452 }, { top: 430, bottom: 490 }, container), false);
+  // Heading scrolled above container top
+  assert.equal(needsScrollToSection({ top: 80, bottom: 102 }, { top: 80, bottom: 300 }, container), true);
+  // Heading below container bottom
+  assert.equal(needsScrollToSection({ top: 510, bottom: 532 }, { top: 510, bottom: 700 }, container), true);
+  // Heading barely visible near bottom with insufficient room for body
+  assert.equal(needsScrollToSection({ top: 460, bottom: 482 }, { top: 460, bottom: 660 }, container), true);
+});
+
+test("ChangesPanel and CommitForm wire whole-section folding and STAGED commit focus", () => {
+  const changesPanel = fs.readFileSync(new URL("../src/lib/ChangesPanel.svelte", import.meta.url), "utf8");
+  const commitForm = fs.readFileSync(new URL("../src/lib/CommitForm.svelte", import.meta.url), "utf8");
+
+  assert.match(changesPanel, /onToggle=\{toggleAllSections\}/);
+  assert.match(changesPanel, /<FoldAll\s+onFold=\{foldAllSections\}/);
+  assert.match(changesPanel, /\{#if sectionOpen\}[\s\S]*?<ChangesDiff/);
+  assert.match(changesPanel, /onOpen=\{onCommitOpen\}/);
+  assert.match(changesPanel, /diffTopBehavior\(/);
+
+  assert.match(commitForm, /onOpen\?\.\(\{\s*compact,\s*changelist:\s*target\?\.id\s*\?\?\s*null\s*\}\)/);
 });

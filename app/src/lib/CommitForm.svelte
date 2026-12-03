@@ -36,6 +36,7 @@
     lists = null,
     listFiles = [],
     compact = false,
+    onOpen,
   }: {
     /** The repository's commit message, which outlives the panel. */
     draft: Draft;
@@ -62,13 +63,17 @@
     listFiles?: { list: Changelist; files: FileChange[] }[];
     /** Start with a single footer row when the file list is hidden. */
     compact?: boolean;
+    /** Called when expanding from the compact footer. */
+    onOpen?: (context: { compact: boolean; changelist: string | null }) => void;
   } = $props();
 
   let expanded = $state(false);
   let footerButton = $state<HTMLButtonElement>();
 
   async function openForm(select = false) {
+    const opening = compact && !expanded;
     expanded = true;
+    if (opening) onOpen?.({ compact, changelist: target?.id ?? null });
     await tick();
     summaryBox?.focus();
     if (select) summaryBox?.select();

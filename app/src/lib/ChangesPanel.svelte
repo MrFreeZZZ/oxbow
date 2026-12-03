@@ -18,8 +18,18 @@
   import ChangesDiff from "./ChangesDiff.svelte";
   import CommitChain from "./CommitChain.svelte";
   import FilePaneButtons from "./FilePaneButtons.svelte";
-  import { diffScroll } from "./diffScroll";
+  import { diffScroll, diffTopBehavior } from "./diffScroll";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
+  import {
+    focusStagedSections,
+    hasOpenSection,
+    needsScrollToSection,
+    setAllSectionsShut,
+    shouldFocusStagedOnCommit,
+    toggleSectionShut,
+    type DiffSectionShut,
+    type DiffSectionTitle,
+  } from "./diffFoldState";
   import DiffTools from "./DiffTools.svelte";
   import FoldAll from "./FoldAll.svelte";
   import type { LinePicker } from "./DiffView.svelte";
@@ -149,6 +159,10 @@
     { title: "Staged", side: "staged", files: staged, read: sectionReads.Staged },
   ] as const);
   let sectionDiffs = $state<Partial<Record<keyof typeof sectionReads, ChangesDiff>>>({});
+  let sectionShut = $state<DiffSectionShut>({});
+  let allDiffsScroller = $state<HTMLDivElement>();
+  let sectionEls = $state<Partial<Record<DiffSectionTitle, HTMLDivElement>>>({});
+  let sectionHeadEls = $state<Partial<Record<DiffSectionTitle, HTMLDivElement>>>({});
   /** Unstaged files split as Sublime Merge does: edits to tracked files, and new files git does
    *  not track yet; those in a changelist are listed in it. */
   const tracked = $derived(grouped.tracked);
@@ -201,7 +215,10 @@
   let diffNeedle = $state("");
   $effect(() => {
     const next = needle;
-    const timer = setTimeout(() => (diffNeedle = next), 200);
+    const timer = setTimeout(() => {
+      diffNeedle = next;
+      if (next) sectionShut = {};
+    }, 200);
     return () => clearTimeout(timer);
   });
   const filteredSections = $derived(diffNeedle
@@ -210,9 +227,50 @@
   const visibleSections = $derived(filteredSections.filter(({ files }) => files.length > 0));
   const diffFileCount = $derived(diffNeedle ? new Set(visibleSections.flatMap(({ files }) => files.map((file) => file.path))).size : fileCount);
   const totalLoadedSectionDiffs = $derived(visibleSections.reduce((count, { read }) => count + read.diffs.length, 0));
-  const anySectionExpanded = $derived(visibleSections.some(({ title }) => sectionDiffs[title]?.hasExpanded() ?? false));
-  function foldAllSections(fold: boolean) {
-    for (const { title } of visibleSections) sectionDiffs[title]?.setAll(fold);
+  const visibleSectionTitles = $derived(visibleSections.map(({ title }) => title));
+  const anySectionOpen = $derived(hasOpenSection(visibleSectionTitles, sectionShut));
+  function toggleSection(title: DiffSectionTitle, fold: boolean) {
+    sectionShut = toggleSectionShut(sectionShut, title, fold);
+  }
+  function toggleAllSections(fold: boolean) {
+    sectionShut = setAllSectionsShut(visibleSectionTitles, sectionShut, fold);
+  }
+  async function foldAllSections(fold: boolean) {
+    if (fold) {
+      for (const { title } of visibleSections) {
+        if (!sectionShut[title]) sectionDiffs[title]?.setAll(true);
+      }
+      return;
+    }
+    if (visibleSectionTitles.some((title) => sectionShut[title])) {
+      sectionShut = setAllSectionsShut(visibleSectionTitles, sectionShut, false);
+      await tick();
+    }
+    for (const { title } of visibleSections) sectionDiffs[title]?.setAll(false);
+  }
+  async function onCommitOpen(context: { compact: boolean; changelist: string | null }) {
+    if (!shouldFocusStagedOnCommit({
+      compact: context.compact,
+      hasChangelistTarget: context.changelist !== null,
+      visible: visibleSectionTitles,
+    })) return;
+    sectionShut = focusStagedSections(visibleSectionTitles, sectionShut);
+    await tick();
+    if (paneMode !== "diff") return;
+    sectionDiffs.Staged?.setAll(false);
+    await tick();
+    if (paneMode !== "diff") return;
+    const scroller = allDiffsScroller;
+    const sectionEl = sectionEls.Staged;
+    const headEl = sectionHeadEls.Staged;
+    if (!scroller || !sectionEl || !headEl) return;
+    const containerRect = scroller.getBoundingClientRect();
+    const sectionRect = sectionEl.getBoundingClientRect();
+    const headRect = headEl.getBoundingClientRect();
+    if (!needsScrollToSection(headRect, sectionRect, containerRect)) return;
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const targetTop = Math.max(0, headRect.top - containerRect.top + scroller.scrollTop);
+    scroller.scrollTo({ top: targetTop, behavior: diffTopBehavior(!!reduced) });
   }
 
   /** Rows drawn at first in each list, and more on each request: thousands of files draw the
@@ -1071,7 +1129,7 @@
 {/snippet}
 
 {#snippet commitFormView(compact = false)}
-  <CommitForm bind:this={commitForm} {compact} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} lists={lists?.lists ?? null} listFiles={grouped.lists} />
+  <CommitForm bind:this={commitForm} {compact} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} lists={lists?.lists ?? null} listFiles={grouped.lists} />
 {/snippet}
 
 {#snippet dropRow(label: string)}
@@ -1250,9 +1308,10 @@
           <div class="heading-slot">
             <DiffSectionHeading
               label="All Changes"
-              expanded={anySectionExpanded}
-              disabled={totalLoadedSectionDiffs === 0}
-              onToggle={foldAllSections}
+              expanded={anySectionOpen}
+              disabled={visibleSections.length === 0}
+              title={anySectionOpen ? "Collapse all sections" : "Expand all sections"}
+              onToggle={toggleAllSections}
             >
               {#snippet meta()}{diffFileCount.toLocaleString()}{/snippet}
             </DiffSectionHeading>
@@ -1260,50 +1319,52 @@
           <FoldAll onFold={foldAllSections} disabled={totalLoadedSectionDiffs === 0} />
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
         </div>
-        <div class="all-diffs" use:diffScroll={color}>
+        <div class="all-diffs" bind:this={allDiffsScroller} use:diffScroll={color}>
           {#if error}<p class="empty" role="alert">{error}</p>{/if}
           {#if tree && !diffFileCount}
             <p class="empty">{fileCount ? "No files match the filter." : "No uncommitted changes."}</p>
           {/if}
           {#each visibleSections as { title, files, read } (title)}
-            {@const sectionExpanded = sectionDiffs[title]?.hasExpanded() ?? false}
-            <div class="diff-section">
-              <div class="section-head">
+            {@const sectionOpen = !sectionShut[title]}
+            <div class="diff-section" bind:this={sectionEls[title]}>
+              <div class="section-head" bind:this={sectionHeadEls[title]}>
                 <DiffSectionHeading
                   label={title}
-                  expanded={sectionExpanded}
-                  disabled={read.diffs.length === 0}
-                  title={sectionExpanded ? `Collapse all ${title} files` : `Expand all ${title} files`}
-                  onToggle={(fold) => sectionDiffs[title]?.setAll(fold)}
+                  expanded={sectionOpen}
+                  disabled={files.length === 0}
+                  title={sectionOpen ? `Collapse ${title}` : `Expand ${title}`}
+                  onToggle={(fold) => toggleSection(title, fold)}
                 >
                   {#snippet meta()}{files.length.toLocaleString()}{/snippet}
                 </DiffSectionHeading>
               </div>
-              <ChangesDiff
-                {...diffProps}
-                bind:this={sectionDiffs[title]}
-                embedded
-                shown={read.diffsOf}
-                diffs={read.diffs}
-                diffsOf={read.diffsOf}
-                pending={read.pending}
-                error={null}
-                diffError={read.diffError}
-                onRetry={read.canRetry ? () => read.retry() : undefined}
-                lastOpen={null}
-                lastDiffs={[]}
-                needle=""
-                bind:whole
-                bind:sel
-                openUnstaged={null}
-                openStaged={null}
-                sideFiles={files}
-                onMore={() => read.loadMore()}
-                {stage}
-                {discard}
-                onFileMenu={(e, d, s) => openDiffFileMenu(e, d, s, title, true)}
-                menuPath={menu?.owner === title ? (menu.path ?? null) : null}
-              />
+              {#if sectionOpen}
+                <ChangesDiff
+                  {...diffProps}
+                  bind:this={sectionDiffs[title]}
+                  embedded
+                  shown={read.diffsOf}
+                  diffs={read.diffs}
+                  diffsOf={read.diffsOf}
+                  pending={read.pending}
+                  error={null}
+                  diffError={read.diffError}
+                  onRetry={read.canRetry ? () => read.retry() : undefined}
+                  lastOpen={null}
+                  lastDiffs={[]}
+                  needle=""
+                  bind:whole
+                  bind:sel
+                  openUnstaged={null}
+                  openStaged={null}
+                  sideFiles={files}
+                  onMore={() => read.loadMore()}
+                  {stage}
+                  {discard}
+                  onFileMenu={(e, d, s) => openDiffFileMenu(e, d, s, title, true)}
+                  menuPath={menu?.owner === title ? (menu.path ?? null) : null}
+                />
+              {/if}
             </div>
           {/each}
         </div>
