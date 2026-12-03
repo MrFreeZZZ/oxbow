@@ -57,6 +57,7 @@ fn a_restricted_repository_runs_none_of_its_own_programs() {
     repo.perform(&Action::Commit {
         message: "Second".into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: true,
         skip_checks: false,

@@ -5,7 +5,7 @@
   import { useRepoScope } from "./repoScope";
   import { tick } from "svelte";
   import { commitRecovery } from "./changes";
-  import { commitFooterText } from "./changesView";
+  import { commitFooterText, NO_COMMIT_FILES } from "./changesView";
   import type { Draft } from "./commitDrafts.svelte";
   import { type Part } from "./confirm.svelte";
   import { lane, plate, tint } from "./format";
@@ -36,6 +36,8 @@
     lists = null,
     listFiles = [],
     compact = false,
+    empty = $bindable(false),
+    operationInProgress = false,
     onOpen,
   }: {
     /** The repository's commit message, which outlives the panel. */
@@ -63,6 +65,8 @@
     listFiles?: { list: Changelist; files: FileChange[] }[];
     /** Start with a single footer row when the file list is hidden. */
     compact?: boolean;
+    empty?: boolean;
+    operationInProgress?: boolean;
     /** Called when expanding from the compact footer. */
     onOpen?: (context: { compact: boolean; changelist: string | null }) => void;
   } = $props();
@@ -70,10 +74,10 @@
   let expanded = $state(false);
   let footerButton = $state<HTMLButtonElement>();
 
-  async function openForm(select = false) {
+  export async function openForm(select = false) {
     const opening = compact && !expanded;
     expanded = true;
-    if (opening) onOpen?.({ compact, changelist: target?.id ?? null });
+    if (opening && !empty) onOpen?.({ compact, changelist: target?.id ?? null });
     await tick();
     summaryBox?.focus();
     if (select) summaryBox?.select();
@@ -86,7 +90,7 @@
     footerButton?.focus();
   }
 
-  /** The changelist Commit takes, while it is there; null: the staged changes. */
+  /** The changelist Commit takes, while it is there. */
   const target = $derived(draft.changelist ? (lists?.find((l) => l.id === draft.changelist) ?? null) : null);
   const targetFiles = $derived(target ? (listFiles.find((g) => g.list.id === target.id)?.files ?? []) : []);
   // A list deleted, or committed and gone, gives Commit back to the staged changes.
@@ -97,6 +101,7 @@
   /** Commit takes changelist `id` (null: the staged changes). An empty summary gets the list's
    *  name, and one that only had the name of the list before follows the new pick. */
   export function pickList(id: string | null, focus = false) {
+    empty = false;
     const own = draft;
     const before = own.changelist ? lists?.find((l) => l.id === own.changelist)?.name : undefined;
     const named = !!before && own.summary === before && !own.description.trim();
@@ -108,13 +113,19 @@
   }
 
   let menu = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
-  /** What Commit takes: the staged changes, or one changelist. */
+  function pickEmpty() {
+    if (draft.amend) turnOffAmend();
+    draft.changelist = null;
+    empty = true;
+  }
+
+  /** What Commit takes: the staged changes, one changelist, or zero files. */
   function openTargets(event: MouseEvent) {
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     const count = (n: number) => (n === 1 ? "1 file" : `${n} files`);
     const entries: MenuEntry[] = [
       { kind: "header", label: "Commit" },
-      { kind: "item", label: "Staged Changes", icon: target ? menuIcons.stage : menuIcons.good, detail: count(staged.length), run: () => pickList(null) },
+      { kind: "item", label: "Staged Changes", icon: target || empty ? menuIcons.stage : menuIcons.good, detail: count(staged.length), run: () => pickList(null) },
       ...listFiles.map(
         (g): MenuEntry => ({
           kind: "item",
@@ -125,6 +136,7 @@
           run: () => pickList(g.list.id),
         }),
       ),
+      { kind: "item", label: "Without Changes", icon: empty ? menuIcons.good : menuIcons.commit, off: emptyBlocked, run: pickEmpty },
     ];
     menu = { x: box.left, y: box.bottom + 4, entries };
   }
@@ -144,8 +156,10 @@
   });
 
   const message = $derived([draft.summary.trim(), draft.description.trim()].filter(Boolean).join("\n\n"));
+  const emptyBlocked = $derived(operationInProgress || conflicted.length > 0);
   const canCommit = $derived(
-    !!draft.summary.trim() && conflicted.length === 0 && (target ? targetFiles.length > 0 : staged.length > 0 || (draft.amend && !!head)) && (!draft.amend || head?.id === draft.amendOn),
+    !!draft.summary.trim() && conflicted.length === 0 &&
+      (empty ? !emptyBlocked : (target ? targetFiles.length > 0 : staged.length > 0 || (draft.amend && !!head)) && (!draft.amend || head?.id === draft.amendOn)),
   );
   let summaryBox = $state<HTMLInputElement>();
   /** Why Commit is grey, over it, with the way out when there is one. */
@@ -157,8 +171,9 @@
         fix: onResolve ? { label: "Resolve…", run: onResolve } : undefined,
       };
     }
+    if (empty && emptyBlocked) return { text: "Finish the current Git operation first", warn: true };
     if (target && !targetFiles.length) return { text: `“${target.name}” has no changes`, fix: { label: "Commit Staged", run: () => pickList(null) } };
-    if (!target && !staged.length && !draft.amend) {
+    if (!empty && !target && !staged.length && !draft.amend) {
       if (!unstaged.length) return { text: "No changes to commit" };
       // Edits first: new files, listed apart, are staged by their own list's Stage All.
       const pool = tracked.length ? tracked : untracked;
@@ -171,9 +186,9 @@
   async function commit() {
     if (!canCommit) return;
     const list = target;
-    const files = list ? targetFiles.length : staged.length;
+    const files = empty ? 0 : list ? targetFiles.length : staged.length;
     const pushed = draft.amend && head && !head.unpushed;
-    const action = { kind: "commit" as const, message, amend: draft.amend, signOff: draft.signOff, ...(list ? { changelist: list.id } : {}) };
+    const action = { kind: "commit" as const, message, amend: draft.amend, signOff: draft.signOff, ...(empty ? { empty: true } : list ? { changelist: list.id } : {}) };
     const summary = draft.summary.trim();
     const where = branch ?? "HEAD";
     const fileWord = `${files} ${files === 1 ? "file" : "files"}`;
@@ -186,17 +201,17 @@
           : `Amend the last commit on ${where}?`
         : list
           ? `Commit “${list.name}” to ${where}?`
-          : `Commit ${fileWord} to ${where}?`,
+          : empty ? `Commit without changes to ${where}?` : `Commit ${fileWord} to ${where}?`,
       body: draft.amend
         ? amendBody(files, list)
         : list
           ? ["Makes the commit ", { quote: summary }, " on ", branchPart, " with the changes of the changelist ", { quote: list.name }, ` (${fileWord}), staged or not.${stays}`]
-          : ["Makes the commit ", { quote: summary }, " on ", branchPart, " with the staged changes."],
+          : ["Makes the commit ", { quote: summary }, " on ", branchPart, empty ? " without changing any files." : " with the staged changes."],
       icon: "commit",
       button: draft.amend ? "Amend" : "Commit",
       note: pushed ? "The last commit is already pushed. After amending, pushing will need --force-with-lease." : undefined,
       status: `Committing to ${where}…`,
-      past: draft.amend ? `Amended the last commit on ${where}` : list ? `Committed “${list.name}” to ${where}` : `Committed ${fileWord} to ${where}`,
+      past: draft.amend ? `Amended the last commit on ${where}` : list ? `Committed “${list.name}” to ${where}` : empty ? `Committed without changes to ${where}` : `Committed ${fileWord} to ${where}`,
       recover: (failure) => commitRecovery(failure, action, summary, where),
       action,
     });
@@ -207,6 +222,7 @@
       draft.amendOn = null;
       draft.prefilled = "";
       draft.changelist = null;
+      empty = false;
       // The new commit is the newest message.
       messages = null;
       shownAt = -1;
@@ -327,28 +343,23 @@
 
 {#if compact && !expanded}
   <div class="commit-footer">
-    <span class="footer-status">{commitFooterText({ staged: staged.length, amend: draft.amend, amendedCount, changelist: target ? { name: target.name, files: targetFiles.length } : null })}</span>
+    <span class="footer-status">{commitFooterText({ staged: staged.length, amend: draft.amend, amendedCount, empty, changelist: target ? { name: target.name, files: targetFiles.length } : null })}</span>
     <button class="button small primary" bind:this={footerButton} aria-expanded="false" onclick={() => openForm()}>Commit…</button>
   </div>
 {:else}
 <div class="commit" role="group" aria-label="Commit" style:--focus-ring={`0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:background={tint(color)} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
   <div class="row top">
-    {#if lists?.length}
-      <!-- With changelists, Commit takes the staged changes or one list. -->
-      <span class="grow to"
-        >Commit <button class="target" class:list={!!target} onclick={openTargets} aria-haspopup="menu" aria-label="What to commit" title="Commit the staged changes, or one changelist"
-          >{target ? target.name : "Staged"}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg></button
+    <span class="grow to"
+        >Commit <button class="target" class:list={!!target || empty} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit" data-has-changelists={lists?.length ? "" : undefined}
+          >{empty ? "Without Changes" : (target?.name ?? "Staged")}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg></button
         > to <b style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
       >
-    {:else}
-      <span class="grow to">Commit to <b style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span>
-    {/if}
     <span class="switches">
       <button class="amend" role="switch" aria-checked={draft.signOff} onclick={() => (draft.signOff = !draft.signOff)} title="End the message with Signed-off-by and your name and email (git commit --signoff); stays on for this repository">
         Sign-off
         <span class="switch" class:on={draft.signOff}><span class="knob"></span></span>
       </button>
-      <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={!head || !!locked} title={locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
+      <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={empty || !head || !!locked} title={empty ? "Without Changes makes a new commit" : locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
         Amend
         <span class="switch" class:on={draft.amend}><span class="knob"></span></span>
       </button>
@@ -386,8 +397,8 @@
       </div>
     {:else}
       {#if !commitHint}
-        <span class="staged-count"
-          >{draft.amend
+        <span class="staged-count" class:empty-status={empty}
+          >{empty ? NO_COMMIT_FILES : draft.amend
             ? staged.length
               ? `${amendedCount} ${amendedCount === 1 ? "file" : "files"}`
               : "Message only"
@@ -467,7 +478,7 @@
   .to b {
     font-weight: 600;
   }
-  /* What Commit takes, with changelists: a quiet capsule that opens the choice. */
+  /* A quiet capsule for the commit target. */
   .target {
     display: inline-flex;
     align-items: center;
@@ -499,6 +510,10 @@
     font-size: var(--text-small);
     color: var(--text2);
     white-space: nowrap;
+  }
+  .empty-status {
+    min-width: 0;
+    white-space: normal;
   }
   .amend {
     display: flex;

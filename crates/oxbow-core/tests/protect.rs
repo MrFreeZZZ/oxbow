@@ -51,6 +51,7 @@ fn amend() -> Action {
     Action::Commit {
         message: "Changed".into(),
         amend: true,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks: false,

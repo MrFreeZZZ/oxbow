@@ -1135,6 +1135,7 @@ impl Repo {
             Action::Ignore { pattern, .. } => ("ignore", format!("Ignore {pattern}")),
             Action::Untrack { paths } => ("ignore", format!("Stop tracking {}", files(paths))),
             Action::Commit { amend: true, .. } => ("commit", format!("Amend the last commit on {here}")),
+            Action::Commit { empty: true, .. } => ("commit", format!("Commit without changes to {here}")),
             Action::Commit {
                 changelist: Some(id), ..
             } => match self.changelist_name(id) {

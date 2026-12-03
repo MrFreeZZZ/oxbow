@@ -9,6 +9,7 @@ fn commit(skip_checks: bool) -> Action {
     Action::Commit {
         message: "Second".into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks,

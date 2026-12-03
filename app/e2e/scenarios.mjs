@@ -866,6 +866,40 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "commit without changes",
+    async run(ctx) {
+      const r = repo(`${ctx.dir}/r`, 1);
+      const app = await ctx.start(r);
+      const tree = git(r, "rev-parse", "HEAD^{tree}");
+      async function commitWithoutChanges(summary) {
+        await app.keys("Ctrl+Shift+p");
+        await app.keys("Commit");
+        await app.js(async (page) => {
+          const command = await page.until(() => page.all('[aria-label="Commands"] button[role="option"]', "Commit…")[0], "the Commit command");
+          command.click();
+          await page.click("What to commit");
+          await page.click("Without Changes");
+          await page.until(() => page.button("Amend")?.disabled, "Amend disabled");
+          document.querySelector('input[aria-label="Commit summary"]').focus();
+        });
+        await app.keys(summary);
+        await shows(app, "No files will be committed");
+        await app.keys("Ctrl+Enter");
+        await eventually(() => git(r, "log", "-1", "--format=%s") === summary, "the commit without changes");
+        assert.equal(git(r, "rev-parse", "HEAD^{tree}"), tree);
+      }
+
+      await commitWithoutChanges("Run CI");
+      write(r, "src/f1.txt", "Staged edit\n");
+      git(r, "add", "src/f1.txt");
+      write(r, "src/f1.txt", "Working edit\n");
+      const before = git(r, "status", "--porcelain");
+      await shows(app, "1 changed");
+      await commitWithoutChanges("Run CI again");
+      assert.equal(git(r, "status", "--porcelain"), before);
+    },
+  },
+  {
     name: "a changelist",
     // A file's menu puts it in a new changelist, a hunk's chip moves one change of another file
     // there, and Commit… commits the list alone: the staged file stays staged, the rest unstaged.

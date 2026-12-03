@@ -150,6 +150,7 @@ fn files_are_staged_discarded_and_committed() {
     let commit = Action::Commit {
         message: "Add new.txt\n\nWith a body.".into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks: false,
@@ -412,6 +413,7 @@ fn a_commit_with_sign_off_ends_with_the_committers_line() {
     let action = Action::Commit {
         message: "Change a".into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks: false,
@@ -735,4 +737,178 @@ fn a_staged_copy_reports_only_the_destination_line_endings() {
         .unwrap();
     assert_eq!(diff.file.status, FileStatus::Copied);
     assert_eq!(diff.line_endings, Some([None, Some(Crlf)]));
+}
+
+fn empty_commit_action() -> Action {
+    serde_json::from_value(serde_json::json!({
+        "kind": "commit",
+        "message": "Run CI\n\nRe-run the checks.",
+        "amend": false,
+        "empty": true,
+        "signOff": true,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn empty_commit_keeps_staged_and_unstaged_changes() {
+    let mut fx = Fixture::new();
+    let parent = fx.commit("file.txt", "Original\n", "Root");
+    fx.write("file.txt", "Staged\n");
+    fx.git(&["add", "file.txt"]);
+    fx.write("file.txt", "Working copy\n");
+    fx.write("untracked.txt", "Untracked\n");
+    let before = fx.git(&["status", "--porcelain"]);
+    let tree = fx.git(&["rev-parse", "HEAD^{tree}"]);
+
+    Repo::open(fx.path()).unwrap().perform(&empty_commit_action()).unwrap();
+
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1"]), parent);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^{tree}"]), tree);
+    assert_eq!(fx.git(&["status", "--porcelain"]), before);
+    assert_eq!(
+        fx.git(&["log", "-1", "--format=%B"]),
+        "Run CI\n\nRe-run the checks.\n\nSigned-off-by: Alexander <alexander@example.com>"
+    );
+}
+
+#[test]
+fn empty_commit_can_start_a_repository_with_staged_files() {
+    let mut fx = Fixture::new();
+    fx.write("file.txt", "Staged\n");
+    fx.git(&["add", "file.txt"]);
+    let before = fx.git(&["status", "--porcelain"]);
+
+    Repo::open(fx.path()).unwrap().perform(&empty_commit_action()).unwrap();
+
+    assert_eq!(fx.git(&["branch", "--show-current"]), "main");
+    assert!(fx.git(&["ls-tree", "-r", "HEAD"]).is_empty());
+    assert_eq!(fx.git(&["status", "--porcelain"]), before);
+}
+
+#[test]
+fn empty_commit_can_start_a_repository_without_an_index() {
+    let mut fx = Fixture::new();
+    assert!(!fx.path().join(".git/index").exists());
+    Repo::open(fx.path()).unwrap().perform(&empty_commit_action()).unwrap();
+
+    assert_eq!(fx.git(&["branch", "--show-current"]), "main");
+    assert!(fx.git(&["ls-tree", "-r", "HEAD"]).is_empty());
+}
+
+#[test]
+fn empty_commit_uses_the_identity_configured_for_the_current_branch() {
+    let mut fx = Fixture::new();
+    fx.commit("file.txt", "Original\n", "Root");
+    fx.write(".git/main-identity", "[user]\n\temail = main@example.com\n");
+    fx.git(&["config", "includeIf.onbranch:main.path", "main-identity"]);
+
+    Repo::open(fx.path()).unwrap().perform(&empty_commit_action()).unwrap();
+
+    assert_eq!(
+        fx.git(&["log", "-1", "--format=%ae %ce"]),
+        "main@example.com main@example.com"
+    );
+}
+
+#[test]
+fn empty_commit_advances_detached_head_in_a_linked_worktree() {
+    let mut fx = Fixture::new();
+    let parent = fx.commit("file.txt", "Original\n", "Root");
+    let linked = fx.path().join("../linked");
+    fx.git(&["worktree", "add", "--detach", linked.to_str().unwrap(), &parent]);
+    let linked = Repo::open(&linked).unwrap();
+
+    linked.perform(&empty_commit_action()).unwrap();
+
+    assert_eq!(fx.git(&["rev-parse", "main"]), parent);
+    let head = linked.head().unwrap();
+    assert!(head.branch.is_none());
+    let commit = linked.commit_detail(head.commit.as_deref().unwrap()).unwrap();
+    assert_eq!(commit.parents, [parent]);
+    assert!(commit.files.is_empty());
+}
+
+#[test]
+fn empty_commit_refuses_to_finish_a_pending_merge() {
+    let mut fx = Fixture::new();
+    let parent = fx.commit("file.txt", "Original\n", "Root");
+    fx.git(&["switch", "-c", "topic"]);
+    fx.commit("topic.txt", "Topic\n", "Add topic");
+    fx.git(&["switch", "main"]);
+    fx.git(&["merge", "--no-commit", "--no-ff", "topic"]);
+
+    let err = Repo::open(fx.path())
+        .unwrap()
+        .perform(&empty_commit_action())
+        .unwrap_err();
+
+    assert!(err.to_string().contains("finish the current Git operation"), "{err}");
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), parent);
+    assert!(fx.path().join(".git/MERGE_HEAD").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_commit_refuses_files_added_by_a_hook() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fx = Fixture::new();
+    let parent = fx.commit("file.txt", "Original\n", "Root");
+    fx.write("file.txt", "Edited\n");
+    let before = fx.git(&["status", "--porcelain"]);
+    fx.git(&["config", "core.hooksPath", ".git/custom hooks"]);
+    fx.write(".git/custom hooks/pre-commit", "#!/bin/sh\ngit add file.txt\n");
+    // Git can cache the tree after pre-commit, before this hook resets the temporary index.
+    fx.write(
+        ".git/custom hooks/prepare-commit-msg",
+        "#!/bin/sh\ngit reset -q HEAD -- file.txt\n",
+    );
+    fx.write(
+        ".git/custom hooks/post-commit",
+        "#!/bin/sh\ngit symbolic-ref --short HEAD > .git/post-ran\n",
+    );
+    for hook in ["pre-commit", "prepare-commit-msg", "post-commit"] {
+        std::fs::set_permissions(
+            fx.path().join(".git/custom hooks").join(hook),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+
+    let err = Repo::open(fx.path())
+        .unwrap()
+        .perform(&empty_commit_action())
+        .unwrap_err();
+
+    assert!(err.to_string().contains("changed the files"), "{err}");
+    assert!(!fx.path().join(".git/post-ran").exists());
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), parent);
+    assert_eq!(fx.git(&["status", "--porcelain"]), before);
+
+    fx.write(".git/custom hooks/pre-commit", "#!/bin/sh\nexit 0\n");
+    Repo::open(fx.path()).unwrap().perform(&empty_commit_action()).unwrap();
+
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1"]), parent);
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join(".git/post-ran")).unwrap().trim(),
+        "main"
+    );
+    assert_eq!(fx.git(&["status", "--porcelain"]), before);
+}
+
+#[test]
+fn empty_commit_refuses_disabled_tree_checks() {
+    let mut fx = Fixture::new();
+    let parent = fx.commit("file.txt", "Original\n", "Root");
+    fx.git(&["config", "hook.prepare-commit-msg.enabled", "false"]);
+    fx.git(&["config", "hook.commit-msg.enabled", "false"]);
+
+    let err = Repo::open(fx.path())
+        .unwrap()
+        .perform(&empty_commit_action())
+        .unwrap_err();
+
+    assert!(err.to_string().contains("disable the file check"), "{err}");
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), parent);
 }

@@ -7,6 +7,7 @@ fn commit(allow_secrets: bool) -> Action {
     Action::Commit {
         message: "Add deploy settings".into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets,
         skip_checks: false,

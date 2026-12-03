@@ -54,6 +54,7 @@
   let {
     repo,
     row,
+    operationInProgress = false,
     branch,
     head,
     lookup,
@@ -70,7 +71,8 @@
   }: {
     /** Path of the repository, whose commit message draft the panel shows. */
     repo: string;
-    row: HistoryRow;
+    row: HistoryRow | null;
+    operationInProgress?: boolean;
     branch: string | null;
     /** The checked-out commit, for Amend. */
     head: HistoryRow | null;
@@ -94,7 +96,7 @@
     /** Opens the Conflicts screen. */
     onResolve?: () => void;
   } = $props();
-  const color = $derived(row.graph.color);
+  const color = $derived(row?.graph.color ?? head?.graph.color ?? 0);
 
   // What the panel reads from git: changesReads.svelte.ts.
   const reads = new ChangesReads(
@@ -895,6 +897,10 @@
   }
 
   let commitForm = $state<CommitForm>();
+  let emptyCommit = $state(false);
+  export function openCommit() {
+    void commitForm?.openForm();
+  }
   /** Commit takes list `id`, and the cursor goes to the message. */
   function commitList(id: string) {
     commitForm?.pickList(id, true);
@@ -1103,7 +1109,7 @@
 {/snippet}
 
 {#snippet commitFormView(compact = false)}
-  <CommitForm bind:this={commitForm} {compact} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} lists={lists?.lists ?? null} listFiles={grouped.lists} />
+  <CommitForm bind:this={commitForm} bind:empty={emptyCommit} {compact} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} lists={lists?.lists ?? null} listFiles={grouped.lists} />
 {/snippet}
 
 {#snippet dropRow(label: string)}
@@ -1116,7 +1122,7 @@
   <div class="head">
     <div class="heading">
       <h1>
-        <span class="head-title" title={row.summary}>{row.summary}</span>
+        <span class="head-title" title={row?.summary}>{row?.summary ?? "Changes"}</span>
         {#if branch}
           <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branch}>
             <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
@@ -1146,7 +1152,7 @@
       {/if}
       <FilePaneButtons bind:filter {color} />
     </div>
-    <div class="head-chain"><CommitChain {row} childIds={[]} {lookup} {onSelect} /></div>
+    {#if row}<div class="head-chain"><CommitChain {row} childIds={[]} {lookup} {onSelect} /></div>{/if}
   </div>
   {@render searchNote?.()}
 

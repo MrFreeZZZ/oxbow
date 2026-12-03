@@ -151,6 +151,7 @@
     leaving() {
       // The commit panel must not ask the new repository about the old one's commits.
       selected = null;
+      commitOnClean = false;
       second = null;
       submoduleSel = null;
       search.clear();
@@ -171,6 +172,7 @@
     reloaded(next) {
       const id = selected;
       const fallback = next.head.commit ?? next.rows[0]?.id ?? null;
+      if (id === WORKTREE_ID && commitOnClean && !loader.rowsById.has(id)) return;
       if (!id || id === WORKTREE_ID && !loader.rowsById.has(id)) selected = fallback;
       else if (next.focus) {
         if (!next.focus.rows.some((i) => next.rows[i].id === id)) selected = fallback;
@@ -291,6 +293,8 @@
     if (loader.history?.unpushedPending) untrack(() => loader.settleUnpushed());
   });
   let selected = $state<string | null>(null);
+  let commitOnClean = $state(false);
+  let changesPanel = $state<ChangesPanel>();
   let list = $state<HistoryList>();
   let searchField = $state<SearchField>();
   let findField = $state<FindField>();
@@ -548,7 +552,7 @@
     if (!repo || !history) return null;
     switch (view) {
       case "history":
-        return { view, commit: selected, scroll: null };
+        return { view, commit: selected === WORKTREE_ID && commitOnClean && !rowsById.has(WORKTREE_ID) ? lastCommit ?? history.head.commit : selected, scroll: null };
       case "file": {
         if (!nav.file) return null;
         // While File History is still bringing a place back (a followed line loads its history
@@ -630,6 +634,7 @@
     switch (p.view) {
       case "history": {
         view = "history";
+        commitOnClean = false;
         second = null;
         submoduleSel = null;
         oplog.compare = null;
@@ -773,7 +778,7 @@
     return rows.indexOf(other) > rows.indexOf(selectedRow) ? { older: other, newer: selectedRow } : { older: selectedRow, newer: other };
   });
   /** The details panel shows Changes, which keeps its own width and Expand. */
-  const onChanges = $derived(view === "history" && !showConflicts && !!selectedRow?.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
+  const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
   /** Only panels without their own toolbar need a separate bar. */
   const panelLabel = $derived(
     pickedSubmodule
@@ -784,6 +789,8 @@
           ? "Lost commit"
           : pair
             ? "Two commits"
+            : onChanges && !selectedRow
+              ? (expanded ? "Changes" : null)
             : selectedRow
               ? (expanded ? (selectedRow.worktree ? (selectedRow.summary === "Uncommitted changes" ? "Changes" : selectedRow.summary) : "Commit") : null)
               : "Details",
@@ -1081,14 +1088,14 @@
 
   /** Changes, with the cursor in the commit's summary, as VS Code's Source Control view has it. */
   /** Shows Changes and clicks its button `label`; says `missing` when the button never comes. */
-  function inChanges(label: string, missing?: string) {
+  function inChanges(label: string, missing?: string, qualifier = "") {
     view = "history";
     resolving = false;
     showChanges();
     // The panel and its changelists come up a few frames later.
     let tries = 0;
     const click = () => {
-      const button = content?.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      const button = content?.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]${qualifier}`);
       if (button) button.click();
       else if (++tries < 40) requestAnimationFrame(click);
       else if (missing) confirm.say(missing);
@@ -1096,22 +1103,13 @@
     requestAnimationFrame(click);
   }
 
-  function commitChanges() {
+  async function commitChanges() {
     view = "history";
     resolving = false;
-    if (!history?.rows.some((r) => r.worktree)) {
-      confirm.say("Nothing to commit: there are no uncommitted changes.");
-      return;
-    }
+    commitOnClean = !rowsById.has(WORKTREE_ID);
     showChanges();
-    // The panel comes up a frame or two later.
-    let tries = 0;
-    const focus = () => {
-      const box = content?.querySelector<HTMLInputElement>('input[aria-label="Commit summary"]');
-      if (box) box.focus();
-      else if (++tries < 20) requestAnimationFrame(focus);
-    };
-    requestAnimationFrame(focus);
+    await tick();
+    changesPanel?.openCommit();
   }
 
   /** The next or the previous tab of the details panel, as ⌥⌘→ steps through VS Code's editors. */
@@ -1259,11 +1257,11 @@
       add("expand", toggleExpanded, expanded ? "Show Graph" : "Expand Details");
       add("focusOnly", () => void setFocusOnly(!focusOnly), focusOnly ? "Show All Branches" : "Show Current Branch Only");
     }
+    add("commit", () => void commitChanges());
     if (h.rows.some((r) => r.worktree)) {
       add("changes", () => ((view = "history"), (resolving = false), showChanges()));
-      add("commit", commitChanges);
       add("newChangelist", () => inChanges("New Changelist…"));
-      add("commitChangelist", () => inChanges("What to commit", "There are no changelists yet: make one with New Changelist…"));
+      add("commitChangelist", () => inChanges("What to commit", "There are no changelists yet: make one with New Changelist…", "[data-has-changelists]"));
       if (!busy) add("stash", () => void run(stashRequest(branchCtx!)));
       if (!busy && h.rows[0]?.worktree?.staged) add("stashStaged", () => void run(stashRequest(branchCtx!, "", false, true)));
     }
@@ -1857,6 +1855,7 @@
   }
 
   function select(id: string) {
+    commitOnClean = false;
     unhide(id);
     selected = id;
     second = null;
@@ -1929,14 +1928,16 @@
    *  `missing` says why History can't show it, when no branch or tag reaches it. */
   function pick(id: string, missing?: string) {
     const before = selected;
-    if (id !== selected && view === "history" && !showConflicts) navigation.jumping = true;
-    unhide(id);
+    if (id !== WORKTREE_ID) commitOnClean = false;
+    const clean = id === WORKTREE_ID && commitOnClean;
+    if (!clean && id !== selected && view === "history" && !showConflicts) navigation.jumping = true;
+    if (!clean) unhide(id);
     selected = id;
     second = null;
     submoduleSel = null;
     oplog.compare = null;
     oplog.lost = null;
-    if (!rowsById.has(id))
+    if (!clean && !rowsById.has(id))
       ensureLoaded(id).then((ok) => {
         if (selected !== id) return;
         if (ok) requestAnimationFrame(() => list?.reveal(id));
@@ -2186,7 +2187,7 @@
       <div class="side-catcher" onclick={() => (sideShown = false)}></div>
     {/if}
     <!-- Over a narrow window the sidebar steps aside again once something in it is picked. -->
-    <Sidebar bind:this={sidebar} {repo} {history} {reads} onRetry={retryRead} {selectedRow} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
+    <Sidebar bind:this={sidebar} {repo} {history} {reads} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
       onPick={aside((id: string, missing?: string) => ((commitExpanded = false), pick(id, missing), requestAnimationFrame(() => list?.focus())))}
       {run}
       view={view === "series" ? seriesBack : reviewing ? "reviews" : view}
@@ -2196,10 +2197,12 @@
         view = v;
         resolving = false;
         // History is the graph, also from Changes: with the commit picked before, else HEAD.
-        const back = v === "history" && selectedRow?.worktree ? (lastCommit && rowsById.has(lastCommit) ? lastCommit : (headRow?.id ?? null)) : null;
-        if (back) {
+        if (v === "history" && selected === WORKTREE_ID) {
           commitExpanded = false;
-          pick(back);
+          commitOnClean = false;
+          const back = lastCommit && rowsById.has(lastCommit) ? lastCommit : headRow?.id;
+          if (back) pick(back);
+          else selected = null;
         }
         if (v === "history" && selected) requestAnimationFrame(() => list?.reveal(selected!));
       }}
@@ -2659,8 +2662,9 @@
                 onClear={() => (second = null)}
                 onOpenCompare={(from, to) => openCompare(from, to, "tips")}
               />
-            {:else if selectedRow?.worktree}
+            {:else if onChanges}
               <ChangesPanel
+                bind:this={changesPanel}
                 repo={repo.path}
                 row={selectedRow}
                 branch={history.head.branch}
@@ -2675,6 +2679,7 @@
                 onCounts={(reading, counts) => (worktreeCounts = { reading, counts })}
                 searchNote={panelLabel ? undefined : searchNote}
                 onChanged={refresh}
+                operationInProgress={!!operation}
                 onResolve={operation ? () => (resolving = true) : undefined}
               />
             {:else if selectedRow}

@@ -61,6 +61,7 @@ fn commit_list(id: &str, message: &str) -> Action {
     Action::Commit {
         message: message.into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks: false,

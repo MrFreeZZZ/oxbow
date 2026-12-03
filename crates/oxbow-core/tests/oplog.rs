@@ -67,6 +67,7 @@ fn a_commit_and_a_hard_reset_are_undone_and_redone() {
     repo.perform(&Action::Commit {
         message: "Change a".into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks: false,
@@ -117,6 +118,7 @@ fn restore_to_here_goes_back_several_steps() {
         repo.perform(&Action::Commit {
             message: text.trim().into(),
             amend: false,
+            empty: false,
             no_verify: false,
             allow_secrets: false,
             skip_checks: false,
@@ -467,6 +469,7 @@ fn an_action_stopped_while_it_runs_is_still_written_down_for_undo() {
             &Action::Commit {
                 message: "Second".into(),
                 amend: false,
+                empty: false,
                 allow_secrets: true,
                 skip_checks: true,
                 no_verify: false,

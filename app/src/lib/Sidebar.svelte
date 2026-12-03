@@ -83,6 +83,7 @@
     reads,
     onRetry,
     selectedRow,
+    showingChanges,
     ctx,
     onOpen,
     onOpenPath,
@@ -108,6 +109,7 @@
     /** Read a part again after it failed. */
     onRetry: (part: ReadPart) => void;
     selectedRow: HistoryRow | null;
+    showingChanges: boolean;
     ctx: BranchContext;
     onOpen: () => void;
     onOpenPath: (path: string) => void;
@@ -144,7 +146,6 @@
 
   /** The uncommitted changes, counted on their row above HEAD; null when there are none. */
   const changes = $derived(history.rows.find((r) => r.worktree)?.worktree ?? null);
-  const showingChanges = $derived(view === "history" && !!selectedRow?.worktree);
 
   /** The checked-out branch's pull request, for the Workspace item. */
   const headPull = $derived(history.head.branch ? github.pullOf(history.head.branch) : null);
@@ -767,7 +768,7 @@
       <button
         class="item"
         class:current={showingChanges}
-        disabled={!changes}
+        disabled={!changes && !showingChanges}
         onclick={onChanges}
         title={!changes ? "No uncommitted changes" : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
       >

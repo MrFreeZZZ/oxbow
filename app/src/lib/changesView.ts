@@ -15,14 +15,18 @@ export function worktreeCountParts({ files, staged, unstaged, untracked, conflic
   return parts;
 }
 
+export const NO_COMMIT_FILES = "No files will be committed";
+
 export interface CommitFooterState {
   staged: number;
   amend: boolean;
   amendedCount: number;
   changelist: { name: string; files: number } | null;
+  empty?: boolean;
 }
 
-export function commitFooterText({ staged, amend, amendedCount, changelist }: CommitFooterState): string {
+export function commitFooterText({ staged, amend, amendedCount, changelist, empty }: CommitFooterState): string {
+  if (empty) return NO_COMMIT_FILES;
   const count = (n: number) => `${n.toLocaleString()} ${n === 1 ? "file" : "files"}`;
   if (amend) {
     if (changelist) return `Amending · ${changelist.name} (${count(changelist.files)})`;

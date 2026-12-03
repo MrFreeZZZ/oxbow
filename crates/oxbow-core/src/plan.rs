@@ -189,13 +189,20 @@ impl Repo {
             Action::Commit {
                 message,
                 amend,
+                empty,
                 no_verify,
                 sign_off,
                 skip_checks,
                 changelist,
                 ..
             } => {
+                if *empty && (*amend || changelist.is_some()) {
+                    return Err(Error::Git("a commit without changes can't amend or take a changelist".into()));
+                }
                 let mut args = vec!["commit".to_owned()];
+                if *empty {
+                    args.extend(["--allow-empty".to_owned(), "--only".to_owned()]);
+                }
                 if *amend {
                     args.push("--amend".to_owned());
                 }
@@ -226,17 +233,20 @@ impl Repo {
                     };
                     self.plan_changelist_commit(id, cmd)?
                 } else {
-                    vec![if *amend {
-                    cmd.comment("replace the last commit with one that also has the staged changes")
-                } else if *no_verify {
-                    cmd.comment("--no-verify: skip the pre-commit and commit-msg hooks this once")
-                } else if !config::run_hooks() {
-                    cmd.comment(HOOKS_OFF)
-                } else if *sign_off {
-                    cmd.comment("--signoff: the message ends with Signed-off-by and your name and email")
-                } else {
-                    cmd
-                }]
+                    let cmd = if *empty {
+                        cmd.comment("make a commit without changing any files")
+                    } else if *amend {
+                        cmd.comment("replace the last commit with one that also has the staged changes")
+                    } else if *no_verify {
+                        cmd.comment("--no-verify: skip the pre-commit and commit-msg hooks this once")
+                    } else if !config::run_hooks() {
+                        cmd.comment(HOOKS_OFF)
+                    } else if *sign_off {
+                        cmd.comment("--signoff: the message ends with Signed-off-by and your name and email")
+                    } else {
+                        cmd
+                    };
+                    vec![cmd]
                 }
             }
             Action::Fetch { remote } => vec![self.fetch_command(remote.as_deref()).with_progress()],

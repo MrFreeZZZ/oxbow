@@ -286,6 +286,7 @@ fn a_failing_pre_commit_hook_is_told_apart_and_can_be_skipped() {
     let commit = Action::Commit {
         message: "Change a".into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks: false,
@@ -301,6 +302,7 @@ fn a_failing_pre_commit_hook_is_told_apart_and_can_be_skipped() {
     let skip = Action::Commit {
         message: "Change a".into(),
         amend: false,
+        empty: false,
         no_verify: true,
         allow_secrets: false,
         skip_checks: false,

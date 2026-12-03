@@ -640,7 +640,7 @@ export type Action =
   /** Stop tracking `paths`: they leave the index and stay on disk. */
   | { kind: "untrack"; paths: string[] }
   /** `changelist`: commit what that changelist holds, not the staged changes. */
-  | { kind: "commit"; message: string; amend: boolean; noVerify?: boolean; allowSecrets?: boolean; skipChecks?: boolean; signOff?: boolean; changelist?: string | null }
+  | { kind: "commit"; message: string; amend: boolean; empty?: boolean; noVerify?: boolean; allowSecrets?: boolean; skipChecks?: boolean; signOff?: boolean; changelist?: string | null }
   /** What changelist `list` (null: Unstaged) holds of `paths`: whole files, and its own changes of a shared one. */
   | { kind: "stageChangelist"; list: string | null; paths: string[] }
   | { kind: "discardChangelist"; list: string | null; paths: string[] }
