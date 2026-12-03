@@ -62,9 +62,7 @@ function createDiffTopButton(): HTMLButtonElement {
   path.setAttribute("d", "M8 13V3.5M3.5 8 8 3.5 12.5 8");
   svg.append(path);
 
-  const label = document.createElement("span");
-  label.textContent = "Top";
-  button.append(svg, label);
+  button.append(svg);
   return button;
 }
 

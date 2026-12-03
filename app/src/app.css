@@ -45,6 +45,12 @@
   --accent-quiet: rgba(74, 102, 128, 0.14);
   --accent-ink: #3b5266;
   --accent-text: #0066cc;
+  /* Floating "Top" jump buttons in History and Diff: quiet Steel, subdued at rest. */
+  --top-bg: color-mix(in srgb, var(--accent) 14%, var(--win));
+  --top-border: color-mix(in srgb, var(--accent) 28%, transparent);
+  --top-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(74, 102, 128, 0.12);
+  --top-icon: var(--accent);
+  --top-opacity: 0.74;
   /* Top-bar Update / Restart button: Telegram-style shimmering blue callout. */
   --update-bg: linear-gradient(
     115deg,
@@ -264,6 +270,10 @@
   --accent-quiet: rgba(148, 178, 204, 0.16);
   --accent-ink: #a9c4dc;
   --accent-text: #5ab0ff;
+  --top-bg: color-mix(in srgb, #94b2cc 18%, var(--win));
+  --top-border: color-mix(in srgb, #94b2cc 32%, transparent);
+  --top-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.28);
+  --top-icon: #94b2cc;
   --update-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.26), 0 1px 4px rgba(0, 0, 0, 0.35);
   --update-shadow-hover: inset 0 0.5px 0 rgba(255, 255, 255, 0.34), 0 2px 7px rgba(34, 158, 217, 0.4);
   --green: #56d364;
@@ -630,6 +640,37 @@ button.key-focus {
   outline-offset: -2px;
 }
 
+/* Floating scroll-to-top buttons in History and Diff: quiet Steel circle, subdued until hovered or focused. */
+button.top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: var(--top-bg);
+  border: 1px solid var(--top-border);
+  box-shadow: var(--top-shadow);
+  color: var(--top-icon);
+  opacity: var(--top-opacity);
+  transition: opacity 140ms ease;
+}
+button.top .icon {
+  stroke-width: 1.65;
+}
+button.top:hover,
+button.top:active,
+button.top:focus-visible,
+button.top.key-focus {
+  opacity: 1;
+}
+button.top:focus-visible,
+button.top.key-focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .toolbar-control {
   display: inline-flex;
   align-items: center;
@@ -859,6 +900,7 @@ button.key-focus {
   --glass: #ffffff;
   --side: #f3f3f6;
   --sheet: #fcfcfd;
+  --top-opacity: 1;
 }
 :root[data-transparency="reduce"][data-theme="dark"] {
   --glass: #38383c;
@@ -880,6 +922,8 @@ button.key-focus {
   --panel-border: rgba(0, 0, 0, 0.24);
   --field: rgba(0, 0, 0, 0.08);
   --focus-ring: 0 0 0 2px var(--accent);
+  --top-border: color-mix(in srgb, var(--accent) 56%, transparent);
+  --top-opacity: 1;
   --tint-head-border: 42%;
   --diff-bar-shut-border: 30%;
   --update-bg: linear-gradient(
@@ -908,6 +952,8 @@ button.key-focus {
   --glass-border: rgba(255, 255, 255, 0.42);
   --panel-border: rgba(255, 255, 255, 0.26);
   --field: rgba(255, 255, 255, 0.12);
+  --top-border: color-mix(in srgb, #94b2cc 58%, transparent);
+  --top-opacity: 1;
 }
 :root[data-contrast="more"]:not([data-toast-style]),
 :root[data-contrast="more"][data-toast-style="softGraphite"] {
@@ -947,6 +993,10 @@ button.key-focus {
   outline-width: 3px;
 }
 :root[data-contrast="more"] .button.primary.update-cta:focus-visible {
+  outline-width: 3px;
+}
+:root[data-contrast="more"] button.top:focus-visible,
+:root[data-contrast="more"] button.top.key-focus {
   outline-width: 3px;
 }
 

@@ -641,8 +641,7 @@
 
   {#if scrollTop > ROW * 3}
     <button class="top" onclick={toTop} aria-label="Go to the newest commit" title={withKeys("Go to the Newest Commit", "Home")}>
-      <svg class="icon" viewBox="0 0 16 16"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8" /></svg>
-      <span>Top</span>
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8" /></svg>
     </button>
   {/if}
 </div>
@@ -660,22 +659,6 @@
     right: 16px;
     bottom: 16px;
     z-index: 3;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    height: 32px;
-    padding: 0 12px 0 10px;
-    border-radius: var(--radius-m);
-    background: var(--sheet);
-    border: 0.5px solid var(--glass-border);
-    -webkit-backdrop-filter: blur(20px);
-    backdrop-filter: blur(20px);
-    color: var(--icon);
-    font-size: var(--text-small);
-    font-weight: 600;
-  }
-  .top span {
-    color: var(--text);
   }
   .foot {
     position: absolute;
