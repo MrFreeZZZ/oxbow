@@ -62,6 +62,13 @@
   const canSwitch = () => !blocked && noDialog();
   const report = (error: unknown) => activeScreen()?.fileOpenError(String(error));
 
+  function openTabInFileManager(tab: ShownTab) {
+    const call = isPending(tab)
+      ? api.openInFileManager(tab.repo.path)
+      : apiForSession(tab.id).openInFileManager();
+    void call.catch(report);
+  }
+
   let numberPhase = $state<TabNumberPhase>("idle");
   let numberTimer: ReturnType<typeof setTimeout> | undefined;
   function setNumberPhase(next: TabNumberPhase) {
@@ -489,7 +496,8 @@
 {#snippet tabStrip(openMenu: ((event: MouseEvent, extra: MenuEntry[]) => void) | undefined, openRecent: (pick?: (path: string) => void) => void, copyPath: (path: string) => void, update: Snippet | undefined)}
   {#if tabs.length > 0 || home !== "closed" || savedProjects.length}
     <RepoTabStrip {tabs} {projects} {savedProjects} {projectActions}
-      activeId={highlightedId} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath} {update}
+      activeId={highlightedId} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath}
+      openInFileManager={openTabInFileManager} {update}
       home={home !== "closed"} homeSelected={showingHome && highlightedId === activeId} {showHome} {closeHome}
       activate={activateTab} close={closeTab} closeOthers={closeOtherTabs}
       canSwitch={canSwitch} activeNow={activeNow} move={moveTab}

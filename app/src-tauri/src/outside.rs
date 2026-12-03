@@ -118,6 +118,24 @@ mod tests {
         );
         assert!(url.query_pairs().eq([("body".into(), expected.into())]));
     }
+
+    #[test]
+    fn repository_folder_requires_an_existing_absolute_directory() {
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(
+            repository_folder("src"),
+            Err("The repository folder is missing or inaccessible.".into())
+        );
+        assert_eq!(
+            repository_folder(&root.join("missing-oxbow-folder").to_string_lossy()),
+            Err("The repository folder is missing or inaccessible.".into())
+        );
+        assert_eq!(
+            repository_folder(&root.join("Cargo.toml").to_string_lossy()),
+            Err("The repository folder is missing or inaccessible.".into())
+        );
+        assert_eq!(repository_folder(&root.to_string_lossy()), Ok(root));
+    }
 }
 
 /// Preview a file of the working copy: Quick Look on macOS, the default app elsewhere.
@@ -209,6 +227,38 @@ pub(crate) async fn open_repository_in_editor(
 pub(crate) fn reveal_file(window: RepoRequest, session: State<'_, Session>, path: String) -> CommandResult<()> {
     let repo = current(&session, &window)?;
     open_in::reveal(&repo.workdir().join(Path::new(&path)))
+}
+
+fn repository_folder(path: &str) -> CommandResult<PathBuf> {
+    let folder = PathBuf::from(path);
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err("The repository folder is missing or inaccessible.".into());
+    }
+    Ok(folder)
+}
+
+/// Open the repository folder in Finder (Explorer, or the file manager on Linux).
+/// Without `path`, opens this request's repository; `path` is for a restored tab not opened yet.
+#[tauri::command]
+pub(crate) fn open_in_file_manager(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    path: Option<String>,
+) -> CommandResult<()> {
+    let folder = match path {
+        Some(path) => {
+            window.check_workdir(&path)?;
+            repository_folder(&path)?
+        }
+        None => {
+            let folder = current(&session, &window)?.workdir().to_path_buf();
+            if !folder.is_dir() {
+                return Err("The repository folder is missing or inaccessible.".into());
+            }
+            folder
+        }
+    };
+    open_in::open_folder(&folder)
 }
 
 /// Open the repository folder in the terminal chosen in Settings; with `worktree`, that other

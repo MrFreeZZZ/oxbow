@@ -31,7 +31,7 @@
   import { keyFocus } from "./tabs";
   import { tick, type Snippet } from "svelte";
 
-  let { tabs, projects, savedProjects, projectActions, activeId, showNumbers, openMenu, openRecent, copyPath, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
+  let { tabs, projects, savedProjects, projectActions, activeId, showNumbers, openMenu, openRecent, copyPath, openInFileManager, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
     home, homeSelected, showHome, closeHome, update }: {
     tabs: readonly ShownTab[];
     projects: readonly OpenRepoProject[];
@@ -43,6 +43,7 @@
     openMenu?: (event: MouseEvent, extra: MenuEntry[]) => void;
     openRecent: (pick?: (path: string) => void) => void;
     copyPath: (path: string) => void;
+    openInFileManager: (tab: ShownTab) => void;
     activate: (id: RepoSessionId) => Promise<void>;
     close: (id: RepoSessionId) => Promise<void>;
     closeOthers: (id: RepoSessionId) => Promise<void>;
@@ -177,6 +178,7 @@
   function contextEntries(tab: ShownTab): MenuEntry[] {
     const actions = repoTabActions(tab, tabs.length, {
       copyPath,
+      openInFileManager,
       saveTag,
       close: (id) => void withTabFocus(close(id)),
       closeOthers: (id) => void withTabFocus(closeOthers(id)),
@@ -186,6 +188,7 @@
     const project = projectForPath(projects, path);
     return [
       { kind: "item", icon: menuIcons.copy, ...actions.copy },
+      { kind: "item", icon: menuIcons.reveal, ...actions.openInFileManager },
       { kind: "sep" },
       { kind: "swatches", label: "Repository Tab Tag", choices: [
         { label: "No Tag", icon: menuIcons.tag, checked: selected === null, run: () => actions.tag(null) },

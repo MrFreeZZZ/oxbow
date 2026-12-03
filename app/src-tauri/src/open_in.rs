@@ -680,8 +680,23 @@ pub fn open_url(url: &str) -> Result<(), String> {
     launch(system_opener(OsStr::new(url)))
 }
 
+fn open_folder_command(folder: &Path) -> Command {
+    #[cfg(target_os = "windows")]
+    let command = {
+        let mut command = Command::new("explorer");
+        command.arg(folder);
+        command
+    };
+    #[cfg(not(target_os = "windows"))]
+    let command = system_opener(folder.as_os_str());
+    command
+}
+
 pub(crate) fn open_folder(folder: &Path) -> Result<(), String> {
-    launch(system_opener(folder.as_os_str()))
+    if !folder.is_dir() {
+        return Err("The folder is missing or inaccessible.".into());
+    }
+    launch(open_folder_command(folder))
 }
 
 /// Open the file in the app associated with its type by the system.
@@ -999,5 +1014,33 @@ mod tests {
             assert!(EDITORS.iter().any(|app| app.id == ide.id), "{}", ide.id);
             assert!(!ide.bundles.is_empty() && !ide.launchers.is_empty(), "{}", ide.id);
         }
+    }
+
+    #[test]
+    fn open_folder_rejects_missing_and_file_paths() {
+        let root = std::env::current_dir().unwrap();
+        assert_eq!(
+            open_folder(&root.join("missing-oxbow-folder")),
+            Err("The folder is missing or inaccessible.".into())
+        );
+        assert_eq!(
+            open_folder(&root.join("Cargo.toml")),
+            Err("The folder is missing or inaccessible.".into())
+        );
+    }
+
+    #[test]
+    fn open_folder_command_opens_the_folder_directly() {
+        let folder = Path::new("/tmp/my repo");
+        let command = open_folder_command(folder);
+        let program = command.get_program().to_string_lossy();
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy()).collect();
+        #[cfg(target_os = "macos")]
+        assert_eq!(program, "open");
+        #[cfg(target_os = "windows")]
+        assert_eq!(program, "explorer");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert_eq!(program, "xdg-open");
+        assert_eq!(args, ["/tmp/my repo"]);
     }
 }

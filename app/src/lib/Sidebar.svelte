@@ -2,6 +2,7 @@
   import { useRepoScope } from "./repoScope";
   import { compareHead, compareRef } from "./compareRefs";
   import { shortcut } from "./keys";
+  import { openInFileManagerLabel } from "./openFile";
   import type { History, HistoryRow, RefInfo, RepoSummary } from "./types";
   import type { ForgeKind } from "./forge";
   import { lane, NO_BRANCH_COLOR, shortTime, tint } from "./format";
@@ -335,6 +336,7 @@
       { kind: "item", label: "Reload", icon: RELOAD, keys: shortcut("reload"), run: onReload },
       ...(onActivity ? [{ kind: "item" as const, label: "Activity", icon: ACTIVITY, run: onActivity }] : []),
       { kind: "item", label: "Copy Repository Path", icon: menuIcons.copy, run: () => copy(repo.path, "Copied the repository path.") },
+      { kind: "item", label: openInFileManagerLabel(), icon: menuIcons.reveal, run: () => api.openInFileManager().catch((err) => confirm.fail(err)) },
       { kind: "item", label: "Open in Terminal", icon: menuIcons.terminal, run: () => api.openInTerminal().catch((err) => confirm.fail(err)) },
       { kind: "sep" },
       { kind: "item", label: "Clone Repository…", icon: "M8 2.5v8M5 7.5l3 3 3-3M3 13.5h10", keys: shortcut("clone"), run: () => start.clone() },

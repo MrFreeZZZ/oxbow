@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  keepWorkingFileStatuses, loadWorkingFileStatuses, workingFileAction, type WorkingFileStatus,
+  keepWorkingFileStatuses, loadWorkingFileStatuses, openInFileManagerLabel, workingFileAction, type WorkingFileStatus,
 } from "../src/lib/openFile.ts";
 
 test("an unresolved working copy offers no app, and an absent copy gives its reason", () => {
@@ -74,4 +74,11 @@ test("a page loaded during a recheck asks again for the files only shown from be
   const kept = keepWorkingFileStatuses({ shown: stale, checked: fresh }, new Set(["a.png", "c.txt"]), "none");
   assert.deepEqual(kept.shown, stale);
   assert.equal(kept.checked.size, 0);
+});
+
+test("the file manager menu item uses the operating system label", () => {
+  assert.equal(openInFileManagerLabel("MacIntel"), "Open in Finder");
+  assert.equal(openInFileManagerLabel("Win32"), "Open in Explorer");
+  assert.equal(openInFileManagerLabel("Linux x86_64"), "Open in File Manager");
+  assert.equal(openInFileManagerLabel(""), "Open in File Manager");
 });

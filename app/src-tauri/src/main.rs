@@ -294,6 +294,7 @@ fn main() {
             outside::open_working_file,
             outside::folder_editor_name,
             outside::open_repository_in_editor,
+            outside::open_in_file_manager,
             outside::open_in_terminal,
             outside::reveal_worktree,
             windows::open_window,

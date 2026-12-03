@@ -423,6 +423,9 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   openLfsDownload: () => invoke<void>("open_lfs_download"),
   openOxbowGitHub: () => invoke<void>("open_oxbow_github"),
   reportOxbowBug: () => invoke<void>("report_oxbow_bug"),
+  /** Open the repository folder in Finder, Explorer, or the system file manager.
+   *  With `path`, opens a restored tab's folder before its session exists. */
+  openInFileManager: (path: string | null = null) => invoke<void>("open_in_file_manager", { path }),
   /** With `worktree`, that working folder of the repository instead. */
   openInTerminal: (worktree: string | null = null) => invoke<void>("open_in_terminal", { worktree }),
   revealWorktree: (path: string) => invoke<void>("reveal_worktree", { path }),

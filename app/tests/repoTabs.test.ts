@@ -714,21 +714,26 @@ test("the tab context menu targets the tab that opened it", () => {
   const target = { id: -1, repo: { ...summary(2), canonicalPath: "/canonical/worktree" }, pending: true } as const;
   const actions = {
     copyPath: (path: string) => calls.push(["copy", path]),
+    openInFileManager: (tab: ShownTab) => calls.push(["openInFileManager", tab.repo.path]),
     close: (id: number) => calls.push(["close", id]),
     closeOthers: (id: number) => calls.push(["keep", id]),
     saveTag: (path: string, id: string | null) => calls.push(["tag", path, id]),
   };
-  const menu = repoTabActions(target, 3, actions);
+  const menu = repoTabActions(target, 3, actions, "MacIntel");
   menu.copy.run();
+  menu.openInFileManager.run();
   menu.tag("gray");
   menu.tag("gray");
   menu.tag(null);
   menu.close.run();
   menu.others.run();
   assert.deepEqual(calls, [
-    ["copy", "/repo/2"], ["tag", "/canonical/worktree", "gray"], ["tag", "/canonical/worktree", "gray"],
-    ["tag", "/canonical/worktree", null], ["close", -1], ["keep", -1],
+    ["copy", "/repo/2"], ["openInFileManager", "/repo/2"], ["tag", "/canonical/worktree", "gray"],
+    ["tag", "/canonical/worktree", "gray"], ["tag", "/canonical/worktree", null], ["close", -1], ["keep", -1],
   ]);
+  assert.equal(menu.openInFileManager.label, "Open in Finder");
+  assert.equal(repoTabActions(target, 3, actions, "Win32").openInFileManager.label, "Open in Explorer");
+  assert.equal(repoTabActions(target, 3, actions, "Linux x86_64").openInFileManager.label, "Open in File Manager");
   assert.equal(menu.others.off, false);
   assert.equal(repoTabActions(target, 1, actions).others.off, true);
 });

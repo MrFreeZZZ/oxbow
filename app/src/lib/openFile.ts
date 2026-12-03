@@ -2,6 +2,14 @@ export type WorkingFileStatus =
   | { kind: "text" | "binary" }
   | { kind: "unavailable"; reason: string };
 
+export function openInFileManagerLabel(
+  platform = typeof navigator !== "undefined" ? navigator.platform : "",
+): string {
+  if (platform.startsWith("Mac")) return "Open in Finder";
+  if (platform.startsWith("Win")) return "Open in Explorer";
+  return "Open in File Manager";
+}
+
 export function workingFileAction(status: WorkingFileStatus | undefined, historical: boolean) {
   switch (status?.kind) {
     case "text":
