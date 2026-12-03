@@ -77,6 +77,26 @@ const Prefs = Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer",
 const prefs = new Prefs();
 await prefs.reload();
 
+const branchesCollapsed = "oxbow.sidebar.branchesCollapsed";
+const tagsCollapsed = "oxbow.sidebar.tagsCollapsed";
+const otherWindow = new Prefs();
+await otherWindow.reload();
+assert.equal(prefs.get(branchesCollapsed), false);
+assert.equal(otherWindow.get(tagsCollapsed), false);
+await Promise.all([prefs.set(branchesCollapsed, true), otherWindow.set(tagsCollapsed, true)]);
+changed({ payload: { key: branchesCollapsed, value: stored[branchesCollapsed], revision: ++revision } });
+changed({ payload: { key: tagsCollapsed, value: stored[tagsCollapsed], revision: ++revision } });
+assert.equal(otherWindow.get(branchesCollapsed), true);
+assert.equal(prefs.get(tagsCollapsed), true);
+const reopenedWindow = new Prefs();
+await reopenedWindow.reload();
+assert.equal(reopenedWindow.get(branchesCollapsed), true);
+assert.equal(reopenedWindow.get(tagsCollapsed), true);
+await prefs.reset(branchesCollapsed);
+await prefs.reset(tagsCollapsed);
+assert.equal(Object.hasOwn(stored, branchesCollapsed), false);
+assert.equal(Object.hasOwn(stored, tagsCollapsed), false);
+
 const editorButtonKey = "oxbow.windows.showOpenInEditor";
 assert.equal(defaults[editorButtonKey], false, "the editor button is opt-in");
 assert.equal(await prefs.set(editorButtonKey, true), true);

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import SidebarSection from "./SidebarSection.svelte";
+  import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, shownSidebarRefs } from "./sidebarLists";
   import { useRepoScope } from "./repoScope";
   import { compareHead, compareRef } from "./compareRefs";
   import { shortcut } from "./keys";
@@ -156,12 +159,9 @@
   let menu = $state<{ x: number; y: number; label: string; ref: string; entries: MenuEntry[]; belowAnchor?: boolean } | null>(null);
   let collapsedRemotes = $state<Record<string, boolean>>({});
 
-  /** Lists longer than this show only their first items until expanded. */
-  const COLLAPSED = 10;
-
   // The ref clicked last, while its commit is still the selected one.
   let clicked = $state<RefInfo | null>(null);
-  let expanded = $state<Record<string, boolean>>({});
+  let limits = $state<Record<string, number>>({});
   let list = $state<HTMLDivElement>();
 
   // Keep the highlighted item in view when the selection moves to another branch.
@@ -702,12 +702,28 @@
     onPick(r.target);
   }
 
-  /** The first items of a list, plus the highlighted one if it would be hidden. */
   function shown<T extends { ref: RefInfo }>(key: string, items: T[]): T[] {
-    if (expanded[key] || items.length <= COLLAPSED) return items;
-    const head = items.slice(0, COLLAPSED);
-    const current = items.slice(COLLAPSED).find((item) => item.ref.name === focused);
-    return current ? [...head, current] : head;
+    return shownSidebarRefs(items, limits[key] ?? SIDEBAR_INITIAL_LIMIT, focused);
+  }
+
+  async function changeLimit(event: MouseEvent & { currentTarget: HTMLButtonElement }, key: string, limit: number, firstNew?: string) {
+    const footer = event.currentTarget.parentElement;
+    const keyboard = event.detail === 0;
+    const scroll = list;
+    const top = scroll?.scrollTop ?? 0;
+    limits = { ...limits, [key]: limit };
+    await tick();
+    if (!scroll || !footer?.isConnected) return;
+    if (limit === SIDEBAR_INITIAL_LIMIT) {
+      footer.scrollIntoView({ block: "nearest" });
+      if (keyboard) footer.querySelector("button")?.focus({ preventScroll: true });
+    } else {
+      scroll.scrollTop = top;
+      if (keyboard && firstNew && footer.parentElement) {
+        const row = [...footer.parentElement.querySelectorAll<HTMLButtonElement>("[data-ref]")].find((item) => item.dataset.ref === firstNew);
+        row?.focus({ preventScroll: true });
+      }
+    }
   }
 </script>
 
@@ -717,12 +733,24 @@
   <span class="grow ref-name" class:bold>{#if lead}<span class="lead">{name.slice(0, lead)}</span>{/if}<span class="rest">{name.slice(lead)}</span></span>
 {/snippet}
 
-{#snippet more(key: string, count: number)}
-  {#if count > COLLAPSED}
-    <button class="more" onclick={() => (expanded[key] = !expanded[key])} aria-expanded={!!expanded[key]}>
-      <svg class="icon small" viewBox="0 0 16 16"><path d={expanded[key] ? "M4.5 10 8 6.5l3.5 3.5" : "M4.5 6 8 9.5 11.5 6"} /></svg>
-      {expanded[key] ? "Show less" : `Show all ${count}`}
-    </button>
+{#snippet more(key: string, items: { ref: RefInfo }[])}
+  {#if items.length > SIDEBAR_INITIAL_LIMIT}
+    {@const limit = limits[key] ?? SIDEBAR_INITIAL_LIMIT}
+    {@const next = nextSidebarLimit(limit, items.length)}
+    <div class="more-actions">
+      {#if limit < items.length}
+        <button class="more" onclick={(e) => changeLimit(e, key, next, items[limit].ref.name)}>
+          <svg class="icon small" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6 8 9.5 11.5 6" /></svg>
+          Show {next - limit} more
+        </button>
+        <button class="more" onclick={(e) => changeLimit(e, key, Infinity, items[limit].ref.name)}>Show all {items.length}</button>
+      {:else}
+        <button class="more" onclick={(e) => changeLimit(e, key, SIDEBAR_INITIAL_LIMIT)}>
+          <svg class="icon small" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 10 8 6.5l3.5 3.5" /></svg>
+          Show less
+        </button>
+      {/if}
+    </div>
   {/if}
 {/snippet}
 
@@ -730,180 +758,184 @@
   <div class="lights" data-tauri-drag-region></div>
 
   <div class="scroll thin-scroll" bind:this={list}>
-    <div class="heading">Workspace</div>
-    <button class="item" class:current={view === "history" && !showingChanges} onclick={() => onView("history")}>
-      <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></svg>
-      <span class="grow">History</span>
-    </button>
-    <!-- Always here, as in the design: the same panel as the row of uncommitted changes above HEAD. -->
-    <button
-      class="item"
-      class:current={showingChanges}
-      disabled={!changes}
-      onclick={onChanges}
-      title={!changes ? "No uncommitted changes" : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
-    >
-      <svg class="icon" viewBox="0 0 16 16"><path d="M4 1.5h5.5l3 3v10h-8.5zM6.5 7h3M8 5.5v3M6.5 11h3" /></svg>
-      <span class="grow">Changes</span>
-      {#if changes?.unknown}<span class="meta warn">?</span>{:else if changes}<span class="meta" class:warn={changes.conflicted > 0}>{changes.files}</span>{/if}
-    </button>
-    <button class="item" class:current={view === "stashes"} onclick={() => onView("stashes")}>
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.stash} /></svg>
-      <span class="grow">Stashes</span>
-      {#if history.stashes.length}<span class="meta">{history.stashes.length}</span>{/if}
-    </button>
-    {#if github.repo && history.head.branch && history.head.branch !== history.trunk}
-      {@const branch = history.head.branch}
-      <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch)} title={headPull ? `Pull request #${headPull.number} of ${branch}` : `Open a pull request for ${branch}`}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={PULL_ICON} /></svg>
-        <span class="grow">Pull Request</span>
-        {#if headPull}<span class="meta">#{headPull.number}</span>{/if}
+    <SidebarSection label="Workspace" setting="oxbow.sidebar.workspaceCollapsed">
+      <button class="item" class:current={view === "history" && !showingChanges} onclick={() => onView("history")}>
+        <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.5 1.5" /></svg>
+        <span class="grow">History</span>
       </button>
-    {/if}
-    {#if github.mrProject && history.head.branch && history.head.branch !== history.trunk}
-      {@const branch = history.head.branch}
-      <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch, null, "gitlab")} title={headMr ? `Merge request !${headMr.number} of ${branch}` : `Open a merge request for ${branch}`}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={PULL_ICON} /></svg>
-        <span class="grow">Merge Request</span>
-        {#if headMr}<span class="meta">!{headMr.number}</span>{/if}
-      </button>
-    {/if}
-    {#if github.repo || github.mrProject}
-      {@const waiting = github.waiting.length}
-      {@const noun = github.repo ? "pull request" : "merge request"}
-      <button class="item" class:current={view === "reviews"} onclick={() => onView("reviews")} title={waiting ? `${waiting} ${noun}${waiting === 1 ? " asks" : "s ask"} for your review` : `Open ${noun}s, yours and others’`}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={REVIEW_ICON} /></svg>
-        <span class="grow">Reviews</span>
-        {#if waiting}<span class="meta count">{waiting}</span>{/if}
-      </button>
-    {/if}
-    <button class="item" class:current={view === "oplog"} onclick={() => onView("oplog")} title="Every step Oxbow ran here, to undo or restore">
-      <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H7" /></svg>
-      <span class="grow">Operation Log</span>
-      {#if oplog.entries.length}<span class="meta">{oplog.entries.length}</span>{/if}
-    </button>
-    <button class="item" class:current={view === "local"} onclick={() => onView("local")} title="Every version of a file saved lately, by any editor, to compare or restore">
-      <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5M8 5v3l2 1.5M2.5 3v2.5H5" /></svg>
-      <span class="grow">Local History</span>
-    </button>
-
-    <div class="heading with-button">
-      <span>Branches</span>
-      <button class="add" onclick={() => run(newBranchRequest(ctx))} aria-label="New branch" title="New Branch…">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
-      </button>
-    </div>
-    {#if detached}
-      <!-- Gray, the color of what belongs to no branch. -->
-      {@const color = NO_BRANCH_COLOR}
+      <!-- Always here, as in the design: the same panel as the row of uncommitted changes above HEAD. -->
       <button
         class="item"
-        data-ref="HEAD"
-        class:branch-selected={focused === "HEAD"}
-        class:menu-open={menu?.ref === "HEAD"}
-        style:--ring={lane(color)}
-        style:background={focused === "HEAD" ? tint(color, "head") : undefined}
-        onclick={() => onPick(detached.id)}
-        oncontextmenu={(e) => detachedMenu(e, detached)}
+        class:current={showingChanges}
+        disabled={!changes}
+        onclick={onChanges}
+        title={!changes ? "No uncommitted changes" : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
       >
-        <svg class="icon" viewBox="0 0 16 16" style:color={lane(color)}><path d="M2 8h3M11 8h3M5 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0" /></svg>
-        <span class="grow ellipsis bold">Detached HEAD</span>
-        <span class="head">HEAD</span>
+        <svg class="icon" viewBox="0 0 16 16"><path d="M4 1.5h5.5l3 3v10h-8.5zM6.5 7h3M8 5.5v3M6.5 11h3" /></svg>
+        <span class="grow">Changes</span>
+        {#if changes?.unknown}<span class="meta warn">?</span>{:else if changes}<span class="meta" class:warn={changes.conflicted > 0}>{changes.files}</span>{/if}
       </button>
-    {/if}
-    {#each shown("branches", branches) as b (b.ref.name)}
-      {@const head = b.ref.name === history.head.branch || busy?.branch === b.ref.name}
-      <button
-        class="item"
-        data-ref={b.ref.name}
-        class:branch-selected={focused === b.ref.name}
-        class:menu-open={menu?.ref === b.ref.name || lens.pointedRef === b.ref.name}
-        style:--ring={lane(b.color)}
-        style:background={focused === b.ref.name || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
-        title={b.ref.name}
-        aria-label={branchAccessibleName({
-          name: b.ref.name,
-          current: b.ref.name === history.head.branch,
-          tracking: b.ref.tracking,
-          worktree: worktreeOf(history, b.ref.name),
-          pullNumber: !head ? github.openPullOf(b.ref.name)?.number : null,
-          mergeNumber: github.openMergeRequestOf(b.ref.name)?.number,
-          operation: busy?.branch === b.ref.name ? busy.word : null,
-        })}
-        onclick={() => focus(b.ref)}
-        oncontextmenu={(e) => branchMenu(e, b.ref)}
-      >
-        <span class="dot" style:background={lane(b.color)}></span>
-        {@render refName(b.ref.name, branchLeads.get(b.ref.name) ?? 0, head)}
-        {#if b.ref.tracking?.gone}<span class="badge" title="Its branch on {b.ref.tracking.remote} was deleted">gone</span>{/if}
-        {#if worktreeOf(history, b.ref.name)}
-          {@const wt = worktreeOf(history, b.ref.name)!}
-          <svg class="icon tiny" class:off={wt.missing} viewBox="0 0 16 16" role="img" aria-label="Checked out in {wt.name}"><title>Checked out in {wt.name}</title><path d={menuIcons.folder} /></svg>
-        {/if}
-        {#if github.openPullOf(b.ref.name) && !head}<span class="meta" title="Pull request #{github.openPullOf(b.ref.name)?.number}">#{github.openPullOf(b.ref.name)?.number}</span>{/if}
-        {#if github.openMergeRequestOf(b.ref.name)}<span class="meta" title="Merge request !{github.openMergeRequestOf(b.ref.name)?.number}">!{github.openMergeRequestOf(b.ref.name)?.number}</span>{/if}
-        {#if busy?.branch === b.ref.name}<span class="head busy">{busy.word}</span>{:else if head}<span class="head">HEAD</span>{/if}
+      <button class="item" class:current={view === "stashes"} onclick={() => onView("stashes")}>
+        <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.stash} /></svg>
+        <span class="grow">Stashes</span>
+        {#if history.stashes.length}<span class="meta">{history.stashes.length}</span>{/if}
       </button>
-    {/each}
-    {@render more("branches", branches.length)}
+      {#if github.repo && history.head.branch && history.head.branch !== history.trunk}
+        {@const branch = history.head.branch}
+        <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch)} title={headPull ? `Pull request #${headPull.number} of ${branch}` : `Open a pull request for ${branch}`}>
+          <svg class="icon" viewBox="0 0 16 16"><path d={PULL_ICON} /></svg>
+          <span class="grow">Pull Request</span>
+          {#if headPull}<span class="meta">#{headPull.number}</span>{/if}
+        </button>
+      {/if}
+      {#if github.mrProject && history.head.branch && history.head.branch !== history.trunk}
+        {@const branch = history.head.branch}
+        <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch, null, "gitlab")} title={headMr ? `Merge request !${headMr.number} of ${branch}` : `Open a merge request for ${branch}`}>
+          <svg class="icon" viewBox="0 0 16 16"><path d={PULL_ICON} /></svg>
+          <span class="grow">Merge Request</span>
+          {#if headMr}<span class="meta">!{headMr.number}</span>{/if}
+        </button>
+      {/if}
+      {#if github.repo || github.mrProject}
+        {@const waiting = github.waiting.length}
+        {@const noun = github.repo ? "pull request" : "merge request"}
+        <button class="item" class:current={view === "reviews"} onclick={() => onView("reviews")} title={waiting ? `${waiting} ${noun}${waiting === 1 ? " asks" : "s ask"} for your review` : `Open ${noun}s, yours and others’`}>
+          <svg class="icon" viewBox="0 0 16 16"><path d={REVIEW_ICON} /></svg>
+          <span class="grow">Reviews</span>
+          {#if waiting}<span class="meta count">{waiting}</span>{/if}
+        </button>
+      {/if}
+      <button class="item" class:current={view === "oplog"} onclick={() => onView("oplog")} title="Every step Oxbow ran here, to undo or restore">
+        <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H7" /></svg>
+        <span class="grow">Operation Log</span>
+        {#if oplog.entries.length}<span class="meta">{oplog.entries.length}</span>{/if}
+      </button>
+      <button class="item" class:current={view === "local"} onclick={() => onView("local")} title="Every version of a file saved lately, by any editor, to compare or restore">
+        <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5M8 5v3l2 1.5M2.5 3v2.5H5" /></svg>
+        <span class="grow">Local History</span>
+      </button>
+    </SidebarSection>
 
-    {#if stashes.length}
-      <div class="heading">Stashes</div>
-      {#each shown("stashes", stashes) as s (s.ref.name)}
+    <SidebarSection label="Branches" setting="oxbow.sidebar.branchesCollapsed">
+      {#snippet actions()}
+        <button class="add" onclick={() => run(newBranchRequest(ctx))} aria-label="New branch" title="New Branch…">
+          <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
+        </button>
+      {/snippet}
+      {#if detached}
+        <!-- Gray, the color of what belongs to no branch. -->
+        {@const color = NO_BRANCH_COLOR}
         <button
           class="item"
-          data-ref={s.ref.name}
-          style:background={view === "history" && focused === s.ref.name ? "var(--side-sel)" : undefined}
-          onclick={() => (view === "stashes" ? onPickStash(s.ref.target) : focus(s.ref))}
-          oncontextmenu={(e) => open(e, "Stash menu", s.ref.name, stashMenu(ctx, s.info, run, copy))}
-          title="{s.ref.name}{s.branch ? ` on ${s.branch}` : ''}: {s.title}"
+          data-ref="HEAD"
+          class:branch-selected={focused === "HEAD"}
+          class:menu-open={menu?.ref === "HEAD"}
+          style:--ring={lane(color)}
+          style:background={focused === "HEAD" ? tint(color, "head") : undefined}
+          onclick={() => onPick(detached.id)}
+          oncontextmenu={(e) => detachedMenu(e, detached)}
         >
-          <svg class="icon" viewBox="0 0 16 16"><rect x="3" y="6.5" width="10" height="7" rx="1.5" /><path d="M4.5 4.5h7M6 2.5h4" /></svg>
-          <span class="grow ellipsis">{s.title}</span>
-          <span class="meta">{s.ref.name}</span>
+          <svg class="icon" viewBox="0 0 16 16" style:color={lane(color)}><path d="M2 8h3M11 8h3M5 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0" /></svg>
+          <span class="grow ellipsis bold">Detached HEAD</span>
+          <span class="head">HEAD</span>
+        </button>
+      {/if}
+      {#each shown("branches", branches) as b (b.ref.name)}
+        {@const head = b.ref.name === history.head.branch || busy?.branch === b.ref.name}
+        <button
+          class="item"
+          data-ref={b.ref.name}
+          class:branch-selected={focused === b.ref.name}
+          class:menu-open={menu?.ref === b.ref.name || lens.pointedRef === b.ref.name}
+          style:--ring={lane(b.color)}
+          style:background={focused === b.ref.name || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
+          title={b.ref.name}
+          aria-label={branchAccessibleName({
+            name: b.ref.name,
+            current: b.ref.name === history.head.branch,
+            tracking: b.ref.tracking,
+            worktree: worktreeOf(history, b.ref.name),
+            pullNumber: !head ? github.openPullOf(b.ref.name)?.number : null,
+            mergeNumber: github.openMergeRequestOf(b.ref.name)?.number,
+            operation: busy?.branch === b.ref.name ? busy.word : null,
+          })}
+          onclick={() => focus(b.ref)}
+          oncontextmenu={(e) => branchMenu(e, b.ref)}
+        >
+          <span class="dot" style:background={lane(b.color)}></span>
+          {@render refName(b.ref.name, branchLeads.get(b.ref.name) ?? 0, head)}
+          {#if b.ref.tracking?.gone}<span class="badge" title="Its branch on {b.ref.tracking.remote} was deleted">gone</span>{/if}
+          {#if worktreeOf(history, b.ref.name)}
+            {@const wt = worktreeOf(history, b.ref.name)!}
+            <svg class="icon tiny" class:off={wt.missing} viewBox="0 0 16 16" role="img" aria-label="Checked out in {wt.name}"><title>Checked out in {wt.name}</title><path d={menuIcons.folder} /></svg>
+          {/if}
+          {#if github.openPullOf(b.ref.name) && !head}<span class="meta" title="Pull request #{github.openPullOf(b.ref.name)?.number}">#{github.openPullOf(b.ref.name)?.number}</span>{/if}
+          {#if github.openMergeRequestOf(b.ref.name)}<span class="meta" title="Merge request !{github.openMergeRequestOf(b.ref.name)?.number}">!{github.openMergeRequestOf(b.ref.name)?.number}</span>{/if}
+          {#if busy?.branch === b.ref.name}<span class="head busy">{busy.word}</span>{:else if head}<span class="head">HEAD</span>{/if}
         </button>
       {/each}
-      {@render more("stashes", stashes.length)}
+      {@render more("branches", branches)}
+    </SidebarSection>
+
+    {#if stashes.length}
+      <SidebarSection label="Stashes" setting="oxbow.sidebar.stashesCollapsed">
+        {#each shown("stashes", stashes) as s (s.ref.name)}
+          <button
+            class="item"
+            data-ref={s.ref.name}
+            style:background={view === "history" && focused === s.ref.name ? "var(--side-sel)" : undefined}
+            onclick={() => (view === "stashes" ? onPickStash(s.ref.target) : focus(s.ref))}
+            oncontextmenu={(e) => open(e, "Stash menu", s.ref.name, stashMenu(ctx, s.info, run, copy))}
+            title="{s.ref.name}{s.branch ? ` on ${s.branch}` : ''}: {s.title}"
+          >
+            <svg class="icon" viewBox="0 0 16 16"><rect x="3" y="6.5" width="10" height="7" rx="1.5" /><path d="M4.5 4.5h7M6 2.5h4" /></svg>
+            <span class="grow ellipsis">{s.title}</span>
+            <span class="meta">{s.ref.name}</span>
+          </button>
+        {/each}
+        {@render more("stashes", stashes)}
+      </SidebarSection>
     {/if}
 
     {#if lfs.patterns.length}
-      <div class="heading with-button" oncontextmenu={lfsMenu} role="group" aria-label="Git LFS">
-        <span>Git LFS{#if !lfs.ready}<span class="missing">{lfs.status?.version ? "turned off" : "not installed"}</span>{/if}</span>
-        <button class="add" onclick={lfsMenu} aria-label="Git LFS actions">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M3.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M7.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M11.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0" /></svg>
-        </button>
-        {#if lfs.ready}
-          <button class="add" onclick={() => run(lfsTrackRequest(null, null))} aria-label="Track files with Git LFS" title="Track Files…">
-            <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
+      <SidebarSection label="Git LFS" setting="oxbow.sidebar.lfsCollapsed" oncontextmenu={lfsMenu} note={lfs.ready ? undefined : lfs.status?.version ? "turned off" : "not installed"}>
+        {#snippet actions()}
+          <button class="add" onclick={lfsMenu} aria-label="Git LFS actions">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M3.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M7.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M11.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0" /></svg>
+          </button>
+          {#if lfs.ready}
+            <button class="add" onclick={() => run(lfsTrackRequest(null, null))} aria-label="Track files with Git LFS" title="Track Files…">
+              <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
+            </button>
+          {/if}
+        {/snippet}
+        {#if lfs.ready && lfsMissing}
+          <button class="item lfs" style:--ring="var(--sep)" onclick={() => run(downloadRequest(null, undefined, true))} title="List the files that are only pointers here, and download them">
+            <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.fetch} /></svg>
+            <span class="grow lfs-text">
+              <span class="ellipsis pattern">Not downloaded</span>
+              <span class="ellipsis sub">{lfsMissing} {lfsMissing === 1 ? "file" : "files"} · {bytes(lfsMissingSize)}</span>
+            </span>
+            <span class="meta warn">Download…</span>
           </button>
         {/if}
-      </div>
-      {#if lfs.ready && lfsMissing}
-        <button class="item lfs" style:--ring="var(--sep)" onclick={() => run(downloadRequest(null, undefined, true))} title="List the files that are only pointers here, and download them">
-          <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.fetch} /></svg>
-          <span class="grow lfs-text">
-            <span class="ellipsis pattern">Not downloaded</span>
-            <span class="ellipsis sub">{lfsMissing} {lfsMissing === 1 ? "file" : "files"} · {bytes(lfsMissingSize)}</span>
-          </span>
-          <span class="meta warn">Download…</span>
-        </button>
-      {/if}
-      {#each lfs.patterns as p (p.pattern)}
-        <button
-          class="item lfs"
-          class:menu-open={menu?.ref === `lfs:${p.pattern}`}
-          style:--ring="var(--sep)"
-          onclick={(e) => patternMenu(e, p)}
-          oncontextmenu={(e) => patternMenu(e, p)}
-        >
-          <svg class="icon" class:off={!lfs.ready} viewBox="0 0 16 16"><path d={menuIcons.lfs} /></svg>
-          <span class="grow lfs-text">
-            <span class="ellipsis mono pattern">{p.pattern}</span>
-            <span class="ellipsis sub">{patternNote(p)}</span>
-          </span>
-          {#if lfs.ready && p.missing}<span class="meta warn">{p.missing} to download</span>{:else if p.new}<span class="meta">new</span>{/if}
-        </button>
-      {/each}
+        {#each lfs.patterns as p (p.pattern)}
+          <button
+            class="item lfs"
+            class:menu-open={menu?.ref === `lfs:${p.pattern}`}
+            style:--ring="var(--sep)"
+            onclick={(e) => patternMenu(e, p)}
+            oncontextmenu={(e) => patternMenu(e, p)}
+          >
+            <svg class="icon" class:off={!lfs.ready} viewBox="0 0 16 16"><path d={menuIcons.lfs} /></svg>
+            <span class="grow lfs-text">
+              <span class="ellipsis mono pattern">{p.pattern}</span>
+              <span class="ellipsis sub">{patternNote(p)}</span>
+            </span>
+            {#if lfs.ready && p.missing}<span class="meta warn">{p.missing} to download</span>{:else if p.new}<span class="meta">new</span>{/if}
+          </button>
+        {/each}
+      </SidebarSection>
     {/if}
 
     {#snippet readNote(part: ReadPart)}
@@ -918,151 +950,155 @@
     {/snippet}
 
     {#if history.head.commit && (worktrees.length || reads?.worktrees.error)}
-      <div class="heading with-button">
-        <span>Worktrees</span>
-        <button class="add" onclick={() => run(newWorktreeRequest(ctx, repo.path))} aria-label="New worktree" title="New Worktree…">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
-        </button>
-      </div>
-      {@render readNote("worktrees")}
-      {#each worktrees as wt (wt.path)}
-        {@const color = wt.branch ? ctx.colorOf(wt.branch) : NO_BRANCH_COLOR}
-        {@const note = worktreeNote(wt)}
-        {@const tracking = worktreeTracking(wt)}
-        {@const pull = wt.branch && github.repo ? github.pullOf(wt.branch) : null}
-        <button
-          class="item two"
-          class:menu-open={menu?.ref === `worktree:${wt.path}`}
-          style:--ring={lane(color)}
-          onclick={() => (wt.missing ? undefined : showWorktree(wt))}
-          ondblclick={() => !wt.current && !wt.missing && openWorktree(wt)}
-          oncontextmenu={(e) => worktreeMenu(e, wt)}
-          title={worktreeTitle(wt)}
-        >
-          {#if wt.missing}
-            <svg class="icon off" viewBox="0 0 16 16"><path d="M8 2 1.5 13.5h13zM8 6.5v3.5M8 12v.2" /></svg>
-          {:else}
-            <svg class="icon" class:here={wt.current} viewBox="0 0 16 16"><path d={menuIcons.folder} /></svg>
-          {/if}
-          <span class="grow two-text">
-            <span class="wt-line">
-              <span class="ellipsis" class:bold={wt.current}>{wt.name}</span>
-              {#if wt.locked !== null}<svg class="icon tiny" viewBox="0 0 16 16" role="img" aria-label="Locked"><path d={LOCK} /></svg>{/if}
+      <SidebarSection label="Worktrees" setting="oxbow.sidebar.worktreesCollapsed">
+        {#snippet actions()}
+          <button class="add" onclick={() => run(newWorktreeRequest(ctx, repo.path))} aria-label="New worktree" title="New Worktree…">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
+          </button>
+        {/snippet}
+        {@render readNote("worktrees")}
+        {#each worktrees as wt (wt.path)}
+          {@const color = wt.branch ? ctx.colorOf(wt.branch) : NO_BRANCH_COLOR}
+          {@const note = worktreeNote(wt)}
+          {@const tracking = worktreeTracking(wt)}
+          {@const pull = wt.branch && github.repo ? github.pullOf(wt.branch) : null}
+          <button
+            class="item two"
+            class:menu-open={menu?.ref === `worktree:${wt.path}`}
+            style:--ring={lane(color)}
+            onclick={() => (wt.missing ? undefined : showWorktree(wt))}
+            ondblclick={() => !wt.current && !wt.missing && openWorktree(wt)}
+            oncontextmenu={(e) => worktreeMenu(e, wt)}
+            title={worktreeTitle(wt)}
+          >
+            {#if wt.missing}
+              <svg class="icon off" viewBox="0 0 16 16"><path d="M8 2 1.5 13.5h13zM8 6.5v3.5M8 12v.2" /></svg>
+            {:else}
+              <svg class="icon" class:here={wt.current} viewBox="0 0 16 16"><path d={menuIcons.folder} /></svg>
+            {/if}
+            <span class="grow two-text">
+              <span class="wt-line">
+                <span class="ellipsis" class:bold={wt.current}>{wt.name}</span>
+                {#if wt.locked !== null}<svg class="icon tiny" viewBox="0 0 16 16" role="img" aria-label="Locked"><path d={LOCK} /></svg>{/if}
+              </span>
+              <span class="wt-line sub">
+                <span class="ellipsis"><span class="mini-dot" style:background={lane(color)}></span>{wt.branch ?? (wt.head ? `detached at ${wt.head.slice(0, 7)}` : "no commits")}</span>
+                {#if tracking?.ahead}<span class="mono nowrap" aria-label="{tracking.ahead} to push">↑{tracking.ahead}</span>{/if}
+                {#if tracking?.behind}<span class="mono nowrap" aria-label="{tracking.behind} to pull">↓{tracking.behind}</span>{/if}
+                {#if pull}<span class="nowrap pr" class:closed={pull.state !== "open"}>#{pull.number}</span>{/if}
+              </span>
             </span>
-            <span class="wt-line sub">
-              <span class="ellipsis"><span class="mini-dot" style:background={lane(color)}></span>{wt.branch ?? (wt.head ? `detached at ${wt.head.slice(0, 7)}` : "no commits")}</span>
-              {#if tracking?.ahead}<span class="mono nowrap" aria-label="{tracking.ahead} to push">↑{tracking.ahead}</span>{/if}
-              {#if tracking?.behind}<span class="mono nowrap" aria-label="{tracking.behind} to pull">↓{tracking.behind}</span>{/if}
-              {#if pull}<span class="nowrap pr" class:closed={pull.state !== "open"}>#{pull.number}</span>{/if}
-            </span>
-          </span>
-          {#if note}<span class="meta nowrap" class:accent={note.tone === "accent"} class:warn={note.tone === "warn"}>{note.text}</span>{/if}
-        </button>
-      {/each}
+            {#if note}<span class="meta nowrap" class:accent={note.tone === "accent"} class:warn={note.tone === "warn"}>{note.text}</span>{/if}
+          </button>
+        {/each}
+      </SidebarSection>
     {/if}
 
     {#if history.head.commit && (submodules.length || reads?.submodules.error)}
-      <div class="heading with-button" oncontextmenu={submodulesMenu} role="group" aria-label="Submodules">
-        <span>Submodules</span>
-        <button class="add" onclick={submodulesMenu} aria-label="Submodule actions">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M3.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M7.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M11.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0" /></svg>
-        </button>
-        <button class="add" onclick={() => run(addSubmoduleRequest(submodules, repo.path))} aria-label="Add submodule" title="Add Submodule…">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
-        </button>
-      </div>
-      {@render readNote("submodules")}
-      {#each submodules as sub (sub.path)}
-        {@const note = submoduleNote(sub)}
-        <button
-          class="item two"
-          class:menu-open={menu?.ref === `submodule:${sub.path}`}
-          style:--ring="var(--accent)"
-          style:background={submodule === sub.path ? "var(--side-sel)" : undefined}
-          onclick={() => onSubmodule(sub.path)}
-          ondblclick={() => sub.cloned && openSubmoduleWindow(sub)}
-          oncontextmenu={(e) => submoduleMenu(e, sub)}
-          title={sub.cloned ? `${sub.path} · double-click to open its window` : `${sub.path} · not cloned yet`}
-        >
-          <svg class="icon" class:dim={!sub.cloned} viewBox="0 0 16 16"><path d={actionIcons.box} /></svg>
-          <span class="grow two-text">
-            <span class="ellipsis">{sub.title}</span>
-            <span class="ellipsis sub">{submoduleWhere(sub)}</span>
-          </span>
-          {#if note}<span class="meta nowrap" class:warn={note.warn}>{note.text}</span>{/if}
-        </button>
-      {/each}
+      <SidebarSection label="Submodules" setting="oxbow.sidebar.submodulesCollapsed" oncontextmenu={submodulesMenu}>
+        {#snippet actions()}
+          <button class="add" onclick={submodulesMenu} aria-label="Submodule actions">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M3.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M7.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M11.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0" /></svg>
+          </button>
+          <button class="add" onclick={() => run(addSubmoduleRequest(submodules, repo.path))} aria-label="Add submodule" title="Add Submodule…">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
+          </button>
+        {/snippet}
+        {@render readNote("submodules")}
+        {#each submodules as sub (sub.path)}
+          {@const note = submoduleNote(sub)}
+          <button
+            class="item two"
+            class:menu-open={menu?.ref === `submodule:${sub.path}`}
+            style:--ring="var(--accent)"
+            style:background={submodule === sub.path ? "var(--side-sel)" : undefined}
+            onclick={() => onSubmodule(sub.path)}
+            ondblclick={() => sub.cloned && openSubmoduleWindow(sub)}
+            oncontextmenu={(e) => submoduleMenu(e, sub)}
+            title={sub.cloned ? `${sub.path} · double-click to open its window` : `${sub.path} · not cloned yet`}
+          >
+            <svg class="icon" class:dim={!sub.cloned} viewBox="0 0 16 16"><path d={actionIcons.box} /></svg>
+            <span class="grow two-text">
+              <span class="ellipsis">{sub.title}</span>
+              <span class="ellipsis sub">{submoduleWhere(sub)}</span>
+            </span>
+            {#if note}<span class="meta nowrap" class:warn={note.warn}>{note.text}</span>{/if}
+          </button>
+        {/each}
+      </SidebarSection>
     {/if}
 
     {#if history.remotes.length}
-      <div class="heading">Remotes</div>
-      {#each history.remotes as remote (remote)}
-        {@const lists = remoteBranches.get(remote)!}
-        {@const leads = sharedLeads(lists.own.map((rb) => rb.ref.name.slice(remote.length + 1)))}
-        {@const count = lists.own.length + lists.tracked.length}
-        {@const expandedRemote = !collapsedRemotes[remote]}
-        <button class="item" onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} title="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
-          <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12" /></svg>
-          <span class="grow">{remote}</span>
-          <span class="meta">{count} {count === 1 ? "branch" : "branches"}</span>
-          <svg class="icon tiny" viewBox="0 0 16 16"><path d={expandedRemote ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} /></svg>
-        </button>
-        {#if expandedRemote}
-          {#each shown(`remote:${remote}`, lists.own) as rb (rb.ref.name)}
-            {@const short = rb.ref.name.slice(remote.length + 1)}
-            <button
-              class="item nested"
-              data-ref={rb.ref.name}
-              class:menu-open={menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name}
-              style:--ring={lane(rb.color)}
-              style:background={focused === rb.ref.name || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
-              title="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
-              onclick={() => focus(rb.ref)}
-              oncontextmenu={(e) => remoteMenu(e, rb.ref, rb.author)}
-            >
-              <svg class="icon small" viewBox="0 0 16 16"
-                ><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg
+      <SidebarSection label="Remotes" setting="oxbow.sidebar.remotesCollapsed">
+        {#each history.remotes as remote (remote)}
+          {@const lists = remoteBranches.get(remote)!}
+          {@const leads = sharedLeads(lists.own.map((rb) => rb.ref.name.slice(remote.length + 1)))}
+          {@const count = lists.own.length + lists.tracked.length}
+          {@const expandedRemote = !collapsedRemotes[remote]}
+          <button class="item" onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} title="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
+            <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12" /></svg>
+            <span class="grow">{remote}</span>
+            <span class="meta">{count} {count === 1 ? "branch" : "branches"}</span>
+            <svg class="icon tiny" viewBox="0 0 16 16"><path d={expandedRemote ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} /></svg>
+          </button>
+          {#if expandedRemote}
+            {#each shown(`remote:${remote}`, lists.own) as rb (rb.ref.name)}
+              {@const short = rb.ref.name.slice(remote.length + 1)}
+              <button
+                class="item nested"
+                data-ref={rb.ref.name}
+                class:menu-open={menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name}
+                style:--ring={lane(rb.color)}
+                style:background={focused === rb.ref.name || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
+                title="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
+                onclick={() => focus(rb.ref)}
+                oncontextmenu={(e) => remoteMenu(e, rb.ref, rb.author)}
               >
-              {@render refName(short, leads.get(short) ?? 0)}
-              <!-- The name matters more than who moved it: only the time stays, and the row's
-                   tooltip has the author. -->
-              <span class="meta when">{rb.time ? shortTime(rb.time) : firstName(rb.author)}</span>
-            </button>
-          {/each}
-          {@render more(`remote:${remote}`, lists.own.length)}
-          {#if lists.tracked.length}
-            <div class="tracked" title={lists.tracked.join(", ")}>{lists.tracked.length} more tracked locally</div>
+                <svg class="icon small" viewBox="0 0 16 16"
+                  ><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg
+                >
+                {@render refName(short, leads.get(short) ?? 0)}
+                <!-- The name matters more than who moved it: only the time stays, and the row's
+                     tooltip has the author. -->
+                <span class="meta when">{rb.time ? shortTime(rb.time) : firstName(rb.author)}</span>
+              </button>
+            {/each}
+            {@render more(`remote:${remote}`, lists.own)}
+            {#if lists.tracked.length}
+              <div class="tracked" title={lists.tracked.join(", ")}>{lists.tracked.length} more tracked locally</div>
+            {/if}
           {/if}
-        {/if}
-      {/each}
+        {/each}
+      </SidebarSection>
     {/if}
 
     {#if history.head.commit}
-      <div class="heading with-button" oncontextmenu={tagsMenu} role="group" aria-label="Tags">
-        <span>Tags</span>
-        <button class="add" onclick={tagsMenu} aria-label="Tag actions">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M3.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M7.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M11.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0" /></svg>
-        </button>
-        <button class="add" onclick={() => run(newTagRequest(ctx))} aria-label="New tag" title="New Tag…">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
-        </button>
-      </div>
-      {#each shown("tags", tags) as t (t.ref.name)}
-        <button
-          class="item"
-          data-ref={t.ref.name}
-          class:menu-open={menu?.ref === t.ref.name}
-          style:--ring="var(--tag-border)"
-          style:background={focused === t.ref.name ? "var(--side-sel)" : undefined}
-          onclick={() => focus(t.ref)}
-          oncontextmenu={(e) => tagMenu(e, t.ref)}
-        >
-          <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
-          <span class="grow ellipsis">{t.ref.name}</span>
-          {#if history.localTags.includes(t.ref.name)}<span class="meta" title="Not on {history.defaultRemote} yet">local</span>{/if}
-        </button>
-      {/each}
-      {@render more("tags", tags.length)}
+      <SidebarSection label="Tags" setting="oxbow.sidebar.tagsCollapsed" oncontextmenu={tagsMenu}>
+        {#snippet actions()}
+          <button class="add" onclick={tagsMenu} aria-label="Tag actions">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M3.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M7.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M11.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0" /></svg>
+          </button>
+          <button class="add" onclick={() => run(newTagRequest(ctx))} aria-label="New tag" title="New Tag…">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
+          </button>
+        {/snippet}
+        {#each shown("tags", tags) as t (t.ref.name)}
+          <button
+            class="item"
+            data-ref={t.ref.name}
+            class:menu-open={menu?.ref === t.ref.name}
+            style:--ring="var(--tag-border)"
+            style:background={focused === t.ref.name ? "var(--side-sel)" : undefined}
+            onclick={() => focus(t.ref)}
+            oncontextmenu={(e) => tagMenu(e, t.ref)}
+          >
+            <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
+            <span class="grow ellipsis">{t.ref.name}</span>
+            {#if history.localTags.includes(t.ref.name)}<span class="meta" title="Not on {history.defaultRemote} yet">local</span>{/if}
+          </button>
+        {/each}
+        {@render more("tags", tags)}
+      </SidebarSection>
     {/if}
   </div>
 </nav>
@@ -1098,18 +1134,6 @@
     /* History starts level with the graph, below its 30px status line and border. */
     padding-top: 7px;
     padding-bottom: 10px;
-  }
-  .heading {
-    font-size: var(--text-caption);
-    font-weight: 600;
-    color: var(--text2);
-    padding: 14px 18px 4px;
-  }
-  .heading:first-child {
-    display: flex;
-    align-items: center;
-    min-height: 24px;
-    padding: 0 18px 4px;
   }
   .item {
     display: flex;
@@ -1194,14 +1218,6 @@
     font-size: var(--text-caption);
     color: var(--text2);
   }
-  .with-button {
-    display: flex;
-    align-items: center;
-    padding-right: 12px;
-  }
-  .with-button span {
-    flex-grow: 1;
-  }
   .add {
     width: 20px;
     height: 20px;
@@ -1285,13 +1301,8 @@
     font-size: var(--text-caption);
     color: var(--text2);
   }
-  .icon.off,
-  .missing {
+  .icon.off {
     color: var(--orange);
-  }
-  .missing {
-    font-weight: 500;
-    margin-left: 6px;
   }
   /* Pull requests waiting for your review: a count to act on. */
   .meta.count {
@@ -1363,12 +1374,19 @@
     font-size: var(--text-caption);
     color: var(--text2);
   }
+  .more-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    margin: 2px 8px 0;
+    overflow-anchor: none;
+  }
   .more {
     display: flex;
     align-items: center;
     gap: 6px;
     height: 26px;
-    margin: 2px 8px 0;
     padding: 0 10px;
     border-radius: var(--radius-m);
     font-size: var(--text-small);
