@@ -1316,6 +1316,15 @@
                 >
                   {#snippet meta()}{files.length.toLocaleString()}{/snippet}
                 </DiffSectionHeading>
+                {#if title === "Conflicted"}
+                  {#if onResolve}<button class="button mini text section-action" onclick={onResolve}>Resolve…</button>{/if}
+                {:else if title === "Staged"}
+                  <button class="button mini text section-action" disabled={needle !== diffNeedle}
+                    onclick={() => unstage(files)}>Unstage All</button>
+                {:else}
+                  <button class="button mini text section-action" disabled={needle !== diffNeedle}
+                    aria-label={`Stage all ${title.toLowerCase()} files`} onclick={() => stage(files)}>Stage All</button>
+                {/if}
               </div>
               <ChangesDiff
                 {...diffProps}
@@ -1549,6 +1558,10 @@
   .section-head {
     min-height: 22px;
     padding: 0 var(--diff-file-inset);
+  }
+  .section-action {
+    flex-shrink: 0;
+    margin-left: auto;
   }
   .diff-section:not(:last-child) {
     --diff-last-file-bottom: 1px;

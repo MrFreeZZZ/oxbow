@@ -33,6 +33,10 @@ assert.equal(commitFooterText({ staged: 0, amend: false, amendedCount: 0, change
 assert.equal(commitFooterText({ staged: 2, amend: false, amendedCount: 0, changelist: { name: "Empty", files: 0 } }), "“Empty” has no changes");
 const emptyCommit = { staged: 2, amend: false, amendedCount: 0, changelist: null, empty: true };
 assert.equal(commitFooterText(emptyCommit), "No files will be committed");
+assert.equal(commitFooterText({ ...emptyCommit, conflicted: 1, summary: "Draft" }), "1 file has conflicts");
+assert.equal(commitFooterText({ ...emptyCommit, conflicted: 2 }), "2 files have conflicts");
+assert.equal(commitFooterText({ ...emptyCommit, empty: false, summary: "  Fix diff folding  " }), "2 staged files · “Fix diff folding”");
+assert.equal(commitFooterText({ ...emptyCommit, summary: "   " }), "No files will be committed");
 
 // Changes opens on the edits, else the next commit, else the first new file.
 assert.deepEqual(firstShown(lists([file("a")], [file("b")])), { kind: "all", side: "unstaged" });
