@@ -26,18 +26,19 @@
   import { tabDragOffsets } from "./repoTabDrag";
   import { beginTabDrag, noteTabOrder, tabGesture } from "./repoTabDrag.svelte";
   import { projectForPath, projectTextColor } from "./repoProjects";
-  import { repoTabActions, type ShownTab } from "./repoTabs";
+  import { isPending, repoTabActions, type ShownTab } from "./repoTabs";
   import { combo, mac } from "./shortcuts";
   import { keyFocus } from "./tabs";
   import { tick, type Snippet } from "svelte";
 
-  let { tabs, projects, savedProjects, projectActions, activeId, showNumbers, openMenu, openRecent, copyPath, openInFileManager, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
+  let { tabs, projects, savedProjects, projectActions, activeId, openingId, showNumbers, openMenu, openRecent, copyPath, openInFileManager, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
     home, homeSelected, showHome, closeHome, update }: {
     tabs: readonly ShownTab[];
     projects: readonly OpenRepoProject[];
     projectActions: ProjectTabActions;
     savedProjects: readonly RepoProject[];
     activeId: RepoSessionId | null;
+    openingId?: RepoSessionId;
     /** 1–9 in place of the folder icon, while ⌘ or Ctrl is held. */
     showNumbers: boolean;
     openMenu?: (event: MouseEvent, extra: MenuEntry[]) => void;
@@ -97,10 +98,9 @@
   const shownTabs = $derived(entries.flatMap(entry => "tab" in entry ? [entry.tab] : []));
   const entryIds = $derived(entries.map(entry => entry.key));
   const orderKey = $derived(entryIds.join("\0"));
-  const shownId = $derived.by(() => {
-    const gesture = tabGesture.current;
-    return gesture && typeof gesture.id === "number" && gesture.originKey === orderKey ? gesture.id : homeSelected ? "home" : activeId;
-  });
+  const currentId = $derived(homeSelected ? "home" : activeId);
+  const focusId = $derived([focused, currentId, openingId].find(id =>
+    id === "home" ? home : id != null && entryIds.includes(id)) ?? entryIds[0] ?? (home ? "home" : undefined));
   const offsets = $derived.by(() => {
     const gesture = tabGesture.current;
     if (!gesture?.dragging || gesture.projectSlots || gesture.originKey !== orderKey || gesture.slots.length !== entries.length) return null;
@@ -120,7 +120,7 @@
   $effect(() => {
     if (tabGesture.current?.dragging) return;
     const node = list;
-    const tab = node?.querySelector(`[data-tab-id="${shownId}"]`);
+    const tab = node?.querySelector(`[data-tab-id="${openingId ?? currentId}"]`);
     if (!node || !tab) return;
     const reveal = () => tab.scrollIntoView({ block: "nearest", inline: "nearest" });
     reveal();
@@ -299,7 +299,7 @@
           style:transform={offset === undefined ? undefined : `translateX(${Math.round(offset)}px)`}>
           <button class="project-button" class:unnamed={!project.name} data-project-button type="button"
             aria-label={project.name ? `${project.name} project` : "Unnamed project"} aria-expanded={!project.collapsed}
-            title={project.name || "Unnamed project"} tabindex={focused === entry.key || (!shownId && focused === null && index === 0) ? 0 : -1}
+            title={project.name || "Unnamed project"} tabindex={focusId === entry.key ? 0 : -1}
             style:--project-text={projectTextColor(color)}
             onclick={() => projectActions.toggle(project.id)} onfocus={() => focused = entry.key}
             onkeydown={event => tabKey(event, undefined, project)}
@@ -313,10 +313,11 @@
         </div>
       {:else}
       {@const { tab, project } = entry}
-      {@const selected = tab.id === shownId}
+      {@const selected = tab.id === currentId}
+      {@const opening = tab.id === openingId}
       {@const tag = prefs.repositoryTabTag(tab.repo.canonicalPath)}
       {@const number = shownTabs.indexOf(tab)}
-      <div class="item" class:selected class:dragging={!!offsets && tab.id === shownId} role="presentation"
+      <div class="item" class:selected class:dragging={!!offsets && tab.id === tabGesture.current?.id} role="presentation"
         class:project-dragging={!!groupDrag && offset !== undefined}
         class:group-end={project && project.paths.at(-1) === tab.repo.canonicalPath}
         data-strip-item={tab.id} data-strip-path={tab.repo.canonicalPath} data-strip-project={project?.id}
@@ -330,9 +331,10 @@
             {/if}
           </svg>
         {/if}
-        <button class="tab-button" aria-current={selected} aria-controls={`repo-panel-${tab.id}`}
+        <button class="tab-button" aria-current={selected} aria-busy={opening || undefined}
+          aria-controls={isPending(tab) ? undefined : `repo-panel-${tab.id}`}
           aria-keyshortcuts={shownTabs.length > 1 && number < 9 ? `${mac ? "Meta" : "Control"}+${number + 1}` : undefined}
-          tabindex={tab.id === (focused ?? shownId) ? 0 : -1} data-tab-id={tab.id} title={tab.repo.path}
+          tabindex={tab.id === focusId ? 0 : -1} data-tab-id={tab.id} title={tab.repo.path}
           onpointerdown={(event) => beginTabDrag(event, tab.id, entryIds, {
             canSwitch,
             activate: () => activate(tab.id),
@@ -346,7 +348,9 @@
           }}
           onfocus={() => focused = tab.id} onkeydown={(event) => tabKey(event, tab)}
           oncontextmenu={(event) => showContext(event, tab)}>
-          {#if showNumbers && number < 9}
+          {#if opening}
+            <span class="spinner" aria-hidden="true"></span>
+          {:else if showNumbers && number < 9}
             <span class="number" aria-hidden="true">{number + 1}</span>
           {:else}
             <svg class="icon folder" viewBox="0 0 16 16" style:--tag-color={tag ? prefs.repositoryTabTagStyle(tag).color : undefined}><path d={menuIcons.folder} /></svg>
@@ -371,14 +375,14 @@
       {/if}
     {/each}
     {#if home}
-      <div class="item home" class:selected={shownId === "home"} role="presentation">
-        <button class="tab-button" aria-current={shownId === "home"} aria-controls="repo-panel-home"
-          tabindex={(focused ?? shownId) === "home" ? 0 : -1} data-tab-id="home" title="Oxbow Home"
+      <div class="item home" class:selected={homeSelected} role="presentation">
+        <button class="tab-button" aria-current={homeSelected} aria-controls="repo-panel-home"
+          tabindex={focusId === "home" ? 0 : -1} data-tab-id="home" title="Oxbow Home"
           onclick={showHome} onfocus={() => focused = "home"} onkeydown={tabKey}>
           <svg class="icon folder" viewBox="0 0 16 16"><path d={menuIcons.home} /></svg>
           <span>Oxbow Home</span>
         </button>
-        <button class="control close" tabindex={shownId === "home" ? 0 : -1} aria-label="Close Oxbow Home tab"
+        <button class="control close" tabindex={homeSelected ? 0 : -1} aria-label="Close Oxbow Home tab"
           title="Close Oxbow Home tab" onclick={() => void withTabFocus(closeHome())}>
           <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.bad} /></svg>
         </button>
@@ -645,6 +649,19 @@
     flex: 0 0 16px;
     color: var(--tag-color, var(--text2));
     fill: var(--tag-color, none);
+  }
+  .spinner {
+    flex: 0 0 12px;
+    height: 12px;
+    margin-inline: 2px;
+    border-radius: 50%;
+    border: 1.5px solid color-mix(in srgb, var(--text2) 30%, transparent);
+    border-top-color: var(--accent);
+    border-right-color: var(--accent);
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
   }
   /* The close button's gray circle, holding the shortcut digit. */
   .number {

@@ -518,15 +518,26 @@
   const trail = $derived(navigation.trail);
   let returnToHistory: HistoryPosition | null = null;
   let wasActive = true;
+  let refreshOnReturn = 0;
   $effect.pre(() => {
     if (scope.id === null) return;
     const active = scope.isActive();
     const graph = list;
     untrack(() => {
       const becameActive = active && !wasActive;
-      if (!active && wasActive) returnToHistory = navigation.scroll;
+      if (!active && wasActive) {
+        returnToHistory = navigation.scroll;
+        cancelAnimationFrame(refreshOnReturn);
+      }
       wasActive = active;
-      if (becameActive) loader.cameBack();
+      if (becameActive) {
+        // Show the existing History before a quiet refresh starts reading Git.
+        refreshOnReturn = requestAnimationFrame(() => {
+          refreshOnReturn = requestAnimationFrame(() => {
+            if (alive && scope.isActive()) loader.cameBack();
+          });
+        });
+      }
       if (!active || !graph || !returnToHistory) return;
       const position = returnToHistory;
       const revision = navigation.revision;
