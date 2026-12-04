@@ -157,7 +157,7 @@ const RESET_GROUPS: &[&[&str]] = &[
         "oxbow.background.image",
         "oxbow.background.intensity",
     ],
-    &["oxbow.theme", "oxbow.theme.variant"],
+    &["oxbow.theme", "oxbow.theme.variant", "oxbow.theme.textContrast"],
     &["oxbow.repositoryTabTags.styles", "oxbow.repositoryTabTags.colors"],
 ];
 
@@ -230,6 +230,8 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     std::fs::remove_dir(next).unwrap();
 
     original.insert("oxbow.theme".into(), json!("newer edit"));
+    original.insert("oxbow.theme.variant".into(), json!("dark"));
+    original.insert("oxbow.theme.textContrast".into(), json!(140));
     settings::write(&file, &original).unwrap();
     let reset = read_reset_group(&file, &keys).unwrap();
     for key in &keys {
@@ -238,6 +240,13 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     settings::write(&file, &reset).unwrap();
     assert_eq!(settings::read(&file).unwrap(), original);
     assert_eq!(read_reset_group(&file, &keys).unwrap(), original);
+
+    let theme_keys = ["oxbow.theme", "oxbow.theme.variant", "oxbow.theme.textContrast"].map(str::to_owned);
+    let reset = read_reset_group(&file, &theme_keys).unwrap();
+    for key in theme_keys {
+        original.remove(&key);
+    }
+    assert_eq!(reset, original);
 
     std::fs::write(&file, "{broken").unwrap();
     assert!(read_reset_group(&file, &keys).is_err());

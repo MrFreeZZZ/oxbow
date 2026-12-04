@@ -852,6 +852,50 @@ button.top.key-focus {
   -webkit-user-select: text;
 }
 
+/* Recompute ink in each sample so it can use its own contrast with the same palette. */
+:root, .theme-sample {
+  --code-fg: var(--theme-fg, var(--code));
+  --syn-com: var(--theme-com);
+  --syn-kw: var(--theme-kw);
+  --syn-str: var(--theme-str);
+  --syn-type: var(--theme-type);
+  --syn-fn: var(--theme-fn);
+  --syn-num: var(--theme-num);
+  --contrast-pole: var(--code-contrast-pole, 0);
+  --contrast-level: var(--code-contrast, 0);
+  /* Taper the increase at the high end to keep syntax colors distinct. */
+  --contrast-strength: calc(var(--contrast-level) / (1 + var(--contrast-level) * 0.01));
+  --contrast-ink: oklch(var(--contrast-pole) 0 0) calc(var(--contrast-strength) * 1.5%);
+  --syntax-lift: calc(var(--contrast-strength) * 0.0096);
+  --syntax-ink: oklch(var(--contrast-pole) 0 0) calc(var(--syntax-lift) * 100%);
+}
+
+@supports (color: color-mix(in oklab, oklch(0 0 0), white)) {
+  :root, .theme-sample {
+    --code-fg: color-mix(in oklab, var(--theme-fg, var(--code)), var(--contrast-ink));
+    --syn-com: color-mix(in oklab, var(--theme-com), var(--contrast-ink));
+    --syn-kw: color-mix(in oklab, var(--theme-kw), var(--syntax-ink));
+    --syn-str: color-mix(in oklab, var(--theme-str), var(--syntax-ink));
+    --syn-type: color-mix(in oklab, var(--theme-type), var(--syntax-ink));
+    --syn-fn: color-mix(in oklab, var(--theme-fn), var(--syntax-ink));
+    --syn-num: color-mix(in oklab, var(--theme-num), var(--syntax-ink));
+  }
+}
+
+/* Preserve the palette's hues while moving lightness away from the code background. */
+@supports (color: hsl(from red h calc(s * 1.2) calc(l * 0.8))) {
+  :root, .theme-sample {
+    --syntax-vividness: calc(var(--contrast-strength) * 0.006 * (1 - var(--contrast-pole)));
+    --syntax-saturation: calc(s + (100 - s) * var(--syntax-vividness));
+    --syntax-lightness: calc(l + (100 * var(--contrast-pole) - l) * var(--syntax-lift));
+    --syn-kw: hsl(from var(--theme-kw) h var(--syntax-saturation) var(--syntax-lightness));
+    --syn-str: hsl(from var(--theme-str) h var(--syntax-saturation) var(--syntax-lightness));
+    --syn-type: hsl(from var(--theme-type) h var(--syntax-saturation) var(--syntax-lightness));
+    --syn-fn: hsl(from var(--theme-fn) h var(--syntax-saturation) var(--syntax-lightness));
+    --syn-num: hsl(from var(--theme-num) h var(--syntax-saturation) var(--syntax-lightness));
+  }
+}
+
 /* Syntax colors of code views, from the code theme (themes.ts). */
 .syn-kw {
   color: var(--syn-kw);
@@ -1016,7 +1060,7 @@ button.top.key-focus {
 :root[data-background="on"][data-background-code="blend"]:not([data-transparency="reduce"]):not([data-contrast="more"]) {
   --surface-code: color-mix(in srgb, var(--code-bg, var(--win)) 60%, transparent);
   --code-dim: var(--text2);
-  --syn-com: var(--text2);
+  --theme-com: var(--text2);
 }
 :root[data-transparency="reduce"] #window-background,
 :root[data-contrast="more"] #window-background { display: none; }

@@ -256,6 +256,7 @@
     focus = null,
     hits = $bindable([]),
     tools = true,
+    preview = false,
     shut,
     fileFolds,
     foldPaths,
@@ -308,6 +309,8 @@
     /** Wrap, Side by Side, Whole File and Ignore Whitespace on each file's bar; off where
      *  DiffTools shows them once over the diff. */
     tools?: boolean;
+    /** A settings sample uses a wrapped, unified diff regardless of the user's layout. */
+    preview?: boolean;
     /** Files that start folded whatever the setting says, such as the ones a review ticked Viewed. */
     shut?: (diff: FileDiff) => boolean;
     /** Manual choices kept by the working-copy section, including files outside the current page. */
@@ -717,11 +720,11 @@
   }
 
   /** Old and new lines next to each other, from Settings › Diff & Text or this view's button. */
-  const split = $derived(prefs.get("oxbow.diff.layout") === "split");
+  const split = $derived(!preview && prefs.get("oxbow.diff.layout") === "split");
   /** As VS Code's Toggle Inline View, the button changes the setting, so every diff follows. */
   const toggleLayout = () => prefs.set("oxbow.diff.layout", split ? "unified" : "split");
   /** Long lines wrap, or run on and scroll sideways: VS Code's Toggle Word Wrap, for every diff. */
-  const wrap = $derived(prefs.get("oxbow.diff.wrap"));
+  const wrap = $derived(preview || prefs.get("oxbow.diff.wrap"));
   const toggleWrap = () => prefs.set("oxbow.diff.wrap", !wrap);
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
   /** The sideways scrolling of a file's lines, under No Wrap only. */

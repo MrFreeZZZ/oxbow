@@ -15,7 +15,7 @@ import {
 } from "./repositoryTabTags";
 import { isNewer, loadedOver, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { paletteOf, THEMES, themeById, themeVariables } from "./themes";
+import { paletteOf, TEXT_CONTRAST, THEMES, themeById, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
 
@@ -119,6 +119,7 @@ export const defaults = {
   "oxbow.github.clientId": "",
   "oxbow.theme": "oxbow",
   "oxbow.theme.variant": "auto" as "auto" | "light" | "dark",
+  "oxbow.theme.textContrast": TEXT_CONTRAST.min,
   /** Colors of branches everywhere: graph, sidebar, capsules, stacks. */
   "oxbow.branchPalette": "mineral" as BranchPaletteId,
   /** New branch names: spaces become dashes and what git refuses goes, as they are typed. */
@@ -176,6 +177,7 @@ export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.commit.subjectGuide": { min: 0, max: 500, whole: true },
   "oxbow.theme": { oneOf: THEMES.map((theme) => theme.id) },
   "oxbow.theme.variant": { oneOf: ["auto", "light", "dark"] },
+  "oxbow.theme.textContrast": { ...TEXT_CONTRAST, whole: true },
   "oxbow.branchPalette": { oneOf: BRANCH_PALETTES.map((palette) => palette.id) },
   "oxbow.branch.uncommitted": { oneOf: ["bring", "stash"] },
 };
@@ -547,7 +549,7 @@ export function followLook() {
     const look = currentLook();
     const theme = themeById(pick("oxbow.theme"));
     const { palette, dark } = paletteOf(theme, pick("oxbow.theme.variant"), look);
-    for (const [name, value] of Object.entries(themeVariables(theme, palette, dark, look))) {
+    for (const [name, value] of Object.entries(themeVariables(theme, palette, dark, look, pick("oxbow.theme.textContrast")))) {
       if (value) root.style.setProperty(name, value);
       else root.style.removeProperty(name);
     }
