@@ -164,6 +164,8 @@ const a = line("added");
   known = addKnown(known, 17, lines(3));
   const ps = pieces(hunks, known, 30);
   assert.deepEqual(kinds(ps), ["folded 1-3 below", "h0", "shown 7-9", "folded 10-16 above below", "shown 17-19", "h1", "folded 23-30 above"]);
+  // All pieces of the same gap point back to its original fold when it closes.
+  assert.deepEqual(ps.slice(2, 5).map((part) => part.kind === "hunk" ? null : part.gap), [7, 7, 7]);
   // Opened lines carry both numbers: one more line on the new side after the first hunk.
   const shown = ps[2].kind === "shown" ? ps[2].hunk.lines[0] : null;
   assert.deepEqual([shown?.oldLine, shown?.newLine, shown?.kind], [7, 8, "context"]);
