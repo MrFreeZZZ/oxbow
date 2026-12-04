@@ -52,9 +52,9 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2.9.3
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install npm
@@ -72,7 +72,7 @@ jobs:
       # Known vulnerabilities in what the app is built from: RustSec for Cargo.lock, npm's
       # advisories for package-lock.json. Warnings (unmaintained crates of Tauri's Linux side)
       # and low npm findings in build tools don't fail it; a vulnerability does.
-      - uses: taiki-e/install-action@v2.90.11
+      - uses: taiki-e/install-action@v2.90.13
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -92,9 +92,9 @@ jobs:
         with:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@v2.9.3
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install npm
@@ -146,9 +146,9 @@ jobs:
         with:
           # Test builds of their own, apart from the release build of the app job.
           key: tests
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install npm
