@@ -404,7 +404,7 @@
     "id": "commit",
     "title": "Commit…",
     "enabled": false,
-    "accelerator": null
+    "accelerator": "CmdOrCtrl+Shift+Enter"
    },
    {
     "id": "newChangelist",

@@ -1316,6 +1316,10 @@
     return !confirm.request && !start.sheet && !document.querySelector('[aria-modal="true"]:not([inert] *)');
   }
 
+  function commitShortcutBlocked(): boolean {
+    return !!picker || nav.quickOpen || !windowCommandsFree() || !!document.querySelector('[role="menu"]:not([inert] *)');
+  }
+
   /** Run a window-wide shortcut. False when it can't run here and now, so the key does what it
    *  would do anyway, e.g. ⌘Z in a text field. */
   function shortcutKey(id: ShortcutId, event: KeyboardEvent): boolean {
@@ -1339,6 +1343,12 @@
       case "palette":
         if (!free) return false;
         openPalette();
+        return true;
+      case "commit":
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+        if (commitShortcutBlocked()) return true;
+        if (!inRepo || !repo || !branchCtx) return false;
+        void commitChanges();
         return true;
       case "openRecent":
         if (!free || loading) return false;
@@ -1460,8 +1470,7 @@
       case "previousTab":
         return stepTab(id === "nextTab" ? 1 : -1);
     }
-    // The rest have no key of their own until you give them one: they run when the palette
-    // would list them, as VS Code's when-clauses have it.
+    // The remaining commands run when the palette would list them, as VS Code's when-clauses have it.
     const command = paletteCommands().find((c) => c.id === id);
     if (!command) return false;
     command.run();
@@ -2057,6 +2066,12 @@
 <svelte:window
   bind:innerWidth={windowWidth}
   onfocus={() => { if (repoWorkOnFocus(scope.isActive())) loader.cameBack(); }}
+  onkeydowncapture={(event) => {
+    if (!scope.isActive() || event.isComposing || event.keyCode === 229 || !pressed("commit", event) || !commitShortcutBlocked()) return;
+    // A dialog or menu can act on Enter before the window's shortcut handler runs.
+    event.preventDefault();
+    event.stopPropagation();
+  }}
   onmouseup={(event) => {
     if (!scope.isActive()) return;
     // A mouse's own Back and Forward buttons.

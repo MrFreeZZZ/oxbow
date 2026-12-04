@@ -100,7 +100,7 @@ export const COMMANDS = {
   publish: { category: "Git", title: "Publish Branch…" },
   publishGitHub: { category: "Git", title: "Publish to GitHub…" },
   publishGitLab: { category: "Git", title: "Publish to GitLab…" },
-  commit: { category: "Git", title: "Commit…" },
+  commit: { category: "Git", title: "Commit…", mac: ["Mod+Shift+Enter"], other: ["Mod+Shift+Enter"] },
   newChangelist: { category: "Git", title: "New Changelist…" },
   commitChangelist: { category: "Git", title: "Commit Changelist…" },
   stash: { category: "Git", title: "Stash" },
@@ -186,7 +186,10 @@ const fixed = (id: ShortcutId) => commandOf(id).fixed === true;
 export function bindingsOf(id: ShortcutId, mine: Custom = custom(), onMac = mac): string[] {
   if (fixed(id)) return defaultsOf(id, onMac);
   const own = Object.hasOwn(mine, id) ? mine[id] : undefined;
-  return Array.isArray(own) ? own.filter((c) => validCombo(c)) : defaultsOf(id, onMac);
+  if (Array.isArray(own)) return own.filter((c) => validCombo(c));
+  const defaults = defaultsOf(id, onMac);
+  // The new Commit… default must yield to keys assigned before it was added.
+  return id === "commit" ? defaults.filter((combo) => !conflicts(id, combo, mine, onMac).length) : defaults;
 }
 
 /** Whether you changed the command's keys. */
