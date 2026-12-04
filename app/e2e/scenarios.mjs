@@ -116,7 +116,7 @@ export const SCENARIOS = [
           const toggle = await page.until(() => document.querySelector(`.all-diffs [data-path="${last}"] .file-toggle`), "unstaged file disclosure");
           toggle.click();
         } else {
-          (await page.until(() => page.all(".lists button.name", "f2.txt")[0], "the file row")).click();
+          (await page.until(() => page.all('[data-drop="unstaged"] button.name', "f2.txt")[0], "the unstaged file row")).click();
           await page.until(() => page.all(".diff .file-actions button", "Stage")[0], "the open file's Stage button");
         }
       }, layout, last);
@@ -154,7 +154,12 @@ export const SCENARIOS = [
           await page.click("Commit…");
           await page.until(() => files().every((file) => file.ariaExpanded === "true"), "explicit review of all staged diffs");
         } else {
-          page.all(".staged-files button.name", "f2.txt")[0].click();
+          const staged = document.querySelector('[data-drop="staged"]');
+          const unstaged = document.querySelector('[data-drop="unstaged"]');
+          if (!staged || !unstaged || staged.previousElementSibling !== unstaged ||
+              staged.getBoundingClientRect().top - unstaged.getBoundingClientRect().bottom > 10)
+            throw new Error("Staged should sit directly below the previous file group");
+          page.all('[data-drop="staged"] button.name', "f2.txt")[0].click();
           await page.until(() => document.querySelector(".diff .code") && !files().length, "explicit single-file diff");
         }
       }, layout, last);

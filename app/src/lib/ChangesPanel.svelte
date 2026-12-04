@@ -730,11 +730,6 @@
   let dropOn = $state<List | null>(null);
   /** A drag ends with a click on the row it started from, which must not open the file. */
   let dragged = false;
-  let listsBox = $state<HTMLDivElement>();
-  let stagedBox = $state<HTMLDivElement>();
-  let stagedList = $state<HTMLDivElement>();
-  /** How tall the staged files are, all of them: they keep no more than that. */
-  let stagedRows = $state(0);
 
   function dragFile(event: PointerEvent, file: FileChange, group: List | "conflicted") {
     if (group === "conflicted" || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
@@ -1142,8 +1137,6 @@
     if (paneMode === "both" && lastOpen !== path && diffScroller) diffScroller.scrollTop = 0;
     lastOpen = path;
   }
-  /** Amend's files get room of their own under the staged ones, up to three files. */
-  const lastRoom = $derived.by(() => (lastFiles.length ? 24 + Math.min(lastFiles.length, 3) * ROW : 0));
   /** Files the amended commit will have: its own and the staged ones. */
   const amendedCount = $derived(new Set([...lastFiles, ...staged].map((f) => f.path)).size);
 
@@ -1153,12 +1146,6 @@
   let bodyWidth = $state(0);
   let bodyHeight = $state(0);
   const stacked = $derived(paneMode === "both" && bodyWidth > 0 && bodyWidth < TWO_COLUMNS);
-  /** The height the staged files keep when the lists over them want the room too: four rows at
-   *  first, then as the border over them is dragged. Kept for every window and repository. Room
-   *  the lists over them leave empty, the staged files take, up to all of them. */
-  const STAGED_KEY = "oxbow.changes.stagedHeight";
-  const ROW = 34;
-  let stagedHeight = $state(readNumber(STAGED_KEY, 4 * ROW));
   /** In one column, the share of the height the files take over the diff. */
   const SHARE_KEY = "oxbow.changes.filesShare";
   let filesShare = $state(readNumber(SHARE_KEY, 0.6));
@@ -1193,16 +1180,6 @@
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", up);
-  }
-
-  function dragStaged(event: PointerEvent) {
-    // From the height they have now, which can be more than kept when there was room for them.
-    const from = stagedList ? Math.min(Math.max(stagedList.clientHeight - lastRoom, ROW), 20 * ROW) : stagedHeight;
-    drag(
-      event,
-      (dy) => (stagedHeight = Math.min(Math.max(from - dy, ROW), 20 * ROW)),
-      () => keepNumber(STAGED_KEY, Math.round(stagedHeight)),
-    );
   }
 
   function dragShare(event: PointerEvent) {
@@ -1322,16 +1299,15 @@
         </button>
       </div>
 
-      <div class="lists" class:drop={dragging?.group === "staged"} class:over={dragging?.group === "staged" && dropOn === "unstaged"} data-drop={dragging?.group === "staged" ? "unstaged" : undefined} bind:this={listsBox}>
+      <div class="lists" data-drop={dragging?.group === "staged" ? "unstaged" : undefined}>
         {#if paneMode === "files" && error}<p class="empty" role="alert">{error}</p>{/if}
-        {#if dragging?.group === "staged"}{@render dropRow("Drop to Unstage")}{/if}
         {#if shownConflicted.length}
           <div class="group">
             <div class="ghead diff-list-row diff-list-group"><span class="gtitle conflicted">Conflicted</span><span class="n">{shownConflicted.length}</span></div>
             {@render fileList(shownConflicted, "conflicted")}
           </div>
         {/if}
-        <div class="group" class:drop={dragging?.group !== "staged" && canDrop("unstaged")} class:over={dragging?.group !== "staged" && dropOn === "unstaged"} data-drop="unstaged">
+        <div class="group" class:drop={canDrop("unstaged")} class:over={dropOn === "unstaged"} data-drop="unstaged">
           <ChangesGroupHeading group={"unstaged"} files={shownTracked} total={tracked.length} {color} {needle}
             blocked={indexBlocked} feedback={groupFeedback("unstaged")}
             expanded={!shut.unstaged} selected={isAll("unstaged")} ticked={ticksOf("unstaged")} picked={pickedUnstaged}
@@ -1341,6 +1317,7 @@
               discard: () => discardIn("unstaged", pickedUnstaged),
               menu: openUnstagedMenu,
             }} />
+          {#if dragging?.group === "staged"}{@render dropRow("Drop to Unstage")}{/if}
           {#if !shut.unstaged}
             {@render fileList(shownTracked, "unstaged")}
             {#if !shownTracked.length}
@@ -1390,19 +1367,8 @@
             {/if}
           </div>
         {/if}
-      </div>
-
-      <!-- The staged files and the commit, held at the bottom; the border over them sets how tall the list gets. -->
-      {#if !stacked}<button class="grip" tabindex="-1" onpointerdown={dragStaged} aria-label="Resize the staged files" title="Drag to resize"></button>{/if}
-      <div
-        class="group staged"
-        class:drop={canDrop("staged")}
-        class:over={dropOn === "staged"}
-        data-drop="staged"
-        bind:this={stagedBox}
-        style:min-height={stacked || shut.staged ? null : `min(calc(var(--diff-header-height) + ${Math.min(stagedHeight + lastRoom, stagedRows)}px), 45%)`}
-      >
-        <ChangesGroupHeading group={"staged"} files={shownStaged} total={staged.length} {color} {needle}
+        <div class="group" class:drop={canDrop("staged")} class:over={dropOn === "staged"} data-drop="staged">
+          <ChangesGroupHeading group={"staged"} files={shownStaged} total={staged.length} {color} {needle}
             blocked={indexBlocked} feedback={groupFeedback("staged")}
             expanded={!shut.staged} selected={isAll("staged")} ticked={ticksOf("staged")} picked={pickedStaged}
             events={{ open: (e) => openGroup(e, "staged"), toggle: () => { shut.staged = !shut.staged; },
@@ -1410,27 +1376,23 @@
               picked: () => actOnPicked("staged"), all: () => unstage(shownStaged),
 
             }} />
-        {#if dragging && dragging.group !== "staged"}{@render dropRow("Drop to Stage")}{/if}
-        {#if !shut.staged}
-          <div class="staged-files" bind:this={stagedList}>
-            <div bind:clientHeight={stagedRows}>
-              {@render fileList(shownStaged, "staged")}
-              {#if !shownStaged.length && !lastFiles.length}
-                <p class="empty">{needle && staged.length ? "No staged files match the filter." : "Stage files or lines to add them to the next commit."}</p>
-              {/if}
-              {#if lastFiles.length}
-                <ChangesAmendFiles files={lastFiles.filter(matches)} total={lastFiles.length} opened={lastOpen}
-                  onOpen={openLast} onKeyDown={onFilesKey} onKeyUp={onFilesKeyUp} />
-              {/if}
-            </div>
-          </div>
-        {/if}
+          {#if dragging && dragging.group !== "staged"}{@render dropRow("Drop to Stage")}{/if}
+          {#if !shut.staged}
+            {@render fileList(shownStaged, "staged")}
+            {#if !shownStaged.length && !lastFiles.length}
+              <p class="empty">{needle && staged.length ? "No staged files match the filter." : "Stage files or lines to add them to the next commit."}</p>
+            {/if}
+            {#if lastFiles.length}
+              <ChangesAmendFiles files={lastFiles.filter(matches)} total={lastFiles.length} opened={lastOpen}
+                onOpen={openLast} onKeyDown={onFilesKey} onKeyUp={onFilesKeyUp} />
+            {/if}
+          {/if}
+        </div>
       </div>
-
     </div>
 
     {#if stacked}
-      <button class="grip across" tabindex="-1" onpointerdown={dragShare} aria-label="Resize the files and the diff" title="Drag to resize"></button>
+      <button class="grip" tabindex="-1" onpointerdown={dragShare} aria-label="Resize the files and the diff" title="Drag to resize"></button>
     {/if}
   {/snippet}
 
@@ -1871,10 +1833,8 @@
     border-right: 0;
     overflow-y: auto;
   }
-  .stacked .lists,
-  .stacked .group.staged {
+  .stacked .lists {
     flex: none;
-    min-height: 0;
     overflow: visible;
   }
   .diff {
@@ -1885,9 +1845,10 @@
     flex-direction: column;
   }
   .lists {
-    flex-grow: 1;
-    min-height: 84px;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable;
     padding: var(--changes-content-top, 0px) var(--space-2) var(--space-1);
   }
   .group {
@@ -1896,18 +1857,6 @@
   }
   .group + .group {
     margin-top: var(--space-2);
-  }
-  .group.staged {
-    flex-shrink: 1000;
-    min-height: var(--diff-header-height);
-    padding: 0 var(--space-2);
-  }
-  .lists, .staged-files {
-    scrollbar-gutter: stable;
-  }
-  .staged-files {
-    min-height: 26px;
-    overflow-y: auto;
   }
   .drop {
     outline: 1.5px dashed var(--accent);
@@ -1953,9 +1902,8 @@
     pointer-events: none;
   }
   .grip {
-    flex-shrink: 0;
+    grid-area: splitter;
     height: 9px;
-    margin: 0 var(--space-3);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1970,10 +1918,6 @@
   }
   .grip:hover::after {
     background: var(--text2);
-  }
-  .grip.across {
-    grid-area: splitter;
-    margin: 0;
   }
   .ghead {
     gap: 2px;
