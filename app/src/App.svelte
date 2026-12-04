@@ -110,6 +110,7 @@
   import type { ForgeKind } from "./lib/forge";
   import LfsBanner from "./lib/LfsBanner.svelte";
   import StatusLine from "./lib/StatusLine.svelte";
+  import { confirmedClean } from "./lib/reads";
   import type { WorktreeCounts } from "./lib/changesView";
   import TipCard from "./lib/TipCard.svelte";
   import { fixChoices, fixRequest, fixStateLine, loadFixState as loadFixStateInRepo, type FixContext, type FixId } from "./lib/fixes";
@@ -838,6 +839,8 @@
 
   // Searching the history: the search runs again when the query, its filters or the commits change.
   const searching = $derived(!!history && view === "history" && !showConflicts && search.active);
+  const changesPhase = $derived(loader.changesPhase);
+  const cleanWorktree = $derived(changesPhase === "ready" && !!history && confirmedClean(history, reads));
   const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
   /** Matching commits further down than the loaded history, newest first. */
@@ -1472,7 +1475,9 @@
         view = "history";
         resolving = false;
         if (history.rows.some((r) => r.worktree)) showChanges();
-        else confirm.say("No uncommitted changes.");
+        else if (changesPhase === "ready" && history.changes) confirm.say("No uncommitted changes.");
+        else if (changesPhase === "loading") confirm.say("Reading uncommitted changes…");
+        else confirm.say("Uncommitted changes aren’t known.", "warn");
         return true;
       case "closeRepo":
         closeRepo();
@@ -1862,7 +1867,7 @@
   /** Current Branch Only on or off. Off shows the whole history at once; on loads its rows. */
   async function setFocusOnly(on: boolean) {
     loader.focusOnly = on;
-    if (on && !history?.focus) await refresh();
+    if (on && !history?.focus) await loader.refreshQuietly();
     // The selected commit stays in view, or gives way to HEAD when the filter hides it.
     if (focusIds && selected && !focusIds.has(selected)) selected = history?.head.commit ?? selected;
     const keep = selected;
@@ -2213,7 +2218,7 @@
       <div class="side-catcher" onclick={() => (sideShown = false)}></div>
     {/if}
     <!-- Over a narrow window the sidebar steps aside again once something in it is picked. -->
-    <Sidebar bind:this={sidebar} {repo} {history} {reads} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
+    <Sidebar bind:this={sidebar} {repo} {history} {reads} {changesPhase} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
       onPick={aside((id: string, missing?: string) => ((commitExpanded = false), pick(id, missing), requestAnimationFrame(() => list?.focus())))}
       {run}
       view={view === "series" ? seriesBack : reviewing ? "reviews" : view}
@@ -2319,6 +2324,7 @@
             <StatusLine
               {history}
               compact={narrow || (!tabStrip && !!updates.actionLabel)}
+              {changesPhase}
               counts={worktreeCounts?.reading === history.snapshot ? worktreeCounts.counts : null}
               {reads}
               onRetry={retryRead}
@@ -2421,6 +2427,12 @@
         </div>
       </header>
       {#if error && updateInMore}<div class="toolbar-error" role="alert">{error}</div>{/if}
+      {#if view === "history" && cleanWorktree}
+        <div class="history-clean">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
+          No uncommitted changes
+        </div>
+      {/if}
       {#if searching}
         <SearchBar
           {history}
@@ -3127,6 +3139,22 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .history-clean {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    padding: 0 var(--space-3) 0 40px;
+    border-top: 1px solid var(--sep);
+    background: var(--surface-graph);
+    color: var(--text2);
+    font-size: var(--text-caption);
+  }
+  .history-clean .icon {
+    width: 13px;
+    height: 13px;
   }
   .content {
     flex-grow: 1;

@@ -36,7 +36,7 @@
   import { downloadRequest as downloadRequestInRepo, installRequest, patternNote, pruneRequest, lfsTrackRequest, untrackRequest } from "./lfs.svelte";
   import { bytes } from "./unusual";
   import type { LfsPattern, ReadPart, RecentRepo, RemoteInfo, Submodule, Worktree } from "./types";
-  import { PART_NAMES, age, errorLine, type ReadStates } from "./reads";
+  import { PART_NAMES, age, errorLine, type ReadPhase, type ReadStates } from "./reads";
   import { checking, stale } from "./folders";
   import { addSubmoduleRequest as addSubmoduleRequestInRepo, openSubmoduleWindow as openSubmoduleWindowInRepo, submoduleMenu as submoduleEntriesInRepo, submoduleNote, submoduleWhere, syncRequest, updateRequest as updateRequestInRepo } from "./submodules";
   import { actionIcons } from "./icons";
@@ -82,6 +82,7 @@
     repo,
     history,
     reads,
+    changesPhase,
     onRetry,
     selectedRow,
     showingChanges,
@@ -107,6 +108,7 @@
     history: History;
     /** How well the worktrees and submodules were read; null before the first read. */
     reads: ReadStates | null;
+    changesPhase: ReadPhase;
     /** Read a part again after it failed. */
     onRetry: (part: ReadPart) => void;
     selectedRow: HistoryRow | null;
@@ -147,6 +149,8 @@
 
   /** The uncommitted changes, counted on their row above HEAD; null when there are none. */
   const changes = $derived(history.rows.find((r) => r.worktree)?.worktree ?? null);
+  const noChangesTitle = $derived(changesPhase === "loading" ? "Reading changes…" :
+    changesPhase === "ready" && history.changes ? "No uncommitted changes" : "Uncommitted changes aren’t known");
 
   /** The checked-out branch's pull request, for the Workspace item. */
   const headPull = $derived(history.head.branch ? github.pullOf(history.head.branch) : null);
@@ -769,7 +773,7 @@
         class:current={showingChanges}
         disabled={!changes && !showingChanges}
         onclick={onChanges}
-        title={!changes ? "No uncommitted changes" : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
+        title={!changes ? noChangesTitle : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
       >
         <svg class="icon" viewBox="0 0 16 16"><path d="M4 1.5h5.5l3 3v10h-8.5zM6.5 7h3M8 5.5v3M6.5 11h3" /></svg>
         <span class="grow">Changes</span>

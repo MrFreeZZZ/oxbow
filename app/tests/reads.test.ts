@@ -1,4 +1,4 @@
-import { errorLine, loadingStates, reloadNews, retried, settle, stillFailing, troubled, withRows } from "../src/lib/reads.ts";
+import { confirmedClean, errorLine, loadingStates, reloadNews, retried, settle, stillFailing, troubled, withRows } from "../src/lib/reads.ts";
 import type { History, ReadProblem, RefInfo, Tracking, Worktree } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
@@ -21,6 +21,27 @@ function history(problems: ReadProblem[], over: Partial<History> = {}): History 
 }
 
 const failed = (part: ReadProblem["part"]): ReadProblem => ({ part, error: "`git worktree list` failed: fatal: unable to read\nmore" });
+
+// A clean caption needs a successful status and operation read, including before the first commit.
+{
+  const changes = { staged: [], unstaged: [], conflicted: [], counted: false };
+  const clean = history([], { changes, head: { branch: "main", commit: null } });
+  const ready = settle(clean, null, null, 1000).states;
+  assert.equal(confirmedClean(clean, ready), true);
+  assert.equal(confirmedClean({ ...clean, changes: null }, ready), false);
+  assert.equal(confirmedClean(clean, loadingStates()), false);
+  for (const part of ["changes", "operation", "bisect"] as const) {
+    const failedRead = settle({ ...clean, problems: [failed(part)] }, clean, ready, 2000);
+    assert.equal(confirmedClean(failedRead.history, failedRead.states), false, part);
+  }
+  for (const side of ["staged", "unstaged", "conflicted"] as const) {
+    const file = { path: "README.md", oldPath: null, status: side === "conflicted" ? "conflicted" : "modified", additions: 1, deletions: 1, binary: false } as const;
+    const dirty = { ...clean, changes: { ...changes, [side]: [file] } };
+    assert.equal(confirmedClean(dirty, ready), false, side);
+  }
+  assert.equal(confirmedClean({ ...clean, operation: { kind: "merge" } as History["operation"] }, ready), false);
+  assert.equal(confirmedClean({ ...clean, bisect: { head: "a1" } as History["bisect"] }, ready), false);
+}
 
 // A first read that went well: every part is ready.
 {

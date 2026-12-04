@@ -5,7 +5,7 @@ import type { RepoScope } from "./repoScope";
 
 import { stopped } from "./api";
 import type { History, HistoryRow, OutsideChange, ReadPart } from "./types";
-import { reloadNews, retried, settle, stillFailing, withRows, type ReadStates } from "./reads";
+import { reloadNews, retried, settle, stillFailing, withRows, type ReadPhase, type ReadStates } from "./reads";
 import { carryStates, failChecking, withState } from "./folders";
 import { Reloads } from "./loads";
 import type { RepoSession } from "./repoSession.svelte";
@@ -19,6 +19,8 @@ export class HistoryLoader {
   history = $state<History | null>(null);
   /** How well each part of `history` besides the commits was read: see reads.ts. */
   reads = $state<ReadStates | null>(null);
+  #worktreePhase = $state<"loading" | "ready" | "failed">("loading");
+  #worktreeRevision = 0;
   /** Older commits on their way: "more" for the next page, or the commit loaded down to. */
   paging = $state<string | null>(null);
   /** Current Branch Only: History shows the checked-out branch, its upstream and the trunk alone. */
@@ -67,6 +69,12 @@ export class HistoryLoader {
     return !!this.#reloads.running;
   }
 
+  /** The latest status, including a change or an error after the history on screen. */
+  get changesPhase(): ReadPhase {
+    if (this.scope.confirm.running || this.scope.confirm.indexUpdate === "running") return "loading";
+    return this.#worktreePhase === "ready" ? this.reads?.changes.phase ?? "loading" : this.#worktreePhase;
+  }
+
   /** Commits loaded down to that no branch reaches, so History never gets them. */
   get unreachable(): ReadonlySet<string> {
     return this.#unreachable;
@@ -91,7 +99,7 @@ export class HistoryLoader {
 
   /** The repository opened with `next`: shown, and Undo and LFS read for it. */
   opened(next: History) {
-    this.#take(next, null);
+    this.#take(next, null, this.#worktreeRevision);
     this.version++;
     this.scope.oplog.load();
     this.scope.lfs.load();
@@ -101,11 +109,23 @@ export class HistoryLoader {
   clear() {
     this.history = null;
     this.reads = null;
+    this.#invalidateWorktree();
+  }
+
+  #invalidateWorktree(phase: "loading" | "failed" = "loading") {
+    this.#worktreePhase = phase;
+    this.#worktreeRevision++;
+  }
+
+  #beginWorktreeRead(): number {
+    if (this.#worktreePhase === "failed" || this.reads?.changes.phase !== "ready") this.#worktreePhase = "loading";
+    return this.#worktreeRevision;
   }
 
   /** Reload after the repository changed, here or outside the app, keeping the selection when it
    *  still exists. */
   refresh(): Promise<void> {
+    this.#invalidateWorktree();
     this.#all = true;
     return this.#reloads.ask();
   }
@@ -147,6 +167,7 @@ export class HistoryLoader {
     const session = this.#session;
     const mine = session.tickets.take();
     const shown = this.history;
+    const revision = this.#beginWorktreeRead();
     const quiet = !this.#all && !!shown;
     this.#all = false;
     this.#readSince = Date.now();
@@ -154,7 +175,7 @@ export class HistoryLoader {
       const next = withRows(await this.scope.api.history(this.#limit, null, shown?.key ?? null, this.focusOnly, quiet), shown);
       // Another repository was opened meanwhile: this answer may come from the old one.
       if (!session.tickets.current(mine) || session.loading) return;
-      this.#take(next, shown);
+      this.#take(next, shown, revision);
       // Nothing changed: the views, Undo and LFS have it all already.
       if (!next.unchanged) {
         this.version++;
@@ -165,17 +186,21 @@ export class HistoryLoader {
     } catch (err) {
       // What was done here is still to be read.
       if (!quiet) this.#all = true;
-      if (session.tickets.current(mine) && session.repo) await session.failed(session.repo.path, err, mine);
-      else if (session.tickets.current(mine)) session.error = String(err);
+      if (session.tickets.current(mine)) {
+        this.#invalidateWorktree("failed");
+        if (session.repo) await session.failed(session.repo.path, err, mine);
+        else session.error = String(err);
+      }
     }
   }
 
   /** Show `next`, read after `shown`: a part it couldn't read keeps `shown`'s reading, marked
    *  stale, or is not known (see reads.ts). What the other folders have comes after it. */
-  #take(next: History, shown: History | null) {
+  #take(next: History, shown: History | null, revision: number) {
     const settled = settle(carryStates(next, shown), shown, shown ? this.reads : null, Date.now());
     this.history = settled.history;
     this.reads = settled.states;
+    if (revision === this.#worktreeRevision) this.#worktreePhase = "ready";
     this.#loadFolders();
   }
 
@@ -224,6 +249,7 @@ export class HistoryLoader {
    *  or what is staged moving goes to Activity. The selection and the scrolled-to commit stay. */
   async outsideChanged(change: OutsideChange) {
     if (!this.#session.repo || !this.history) return;
+    if (this.#readSince <= change.at) this.#invalidateWorktree();
     // This window's own action and the reload after it go first: what they changed is no news.
     while (this.scope.confirm.running || this.#reloads.running) await (this.#reloads.running ?? new Promise((done) => setTimeout(done, 200)));
     // A reload that began after it sees it already, e.g. the one after an action here.
@@ -300,15 +326,19 @@ export class HistoryLoader {
       while (this.#reloads.running) await this.#reloads.running;
       const shown = this.history;
       const limit = this.#limit;
+      const revision = this.#beginWorktreeRead();
       const next = withRows(await this.scope.api.history(until ? limit : limit + Math.min(limit, MAX_STEP), until, shown?.key ?? null, this.focusOnly), shown);
       if (!session.tickets.current(mine) || session.loading) return false;
       this.#limit = Math.max(this.#limit, next.loaded);
-      this.#take(next, shown);
+      this.#take(next, shown, revision);
       const found = !!until && next.rows.some((r) => r.id === until);
       if (until && !found) this.#unreachable.add(until);
       return found;
     } catch (err) {
-      if (session.tickets.current(mine)) session.error = String(err);
+      if (session.tickets.current(mine)) {
+        this.#invalidateWorktree("failed");
+        session.error = String(err);
+      }
       return false;
     } finally {
       if (this.#page === mine.requestId) {

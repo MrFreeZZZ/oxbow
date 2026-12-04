@@ -5,7 +5,7 @@
 
   import type { History, ReadPart } from "./types";
   import { failureShort } from "./activity.svelte";
-  import { PART_NAMES, errorLine, readAgo, troubled, type ReadStates } from "./reads";
+  import { PART_NAMES, errorLine, readAgo, troubled, type ReadPhase, type ReadStates } from "./reads";
   import { lane, plate, relativeTime, tint } from "./format";
   import { isProtected } from "./protect";
   import { worktreeCountParts, type WorktreeCounts } from "./changesView";
@@ -16,6 +16,7 @@
   let {
     history,
     compact,
+    changesPhase,
     counts = null,
     reads,
     onRetry,
@@ -30,6 +31,7 @@
   }: {
     history: History;
     compact: boolean;
+    changesPhase: ReadPhase;
     /** The detailed breakdown, including changelists, when read by the Changes panel. */
     counts?: WorktreeCounts | null;
     /** How well each part besides the commits was read; null before the first read. */
@@ -77,10 +79,12 @@
   const ahead = $derived(t && !t.gone ? t.ahead : 0);
   const behind = $derived(t && !t.gone && !t.rewritten ? t.behind : 0);
   const diverged = $derived(ahead > 0 && behind > 0);
-  /** `git status` failed: the counts are not known, which is not the same as none. */
-  const unknown = $derived(!!changes?.unknown);
+  const reading = $derived(changesPhase === "loading");
+  const unknown = $derived(changesPhase === "failed" || changesPhase === "stale");
+  const iconOnly = $derived(compact || !changes);
+  const changesError = $derived(errorLine(reads?.changes.error ?? null));
   /** The parts not read this time, shown from an earlier read or not at all. */
-  const problems = $derived(troubled(reads));
+  const problems = $derived(troubled(reads).filter((part) => part !== "changes" || !reading));
   const trackingPhase = $derived(reads?.tracking.phase ?? "ready");
   /** No upstream known because none could be read, not because there is none. */
   const noTracking = $derived(!t && trackingPhase === "failed");
@@ -98,9 +102,9 @@
   /** The worktree counts and upstream status shown in the card. */
   const parts = $derived.by(() => {
     const out: { text: string; warn?: boolean; title?: string }[] = [];
-    if (unknown) out.push({ text: "Changes unknown", warn: true, title: errorLine(reads?.changes.error ?? null) });
+    if (reading) out.push({ text: "Reading changes…" });
+    else if (unknown) out.push({ text: "Changes unknown", warn: true, title: changesError });
     else if (changes) out.push(...worktreeCountParts(counts ?? { ...changes, unstaged: changes.unstaged - changes.untracked }));
-    else out.push({ text: "No changes" });
     if (!history.head.commit) out.push({ text: "No commits yet" });
     else if (!history.remotes.length) out.push({ text: "Local only" });
     else if (noTracking) out.push({ text: "Upstream unknown", warn: true, title: errorLine(reads?.tracking.error ?? null) });
@@ -125,11 +129,11 @@
       ? `Fetch failed · ${failureShort(activity.problem.failure)}`
       : checkedText(remote, checked)
     : null);
+  const label = $derived(reading || unknown || changes ? parts[0].text : "Where your work is");
   const warning = $derived(
-    parts.slice(1).find((part) => part.warn)?.text ??
+    parts.find((part) => part.warn && part.text !== label)?.text ??
     (remote && !activity.running && (activity.problem?.failure || stale) ? fetchStatus : null),
   );
-  const label = $derived(parts[0].text);
   const description = $derived([...parts.map((part) => part.text), fetchStatus].filter(Boolean).join(" · "));
 
   function close() {
@@ -147,12 +151,12 @@
   <button class="toolbar-control toolbar-picker status" class:open bind:this={trigger}
     onclick={() => (open = !open)} aria-expanded={open} aria-haspopup="dialog"
     aria-label={warning ? `${label} · ${warning}` : label} title={description}>
-    {#if parts[0].warn || warning}
+    {#if unknown || warning}
       <svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8zM8 6.4v3M8 11.2v.1" /></svg>
-    {:else if compact}
+    {:else if iconOnly}
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.patch} /></svg>
     {/if}
-    {#if !compact}{label}{:else if !unknown && changes?.files}{changes.files}{/if}
+    {#if !iconOnly}{label}{:else if !reading && !unknown && changes?.files}{changes.files}{/if}
     <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
   </button>
 
@@ -173,11 +177,14 @@
       <div class="flow">
         <div class="place">
           <span class="label">Working Folder</span>
-          {#if unknown}
+          {#if reading}
+            <span class="n zero">—</span>
+            <span class="what">Reading changes…</span>
+          {:else if unknown}
             <span class="n warn">?</span>
             <span class="what">changes not known</span>
-            <span class="detail warn" title={errorLine(reads?.changes.error ?? null)}>git status failed</span>
-            <button class="button small act" disabled={reads?.changes.phase === "loading"} onclick={() => onRetry("changes")}>{reads?.changes.phase === "loading" ? "Reading…" : "Retry"}</button>
+            {#if changesError}<span class="detail warn" title={changesError}>git status failed</span>{/if}
+            <button class="button small act" onclick={() => onRetry("changes")}>Retry</button>
           {:else}
             <span class="n" class:zero={!(changes?.unstaged ?? 0)}>{changes?.unstaged ?? 0}</span>
             <span class="what">{changes?.conflicted ? `${plural(changes.unstaged, "file")}, ${changes.conflicted} conflicted` : `${(changes?.unstaged ?? 0) === 1 ? "file" : "files"} changed`}</span>
@@ -188,7 +195,10 @@
         <svg class="arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
         <div class="place">
           <span class="label">Staged</span>
-          {#if unknown}
+          {#if reading}
+            <span class="n zero">—</span>
+            <span class="what">Reading changes…</span>
+          {:else if unknown}
             <span class="n warn">?</span>
             <span class="what">not known</span>
           {:else}
@@ -196,7 +206,7 @@
             <span class="what">{(changes?.staged ?? 0) === 1 ? "file" : "files"} staged</span>
           {/if}
           <span class="detail">Go into the next commit</span>
-          <button class="button small act" disabled={!changes?.staged} onclick={then(onChanges)}>Commit…</button>
+          <button class="button small act" disabled={reading || unknown || !changes?.staged} onclick={then(onChanges)}>Commit…</button>
         </div>
         <svg class="arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
         <div class="place mine" style:background={tint(color, "soft")} style:border-color="color-mix(in srgb, {lane(color)} 28%, transparent)">

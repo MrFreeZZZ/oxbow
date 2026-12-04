@@ -362,7 +362,7 @@ test("queued Pull waits for the older history page and the reload that reads fre
     },
     withRows: (history: unknown) => history,
     carryStates: (history: unknown) => history,
-    settle: (history: unknown) => ({ history, states: {} }),
+    settle: (history: unknown) => ({ history, states: { changes: { phase: "ready" } } }),
     oplog: { load: () => {} },
     lfs: { load: () => {} },
   };
