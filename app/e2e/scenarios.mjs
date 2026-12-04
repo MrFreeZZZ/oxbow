@@ -179,6 +179,21 @@ export const SCENARIOS = [
           if (!page.button(label)) throw new Error(`Expected ${label} after switching panels`);
         };
         await select("Uncommitted changes", files);
+        const summary = '[aria-label="Commit summary"]';
+        const expectCollapsed = () => {
+          expectButton("Commit…");
+          if (page.all(summary).length) throw new Error("Opening Uncommitted changes expanded the commit form");
+        };
+        expectCollapsed();
+        const list = page.all(files)[0].getBoundingClientRect();
+        await page.click("Commit…");
+        const form = page.all(summary)[0];
+        const diff = page.all('aside.panel [aria-label="Diff"]')[0].getBoundingClientRect();
+        const resizedList = page.all(files)[0].getBoundingClientRect();
+        if (document.activeElement !== form || form.getBoundingClientRect().left < diff.left)
+          throw new Error("Commit… should focus the form over the diff column");
+        if (resizedList.top !== list.top || resizedList.height !== list.height)
+          throw new Error("Opening the commit form moved the file list");
         await page.click("Hide File List");
         await select("Commit 1", changed);
         expectButton("Show File List");
@@ -187,11 +202,26 @@ export const SCENARIOS = [
         await page.click("Hide File List");
         await select("Uncommitted changes", files);
         expectButton("Show File List");
+        expectCollapsed();
         if (!page.all("aside.panel .all-diffs").length) throw new Error("Working copy should show grouped diffs");
         await page.click("Show File List");
         await page.click("Hide Diff");
         await select("Commit 1", changed);
         expectButton("Show Diff");
+        await select("Uncommitted changes", files);
+        expectButton("Show Diff");
+        expectCollapsed();
+        page.all("aside.panel .head button:not(:disabled)").at(-1).focus();
+      });
+      await app.keys("Tab");
+      await app.js(async (page) => {
+        if (document.activeElement !== page.button("Commit…"))
+          throw new Error("Tab should reach the commit form before the file list when the diff is hidden");
+      });
+      await app.keys("Tab");
+      await app.js(async (page) => {
+        if (document.activeElement !== page.all('aside.panel .files input[aria-label="Filter files"]')[0])
+          throw new Error("Tab should continue from Commit… to the file filter");
         await page.click("Show Diff");
       });
     },
@@ -943,7 +973,7 @@ export const SCENARIOS = [
       await shows(app, "1 changed");
       await app.js(async (page) => {
         await page.click("Changes");
-        (await page.until(() => document.querySelector("[aria-label='Commit summary']"), "the summary box")).focus();
+        await page.click("Commit…");
       });
       await app.keys("ArrowUp");
       const recalled = await app.js(async (page) => page.until(() => document.querySelector("[aria-label='Commit summary']").value, "a message"));
@@ -956,8 +986,6 @@ export const SCENARIOS = [
       await app.js(async (page, first, second, description) => {
         const summary = document.querySelector("textarea[aria-label='Commit summary']");
         const body = document.querySelector("textarea[aria-label='Commit description']");
-        const form = summary.closest(".commit");
-        if (!form.nextElementSibling?.matches(".body")) throw new Error("The editor should precede the file list and diff");
         summary.value = first + "\n" + second;
         summary.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
         body.focus();
@@ -1045,7 +1073,7 @@ export const SCENARIOS = [
         chips[1].click();
         (await page.until(() => page.all("[role=menu] [role=menuitem]").find((b) => page.words(b) === "Fix"), "Fix in the menu")).click();
         await page.until(() => page.all(".note.partial", "1 of 2").length === 2, "f2.txt in both lists");
-        await page.click("Commit…");
+        await page.click("Commit the changes of Fix, and only those");
         await page.until(() => document.querySelector("[aria-label='Commit summary']").value === "Fix", "the list's name as the summary");
       });
       assert.ok(fs.existsSync(path.join(r, ".git/oxbow/changelists.json")), "the lists are kept in .git/oxbow");

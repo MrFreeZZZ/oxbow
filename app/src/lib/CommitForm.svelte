@@ -65,7 +65,7 @@
     lists?: Changelist[] | null;
     /** Each changelist with its files. */
     listFiles?: { list: Changelist; files: FileChange[] }[];
-    /** Start collapsed when the file list is hidden. */
+    /** Collapse after committing in the full-width diff. */
     compact?: boolean;
     empty?: boolean;
     operationInProgress?: boolean;
@@ -75,14 +75,13 @@
     onOpen?: (context: { compact: boolean; changelist: string | null }) => void;
   } = $props();
 
-  let expanded = $state<boolean>();
-  const formOpen = $derived(expanded ?? !compact);
+  let formOpen = $state(false);
   let closedButton = $state<HTMLButtonElement>();
   let closedStatus = $state<HTMLSpanElement>();
 
   export async function openForm(select = false) {
     const opening = !formOpen;
-    expanded = true;
+    formOpen = true;
     if (opening && !empty) onOpen?.({ compact, changelist: target?.id ?? null });
     await tick();
     summaryBox?.focus();
@@ -90,7 +89,7 @@
   }
 
   async function collapseForm() {
-    expanded = false;
+    formOpen = false;
     descOpen = false;
     summaryFocused = false;
     await tick();
@@ -401,7 +400,7 @@
 </script>
 
 {#if !formOpen}
-  <div class="commit-bar">
+  <div class="commit-bar" style:background={tint(color)}>
     <span class="bar-status" class:warn={conflicted.length > 0} title={footerStatus} bind:this={closedStatus} tabindex="-1">{footerStatus}</span>
     {#if conflicted.length}
       {#if onResolve}<button class="button small" bind:this={closedButton} onclick={onResolve}>Resolve…</button>{/if}
@@ -411,7 +410,7 @@
   </div>
 {:else}
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape is handled for the controls inside the group.) -->
-<div class="commit" role="group" aria-label="Commit" onkeydown={onFormKey} style:--focus-ring={`0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:background={tint(color)} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
+<div class="commit" role="group" aria-label="Commit" onkeydown={onFormKey} style:--focus-ring={`0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:background={tint(color)}>
   <div class="editor">
     <div class="row top">
       <span class="grow to"
@@ -511,7 +510,6 @@
     gap: var(--space-2);
     height: 40px;
     padding-inline: var(--space-3);
-    border-bottom: 1px solid var(--sep);
     color: var(--text2);
     font-size: var(--text-small);
   }
@@ -524,13 +522,11 @@
   .bar-status.warn {
     color: var(--orange);
   }
-  /* The commit, as a card in the branch color, as «this commit» is in a commit's chain. */
   .commit {
     min-height: 0;
-    margin: var(--space-2) var(--space-3);
+    overflow-y: auto;
+    margin-bottom: var(--space-2);
     padding: var(--space-2) var(--space-3);
-    border: 1px solid transparent;
-    border-radius: var(--radius-m);
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
@@ -542,7 +538,7 @@
     min-width: 0;
   }
   .editor {
-    min-height: 0;
+    min-height: min(64px, 16cqh);
     overflow-y: auto;
     margin: -1px;
     padding: 1px;
@@ -550,7 +546,7 @@
   .editor > *, .bottom {
     flex-shrink: 0;
   }
-  @container changes-panel (width >= 780px) {
+  @container commit-pane (width >= 780px) {
     .commit {
       display: grid;
       grid-template-columns: minmax(0, 1fr) 316px;

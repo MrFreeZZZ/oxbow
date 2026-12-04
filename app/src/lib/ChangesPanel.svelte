@@ -1305,10 +1305,8 @@
   </div>
   {@render searchNote?.()}
 
-  <CommitForm bind:this={commitForm} bind:empty={emptyCommit} compact={paneMode === "diff"} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
-  <div class="body" class:stacked class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}
-    style:--selection-fill={tint(color, "head")} style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
-    <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
+  {#snippet filesPane()}
+    <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
       <div class="tools" style:height={paneMode === "both" && !stacked && !toolbarFile && (shown || lastOpen) ? `${diffHeaderHeight}px` : null}>
         {#if paneMode !== "diff"}<div class="filter"><FileFilter bind:value={filter} {color} /></div>{/if}
         <div class="segmented icons" role="radiogroup" aria-label="Show files">
@@ -1434,7 +1432,20 @@
     {#if stacked}
       <button class="grip across" tabindex="-1" onpointerdown={dragShare} aria-label="Resize the files and the diff" title="Drag to resize"></button>
     {/if}
+  {/snippet}
 
+  {#snippet commitPane()}
+    <div class="commit-slot">
+      <CommitForm bind:this={commitForm} bind:empty={emptyCommit} compact={paneMode === "diff"} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
+    </div>
+  {/snippet}
+
+  <div class="body" class:stacked class:files-only={paneMode === "files"} class:diff-only={paneMode === "diff"} bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}
+    style:--files-share={`${Math.round(filesShare * 100)}%`}
+    style:--selection-fill={tint(color, "head")} style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
+    {#each (paneMode === "files" ? [commitPane, filesPane] : [filesPane, commitPane]) as pane (pane)}
+      {@render pane()}
+    {/each}
     {#if paneMode === "both" && !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
     {#if paneMode === "diff"}
       <div class="diff" aria-label="Diff" style:--lane={lane(color)}>
@@ -1697,16 +1708,35 @@
     flex: 1;
     min-height: 0;
     min-height: min(120px, 30cqh);
-    display: flex;
+    display: grid;
+    --commit-row: minmax(0, max-content);
+    --content-row: minmax(min(88px, 30cqh), 1fr);
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: var(--commit-row) var(--content-row);
+    grid-template-areas: "files commit" "files diff";
+  }
+  .body:is(.stacked, .files-only, .diff-only) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .body.files-only {
+    grid-template-areas: "commit" "files";
+  }
+  .body.diff-only {
+    grid-template-areas: "commit" "diff";
   }
   .body.stacked {
-    flex-direction: column;
+    --review-space: 138px;
+    grid-template-areas: "files" "splitter" "commit" "diff";
+    grid-template-rows: clamp(36px, calc(100% - var(--review-space)), var(--files-share)) auto var(--commit-row) var(--content-row);
+  }
+  .stacked:has(.commit-slot > :global(.commit)) {
+    --review-space: 240px;
   }
   .body:not(.stacked) {
     --changes-content-top: var(--space-2);
   }
   .files {
-    flex-shrink: 0;
+    grid-area: files;
     min-height: 0;
     display: flex;
     flex-direction: column;
@@ -1718,6 +1748,16 @@
   }
   .files.pane-hidden, .diff.pane-hidden {
     display: none;
+  }
+  .commit-slot {
+    grid-area: commit;
+    min-height: 0;
+    container: commit-pane / inline-size;
+    display: flex;
+    flex-direction: column;
+  }
+  .stacked .commit-slot {
+    border-top: 1px solid var(--sep);
   }
   .all-diffs {
     flex: 1;
@@ -1828,9 +1868,6 @@
     }
   }
   .stacked .files {
-    width: auto;
-    /* Leave room for code under the file header when the editor uses part of a short panel. */
-    max-height: max(36px, calc(100% - 96px));
     border-right: 0;
     overflow-y: auto;
   }
@@ -1841,14 +1878,11 @@
     overflow: visible;
   }
   .diff {
-    flex-grow: 1;
+    grid-area: diff;
     min-width: 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
-  }
-  .stacked .diff {
-    border-top: 1px solid var(--sep);
   }
   .lists {
     flex-grow: 1;
@@ -1938,6 +1972,7 @@
     background: var(--text2);
   }
   .grip.across {
+    grid-area: splitter;
     margin: 0;
   }
   .ghead {
