@@ -346,10 +346,6 @@
     }
   }
 
-  /** The room for the buttons under the commit form, and what the fix and Commit side by side take. */
-  let actionsWidth = $state(0);
-  let buttonsWidth = $state(0);
-
   function onFormKey(event: KeyboardEvent) {
     if (isImeEscape(event)) {
       event.stopPropagation();
@@ -465,33 +461,26 @@
     </div>
   </div>
   <div class="bottom">
-    {#if commitHint}<WhyNote text={commitHint.text} warn={commitHint.warn} />{/if}
-    {#snippet goLabel()}{draft.amend ? "Amend" : "Commit"} {#if shortcut("commitNow")}<span class="keys">{shortcut("commitNow")}</span>{/if}{/snippet}
-    <div class="row actions" bind:clientWidth={actionsWidth}>
-      {#if commitHint?.fix}
-        <!-- The fix and Commit side by side, unseen, to tell whether they fit on one line. -->
-        <div class="buttons measure" aria-hidden="true" inert bind:offsetWidth={buttonsWidth}>
-          <span class="button">{commitHint.fix.label}</span>
-          <span class="button collapse">Collapse</span>
-          <span class="button primary go">{@render goLabel()}</span>
-        </div>
-        <div class="buttons" class:column={buttonsWidth > actionsWidth}>
-          <button class="button" onclick={commitHint.fix.run}>{commitHint.fix.label}</button>
-          <button class="button collapse" aria-expanded="true" onclick={collapseForm}>Collapse</button>
-          <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint.text}>{@render goLabel()}</button>
-        </div>
-      {:else}
-        {#if !commitHint}
-          <span class="staged-count" class:empty-status={empty}
-            >{empty ? NO_COMMIT_FILES
-              : target ? `${targetFiles.length} ${targetFiles.length === 1 ? "file" : "files"}`
-              : draft.amend ? (staged.length ? `${amendedCount} ${amendedCount === 1 ? "file" : "files"}` : "Message only")
-              : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`}</span
-          >
+    <div class="row status">
+      {#if commitHint}
+        <WhyNote text={commitHint.text} warn={commitHint.warn} grow />
+        {#if commitHint.fix}
+          <button class="button small" onclick={commitHint.fix.run}>{commitHint.fix.label}</button>
         {/if}
-        <button class="button collapse" aria-expanded="true" onclick={collapseForm}>Collapse</button>
-        <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint?.text ?? (!subject ? missingSummary : undefined)}>{@render goLabel()}</button>
+      {:else}
+        <span class="staged-count" class:empty-status={empty}
+          >{empty ? NO_COMMIT_FILES
+            : target ? `${targetFiles.length} ${targetFiles.length === 1 ? "file" : "files"}`
+            : draft.amend ? (staged.length ? `${amendedCount} ${amendedCount === 1 ? "file" : "files"}` : "Message only")
+            : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`}</span
+        >
       {/if}
+    </div>
+    <div class="row actions">
+      <button class="button collapse" aria-expanded="true" onclick={collapseForm}>Collapse</button>
+      <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint?.text ?? (!subject ? missingSummary : undefined)}>
+        {draft.amend ? "Amend" : "Commit"} {#if shortcut("commitNow")}<span class="keys">{shortcut("commitNow")}</span>{/if}
+      </button>
     </div>
   </div>
 </div>
@@ -562,12 +551,14 @@
       grid-area: message;
       min-height: 0;
       overflow-y: auto;
-      padding-inline-end: var(--space-4);
+      margin-block: -1px;
+      margin-inline-start: -1px;
+      padding-block: 1px;
+      padding-inline: 1px var(--space-4);
       border-inline-end: 1px solid var(--sep);
     }
     .top {
       grid-area: target;
-      justify-content: flex-start;
     }
     .top .to {
       flex-basis: 100%;
@@ -584,7 +575,6 @@
   /* Where the commit goes keeps its line: the switches move under it when both don't fit. */
   .top {
     flex-wrap: wrap;
-    justify-content: flex-end;
     row-gap: 6px;
   }
   .top .to {
@@ -595,6 +585,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-shrink: 0;
   }
   .to {
     font-size: var(--text-caption);
@@ -737,51 +728,30 @@
     color: var(--text2);
     font-weight: 400;
   }
-  .actions {
-    position: relative;
+  .status {
+    min-height: 26px;
+    justify-content: space-between;
   }
-  /* A fix, such as Stage All 10 Files, is as big as Commit beside it. */
+  .actions {
+    justify-content: flex-end;
+  }
   .actions .button {
     height: 32px;
-    padding: 0 var(--space-4);
-    min-width: 96px;
   }
   .go {
-    margin-left: auto;
-    gap: 8px;
+    flex-shrink: 1;
+    min-width: 96px;
+    padding-inline: var(--space-4);
+    gap: var(--space-2);
   }
-  .actions .collapse {
-    margin-left: auto;
-    min-width: 0;
-    padding-inline: var(--space-2);
-  }
-  .buttons .collapse, .collapse + .go {
-    margin-left: 0;
-  }
-  .buttons {
-    display: flex;
-    gap: 8px;
-    margin-left: auto;
-  }
-  .buttons .go {
-    margin-left: 0;
-  }
-  /* Too wide for one line, a long fix stands over Commit, both as wide as the wider one, on the right. */
-  .buttons.column {
-    display: grid;
-    grid-template-columns: max-content;
-    justify-items: stretch;
-  }
-  .buttons.measure {
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: max-content;
-    visibility: hidden;
-    pointer-events: none;
+  .collapse {
+    padding-inline: var(--space-3);
   }
 
   .keys {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--text-caption);
     font-weight: 500;
     opacity: 0.85;
