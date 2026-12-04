@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The commit form under the staged files: the summary and description, Amend, and Commit with
+  // The commit form above the files and diff: the summary and description, Amend, and Commit with
   // why it is grey and the way out when there is one.
 
   import { stagedPathInList } from "./changelists";
@@ -65,21 +65,23 @@
     lists?: Changelist[] | null;
     /** Each changelist with its files. */
     listFiles?: { list: Changelist; files: FileChange[] }[];
-    /** Start with a single footer row when the file list is hidden. */
+    /** Start collapsed when the file list is hidden. */
     compact?: boolean;
     empty?: boolean;
     operationInProgress?: boolean;
     /** An index action is still running or the files and changelists are being refreshed. */
     blockCommit?: boolean;
-    /** Called when opening from the footer or selecting a target in the open form. */
+    /** Called when opening the collapsed editor or selecting a target in the open form. */
     onOpen?: (context: { compact: boolean; changelist: string | null }) => void;
   } = $props();
 
-  let expanded = $state(false);
-  let footerButton = $state<HTMLButtonElement>();
+  let expanded = $state<boolean>();
+  const formOpen = $derived(expanded ?? !compact);
+  let closedButton = $state<HTMLButtonElement>();
+  let closedStatus = $state<HTMLSpanElement>();
 
   export async function openForm(select = false) {
-    const opening = compact && !expanded;
+    const opening = !formOpen;
     expanded = true;
     if (opening && !empty) onOpen?.({ compact, changelist: target?.id ?? null });
     await tick();
@@ -92,7 +94,7 @@
     descOpen = false;
     summaryFocused = false;
     await tick();
-    if (scope.isActive()) footerButton?.focus();
+    if (scope.isActive()) (closedButton ?? closedStatus)?.focus();
   }
 
   /** The changelist Commit takes, while it is there. */
@@ -115,7 +117,7 @@
     own.changelist = id;
     if (!own.amend && name && (named || !own.summary.trim())) own.summary = name;
     else if (named) own.summary = "";
-    if (changed && expanded) onOpen?.({ compact, changelist: id });
+    if (changed && formOpen) onOpen?.({ compact, changelist: id });
     if (focus) void openForm(true);
   }
 
@@ -124,7 +126,7 @@
 
   function closeTargets() {
     menu = null;
-    if (compact && scope.isActive()) targetButton?.focus();
+    if (scope.isActive()) targetButton?.focus();
   }
 
   function pickEmpty() {
@@ -169,18 +171,21 @@
     if (draft.amend && head && (head.id !== draft.amendOn || locked)) turnOffAmend();
   });
 
-  const message = $derived([draft.summary.trim(), draft.description.trim()].filter(Boolean).join("\n\n"));
+  const oneLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/g, " ");
+  const summary = $derived(oneLine(draft.summary));
+  const subject = $derived(summary.trim());
+  const message = $derived([subject, draft.description.trim()].filter(Boolean).join("\n\n"));
   const emptyBlocked = $derived(operationInProgress || conflicted.length > 0);
   const stagedOverlap = $derived(target ? stagedPathInList(staged, targetFiles) : undefined);
   const canCommit = $derived(
-    !blockCommit && !!draft.summary.trim() && conflicted.length === 0 &&
+    !blockCommit && !!subject && conflicted.length === 0 &&
       (empty ? !emptyBlocked : (target ? targetFiles.length > 0 && !stagedOverlap : staged.length > 0 || (draft.amend && !!head)) && (!draft.amend || head?.id === draft.amendOn)),
   );
-  let summaryBox = $state<HTMLInputElement>();
+  let summaryBox = $state<HTMLTextAreaElement>();
   let summaryFocused = $state(false);
   const missingSummary = "A commit needs a summary";
   const footerStatus = $derived(commitFooterText({
-    staged: staged.length, amend: draft.amend, amendedCount, empty, conflicted: conflicted.length, summary: draft.summary,
+    staged: staged.length, amend: draft.amend, amendedCount, empty, conflicted: conflicted.length, summary,
     changelist: target ? { name: target.name, files: targetFiles.length } : null,
   }));
   /** Why Commit is grey, over it, with the way out when there is one. */
@@ -201,7 +206,7 @@
       const pool = tracked.length ? tracked : untracked;
       return { text: "Nothing staged yet", fix: { label: pool.length === 1 ? "Stage 1 File" : `Stage All ${pool.length} Files`, run: () => stage(pool) } };
     }
-    if (!draft.summary.trim() && !(compact && summaryFocused)) {
+    if (!subject && !summaryFocused) {
       return { text: missingSummary, fix: { label: "Write It", run: () => summaryBox?.focus() } };
     }
     return null;
@@ -213,7 +218,6 @@
     const files = empty ? 0 : list ? targetFiles.length : staged.length;
     const pushed = draft.amend && head && !head.unpushed;
     const action = { kind: "commit" as const, message, amend: draft.amend, signOff: draft.signOff, ...(empty ? { empty: true } : list ? { changelist: list.id } : {}) };
-    const summary = draft.summary.trim();
     const where = branch ?? "HEAD";
     const fileWord = `${files} ${files === 1 ? "file" : "files"}`;
     // Staged files of other lists stay staged for the next commit.
@@ -229,14 +233,14 @@
       body: draft.amend
         ? amendBody(files, list)
         : list
-          ? ["Makes the commit ", { quote: summary }, " on ", branchPart, " with the changes of the changelist ", { quote: list.name }, ` (${fileWord}).${stays}`]
-          : ["Makes the commit ", { quote: summary }, " on ", branchPart, empty ? " without changing any files." : " with the staged changes."],
+          ? ["Makes the commit ", { quote: subject }, " on ", branchPart, " with the changes of the changelist ", { quote: list.name }, ` (${fileWord}).${stays}`]
+          : ["Makes the commit ", { quote: subject }, " on ", branchPart, empty ? " without changing any files." : " with the staged changes."],
       icon: "commit",
       button: draft.amend ? "Amend" : "Commit",
       note: pushed ? "The last commit is already pushed. After amending, pushing will need --force-with-lease." : undefined,
       status: `Committing to ${where}…`,
       past: draft.amend ? `Amended the last commit on ${where}` : list ? `Committed “${list.name}” to ${where}` : empty ? `Committed without changes to ${where}` : `Committed ${fileWord} to ${where}`,
-      recover: (failure) => commitRecovery(failure, action, summary, where),
+      recover: (failure) => commitRecovery(failure, action, subject, where),
       action,
     });
     if (done) {
@@ -257,15 +261,15 @@
 
   function amendBody(files: number, list: Changelist | null = null): Part[] {
     const last = { quote: head?.summary ?? "" };
-    const reworded = draft.summary.trim() !== (head?.summary ?? "");
+    const reworded = subject !== (head?.summary ?? "");
     if (list) {
       const what: Part[] = ["the changes of ", { quote: list.name }];
       if (!reworded) return ["Adds ", ...what, " to the last commit ", last, " on ", branchPart, ". The message stays the same."];
-      return ["Replaces the last commit ", last, " on ", branchPart, " with ", { quote: draft.summary.trim() }, ", adding ", ...what, "."];
+      return ["Replaces the last commit ", last, " on ", branchPart, " with ", { quote: subject }, ", adding ", ...what, "."];
     }
-    if (!files) return ["Rewords the last commit ", last, " on ", branchPart, " to ", { quote: draft.summary.trim() }, ". Its changes stay the same."];
+    if (!files) return ["Rewords the last commit ", last, " on ", branchPart, " to ", { quote: subject }, ". Its changes stay the same."];
     if (!reworded) return ["Adds the staged changes to the last commit ", last, " on ", branchPart, ". The message stays the same."];
-    return ["Replaces the last commit ", last, " on ", branchPart, " with ", { quote: draft.summary.trim() }, ", adding the staged changes."];
+    return ["Replaces the last commit ", last, " on ", branchPart, " with ", { quote: subject }, ", adding the staged changes."];
   }
 
   /** Amend starts from the last commit's message; turning it off again drops that message if it was not edited. */
@@ -278,7 +282,7 @@
     if (!own.summary.trim() && !own.description.trim()) {
       const detail = await api.commitDetail(head.id).catch(() => null);
       if (detail && own.amend && own.amendOn === detail.id && !own.summary.trim()) {
-        own.summary = detail.summary;
+        own.summary = oneLine(detail.summary);
         own.description = detail.body;
         own.prefilled = [own.summary.trim(), own.description.trim()].filter(Boolean).join("\n\n");
       }
@@ -296,48 +300,70 @@
     draft.prefilled = "";
   }
 
-  /** The description grows with its text while it is being written, up to DESC_LINES, and goes
-   *  back to two lines after, so the lists keep their room. Empty, it is one line, as tall as the
-   *  summary, until it is clicked or tabbed into; Amend keeps it open. */
-  const DESC_LINES = 10;
+  let summaryWidth = $state(0);
   let descBox = $state<HTMLTextAreaElement>();
   let descWidth = $state(0);
   let descOpen = $state(false);
   const descFolded = $derived(!draft.description && !descOpen && !draft.amend);
+
+  function fitText(box: HTMLTextAreaElement) {
+    const scroll = box.scrollTop;
+    box.style.height = "0px";
+    box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+    box.scrollTop = scroll;
+  }
+
+  $effect(() => {
+    summary;
+    if (summaryBox && summaryWidth) fitText(summaryBox);
+  });
   $effect(() => {
     draft.description;
-    const open = descOpen;
-    const box = descBox;
-    const one = descFolded;
-    if (!box || !descWidth) return;
-    const style = getComputedStyle(box);
-    const line = parseFloat(style.lineHeight);
-    const frame = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-    if (one) {
-      box.style.height = `${SUMMARY_HEIGHT}px`;
+    descFolded;
+    if (descBox && descWidth) fitText(descBox);
+  });
+
+  function onSummaryInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
+    const box = event.currentTarget;
+    if (event instanceof InputEvent && event.isComposing) {
+      fitText(box);
       return;
     }
-    const least = 2 * line + frame;
-    box.style.height = `${least}px`;
-    const wanted = Math.min(box.scrollHeight + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth), DESC_LINES * line + frame);
-    box.style.height = `${open ? Math.max(least, wanted) : least}px`;
-  });
-  /** The height of the summary box, which a folded description matches. */
-  const SUMMARY_HEIGHT = 34;
+    const value = oneLine(box.value);
+    if (value !== box.value) {
+      const start = oneLine(box.value.slice(0, box.selectionStart)).length;
+      const end = oneLine(box.value.slice(0, box.selectionEnd)).length;
+      const direction = box.selectionDirection;
+      box.value = value;
+      box.setSelectionRange(start, end, direction);
+    }
+    if (draft.summary === value) fitText(box);
+    else draft.summary = value;
+  }
+
+  function onSummaryBeforeInput(event: InputEvent) {
+    if (!event.isComposing && (event.inputType === "insertLineBreak" || event.inputType === "insertParagraph")) {
+      event.preventDefault();
+    }
+  }
 
   /** The room for the buttons under the commit form, and what the fix and Commit side by side take. */
   let actionsWidth = $state(0);
   let buttonsWidth = $state(0);
 
   function onFormKey(event: KeyboardEvent) {
-    if (!compact || event.key !== "Escape" || event.defaultPrevented || isImeEscape(event) || confirm.request ||
+    if (isImeEscape(event)) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key !== "Escape" || event.defaultPrevented || confirm.request ||
         document.querySelector('[role="menu"]:not([inert] *)')) return;
     event.preventDefault();
     void collapseForm();
   }
 
   function onCommitKey(event: KeyboardEvent) {
-    if (pressed("commitNow", event)) {
+    if (!event.isComposing && event.keyCode !== 229 && pressed("commitNow", event)) {
       event.preventDefault();
       commit();
     }
@@ -350,7 +376,7 @@
     onCommitKey(event);
     const by = pressed("previousMessage", event) ? 1 : pressed("nextMessage", event) ? -1 : 0;
     // Amend starts from the last commit's message, which these keys would replace.
-    if (!by || event.isComposing || draft.amend || !browsing(messages ?? [], shownAt, draft)) return;
+    if (!by || event.isComposing || event.keyCode === 229 || draft.amend || !browsing(messages ?? [], shownAt, draft)) return;
     event.preventDefault();
     const own = draft;
     const step = (list: string[]) => {
@@ -374,52 +400,70 @@
 
 </script>
 
-{#if compact && !expanded}
-  <div class="commit-footer">
-    <span class="footer-status" class:warn={conflicted.length > 0} title={footerStatus}>{footerStatus}</span>
+{#if !formOpen}
+  <div class="commit-bar">
+    <span class="bar-status" class:warn={conflicted.length > 0} title={footerStatus} bind:this={closedStatus} tabindex="-1">{footerStatus}</span>
     {#if conflicted.length}
-      {#if onResolve}<button class="button small" bind:this={footerButton} onclick={onResolve}>Resolve…</button>{/if}
+      {#if onResolve}<button class="button small" bind:this={closedButton} onclick={onResolve}>Resolve…</button>{/if}
     {:else}
-      <button class="button small primary" bind:this={footerButton} aria-expanded="false" onclick={() => openForm()}>Commit…</button>
+      <button class="button small primary" bind:this={closedButton} aria-expanded="false" onclick={() => openForm()}>Commit…</button>
     {/if}
   </div>
 {:else}
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape is handled for the controls inside the group.) -->
-<div class="commit" class:compact role="group" aria-label="Commit" onkeydown={onFormKey} style:--focus-ring={`0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:background={tint(color)} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
-  <div class="row top">
-    <span class="grow to"
-        >Commit <button class="target" class:list={!!target || empty} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit" data-has-changelists={lists?.length ? "" : undefined}
-          >{empty ? "Without Changes" : (target?.name ?? "Staged")}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg></button
-        > to <b title={compact ? branch ?? "detached HEAD" : undefined} style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
-      >
-    <span class="switches">
-      <button class="amend" role="switch" aria-checked={draft.signOff} onclick={() => (draft.signOff = !draft.signOff)} title="End the message with Signed-off-by and your name and email (git commit --signoff); stays on for this repository">
-        Sign-off
-        <span class="switch" class:on={draft.signOff}><span class="knob"></span></span>
-      </button>
-      <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={empty || !head || !!locked} title={empty ? "Without Changes makes a new commit" : locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
-        Amend
-        <span class="switch" class:on={draft.amend}><span class="knob"></span></span>
-      </button>
-    </span>
-  </div>
-  <div class="message">
-    <div class="summary">
-      <input type="text" aria-label="Commit summary" placeholder={`Summary (${shortcut("previousMessage") || "↑"} history)`} title="{shortcut("previousMessage") || "↑"} and {shortcut("nextMessage") || "↓"} bring back your past messages" bind:this={summaryBox} bind:value={draft.summary} onkeydown={onSummaryKey} onfocus={() => (summaryFocused = true)} onblur={() => (summaryFocused = false)} spellcheck="true" />
-      {#if SUMMARY_LIMIT}<span class="counter" class:over={draft.summary.length > SUMMARY_LIMIT}>{draft.summary.length}/{SUMMARY_LIMIT}</span>{/if}
+<div class="commit" role="group" aria-label="Commit" onkeydown={onFormKey} style:--focus-ring={`0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:background={tint(color)} style:border-color={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
+  <div class="editor">
+    <div class="row top">
+      <span class="grow to"
+          >Commit <button class="target" class:list={!!target || empty} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit" data-has-changelists={lists?.length ? "" : undefined}
+            >{empty ? "Without Changes" : (target?.name ?? "Staged")}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg></button
+          > to <b title={branch ?? "detached HEAD"} style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
+        >
+      <span class="switches">
+        <button class="amend" role="switch" aria-checked={draft.signOff} onclick={() => (draft.signOff = !draft.signOff)} title="End the message with Signed-off-by and your name and email (git commit --signoff); stays on for this repository">
+          Sign-off
+          <span class="switch" class:on={draft.signOff}><span class="knob"></span></span>
+        </button>
+        <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={empty || !head || !!locked} title={empty ? "Without Changes makes a new commit" : locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
+          Amend
+          <span class="switch" class:on={draft.amend}><span class="knob"></span></span>
+        </button>
+      </span>
     </div>
-    <textarea
-      aria-label="Commit description"
-      placeholder="Description"
-      rows="1"
-      class:folded={descFolded}
-      bind:this={descBox}
-      bind:clientWidth={descWidth}
-      bind:value={draft.description}
-      onkeydown={onCommitKey}
-      onfocus={() => (descOpen = true)}
-      onblur={() => (descOpen = false)}
-    ></textarea>
+    <div class="message">
+      <div class="summary">
+        <textarea
+          aria-label="Commit summary"
+          placeholder={`Summary (${shortcut("previousMessage") || "↑"} history)`}
+          title="{shortcut("previousMessage") || "↑"} and {shortcut("nextMessage") || "↓"} bring back your past messages"
+          rows="1"
+          bind:this={summaryBox}
+          bind:clientWidth={summaryWidth}
+          value={summary}
+          onkeydown={onSummaryKey}
+          onbeforeinput={onSummaryBeforeInput}
+          oninput={onSummaryInput}
+          oncompositionend={onSummaryInput}
+          onfocus={() => (summaryFocused = true)}
+          onblur={() => (summaryFocused = false)}
+          spellcheck="true"
+        ></textarea>
+        {#if SUMMARY_LIMIT}<span class="counter" class:over={summary.length > SUMMARY_LIMIT}>{summary.length}/{SUMMARY_LIMIT}</span>{/if}
+      </div>
+      <textarea
+        aria-label="Commit description"
+        placeholder="Description"
+        rows="1"
+        class="description"
+        class:folded={descFolded}
+        bind:this={descBox}
+        bind:clientWidth={descWidth}
+        bind:value={draft.description}
+        onkeydown={onCommitKey}
+        onfocus={() => (descOpen = true)}
+        onblur={() => (descOpen = false)}
+      ></textarea>
+    </div>
   </div>
   <div class="bottom">
     {#if commitHint}<WhyNote text={commitHint.text} warn={commitHint.warn} />{/if}
@@ -429,12 +473,12 @@
         <!-- The fix and Commit side by side, unseen, to tell whether they fit on one line. -->
         <div class="buttons measure" aria-hidden="true" inert bind:offsetWidth={buttonsWidth}>
           <span class="button">{commitHint.fix.label}</span>
-          {#if compact}<span class="button collapse">Collapse</span>{/if}
+          <span class="button collapse">Collapse</span>
           <span class="button primary go">{@render goLabel()}</span>
         </div>
         <div class="buttons" class:column={buttonsWidth > actionsWidth}>
           <button class="button" onclick={commitHint.fix.run}>{commitHint.fix.label}</button>
-          {#if compact}<button class="button collapse" onclick={collapseForm}>Collapse</button>{/if}
+          <button class="button collapse" aria-expanded="true" onclick={collapseForm}>Collapse</button>
           <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint.text}>{@render goLabel()}</button>
         </div>
       {:else}
@@ -446,8 +490,8 @@
               : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`}</span
           >
         {/if}
-        {#if compact}<button class="button collapse" onclick={collapseForm}>Collapse</button>{/if}
-        <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint?.text ?? (!draft.summary.trim() ? missingSummary : undefined)}>{@render goLabel()}</button>
+        <button class="button collapse" aria-expanded="true" onclick={collapseForm}>Collapse</button>
+        <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint?.text ?? (!subject ? missingSummary : undefined)}>{@render goLabel()}</button>
       {/if}
     </div>
   </div>
@@ -459,7 +503,7 @@
 {/if}
 
 <style>
-  .commit-footer {
+  .commit-bar {
     display: flex;
     flex-shrink: 0;
     align-items: center;
@@ -467,61 +511,72 @@
     gap: var(--space-2);
     height: 40px;
     padding-inline: var(--space-3);
-    border-top: 1px solid var(--sep);
+    border-bottom: 1px solid var(--sep);
     color: var(--text2);
     font-size: var(--text-small);
   }
-  .footer-status {
+  .bar-status {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .footer-status.warn {
+  .bar-status.warn {
     color: var(--orange);
   }
   /* The commit, as a card in the branch color, as «this commit» is in a commit's chain. */
   .commit {
-    flex-shrink: 0;
-    margin: var(--space-2) var(--space-3) var(--space-3);
-    padding: 12px;
+    min-height: 0;
+    margin: var(--space-2) var(--space-3);
+    padding: var(--space-2) var(--space-3);
     border: 1px solid transparent;
     border-radius: var(--radius-m);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--space-2);
   }
-  .message, .bottom {
-    display: contents;
+  .editor, .message, .bottom {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .editor {
+    min-height: 0;
+    overflow-y: auto;
+    margin: -1px;
+    padding: 1px;
+  }
+  .editor > *, .bottom {
+    flex-shrink: 0;
   }
   @container changes-panel (width >= 780px) {
-    .commit.compact {
+    .commit {
       display: grid;
       grid-template-columns: minmax(0, 1fr) 316px;
       grid-template-areas: "message target" "message bottom";
       align-content: start;
-      grid-template-rows: auto 1fr;
+      grid-template-rows: auto minmax(0, 1fr);
       gap: var(--space-2) var(--space-4);
     }
-    .compact .message, .compact .bottom {
-      display: flex;
-      flex-direction: column;
-      gap: var(--space-2);
-      min-width: 0;
+    .editor {
+      display: contents;
     }
-    .compact .message {
+    .message {
       grid-area: message;
+      min-height: 0;
+      overflow-y: auto;
       padding-inline-end: var(--space-4);
       border-inline-end: 1px solid var(--sep);
     }
-    .compact .top {
+    .top {
       grid-area: target;
       justify-content: flex-start;
     }
-    .compact .top .to {
+    .top .to {
       flex-basis: 100%;
     }
-    .compact .bottom {
+    .bottom {
       grid-area: bottom;
     }
   }
@@ -629,9 +684,8 @@
   }
   .summary {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 34px;
+    align-items: flex-start;
+    gap: var(--space-2);
     padding: 0 var(--space-3);
     border-radius: var(--radius-m);
     background: var(--win);
@@ -640,18 +694,20 @@
   .summary:focus-within {
     box-shadow: var(--focus-ring);
   }
-  .summary input {
+  .summary textarea {
     flex-grow: 1;
     min-width: 0;
+    min-height: 33px;
+    max-height: 72px;
+    max-height: clamp(44px, 11cqh, 72px);
+    padding: 7px 0;
     border: 0;
-    outline: 0;
     background: transparent;
-    font: inherit;
     font-weight: 600;
-    color: var(--text);
     box-shadow: none;
   }
   .counter {
+    padding-top: var(--space-2);
     font-size: var(--text-caption);
     color: var(--text2);
   }
@@ -660,23 +716,27 @@
   }
   textarea {
     resize: none;
+    min-width: 0;
     border-radius: var(--radius-m);
-    padding: var(--space-2) var(--space-3);
     background: var(--win);
     border: 0.5px solid var(--glass-border);
     outline: 0;
     font: inherit;
     line-height: 1.45;
     color: var(--text);
-    transition: height 0.15s ease;
+    overflow-wrap: anywhere;
+  }
+  .description {
+    padding: 7px var(--space-3);
+    min-height: 52px;
+    max-height: 116px;
+    max-height: clamp(52px, 15cqh, 116px);
   }
   /* Empty and not written in: one line, as tall as the summary. */
-  textarea.folded {
-    padding-top: 7px;
-    padding-bottom: 7px;
+  .description.folded {
+    min-height: 34px;
     overflow: hidden;
   }
-  input::placeholder,
   textarea::placeholder {
     color: var(--text2);
     font-weight: 400;

@@ -943,23 +943,40 @@ export const SCENARIOS = [
       await shows(app, "1 changed");
       await app.js(async (page) => {
         await page.click("Changes");
-        (await page.until(() => document.querySelector("input[aria-label='Commit summary']"), "the summary box")).focus();
+        (await page.until(() => document.querySelector("[aria-label='Commit summary']"), "the summary box")).focus();
       });
       await app.keys("ArrowUp");
-      const recalled = await app.js(async (page) => page.until(() => document.querySelector("input[aria-label='Commit summary']").value, "a message"));
+      const recalled = await app.js(async (page) => page.until(() => document.querySelector("[aria-label='Commit summary']").value, "a message"));
       assert.equal(recalled, "Spell five");
       await app.keys("ArrowDown");
-      assert.equal(await app.js(async (page) => document.querySelector("input[aria-label='Commit summary']").value), "", "↓ went back to the empty box");
-      await app.keys("Sign the change");
-      await app.js(async (page) => {
+      assert.equal(await app.js(async (page) => document.querySelector("[aria-label='Commit summary']").value), "", "↓ went back to the empty box");
+      const first = "Sign the change after reviewing the staged file and confirming the reason for the edit.";
+      const second = "Keep the full summary readable while writing the description.";
+      const description = "Review the staged file before signing.\n\nKeep this explanation for the next author.";
+      await app.js(async (page, first, second, description) => {
+        const summary = document.querySelector("textarea[aria-label='Commit summary']");
+        const body = document.querySelector("textarea[aria-label='Commit description']");
+        const form = summary.closest(".commit");
+        if (!form.nextElementSibling?.matches(".body")) throw new Error("The editor should precede the file list and diff");
+        summary.value = first + "\n" + second;
+        summary.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+        body.focus();
+        body.value = description;
+        body.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.paint();
+        const height = body.clientHeight;
+        body.blur();
+        await page.paint();
+        if (body.clientHeight !== height || body.clientHeight < 60) throw new Error("Description shrank after blur");
+        if (summary.value !== first + " " + second) throw new Error("Summary contains a hard line break");
         await page.click("Sign-off");
         await page.click("Stage 1 File");
         await page.until(() => page.words(document.body).includes("1 file staged"), "the file staged");
-        document.querySelector("input[aria-label='Commit summary']").focus();
-      });
+        summary.focus();
+      }, first, second, description);
       await app.keys("Ctrl+Enter");
-      await eventually(() => git(r, "log", "-1", "--format=%s") === "Sign the change", "the commit");
-      assert.equal(git(r, "log", "-1", "--format=%b").trim(), "Signed-off-by: Fixture <fixture@example.com>");
+      await eventually(() => git(r, "log", "-1", "--format=%s") === first + " " + second, "the commit");
+      assert.equal(git(r, "log", "-1", "--format=%b").trim(), description + "\n\nSigned-off-by: Fixture <fixture@example.com>");
     },
   },
   {
@@ -977,7 +994,7 @@ export const SCENARIOS = [
           await page.click("What to commit");
           await page.click("Without Changes");
           await page.until(() => page.button("Amend")?.disabled, "Amend disabled");
-          document.querySelector('input[aria-label="Commit summary"]').focus();
+          document.querySelector('[aria-label="Commit summary"]').focus();
         });
         await app.keys(summary);
         await shows(app, "No files will be committed");
@@ -1029,7 +1046,7 @@ export const SCENARIOS = [
         (await page.until(() => page.all("[role=menu] [role=menuitem]").find((b) => page.words(b) === "Fix"), "Fix in the menu")).click();
         await page.until(() => page.all(".note.partial", "1 of 2").length === 2, "f2.txt in both lists");
         await page.click("Commit…");
-        await page.until(() => document.querySelector("input[aria-label='Commit summary']").value === "Fix", "the list's name as the summary");
+        await page.until(() => document.querySelector("[aria-label='Commit summary']").value === "Fix", "the list's name as the summary");
       });
       assert.ok(fs.existsSync(path.join(r, ".git/oxbow/changelists.json")), "the lists are kept in .git/oxbow");
       await app.js(async (page) => {

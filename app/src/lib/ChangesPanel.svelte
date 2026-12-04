@@ -1261,10 +1261,6 @@
   </ChangesFileList>
 {/snippet}
 
-{#snippet commitFormView(compact = false)}
-  <CommitForm bind:this={commitForm} bind:empty={emptyCommit} {compact} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
-{/snippet}
-
 {#snippet dropRow(label: string)}
   <div class="drop-row" aria-hidden="true">
     <svg class="icon" viewBox="0 0 16 16"><path d="M8 3v9M4.5 8.5 8 12l3.5-3.5" /></svg>{label}
@@ -1309,6 +1305,7 @@
   </div>
   {@render searchNote?.()}
 
+  <CommitForm bind:this={commitForm} bind:empty={emptyCommit} compact={paneMode === "diff"} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
   <div class="body" class:stacked class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}
     style:--selection-fill={tint(color, "head")} style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
     <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
@@ -1432,7 +1429,6 @@
         {/if}
       </div>
 
-      {#if paneMode !== "diff"}{@render commitFormView()}{/if}
     </div>
 
     {#if stacked}
@@ -1576,7 +1572,6 @@
       />
     </div>
   </div>
-  {#if paneMode === "diff"}{@render commitFormView(true)}{/if}
 </div>
 
 {#if dragging}
@@ -1602,7 +1597,7 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    container: changes-panel / inline-size;
+    container: changes-panel / size;
   }
   .head {
     min-height: 40px;
@@ -1699,8 +1694,9 @@
   }
   .body {
     position: relative;
-    flex-grow: 1;
+    flex: 1;
     min-height: 0;
+    min-height: min(120px, 30cqh);
     display: flex;
   }
   .body.stacked {
@@ -1833,6 +1829,8 @@
   }
   .stacked .files {
     width: auto;
+    /* Leave room for code under the file header when the editor uses part of a short panel. */
+    max-height: max(36px, calc(100% - 96px));
     border-right: 0;
     overflow-y: auto;
   }
