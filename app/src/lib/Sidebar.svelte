@@ -120,7 +120,7 @@
     onWelcome: () => void;
     /** Select a commit in History, loading older commits down to it; `missing` says why it
      *  can't be shown when no branch or tag reaches it. */
-    onPick: (commit: string, missing?: string) => void;
+    onPick: (commit: string, missing?: string, keepSidebarOpen?: boolean) => void;
     /** Confirm and run a change to the repository. */
     run: (request: Request | Promise<Request>) => void;
     /** The screen shown next to the sidebar. */
@@ -703,7 +703,7 @@
   /** Select the branch's or tag's latest commit, as if it were clicked in the graph. */
   function focus(r: RefInfo) {
     clicked = r;
-    onPick(r.target);
+    onPick(r.target, undefined, r.kind === "local");
   }
 
   function shown<T extends { ref: RefInfo }>(key: string, items: T[]): T[] {
@@ -865,6 +865,7 @@
             operation: busy?.branch === b.ref.name ? busy.word : null,
           })}
           onclick={() => focus(b.ref)}
+          ondblclick={() => b.ref.name !== history.head.branch && run(switchRequest(ctx, b.ref.name))}
           oncontextmenu={(e) => branchMenu(e, b.ref)}
         >
           <span class="dot" style:background={lane(b.color)}></span>

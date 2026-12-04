@@ -2217,9 +2217,13 @@
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="side-catcher" onclick={() => (sideShown = false)}></div>
     {/if}
-    <!-- Over a narrow window the sidebar steps aside again once something in it is picked. -->
     <Sidebar bind:this={sidebar} {repo} {history} {reads} {changesPhase} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
-      onPick={aside((id: string, missing?: string) => ((commitExpanded = false), pick(id, missing), requestAnimationFrame(() => list?.focus())))}
+      onPick={(id, missing, keepSidebarOpen) => {
+        if (!keepSidebarOpen) sideShown = false;
+        commitExpanded = false;
+        pick(id, missing);
+        if (!narrow || !keepSidebarOpen) requestAnimationFrame(() => list?.focus());
+      }}
       {run}
       view={view === "series" ? seriesBack : reviewing ? "reviews" : view}
       onView={(v) => {

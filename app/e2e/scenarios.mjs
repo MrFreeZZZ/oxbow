@@ -645,6 +645,59 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "double click a local branch to check it out",
+    async run(ctx) {
+      const { main } = withWorktree(`${ctx.dir}/branches`);
+      git(main, "branch", "topic");
+      const missing = ["missing", "another-missing"];
+      for (const branch of missing) {
+        const folder = `${main}-${branch}`;
+        git(main, "worktree", "add", "-q", "-b", branch, folder);
+        fs.renameSync(folder, `${folder}-moved`);
+      }
+      const registered = (branch) => git(main, "worktree", "list", "--porcelain").includes(`branch refs/heads/${branch}\n`);
+      const app = await ctx.start(main);
+      const branchName = (page, branch) => page.all(`.local-branch[data-ref="${branch}"] .ref-name`)[0];
+      await app.js(async (page) => {
+        await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
+          label: "main", value: { Logical: { width: 1024, height: 820 } },
+        });
+        await page.until(() => page.all(".window.narrow > .side-toggle").length, "a narrow repository window");
+        await page.click("Show sidebar");
+        await page.until(() => getComputedStyle(document.querySelector('nav[aria-label="Sidebar"]')).transform === "none", "the sidebar to slide in");
+      });
+      await app.tap(branchName, "topic");
+      await app.js(async (page) => {
+        await page.until(() => page.all('.local-branch[data-ref="topic"].branch-selected').length, "the topic commit selected in History");
+        if (!document.querySelector(".window.narrow.side-shown")) throw new Error("Single click closed the sidebar");
+      });
+      assert.equal(git(main, "branch", "--show-current"), "main", "single click keeps HEAD");
+      await app.doubleTap(branchName, "topic");
+      await app.js((page) => page.until(() => page.all('.local-branch[data-ref="topic"] .head', "HEAD").length, "HEAD to move to topic"));
+
+      await app.js(async (page) => {
+        await window.__TAURI_INTERNALS__.invoke("set_setting", { key: "oxbow.confirm.enabled", value: false });
+        await page.until(() => page.all('.local-branch[data-ref="missing"] svg.off').length, "the missing worktree to be known");
+      });
+      await app.doubleTap(branchName, "missing");
+      await shows(app, "Prune forgets all unlocked worktrees");
+      assert(missing.every(registered), "the confirmation leaves all registrations intact");
+      await app.js((page) => page.answer("Cancel"));
+      assert(missing.every(registered), "Cancel keeps all registrations");
+      await app.doubleTap(branchName, "missing");
+      await app.js((page) => page.answer("Prune"));
+      await eventually(() => missing.every((branch) => !registered(branch)), "confirmed prune to remove both registrations");
+
+      await app.js(async (page) => {
+        await page.until(() => !page.all("[role=alertdialog]").length, "the prune confirmation to close");
+        await page.until(() => page.all('.local-branch[data-ref="side"] [aria-label^="Checked out in "]').length, "the side branch and its worktree");
+      });
+      await app.doubleTap(branchName, "side");
+      await eventually(async () => (await app.windows()).length === 2, "the already checked-out worktree to open");
+      assert.equal(git(main, "branch", "--show-current"), "topic");
+    },
+  },
+  {
     name: "two windows",
     // The main folder and a worktree in two windows: a commit in one is in the other's history,
     // and a palette opened in one leaves the other alone.
