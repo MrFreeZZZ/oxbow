@@ -5,6 +5,7 @@
   // of a side), the diffs with the actions of each hunk and file, or the way on when a side has
   // nothing left.
 
+  import { diffOfList, isListHunk, lineInWorktree, originalHunk } from "./changelists";
   import { hunkRequest, linesRequest, stashMessageFor, type LinesKind } from "./changes";
   import { stashLinesRequest } from "./stashLines";
   import type { Shown } from "./changesView";
@@ -17,7 +18,7 @@
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { updateFolderRequest } from "./submodules";
   import TipCard from "./TipCard.svelte";
-  import type { FileChange, FileDiff, Hunk, Side } from "./types";
+  import type { FileChange, FileDiff, FilePart, Hunk, Side } from "./types";
 
   const scope = useRepoScope();
   const { api, confirm } = scope;
@@ -63,6 +64,7 @@
     embedded = false,
     onFileMenu,
     menuPath = null,
+    listParts,
   }: {
     color: number;
     /** What the column shows: a file on one side, or every file of a side. */
@@ -121,6 +123,7 @@
     onFileMenu?: (event: MouseEvent, diff: FileDiff, side: Side) => void;
     /** File path whose header bar ⋯ button currently has its menu open in this diff. */
     menuPath?: string | null;
+    listParts?: ReadonlyMap<string, FilePart>;
   } = $props();
 
   let diffView = $state<DiffView>();
@@ -137,16 +140,35 @@
     return diffView?.hasExpanded() ?? false;
   }
 
-  const hunkAction = (kind: LinesKind, path: string, hunk: Hunk) => act(hunkRequest(kind, path, hunk));
+  function scopedDiff(diff: FileDiff) {
+    const part = listParts?.get(diff.file.path);
+    return part ? diffOfList(diff, part) : diff;
+  }
+  const scopedDiffs = $derived.by(() => {
+    if (!embedded) return diffs;
+    const visible = new Set(sideFiles.map((file) => file.path));
+    return diffs.filter((diff) => visible.has(diff.file.path)).map(scopedDiff);
+  });
+  const changedLines = (hunk: Hunk) => hunk.lines.flatMap((line, index) => line.kind === "context" ? [] : [index]);
+
+  function hunkAction(kind: LinesKind, path: string, hunk: Hunk) {
+    if (isListHunk(hunk)) {
+      const source = originalHunk(hunk, changedLines(hunk));
+      act(linesRequest(kind, path, source.hunk, source.lines));
+    } else act(hunkRequest(kind, path, hunk));
+  }
 
   function linesAction(kind: LinesKind, path: string, hunk: Hunk) {
-    if (sel?.hunk === hunk) act(linesRequest(kind, path, hunk, [...sel.lines].sort((a, b) => a - b)));
+    if (sel?.hunk !== hunk) return;
+    const source = originalHunk(hunk, [...sel.lines].sort((a, b) => a - b));
+    act(linesRequest(kind, path, source.hunk, source.lines));
   }
 
   /** Stash the hunk, or its picked lines when some are. */
   function stashLines(path: string, hunk: Hunk) {
     const lines = sel?.hunk === hunk && sel.lines.length ? [...sel.lines].sort((a, b) => a - b) : null;
-    act(stashLinesRequest(path, hunk, lines, stashMessageFor(path)));
+    const source = originalHunk(hunk, lines ?? changedLines(hunk));
+    act(stashLinesRequest(path, source.hunk, lines || isListHunk(hunk) ? source.lines : null, stashMessageFor(path)));
   }
 
   /** Stage's menu on the bar of the open file: Stage & Next File first, as the way through a
@@ -319,7 +341,8 @@
       bind:this={diffView}
       foldable={diffsOf.kind !== "file"}
       compactFileHeaders
-      {diffs}
+      diffs={scopedDiffs}
+      editorLine={listParts?.size ? lineInWorktree : undefined}
       {color}
       {whole}
       onToggleWhole={() => (whole = !whole)}
@@ -328,7 +351,7 @@
       {picker}
       pending={diffsOf.kind !== "file" ? pending : 0}
       {onMore}
-      loadFull={(d) => api.workingDiff(d.file.path, side, whole, true)}
+      loadFull={async (d) => scopedDiff(await api.workingDiff(d.file.path, side, whole, true))}
       command={(d) => (side === "staged" ? `git diff --cached -- ${d.file.path}` : `git diff -- ${d.file.path}`)}
       working
       {side}

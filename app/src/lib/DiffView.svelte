@@ -239,6 +239,7 @@
     hunkBar,
     fileActions,
     openable = true,
+    editorLine = (_diff: FileDiff, line: DiffLine) => line.newLine,
     find = null,
     matchCase = true,
     commit = null,
@@ -271,6 +272,8 @@
     fileActions?: Snippet<[FileDiff]>;
     /** Offer to open the working copy in an external app. */
     openable?: boolean;
+    /** Resolve a displayed new line into the working file when the diff is projected. */
+    editorLine?: (diff: FileDiff, line: DiffLine) => number | null;
     /** Code being searched for in History: marked wherever it appears. */
     find?: string | null;
     /** Whether `find` must match letter case. */
@@ -453,8 +456,8 @@
 
   /** Open the working copy. Text opens at its first change or at `line`. */
   function openFile(diff: FileDiff, line: number | null = null) {
-    const first = diff.hunks[0]?.lines.find((l) => l.kind !== "context" && l.newLine !== null) ?? diff.hunks[0]?.lines[0];
-    openWorkingFile(diff.file.path, line ?? first?.newLine ?? null);
+    const first = diff.hunks[0]?.lines.find((l) => l.kind !== "context" && editorLine(diff, l) !== null) ?? diff.hunks[0]?.lines[0];
+    openWorkingFile(diff.file.path, line ?? (first ? editorLine(diff, first) : null));
   }
 
   /** Whether a line number of the file's new side opens it in the editor there. */
@@ -779,9 +782,11 @@
 {/snippet}
 
 <!-- The number of a line of the file as it is now: a click opens the file in the editor there. -->
-{#snippet newNo(diff: FileDiff, no: number | null)}
-  {#if no !== null && lineOpens(diff)}
-    <button class="no opens" tabindex="-1" onclick={() => openFile(diff, no)} title={`${workingFileAction(statusOf(diff.file.path), !working).label} at line ${no}`}>{no}</button>
+{#snippet newNo(diff: FileDiff, line: DiffLine)}
+  {@const no = line.newLine}
+  {@const destination = editorLine(diff, line)}
+  {#if no !== null && destination !== null && lineOpens(diff)}
+    <button class="no opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${workingFileAction(statusOf(diff.file.path), !working).label} at line ${destination}`}>{no}</button>
   {:else}
     <span class="no">{no ?? ""}</span>
   {/if}
@@ -805,7 +810,7 @@
     {#if picking}
       {#if line && at !== null && line.kind !== "context"}{@render pickBox(hunk, line, at, on)}{:else}<span></span>{/if}
     {/if}
-    {#if side === "right" && line}{@render newNo(diff, line.newLine)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
+    {#if side === "right" && line}{@render newNo(diff, line)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
       {@render code(diff, line, language, counted, text)}
@@ -859,7 +864,7 @@
               {#if line.kind !== "context"}{@render pickBox(hunk, line, i, on)}{:else}<span></span>{/if}
             {/if}
             <span class="no">{line.oldLine ?? ""}</span>
-            {@render newNo(diff, line.newLine)}
+            {@render newNo(diff, line)}
             {@render code(diff, line, language, true)}
           </div>
           {@render under(diff, line)}

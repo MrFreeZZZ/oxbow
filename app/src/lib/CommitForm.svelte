@@ -2,6 +2,7 @@
   // The commit form under the staged files: the summary and description, Amend, and Commit with
   // why it is grey and the way out when there is one.
 
+  import { stagedPathInList } from "./changelists";
   import { useRepoScope } from "./repoScope";
   import { tick } from "svelte";
   import { commitRecovery } from "./changes";
@@ -67,7 +68,7 @@
     compact?: boolean;
     empty?: boolean;
     operationInProgress?: boolean;
-    /** Called when expanding from the compact footer. */
+    /** Called when opening from the footer or selecting a target in the open form. */
     onOpen?: (context: { compact: boolean; changelist: string | null }) => void;
   } = $props();
 
@@ -102,6 +103,7 @@
   /** Commit takes changelist `id` (null: the staged changes). An empty summary gets the list's
    *  name, and one that only had the name of the list before follows the new pick. */
   export function pickList(id: string | null, focus = false) {
+    const changed = empty || draft.changelist !== id;
     empty = false;
     const own = draft;
     const before = own.changelist ? lists?.find((l) => l.id === own.changelist)?.name : undefined;
@@ -110,6 +112,7 @@
     own.changelist = id;
     if (!own.amend && name && (named || !own.summary.trim())) own.summary = name;
     else if (named) own.summary = "";
+    if (changed && expanded) onOpen?.({ compact, changelist: id });
     if (focus) void openForm(true);
   }
 
@@ -165,9 +168,10 @@
 
   const message = $derived([draft.summary.trim(), draft.description.trim()].filter(Boolean).join("\n\n"));
   const emptyBlocked = $derived(operationInProgress || conflicted.length > 0);
+  const stagedOverlap = $derived(target ? stagedPathInList(staged, targetFiles) : undefined);
   const canCommit = $derived(
     !!draft.summary.trim() && conflicted.length === 0 &&
-      (empty ? !emptyBlocked : (target ? targetFiles.length > 0 : staged.length > 0 || (draft.amend && !!head)) && (!draft.amend || head?.id === draft.amendOn)),
+      (empty ? !emptyBlocked : (target ? targetFiles.length > 0 && !stagedOverlap : staged.length > 0 || (draft.amend && !!head)) && (!draft.amend || head?.id === draft.amendOn)),
   );
   let summaryBox = $state<HTMLInputElement>();
   let summaryFocused = $state(false);
@@ -187,6 +191,7 @@
     }
     if (empty && emptyBlocked) return { text: "Finish the current Git operation first", warn: true };
     if (target && !targetFiles.length) return { text: `“${target.name}” has no changes`, fix: { label: "Commit Staged", run: () => pickList(null) } };
+    if (stagedOverlap) return { text: `Unstage changes in ${stagedOverlap} to commit this changelist.`, warn: true };
     if (!empty && !target && !staged.length && !draft.amend) {
       if (!unstaged.length) return { text: "No changes to commit" };
       // Edits first: new files, listed apart, are staged by their own list's Stage All.
@@ -221,7 +226,7 @@
       body: draft.amend
         ? amendBody(files, list)
         : list
-          ? ["Makes the commit ", { quote: summary }, " on ", branchPart, " with the changes of the changelist ", { quote: list.name }, ` (${fileWord}), staged or not.${stays}`]
+          ? ["Makes the commit ", { quote: summary }, " on ", branchPart, " with the changes of the changelist ", { quote: list.name }, ` (${fileWord}).${stays}`]
           : ["Makes the commit ", { quote: summary }, " on ", branchPart, empty ? " without changing any files." : " with the staged changes."],
       icon: "commit",
       button: draft.amend ? "Amend" : "Commit",
@@ -432,13 +437,10 @@
       {:else}
         {#if !commitHint}
           <span class="staged-count" class:empty-status={empty}
-            >{empty ? NO_COMMIT_FILES : draft.amend
-              ? staged.length
-                ? `${amendedCount} ${amendedCount === 1 ? "file" : "files"}`
-                : "Message only"
-              : target
-                ? `${targetFiles.length} ${targetFiles.length === 1 ? "file" : "files"}`
-                : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`}</span
+            >{empty ? NO_COMMIT_FILES
+              : target ? `${targetFiles.length} ${targetFiles.length === 1 ? "file" : "files"}`
+              : draft.amend ? (staged.length ? `${amendedCount} ${amendedCount === 1 ? "file" : "files"}` : "Message only")
+              : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`}</span
           >
         {/if}
         {#if compact}<button class="button collapse" onclick={collapseForm}>Collapse</button>{/if}

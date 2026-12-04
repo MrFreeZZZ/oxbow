@@ -12,7 +12,7 @@
   import { stopped } from "./api";
   import { diffSettings, filePaneMode, wholeByDefault } from "./prefs.svelte";
   import { type Part, type Request } from "./confirm.svelte";
-  import type { ChangelistEdit, FileChange, FileDiff, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
+  import type { ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
   import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
   import { keyFocus as focusByKey, tabStepper } from "./tabs";
   import ChangesDiff from "./ChangesDiff.svelte";
@@ -22,9 +22,9 @@
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import {
     needsScrollToSection,
-    shouldFocusStagedOnCommit,
-    stagedCommitFolds,
-    type DiffSectionTitle,
+    commitReviewSection,
+    commitReviewFolds,
+    type DiffSectionKey,
   } from "./diffFoldState";
   import DiffTools from "./DiffTools.svelte";
   import FoldAll from "./FoldAll.svelte";
@@ -38,7 +38,7 @@
   import ChangesFileList from "./ChangesFileList.svelte";
   import { changeBadge as badge } from "./changesList";
   import { discardRequest, stageRequest, stashFilesRequest, unstageRequest } from "./changes";
-  import { discardPartRequest, groupFiles, hunkLists, idOf, keyOf, listName, nameRequest, runList, runsOfLines, shareOf, stagePartRequest, type ListKey } from "./changelists";
+  import { discardPartRequest, groupFiles, hunkLists, idOf, keyOf, listName, nameRequest, originalHunk, runList, runsOfLines, shareOf, stagePartRequest, type ListKey } from "./changelists";
   import type { Changelist } from "./types";
   import { countedFile, keepShown, lineCounts, nextAfter, pickRange, sameShown, stepShown, worktreeCountParts, type Shown, type WorktreeCounts } from "./changesView";
   import { draftFor, saveDraft } from "./commitDrafts.svelte";
@@ -142,7 +142,7 @@
   });
   const error = $derived(reads.error);
   /** Lines picked in one hunk, with the one clicked last for Shift-click. */
-  let sel = $state<{ hunk: Hunk; lines: number[]; anchor: number } | null>(null);
+  let sel = $state.raw<{ hunk: Hunk; lines: number[]; anchor: number } | null>(null);
   let menu = $state<{ x: number; y: number; alignRight?: boolean; owner?: string; path?: string; entries: MenuEntry[]; label: string } | null>(null);
   let diffScroller = $state<HTMLDivElement>();
   let diffHeaderHeight = $state(46);
@@ -150,16 +150,40 @@
   const staged = $derived(tree?.staged ?? []);
   const unstaged = $derived(tree?.unstaged ?? []);
   const conflicted = $derived(tree?.conflicted ?? []);
+  const listSectionReads = new Map<string, ChangesReads>();
+  function listSectionRead(id: string) {
+    let read = listSectionReads.get(id);
+    if (!read) {
+      read = reads.section(keyOf(id));
+      listSectionReads.set(id, read);
+    }
+    return read;
+  }
   const sections = $derived([
-    { title: "Conflicted", side: "unstaged", files: conflicted, read: sectionReads.Conflicted },
-    { title: "Unstaged", side: "unstaged", files: unstaged.filter((f) => f.status !== "untracked"), read: sectionReads.Unstaged },
-    { title: "Untracked", side: "unstaged", files: unstaged.filter((f) => f.status === "untracked"), read: sectionReads.Untracked },
-    { title: "Staged", side: "staged", files: staged, read: sectionReads.Staged },
+    { key: "Conflicted", title: "Conflicted", side: "unstaged", group: "conflicted", files: conflicted, read: sectionReads.Conflicted },
+    { key: "Unstaged", title: "Unstaged", side: "unstaged", group: "unstaged", files: grouped.tracked, read: sectionReads.Unstaged },
+    ...grouped.lists.map(({ list, files }) => ({
+      key: keyOf(list.id), title: list.name, side: "unstaged" as const, group: keyOf(list.id),
+      files, read: listSectionRead(list.id),
+    })),
+    { key: "Untracked", title: "Untracked", side: "unstaged", group: "untracked", files: grouped.untracked, read: sectionReads.Untracked },
+    { key: "Staged", title: "Staged", side: "staged", group: "staged", files: staged, read: sectionReads.Staged },
   ] as const);
-  let sectionDiffs = $state<Partial<Record<keyof typeof sectionReads, ChangesDiff>>>({});
+  let sectionDiffs = $state<Partial<Record<DiffSectionKey, ChangesDiff>>>({});
   let allDiffsScroller = $state<HTMLDivElement>();
-  let sectionEls = $state<Partial<Record<DiffSectionTitle, HTMLDivElement>>>({});
-  let sectionHeadEls = $state<Partial<Record<DiffSectionTitle, HTMLDivElement>>>({});
+  let sectionEls = $state<Partial<Record<DiffSectionKey, HTMLDivElement>>>({});
+  let sectionHeadEls = $state<Partial<Record<DiffSectionKey, HTMLDivElement>>>({});
+  const partsByList = $derived.by(() => {
+    const byList = new Map<string | null, Map<string, FilePart>>();
+    for (const { path, parts } of lists?.split ?? []) {
+      for (const part of parts) {
+        const files = byList.get(part.list) ?? new Map<string, FilePart>();
+        files.set(path, part);
+        byList.set(part.list, files);
+      }
+    }
+    return byList;
+  });
   /** Unstaged files split as Sublime Merge does: edits to tracked files, and new files git does
    *  not track yet; those in a changelist are listed in it. */
   const tracked = $derived(grouped.tracked);
@@ -221,35 +245,33 @@
   const visibleSections = $derived(filteredSections.filter(({ files }) => files.length > 0));
   const diffFileCount = $derived(diffNeedle ? new Set(visibleSections.flatMap(({ files }) => files.map((file) => file.path))).size : fileCount);
   const totalLoadedSectionDiffs = $derived(visibleSections.reduce((count, { read }) => count + read.diffs.length, 0));
-  const visibleSectionTitles = $derived(visibleSections.map(({ title }) => title));
-  const anySectionExpanded = $derived(visibleSections.some(({ title }) => sectionDiffs[title]?.hasExpanded() ?? false));
+  const visibleSectionKeys = $derived(visibleSections.map(({ key }) => key));
+  const anySectionExpanded = $derived(visibleSections.some(({ key }) => sectionDiffs[key]?.hasExpanded() ?? false));
   function foldAllSections(fold: boolean) {
-    for (const { title } of visibleSections) sectionDiffs[title]?.setAll(fold);
+    for (const { key } of visibleSections) sectionDiffs[key]?.setAll(fold);
   }
   function scrollToSection(scroller: HTMLDivElement, offset: number) {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + offset), behavior: diffTopBehavior(reduced) });
   }
-  function jumpToSection(title: DiffSectionTitle) {
+  function jumpToSection(key: DiffSectionKey) {
     const scroller = allDiffsScroller;
-    const heading = sectionHeadEls[title];
+    const heading = sectionHeadEls[key];
     if (!scroller || !heading) return;
     heading.focus({ preventScroll: true });
     scrollToSection(scroller, heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
   }
   async function onCommitOpen(context: { compact: boolean; changelist: string | null }) {
-    if (!shouldFocusStagedOnCommit({
-      compact: context.compact,
-      hasChangelistTarget: context.changelist !== null,
-      visible: visibleSectionTitles,
-    })) return;
-    const folds = stagedCommitFolds(visibleSectionTitles);
-    for (const title of visibleSectionTitles) sectionDiffs[title]?.setAll(!!folds[title]);
-    await tick();
     if (paneMode !== "diff") return;
+    const target = commitReviewSection(context.compact, context.changelist, visibleSectionKeys);
+    if (!target) return;
+    const folds = commitReviewFolds(visibleSectionKeys, target);
+    for (const key of visibleSectionKeys) sectionDiffs[key]?.setAll(!!folds[key]);
+    await tick();
+    if (paneMode !== "diff" || draft.changelist !== context.changelist) return;
     const scroller = allDiffsScroller;
-    const sectionEl = sectionEls.Staged;
-    const headEl = sectionHeadEls.Staged;
+    const sectionEl = sectionEls[target];
+    const headEl = sectionHeadEls[target];
     if (!scroller || !sectionEl || !headEl) return;
     const containerRect = scroller.getBoundingClientRect();
     const sectionRect = sectionEl.getBoundingClientRect();
@@ -351,14 +373,27 @@
 
   $effect(() => {
     if (paneMode !== "diff") return;
-    for (const { files, side, read } of filteredSections) {
-      const target: Shown | null = files.length ? { kind: "files", side, paths: files.map((f) => f.path) } : null;
+    for (const { files, side, group, read } of filteredSections) {
+      const target: Shown | null = files.length ? { kind: "files", side, list: idOf(group), paths: files.map((f) => f.path) } : null;
       read.show(target, whole, diffSettings(), grouped, () => "");
     }
   });
 
   $effect(() => {
-    if (paneMode === "diff") return () => Object.values(sectionReads).forEach((read) => read.stop());
+    const ids = new Set((lists?.lists ?? []).map(({ id }) => id));
+    for (const [id, read] of listSectionReads) {
+      if (!ids.has(id)) {
+        read.stop();
+        listSectionReads.delete(id);
+      }
+    }
+  });
+
+  $effect(() => {
+    if (paneMode === "diff") return () => {
+      Object.values(sectionReads).forEach((read) => read.stop());
+      listSectionReads.forEach((read) => read.stop());
+    };
   });
 
   // The panel's reads stop when it closes: their answers would go nowhere.
@@ -728,8 +763,8 @@
   /** Whether list `group` holds only part of one of `files`, which it shares with another. */
   const shares = (group: List | "conflicted", files: FileChange[]) => unstagedList(group) && files.some((f) => !!shareOf(lists, f.path, idOf(group)));
   /** Stage or discard files of a list: of a file it shares with another list, only its part. */
-  const stageIn = (group: List | "conflicted", files: FileChange[]) => (shares(group, files) ? act(stagePartRequest(files, idOf(group), lists, branchPart)) : stage(files));
-  const discardIn = (group: List | "conflicted", files: FileChange[]) => (shares(group, files) ? act(discardPartRequest(files, idOf(group), lists)) : discard(files));
+  const stageIn = (group: List | "conflicted", files: FileChange[]) => (idOf(group) || shares(group, files) ? act(stagePartRequest(files, idOf(group), lists, branchPart)) : stage(files));
+  const discardIn = (group: List | "conflicted", files: FileChange[]) => (idOf(group) || shares(group, files) ? act(discardPartRequest(files, idOf(group), lists)) : discard(files));
   /** Stage and discard in the diff column: of the list it shows. */
   const stageShown = (files: FileChange[]) => stageIn(shownGroup ?? "unstaged", files);
   const discardShown = (files: FileChange[]) => discardIn(shownGroup ?? "unstaged", files);
@@ -737,7 +772,7 @@
   /** Changed lines can be picked in the hunks of a tracked file, not in the whole-file view. */
   const picker: LinePicker = {
     enabled: (hunk) => {
-      const f = hunkFile.get(hunk);
+      const f = hunkFile.get(originalHunk(hunk, []).hunk);
       return !whole && !!f && f.status !== "untracked" && f.status !== "conflicted";
     },
     picked: (hunk) => (sel?.hunk === hunk ? sel.lines : []),
@@ -786,28 +821,27 @@
   }
 
   /** Opens a single file's menu from its diff header bar (right-click or ⋯ button). */
-  function openDiffFileMenu(event: MouseEvent, diff: FileDiff, side: Side, owner: string, wholeUnstaged: boolean) {
+  function openDiffFileMenu(event: MouseEvent, diff: FileDiff, side: Side, owner: string, sectionGroup?: List | "conflicted") {
     event.preventDefault();
     const file = diff.file;
-    const prefer = !wholeUnstaged && (diffsOf?.kind === "file" || diffsOf?.kind === "all") ? (diffsOf.list ?? null) : null;
-    const group: List | "conflicted" =
+    const prefer = diffsOf?.list ?? null;
+    const group: List | "conflicted" = sectionGroup ?? (
       side === "staged"
         ? "staged"
         : file.status === "conflicted"
           ? "conflicted"
-          : (groupOf(file.path, "unstaged", prefer) ?? (file.status === "untracked" ? "untracked" : "unstaged"));
+          : (groupOf(file.path, "unstaged", prefer) ?? (file.status === "untracked" ? "untracked" : "unstaged")));
     const list = idOf(group);
-    const split = wholeUnstaged && side !== "staged" && !!lists?.split.some((s) => s.path === file.path);
     const actions: FileMenuActions = {
-      stage: wholeUnstaged ? stage : (files) => stageIn(group, files),
+      stage: (files) => stageIn(group, files),
       unstage,
-      discard: wholeUnstaged ? discard : (files) => discardIn(group, files),
+      discard: (files) => discardIn(group, files),
       act,
       actOnPicked: () => {},
       stashCandidates,
       stagedCount: () => staged.length,
-      extra: group === "conflicted" ? [] : [moveEntry([file], group, wholeUnstaged)],
-      where: !split && list ? `in ${listName(lists, list)}` : undefined,
+      extra: group === "conflicted" ? [] : [moveEntry([file], group)],
+      where: list ? `in ${listName(lists, list)}` : undefined,
     };
     const kind = group === "staged" || group === "conflicted" ? group : file.status === "untracked" ? "untracked" : "unstaged";
     const at = fileMenuAnchor(event);
@@ -822,21 +856,14 @@
   }
 
   /** Move to Changelist ▸: the other lists, Unstaged, and a new one. A staged file is unstaged into it. */
-  function moveEntry(files: FileChange[], group: List, wholeUnstaged = false): MenuEntry {
+  function moveEntry(files: FileChange[], group: List): MenuEntry {
     const paths = files.map((f) => f.path);
     const what = files.length === 1 ? splitPath(files[0].path).name : `${files.length} files`;
-    const whole = wholeUnstaged && group !== "staged";
-    const split = whole && files.some((f) => lists?.split.some((s) => s.path === f.path));
-    const to = (list: string | null) =>
-      group === "staged"
-        ? unstageInto(files, list)
-        : whole
-          ? editLists({ kind: "move", moving: { kind: "files", paths }, to: list }, `Moved ${what} to ${listName(lists, list)}.`)
-          : moveFiles(files, group, list);
+    const to = (list: string | null) => group === "staged" ? unstageInto(files, list) : moveFiles(files, group, list);
     const entries: SubEntry[] = [];
-    if (split || (group !== "unstaged" && group !== "untracked")) entries.push({ label: "Unstaged", hint: group === "staged" ? "unstage" : undefined, run: () => to(null) });
-    for (const l of lists?.lists ?? []) if (split || keyOf(l.id) !== group) entries.push({ label: l.name, hint: lists?.active === l.id ? "active" : undefined, run: () => to(l.id) });
-    const moving: Moving = group === "staged" || whole ? { kind: "files", paths } : { kind: "part", paths, from: idOf(group) };
+    if (group !== "unstaged" && group !== "untracked") entries.push({ label: "Unstaged", hint: group === "staged" ? "unstage" : undefined, run: () => to(null) });
+    for (const l of lists?.lists ?? []) if (keyOf(l.id) !== group) entries.push({ label: l.name, hint: lists?.active === l.id ? "active" : undefined, run: () => to(l.id) });
+    const moving: Moving = group === "staged" ? { kind: "files", paths } : { kind: "part", paths, from: idOf(group) };
     entries.push({ label: "New Changelist…", run: () => newList(moving, what, group === "staged" ? () => unstage(files) : null) });
     return { kind: "sub", label: "Move to Changelist", icon: menuIcons.changelist, entries };
   }
@@ -1310,9 +1337,9 @@
           </div>
           {#if visibleSections.length}
             <nav class="section-jumps" aria-label="Jump to diff section">
-              {#each visibleSections as { title, files } (title)}
-                <button class="button mini text" type="button" onclick={() => jumpToSection(title)}>
-                  {title} <span>{files.length.toLocaleString()}</span>
+              {#each visibleSections as { key, title, files } (key)}
+                <button class="button mini text" type="button" title={title} onclick={() => jumpToSection(key)}>
+                  <span class="jump-name">{title}</span> <span>{files.length.toLocaleString()}</span>
                 </button>
               {/each}
             </nav>
@@ -1337,32 +1364,34 @@
           {#if tree && !diffFileCount && !(diffNeedle && amending && wideLastFiles.length)}
             <p class="empty">{fileCount ? "No files match the filter." : "No uncommitted changes."}</p>
           {/if}
-          {#each visibleSections as { title, files, read } (title)}
-            {@const sectionExpanded = sectionDiffs[title]?.hasExpanded() ?? false}
-            <div class="diff-section" bind:this={sectionEls[title]}>
-              <div class="section-head" role="group" aria-label={`${title} changes`} tabindex="-1" bind:this={sectionHeadEls[title]}>
+          {#each visibleSections as { key, title, group, files, read } (key)}
+            {@const list = idOf(group)}
+            {@const sectionExpanded = sectionDiffs[key]?.hasExpanded() ?? false}
+            <div class="diff-section" bind:this={sectionEls[key]}>
+              <div class="section-head" role="group" aria-label={`${title} changes`} tabindex="-1" bind:this={sectionHeadEls[key]}>
                 <DiffSectionHeading
                   label={title}
                   expanded={sectionExpanded}
                   disabled={read.diffs.length === 0}
                   title={sectionExpanded ? `Collapse all ${title} files` : `Expand all ${title} files`}
-                  onToggle={(fold) => sectionDiffs[title]?.setAll(fold)}
+                  onToggle={(fold) => sectionDiffs[key]?.setAll(fold)}
                 >
                   {#snippet meta()}{files.length.toLocaleString()}{/snippet}
                 </DiffSectionHeading>
-                {#if title === "Conflicted"}
+                {#if key === "Conflicted"}
                   {#if onResolve}<button class="button mini text section-action" onclick={onResolve}>Resolve…</button>{/if}
-                {:else if title === "Staged"}
+                {:else if key === "Staged"}
                   <button class="button mini text section-action" disabled={needle !== diffNeedle}
                     onclick={() => unstage(files)}>Unstage All</button>
                 {:else}
                   <button class="button mini text section-action" disabled={needle !== diffNeedle}
-                    aria-label={`Stage all ${title.toLowerCase()} files`} onclick={() => stage(files)}>Stage All</button>
+                    aria-label={`Stage all visible files in ${title}`} onclick={() => stageIn(group, files)}>Stage All</button>
+                  {#if list}<button class="button mini text section-commit" aria-label={`Commit “${title}”…`} onclick={() => commitList(list)}>Commit…</button>{/if}
                 {/if}
               </div>
               <ChangesDiff
                 {...diffProps}
-                bind:this={sectionDiffs[title]}
+                bind:this={sectionDiffs[key]}
                 embedded
                 shown={read.diffsOf}
                 diffs={read.diffs}
@@ -1380,10 +1409,11 @@
                 openStaged={null}
                 sideFiles={files}
                 onMore={() => read.loadMore()}
-                {stage}
-                {discard}
-                onFileMenu={(e, d, s) => openDiffFileMenu(e, d, s, title, true)}
-                menuPath={menu?.owner === title ? (menu.path ?? null) : null}
+                stage={(chosen) => stageIn(group, chosen)}
+                discard={(chosen) => discardIn(group, chosen)}
+                listParts={key === "Unstaged" || list ? partsByList.get(list) : undefined}
+                onFileMenu={(e, d, s) => openDiffFileMenu(e, d, s, key, group)}
+                menuPath={menu?.owner === key ? (menu.path ?? null) : null}
               />
             </div>
           {/each}
@@ -1414,7 +1444,7 @@
         stage={stageShown}
         discard={discardShown}
         listTitle={shown?.kind === "all" && shown.list ? listName(lists, shown.list) : null}
-        onFileMenu={(e, d, s) => openDiffFileMenu(e, d, s, "main", false)}
+        onFileMenu={(e, d, s) => openDiffFileMenu(e, d, s, "main")}
         menuPath={menu?.owner === "main" ? (menu.path ?? null) : null}
       />
     </div>
@@ -1600,6 +1630,13 @@
     border-radius: var(--radius-m);
     font-size: var(--text-caption);
   }
+  .section-jumps .button .jump-name {
+    min-width: 0;
+    max-width: 18ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .section-jumps .button span {
     color: var(--text2);
   }
@@ -1632,6 +1669,10 @@
   .section-action {
     flex-shrink: 0;
     margin-left: auto;
+  }
+  .section-commit {
+    flex-shrink: 0;
+    margin-left: var(--space-1);
   }
   .diff-section:not(:last-child) {
     --diff-last-file-bottom: 1px;

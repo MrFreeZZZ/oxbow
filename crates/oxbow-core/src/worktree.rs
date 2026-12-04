@@ -22,7 +22,7 @@ use crate::repo::Repo;
 
 mod patch_parse;
 
-pub(crate) use patch_parse::partial_hunk;
+pub(crate) use patch_parse::{content_patch_header, partial_hunk};
 use patch_parse::{parse_patch, parse_patch_within};
 
 /// Files with more changed lines than this are not shown line by line.
@@ -797,12 +797,16 @@ impl Repo {
             // The header gives only line numbers: an edit inside the hunk keeps them.
             .find(|h| h.header == header && h.hunk.check == check)
             .ok_or_else(|| Error::Git(format!("{path} changed since it was shown; refresh and try again")))?;
-        let text = match lines {
-            None => hunk.text.clone(),
-            Some(lines) => partial_hunk(&hunk.text, lines, forward)
-                .ok_or_else(|| Error::Git("pick at least one changed line".into()))?,
-        };
-        Ok(format!("{}{}", parsed.file_header, text))
+        match lines {
+            None => Ok(format!("{}{}", parsed.file_header, hunk.text)),
+            Some(lines) => {
+                let text = partial_hunk(&hunk.text, lines, forward)
+                    .ok_or_else(|| Error::Git("pick at least one changed line".into()))?;
+                let mut patch: String = content_patch_header(&parsed.file_header).collect();
+                patch.push_str(&text);
+                Ok(patch)
+            }
+        }
     }
 
     /// The unstaged patch of `file`, a tracked file: its file header, and each hunk's text with

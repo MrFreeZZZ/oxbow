@@ -3,12 +3,12 @@
 // commit what a list holds.
 
 import type { Part, Request } from "./confirm.svelte";
-import type { Changelist, Changelists, FileChange, Hunk } from "./types";
+import type { Changelist, Changelists, DiffLine, FileChange, FileDiff, FilePart, Hunk } from "./types";
 
 /** One of the lists of Changes: Unstaged, Untracked, Staged, or a changelist (`cl:` and its id). */
 export type ListKey = "unstaged" | "untracked" | "staged" | `cl:${string}`;
 
-export const keyOf = (id: string): ListKey => `cl:${id}`;
+export const keyOf = (id: string): `cl:${string}` => `cl:${id}`;
 /** The changelist's id of a list key; null for the panel's own lists. */
 export const idOf = (key: string): string | null => (key.startsWith("cl:") ? key.slice(3) : null);
 
@@ -88,6 +88,67 @@ export function listName(lists: Changelists | null, id: string | null): string {
 function partOf(lists: Changelists | null, file: FileChange, list: string | null): FileChange {
   const part = lists?.split.find((s) => s.path === file.path)?.parts.find((p) => p.list === list);
   return part ? { ...file, additions: part.additions, deletions: part.deletions } : file;
+}
+
+const worktreeLines = new WeakMap<FileDiff, WeakMap<DiffLine, number>>();
+const sourceHunks = new WeakMap<Hunk, { hunk: Hunk; indexes: number[] }>();
+
+/** Git line actions must use the original patch's coordinates and fingerprint. */
+export function originalHunk(hunk: Hunk, lines: number[]) {
+  const source = sourceHunks.get(hunk);
+  return source ? { hunk: source.hunk, lines: lines.map((index) => source.indexes[index]) } : { hunk, lines };
+}
+
+export function isListHunk(hunk: Hunk): boolean {
+  return sourceHunks.has(hunk);
+}
+
+/** A projected line number can differ from the line in the working file. */
+export function lineInWorktree(diff: FileDiff, line: DiffLine): number | null {
+  const projection = worktreeLines.get(diff);
+  return projection ? projection.get(line) ?? null : line.newLine;
+}
+
+/** Show what the index would look like after applying this part, with index text in place of other lists' edits. */
+export function diffOfList(diff: FileDiff, part: FilePart): FileDiff {
+  const own = new Set(part.runs);
+  let shift = 0;
+  const realLines = new WeakMap<DiffLine, number>();
+  const hunks = diff.hunks.flatMap((hunk) => {
+    const runs = hunk.runs?.filter((key) => own.has(key)) ?? [];
+    if (!runs.length) return [];
+    let run = -1;
+    const indexes: number[] = [];
+    let newLine = hunk.oldStart + shift + (hunk.oldLines === 0 ? 1 : 0);
+    const start = newLine;
+    const lines = hunk.lines.flatMap((line, index) => {
+      if (line.kind !== "context" && (index === 0 || hunk.lines[index - 1].kind === "context")) run++;
+      const mine = own.has(hunk.runs?.[run] ?? "");
+      if (!mine && line.kind === "added") return [];
+      indexes.push(index);
+      if (!mine && line.kind === "removed") {
+        return [{ ...line, kind: "context" as const, newLine: newLine++, words: null }];
+      }
+      const projectedLine = { ...line, newLine: line.kind === "removed" ? null : newLine++ };
+      if (line.newLine !== null) realLines.set(projectedLine, line.newLine);
+      return [projectedLine];
+    });
+    const newLines = newLine - start;
+    const newStart = newLines ? start : start - 1;
+    shift += newLines - hunk.oldLines;
+    const projected = { ...hunk, header: `@@ -${hunk.oldStart},${hunk.oldLines} +${newStart},${newLines} @@`, newStart, newLines, lines, runs };
+    sourceHunks.set(projected, { hunk, indexes });
+    return [projected];
+  });
+  const projected = { ...diff, file: { ...diff.file, additions: part.additions, deletions: part.deletions, mode: undefined }, hunks, new: null };
+  worktreeLines.set(projected, realLines);
+  return projected;
+}
+
+/** A list commit starts from HEAD and must avoid any path that already differs in the index. */
+export function stagedPathInList(staged: FileChange[], files: FileChange[]): string | undefined {
+  const paths = new Set(files.flatMap((file) => file.oldPath ? [file.path, file.oldPath] : [file.path]));
+  return staged.flatMap((file) => file.oldPath ? [file.path, file.oldPath] : [file.path]).find((path) => paths.has(path));
 }
 
 export interface Grouped {

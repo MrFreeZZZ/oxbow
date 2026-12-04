@@ -15,25 +15,20 @@ export function nextFoldAll(expanded: boolean): boolean {
 
 export type DiffSectionTitle = "Conflicted" | "Unstaged" | "Untracked" | "Staged";
 
-/** Whether opening Commit… in compact mode should collapse other sections and focus STAGED. */
-export function shouldFocusStagedOnCommit(params: {
-  compact: boolean;
-  hasChangelistTarget: boolean;
-  visible: readonly DiffSectionTitle[];
-}): boolean {
-  return params.compact && !params.hasChangelistTarget && params.visible.includes("Staged");
+export type DiffSectionKey = DiffSectionTitle | `cl:${string}`;
+
+/** The visible section to review when opening Commit or changing its target. */
+export function commitReviewSection(compact: boolean, changelist: string | null, visible: readonly DiffSectionKey[]): DiffSectionKey | null {
+  const section = changelist === null ? "Staged" : `cl:${changelist}` as const;
+  return compact && visible.includes(section) ? section : null;
 }
 
-/** Fold target for each visible section when focusing STAGED on Commit…: collapse others to bars, expand STAGED. */
-export function stagedCommitFolds(
-  visible: readonly DiffSectionTitle[],
-): Partial<Record<DiffSectionTitle, boolean>> {
-  const next: Partial<Record<DiffSectionTitle, boolean>> = {};
-  for (const title of visible) next[title] = title !== "Staged";
-  return next;
+/** Fold the other sections to bars and expand the one being reviewed. */
+export function commitReviewFolds(visible: readonly DiffSectionKey[], target: DiffSectionKey): Partial<Record<DiffSectionKey, boolean>> {
+  return Object.fromEntries(visible.map((key) => [key, key !== target]));
 }
 
-/** Whether the STAGED section should be scrolled into view after expanding Commit…. */
+/** Whether the section should be scrolled into view after expanding Commit…. */
 export function needsScrollToSection(
   headRect: { top: number; bottom: number },
   sectionRect: { top: number; bottom: number },

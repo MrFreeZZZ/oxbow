@@ -5,8 +5,8 @@ import {
   hasExpandedFile,
   needsScrollToSection,
   nextFoldAll,
-  shouldFocusStagedOnCommit,
-  stagedCommitFolds,
+  commitReviewSection,
+  commitReviewFolds,
 } from "../src/lib/diffFoldState.ts";
 
 test("hasExpandedFile reports whether at least one loaded file is expanded", () => {
@@ -143,33 +143,14 @@ test("oxbow.diff.boldFileNames controls file name weight while keeping folder pa
   assert.match(pathName, /\.dir\s*\{[\s\S]*font-weight:\s*400;/);
 });
 
-test("shouldFocusStagedOnCommit requires compact mode, staged target, and visible Staged section", () => {
-  assert.equal(
-    shouldFocusStagedOnCommit({ compact: true, hasChangelistTarget: false, visible: ["Unstaged", "Staged"] }),
-    true,
-  );
-  assert.equal(
-    shouldFocusStagedOnCommit({ compact: false, hasChangelistTarget: false, visible: ["Unstaged", "Staged"] }),
-    false,
-  );
-  assert.equal(
-    shouldFocusStagedOnCommit({ compact: true, hasChangelistTarget: true, visible: ["Unstaged", "Staged"] }),
-    false,
-  );
-  assert.equal(
-    shouldFocusStagedOnCommit({ compact: true, hasChangelistTarget: false, visible: ["Unstaged", "Untracked"] }),
-    false,
-  );
-});
-
-test("stagedCommitFolds folds non-Staged sections to file bars and expands Staged", () => {
-  assert.deepEqual(stagedCommitFolds([]), {});
-  assert.deepEqual(stagedCommitFolds(["Conflicted", "Unstaged", "Untracked", "Staged"]), {
-    Conflicted: true,
-    Unstaged: true,
-    Untracked: true,
-    Staged: false,
-  });
+test("commit review uses a visible section's identity in compact mode", () => {
+  const visible = ["Unstaged", "cl:a", "cl:b", "Staged"] as const;
+  assert.equal(commitReviewSection(true, null, visible), "Staged");
+  assert.equal(commitReviewSection(true, "a", visible), "cl:a");
+  assert.equal(commitReviewSection(true, "b", visible), "cl:b");
+  assert.equal(commitReviewSection(true, "hidden", visible), null);
+  assert.equal(commitReviewSection(false, "a", visible), null);
+  assert.deepEqual(commitReviewFolds(visible, "cl:a"), { Unstaged: true, "cl:a": false, "cl:b": true, Staged: true });
 });
 
 test("needsScrollToSection detects when STAGED heading or body needs scrolling into view", () => {
@@ -194,11 +175,11 @@ test("ChangesPanel and CommitForm wire file-bar section folding and STAGED commi
   assert.doesNotMatch(changesPanel, /\{#if sectionOpen\}/);
   assert.match(changesPanel, /expanded=\{anySectionExpanded\}/);
   assert.match(changesPanel, /onToggle=\{foldAllSections\}/);
-  assert.match(changesPanel, /sectionDiffs\[title\]\?\.hasExpanded\(\)/);
-  assert.match(changesPanel, /onToggle=\{\(fold\) => sectionDiffs\[title\]\?\.setAll\(fold\)\}/);
+  assert.match(changesPanel, /sectionDiffs\[key\]\?\.hasExpanded\(\)/);
+  assert.match(changesPanel, /onToggle=\{\(fold\) => sectionDiffs\[key\]\?\.setAll\(fold\)\}/);
   assert.match(changesPanel, /<FoldAll\s+onFold=\{foldAllSections\}/);
   assert.match(changesPanel, /onOpen=\{onCommitOpen\}/);
-  assert.match(changesPanel, /stagedCommitFolds\(/);
+  assert.match(changesPanel, /commitReviewFolds\(/);
   assert.match(changesPanel, /diffTopBehavior\(/);
 
   assert.match(commitForm, /onOpen\?\.\(\{\s*compact,\s*changelist:\s*target\?\.id\s*\?\?\s*null\s*\}\)/);
