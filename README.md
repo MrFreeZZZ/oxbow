@@ -17,12 +17,12 @@
   History stays clear, a commit can be as small as the lines you choose, and a risky step shows its command before it runs.
 </p>
 
-<p align="center"><sub>Released for macOS, Linux and Windows</sub></p>
+<p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> for macOS, Linux and Windows</p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.png">
-    <img src="docs/images/history-light.png" width="100%" alt="Oxbow History with the Payments project expanded, the Web project collapsed, and a commit diff open">
+    <img src="docs/images/history-light.png" width="100%" alt="Oxbow History with the Payments project expanded, the Web project collapsed, and a commit diff with the file list hidden">
   </picture>
 </p>
 
@@ -31,17 +31,17 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/summer-dark.png">
-    <img src="docs/images/summer-light.png" width="100%" alt="Oxbow History with the Summer background and four repository tabs grouped into the Payments and Web projects">
+    <img src="docs/images/summer-light.png" width="100%" alt="Oxbow Uncommitted changes with the commit form, a full-width diff, and two projects expanded over the Summer background">
   </picture>
 </p>
 
-<p align="center"><sub>Payments and Web expanded over the Summer background. Adjust its intensity in Settings → Appearance.</sub></p>
+<p align="center"><sub>In Preview, review staged changes and write a commit message in the same view. The Summer background is available in Settings → Appearance.</sub></p>
 
-Oxbow is a quiet desktop window for the whole repository: the graph, the diff, the review and the way back. It stays quick on a large history because commits and diffs are read in the app. Coming back to a window where nothing has changed does not start git. The tools are current — command palette, keyboard throughout, light and dark themes, updates in place — and Git operations run your own git, using your hooks, SSH and credentials subject to Oxbow’s trust and hook settings.
+Oxbow brings the commit graph, diffs, code review and recovery into one window. It reads commits and diffs in the app to keep large histories responsive. Git operations use your system Git, SSH and credentials, with hooks governed by Oxbow’s trust and hook settings.
 
 ## What you can do
 
-**Switch between repositories.** Open a recent or local repository in a tab, and drag tabs to reorder them. Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one; change either in Settings → Keyboard Shortcuts → Tabs. Hold Command, or Ctrl on Windows and Linux, and the first nine repository tabs in the strip show their numbers; that key with 1–9 opens one. Settings → Keyboard Shortcuts → Tabs lists the shortcut, and it can’t be changed. When you switch back, Oxbow returns you to the same screen and place in History, with your commit draft. Oxbow Home is a tab of its own; closing it returns you to the last selected repository. Worktrees can still open in their own windows. Use **Settings → General → Windows → Show repository tabs** to return to one repository per window.
+**Switch between repositories.** Open a recent or local repository in a tab, and drag tabs to reorder them. Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one. Change either in **Settings → Keyboard Shortcuts → Tabs**. Hold Command on macOS or Ctrl on Windows and Linux to see the numbers on the first nine visible repository tabs. Press that key with 1–9 to select a tab. The numbered shortcuts are fixed. When you switch back, Oxbow returns you to the same screen and place in History, with your commit draft. Closing Oxbow Home returns you to the last selected repository. Worktrees can open in their own windows. Turn off **Show repository tabs** in **Settings → General → Windows** to use one repository per window.
 
 With reopening enabled, Oxbow restores the main window’s tab order and loads the selected repository first. A folder passed at launch takes priority and the saved tabs keep their order.
 
@@ -51,7 +51,7 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 
 **Follow the history.** The trunk of the graph is the production branch: `main` or `master`, unless you choose another in **Settings → This Repository → Branches**. The checked-out branch takes the left column down to the commit it forked from, and the trunk stays on the left when that branch is the one checked out. Every other branch keeps its own column and a stable color for as long as its line runs. Yellow is reserved for tags. A thin outer ring in the color of the commit's line marks a merge or a branch point. A commit that is both also has a small light center. Dashed lines show commits the remote does not have yet, with a thin hollow dot for ordinary commits. Compare branches and commits, search history and changed code, and open a file's history or blame. Browse the files at a commit. Back and Forward return you to the same place in History.
 
-**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit instead of adding a new one. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the folder. Before a commit, Oxbow checks staged lines for secrets unless you turn that off, and runs any checks this repository has set. Diffs sit side by side or in one column, file headers show line endings when they can be read, and selected code copies in one click. Hide the file list or the diff from the panel header, and Oxbow remembers that layout across tabs and restarts; when the diff fills Uncommitted changes, the commit form folds into a single **Commit…** row until you open it.
+**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the working folder. Oxbow checks staged lines for secrets by default and runs the repository’s configured commit checks. View diffs side by side or in one column, see line endings when available, and copy selected code in one click. Hide the file list or the diff from the panel header. Oxbow remembers the layout across tabs and restarts.
 
 **Step back.** A confirmation for a risky action explains the effect and shows the exact Git command. The Console and Activity show what ran. The Operation Log records supported local actions and can undo them, including commits, rebases, merges, deleted branches, dropped stashes, hard resets and discards. Lost commits and the other ways back are described below.
 
@@ -65,9 +65,12 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 
 **Shared rules.** Protected branches, by default `main`, `master` and the production branch, are never force-pushed. Commits a remote already has are not rewritten on them: Amend, Edit Stack, rebase and reset leave those commits, and Revert undoes one. Commits not pushed yet stay editable. Change the list in **Settings → This Repository → Branches**. Shared files such as `.gitignore`, `.gitattributes`, `.mailmap` and `CODEOWNERS` are edited in Settings, checked as they are typed, and saved into the working copy so they show up in Changes.
 
-In Settings, choose **Reset Setting** from the gear menu to restore an Oxbow setting or group to its defaults. Oxbow asks before resetting a customized list such as branch prefixes or keyboard shortcuts.
+### In development on `preview`
 
-If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports the conflict and keeps your edits in the editor. **Save** stays off while the JSON has an error.
+- In **Uncommitted changes**, open the collapsed commit form with **Commit…** or its default shortcut, Command+Shift+Enter on macOS and Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes** from **What to commit**.
+- With the file list hidden, review and stage changes by section in the full-width diff. Expand unchanged lines and fold them again with **Hide Unchanged**.
+- The **Branches** sidebar shows how far local branches are ahead of or behind their upstreams. Double-click a local branch to check it out.
+- Adjust syntax highlighting contrast in **Settings → Appearance → Code theme → Text contrast**.
 
 ## Why Oxbow
 
@@ -76,6 +79,21 @@ If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports 
 - Precise: a risky change shows your git command before it runs.
 - Recoverable: lost commits stay findable, and a supported local mistake can be undone. The limit is stated.
 - Careful: a repository does not run its own programs until you trust it.
+
+## Make Oxbow yours
+
+Search Settings to go straight to the control you need. **General** covers startup, repository tabs and updates. Choose your theme, background and branch colors in **Appearance**, then set your diff layout and code font in **Diff & Text**. Previews let you see how the code theme, branch graph and diff will look as you make changes. Remap keyboard shortcuts, pick your editor and terminal, and add commands for tasks you run often. Set defaults for confirmations and recovery, and configure the production branch, protected branches and commit checks for each repository.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-general-dark.png">
+    <img src="docs/images/settings-general-light.png" width="940" alt="Oxbow Settings on the General page, with search, section navigation, and controls for startup, windows, updates, and Git tips">
+  </picture>
+</p>
+
+In Settings, choose **Reset Setting** from the gear menu to restore an Oxbow setting or group to its defaults. Oxbow asks before resetting a customized list such as branch prefixes or keyboard shortcuts.
+
+If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports the conflict and keeps your edits in the editor. **Save** stays off while the JSON has an error.
 
 ## Find a lost commit
 
@@ -121,22 +139,32 @@ Undo history is kept for 30 days by default, or for less if git expires those ob
 files up to 1 MB for seven days by default, with a 256 MB limit per worktree; its retention period
 is configurable. It captures saves only while the repository is open.
 
-## Project status
+## Downloads and updates
 
-Releases include packages for macOS Apple Silicon and Intel, Linux x64 and Windows x64. The macOS app is ad-hoc signed and is not notarized. Windows builds are not Authenticode-signed. Update packages are signed separately. GitLab integration has automated tests against a test server; a check against a live GitLab service is still ahead.
+Choose a package from the [latest Release](https://github.com/MrFreeZZZ/oxbow/releases/latest).
 
-On Apple Silicon, choose Release or Preview in **Settings → General → Updates**. **Switch to Release** or **Switch to Preview** installs the latest build of that channel after you confirm, including an older version. Check Now offers newer versions only.
+- **macOS:** `.zip` for Apple Silicon (`aarch64`) or Intel (`x86_64`). The app uses ad-hoc signing and ships without notarization.
+- **Linux x64:** `.AppImage` or `.deb`.
+- **Windows x64:** `-setup.exe`. The installer ships without an Authenticode signature.
+
+Update packages carry a separate signature. In **Settings → General → Updates**, **Check Now** offers newer builds. The macOS app, Linux AppImage and Windows installer support in-app updates. For a Linux `.deb` installation, use the release page to get the new package.
+
+On macOS Apple Silicon, choose Release or Preview in **Update channel**. **Switch to Release** or **Switch to Preview** installs the latest build from the selected channel after confirmation, even when its version is older than the installed one.
+
+## Development and releases
+
+GitLab integration has automated tests against a test server. Live GitLab validation is pending.
 
 Development branches start from `preview` and target it with pull requests. `main` is reserved
 for releases. Merge a validated `preview`, `release/*` or `hotfix/*` branch through a pull
 request. Run `git fetch origin` and check out the merged commit. Use
 `node scripts/release.mjs prepare planned` or `node scripts/release.mjs prepare hotfix`
-to calculate the next `vYYYY.N.P` tag from the latest
-published Release, then tag the commit. The published Latest is `v2026.9.0`; `v0.1.750` was the last `v0.1.N`
-release and counts as `2026.8.0`. Urgent `hotfix/*` branches start from `main`; merge
-their fixes back into `preview` as well. Keep release merges as merge commits so both
-long-lived branches retain their shared history. Release notes and the changelog require
-approval before publication.
+to calculate the next `vYYYY.N.P` tag from the latest published Release, then tag the commit.
+The version calculation treats the last `v0.1.N` release, `v0.1.750`, as `2026.8.0`.
+Urgent `hotfix/*` branches start from `main`. Merge their fixes back into `preview` as well.
+Keep release merges as merge commits so both long-lived branches retain their shared history.
+The English release notes and changelog require approval before publication. The approved text
+goes in both the GitHub release body and `latest.json`’s `notes` field.
 
 CI checks pull requests and pushes to `main` on Linux. A manual run also builds the macOS app and runs the macOS tests. Pushes to `preview` run Preview, which checks Linux and tests
 macOS once before building and publishing a signed macOS Apple Silicon update.
@@ -153,12 +181,14 @@ npm ci
 npm run tauri dev -- -- /path/to/repo   # omit the path to use the saved startup preference
 ```
 
-From `app/`, run `npm run tauri build` to build the application bundle. From the repository root:
+From `app/`, run `npm run tauri build` to build the application bundle. On macOS, use `npm run tauri build -- --bundles app` to build just the `.app`.
+
+From the repository root, create a demo repository in a fresh temporary directory or run the checks. The full check requires `actionlint`.
 
 ```sh
-scripts/make-demo-repo.sh /tmp/oxbow-demo  # replaces this path with a demo repository
-scripts/check.sh                            # checks what changed since preview
-scripts/check.sh all                        # all formatting, lint, type and unit checks
+demo_dir=$(mktemp -d) && scripts/make-demo-repo.sh "$demo_dir/oxbow-demo"
+scripts/check.sh      # checks applicable to changes since preview
+scripts/check.sh all  # formatting, lint, type, unit and distribution checks
 ```
 
 ## Architecture
