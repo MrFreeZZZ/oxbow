@@ -2427,12 +2427,6 @@
         </div>
       </header>
       {#if error && updateInMore}<div class="toolbar-error" role="alert">{error}</div>{/if}
-      {#if view === "history" && cleanWorktree}
-        <div class="history-clean">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
-          No uncommitted changes
-        </div>
-      {/if}
       {#if searching}
         <SearchBar
           {history}
@@ -2577,6 +2571,12 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="content" class:expanded bind:this={content} onkeydown={paneKeys}>
         <section class="history" aria-label="Commit history" aria-hidden={expanded}>
+          {#if view === "history" && cleanWorktree}
+            <div class="history-clean">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
+              No uncommitted changes
+            </div>
+          {/if}
           <div class="columns" class:with-note={history.truncated && !found?.only}>
             <span class="what">
               {#if found?.only}Matching commits · graph hidden{:else if focusOnly && history.focus}
@@ -3140,22 +3140,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .history-clean {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    gap: 6px;
-    min-height: 24px;
-    padding: 0 var(--space-3) 0 40px;
-    border-top: 1px solid var(--sep);
-    background: var(--surface-graph);
-    color: var(--text2);
-    font-size: var(--text-caption);
-  }
-  .history-clean .icon {
-    width: 13px;
-    height: 13px;
-  }
   .content {
     flex-grow: 1;
     display: flex;
@@ -3170,6 +3154,21 @@
     background: var(--surface-graph);
     display: flex;
     flex-direction: column;
+  }
+  .history-clean {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    padding: 0 var(--space-3) 0 40px;
+    color: var(--text);
+    font-size: var(--text-small);
+    font-weight: 600;
+  }
+  .history-clean .icon {
+    width: 13px;
+    height: 13px;
   }
   .columns {
     display: flex;
