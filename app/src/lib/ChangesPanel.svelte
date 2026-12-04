@@ -13,7 +13,7 @@
   import { stopped } from "./api";
   import { diffSettings, filePaneMode, wholeByDefault } from "./prefs.svelte";
   import { type Part, type Request } from "./confirm.svelte";
-  import type { ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
+  import type { Action, ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
   import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
   import { keyFocus as focusByKey, tabStepper } from "./tabs";
   import ChangesDiff from "./ChangesDiff.svelte";
@@ -92,7 +92,7 @@
     showSummary?: boolean;
     onCounts?: (reading: number, counts: WorktreeCounts) => void;
     searchNote?: Snippet;
-    /** Called after an action changed the repository; the last stage needs the updated snapshot. */
+    /** Called after an action changed the repository; index actions need the updated snapshot. */
     onChanged: (afterPaging?: boolean) => void | Promise<void>;
     /** Opens the Conflicts screen. */
     onResolve?: () => void;
@@ -142,6 +142,33 @@
     whole = wholeByDefault();
   });
   const error = $derived(reads.error);
+  type IndexAction = Extract<Action, { kind: "stage" | "stageHunk" | "stageChangelist" | "unstage" | "unstageHunk" }>;
+  let indexFeedback = $state.raw<{ action: IndexAction; group?: List; read?: ChangesReads; updatingFrom: number | null } | null>(null);
+  const indexBlocked = $derived(confirm.indexUpdate === "running" || confirm.indexUpdate === snapshot || reads.snapshot !== snapshot);
+
+  $effect(() => {
+    const feedback = indexFeedback;
+    if (!feedback || feedback.updatingFrom === null || reads.snapshot === feedback.updatingFrom || reads.snapshot !== snapshot) return;
+    if (!feedback.read || feedback.read.diffSettled) indexFeedback = null;
+  });
+
+  function indexFeedbackIn(group: List | "conflicted" | null, read?: ChangesReads) {
+    const feedback = indexFeedback;
+    if (!feedback || (feedback.group !== undefined && feedback.group !== group)) return null;
+    if (read && feedback.read && feedback.read !== read) return null;
+    if (confirm.request && confirm.phase === "failed") return null;
+    const updating = feedback.updatingFrom !== null;
+    if (updating && snapshot !== feedback.updatingFrom && reads.snapshot === snapshot && (!read || read.diffSettled)) return null;
+    const action = feedback.action;
+    const label = updating ? "Updating diff…" : action.kind === "unstage" || action.kind === "unstageHunk" ? "Unstaging…" : "Staging…";
+    return { action, label };
+  }
+
+  function groupFeedback(group: List | "conflicted") {
+    if (indexFeedback?.group !== group) return null;
+    const feedback = indexFeedbackIn(group);
+    return feedback && "paths" in feedback.action ? feedback.label : null;
+  }
   /** Lines picked in one hunk, with the one clicked last for Shift-click. */
   let sel = $state.raw<{ hunk: Hunk; lines: number[]; anchor: number } | null>(null);
   let menu = $state<{ x: number; y: number; alignRight?: boolean; owner?: string; path?: string; entries: MenuEntry[]; label: string } | null>(null);
@@ -388,6 +415,7 @@
 
   /** Change the changelists; `said` goes to the toast. */
   async function editLists(edit: ChangelistEdit, said?: string): Promise<boolean> {
+    if (indexBlocked) return false;
     try {
       reads.lists = await api.editChangelists(edit);
       shown = inItsList(shown);
@@ -786,19 +814,40 @@
   /** Changed lines of `file` on `side`, "+12 −3", or what the change is when it has none. */
   const counts = (file: FileChange, side: Side): string => lineCounts(lined(file, side));
 
-  async function act(request: Request): Promise<boolean> {
+  async function act(request: Request, group?: List, read?: ChangesReads): Promise<boolean> {
+    if (indexBlocked || confirm.request || (read && !read.diffReady)) return false;
     const action = request.action;
+    const editsIndex = action?.kind === "stage" || action?.kind === "stageHunk" || action?.kind === "stageChangelist" ||
+      action?.kind === "unstage" || action?.kind === "unstageHunk";
     const paths = action?.kind === "stage" || action?.kind === "stageChangelist" ? new Set(action.paths)
       : action?.kind === "stageHunk" ? new Set([action.path]) : null;
     const lastStage = paths && !conflicted.length && unstaged.length > 0 && unstaged.every((file) => paths.has(file.path));
     const before = snapshot;
     const folds = workingFolds;
     const review = reviewChoice;
-    const done = await confirm.run(request);
+    if (editsIndex) {
+      confirm.indexUpdate = "running";
+      indexFeedback = { action, group, read, updatingFrom: null };
+    }
+    let done: boolean;
+    try {
+      done = await confirm.run(request);
+      if (editsIndex) {
+        const updatingFrom = snapshot;
+        indexFeedback = done ? { action, group, read, updatingFrom } : null;
+        // A failed bulk operation can have written part of the index. Reconcile it as well.
+        await onChanged(true);
+        if (snapshot === updatingFrom) {
+          confirm.indexUpdate = updatingFrom;
+          indexFeedback = null;
+        }
+      }
+    } finally {
+      if (editsIndex && confirm.indexUpdate === "running") confirm.indexUpdate = null;
+    }
     if (!done) return false;
-    const refresh = onChanged(!!lastStage);
+    if (!editsIndex) void onChanged();
     if (lastStage) {
-      await refresh;
       await tick();
       if (review === reviewChoice && folds === workingFolds && snapshot !== before &&
           changes?.staged.length && !changes.unstaged.length && !changes.conflicted.length) {
@@ -817,13 +866,16 @@
     await (how === "discard" ? discardIn(group, files) : group === "staged" ? unstage(files) : stageIn(group, files));
   }
 
-  const stage = (files: FileChange[]) => act(stageRequest(files, branchPart));
-  const unstage = (files: FileChange[]) => act(unstageRequest(files));
+  const stage = (files: FileChange[], group?: List) => act(stageRequest(files, branchPart), group);
+  const unstage = (files: FileChange[]) => act(unstageRequest(files), "staged");
   const discard = (files: FileChange[]) => act(discardRequest(files));
   /** Whether list `group` holds only part of one of `files`, which it shares with another. */
   const shares = (group: List | "conflicted", files: FileChange[]) => unstagedList(group) && files.some((f) => !!shareOf(lists, f.path, idOf(group)));
   /** Stage or discard files of a list: of a file it shares with another list, only its part. */
-  const stageIn = (group: List | "conflicted", files: FileChange[]) => (idOf(group) || shares(group, files) ? act(stagePartRequest(files, idOf(group), lists, branchPart)) : stage(files));
+  const stageIn = (group: List | "conflicted", files: FileChange[]) => {
+    const origin = group === "conflicted" ? undefined : group;
+    return idOf(group) || shares(group, files) ? act(stagePartRequest(files, idOf(group), lists, branchPart), origin) : stage(files, origin);
+  };
   const discardIn = (group: List | "conflicted", files: FileChange[]) => (idOf(group) || shares(group, files) ? act(discardPartRequest(files, idOf(group), lists)) : discard(files));
   /** Stage and discard in the diff column: of the list it shows. */
   const stageShown = (files: FileChange[]) => stageIn(shownGroup ?? "unstaged", files);
@@ -837,6 +889,7 @@
     },
     picked: (hunk) => (sel?.hunk === hunk ? sel.lines : []),
     toggle: (hunk, index, range) => {
+      if (indexBlocked) return;
       const current = sel?.hunk === hunk ? sel : null;
       let lines = current?.lines ?? [];
       if (range && current) {
@@ -1177,7 +1230,7 @@
   });
   const diffProps = $derived({
     color, counted: tree?.counted !== false, staged, tracked, untracked, conflicted, stagedByPath,
-    picker, onShow: show, onResolve, act, unstage, stageAndNext,
+    picker, onShow: show, onResolve, unstage, stageAndNext,
     hunkChip: lists?.lists.length ? hunkChip : null, onHunkChip: openHunkMenu,
   });
 </script>
@@ -1209,7 +1262,7 @@
 {/snippet}
 
 {#snippet commitFormView(compact = false)}
-  <CommitForm bind:this={commitForm} bind:empty={emptyCommit} {compact} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} lists={lists?.lists ?? null} listFiles={grouped.lists} />
+  <CommitForm bind:this={commitForm} bind:empty={emptyCommit} {compact} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
 {/snippet}
 
 {#snippet dropRow(label: string)}
@@ -1285,6 +1338,7 @@
         {/if}
         <div class="group" class:drop={dragging?.group !== "staged" && canDrop("unstaged")} class:over={dragging?.group !== "staged" && dropOn === "unstaged"} data-drop="unstaged">
           <ChangesGroupHeading group={"unstaged"} files={shownTracked} total={tracked.length} {color} {needle}
+            blocked={indexBlocked} feedback={groupFeedback("unstaged")}
             expanded={!shut.unstaged} selected={isAll("unstaged")} ticked={ticksOf("unstaged")} picked={pickedUnstaged}
             events={{ open: (e) => openGroup(e, "unstaged"), toggle: () => { shut.unstaged = !shut.unstaged; },
               selectAll: () => tickAll("unstaged", shownTracked.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
@@ -1307,6 +1361,7 @@
           {@const picked = pickedFiles(key)}
           <div class="group" class:drop={canDrop(key)} class:over={dropOn === key} data-drop={key}>
             <ChangesGroupHeading group={key} files={g.shown} total={g.files.length} {color} {needle}
+            blocked={indexBlocked} feedback={groupFeedback(key)}
             expanded={open} selected={all} ticked={ticksOf(key)} picked={picked} changelist={g.list} active={lists?.active === g.list.id}
             events={{ open: (e) => openGroup(e, key), toggle: () => { shut = { ...shut, [key]: open }; },
               selectAll: () => tickAll(key, g.shown.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
@@ -1326,6 +1381,7 @@
           <!-- New files git does not track yet, apart from the edits and folded at first, as in Sublime Merge. -->
           <div class="group">
             <ChangesGroupHeading group={"untracked"} files={shownUntracked} total={untracked.length} {color} {needle}
+            blocked={indexBlocked} feedback={groupFeedback("untracked")}
             expanded={untrackedOpen} selected={isAll("unstaged", true)} ticked={ticksOf("untracked")} picked={pickedUntracked} foldDisabled={!!needle}
             events={{ open: (e) => openGroup(e, "untracked"), toggle: () => { view.untracked = !view.untracked; view.untrackedTouched = true; },
               selectAll: () => tickAll("untracked", shownUntracked.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
@@ -1352,6 +1408,7 @@
         style:min-height={stacked || shut.staged ? null : `min(calc(var(--diff-header-height) + ${Math.min(stagedHeight + lastRoom, stagedRows)}px), 45%)`}
       >
         <ChangesGroupHeading group={"staged"} files={shownStaged} total={staged.length} {color} {needle}
+            blocked={indexBlocked} feedback={groupFeedback("staged")}
             expanded={!shut.staged} selected={isAll("staged")} ticked={ticksOf("staged")} picked={pickedStaged}
             events={{ open: (e) => openGroup(e, "staged"), toggle: () => { shut.staged = !shut.staged; },
               selectAll: () => tickAll("staged", shownStaged.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
@@ -1427,6 +1484,7 @@
           {/if}
           {#each visibleSections as { key, title, group, files, read } (key)}
             {@const list = idOf(group)}
+            {@const progress = groupFeedback(group)}
             {@const sectionExpanded = sectionDiffs[key]?.hasExpanded() ?? false}
             <div class="diff-section" bind:this={sectionEls[key]}>
               <div class="section-head" role="group" aria-label={`${title} changes`} tabindex="-1" bind:this={sectionHeadEls[key]}>
@@ -1442,18 +1500,21 @@
                 {#if key === "Conflicted"}
                   {#if onResolve}<button class="button mini text section-action" onclick={onResolve}>Resolve…</button>{/if}
                 {:else if key === "Staged"}
-                  <button class="button mini text section-action" disabled={needle !== diffNeedle}
-                    onclick={() => unstage(files)}>Unstage All</button>
+                  <button class="button mini text section-action" disabled={indexBlocked || needle !== diffNeedle}
+                    onclick={() => unstage(files)}>{progress ?? "Unstage All"}</button>
                 {:else}
-                  <button class="button mini text section-action" disabled={needle !== diffNeedle}
-                    aria-label={`Stage all visible files in ${title}`} onclick={() => stageIn(group, files)}>Stage All</button>
-                  {#if list}<button class="button mini text section-commit" aria-label={`Commit “${title}”…`} onclick={() => commitList(list)}>Commit…</button>{/if}
+                  <button class="button mini text section-action" disabled={indexBlocked || needle !== diffNeedle}
+                    aria-label={progress ?? `Stage all visible files in ${title}`} onclick={() => stageIn(group, files)}>{progress ?? "Stage All"}</button>
+                  {#if list}<button class="button mini text section-commit" disabled={indexBlocked} aria-label={`Commit “${title}”…`} onclick={() => commitList(list)}>Commit…</button>{/if}
                 {/if}
               </div>
               <ChangesDiff
                 {...diffProps}
                 bind:this={sectionDiffs[key]}
                 embedded
+                blocked={indexBlocked || !read.diffReady}
+                feedback={indexFeedbackIn(group, read)}
+                act={(request) => act(request, group === "conflicted" ? undefined : group, read)}
                 shown={read.diffsOf}
                 diffs={read.diffs}
                 diffsOf={read.diffsOf}
@@ -1485,6 +1546,9 @@
     <div class="diff" class:pane-hidden={paneMode !== "both"} aria-label="Diff">
       <ChangesDiff
         {...diffProps}
+        blocked={indexBlocked || !reads.diffReady}
+        feedback={indexFeedbackIn(shownGroup, reads)}
+        act={(request) => act(request, shownGroup ?? undefined, reads)}
         {shown}
         {diffs}
         {diffsOf}

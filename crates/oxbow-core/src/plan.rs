@@ -44,6 +44,15 @@ pub(crate) fn stdin_note(path: &str, header: &str) -> String {
     format!("the patch of the {header} hunk of {path} comes on stdin")
 }
 
+pub(crate) fn hunk_command(side: Side, forward: bool) -> GitCommand {
+    let args: &[&str] = match (side, forward) {
+        (_, true) => &["apply", "--cached", "-"],
+        (Side::Staged, false) => &["apply", "--cached", "--reverse", "-"],
+        (Side::Unstaged, false) => &["apply", "--reverse", "-"],
+    };
+    GitCommand::new(args.iter().copied())
+}
+
 /// A message split at its blank lines, each paragraph trimmed.
 pub(crate) fn paragraphs(message: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -143,16 +152,15 @@ impl Repo {
                 check,
                 lines,
             } => {
-                let (side, args): (_, &[&str]) = match action {
-                    Action::StageHunk { .. } => (Side::Unstaged, &["apply", "--cached", "-"]),
-                    Action::UnstageHunk { .. } => (Side::Staged, &["apply", "--cached", "--reverse", "-"]),
-                    _ => (Side::Unstaged, &["apply", "--reverse", "-"]),
+                let forward = matches!(action, Action::StageHunk { .. });
+                let side = match action {
+                    Action::UnstageHunk { .. } => Side::Staged,
+                    _ => Side::Unstaged,
                 };
-                let cmd = GitCommand::new(args.iter().copied());
+                let cmd = hunk_command(side, forward);
                 match lines {
                     None => vec![cmd.comment(stdin_note(path, header))],
                     Some(lines) => {
-                        let forward = matches!(action, Action::StageHunk { .. });
                         let patch = self.hunk_patch(path, side, header, check, Some(lines), forward)?;
                         let what = match action {
                             Action::StageHunk { .. } => {

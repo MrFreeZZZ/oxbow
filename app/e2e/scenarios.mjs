@@ -63,6 +63,39 @@ const openChanged = (app, name) =>
   }, name);
 
 export const SCENARIOS = [
+  {
+    name: "staging an insertion waits for the remaining hunk's new header",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/stage-hunks`, 1);
+      const path = "src/f1.txt";
+      const base = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
+      write(dir, path, base.join("\n") + "\n");
+      git(dir, "add", path);
+      git(dir, "commit", "-m", "Two separated changes");
+      const edited = base.with(48, "second edit");
+      edited.splice(9, 0, "first insertion");
+      write(dir, path, edited.join("\n") + "\n");
+      const app = await ctx.start(dir);
+      await openChanged(app, "f1.txt");
+      await app.js(async (page) => {
+        const hunks = () => page.all(".diff [data-diff-change]");
+        const stage = (hunk) => [...hunk.querySelectorAll("button")].find((button) => page.words(button) === "Stage Hunk");
+        const pair = await page.until(() => hunks().length === 2 && hunks(), "two hunks");
+        const oldHeader = page.words(pair[1].querySelector(".hunk .header"));
+        stage(pair[0]).click();
+        stage(pair[1]).click();
+        await page.until(() => hunks().length === 1 && stage(hunks()[0])?.disabled === false, "remaining hunk ready");
+        if (page.words(hunks()[0].querySelector(".hunk .header")) === oldHeader) {
+          throw new Error("The remaining hunk still has its header from before staging");
+        }
+      });
+      assert.match(git(dir, "diff", "--cached"), /\+first insertion/);
+      assert.doesNotMatch(git(dir, "diff", "--cached"), /\+second edit/);
+      await app.js((page) => page.click("Stage Hunk"));
+      await eventually(() => git(dir, "diff", "--", path) === "", "both hunks in the index");
+      assert.match(git(dir, "diff", "--cached"), /\+second edit/);
+    },
+  },
   ...["wide", "split"].map((layout) => ({
     name: `last Stage leaves a collapsed working diff in ${layout} layout`,
     async run(ctx) {

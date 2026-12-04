@@ -18,7 +18,7 @@
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { updateFolderRequest } from "./submodules";
   import TipCard from "./TipCard.svelte";
-  import type { FileChange, FileDiff, FilePart, Hunk, Side } from "./types";
+  import type { Action, FileChange, FileDiff, FilePart, Hunk, Side } from "./types";
 
   const scope = useRepoScope();
   const { api, confirm } = scope;
@@ -30,6 +30,8 @@
     diffs,
     diffsOf,
     pending,
+    blocked,
+    feedback,
     error,
     diffError,
     onRetry,
@@ -75,6 +77,8 @@
     diffsOf: Shown | null;
     /** Files still to come, past the pages read. */
     pending: number;
+    blocked: boolean;
+    feedback: { action: Extract<Action, { kind: "stage" | "stageHunk" | "stageChangelist" | "unstage" | "unstageHunk" }>; label: string } | null;
     error: string | null;
     diffError: string | null;
     onRetry?: () => void;
@@ -157,6 +161,21 @@
   });
   const changedLines = (hunk: Hunk) => hunk.lines.flatMap((line, index) => line.kind === "context" ? [] : [index]);
 
+  function hunkFeedback(path: string, hunk: Hunk, side: Side) {
+    if (!feedback) return null;
+    const { action, label } = feedback;
+    if (action.kind !== (side === "staged" ? "unstageHunk" : "stageHunk") || action.path !== path) return null;
+    const source = originalHunk(hunk, []).hunk;
+    return action.header === source.header && action.check === (source.check ?? "") ? label : null;
+  }
+
+  function fileFeedback(path: string, side: Side) {
+    if (!feedback) return null;
+    const { action, label } = feedback;
+    return "paths" in action && (side === "staged") === (action.kind === "unstage") &&
+      action.paths.length === 1 && action.paths[0] === path ? label : null;
+  }
+
   function hunkAction(kind: LinesKind, path: string, hunk: Hunk) {
     if (isListHunk(hunk)) {
       const source = originalHunk(hunk, changedLines(hunk));
@@ -197,37 +216,39 @@
   {#if !whole && d.file.status !== "untracked" && d.file.status !== "conflicted"}
     {@const n = sel?.hunk === hunk ? sel.lines.length : 0}
     {@const lineWord = n === 1 ? "Line" : "Lines"}
-    <div class="hunk">
+    {@const progress = hunkFeedback(d.file.path, hunk, side)}
+    <div class="hunk" class:hunk-pending={!!progress}>
       <span class="header">{hunk.header}</span>
+      <span class="announcement" role="status">{progress ?? ""}</span>
       {#if n}
-        <button class="state picked" onclick={() => (sel = null)} title="Clear the picked lines">{n} of {hunk.lines.filter((l) => l.kind !== "context").length} lines</button>
+        <button class="state picked" disabled={blocked} onclick={() => (sel = null)} title="Clear the picked lines">{n} of {hunk.lines.filter((l) => l.kind !== "context").length} lines</button>
         {#if side === "unstaged" && hunkChip}
-          <button class="state chip" onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" title="Move the changes of the picked lines to another changelist">
+          <button class="state chip" disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" title="Move the changes of the picked lines to another changelist">
             Move<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
           </button>
         {/if}
         {#if side === "unstaged"}
-          <button class="button mini text" onclick={() => linesAction("discardHunk", d.file.path, hunk)}>Discard {n} {lineWord}</button>
-          <button class="button mini text" onclick={() => stashLines(d.file.path, hunk)} title="Put the picked lines aside in a new stash">Stash {n} {lineWord}</button>
-          <button class="button mini quiet" onclick={() => linesAction("stageHunk", d.file.path, hunk)}>Stage {n} {lineWord}</button>
+          <button class="button mini text" disabled={blocked} onclick={() => linesAction("discardHunk", d.file.path, hunk)}>Discard {n} {lineWord}</button>
+          <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} title="Put the picked lines aside in a new stash">Stash {n} {lineWord}</button>
+          <button class="button mini quiet" class:pending-label={!!progress} disabled={blocked} onclick={() => linesAction("stageHunk", d.file.path, hunk)}>{progress ?? `Stage ${n} ${lineWord}`}</button>
         {:else}
-          <button class="button mini text" onclick={() => linesAction("unstageHunk", d.file.path, hunk)}>Unstage {n} {lineWord}</button>
+          <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => linesAction("unstageHunk", d.file.path, hunk)}>{progress ?? `Unstage ${n} ${lineWord}`}</button>
         {/if}
       {:else}
         {#if side === "unstaged" && hunkChip}
           {@const chip = hunkChip(d, hunk)}
-          <button class="state chip" class:listed={chip.listed} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" title="Move this change to another changelist">
+          <button class="state chip" class:listed={chip.listed} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" title="Move this change to another changelist">
             {chip.label}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
           </button>
         {:else}
           <span class="state" class:staged={side === "staged"}>{side === "staged" ? "Staged" : "Unstaged"}</span>
         {/if}
         {#if side === "unstaged"}
-          <button class="button mini text" onclick={() => hunkAction("discardHunk", d.file.path, hunk)}>Discard</button>
-          <button class="button mini text" onclick={() => stashLines(d.file.path, hunk)} title="Put this hunk aside in a new stash">Stash</button>
-          <button class="button mini quiet" onclick={() => hunkAction("stageHunk", d.file.path, hunk)}>Stage Hunk</button>
+          <button class="button mini text" disabled={blocked} onclick={() => hunkAction("discardHunk", d.file.path, hunk)}>Discard</button>
+          <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} title="Put this hunk aside in a new stash">Stash</button>
+          <button class="button mini quiet" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("stageHunk", d.file.path, hunk)}>{progress ?? "Stage Hunk"}</button>
         {:else}
-          <button class="button mini text" onclick={() => hunkAction("unstageHunk", d.file.path, hunk)}>Unstage Hunk</button>
+          <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("unstageHunk", d.file.path, hunk)}>{progress ?? "Unstage Hunk"}</button>
         {/if}
       {/if}
     </div>
@@ -238,12 +259,13 @@
 
 <!-- The whole file's actions on its header bar. -->
 {#snippet unstagedFile(d: FileDiff)}
+  {@const progress = fileFeedback(d.file.path, "unstaged")}
   {#if d.submodule}
     <!-- A submodule's own files are committed in it; here only the commit it is at can be staged. -->
     {#if d.file.submodule?.moved}
       {@const move = d.submodule}
-      {#if move.old}<button class="button mini text" onclick={() => act(updateFolderRequest(move))} title="Check out the commit recorded here again">Update to {move.old.slice(0, 7)}</button>{/if}
-      <button class="button mini quiet" onclick={() => stage([d.file])} title="Record the commit it is at in the next commit">Stage</button>
+      {#if move.old}<button class="button mini text" disabled={blocked} onclick={() => act(updateFolderRequest(move))} title="Check out the commit recorded here again">Update to {move.old.slice(0, 7)}</button>{/if}
+      <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} title="Record the commit it is at in the next commit">{progress ?? "Stage"}</button>
     {:else}
       <button class="button mini text" onclick={() => api.openWindow(d.file.path).catch((err) => confirm.fail(err))} title="Its changes are committed in it">Open in New Window</button>
     {/if}
@@ -255,22 +277,22 @@
     {@const keys = shortcut("stageFile")}
     <!-- A file staged in part has Discard the Rest in the Stage menu: Discard beside Stage the Rest would read as the whole file. -->
     {#if !rest || diffsOf?.kind !== "file"}
-      <button class="button mini text" onclick={() => discard([d.file])} title={d.file.status === "untracked" ? "Delete this new file" : rest ? "Throw away the edits not staged; the staged part stays" : "Throw away the edits in this file"}>Discard</button>
+      <button class="button mini text" disabled={blocked} onclick={() => discard([d.file])} title={d.file.status === "untracked" ? "Delete this new file" : rest ? "Throw away the edits not staged; the staged part stays" : "Throw away the edits in this file"}>Discard</button>
     {/if}
     {#if diffsOf?.kind === "file"}
       <span class="split">
-        <button class="button mini quiet" onclick={() => stage([d.file])} title="{rest ? 'Add the rest of the file to the next commit' : 'Add the whole file to the next commit'}{keys ? ` (${keys})` : ''}">{label}</button>
-        <button class="button mini quiet more" onclick={(e) => stageMenu(e, d.file, label)} aria-label="More ways to stage" aria-haspopup="menu" title="More ways to stage">
+        <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} title="{rest ? 'Add the rest of the file to the next commit' : 'Add the whole file to the next commit'}{keys ? ` (${keys})` : ''}">{progress ?? label}</button>
+        <button class="button mini quiet more" disabled={blocked} onclick={(e) => stageMenu(e, d.file, label)} aria-label="More ways to stage" aria-haspopup="menu" title="More ways to stage">
           <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
         </button>
       </span>
     {:else}
-      <button class="button mini quiet" onclick={() => stage([d.file])} title={rest ? "Add the rest of the file to the next commit" : "Add the whole file to the next commit"}>{label}</button>
+      <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} title={rest ? "Add the rest of the file to the next commit" : "Add the whole file to the next commit"}>{progress ?? label}</button>
     {/if}
   {/if}
 {/snippet}
 {#snippet stagedFile(d: FileDiff)}
-  <button class="button mini text" onclick={() => unstage([d.file])} title="Take the whole file out of the next commit">Unstage</button>
+  <button class="button mini text" disabled={blocked} onclick={() => unstage([d.file])} title="Take the whole file out of the next commit">{fileFeedback(d.file.path, "staged") ?? "Unstage"}</button>
 {/snippet}
 
 {#if !embedded && lastOpen}
@@ -516,6 +538,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .hunk-pending ~ :global(*) {
+    opacity: 0.5;
+  }
+  .pending-label:disabled {
+    color: var(--text2);
+    opacity: 1;
+  }
+  .announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
   .state {
     font-family: var(--font);

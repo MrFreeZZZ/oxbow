@@ -491,11 +491,11 @@ impl Repo {
         // Staging goes forward; unstaging and discarding apply the patch in reverse.
         let forward = matches!(action, Action::StageHunk { .. });
         let patch = self.hunk_patch(path, side, header, check, lines.as_deref(), forward)?;
-        let command = &self.plan(action)?.commands[0];
+        let command = crate::plan::hunk_command(side, forward);
         on_event(ActionEvent::Command {
             display: command.display(),
         });
-        let out = crate::console::main(|| self.run_with_input(command, Some(patch.as_bytes())))?;
+        let out = crate::console::main(|| self.run_with_input(&command, Some(patch.as_bytes())))?;
         Ok(out.stdout)
     }
 

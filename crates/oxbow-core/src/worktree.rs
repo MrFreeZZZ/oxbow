@@ -111,12 +111,15 @@ impl Repo {
     /// thousands of edited files, counting their lines takes ten times as long as listing them.
     /// [`Repo::count_lines`] counts them after.
     pub fn working_files(&self) -> Result<WorkingTree> {
-        let out = self.run(&GitCommand::new([
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--untracked-files=all",
-        ]))?;
+        self.working_files_at(None)
+    }
+
+    fn working_files_at(&self, path: Option<&str>) -> Result<WorkingTree> {
+        let path = path.map(literal);
+        let args = ["status", "--porcelain=v2", "-z", "--untracked-files=all"]
+            .into_iter()
+            .chain(path.as_deref().into_iter().flat_map(|path| ["--", path]));
+        let out = self.run(&GitCommand::new(args))?;
         Ok(parse_status(&out.stdout))
     }
 
@@ -778,7 +781,7 @@ impl Repo {
         lines: Option<&[usize]>,
         forward: bool,
     ) -> Result<String> {
-        let tree = self.working_files()?;
+        let tree = self.working_files_at(Some(path))?;
         let list = match side {
             Side::Staged => &tree.staged,
             Side::Unstaged => &tree.unstaged,

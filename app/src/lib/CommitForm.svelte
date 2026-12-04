@@ -39,6 +39,7 @@
     compact = false,
     empty = $bindable(false),
     operationInProgress = false,
+    blockCommit = false,
     onOpen,
   }: {
     /** The repository's commit message, which outlives the panel. */
@@ -68,6 +69,8 @@
     compact?: boolean;
     empty?: boolean;
     operationInProgress?: boolean;
+    /** An index action is still running or the files and changelists are being refreshed. */
+    blockCommit?: boolean;
     /** Called when opening from the footer or selecting a target in the open form. */
     onOpen?: (context: { compact: boolean; changelist: string | null }) => void;
   } = $props();
@@ -170,7 +173,7 @@
   const emptyBlocked = $derived(operationInProgress || conflicted.length > 0);
   const stagedOverlap = $derived(target ? stagedPathInList(staged, targetFiles) : undefined);
   const canCommit = $derived(
-    !!draft.summary.trim() && conflicted.length === 0 &&
+    !blockCommit && !!draft.summary.trim() && conflicted.length === 0 &&
       (empty ? !emptyBlocked : (target ? targetFiles.length > 0 && !stagedOverlap : staged.length > 0 || (draft.amend && !!head)) && (!draft.amend || head?.id === draft.amendOn)),
   );
   let summaryBox = $state<HTMLInputElement>();

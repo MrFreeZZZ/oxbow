@@ -35,10 +35,21 @@ export class ChangesReads {
   diffError = $state<string | null>(null);
   /** Goes up with each reading of the files, so the diffs are read again. */
   loads = $state(0);
-  /** The diffs in the diff column, and what they were read for: until a new read is in, the
-   *  column keeps the old diffs, with their own side's actions. */
+  /** Which history snapshot the displayed files and changelists have caught up with. */
+  snapshot = $state<number | null>(null);
+  /** The diffs in the diff column, and what they were read for. While a new read is pending,
+   *  the column keeps the old diffs in place. */
   diffs = $state<FileDiff[]>([]);
   diffsOf = $state<Shown | null>(null);
+  #diffResult = $state.raw<{ round: number; ready: boolean } | null>(null);
+  /** The first page for the current working changes has arrived or reported an error. */
+  get diffSettled(): boolean {
+    return this.#diffResult?.round === (this.sectionOf?.source ?? this).loads;
+  }
+  /** The first page of the latest diff request is ready for actions. */
+  get diffReady(): boolean {
+    return this.diffSettled && this.#diffResult?.ready === true;
+  }
   /** Where the next page of diffs starts (null once all are loaded), and how many files are still to come. */
   more = $state<number | null>(null);
   pending = $state(0);
@@ -86,6 +97,7 @@ export class ChangesReads {
       this.lists = found;
       this.error = listsError;
       this.#listed(next);
+      this.snapshot = snapshot;
       this.loads++;
       if (!next.counted && read !== null) this.#countLines(read, mine);
     } catch (err) {
@@ -150,6 +162,7 @@ export class ChangesReads {
     this.pending = 0;
     this.#loadingMore = false;
     this.diffError = null;
+    this.#diffResult = null;
     if (this.sectionOf && !ask) {
       this.diffs = [];
       this.diffsOf = null;
@@ -164,9 +177,13 @@ export class ChangesReads {
         this.more = page.next;
         this.pending = page.files - page.diffs.length;
         this.#diffsIn();
+        this.#diffResult = { round: ask.round, ready: true };
       },
       (err) => {
-        if (this.#asked === ask && !stopped(err)) this.diffError = String(err);
+        if (this.#asked === ask && !stopped(err)) {
+          this.diffError = String(err);
+          this.#diffResult = { round: ask.round, ready: false };
+        }
       },
     );
   }
