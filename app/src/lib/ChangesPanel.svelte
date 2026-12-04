@@ -28,7 +28,7 @@
   } from "./diffFoldState";
   import DiffTools from "./DiffTools.svelte";
   import FoldAll from "./FoldAll.svelte";
-  import type { LinePicker } from "./DiffView.svelte";
+  import DiffView, { type LinePicker } from "./DiffView.svelte";
   import ChangesAmendFiles from "./ChangesAmendFiles.svelte";
   import ChangesGroupHeading from "./ChangesGroupHeading.svelte";
   import CommitForm from "./CommitForm.svelte";
@@ -226,6 +226,17 @@
   function foldAllSections(fold: boolean) {
     for (const { title } of visibleSections) sectionDiffs[title]?.setAll(fold);
   }
+  function scrollToSection(scroller: HTMLDivElement, offset: number) {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + offset), behavior: diffTopBehavior(reduced) });
+  }
+  function jumpToSection(title: DiffSectionTitle) {
+    const scroller = allDiffsScroller;
+    const heading = sectionHeadEls[title];
+    if (!scroller || !heading) return;
+    heading.focus({ preventScroll: true });
+    scrollToSection(scroller, heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+  }
   async function onCommitOpen(context: { compact: boolean; changelist: string | null }) {
     if (!shouldFocusStagedOnCommit({
       compact: context.compact,
@@ -244,9 +255,7 @@
     const sectionRect = sectionEl.getBoundingClientRect();
     const headRect = headEl.getBoundingClientRect();
     if (!needsScrollToSection(headRect, sectionRect, containerRect)) return;
-    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const targetTop = Math.max(0, headRect.top - containerRect.top + scroller.scrollTop);
-    scroller.scrollTo({ top: targetTop, behavior: diffTopBehavior(!!reduced) });
+    scrollToSection(scroller, headRect.top - containerRect.top);
   }
 
   /** Rows drawn at first in each list, and more on each request: thousands of files draw the
@@ -947,6 +956,8 @@
 
   /** The files of the commit Amend replaces, under Staged: they stay in it with the staged ones. */
   let lastFiles = $state<FileChange[]>([]);
+  let lastExpanded = $state(false);
+  const wideLastFiles = $derived(lastFiles.filter((file) => !diffNeedle || matchesPath(file, diffNeedle)));
   /** One of them, its diff in that commit shown instead of the working copy's. */
   let lastOpen = $state<string | null>(null);
   const toolbarFile = $derived(!lastOpen && shown?.kind === "file" ? shown : null);
@@ -956,6 +967,7 @@
   $effect(() => {
     const id = amending;
     lastFiles = [];
+    lastExpanded = false;
     lastOpen = null;
     if (!id) return;
     let live = true;
@@ -985,8 +997,8 @@
     );
     return () => (live = false);
   });
-  function openLast(path: string) {
-    if (lastOpen !== path && diffScroller) diffScroller.scrollTop = 0;
+  function openLast(path: string | null) {
+    if (paneMode === "both" && lastOpen !== path && diffScroller) diffScroller.scrollTop = 0;
     lastOpen = path;
   }
   /** Amend's files get room of their own under the staged ones, up to three files. */
@@ -1156,8 +1168,9 @@
   </div>
   {@render searchNote?.()}
 
-  <div class="body" class:stacked class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}>
-    <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:--selection-fill={tint(color, "head")} style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
+  <div class="body" class:stacked class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}
+    style:--selection-fill={tint(color, "head")} style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
+    <div class="files" class:pane-hidden={paneMode === "diff"} bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:height={stacked ? `${Math.round(filesShare * 100)}%` : null} style:width={stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
       <div class="tools" style:height={paneMode === "both" && !stacked && !toolbarFile && (shown || lastOpen) ? `${diffHeaderHeight}px` : null}>
         {#if paneMode !== "diff"}<div class="filter"><FileFilter bind:value={filter} {color} /></div>{/if}
         <div class="segmented icons" role="radiogroup" aria-label="Show files">
@@ -1283,7 +1296,7 @@
 
     {#if paneMode === "both" && !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
     {#if paneMode === "diff"}
-      <div class="diff" aria-label="Diff">
+      <div class="diff" aria-label="Diff" style:--lane={lane(color)}>
         <div class="all-changes diff-toolbar">
           <div class="heading-slot">
             <DiffSectionHeading
@@ -1295,18 +1308,39 @@
               {#snippet meta()}{diffFileCount.toLocaleString()}{/snippet}
             </DiffSectionHeading>
           </div>
+          {#if visibleSections.length}
+            <nav class="section-jumps" aria-label="Jump to diff section">
+              {#each visibleSections as { title, files } (title)}
+                <button class="button mini text" type="button" onclick={() => jumpToSection(title)}>
+                  {title} <span>{files.length.toLocaleString()}</span>
+                </button>
+              {/each}
+            </nav>
+          {/if}
           <FoldAll onFold={foldAllSections} disabled={totalLoadedSectionDiffs === 0} />
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
         </div>
         <div class="all-diffs" bind:this={allDiffsScroller} use:diffScroll={color}>
           {#if error}<p class="empty" role="alert">{error}</p>{/if}
-          {#if tree && !diffFileCount}
+          {#if amending}
+            <div class="wide-amend">
+              <div class="amend-files">
+                <ChangesAmendFiles files={wideLastFiles} total={lastFiles.length} opened={lastOpen}
+                  expanded={lastExpanded} onToggle={() => (lastExpanded = !lastExpanded)}
+                  onOpen={(path) => openLast(lastOpen === path ? null : path)} />
+              </div>
+              {#if lastExpanded && lastOpen && wideLastFiles.some((file) => file.path === lastOpen)}
+                <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
+              {/if}
+            </div>
+          {/if}
+          {#if tree && !diffFileCount && !(diffNeedle && amending && wideLastFiles.length)}
             <p class="empty">{fileCount ? "No files match the filter." : "No uncommitted changes."}</p>
           {/if}
           {#each visibleSections as { title, files, read } (title)}
             {@const sectionExpanded = sectionDiffs[title]?.hasExpanded() ?? false}
             <div class="diff-section" bind:this={sectionEls[title]}>
-              <div class="section-head" bind:this={sectionHeadEls[title]}>
+              <div class="section-head" role="group" aria-label={`${title} changes`} tabindex="-1" bind:this={sectionHeadEls[title]}>
                 <DiffSectionHeading
                   label={title}
                   expanded={sectionExpanded}
@@ -1366,7 +1400,7 @@
         {error}
         diffError={reads.diffError}
         onRetry={reads.canRetry ? () => reads.retry() : undefined}
-        {lastOpen}
+        lastOpen={paneMode === "both" ? lastOpen : null}
         {lastDiffs}
         {needle}
         bind:whole
@@ -1555,6 +1589,42 @@
     display: flex;
     align-items: center;
   }
+  .section-jumps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .section-jumps .button {
+    gap: 5px;
+    border-radius: var(--radius-m);
+    font-size: var(--text-caption);
+  }
+  .section-jumps .button span {
+    color: var(--text2);
+  }
+  .section-head:focus {
+    outline: none;
+  }
+  .section-jumps .button:focus-visible,
+  .section-head:focus-visible :global(.diff-section-heading) {
+    outline: 1px solid color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
+    outline-offset: -1px;
+    box-shadow: none;
+    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
+  }
+  @media (forced-colors: active) {
+    .section-jumps .button:focus-visible,
+    .section-head:focus-visible :global(.diff-section-heading) {
+      outline-color: Highlight;
+    }
+  }
+  .wide-amend {
+    border-bottom: 1px solid var(--sep);
+  }
+  .amend-files {
+    padding: 2px var(--diff-file-inset);
+  }
   .section-head {
     min-height: 22px;
     padding: 0 var(--diff-file-inset);
@@ -1568,6 +1638,16 @@
   }
   .diff-section + .diff-section {
     margin-top: 5px;
+  }
+  @container changes-panel (width < 620px) {
+    .all-changes {
+      flex-wrap: wrap;
+      row-gap: var(--space-1);
+    }
+    .section-jumps {
+      flex-basis: 100%;
+      order: 1;
+    }
   }
   @container changes-panel (width < 420px) {
     .all-changes {
