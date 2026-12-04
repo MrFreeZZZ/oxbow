@@ -41,6 +41,7 @@
     operationInProgress = false,
     blockCommit = false,
     onOpen,
+    formOpen = $bindable(false),
   }: {
     /** The repository's commit message, which outlives the panel. */
     draft: Draft;
@@ -72,10 +73,10 @@
     /** An index action is still running or the files and changelists are being refreshed. */
     blockCommit?: boolean;
     /** Called when opening the collapsed editor or selecting a target in the open form. */
+    formOpen?: boolean;
     onOpen?: (context: { compact: boolean; changelist: string | null }) => void;
   } = $props();
 
-  let formOpen = $state(false);
   let closedButton = $state<HTMLButtonElement>();
   let closedStatus = $state<HTMLSpanElement>();
 

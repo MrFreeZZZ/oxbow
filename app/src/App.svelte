@@ -6,6 +6,8 @@
   import { RepoSession } from "./lib/repoSession.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import HistoryList from "./lib/HistoryList.svelte";
+  import FileListMode from "./lib/FileListMode.svelte";
+  import type { HistoryFilesViewport } from "./lib/historyFiles";
   import GraphLegend from "./lib/GraphLegend.svelte";
   import { focusedView } from "./lib/graph";
   import CommitPanel from "./lib/CommitPanel.svelte";
@@ -80,11 +82,12 @@
     if (showHome) showHome();
     else overviewShown = true;
   };
-  import { prefs } from "./lib/prefs.svelte";
+  import { filePaneMode, prefs } from "./lib/prefs.svelte";
   import SearchField from "./lib/SearchField.svelte";
   import SearchBar from "./lib/SearchBar.svelte";
   import { type Found } from "./lib/search.svelte";
   import { onMount, tick, untrack, type Snippet } from "svelte";
+  import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import FindField from "./lib/FindField.svelte";
   import QuickOpen from "./lib/QuickOpen.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
@@ -103,7 +106,7 @@
   import OperationLog from "./lib/OperationLog.svelte";
   import { shortcut, withKeys } from "./lib/keys";
   import { cannotRestore, isRedo, lostRow, undoRequest } from "./lib/oplog.svelte";
-  import { canBack, canForward, crumbs, detailOfPlace, moveToPlace, nameOfPlace, newNavigationTrail, placeKey, recordPlace, resetNavigationTrail, type HistoryPosition, type Place } from "./lib/backStack";
+  import { canBack, canForward, crumbs, detailOfPlace, moveToPlace, nameOfPlace, newNavigationTrail, placeKey, recordPlace, resetNavigationTrail, type HistoryFileSelection, type HistoryPosition, type Place } from "./lib/backStack";
   import { stepQuery, type SeriesQuery } from "./lib/series";
   import { lane, relativeTime } from "./lib/format";
   import { failureShort, type ActivityItem } from "./lib/activity.svelte";
@@ -297,6 +300,31 @@
   let commitOnClean = $state(false);
   let changesPanel = $state<ChangesPanel>();
   let list = $state<HistoryList>();
+  const openFiles = new SvelteSet<string>();
+  const commitFiles = new SvelteMap<string, Snippet<[HistoryFilesViewport]>>();
+  let worktreeFiles = $state<Snippet<[HistoryFilesViewport]>>();
+  let historyFile = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
+  let historyRestore = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
+
+  function toggleHistoryFiles(id: string) {
+    const file = selected === id && historyFile?.id === id ? historyFile.selection : null;
+    const diffSelected = file && ("path" in file || "shown" in file && (file.shown !== null || file.amend !== null));
+    select(id);
+    historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
+    if (filePaneMode() === "diff") return;
+    if (openFiles.has(id) && !diffSelected) openFiles.delete(id);
+    else openFiles.add(id);
+  }
+
+  function chainJump(id: string) {
+    jump(id);
+    openFiles.add(id);
+  }
+
+  function activateHistoryFile(id: string) {
+    if (selected !== id || pair || pickedSubmodule || oplog.compare || oplog.lost) select(id, false);
+  }
+
   let searchField = $state<SearchField>();
   let findField = $state<FindField>();
   let stashesView = $state<StashesView>();
@@ -564,7 +592,7 @@
     if (!repo || !history) return null;
     switch (view) {
       case "history":
-        return { view, commit: selected === WORKTREE_ID && commitOnClean && !rowsById.has(WORKTREE_ID) ? lastCommit ?? history.head.commit : selected, scroll: null };
+        return { view, commit: selected === WORKTREE_ID && commitOnClean && !rowsById.has(WORKTREE_ID) ? lastCommit ?? history.head.commit : selected, scroll: null, file: historyFile?.id === selected ? historyFile.selection : null };
       case "file": {
         if (!nav.file) return null;
         // While File History is still bringing a place back (a followed line loads its history
@@ -600,7 +628,7 @@
 
   /** Select a commit by a leap: History keeps the commit you leave as a place to come back to. */
   function jump(id: string) {
-    if (id !== selected && view === "history" && !showConflicts) navigation.jumping = true;
+    if (id !== selected && view === "history" && !showConflicts) navigation.jumping = list?.position() ?? navigation.scroll;
     select(id);
   }
 
@@ -653,6 +681,7 @@
         oplog.lost = null;
         if (p.commit) unhide(p.commit);
         selected = p.commit;
+        historyRestore = p.commit ? { id: p.commit, selection: p.file ?? null } : null;
         requestAnimationFrame(() => {
           if (current() && view === "history" && selected === p.commit) {
             if (scope.isActive()) list?.restorePosition(p.scroll, p.commit);
@@ -718,6 +747,7 @@
   /** Another repository starts a trail of its own, and what its screens kept is let go. */
   function forgetPlaces() {
     resetNavigationTrail(navigation);
+    openFiles.clear();
     placesMenu = null;
     kept.clear();
   }
@@ -854,6 +884,25 @@
   const found = $derived<Found | null>(
     searching && search.result ? { hits: hitMap, mode: search.parsed.mode, text: search.parsed.text, only: search.only } : null,
   );
+  const showInlineFiles = $derived(view === "history" && !expanded && filePaneMode() !== "diff");
+  const inGraph = (id: string) => rowsById.has(id) && (!focusIds || focusIds.has(id)) && (!found?.only || found.hits.has(id));
+  const activeCommit = $derived(selectedRow && !selectedRow.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair ? selectedRow : null);
+  const commitPanels = $derived.by(() => {
+    const panels = [...openFiles].flatMap((id) => {
+      const row = rowsById.get(id);
+      return row && !row.worktree ? [row] : [];
+    });
+    if (activeCommit && !openFiles.has(activeCommit.id)) panels.push(activeCommit);
+    return panels;
+  });
+
+  let listWasHidden = filePaneMode() === "diff";
+  $effect(() => {
+    const hidden = filePaneMode() === "diff";
+    if (!hidden && listWasHidden) untrack(() => { if (selected) openFiles.add(selected); });
+    listWasHidden = hidden;
+  });
+
   /** A search is on and the commit in the details panel is not one it found: it stays from
    *  before, which the panel says, so it isn't taken for a match. */
   const offSearch = $derived(
@@ -1132,7 +1181,7 @@
     if (showConflicts) return false;
     const files = view === "compare" || view === "stashes"
       ? document.querySelector("[data-comparison-files]:not([inert] *)")
-      : content?.querySelector("aside.panel [data-steps]");
+      : content?.querySelector(".history .inline-files.active [data-steps]") ?? content?.querySelector("aside.panel [data-steps]");
     const steps = stepperOf(files);
     if (steps) return steps(by, true);
     const tabs = [...(content?.querySelectorAll<HTMLElement>('aside.panel [role="tablist"] [role="tab"]') ?? [])];
@@ -1879,15 +1928,22 @@
     if (focusIds && !focusIds.has(id)) loader.focusOnly = false;
   }
 
-  function select(id: string) {
+  function select(id: string, reveal = true) {
     commitOnClean = false;
     unhide(id);
+    if (id !== selected) {
+      historyFile = null;
+      historyRestore = reveal ? { id, selection: id === WORKTREE_ID ? { overview: true } : null } : null;
+    }
     selected = id;
     second = null;
     submoduleSel = null;
     oplog.compare = null;
     oplog.lost = null;
-    if (rowsById.has(id)) return list?.reveal(id);
+    if (rowsById.has(id)) {
+      if (reveal) void tick().then(() => { if (selected === id) list?.reveal(id); });
+      return;
+    }
     ensureLoaded(id).then((ok) => ok && selected === id && requestAnimationFrame(() => list?.reveal(id)));
   }
 
@@ -1902,7 +1958,7 @@
     showDetails();
     if (await ensureLoaded(entry.id)) {
       oplog.lost = null;
-      if (leap && entry.id !== selected) navigation.jumping = true;
+      if (leap && entry.id !== selected) navigation.jumping = list?.position() ?? navigation.scroll;
       selected = entry.id;
       requestAnimationFrame(() => list?.reveal(entry.id));
     } else {
@@ -1955,8 +2011,10 @@
     const before = selected;
     if (id !== WORKTREE_ID) commitOnClean = false;
     const clean = id === WORKTREE_ID && commitOnClean;
-    if (!clean && id !== selected && view === "history" && !showConflicts) navigation.jumping = true;
+    if (!clean && id !== selected && view === "history" && !showConflicts) navigation.jumping = list?.position() ?? navigation.scroll;
     if (!clean) unhide(id);
+    if (id !== selected) historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
+    openFiles.add(id);
     selected = id;
     second = null;
     submoduleSel = null;
@@ -1972,7 +2030,10 @@
           confirm.say(missing, "warn");
         }
       });
-    if (view === "history" && !showConflicts) return list?.reveal(id);
+    if (view === "history" && !showConflicts) {
+      void tick().then(() => { if (selected === id) list?.reveal(id); });
+      return;
+    }
     view = "history";
     resolving = false;
     requestAnimationFrame(() => list?.reveal(id));
@@ -2012,23 +2073,37 @@
    *  the entry returns to the graph; controls inside the panel keep their usual Tab order. */
   function paneKeys(event: KeyboardEvent) {
     const target = event.target as HTMLElement;
-    const panel = content?.querySelector<HTMLElement>("aside.panel");
-    if (!panel || event.metaKey || event.ctrlKey || event.altKey) return;
+    const panel = content?.querySelector<HTMLElement>("aside.panel:not(.details-hidden)");
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const tab = target.closest<HTMLElement>('[role="tab"]');
     // Shift+Tab comes as ISO_Left_Tab on Linux, which names no key; its code is still Tab.
     const isTab = event.key === "Tab" || event.code === "Tab";
     if (isTab) {
+      const inline = content?.querySelector(".inline-files.active");
+      const inlineEntry = inline?.querySelector<HTMLElement>('input[aria-label="Filter files"]') ??
+        inline?.querySelector<HTMLElement>("button.folder-name, button.diff-list-file");
+      if (!event.shiftKey && target.matches('[role="tree"][aria-label="Commits"]') && inlineEntry) {
+        event.preventDefault();
+        keyFocus(inlineEntry);
+        return;
+      }
+      if (event.shiftKey && target === inlineEntry) {
+        event.preventDefault();
+        list?.focus();
+        return;
+      }
+      if (!panel) return;
       const files = panel.querySelector<HTMLElement>('[data-history-files] input[aria-label="Filter files"]');
       const open = files ?? panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? panel.querySelector<HTMLElement>("button:not([tabindex='-1']), input, textarea, [tabindex='0']");
       if (!open) return;
-      if (!event.shiftKey && target.closest(".history")) {
+      if (!event.shiftKey && target.closest(".history") && !target.closest(".inline-files")) {
         event.preventDefault();
         keyFocus(open);
-      } else if (event.shiftKey && (target === open || (!files && tab && panel.contains(tab)))) {
+      } else if (event.shiftKey && (target === open || (!files && tab && panel?.contains(tab)))) {
         event.preventDefault();
         list?.focus();
       }
-    } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && tab && panel.contains(tab)) {
+    } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && tab && panel?.contains(tab)) {
       const list = tab.closest('[role="tablist"]');
       const step = stepperOf(list);
       if (step) {
@@ -2602,18 +2677,29 @@
               </button>
               <GraphLegend {history} shown={graphHistory!} onShow={jump} />
             {/if}
+            {#if showInlineFiles}<FileListMode hasOpenLists={openFiles.size > 0} onCollapseAll={() => openFiles.clear()} />{/if}
             {#if detailsChrome.detailsHidden}
               <button class="bar-button" onclick={toggleDetails} aria-label="Show details" title={withKeys("Show Details", combo("details"))}>
                 <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
               </button>
             {/if}
           </div>
+          {#snippet inlineFiles(row: HistoryRow, viewport: HistoryFilesViewport)}
+            {#if row.worktree}
+              {@render worktreeFiles?.(viewport)}
+            {:else}
+              {@render commitFiles.get(row.id)?.(viewport)}
+            {/if}
+          {/snippet}
           {#key repo.path}
             <HistoryList
               bind:this={list}
               history={graphHistory!}
               {selected}
-              onSelect={select}
+              onSelect={(id) => { select(id); openFiles.add(id); }}
+              onToggle={toggleHistoryFiles}
+              expandedIds={openFiles}
+              files={showInlineFiles ? inlineFiles : undefined}
               onScroll={(position) => { if (scope.isActive()) navigation.scroll = position; }}
               menuFor={commitMenu}
               linkFor={(id) => api.commitLink(repo.path, id)}
@@ -2629,8 +2715,8 @@
             />
           {/key}
         </section>
-        {#if !detailsChrome.detailsHidden}
-        <aside class="panel" style:width={expanded ? null : `${shownPanelWidth}px`} aria-label="Commit details">
+        {#if !detailsChrome.detailsHidden || showInlineFiles}
+        <aside class="panel" class:details-hidden={detailsChrome.detailsHidden} style:width={expanded ? null : `${shownPanelWidth}px`} aria-label="Commit details">
           {#if !expanded}
             <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
           {/if}
@@ -2704,15 +2790,24 @@
                 onClear={() => (second = null)}
                 onOpenCompare={(from, to) => openCompare(from, to, "tips")}
               />
-            {:else if onChanges}
+            {/if}
+            {#if onChanges || openFiles.has(WORKTREE_ID)}
               <ChangesPanel
                 bind:this={changesPanel}
                 repo={repo.path}
-                row={selectedRow}
+                row={rowsById.get(WORKTREE_ID) ?? null}
                 branch={history.head.branch}
                 head={headRow}
                 lookup={(id) => rowsById.get(id)}
-                onSelect={jump}
+                onSelect={chainJump}
+                inHistory={showInlineFiles && inGraph(WORKTREE_ID)}
+                historyOpen={openFiles.has(WORKTREE_ID)}
+                showListMode={expanded}
+                showDetails={onChanges}
+                onActivate={() => activateHistoryFile(WORKTREE_ID)}
+                bind:filesInHistory={worktreeFiles}
+                restoreFile={onChanges && historyRestore?.id === WORKTREE_ID ? historyRestore : null}
+                onFileSelection={(selection) => { historyFile = { id: WORKTREE_ID, selection }; }}
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}
                 {version}
                 changes={history.changes}
@@ -2720,22 +2815,34 @@
                 showSummary={!showStatusLine}
                 onCounts={(reading, counts) => (worktreeCounts = { reading, counts })}
                 searchNote={panelLabel ? undefined : searchNote}
+                panelActions={panelLabel ? undefined : panelActions}
                 onChanged={(afterPaging) => afterPaging ? loader.refreshForSync() : refresh()}
                 operationInProgress={!!operation}
                 onResolve={operation ? () => (resolving = true) : undefined}
               />
-            {:else if selectedRow}
-              <CommitPanel row={selectedRow} childIds={childrenOf.get(selectedRow.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={jump} trunk={history.trunk} localTags={history.localTags} {version}
+            {/if}
+            {#each commitPanels as row (row.id)}
+              <CommitPanel {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} localTags={history.localTags} {version}
                 panelActions={panelLabel ? undefined : panelActions}
                 searchNote={panelLabel ? undefined : searchNote}
+                inHistory={showInlineFiles && inGraph(row.id)}
+                showListMode={expanded}
+                showDetails={activeCommit?.id === row.id}
+                onActivate={() => activateHistoryFile(row.id)}
+                bind:filesInHistory={() => commitFiles.get(row.id), (files) => {
+                  if (files) commitFiles.set(row.id, files);
+                  else commitFiles.delete(row.id);
+                }}
+                restoreFile={historyRestore?.id === row.id ? historyRestore : null}
+                onFileSelection={(id, selection) => { if (selected === id) historyFile = { id, selection }; }}
                 inHead={(id) => ancestors(history!, history!.head.commit).has(id)}
-                onSplit={!operation && headStack.has(selectedRow.id) && selectedRow.parents.length === 1 ? (path) => openSplit(selectedRow!, path) : null}
+                onSplit={!operation && headStack.has(row.id) && row.parents.length === 1 ? (path) => openSplit(row, path) : null}
                 onUnshallow={history.shallow && history.defaultRemote ? () => run(unshallowRequest(history!.defaultRemote!)) : null}
                 find={found?.mode === "code" ? found.text : null}
-                foundFiles={found?.hits.get(selectedRow.id) ?? []}
+                foundFiles={found?.hits.get(row.id) ?? []}
                 foundText={found?.text ?? null}
               />
-            {/if}
+            {/each}
           {/key}
           </div>
         </aside>
@@ -3234,6 +3341,8 @@
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent);
   }
+  .panel.details-hidden { display: none; }
+
   /* The details over the whole content: the graph steps aside, kept as it was. */
   .content.expanded .history {
     display: none;

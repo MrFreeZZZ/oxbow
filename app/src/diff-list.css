@@ -19,6 +19,7 @@
 .diff-list-file {
   gap: 8px;
   padding: 0 var(--space-2) 0 22px;
+  padding-inline-start: calc(22px + var(--tree-pad, 0px));
   text-align: left;
 }
 
@@ -83,4 +84,50 @@
 .diff-list-badge.red {
   background: var(--red-soft);
   color: var(--red);
+}
+
+/* History has one scroll container, and its file selection stays neutral. */
+.history-file-list {
+  --search-height: var(--history-file-row-height);
+  --history-file-indent: 8px;
+}
+
+.history-file-list .diff-list-group {
+  height: var(--history-file-row-height);
+}
+
+.history-file-list .diff-list-file {
+  gap: 6px;
+  padding-inline-start: calc(var(--history-file-indent) + var(--tree-pad, 0px));
+  font-weight: 400;
+}
+
+.history-file-list .diff-list-row[aria-current="true"],
+.history-file-list .diff-list-row:has(> [aria-current="true"]) {
+  background: var(--sel-idle);
+  box-shadow: none;
+}
+
+.history-file-list .diff-list-badge {
+  order: 10;
+  background: transparent;
+  margin-inline-start: auto;
+}
+
+.history-file-list .history-file-icon {
+  position: relative;
+}
+
+.history-file-list .history-file-guide {
+  position: relative;
+}
+
+.history-file-list .history-file-guide::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--history-guide-offset, 6px);
+  width: 1px;
+  background: var(--sep);
+  pointer-events: none;
 }

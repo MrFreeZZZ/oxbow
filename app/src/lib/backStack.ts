@@ -3,16 +3,19 @@
 
 import { compareLabel } from "./compareRefs.ts";
 import type { FileMode } from "./nav.svelte";
+import type { Shown } from "./changesView";
 import type { SeriesQuery } from "./series";
 import type { CompareMode } from "./types";
 import { wordsOf, type ForgeKind } from "./forge.ts";
 
-export type HistoryPosition = { id: string; offset: number };
+export type HistoryPosition = { id: string; offset: number; inside?: { key?: string; offset: number } };
+export type HistoryFileSelection = { path: string } | { shown: Shown | null; amend: string | null } | { overview: true };
+export type HistoryGap = { index: number; height: number };
 
 /** A screen and what was picked on it. */
 export type Place =
   /** History: the selected commit, and the first visible row and its offset when you left it. */
-  | { view: "history"; commit: string | null; scroll: HistoryPosition | null }
+  | { view: "history"; commit: string | null; scroll: HistoryPosition | null; file?: HistoryFileSelection | null }
   /** File History: the file, its history base, its selected commit, Changes or Blame, Blame's revision and a line followed. */
   | { view: "file"; path: string; base: string | null; commit: string | null; mode: FileMode; at: { rev: string; path: string } | null; line: number | null }
   | { view: "stashes"; stash: string | null }
@@ -99,36 +102,37 @@ export const canForward = (t: Trail) => t.at < t.places.length - 1;
 type NavigationTrail = {
   trail: Trail;
   scroll: HistoryPosition | null;
-  jumping: boolean;
+  /** The visible History position before a commit jump changes the graph. */
+  jumping: HistoryPosition | null | undefined;
   revision: number;
 };
 
 export function newNavigationTrail(): NavigationTrail {
-  return { trail: emptyTrail(), scroll: null, jumping: false, revision: 0 };
+  return { trail: emptyTrail(), scroll: null, jumping: undefined, revision: 0 };
 }
 
 export function resetNavigationTrail(state: NavigationTrail) {
   state.trail = emptyTrail();
   state.scroll = null;
-  state.jumping = false;
+  state.jumping = undefined;
   state.revision++;
 }
 
-function saveScroll(state: NavigationTrail): Trail {
-  return amend(state.trail, (place) => place.view === "history" ? { ...place, scroll: state.scroll } : place);
+function saveScroll(state: NavigationTrail, scroll = state.scroll): Trail {
+  return amend(state.trail, (place) => place.view === "history" ? { ...place, scroll } : place);
 }
 
 export function recordPlace(state: NavigationTrail, place: Place) {
-  const current = saveScroll(state);
+  const current = saveScroll(state, state.jumping);
   const before = current.places[current.at];
-  const next = visit(current, place.view === "history" ? { ...place, scroll: state.scroll } : place, state.jumping);
+  const next = visit(current, place.view === "history" ? { ...place, scroll: state.scroll } : place, state.jumping !== undefined);
   const changedScreen = !before || placeKey(before) !== placeKey(place);
   const changedCommit = before?.view === "history" && place.view === "history" && before.commit !== place.commit;
   if (next.at !== current.at || changedScreen || changedCommit) {
     state.revision++;
   }
   state.trail = next;
-  state.jumping = false;
+  state.jumping = undefined;
 }
 
 export function moveToPlace(
@@ -157,7 +161,7 @@ export function moveToPlace(
     if (!next) return;
     const place = next.places[next.at];
     state.trail = next;
-    state.jumping = false;
+    state.jumping = undefined;
     if (place.view === "history") state.scroll = place.scroll;
     graph.show(place, () => revision === state.revision);
   }
@@ -167,14 +171,46 @@ export function moveToPlace(
   else void loaded.then(finish, () => finish(false));
 }
 
-export function historyPosition(rows: readonly { id: string }[], top: number, rowHeight: number, padding: number): HistoryPosition | null {
-  const index = Math.max(0, Math.floor((top - padding) / rowHeight));
-  const row = rows[index];
-  return row ? { id: row.id, offset: padding + index * rowHeight - top } : null;
+export function historyRowTop(index: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = []): number {
+  let top = padding + index * rowHeight;
+  for (const gap of gaps) {
+    if (gap.index >= index) break;
+    top += gap.height;
+  }
+  return top;
 }
 
-export function historyScrollTop(position: HistoryPosition, index: number | undefined, rowHeight: number, padding: number): number | null {
-  return index === undefined ? null : Math.max(0, padding + index * rowHeight - Math.max(1 - rowHeight, position.offset));
+export function historyIndexAt(top: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = []): number {
+  let offset = top - padding;
+  for (const { index, height } of gaps) {
+    const end = (index + 1) * rowHeight;
+    if (offset < end) break;
+    if (offset < end + height) return index;
+    offset -= height;
+  }
+  return Math.max(0, Math.floor(offset / rowHeight));
+}
+
+export function historyPosition(rows: readonly { id: string }[], top: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], key?: { key: string; top: number }): HistoryPosition | null {
+  const index = historyIndexAt(top, rowHeight, padding, gaps);
+  const row = rows[index];
+  if (!row) return null;
+  const start = historyRowTop(index, rowHeight, padding, gaps);
+  if (top >= start + rowHeight && gaps.some((gap) => gap.index === index)) {
+    return { id: row.id, offset: key ? key.top - top : 0, inside: { key: key?.key, offset: top - start - rowHeight } };
+  }
+  return { id: row.id, offset: start - top };
+}
+
+export function historyScrollTop(position: HistoryPosition, index: number | undefined, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], keyTop?: number): number | null {
+  if (index === undefined) return null;
+  const top = historyRowTop(index, rowHeight, padding, gaps);
+  if (position.inside) {
+    const gap = gaps.find((gap) => gap.index === index);
+    if (!gap || gap.height <= 0) return top;
+    return keyTop !== undefined ? keyTop - position.offset : top + rowHeight + Math.min(position.inside.offset, gap.height - 1);
+  }
+  return Math.max(0, top - Math.max(1 - rowHeight, position.offset));
 }
 
 /** The places that led here, oldest first, for the path in the header: a run of places with the

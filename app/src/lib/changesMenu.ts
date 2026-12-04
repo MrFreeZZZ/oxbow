@@ -46,6 +46,18 @@ export function fileMenuAnchor(event: MouseEvent): { x: number; y: number; align
   return { x: box.right, y: box.bottom + 4, alignRight: true, fromButton: true };
 }
 
+/** WebKit leaves the keyboard context-menu gesture to the page. */
+export function openMenuWithKey(event: KeyboardEvent): boolean {
+  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return false;
+  const target = event.currentTarget as HTMLElement;
+  const box = target.getBoundingClientRect();
+  event.preventDefault();
+  target.dispatchEvent(new MouseEvent("contextmenu", {
+    bubbles: true, cancelable: true, clientX: box.left + 12, clientY: box.bottom,
+  }));
+  return true;
+}
+
 const revealLabel = navigator.platform.startsWith("Mac") ? "Reveal in Finder" : navigator.platform.startsWith("Win") ? "Show in Explorer" : "Open Containing Folder";
 
 /** Copy Path/Reference, as in JetBrains IDEs: the path from the disk's root, the name, or the

@@ -8,6 +8,7 @@
         kind: "item";
         label: string;
         icon: string;
+        checked?: boolean;
         danger?: boolean;
         keys?: string;
         detail?: string;
@@ -84,6 +85,7 @@
   // A context menu at the pointer, in the glass style of the design.
 
   const scope = useRepoScope();
+  const menuButton = 'button:is([role="menuitem"], [role="menuitemradio"]:not(.swatch))';
 
   let { x, y, label, entries, onClose, belowAnchor = false, alignRight = false, onBack, box = $bindable() }: {
     x: number; y: number; label: string; entries: MenuEntry[]; onClose: () => void; belowAnchor?: boolean; alignRight?: boolean;
@@ -118,7 +120,7 @@
     window.addEventListener("resize", position);
     const input = box.querySelector("input");
     if (input) input.select();
-    else box.querySelector<HTMLButtonElement>("button[role=menuitem]")?.focus();
+    else (box.querySelector<HTMLButtonElement>(`${menuButton}[aria-checked=true]`) ?? box.querySelector<HTMLButtonElement>(menuButton))?.focus();
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", position);
@@ -158,7 +160,7 @@
     if (entry?.kind !== "sub") return;
     if (sub?.item !== item) sub = { key: entry.id ?? index, item };
     if (focus) requestAnimationFrame(() => {
-      if (sub?.item === item) subBox?.querySelector<HTMLButtonElement>("button[role=menuitem]")?.focus();
+      if (sub?.item === item) subBox?.querySelector<HTMLButtonElement>(menuButton)?.focus();
     });
   }
 
@@ -180,11 +182,11 @@
 
   /** Take an item off its list; focus moves to the item that takes its place. */
   function remove(index: number, run: () => void) {
-    const items = [...(box?.querySelectorAll<HTMLButtonElement>("button[role=menuitem]") ?? [])];
+    const items = [...(box?.querySelectorAll<HTMLButtonElement>(menuButton) ?? [])];
     const at = items.findIndex((b) => b.dataset.index === String(index));
     run();
     requestAnimationFrame(() => {
-      const now = [...(box?.querySelectorAll<HTMLButtonElement>("button[role=menuitem]") ?? [])];
+      const now = [...(box?.querySelectorAll<HTMLButtonElement>(menuButton) ?? [])];
       now[Math.min(at, now.length - 1)]?.focus();
     });
   }
@@ -232,7 +234,7 @@
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       keyed = true;
-      const items = [...((inSub ? subBox : box)?.querySelectorAll<HTMLElement>("button[role=menuitem], .swatches, input") ?? [])];
+      const items = [...((inSub ? subBox : box)?.querySelectorAll<HTMLElement>(`${menuButton}, .swatches, input`) ?? [])];
       const at = focused ? items.indexOf(swatches ?? focused) : -1;
       const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
       const item = items[next];
@@ -315,7 +317,8 @@
       {@const drop = entry.remove}
       <div class="row" class:removable={drop}>
         <button
-          role="menuitem"
+          role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
+          aria-checked={entry.checked}
           data-index={i}
           class:danger={entry.danger}
           class:two={entry.detail}
@@ -544,7 +547,7 @@
   button:hover,
   button:focus-visible,
   button.open,
-  .row:hover > button[role="menuitem"] {
+  .row:hover > button:is([role="menuitem"], [role="menuitemradio"]) {
     background: var(--side-sel);
   }
   button.two {

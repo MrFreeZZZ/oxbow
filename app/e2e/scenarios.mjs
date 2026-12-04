@@ -57,6 +57,7 @@ const chooseConflictSides = (app) => app.js(async (page) => {
 /** Shows the changed file `name` in Changes. */
 const openChanged = (app, name) =>
   app.js(async (page, name) => {
+    await page.until(() => page.button("Changes")?.disabled === false, "working copy is ready");
     await page.click("Changes");
     (await page.until(() => page.all("button.name", name)[0], name)).click();
     await page.until(() => page.button("Stage Hunk"), "its diff");
@@ -172,24 +173,22 @@ export const SCENARIOS = [
       write(dir, "src/f1.txt", "working copy edit\n");
       const app = await ctx.start(dir);
       await app.js(async (page) => {
-        const select = async (label, panel) => {
-          const row = await page.until(() => page.all("[aria-label=Commits] [role=option]", label)[0], label);
+        const select = async (label, expanded) => {
+          const row = await page.until(() => page.all("[aria-label=Commits] [role=treeitem]", label)[0], label);
           row.click();
-          await page.until(() => document.querySelector(`aside.panel ${panel}`), `details for ${label}`);
+          await page.until(() => (row.getAttribute("aria-expanded") === "true") === expanded, `file list for ${label}`);
           await page.paint();
         };
-        const files = '[aria-label="Working copy"]';
-        const changed = '[aria-label="Changed files"]';
+        const files = '.history [aria-label="Working copy"]';
+        const summary = '[aria-label="Commit summary"]';
         const expectButton = (label) => {
           if (!page.button(label)) throw new Error(`Expected ${label} after switching panels`);
         };
-        await select("Uncommitted changes", files);
-        const summary = '[aria-label="Commit summary"]';
-        const expectCollapsed = () => {
-          expectButton("Commit…");
-          if (page.all(summary).length) throw new Error("Opening Uncommitted changes expanded the commit form");
-        };
-        expectCollapsed();
+        await select("Uncommitted changes", true);
+        expectButton("Commit…");
+        if (page.all(summary).length) throw new Error("Opening Uncommitted changes expanded the commit form");
+        await page.until(() => document.querySelector('.history [data-group=unstaged][data-path="src/f1.txt"]'), "loaded worktree list");
+        await page.paint();
         const list = page.all(files)[0].getBoundingClientRect();
         await page.click("Commit…");
         const form = page.all(summary)[0];
@@ -200,34 +199,470 @@ export const SCENARIOS = [
         if (resizedList.top !== list.top || resizedList.height !== list.height)
           throw new Error("Opening the commit form moved the file list");
         await page.click("Hide File List");
-        await select("Commit 1", changed);
+        await select("Commit 1", false);
         expectButton("Show File List");
-        if (!page.all("aside.panel .diff .gtitle").length) throw new Error("Commit diff should show All Changes");
+        await page.until(() => document.querySelector("aside.panel .diff .diff-section-heading .label")?.textContent === "All Changes", "All Changes in the right pane");
         await page.click("Show File List");
+        await page.until(() => page.all('.history [aria-label="Changed files"]').length, "inline commit files");
         await page.click("Hide File List");
-        await select("Uncommitted changes", files);
+        await select("Uncommitted changes", false);
         expectButton("Show File List");
-        expectCollapsed();
+        expectButton("Commit…");
         if (!page.all("aside.panel .all-diffs").length) throw new Error("Working copy should show grouped diffs");
         await page.click("Show File List");
         await page.click("Hide Diff");
-        await select("Commit 1", changed);
+        await select("Commit 1", false);
         expectButton("Show Diff");
-        await select("Uncommitted changes", files);
+        if (!page.all(files).length) throw new Error("Closing the commit hid the working-copy files");
+        await select("Uncommitted changes", false);
         expectButton("Show Diff");
-        expectCollapsed();
-        page.all("aside.panel .head button:not(:disabled)").at(-1).focus();
-      });
-      await app.keys("Tab");
-      await app.js(async (page) => {
-        if (document.activeElement !== page.button("Commit…"))
-          throw new Error("Tab should reach the commit form before the file list when the diff is hidden");
-      });
-      await app.keys("Tab");
-      await app.js(async (page) => {
-        if (document.activeElement !== page.all('aside.panel .files input[aria-label="Filter files"]')[0])
-          throw new Error("Tab should continue from Commit… to the file filter");
+        expectButton("Commit…");
         await page.click("Show Diff");
+      });
+    },
+  },
+  {
+    name: "history expands and virtualizes files through chain navigation and Back",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/inline-history`, 2);
+      for (let i = 0; i < 300; i++) write(dir, `src/file-${String(i).padStart(3, "0")}.ts`, `export const value = ${i};\n`);
+      write(dir, "README.md", "Root file\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Many files");
+      const file = "src/f1.txt";
+      write(dir, file, "staged edit\n");
+      git(dir, "add", file);
+      write(dir, file, "staged edit\nremaining edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const commit = (title) => page.all('[aria-label="Commits"] [role="treeitem"]', title)[0];
+        const opened = () => document.querySelectorAll(".history .inline-files");
+        const isOpen = (title) => commit(title)?.getAttribute("aria-expanded") === "true";
+        const active = (title) => commit(title)?.getAttribute("aria-selected") === "true";
+        const select = async (title) => {
+          (await page.until(() => commit(title), title)).click();
+          await page.until(() => isOpen(title) && active(title), `${title} expanded`);
+        };
+        const fileRows = () => document.querySelectorAll('.history [data-history-file-key]');
+        const files = () => document.querySelector('.history .inline-files.active [aria-label="Changed files"]');
+        const filter = () => document.querySelector('.history .inline-files.active input[aria-label="Filter files"]');
+        const scroll = document.querySelector('.history .viewport');
+        const setFilter = (value) => {
+          filter().value = value;
+          filter().dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const chain = async (kind) => {
+          const control = await page.until(() => [...document.querySelectorAll('aside .panel:not([hidden]) [aria-label="Commit chain"] .content:not(.current)')]
+            .find((block) => page.words(block).endsWith(kind))?.querySelector("button"), kind);
+          control.click();
+        };
+        await page.click("File list view");
+        await page.click("View as List");
+        await select("Many files");
+        await page.until(() => files()?.querySelector(".diff-list-file"), "loaded commit files");
+        if (files().querySelector(".diff-list-group")) throw new Error("The History file list still shows All Changes");
+        const summary = () => document.querySelector("aside.panel .diff-toolbar .diff-section-heading");
+        await page.until(() => summary()?.querySelector(".diff-count")?.textContent === "301" &&
+          summary().querySelector(".file-line-counts") && page.words(summary().querySelector(".file-line-counts")) === "+301 −0", "commit totals in the right diff");
+        if (fileRows().length >= 100 || scroll.scrollHeight < 7000) throw new Error("Files were not virtualized in History");
+        const assertSpacing = (elements, label) => {
+          const centers = elements.map((element) => {
+            const { top, height } = element.getBoundingClientRect();
+            return top + height / 2;
+          });
+          const intervals = centers.slice(1).map((center, i) => center - centers[i]);
+          if (intervals.some((interval) => Math.abs(interval - 24) > 0.5))
+            throw new Error(`${label}: expected 24 px between rows, got ${intervals.join(", ")}`);
+        };
+        const commitRows = files().querySelectorAll(".diff-list-file");
+        assertSpacing([filter().closest(".search-control"), commitRows[0], commitRows[1]], "commit files");
+        setFilter("file-150.ts");
+        const filtered = await page.until(() => page.all(".history button.diff-list-file", "file-150.ts")[0], "path filter");
+        filtered.click();
+        await page.until(() => document.querySelector(".history .diff-list-file[aria-current=true]"), "selected file");
+        if (filter().value !== "file-150.ts" || !document.querySelector(".history .diff-list-file[aria-current=true]"))
+          throw new Error("Opening a file lost its filter or selection");
+        setFilter("");
+        await page.until(() => scroll.scrollHeight > 7000, "unfiltered list height");
+        scroll.scrollTop = 3650;
+        await page.until(() => page.all(".history button.diff-list-file", "file-150.ts")[0], "the middle of the file list");
+        await page.paint();
+        const before = scroll.scrollTop;
+        if (before < 3000) throw new Error(`The scroll never reached the middle: ${before}`);
+        await chain("parent");
+        await page.until(() => opened().length === 2 && isOpen("Commit 2") && active("Commit 2"), "parent expanded");
+        const singleRow = await page.until(() => files()?.querySelector(".list .diff-list-file"), "the parent’s single file");
+        const listBottom = files().querySelector(".list").getBoundingClientRect().bottom;
+        if (Math.abs(listBottom - singleRow.getBoundingClientRect().bottom) > 0.5)
+          throw new Error("The single-file list reserves empty space below the file");
+        await page.click("Back to History");
+        await page.until(() => opened().length === 2 && isOpen("Many files") && active("Many files") &&
+          Math.abs(scroll.scrollTop - before) < 4 &&
+          page.all(".history .diff-list-file[aria-current=true]", "file-150.ts")[0], "Back restores the file and scroll");
+        await page.click("Forward to History");
+        await page.until(() => opened().length === 2 && isOpen("Commit 2") && active("Commit 2"), "Forward restores the parent");
+        scroll.scrollTop = 0;
+        await page.paint();
+        await chain("child");
+        await page.until(() => opened().length === 2 && isOpen("Many files") && active("Many files"), "child expanded");
+        await chain("Uncommitted changes");
+        await page.until(() => isOpen("Uncommitted changes") && active("Uncommitted changes") && opened().length === 3, "working copy expanded");
+        if (document.querySelector('.inline-files.active .folder-name'))
+          throw new Error("The inline working copy did not use List mode");
+        const unstaged = await page.until(() => document.querySelector('.history [data-group=unstaged][data-path="src/f1.txt"]'), "remaining part");
+        const staged = document.querySelector('.history [data-group=staged][data-path="src/f1.txt"]');
+        if (!staged) throw new Error("The staged side of the same path disappeared");
+        assertSpacing([filter().closest(".search-control"),
+          document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
+          document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups");
+        unstaged.querySelector(".name").click();
+        await page.until(() => unstaged.querySelector('.name[aria-current="true"]') &&
+          document.querySelector('aside .diff:not(.pane-hidden) [data-path="src/f1.txt"]'), "one working-copy file in diff");
+        commit("Uncommitted changes").click();
+        await page.until(() => document.querySelector('aside .all-diffs [aria-label="Unstaged changes"]') &&
+          document.querySelector('aside .all-diffs [aria-label="Staged changes"]'), "worktree click restores the overall diff");
+        if (!document.querySelector('.history .inline-files [aria-label="Working copy"]') || document.querySelector(".history .name[aria-current=true]"))
+          throw new Error("The first worktree click should clear the file selection and keep the list open");
+        commit("Uncommitted changes").click();
+        await page.until(() => !document.querySelector('.history .inline-files [aria-label="Working copy"]'), "the second worktree click closes the list");
+        await select("Uncommitted changes");
+        await page.until(() => document.querySelector('.history [data-group=unstaged][data-path="src/f1.txt"]'), "working copy list reopened");
+        if (document.querySelector(".history .name[aria-current=true]")) throw new Error("The worktree click left a file selected");
+        document.querySelector('.history [data-group=unstaged][data-path="src/f1.txt"]').querySelector('[role="checkbox"]').click();
+        await page.paint();
+        if (document.querySelector('.history [data-group=staged][data-path="src/f1.txt"] [role="checkbox"]').getAttribute("aria-checked") === "true")
+          throw new Error("Selecting the unstaged side changed the staged side");
+        await page.click("Commit…");
+        await page.until(() => document.querySelector('[aria-label="Staged changes"]') &&
+          document.querySelector('.diff-section:has([aria-label="Staged changes"]) .file-toggle[aria-expanded=true]') &&
+          document.querySelector('.diff-section:has([aria-label="Unstaged changes"]) .file-toggle[aria-expanded=false]'), "staged review");
+        if (document.activeElement?.getAttribute("aria-label") !== "Commit summary") throw new Error("Commit lost Summary focus");
+        commit("Uncommitted changes").click();
+        await page.until(() => !document.querySelector('.history .inline-files [aria-label="Working copy"]'), "second click collapses");
+        await chain("parent");
+        await page.until(() => opened().length === 2 && isOpen("Many files") && active("Many files"), "parent of the working copy");
+        (await page.until(() => page.all(".history button.diff-list-file", "README.md")[0], "README file")).click();
+        await page.until(() => document.querySelector("aside.panel .diff-toolbar .caption")?.textContent.includes("File 1 of 301"), "single-file diff");
+        commit("Many files").click();
+        await page.until(() => summary()?.querySelector(".label")?.textContent === "All Changes", "commit click restores the overall diff");
+        if (!files() || files().querySelector(".diff-list-file[aria-current=true]"))
+          throw new Error("The first commit click should clear the file selection and keep the list open");
+        commit("Many files").click();
+        await page.until(() => !files(), "the second commit click closes the list");
+      });
+      const restarted = await ctx.start(dir);
+      await restarted.js(async (page) => {
+        page.all('[role="treeitem"]', "Many files")[0].click();
+        await page.until(() => page.all(".history button.diff-list-file", "README.md")[0], "flat file list after restart");
+        await page.click("File list view");
+        if (page.button("View as List")?.getAttribute("aria-checked") !== "true") throw new Error("Restart did not preserve List mode");
+      });
+      assert.match(git(dir, "diff", "--cached"), /staged edit/);
+      assert.match(git(dir, "diff"), /remaining edit/);
+    },
+  },
+  {
+    name: "history keeps lists open when selecting other entries and their files",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/independent-history`, 2);
+      write(dir, "src/f1.txt", "Working edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const row = (title) => page.all('.history [role="treeitem"]', title)[0];
+        const block = (title) => document.getElementById(row(title)?.getAttribute("aria-controls"));
+        const files = (title) => block(title)?.querySelector("button.diff-list-file");
+        const selected = (title) => row(title)?.getAttribute("aria-selected") === "true";
+        const worktree = "Uncommitted changes";
+        const copyFile = () => block(worktree)?.querySelector('[data-path="src/f1.txt"] .name');
+        (await page.until(() => row("Commit 2"), "commit loaded")).click();
+        await page.until(() => files("Commit 2"), "first list");
+        row("Commit 1").click();
+        await page.until(() => files("Commit 1") && files("Commit 2"), "both commit lists");
+        row(worktree).click();
+        await page.until(() => copyFile() && files("Commit 1") && files("Commit 2"), "both commits and working copy");
+        files("Commit 2").click();
+        await page.until(() => selected("Commit 2") && files("Commit 2")?.matches('[aria-current=true]') &&
+          document.querySelector("aside .diff-toolbar .caption"), "a file activates its previously opened commit");
+        copyFile().click();
+        await page.until(() => selected(worktree) && copyFile()?.matches('[aria-current=true]') &&
+          document.querySelector('aside .diff:not(.pane-hidden) [data-path="src/f1.txt"]'), "a file activates its previously opened working copy");
+        if (files("Commit 2").matches('[aria-current=true]')) throw new Error("The inactive commit still highlights its file");
+        row(worktree).click();
+        await page.until(() => copyFile() && !copyFile().matches('[aria-current=true]') && document.querySelector("aside .all-diffs"), "first click restores overview and leaves the list open");
+        row(worktree).click();
+        await page.until(() => !block(worktree) && files("Commit 1") && files("Commit 2"), "second click closes only the working copy");
+        files("Commit 2").click();
+        const changes = await page.until(() => [...document.querySelectorAll('aside [aria-label="Commit chain"] .content:not(.current)')]
+          .find((item) => page.words(item).endsWith(worktree))?.querySelector("button"), "working-copy link");
+        changes.click();
+        await page.until(() => selected(worktree) && copyFile(), "chain opens the working copy");
+        row(worktree).click();
+        await page.until(() => !block(worktree), "close the working copy after following the chain");
+        await page.click("Back to History");
+        await page.until(() => selected("Commit 2") && files("Commit 2")?.matches('[aria-current=true]'), "Back restores the selected commit file");
+        if (block(worktree)) throw new Error("Back reopened a list the user closed");
+        row("Commit 1").click();
+        await page.until(() => !block("Commit 1") && files("Commit 2"), "explicit click closes just the named commit");
+      });
+    },
+  },
+  {
+    name: "history switches lists and nested trees together",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/tree-history`, 1);
+      for (const file of ["app/src/lib/alpha.ts", "app/src/lib/beta.ts", "app/src/workers/nested/run.ts", "app/src/readme.md", "README.md"]) {
+        write(dir, file, "initial content\n");
+      }
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Nested files");
+      write(dir, "app/src/lib/alpha.ts", "staged edit\n");
+      write(dir, "app/src/lib/beta.ts", "second staged edit\n");
+      write(dir, "README.md", "root staged edit\n");
+      git(dir, "add", "app/src/lib", "README.md");
+      write(dir, "app/src/lib/alpha.ts", "staged edit\nunstaged edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const row = (title) => page.all('.history [role="treeitem"]', title)[0];
+        const block = (title) => document.getElementById(row(title)?.getAttribute("aria-controls"));
+        const folder = (scope, path) => scope?.querySelector(`button.folder-name[title="${path}"]`);
+        const commit = "Nested files";
+        const worktree = "Uncommitted changes";
+        const path = "app/src/lib/alpha.ts";
+        const file = () => block(commit)?.querySelector(`button.diff-list-file[title="${path}"]`);
+        const modeButton = () => document.querySelector('.history .columns button[aria-label="File list view"]');
+        const chooseMode = async (name) => {
+          (await page.until(modeButton, "the graph's file list menu")).click();
+          await page.click(`View as ${name}`);
+        };
+        (await page.until(() => row(commit), commit)).click();
+        (await page.until(file, path)).click();
+        row(worktree).click();
+        const changes = () => block(worktree);
+        const group = (name) => changes()?.querySelector(`.group[data-drop="${name}"]`);
+        await chooseMode("Tree");
+        await page.until(() => folder(block(commit), "app/src/workers/nested") &&
+          folder(group("unstaged"), "app/src/lib") && folder(group("staged"), "app/src/lib"), "nested trees in all open lists");
+        if (document.querySelectorAll('.history button[aria-label="File list view"]').length !== 1 ||
+          !modeButton().previousElementSibling?.querySelector('[aria-label="How to read the graph"]'))
+          throw new Error("The shared menu is not beside the graph help button");
+        if (!folder(block(commit), "app/src/workers/nested").textContent.includes("workers / nested"))
+          throw new Error("A chain of single-child folders was not joined");
+        if (file().textContent.includes("app/src/lib/")) throw new Error("The filename repeats its path in Tree mode");
+        const staged = folder(group("staged"), "app/src/lib");
+        const unstaged = folder(group("unstaged"), "app/src/lib");
+        for (const [parent, leaf] of [
+          [folder(block(commit), "app/src/lib"), file()],
+          [staged, group("staged").querySelector(`[data-path="${path}"]`)],
+        ]) {
+          const left = (row, selector) => row.querySelector(selector).getBoundingClientRect().left;
+          if (left(leaf, ".history-file-icon") - left(parent, ".history-folder-icon") !== 8 ||
+              left(leaf, ".path-name") - left(parent, ".history-folder-icon + span") !== 8)
+            throw new Error("The file icon and name should start one tree level after the folder");
+        }
+        const rowGuides = (element) => [...element.closest(".tree-row").querySelector(".guides").children];
+        unstaged.click();
+        await page.until(() => unstaged.getAttribute("aria-expanded") === "false" &&
+          group("staged").querySelector(`[data-path="${path}"]`) &&
+          !group("unstaged").querySelector(`[data-path="${path}"]`), "folders fold independently");
+        if (rowGuides(unstaged).length !== 1) throw new Error("A closed folder draws its own guide");
+        unstaged.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+        await page.until(() => group("unstaged").querySelector(`[data-path="${path}"]`), "ArrowRight opens the folder");
+        const guides = staged.closest(".tree-row").querySelector(".guides");
+        staged.focus();
+        await page.until(() => Number(getComputedStyle(guides).opacity) > 0.9, "focused tree reveals indent guides");
+        const mid = (element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.left + rect.width / 2;
+        };
+        for (const [scope, dirs, leaf] of [
+          [block(commit), ["app", "app/src", "app/src/lib"], file()],
+          [group("staged"), ["app", "app/src/lib"], group("staged").querySelector(`[data-path="${path}"]`)],
+        ]) {
+          const lines = rowGuides(leaf);
+          if (lines.length !== dirs.length) throw new Error("A guide should appear for each ancestor folder");
+          dirs.forEach((dir, index) => {
+            const heading = folder(scope, dir);
+            const arrow = heading.querySelector(".chevron");
+            const stem = rowGuides(heading).at(-1);
+            if (mid(lines[index]) !== mid(arrow) || mid(stem) !== mid(arrow) ||
+                stem.getBoundingClientRect().top <= arrow.getBoundingClientRect().top + arrow.getBoundingClientRect().height / 2)
+              throw new Error("An indent guide does not continue below its centered folder arrow");
+          });
+        }
+        const box = staged.parentElement.querySelector('[role="checkbox"]');
+        group("staged").querySelector(`[data-path="${path}"] [role="checkbox"]`).click();
+        await page.until(() => box.getAttribute("aria-checked") === "mixed", "mixed checkbox for the staged folder");
+        box.click();
+        await page.until(() => box.getAttribute("aria-checked") === "true", "folder checkbox selects all its files");
+        if (group("unstaged").querySelector(`[data-path="${path}"] [role="checkbox"]`).getAttribute("aria-checked") !== "false")
+          throw new Error("Folder selection crossed groups");
+        file().click();
+        await page.until(() => file().matches("[aria-current=true]") && document.querySelector('aside .diff [data-path="app/src/lib/alpha.ts"]'), "Tree file opens its diff");
+        await chooseMode("List");
+        await page.until(() => file()?.matches("[aria-current=true]") && file().textContent.includes("app/src/lib/") &&
+          !changes().querySelector(".folder-name"), "List restores paths and preserves the selected diff");
+        await chooseMode("Tree");
+        await page.click("File list view");
+        const actions = document.querySelectorAll('[role=menu][aria-label="File list view"] button');
+        if (actions.length !== 3 || page.words(actions[0]) !== "Collapse All" ||
+          !actions[0].parentElement.nextElementSibling?.matches(".sep"))
+          throw new Error("Collapse All must be the first item, followed by a separator");
+        await page.click("Collapse All");
+        await page.until(() => !document.querySelector(".history .inline-files") &&
+          document.querySelector('aside .diff [data-path="app/src/lib/alpha.ts"]'), "Collapse All leaves the selected diff open");
+        await page.click("File list view");
+        if (page.button("Collapse All")?.getAttribute("aria-disabled") !== "true" ||
+          page.button("View as Tree")?.getAttribute("aria-checked") !== "true")
+          throw new Error("Collapse All should keep the selected mode and become unavailable");
+      });
+      const restarted = await ctx.start(dir);
+      await restarted.js(async (page) => {
+        (await page.until(() => page.all('.history [role="treeitem"]', "Nested files")[0], "commit after restart")).click();
+        await page.until(() => document.querySelector('.inline-files.active button.folder-name[title="app/src/lib"]'), "Tree preference restored");
+        await page.click("File list view");
+        const selected = await page.until(() => page.button("View as Tree"), "Tree choice");
+        if (selected.getAttribute("aria-checked") !== "true" || document.activeElement !== selected)
+          throw new Error("The menu did not mark and focus the active choice");
+        selected.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        (await page.until(() => page.all('.history [role="treeitem"]', "Uncommitted changes")[0], "working copy")).click();
+        const folder = await page.until(() => document.querySelector('.group[data-drop="staged"] button.folder-name[title="app/src/lib"]'), "staged folder menu");
+        const box = folder.getBoundingClientRect();
+        folder.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 12, clientY: box.bottom }));
+        await page.click("Unstage 2 Files");
+        await page.until(() => !document.querySelector('.group[data-drop="staged"] button.folder-name[title="app/src/lib"]') &&
+          document.querySelector('.group[data-drop="staged"] [data-path="README.md"]'), "only the requested folder was unstaged");
+      });
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), "README.md");
+      assert.match(git(dir, "diff"), /unstaged edit/);
+    },
+  },
+  {
+    name: "history reviews all working copy groups and line totals",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/worktree-overview`, 1);
+      const tracked = "src/f1.txt";
+      const first = read(dir, tracked).replace("file 1 1\n", "staged edit\n");
+      write(dir, tracked, first);
+      git(dir, "add", tracked);
+      write(dir, tracked, first.replace("file 1 2\n", "unstaged edit\n"));
+      write(dir, "tests/new.txt", "first\nsecond\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const row = await page.until(() => page.all('.history [role="treeitem"]', "Uncommitted changes")[0], "working copy");
+        const block = () => document.querySelector(".history .inline-files.active");
+        const group = (name) => block()?.querySelector(`.ghead[data-group="${name}"]`)?.closest(".group");
+        const file = (name, path) => group(name)?.querySelector(`[data-path="${path}"]`);
+        const heading = (name) => group(name)?.querySelector(".gname");
+        const totals = () => document.querySelector("aside .all-changes .file-line-counts");
+        row.click();
+        await page.until(() => file("unstaged", "src/f1.txt") && file("staged", "src/f1.txt") && file("untracked", "tests/new.txt"), "all nonempty groups start expanded");
+        await page.until(() => totals() && page.words(totals()) === "+4 −2", "overall totals include staged, unstaged and untracked lines");
+        heading("untracked").click();
+        await page.until(() => heading("untracked")?.matches('[aria-current=true]') && !totals(), "selected group diff");
+        row.click();
+        await page.until(() => file("untracked", "tests/new.txt") && !heading("untracked").matches('[aria-current=true]') && totals(), "first click clears the group selection");
+        group("unstaged").querySelector("button.chev").click();
+        await page.until(() => !file("unstaged", "src/f1.txt"), "manual fold");
+        row.click();
+        await page.until(() => !block(), "second click closes the working-copy list");
+        row.click();
+        await page.until(() => file("unstaged", "src/f1.txt") && file("untracked", "tests/new.txt"), "reopening the list expands the groups again");
+        for (const mode of ["List", "Tree"]) {
+          await page.click("File list view");
+          await page.click(`View as ${mode}`);
+          await page.paint();
+          if (mode === "List") {
+            const icon = file("untracked", "tests/new.txt").querySelector(".history-file-icon");
+            if (icon.getBoundingClientRect().left !== row.querySelector(".summary").getBoundingClientRect().left)
+              throw new Error("The working copy file icon does not align with its title");
+          }
+          for (const row of [group("untracked").querySelector(".ghead"), file("untracked", "tests/new.txt"), ...(mode === "Tree" ? [group("untracked").querySelector(".folder-row")] : [])]) {
+            const box = row.querySelector('[role="checkbox"]').getBoundingClientRect();
+            if (row.getBoundingClientRect().right - box.right > 20) throw new Error(`The ${mode} checkbox is not at the trailing edge`);
+          }
+        }
+        const folder = (name, id) => {
+          const img = group(name).querySelector(`[data-folder-icon="${id}"] img`);
+          return img?.complete && img.naturalWidth > 0;
+        };
+        await page.until(() => folder("unstaged", "folder-src-open") && folder("untracked", "folder-test-open"), "Material open folder icons");
+        group("untracked").querySelector("button.folder-name").click();
+        await page.until(() => folder("untracked", "folder-test"), "Material closed folder icon");
+        group("untracked").querySelector("button.folder-name").click();
+        const filter = block().querySelector('input[aria-label="Filter files"]');
+        filter.value = "tests/";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => totals() && page.words(totals()) === "+2 −0", "filtered totals follow the visible changes");
+      });
+      assert.match(git(dir, "diff", "--cached"), /staged edit/);
+      assert.match(git(dir, "diff"), /unstaged edit/);
+    },
+  },
+  {
+    name: "history shows the commit file filter at five files",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/commit-filter`, 1);
+      git(dir, "mv", "src/f1.txt", "src/4-path-1.txt");
+      for (const [count, summary] of [[4, "Four paths"], [5, "Five paths"]]) {
+        if (count === 5) git(dir, "mv", "src/4-path-1.txt", "src/5-path-1.txt");
+        for (let i = 2; i <= count; i++) write(dir, `src/${count}-path-${i}.txt`, `Path ${i} of ${count}\n`);
+        git(dir, "add", "-A");
+        git(dir, "commit", "-qm", summary);
+      }
+      write(dir, "src/5-path-1.txt", "Working edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const inline = ".history .inline-files.active";
+        const field = 'input[aria-label="Filter files"]';
+        const rows = () => document.querySelectorAll(`${inline} .diff-list-file`);
+        const select = async (label) => {
+          (await page.until(() => page.all('[aria-label="Commits"] [role=treeitem]', label)[0], label)).click();
+        };
+        await select("Commit 1");
+        await page.click("File list view");
+        await page.click("View as List");
+        await page.until(() => rows().length === 1, "one file");
+        const title = page.all('[aria-label="Commits"] [role=treeitem]', "Commit 1")[0].querySelector(".summary");
+        const icon = rows()[0].querySelector(".history-file-icon");
+        if (icon.getBoundingClientRect().left !== title.getBoundingClientRect().left)
+          throw new Error("The commit file icon does not align with its title");
+        await page.until(() => icon.querySelector("img")?.naturalWidth > 0, "Material file icon");
+        if (document.querySelector(`${inline} ${field}`)) throw new Error("A single file showed a filter");
+        await select("Four paths");
+        await page.until(() => rows().length === 4 && rows()[0].title.includes("4-path"), "four files");
+        const renamed = await page.until(() => [...rows()].find((row) =>
+          row.title === "src/f1.txt → src/4-path-1.txt" && row.querySelector(".file-line-counts")), "rename paths and counts");
+        if (renamed.querySelector(".diff-list-badge")?.textContent !== "R") throw new Error("Rename marker is missing");
+        if (page.words(renamed).includes("Renamed")) throw new Error("Duplicate Renamed label in History");
+        if (document.querySelector(`${inline} ${field}`)) throw new Error("Four files showed a filter");
+        const graph = document.querySelector('[aria-label="Commits"][role="tree"]');
+        graph.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        if (document.activeElement !== rows()[0]) throw new Error("Tab skipped the files when the filter was hidden");
+
+        await select("Five paths");
+        await page.until(() => rows().length === 5 && rows()[0].title.includes("5-path"), "five files");
+        const filter = await page.until(() => document.querySelector(`${inline} ${field}`), "filter for five files");
+        filter.value = "src/4-path-1.txt";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => rows().length === 1 && rows()[0].title.includes("5-path-1"), "filter matches the old rename path");
+        filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => rows().length === 5 && !filter.value, "Escape clears the filter");
+        filter.value = "no matching path";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => !rows().length && filter.isConnected, "filter retained with zero matches");
+
+        await select("Four paths");
+        await page.until(() => !document.querySelector(inline), "click closes only the open four-file list");
+        await select("Four paths");
+        await page.until(() => rows().length === 4 && rows()[0].title.includes("4-path"), "all four files after a filtered commit");
+        await page.click("Hide File List");
+        if (document.querySelector(`aside.panel .head ${field}`)) throw new Error("Four files showed a filter in the diff header");
+
+        await select("Five paths");
+        await page.until(() => document.querySelector(`aside.panel .head ${field}`), "filter in the diff header for five files");
+        await page.click("Show File List");
+        await select("Uncommitted changes");
+        await page.until(() => document.querySelector(`${inline} [aria-label="Working copy"] ${field}`), "the working copy still has its filter");
       });
     },
   },
@@ -246,7 +681,7 @@ export const SCENARIOS = [
         const select = async (path) => {
           const tab = await page.until(() => page.all("[data-tab-id]").find(el => el.title === path), path);
           tab.click();
-          await page.until(() => tab.getAttribute("aria-current") === "true", `${path} selected`);
+          await page.until(() => page.all("[data-tab-id][aria-current=true]").some(el => el.title === path), `${path} selected`);
           await page.paint();
         };
         await select(b);
@@ -406,7 +841,7 @@ export const SCENARIOS = [
     async run(ctx) {
       const app = await ctx.start(repo(`${ctx.dir}/r`, 5));
       const first = await app.js(async (page) => {
-        const row = page.all("[aria-label=Commits] [role=option]", "Commit 4")[0];
+        const row = page.all("[aria-label=Commits] [role=treeitem]", "Commit 4")[0];
         return page.timed(() => row.click(), () => document.body.innerText.includes("file 4 1"));
       });
       await app.keys("ArrowDown", "ArrowDown");
@@ -435,7 +870,7 @@ export const SCENARIOS = [
       git(r, "switch", "main");
       const app = await ctx.start(r);
       await app.js(async (page) => {
-        const commit = (name) => page.all('[aria-label="Commits"] [role="option"]', name)[0];
+        const commit = (name) => page.all('[aria-label="Commits"] [role="treeitem"]', name)[0];
         commit("Base commit").click();
         const row = commit("Commit 4");
         const box = row.getBoundingClientRect();
@@ -480,7 +915,7 @@ export const SCENARIOS = [
       git(r, "switch", "main");
       const app = await ctx.start(r);
       await app.js(async (page) => {
-        const row = await page.until(() => page.all('[aria-label="Commits"] [role="option"]', "Old feature tip")[0]);
+        const row = await page.until(() => page.all('[aria-label="Commits"] [role="treeitem"]', "Old feature tip")[0]);
         const box = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 8 }));
         await page.click("Compare");
@@ -504,7 +939,7 @@ export const SCENARIOS = [
     async run(ctx) {
       const app = await ctx.start(repo(`${ctx.dir}/r`, 3));
       await app.js(async (page) => {
-        const commit = (name) => page.all("[aria-label=Commits] [role=option]", name)[0];
+        const commit = (name) => page.all("[aria-label=Commits] [role=treeitem]", name)[0];
         (await page.until(() => commit("Commit 3"), "Commit 3")).click();
         commit("Commit 1").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
         (await page.until(() => document.querySelector("aside.panel .diff-list-group .group-title")?.closest("button"), "comparison All Changes")).click();
@@ -712,7 +1147,7 @@ export const SCENARIOS = [
       const handles = await eventually(async () => (await app.windows()).length === 2 && (await app.windows()), "a second window");
       const other = (await handles).find((h) => h !== first);
       await app.switchTo(other);
-      await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=option]").length, "the worktree's history"));
+      await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=treeitem]").length, "the worktree's history"));
       write(side, "side.txt", "made in the worktree\n");
       git(side, "add", "-A");
       git(side, "commit", "-q", "-m", "Commit in the worktree");
@@ -739,7 +1174,7 @@ export const SCENARIOS = [
       const said = await screen(app);
       assert.match(said, /The branch side and its commits are safe in r/);
       await app.js(async (page) => page.button("Open Main Folder")?.click());
-      await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=option]").length && page.words(document.body).includes("Commit 2"), "the main folder's history"));
+      await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=treeitem]").length && page.words(document.body).includes("Commit 2"), "the main folder's history"));
       return git(main, "worktree", "list").includes("prunable") ? "git marks it prunable" : "";
     },
   },
@@ -862,7 +1297,7 @@ export const SCENARIOS = [
       assert.deepEqual(trusted(), [r]);
 
       const openSafety = async () => {
-        await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=option]").length, "the history"));
+        await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=treeitem]").length, "the history"));
         const main = await app.window();
         await click("Settings");
         const handles = await eventually(async () => (await app.windows()).length === 2 && (await app.windows()), "the Settings window");
@@ -887,7 +1322,7 @@ export const SCENARIOS = [
       app = await ctx.start();
       await shows(app, "Trust and Open");
       await click("Trust and Open");
-      await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=option]").length, "the history"));
+      await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=treeitem]").length, "the history"));
       assert.deepEqual(trusted(), [r]);
     },
   },
@@ -957,7 +1392,7 @@ export const SCENARIOS = [
     async run(ctx) {
       const r = repo(`${ctx.dir}/r`, 3);
       const app = await ctx.start(r);
-      await app.tap((page) => page.all("[aria-label=Commits] [role=option]", "Commit 2")[0]);
+      await app.tap((page) => page.all("[aria-label=Commits] [role=treeitem]", "Commit 2")[0]);
       const before = await app.js(async (page) => page.focused());
       await app.keys("Ctrl+Shift+p");
       await app.js((page) => page.until(() => page.all("[aria-label='Command Palette']").length && document.activeElement?.tagName === "INPUT", "the palette, focused"));
@@ -1013,7 +1448,7 @@ export const SCENARIOS = [
       git(r, "commit", "-q", "-am", "Spell five");
       const app = await ctx.start(r);
       await app.js(async (page) => {
-        page.all("[aria-label=Commits] [role=option]", "Spell five")[0].click();
+        page.all("[aria-label=Commits] [role=treeitem]", "Spell five")[0].click();
         const file = await page.until(() => page.all(".files .file", "f1.txt")[0], "the commit's file");
         const box = file.getBoundingClientRect();
         file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 20, clientY: box.top + 8 }));
@@ -1127,7 +1562,10 @@ export const SCENARIOS = [
         await page.until(() => page.all(".gtitle", "Fix").length, "the list");
         // f2.txt's second change goes to Fix too.
         page.all('.file[data-group="unstaged"] button.name', "f2.txt")[0].click();
-        const chips = await page.until(() => (page.all(".hunk .chip").length === 2 ? page.all(".hunk .chip") : null), "two hunks");
+        const chips = await page.until(() => {
+          const ready = page.all(".hunk .chip:not(:disabled)");
+          return ready.length === 2 ? ready : null;
+        }, "two editable hunks");
         chips[1].click();
         (await page.until(() => page.all("[role=menu] [role=menuitem]").find((b) => page.words(b) === "Fix"), "Fix in the menu")).click();
         await page.until(() => page.all(".note.partial", "1 of 2").length === 2, "f2.txt in both lists");

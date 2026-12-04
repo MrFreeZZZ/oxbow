@@ -5,16 +5,19 @@
   import { BIG_FILE, bytes } from "./unusual";
   import { changeBadge as badge, keysTo } from "./changesList";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
+  import HistoryIcon from "./HistoryIcon.svelte";
   import PathName from "./PathName.svelte";
+  import { listView } from "./listView.svelte";
 
   import type { ChangesFileEvents } from "./changesList";
 
-  let { file, group, nested, on, open, moving, dragging, counted,
-    partialTitle, share, modClick, events }: {
-    file: FileChange; group: ListKey | "conflicted"; nested: boolean;
+  let { file, group, on, open, moving, dragging, counted,
+    partialTitle, share, modClick, inline = false, strong = false, events }: {
+    file: FileChange; group: ListKey | "conflicted";
     on: boolean; open: boolean; moving: boolean; dragging: boolean;
     counted: FileChange | null; partialTitle: string | null;
     share: { runs: number; total: number; title: string } | null; modClick: string;
+    inline?: boolean; strong?: boolean;
     events: ChangesFileEvents;
   } = $props();
   const b = $derived(badge[file.status]);
@@ -25,7 +28,6 @@
 <div
   class="file diff-list-row diff-list-file"
   class:open
-  class:nested
   class:bin={unstaged}
   class:moving={moving}
   class:ticked={on && !open}
@@ -47,8 +49,9 @@
     aria-current={open ? "true" : undefined}
     title={dragging ? undefined : `${file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}${group === "conflicted" ? "" : ` · ${modClick} to select, Shift-click to select a range, drag to ${group === "staged" ? "unstage" : "stage"}`}`}
   >
+    {#if inline || listView.tree}<HistoryIcon path={file.path} />{/if}
     <span class="diff-list-badge {b.tone}" title={b.title}>{b.text}</span>
-    <PathName path={file.path} folders={!nested} />
+    <PathName path={file.path} nameFirst={inline} {strong} folders={!listView.tree} />
     {#if share}
       <span class="note partial" title={share.title}>
         <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path class="fill" d="M8 2.5a5.5 5.5 0 0 0 0 11z" /></svg>{share.runs} of {share.total}

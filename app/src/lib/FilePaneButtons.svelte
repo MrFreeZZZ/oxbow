@@ -3,7 +3,7 @@
   import { filePaneMode, prefs } from "./prefs.svelte";
   import FileFilter from "./FileFilter.svelte";
 
-  let { filter = $bindable(), color }: { filter: string; color: number } = $props();
+  let { filter = $bindable(), color, showFilter = true }: { filter: string; color: number; showFilter?: boolean } = $props();
 
   const mode = $derived.by(filePaneMode);
   const files = $derived(mode !== "diff");
@@ -18,7 +18,7 @@
   }
 </script>
 
-{#if !files}
+{#if !files && showFilter}
   <div class="filter"><FileFilter bind:value={filter} {color} /></div>
 {/if}
 <button type="button" aria-label={filesLabel} title={filesLabel} aria-expanded={files} onclick={() => toggle("files")}>
