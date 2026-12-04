@@ -63,6 +63,70 @@ const openChanged = (app, name) =>
   }, name);
 
 export const SCENARIOS = [
+  ...["wide", "split"].map((layout) => ({
+    name: `last Stage leaves a collapsed working diff in ${layout} layout`,
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/stage-fold`, 2);
+      const first = "src/f1.txt";
+      const last = "src/f2.txt";
+      const indexed = "An edit already in the index\n";
+      if (layout === "wide") {
+        write(dir, first, indexed);
+        git(dir, "add", first);
+      }
+      write(dir, last, "The last unstaged edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page, layout, last) => {
+        await page.click("Changes");
+        if (layout === "wide") {
+          await page.click("Hide File List");
+          const toggle = await page.until(() => document.querySelector(`.all-diffs [data-path="${last}"] .file-toggle`), "unstaged file disclosure");
+          toggle.click();
+        } else {
+          (await page.until(() => page.all(".lists button.name", "f2.txt")[0], "the file row")).click();
+          await page.until(() => page.all(".diff .file-actions button", "Stage")[0], "the open file's Stage button");
+        }
+      }, layout, last);
+      if (layout === "wide") {
+        write(dir, first, "A new unstaged edit to the indexed file\n");
+        await app.js(async (page, first, last) => {
+          const group = '.diff-section:has(> [aria-label="Unstaged changes"])';
+          await page.until(() => document.querySelector(`${group} [data-path="${first}"]`), "the new unstaged path");
+          if (!document.querySelector(`${group} [data-path="${last}"] .file-toggle[aria-expanded="false"]`))
+            throw new Error("Adding a path reopened a manually collapsed diff");
+        }, first, last);
+        write(dir, first, indexed);
+      }
+      await app.js(async (page, layout) => {
+        if (layout === "wide") {
+          const group = '.diff-section:has(> [aria-label="Unstaged changes"])';
+          await page.until(() => document.querySelectorAll(`${group} .file-toggle`).length === 1, "one unstaged diff");
+          if (!document.querySelector(`${group} .file-toggle[aria-expanded="false"]`))
+            throw new Error("Removing a path reopened a manually collapsed diff");
+          await page.act("Stage all visible files in Unstaged", "Stage");
+        } else {
+          page.all(".diff .file-actions button", "Stage")[0].click();
+        }
+      }, layout);
+      await eventually(() => git(dir, "diff", "--name-only") === "", "the last edit in the index");
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), layout === "wide" ? `${first}\n${last}` : last);
+      await app.js(async (page, layout, last) => {
+        const group = layout === "wide" ? ".all-diffs" : ".diff";
+        const files = () => [...document.querySelectorAll(`${group} .file-toggle`)];
+        const count = layout === "wide" ? 2 : 1;
+        await page.until(() => files().length === count && files().every((file) => file.ariaExpanded === "false"), "collapsed staged diffs");
+        document.querySelector(`${group} [data-path="${last}"] .file-toggle`).click();
+        await page.until(() => document.querySelector(`${group} [data-path="${last}"] .code`), "manually expanded file");
+        if (layout === "wide") {
+          await page.click("Commit…");
+          await page.until(() => files().every((file) => file.ariaExpanded === "true"), "explicit review of all staged diffs");
+        } else {
+          page.all(".staged-files button.name", "f2.txt")[0].click();
+          await page.until(() => document.querySelector(".diff .code") && !files().length, "explicit single-file diff");
+        }
+      }, layout, last);
+    },
+  })),
   {
     name: "history keeps file pane visibility between changes and commits",
     async run(ctx) {

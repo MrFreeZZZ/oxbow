@@ -257,6 +257,8 @@
     hits = $bindable([]),
     tools = true,
     shut,
+    fileFolds,
+    foldPaths,
     notes = null,
     onFileMenu,
     menuPath = null,
@@ -308,6 +310,9 @@
     tools?: boolean;
     /** Files that start folded whatever the setting says, such as the ones a review ticked Viewed. */
     shut?: (diff: FileDiff) => boolean;
+    /** Manual choices kept by the working-copy section, including files outside the current page. */
+    fileFolds?: Map<string, boolean>;
+    foldPaths?: readonly string[];
     /** Comments on lines, for reviewing a pull request. */
     notes?: LineNotes | null;
     /** Opens a file's context menu on right-click of its header bar or click on its ⋯ button. */
@@ -388,7 +393,7 @@
     const key = fileSet;
     prefs.get("oxbow.diff.files");
     prefs.get("oxbow.diff.foldOver");
-    if (!foldable || !key) return;
+    if (fileFolds || !foldable || !key) return;
     untrack(() => {
       // More files of the same commit keep how the ones already shown are folded.
       const kept = foldedFor && key.startsWith(foldedFor + "\n") ? folded : {};
@@ -401,8 +406,12 @@
     });
   });
 
-  const isFolded = (diff: FileDiff) => foldable && !!own(folded, diff.file.path);
-  const anyExpanded = $derived(hasExpandedFile(diffs.map((d) => d.file.path), folded, foldable));
+  const isFolded = (diff: FileDiff) => foldable && (fileFolds
+    ? fileFolds.get(diff.file.path) ?? (diffs.length + pending > 1 && startsFolded(diff))
+    : !!own(folded, diff.file.path));
+  const anyExpanded = $derived(fileFolds
+    ? foldable && diffs.some((diff) => !isFolded(diff))
+    : hasExpandedFile(diffs.map((d) => d.file.path), folded, foldable));
 
   /** Whether any loaded file in this diff view is currently expanded. */
   export function hasExpanded(): boolean {
@@ -411,19 +420,23 @@
 
   /** Fold or unfold one file, as when a review ticks it Viewed. */
   export function fold(path: string, shut: boolean) {
-    folded = { ...folded, [path]: shut };
+    if (fileFolds) fileFolds.set(path, shut);
+    else folded = { ...folded, [path]: shut };
   }
 
   /** Fold or unfold every file, from the file list's buttons or ⌥-click on a chevron. */
   export function setAll(fold: boolean) {
-    folded = Object.fromEntries(diffs.map((d) => [d.file.path, fold]));
+    const paths = foldPaths ?? diffs.map((d) => d.file.path);
+    if (fileFolds) {
+      for (const path of paths) fileFolds.set(path, fold);
+    } else folded = Object.fromEntries(paths.map((path) => [path, fold]));
     if (!fold) extra += PORTION;
   }
 
   function toggle(diff: FileDiff, event: MouseEvent) {
-    const fold = !isFolded(diff);
-    if (event.altKey) setAll(fold);
-    else folded = { ...folded, [diff.file.path]: fold };
+    const shut = !isFolded(diff);
+    if (event.altKey) setAll(shut);
+    else fold(diff.file.path, shut);
   }
 
   /** While a line's + is held down, dragging over the other lines of its hunk makes the comment

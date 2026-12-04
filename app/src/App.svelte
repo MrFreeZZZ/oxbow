@@ -2693,7 +2693,7 @@
                 showSummary={!showStatusLine}
                 onCounts={(reading, counts) => (worktreeCounts = { reading, counts })}
                 searchNote={panelLabel ? undefined : searchNote}
-                onChanged={refresh}
+                onChanged={(afterPaging) => afterPaging ? loader.refreshForSync() : refresh()}
                 operationInProgress={!!operation}
                 onResolve={operation ? () => (resolving = true) : undefined}
               />

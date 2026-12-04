@@ -8,7 +8,7 @@
   import { diffOfList, isListHunk, lineInWorktree, originalHunk } from "./changelists";
   import { hunkRequest, linesRequest, stashMessageFor, type LinesKind } from "./changes";
   import { stashLinesRequest } from "./stashLines";
-  import type { Shown } from "./changesView";
+  import { sameShown, type Shown } from "./changesView";
   import { type Request } from "./confirm.svelte";
   import DiffTools from "./DiffTools.svelte";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
@@ -65,6 +65,7 @@
     onFileMenu,
     menuPath = null,
     listParts,
+    fileFolds,
   }: {
     color: number;
     /** What the column shows: a file on one side, or every file of a side. */
@@ -124,6 +125,7 @@
     /** File path whose header bar ⋯ button currently has its menu open in this diff. */
     menuPath?: string | null;
     listParts?: ReadonlyMap<string, FilePart>;
+    fileFolds?: Map<string, boolean>;
   } = $props();
 
   let diffView = $state<DiffView>();
@@ -131,9 +133,13 @@
 
   const openFile = $derived(shown?.kind === "file" ? shown : null);
   const sideTotals = $derived(sideFiles.reduce((sum, f) => ({ add: sum.add + f.additions, del: sum.del + f.deletions }), { add: 0, del: 0 }));
+  const foldPaths = $derived(embedded || sameShown(shown, diffsOf) ? sideFiles.map((file) => file.path) : undefined);
 
   export function setAll(fold: boolean) {
-    diffView?.setAll(fold);
+    if (diffView) diffView.setAll(fold);
+    else if (fileFolds && foldPaths) {
+      for (const path of foldPaths) fileFolds.set(path, fold);
+    }
   }
 
   export function hasExpanded(): boolean {
@@ -340,6 +346,8 @@
     <DiffView
       bind:this={diffView}
       foldable={diffsOf.kind !== "file"}
+      {fileFolds}
+      {foldPaths}
       compactFileHeaders
       diffs={scopedDiffs}
       editorLine={listParts?.size ? lineInWorktree : undefined}

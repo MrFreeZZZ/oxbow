@@ -8,6 +8,7 @@
   import { useRepoScope } from "./repoScope";
   import FileFilter from "./FileFilter.svelte";
   import { tick, untrack, type Snippet } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import { pressed } from "./shortcuts";
   import { stopped } from "./api";
   import { diffSettings, filePaneMode, wholeByDefault } from "./prefs.svelte";
@@ -91,8 +92,8 @@
     showSummary?: boolean;
     onCounts?: (reading: number, counts: WorktreeCounts) => void;
     searchNote?: Snippet;
-    /** Called after an action changed the repository. */
-    onChanged: () => void;
+    /** Called after an action changed the repository; the last stage needs the updated snapshot. */
+    onChanged: (afterPaging?: boolean) => void | Promise<void>;
     /** Opens the Conflicts screen. */
     onResolve?: () => void;
   } = $props();
@@ -169,6 +170,44 @@
     { key: "Untracked", title: "Untracked", side: "unstaged", group: "untracked", files: grouped.untracked, read: sectionReads.Untracked },
     { key: "Staged", title: "Staged", side: "staged", group: "staged", files: staged, read: sectionReads.Staged },
   ] as const);
+  type FoldGroup = DiffSectionKey | "Unstaged with conflicts";
+  // Keep the choices even while the filter or the layout hides the section.
+  const foldContext = $derived(JSON.stringify([repo, branch, head?.id]));
+  const workingFolds = $derived.by(() => {
+    foldContext;
+    return new Map<FoldGroup, SvelteMap<string, boolean>>();
+  });
+  let reviewChoice = 0;
+  function fileFoldsFor(group: FoldGroup) {
+    let files = workingFolds.get(group);
+    if (!files) {
+      files = new SvelteMap<string, boolean>();
+      workingFolds.set(group, files);
+    }
+    return files;
+  }
+  $effect(() => {
+    if (!tree || !lists) return;
+    const groups = [...sections, { key: "Unstaged with conflicts" as const, files: [...conflicted, ...grouped.tracked] }];
+    const folds = workingFolds;
+    untrack(() => {
+      for (const [group, choices] of folds) {
+        const files = groups.find(({ key }) => key === group)?.files;
+        if (!files) folds.delete(group);
+        else {
+          const paths = new Set(files.map((file) => file.path));
+          for (const path of choices.keys()) if (!paths.has(path)) choices.delete(path);
+        }
+      }
+    });
+  });
+  const mainFileFolds = $derived.by(() => {
+    if (diffsOf?.kind !== "all") return undefined;
+    if (diffsOf.side === "staged") return fileFoldsFor("Staged");
+    if (diffsOf.list) return fileFoldsFor(keyOf(diffsOf.list));
+    return fileFoldsFor(diffsOf.untracked ? "Untracked" : "Unstaged with conflicts");
+  });
+
   let sectionDiffs = $state<Partial<Record<DiffSectionKey, ChangesDiff>>>({});
   let allDiffsScroller = $state<HTMLDivElement>();
   let sectionEls = $state<Partial<Record<DiffSectionKey, HTMLDivElement>>>({});
@@ -263,6 +302,7 @@
   }
   async function onCommitOpen(context: { compact: boolean; changelist: string | null }) {
     if (paneMode !== "diff") return;
+    reviewChoice++;
     const target = commitReviewSection(context.compact, context.changelist, visibleSectionKeys);
     if (!target) return;
     const folds = commitReviewFolds(visibleSectionKeys, target);
@@ -402,6 +442,7 @@
   let filesBox = $state<HTMLDivElement>();
 
   function show(next: Shown) {
+    reviewChoice++;
     if ((lastOpen || !sameShown(next, shown)) && diffScroller) diffScroller.scrollTop = 0;
     lastOpen = null;
     shown = next;
@@ -575,7 +616,9 @@
     const group = shownGroup ?? "unstaged";
     const here = `${group}\n${file.path}`;
     const next = nextAfter(unstagedOrder(), here);
-    if (!(await stageIn(group, [file]))) return;
+    const review = reviewChoice;
+    // The last stage may already have opened the grouped diff.
+    if (!(await stageIn(group, [file])) || review !== reviewChoice) return;
     if (!next || next === here) return show({ kind: "all", side: "staged" });
     const at = next.indexOf("\n");
     show(fileShown(next.slice(at + 1), next.slice(0, at) as List));
@@ -744,8 +787,25 @@
   const counts = (file: FileChange, side: Side): string => lineCounts(lined(file, side));
 
   async function act(request: Request): Promise<boolean> {
+    const action = request.action;
+    const paths = action?.kind === "stage" || action?.kind === "stageChangelist" ? new Set(action.paths)
+      : action?.kind === "stageHunk" ? new Set([action.path]) : null;
+    const lastStage = paths && !conflicted.length && unstaged.length > 0 && unstaged.every((file) => paths.has(file.path));
+    const before = snapshot;
+    const folds = workingFolds;
+    const review = reviewChoice;
     const done = await confirm.run(request);
-    if (done) onChanged();
+    if (!done) return false;
+    const refresh = onChanged(!!lastStage);
+    if (lastStage) {
+      await refresh;
+      await tick();
+      if (review === reviewChoice && folds === workingFolds && snapshot !== before &&
+          changes?.staged.length && !changes.unstaged.length && !changes.conflicted.length) {
+        for (const file of changes.staged) fileFoldsFor("Staged").set(file.path, true);
+        show(allOf("staged"));
+      }
+    }
     return done;
   }
 
@@ -1025,6 +1085,7 @@
     return () => (live = false);
   });
   function openLast(path: string | null) {
+    reviewChoice++;
     if (paneMode === "both" && lastOpen !== path && diffScroller) diffScroller.scrollTop = 0;
     lastOpen = path;
   }
@@ -1408,6 +1469,7 @@
                 openUnstaged={null}
                 openStaged={null}
                 sideFiles={files}
+                fileFolds={fileFoldsFor(key)}
                 onMore={() => read.loadMore()}
                 stage={(chosen) => stageIn(group, chosen)}
                 discard={(chosen) => discardIn(group, chosen)}
@@ -1440,6 +1502,7 @@
         {openUnstaged}
         {openStaged}
         {sideFiles}
+        fileFolds={mainFileFolds}
         onMore={() => reads.loadMore()}
         stage={stageShown}
         discard={discardShown}
