@@ -35,7 +35,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>In Preview, review staged changes and write a commit message in the same view. The Summer background is available in Settings → Appearance.</sub></p>
+<p align="center"><sub>Review staged changes and write a commit message in the same view. The Summer background is available in Settings → Appearance.</sub></p>
 
 Oxbow brings the commit graph, diffs, code review and recovery into one window. It reads commits and diffs in the app to keep large histories responsive. Git operations use your system Git, SSH and credentials, with hooks governed by Oxbow’s trust and hook settings.
 
@@ -51,7 +51,11 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 
 **Follow the history.** The trunk of the graph is the production branch: `main` or `master`, unless you choose another in **Settings → This Repository → Branches**. The checked-out branch takes the left column down to the commit it forked from, and the trunk stays on the left when that branch is the one checked out. Every other branch keeps its own column and a stable color for as long as its line runs. Yellow is reserved for tags. A thin outer ring in the color of the commit's line marks a merge or a branch point. A commit that is both also has a small light center. Dashed lines show commits the remote does not have yet, with a thin hollow dot for ordinary commits. Compare branches and commits, search history and changed code, and open a file's history or blame. Browse the files at a commit. Back and Forward return you to the same place in History.
 
+The **Branches** sidebar shows how far local branches are ahead of or behind their upstreams. Double-click a local branch to check it out.
+
 **Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the working folder. Oxbow checks staged lines for secrets by default and runs the repository’s configured commit checks. View diffs side by side or in one column, see line endings when available, and copy selected code in one click. Hide the file list or the diff from the panel header. Oxbow remembers the layout across tabs and restarts.
+
+In **Uncommitted changes**, open the commit form with **Commit…** or its default shortcut, Command+Shift+Enter on macOS and Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes** from **What to commit**. With the file list hidden, review and stage changes by section in the full-width diff. Expand unchanged lines and fold them again with **Hide Unchanged**.
 
 **Step back.** A confirmation for a risky action explains the effect and shows the exact Git command. The Console and Activity show what ran. The Operation Log records supported local actions and can undo them, including commits, rebases, merges, deleted branches, dropped stashes, hard resets and discards. Lost commits and the other ways back are described below.
 
@@ -65,13 +69,6 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 
 **Shared rules.** Protected branches, by default `main`, `master` and the production branch, are never force-pushed. Commits a remote already has are not rewritten on them: Amend, Edit Stack, rebase and reset leave those commits, and Revert undoes one. Commits not pushed yet stay editable. Change the list in **Settings → This Repository → Branches**. Shared files such as `.gitignore`, `.gitattributes`, `.mailmap` and `CODEOWNERS` are edited in Settings, checked as they are typed, and saved into the working copy so they show up in Changes.
 
-### In development on `preview`
-
-- In **Uncommitted changes**, open the collapsed commit form with **Commit…** or its default shortcut, Command+Shift+Enter on macOS and Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes** from **What to commit**.
-- With the file list hidden, review and stage changes by section in the full-width diff. Expand unchanged lines and fold them again with **Hide Unchanged**.
-- The **Branches** sidebar shows how far local branches are ahead of or behind their upstreams. Double-click a local branch to check it out.
-- Adjust syntax highlighting contrast in **Settings → Appearance → Code theme → Text contrast**.
-
 ## Why Oxbow
 
 - Fast where you spend the time: history, the graph and diffs.
@@ -83,6 +80,8 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 ## Make Oxbow yours
 
 Search Settings to go straight to the control you need. **General** covers startup, repository tabs and updates. Choose your theme, background and branch colors in **Appearance**, then set your diff layout and code font in **Diff & Text**. Previews let you see how the code theme, branch graph and diff will look as you make changes. Remap keyboard shortcuts, pick your editor and terminal, and add commands for tasks you run often. Set defaults for confirmations and recovery, and configure the production branch, protected branches and commit checks for each repository.
+
+Adjust syntax highlighting contrast in **Settings → Appearance → Code theme → Text contrast**.
 
 <p align="center">
   <picture>
