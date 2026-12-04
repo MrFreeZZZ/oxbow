@@ -302,9 +302,9 @@ export function installRequest(repoName: string): Request | null {
   };
 }
 
-/** `12 files · 340 MB`, or `3 pointers · not downloaded` while git-lfs can't fetch them. */
-export function patternNote(p: LfsPattern): string {
+/** Detail under an LFS pattern; the sidebar shows the file or pointer count separately. */
+export function patternNote(p: LfsPattern, pointers: boolean): string {
   if (!p.files) return p.new ? "no files yet" : "no files";
-  if (!lfs.ready && p.missing) return `${plural(p.missing, "pointer")} · not downloaded`;
-  return `${plural(p.files, "file")} · ${p.new ? "uploads on push" : bytes(p.size)}`;
+  if (pointers) return "not downloaded";
+  return p.new ? "uploads on push" : bytes(p.size);
 }

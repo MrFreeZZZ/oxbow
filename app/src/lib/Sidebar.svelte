@@ -606,13 +606,13 @@
   }
 
   /** What the note on a worktree's row says. */
-  function worktreeNote(wt: Worktree): { text: string; tone?: "accent" | "warn" } | null {
+  function worktreeNote(wt: Worktree): { text: string; count?: true; tone?: "accent" | "warn" } | null {
     if (wt.current) return { text: "this window", tone: "accent" };
     if (wt.missing) return { text: "missing", tone: "warn" };
     if (checking(wt)) return { text: "checking…" };
     if (wt.changed === null) return { text: "status unknown", tone: "warn" };
     if (stale(wt)) return { text: "may be stale", tone: "warn" };
-    if (wt.changed) return { text: `${wt.changed} changed` };
+    if (wt.changed) return { text: `${wt.changed} changed`, count: true };
     return null;
   }
 
@@ -775,14 +775,14 @@
         onclick={onChanges}
         title={!changes ? noChangesTitle : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
       >
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4 1.5h5.5l3 3v10h-8.5zM6.5 7h3M8 5.5v3M6.5 11h3" /></svg>
+        <svg class="icon" class:off={!!changes?.conflicted} viewBox="0 0 16 16"><path d="M4 1.5h5.5l3 3v10h-8.5zM6.5 7h3M8 5.5v3M6.5 11h3" /></svg>
         <span class="grow">Changes</span>
-        {#if changes?.unknown}<span class="meta warn">?</span>{:else if changes}<span class="meta" class:warn={changes.conflicted > 0}>{changes.files}</span>{/if}
+        {#if changes?.unknown}<span class="sidebar-count warn">?</span>{:else if changes}<span class="sidebar-count">{changes.files}</span>{/if}
       </button>
       <button class="item" class:current={view === "stashes"} onclick={() => onView("stashes")}>
         <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.stash} /></svg>
         <span class="grow">Stashes</span>
-        {#if history.stashes.length}<span class="meta">{history.stashes.length}</span>{/if}
+        {#if history.stashes.length}<span class="sidebar-count">{history.stashes.length}</span>{/if}
       </button>
       {#if github.repo && history.head.branch && history.head.branch !== history.trunk}
         {@const branch = history.head.branch}
@@ -806,13 +806,13 @@
         <button class="item" class:current={view === "reviews"} onclick={() => onView("reviews")} title={waiting ? `${waiting} ${noun}${waiting === 1 ? " asks" : "s ask"} for your review` : `Open ${noun}s, yours and others’`}>
           <svg class="icon" viewBox="0 0 16 16"><path d={REVIEW_ICON} /></svg>
           <span class="grow">Reviews</span>
-          {#if waiting}<span class="meta count">{waiting}</span>{/if}
+          {#if waiting}<span class="sidebar-count">{waiting}</span>{/if}
         </button>
       {/if}
       <button class="item" class:current={view === "oplog"} onclick={() => onView("oplog")} title="Every step Oxbow ran here, to undo or restore">
         <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H7" /></svg>
         <span class="grow">Operation Log</span>
-        {#if oplog.entries.length}<span class="meta">{oplog.entries.length}</span>{/if}
+        {#if oplog.entries.length}<span class="sidebar-count">{oplog.entries.length}</span>{/if}
       </button>
       <button class="item" class:current={view === "local"} onclick={() => onView("local")} title="Every version of a file saved lately, by any editor, to compare or restore">
         <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5M8 5v3l2 1.5M2.5 3v2.5H5" /></svg>
@@ -868,8 +868,10 @@
           oncontextmenu={(e) => branchMenu(e, b.ref)}
         >
           <span class="dot" style:background={lane(b.color)}></span>
-          {@render refName(b.ref.name, branchLeads.get(b.ref.name) ?? 0, head)}
-          <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} />
+          <span class="grow branch-title">
+            {@render refName(b.ref.name, branchLeads.get(b.ref.name) ?? 0, head)}
+            {#if head && busy?.branch !== b.ref.name}<span class="head">HEAD</span>{/if}
+          </span>
           {#if tracking.gone}<span class="badge">gone</span>{/if}
           {#if worktreeOf(history, b.ref.name)}
             {@const wt = worktreeOf(history, b.ref.name)!}
@@ -877,7 +879,10 @@
           {/if}
           {#if github.openPullOf(b.ref.name) && !head}<span class="meta" title="Pull request #{github.openPullOf(b.ref.name)?.number}">#{github.openPullOf(b.ref.name)?.number}</span>{/if}
           {#if github.openMergeRequestOf(b.ref.name)}<span class="meta" title="Merge request !{github.openMergeRequestOf(b.ref.name)?.number}">!{github.openMergeRequestOf(b.ref.name)?.number}</span>{/if}
-          {#if busy?.branch === b.ref.name}<span class="head busy">{busy.word}</span>{:else if head}<span class="head">HEAD</span>{/if}
+          {#if busy?.branch === b.ref.name}<span class="head busy">{busy.word}</span>{/if}
+          {#if tracking.ahead || tracking.behind}
+            <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} /></span>
+          {/if}
         </button>
       {/each}
       {@render more("branches", branches)}
@@ -920,12 +925,15 @@
             <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.fetch} /></svg>
             <span class="grow lfs-text">
               <span class="ellipsis pattern">Not downloaded</span>
-              <span class="ellipsis sub">{lfsMissing} {lfsMissing === 1 ? "file" : "files"} · {bytes(lfsMissingSize)}</span>
+              <span class="ellipsis sub">{bytes(lfsMissingSize)}</span>
             </span>
-            <span class="meta warn">Download…</span>
+            <span class="meta">Download…</span>
+            <span class="sidebar-count">{lfsMissing} {lfsMissing === 1 ? "file" : "files"}</span>
           </button>
         {/if}
         {#each lfs.patterns as p (p.pattern)}
+          {@const pointers = !lfs.ready && p.missing > 0}
+          {@const files = pointers ? p.missing : p.files}
           <button
             class="item lfs"
             class:menu-open={menu?.ref === `lfs:${p.pattern}`}
@@ -936,9 +944,15 @@
             <svg class="icon" class:off={!lfs.ready} viewBox="0 0 16 16"><path d={menuIcons.lfs} /></svg>
             <span class="grow lfs-text">
               <span class="ellipsis mono pattern">{p.pattern}</span>
-              <span class="ellipsis sub">{patternNote(p)}</span>
+              <span class="ellipsis sub">{patternNote(p, pointers)}</span>
             </span>
-            {#if lfs.ready && p.missing}<span class="meta warn">{p.missing} to download</span>{:else if p.new}<span class="meta">new</span>{/if}
+            {#if p.new && !(lfs.ready && p.missing)}<span class="meta">new</span>{/if}
+            {#if files}
+              <span class="count-stack">
+                <span class="sidebar-count">{files} {pointers ? (files === 1 ? "pointer" : "pointers") : (files === 1 ? "file" : "files")}</span>
+                {#if lfs.ready && p.missing}<span class="sidebar-count">{p.missing} to download</span>{/if}
+              </span>
+            {/if}
           </button>
         {/each}
       </SidebarSection>
@@ -989,12 +1003,17 @@
               </span>
               <span class="wt-line sub">
                 <span class="ellipsis"><span class="mini-dot" style:background={lane(color)}></span>{wt.branch ?? (wt.head ? `detached at ${wt.head.slice(0, 7)}` : "no commits")}</span>
-                {#if tracking?.ahead}<span class="mono nowrap" aria-label={tracking.aheadLabel}>↑{tracking.ahead}</span>{/if}
-                {#if tracking?.behind}<span class="mono nowrap" aria-label={tracking.behindLabel}>↓{tracking.behind}</span>{/if}
                 {#if pull}<span class="nowrap pr" class:closed={pull.state !== "open"}>#{pull.number}</span>{/if}
               </span>
             </span>
-            {#if note}<span class="meta nowrap" class:accent={note.tone === "accent"} class:warn={note.tone === "warn"}>{note.text}</span>{/if}
+            {#if note || (tracking && (tracking.ahead || tracking.behind))}
+              <span class="count-stack">
+                {#if tracking && (tracking.ahead || tracking.behind)}
+                  <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} label={tracking.label.join(", ")} /></span>
+                {/if}
+                {#if note}<span class={note.count ? "sidebar-count" : "meta nowrap"} class:accent={note.tone === "accent"} class:warn={note.tone === "warn"}>{note.text}</span>{/if}
+              </span>
+            {/if}
           </button>
         {/each}
       </SidebarSection>
@@ -1028,7 +1047,7 @@
               <span class="ellipsis">{sub.title}</span>
               <span class="ellipsis sub">{submoduleWhere(sub)}</span>
             </span>
-            {#if note}<span class="meta nowrap" class:warn={note.warn}>{note.text}</span>{/if}
+            {#if note}<span class={note.count ? "sidebar-count" : "meta nowrap"} class:warn={note.warn}>{note.text}</span>{/if}
           </button>
         {/each}
       </SidebarSection>
@@ -1044,8 +1063,8 @@
           <button class="item" onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} title="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
             <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12" /></svg>
             <span class="grow">{remote}</span>
-            <span class="meta">{count} {count === 1 ? "branch" : "branches"}</span>
             <svg class="icon tiny" viewBox="0 0 16 16"><path d={expandedRemote ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} /></svg>
+            <span class="sidebar-count">{count} {count === 1 ? "branch" : "branches"}</span>
           </button>
           {#if expandedRemote}
             {#each shown(`remote:${remote}`, lists.own) as rb (rb.ref.name)}
@@ -1071,7 +1090,7 @@
             {/each}
             {@render more(`remote:${remote}`, lists.own)}
             {#if lists.tracked.length}
-              <div class="tracked" title={lists.tracked.join(", ")}>{lists.tracked.length} more tracked locally</div>
+              <div class="tracked" title={lists.tracked.join(", ")}><span>Tracked locally</span><span class="sidebar-count">{lists.tracked.length}</span></div>
             {/if}
           {/if}
         {/each}
@@ -1223,6 +1242,14 @@
   .head.busy {
     color: var(--orange);
   }
+  .branch-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .branch-title .ref-name {
+    flex-grow: 0;
+  }
   .meta {
     font-size: var(--text-caption);
     color: var(--text2);
@@ -1273,9 +1300,6 @@
   .wt-line .tiny {
     flex-shrink: 0;
   }
-  .wt-line .mono {
-    font-size: var(--text-caption);
-  }
   .pr.closed {
     opacity: 0.6;
   }
@@ -1313,16 +1337,34 @@
   .icon.off {
     color: var(--orange);
   }
-  /* Pull requests waiting for your review: a count to act on. */
-  .meta.count {
-    min-width: 18px;
-    padding: 0 6px;
-    border-radius: var(--radius-pill);
-    background: var(--accent);
-    color: #fff;
-    font-weight: 600;
-    line-height: 16px;
-    text-align: center;
+  .sidebar-count {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 24px;
+    height: 18px;
+    padding-right: 6px;
+    color: var(--text);
+    font-size: var(--text-small);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .sidebar-count :global(.branch-counts) {
+    color: inherit;
+    font: inherit;
+    font-variant-numeric: inherit;
+  }
+  .sidebar-count.warn {
+    color: var(--orange);
+  }
+  .count-stack {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1px;
   }
   .meta.warn {
     color: var(--orange);
@@ -1379,6 +1421,9 @@
     color: var(--text2);
   }
   .tracked {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     padding: 4px 18px 0 52px;
     font-size: var(--text-caption);
     color: var(--text2);
