@@ -85,7 +85,13 @@ assert.equal(lineInWorktree(secondPart, secondHunk.lines[1]), null);
 assert.equal(lineInWorktree(secondPart, secondHunk.lines[3]), 14);
 assert.deepEqual(originalHunk(secondHunk, [3, 4]), { hunk: raw.hunks[0], lines: [4, 5] });
 assert.equal(stagedPathInList([file("other.ts")], [file("client.ts")]), undefined);
-assert.equal(stagedPathInList([{ ...file("new.ts"), oldPath: "client.ts" }], [file("client.ts")]), "client.ts");
+const copied = { ...file("new.ts", "copied"), oldPath: "client.ts" };
+const renamed = { ...file("new.ts", "renamed"), oldPath: "client.ts" };
+assert.equal(stagedPathInList([copied], [file("client.ts")]), undefined);
+assert.equal(stagedPathInList([copied], [file("new.ts")]), "new.ts");
+assert.equal(stagedPathInList([copied, file("client.ts")], [file("client.ts")]), "client.ts");
+assert.equal(stagedPathInList([renamed], [file("client.ts")]), "client.ts");
+assert.equal(stagedPathInList([renamed], [file("new.ts")]), "new.ts");
 
 // What a list holds of a shared file.
 assert.deepEqual(shareOf(lists, "client.ts", "a"), { runs: 1, total: 4, others: ["b", null] });

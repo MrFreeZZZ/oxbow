@@ -487,6 +487,36 @@ fn a_list_cannot_commit_while_its_file_has_staged_changes() {
     assert_eq!(std::fs::read_to_string(fx.path().join("a.txt")).unwrap(), text(&l));
 }
 
+#[test]
+fn committing_a_list_keeps_a_staged_copy_of_its_source() {
+    let (mut fx, repo) = setup();
+    let source = text(&lines());
+    fx.write("copy.txt", &source);
+    fx.git(&["add", "copy.txt"]);
+    assert_eq!(
+        fx.git(&["diff", "--cached", "--find-copies-harder", "--name-status"]),
+        "C100\ta.txt\tcopy.txt"
+    );
+    fx.write("a.txt", &both_changed());
+    let list = create(&repo, "Login", &["a.txt"]);
+    repo.perform(&commit_list(&list, "Login")).unwrap();
+    assert_eq!(fx.git(&["show", "--format=", "--name-only", "HEAD"]), "a.txt");
+    assert_eq!(fx.git(&["show", "HEAD:a.txt"]) + "\n", both_changed());
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "copy.txt");
+    assert_eq!(fx.git(&["show", ":copy.txt"]) + "\n", source);
+}
+
+#[test]
+fn a_list_cannot_commit_a_recreated_source_of_a_staged_rename() {
+    let (mut fx, repo) = setup();
+    fx.git(&["config", "status.renames", "true"]);
+    fx.git(&["mv", "a.txt", "renamed.txt"]);
+    fx.write("a.txt", &both_changed());
+    let list = create(&repo, "Login", &["a.txt"]);
+    let error = repo.plan(&commit_list(&list, "Login")).unwrap_err();
+    assert!(error.to_string().contains("Unstage changes in a.txt"), "{error}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_list_stages_and_commits_its_lines_without_changing_the_file_mode() {

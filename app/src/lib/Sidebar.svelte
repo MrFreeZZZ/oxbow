@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import SidebarSection from "./SidebarSection.svelte";
-  import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, shownSidebarRefs } from "./sidebarLists";
+  import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, sameSidebarRef, shownSidebarRefs } from "./sidebarLists";
   import { useRepoScope } from "./repoScope";
   import { compareHead, compareRef } from "./compareRefs";
   import { shortcut } from "./keys";
@@ -172,21 +172,22 @@
 
   // Keep the highlighted item in view when the selection moves to another branch.
   $effect(() => {
-    const name = focused;
-    if (!name || !list) return;
-    const item = [...list.querySelectorAll<HTMLElement>("[data-ref]")].find((el) => el.dataset.ref === name);
+    const ref = focused;
+    if (!ref || !list) return;
+    const item = [...list.querySelectorAll<HTMLElement>("[data-ref]")].find((el) =>
+      el.dataset.ref === ref.name && el.dataset.refKind === ref.kind);
     item?.scrollIntoView({ block: "nearest" });
   });
 
+  const detachedRef = { name: "HEAD", kind: "head" } as const;
   /** The branch or tag highlighted in the sidebar follows the selected commit. */
-  const focused = $derived(
-    clicked && clicked.target === selectedRow?.id
-      ? clicked.name
-      : (selectedRow?.graph.branch ??
-          (selectedRow?.noBranch ? "HEAD" : null) ??
-          selectedRow?.labels.find((l) => l.kind === "stash")?.name ??
-          null),
-  );
+  const focused = $derived.by(() => {
+    if (clicked && clicked.target === selectedRow?.id) return clicked;
+    const branch = selectedRow?.graph.branch;
+    if (branch) return { name: branch, kind: "local" } as const;
+    if (selectedRow?.noBranch) return detachedRef;
+    return selectedRow?.labels.find((label) => label.kind === "stash") ?? null;
+  });
 
   const rowOf = $derived(new Map(history.rows.map((row) => [row.id, row])));
   /** While HEAD is detached, its commit. */
@@ -831,11 +832,12 @@
         {@const color = NO_BRANCH_COLOR}
         <button
           class="item"
-          data-ref="HEAD"
-          class:branch-selected={focused === "HEAD"}
+          data-ref={detachedRef.name}
+          data-ref-kind={detachedRef.kind}
+          class:branch-selected={sameSidebarRef(detachedRef, focused)}
           class:menu-open={menu?.ref === "HEAD"}
           style:--ring={lane(color)}
-          style:background={focused === "HEAD" ? tint(color, "head") : undefined}
+          style:background={sameSidebarRef(detachedRef, focused) ? tint(color, "head") : undefined}
           onclick={() => onPick(detached.id)}
           oncontextmenu={(e) => detachedMenu(e, detached)}
         >
@@ -847,13 +849,15 @@
       {#each shown("branches", branches) as b (b.ref.name)}
         {@const head = b.ref.name === history.head.branch || busy?.branch === b.ref.name}
         {@const tracking = branchTracking(history, b.ref)}
+        {@const selected = sameSidebarRef(b.ref, focused)}
         <button
           class="item local-branch"
           data-ref={b.ref.name}
-          class:branch-selected={focused === b.ref.name}
+          data-ref-kind={b.ref.kind}
+          class:branch-selected={selected}
           class:menu-open={menu?.ref === b.ref.name || lens.pointedRef === b.ref.name}
           style:--ring={lane(b.color)}
-          style:background={focused === b.ref.name || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
+          style:background={selected || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
           title={tracking.title}
           aria-label={branchAccessibleName({
             name: b.ref.name,
@@ -895,7 +899,8 @@
           <button
             class="item"
             data-ref={s.ref.name}
-            style:background={view === "history" && focused === s.ref.name ? "var(--side-sel)" : undefined}
+            data-ref-kind={s.ref.kind}
+            style:background={view === "history" && sameSidebarRef(s.ref, focused) ? "var(--side-sel)" : undefined}
             onclick={() => (view === "stashes" ? onPickStash(s.ref.target) : focus(s.ref))}
             oncontextmenu={(e) => open(e, "Stash menu", s.ref.name, stashMenu(ctx, s.info, run, copy))}
             title="{s.ref.name}{s.branch ? ` on ${s.branch}` : ''}: {s.title}"
@@ -1073,9 +1078,10 @@
               <button
                 class="item nested"
                 data-ref={rb.ref.name}
+                data-ref-kind={rb.ref.kind}
                 class:menu-open={menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name}
                 style:--ring={lane(rb.color)}
-                style:background={focused === rb.ref.name || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
+                style:background={sameSidebarRef(rb.ref, focused) || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
                 title="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
                 onclick={() => focus(rb.ref)}
                 oncontextmenu={(e) => remoteMenu(e, rb.ref, rb.author)}
@@ -1112,9 +1118,10 @@
           <button
             class="item"
             data-ref={t.ref.name}
+            data-ref-kind={t.ref.kind}
             class:menu-open={menu?.ref === t.ref.name}
             style:--ring="var(--tag-border)"
-            style:background={focused === t.ref.name ? "var(--side-sel)" : undefined}
+            style:background={sameSidebarRef(t.ref, focused) ? "var(--side-sel)" : undefined}
             onclick={() => focus(t.ref)}
             oncontextmenu={(e) => tagMenu(e, t.ref)}
           >

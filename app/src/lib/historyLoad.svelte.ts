@@ -326,7 +326,7 @@ export class HistoryLoader {
       while (this.#reloads.running) await this.#reloads.running;
       const shown = this.history;
       const limit = this.#limit;
-      const revision = this.#beginWorktreeRead();
+      const revision = this.#worktreeRevision;
       const next = withRows(await this.scope.api.history(until ? limit : limit + Math.min(limit, MAX_STEP), until, shown?.key ?? null, this.focusOnly), shown);
       if (!session.tickets.current(mine) || session.loading) return false;
       this.#limit = Math.max(this.#limit, next.loaded);
@@ -335,10 +335,7 @@ export class HistoryLoader {
       if (until && !found) this.#unreachable.add(until);
       return found;
     } catch (err) {
-      if (session.tickets.current(mine)) {
-        this.#invalidateWorktree("failed");
-        session.error = String(err);
-      }
+      if (session.tickets.current(mine)) session.error = String(err);
       return false;
     } finally {
       if (this.#page === mine.requestId) {

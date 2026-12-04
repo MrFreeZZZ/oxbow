@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use oxbow_core::Repo;
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::ipc::InvokeError;
+use tauri::{AppHandle, Manager, State};
 
 use crate::open_in::WorkingFileStatus;
 use crate::preferences::read_settings;
-use crate::session::{RepoRequest, Session, current};
+use crate::session::{Located, RepoRequest, Session, current, workdir_key};
 use crate::{CommandResult, open_in};
 
 /// The Git LFS download page, for installing it without Homebrew.
@@ -136,6 +137,38 @@ mod tests {
         );
         assert_eq!(repository_folder(&root.to_string_lossy()), Ok(root));
     }
+
+    #[test]
+    fn a_path_without_a_session_must_be_a_saved_repository_root() {
+        let temp = oxbow_core::cli::private_temp_folder("oxbow-file-manager-").unwrap();
+        let root = temp.path();
+        let subfolder = root.join("child");
+        std::fs::create_dir_all(&subfolder).unwrap();
+        let output = std::process::Command::new("git")
+            .args(["init", "-q", "--template="])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let path = root.to_string_lossy();
+        assert_eq!(
+            saved_repository_folder(&path, |_| false).unwrap_err().0,
+            serde_json::json!({ "kind": "repositoryNotRemembered", "message": REPOSITORY_FOLDER_MISSING })
+        );
+        assert_eq!(saved_repository_folder(&path, |_| true).unwrap(), root);
+        assert_eq!(
+            saved_repository_folder(&subfolder.to_string_lossy(), |_| true)
+                .unwrap_err()
+                .0,
+            Value::String(REPOSITORY_FOLDER_MISSING.into())
+        );
+        assert_eq!(
+            saved_repository_folder(&root.join("missing").to_string_lossy(), |_| false)
+                .unwrap_err()
+                .0,
+            Value::String(REPOSITORY_FOLDER_MISSING.into())
+        );
+    }
 }
 
 /// Preview a file of the working copy: Quick Look on macOS, the default app elsewhere.
@@ -229,10 +262,27 @@ pub(crate) fn reveal_file(window: RepoRequest, session: State<'_, Session>, path
     open_in::reveal(&repo.workdir().join(Path::new(&path)))
 }
 
+const REPOSITORY_FOLDER_MISSING: &str = "The repository folder is missing or inaccessible.";
+
 fn repository_folder(path: &str) -> CommandResult<PathBuf> {
     let folder = PathBuf::from(path);
     if !folder.is_absolute() || !folder.is_dir() {
-        return Err("The repository folder is missing or inaccessible.".into());
+        return Err(REPOSITORY_FOLDER_MISSING.into());
+    }
+    Ok(folder)
+}
+
+fn saved_repository_folder(path: &str, known: impl FnOnce(&Path) -> bool) -> Result<PathBuf, InvokeError> {
+    let folder = repository_folder(path)?;
+    if !known(&folder) {
+        return Err(serde_json::json!({
+            "kind": "repositoryNotRemembered",
+            "message": REPOSITORY_FOLDER_MISSING,
+        })
+        .into());
+    }
+    if !Repo::open(&folder).is_ok_and(|repo| workdir_key(repo.workdir()) == workdir_key(&folder)) {
+        return Err(REPOSITORY_FOLDER_MISSING.into());
     }
     Ok(folder)
 }
@@ -240,12 +290,29 @@ fn repository_folder(path: &str) -> CommandResult<PathBuf> {
 /// Open the repository folder in Finder (Explorer, or the file manager on Linux).
 /// Without `path`, opens this request's repository; `path` is for a restored tab not opened yet.
 #[tauri::command]
-pub(crate) fn open_in_file_manager(
+pub(crate) async fn open_in_file_manager(
+    app: AppHandle,
     window: RepoRequest,
     session: State<'_, Session>,
     path: Option<String>,
-) -> CommandResult<()> {
+) -> Result<(), InvokeError> {
     let folder = match path {
+        Some(path) if !window.explicit => {
+            // Confirm the restored tab's path against repositories the backend has opened.
+            tauri::async_runtime::spawn_blocking(move || {
+                saved_repository_folder(&path, |folder| {
+                    if crate::recent::was_opened(&app, &path) {
+                        return true;
+                    }
+                    let key = workdir_key(folder);
+                    let session = app.state::<Session>();
+                    let repositories = session.repositories.lock().expect("session lock");
+                    matches!(repositories.locate(&key, None), Some(Located::Open(_)))
+                })
+            })
+            .await
+            .map_err(|err| err.to_string())??
+        }
         Some(path) => {
             window.check_workdir(&path)?;
             repository_folder(&path)?
@@ -253,12 +320,12 @@ pub(crate) fn open_in_file_manager(
         None => {
             let folder = current(&session, &window)?.workdir().to_path_buf();
             if !folder.is_dir() {
-                return Err("The repository folder is missing or inaccessible.".into());
+                return Err(REPOSITORY_FOLDER_MISSING.into());
             }
             folder
         }
     };
-    open_in::open_folder(&folder)
+    Ok(open_in::open_folder(&folder)?)
 }
 
 /// Open the repository folder in the terminal chosen in Settings; with `worktree`, that other

@@ -64,10 +64,9 @@
   const report = (error: unknown) => activeScreen()?.fileOpenError(String(error));
 
   function openTabInFileManager(tab: ShownTab) {
-    const call = isPending(tab)
-      ? api.openInFileManager(tab.repo.path)
-      : apiForSession(tab.id).openInFileManager();
-    void call.catch(report);
+    void manager.openFolder(tab, (id, path) => id === null
+      ? api.openInFileManager(path)
+      : apiForSession(id).openInFileManager()).catch(report);
   }
 
   let numberPhase = $state<TabNumberPhase>("idle");

@@ -53,6 +53,31 @@ function windowTabs(
   return { tabs, state, from, errors, notices };
 }
 
+test("opening a restored tab's folder uses its session if the saved path is no longer known", async () => {
+  const { tabs, state, from } = windowTabs({
+    open: async path => opened(Number(path.split("/").at(-1))),
+    history: async () => history,
+    activate: async () => {},
+    close: async () => {},
+  });
+  await tabs.restore({ paths: ["/repo/1", "/repo/2"], active: "/repo/1" }, path => tabs.open(path, from));
+  const pending = state.tabs[1];
+  assert.ok(isPending(pending));
+  const calls: unknown[] = [];
+  await tabs.openFolder(pending, async (id, path) => { calls.push([id, path]); });
+  assert.equal(state.active, 1);
+  assert.ok(isPending(state.tabs[1]));
+  await assert.rejects(tabs.openFolder(pending, async () => { throw "The repository folder is missing or inaccessible."; }),
+    (error) => error === "The repository folder is missing or inaccessible.");
+  assert.equal(state.active, 1);
+  await tabs.openFolder(pending, async (id, path) => {
+    calls.push([id, path]);
+    if (path) throw { kind: "repositoryNotRemembered", message: "The repository folder is missing or inaccessible." };
+  });
+  assert.deepEqual(calls, [[null, "/repo/2"], [null, "/repo/2"], [2, undefined]]);
+  assert.equal(state.active, 2);
+});
+
 test("choosing Home keeps the last repository and an in-flight open does not steal focus", async () => {
   let selections = 0;
   let finishHistory!: (value: History) => void;

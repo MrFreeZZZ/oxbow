@@ -119,9 +119,9 @@ test("highlighted branch elements share --tint-head and --tint-head-border with 
   assert.match(changesPanel, /style:--selection-fill=\{tint\(color,\s*"head"\)\}[\s\S]*var\(--tint-head-border\)/);
 
   const sidebar = read("Sidebar.svelte");
-  assert.match(sidebar, /focused === "HEAD" \? tint\(color,\s*"head"\)/);
-  assert.match(sidebar, /focused === b\.ref\.name \|\| lens\.pointedRef === b\.ref\.name \? tint\(b\.color,\s*"head"\)/);
-  assert.match(sidebar, /focused === rb\.ref\.name \|\| lens\.pointedRef === rb\.ref\.name \? tint\(rb\.color,\s*"head"\)/);
+  assert.match(sidebar, /sameSidebarRef\(detachedRef, focused\) \? tint\(color,\s*"head"\)/);
+  assert.match(sidebar, /selected \|\| lens\.pointedRef === b\.ref\.name \? tint\(b\.color,\s*"head"\)/);
+  assert.match(sidebar, /sameSidebarRef\(rb\.ref, focused\) \|\| lens\.pointedRef === rb\.ref\.name \? tint\(rb\.color,\s*"head"\)/);
   assert.match(sidebar, /\.item\.branch-selected\s*\{[\s\S]*var\(--tint-head-border\)/);
 });
 

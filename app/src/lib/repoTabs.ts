@@ -484,6 +484,22 @@ export class RepoTabs {
     }
   }
 
+  async openFolder(tab: ShownTab, open: (id: RepoSessionId | null, path?: string) => Promise<void>) {
+    if (!isPending(tab)) return open(tab.id);
+    try {
+      await open(null, tab.repo.path);
+    } catch (error) {
+      if (!error || typeof error !== "object" || !("kind" in error) || error.kind !== "repositoryNotRemembered"
+        || !("message" in error) || typeof error.message !== "string") throw error;
+      // Old layouts can outlive Recent Repositories. Open the tab through the normal trust checks.
+      await this.activate(tab.id);
+      const loaded = this.#tabs.find(next => !isPending(next) &&
+        (next.repo.path === tab.repo.path || next.repo.canonicalPath === tab.repo.canonicalPath));
+      if (!loaded) throw error.message;
+      await open(loaded.id);
+    }
+  }
+
   async restore(layout: TabLayout, open: (path: string) => Promise<void>, explicit: string | null = null) {
     this.#tabs = layout.paths.map(path => this.#placeholder(path, layout.canonicalPaths?.[path]));
     this.#applyProjects(layout.projects ?? []);

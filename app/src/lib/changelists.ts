@@ -148,7 +148,8 @@ export function diffOfList(diff: FileDiff, part: FilePart): FileDiff {
 /** A list commit starts from HEAD and must avoid any path that already differs in the index. */
 export function stagedPathInList(staged: FileChange[], files: FileChange[]): string | undefined {
   const paths = new Set(files.flatMap((file) => file.oldPath ? [file.path, file.oldPath] : [file.path]));
-  return staged.flatMap((file) => file.oldPath ? [file.path, file.oldPath] : [file.path]).find((path) => paths.has(path));
+  return staged.flatMap((file) => file.status === "renamed" && file.oldPath ? [file.path, file.oldPath] : [file.path])
+    .find((path) => paths.has(path));
 }
 
 export interface Grouped {

@@ -355,6 +355,33 @@ fn listable(tree: &WorkingTree) -> impl Iterator<Item = &FileChange> {
     tree.unstaged.iter().filter(|f| f.status != FileStatus::Conflicted)
 }
 
+fn staged_path_in_list<'a>(staged: &'a [FileChange], paths: &HashSet<&str>) -> Option<&'a str> {
+    staged
+        .iter()
+        .flat_map(|file| {
+            let source = file.old_path.as_deref().filter(|_| file.status == FileStatus::Renamed);
+            [Some(file.path.as_str()), source]
+        })
+        .flatten()
+        .find(|path| paths.contains(path))
+}
+
+#[cfg(test)]
+#[test]
+fn staged_overlap_includes_a_rename_source_and_excludes_a_copy_source() {
+    let mut staged = [FileChange {
+        path: "b.txt".into(),
+        old_path: Some("a.txt".into()),
+        status: FileStatus::Copied,
+        ..FileChange::default()
+    }];
+    assert_eq!(staged_path_in_list(&staged, &HashSet::from(["a.txt"])), None);
+    assert_eq!(staged_path_in_list(&staged, &HashSet::from(["b.txt"])), Some("b.txt"));
+    staged[0].status = FileStatus::Renamed;
+    assert_eq!(staged_path_in_list(&staged, &HashSet::from(["a.txt"])), Some("a.txt"));
+    assert_eq!(staged_path_in_list(&staged, &HashSet::from(["b.txt"])), Some("b.txt"));
+}
+
 /// The runs of each hunk of a file, with each hunk's text; nothing for a file taken whole.
 type FileRuns = (String, Vec<(String, Vec<Run>)>);
 
@@ -725,13 +752,7 @@ impl Repo {
             )
             .collect();
         let tree = self.working_tree()?;
-        if let Some(path) = tree
-            .staged
-            .iter()
-            .flat_map(|file| [Some(file.path.as_str()), file.old_path.as_deref()])
-            .flatten()
-            .find(|path| paths_to_commit.contains(path))
-        {
+        if let Some(path) = staged_path_in_list(&tree.staged, &paths_to_commit) {
             return Err(Error::Git(format!("Unstage changes in {path} to commit “{name}”")));
         }
         let index = self.git_path(INDEX)?;

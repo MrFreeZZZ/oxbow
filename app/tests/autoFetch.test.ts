@@ -3,7 +3,9 @@ import fs from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import { Reloads, Tickets } from "../src/lib/loads.ts";
+import { confirmedClean, settle } from "../src/lib/reads.ts";
 import { autoFetchScheduled, repoWorkOnFocus } from "../src/lib/tabWork.ts";
+import type { History } from "../src/lib/types.ts";
 
 const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
 
@@ -342,33 +344,64 @@ test("switching repositories during the resumed Push's refresh prevents confirma
   assert.deepEqual(calls, ["auto", "sync-refresh"]);
 });
 
-test("queued Pull waits for the older history page and the reload that reads fresh refs", async () => {
+const firstPage = {
+  remote: "origin", loaded: 2000, truncated: true, rows: [], worktrees: [], submodules: [],
+  changes: { staged: [], unstaged: [], conflicted: [], counted: true },
+  operation: null, bisect: null, problems: [],
+} as History & { remote: string };
+
+function historyLoader(history: (limit: number) => Promise<typeof firstPage>, reloaded = (_next: typeof firstPage) => {}) {
   const source = fs.readFileSync(new URL("../src/lib/historyLoad.svelte.ts", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace(/export /g, "");
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
-  const initial = { remote: "origin", loaded: 2000, truncated: true, rows: [], worktrees: [], submodules: [] };
-  const page = Promise.withResolvers<typeof initial>();
-  const reloaded = Promise.withResolvers<typeof initial>();
-  const reads: number[] = [];
   const globals = {
     Reloads,
     $state: (value: unknown) => value,
     $derived: (value: unknown) => value,
-    api: {
-      history: (limit: number) => {
-        reads.push(limit);
-        return reads.length === 1 ? page.promise : reloaded.promise;
-      },
-    },
+    api: { history },
+    confirm: {},
     withRows: (history: unknown) => history,
     carryStates: (history: unknown) => history,
-    settle: (history: unknown) => ({ history, states: { changes: { phase: "ready" } } }),
+    settle,
     oplog: { load: () => {} },
     lfs: { load: () => {} },
   };
   const HistoryLoader = Function(...Object.keys(globals), `${js}; return HistoryLoader;`)(...Object.values(globals));
-  const loader = new HistoryLoader(globals, { repo: {}, tickets: new Tickets() }, (next: typeof initial) => setRemote(next.remote));
-  loader.history = initial;
+  const session = {
+    repo: { path: "/repo" },
+    tickets: new Tickets(),
+    error: "",
+    failed: (_path: string, error: unknown) => { session.error = String(error); },
+  };
+  const loader = new HistoryLoader(globals, session, reloaded) as import("../src/lib/historyLoad.svelte.ts").HistoryLoader;
+  loader.opened(firstPage);
+  return { loader, session };
+}
+
+test("a failed older page preserves the worktree phase and a failed reload marks it failed", async () => {
+  const { loader, session } = historyLoader(async () => { throw new Error("History unavailable"); });
+  assert.equal(loader.changesPhase, "ready");
+  assert.ok(confirmedClean(loader.history!, loader.reads));
+  await loader.loadOlder();
+  assert.equal(session.error, "Error: History unavailable");
+  assert.equal(loader.changesPhase, "ready");
+  assert.ok(confirmedClean(loader.history!, loader.reads));
+  assert.equal(loader.history?.loaded, 2000);
+
+  await loader.refresh();
+  assert.equal(loader.changesPhase, "failed");
+  await loader.loadOlder();
+  assert.equal(loader.changesPhase, "failed");
+});
+
+test("queued Pull waits for the older history page and the reload that reads fresh refs", async () => {
+  const page = Promise.withResolvers<typeof firstPage>();
+  const reloaded = Promise.withResolvers<typeof firstPage>();
+  const reads: number[] = [];
+  const { loader } = historyLoader((limit) => {
+    reads.push(limit);
+    return reads.length === 1 ? page.promise : reloaded.promise;
+  }, (next) => setRemote(next.remote));
   const paging = loader.loadOlder();
   assert.deepEqual(reads, [4000]);
   assert.equal(await loader.loadOlder(), false);
@@ -382,13 +415,15 @@ test("queued Pull waits for the older history page and the reload that reads fre
   assert.deepEqual(calls, ["auto", "ls-remote", "refresh"]);
   assert.deepEqual(reads, [4000]);
 
-  page.resolve({ ...initial, loaded: 4000 });
+  page.resolve({ ...firstPage, loaded: 4000 });
   await paging;
+  assert.equal(loader.history?.loaded, 4000);
   assert.deepEqual(reads, [4000, 4000]);
   assert.deepEqual(calls, ["auto", "ls-remote", "refresh"]);
 
-  reloaded.resolve({ ...initial, loaded: 4000, remote: "upstream" });
+  reloaded.resolve({ ...firstPage, loaded: 4000, remote: "upstream" });
   assert.deepEqual(await confirmed.promise, { kind: "pull", remote: "upstream", mode: "merge" });
+  assert.equal(loader.changesPhase, "ready");
   assert.deepEqual(reads, [4000, 4000]);
   assert.deepEqual(calls, ["auto", "ls-remote", "refresh", "confirm:pull"]);
 });

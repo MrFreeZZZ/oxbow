@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, shownSidebarRefs } from "../src/lib/sidebarLists.ts";
 
-const refs = Array.from({ length: 42 }, (_, index) => ({ ref: { name: `branch-${index}` } }));
+const refs = Array.from({ length: 42 }, (_, index) => ({ ref: { name: `branch-${index}`, kind: "local" as const } }));
 
 test("a sidebar list starts at 10 and adds up to 25 at a time", () => {
   const first = SIDEBAR_INITIAL_LIMIT;
@@ -19,6 +19,12 @@ test("a sidebar list starts at 10 and adds up to 25 at a time", () => {
 
 test("a selected ref past the limit stays visible once, including when its page opens", () => {
   const selected = refs[31];
-  assert.deepEqual(shownSidebarRefs(refs, 10, selected.ref.name), [...refs.slice(0, 10), selected]);
-  assert.deepEqual(shownSidebarRefs(refs, 35, selected.ref.name), refs.slice(0, 35));
+  assert.deepEqual(shownSidebarRefs(refs, 10, selected.ref), [...refs.slice(0, 10), selected]);
+  assert.deepEqual(shownSidebarRefs(refs, 35, selected.ref), refs.slice(0, 35));
+});
+
+test("the list keeps an extra row only for a selected ref of its own kind", () => {
+  const tags = refs.map(({ ref }) => ({ ref: { ...ref, kind: "tag" as const } }));
+  assert.deepEqual(shownSidebarRefs(tags, 10, refs[31].ref), tags.slice(0, 10));
+  assert.deepEqual(shownSidebarRefs(tags, 10, tags[31].ref), [...tags.slice(0, 10), tags[31]]);
 });
