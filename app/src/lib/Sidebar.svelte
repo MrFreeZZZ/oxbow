@@ -10,7 +10,8 @@
   import type { ForgeKind } from "./forge";
   import { lane, NO_BRANCH_COLOR, shortTime, tint } from "./format";
   import { sharedLeads } from "./refNames";
-  import { branchAccessibleName } from "./branchAccessibility";
+  import { branchAccessibleName, branchTracking } from "./branchAccessibility";
+  import BranchTrackingCounts from "./BranchTrackingCounts.svelte";
   import type { Request } from "./confirm.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import {
@@ -34,7 +35,7 @@
   import { deleteTagRequest as deleteTagRequestInRepo, fetchTagsRequest as fetchTagsRequestInRepo, isLocalTag, newTagRequest as newTagRequestInRepo, pushTagsRequest as pushTagsRequestInRepo } from "./tags";
   import { downloadRequest as downloadRequestInRepo, installRequest, patternNote, pruneRequest, lfsTrackRequest, untrackRequest } from "./lfs.svelte";
   import { bytes } from "./unusual";
-  import type { LfsPattern, ReadPart, RecentRepo, RemoteInfo, Submodule, Tracking, Worktree } from "./types";
+  import type { LfsPattern, ReadPart, RecentRepo, RemoteInfo, Submodule, Worktree } from "./types";
   import { PART_NAMES, age, errorLine, type ReadStates } from "./reads";
   import { checking, stale } from "./folders";
   import { addSubmoduleRequest as addSubmoduleRequestInRepo, openSubmoduleWindow as openSubmoduleWindowInRepo, submoduleMenu as submoduleEntriesInRepo, submoduleNote, submoduleWhere, syncRequest, updateRequest as updateRequestInRepo } from "./submodules";
@@ -612,26 +613,24 @@
   }
 
   /** How far a worktree's branch is ahead of and behind its upstream, when it has one. */
-  function worktreeTracking(wt: Worktree): Tracking | null {
+  function worktreeTracking(wt: Worktree) {
     if (!wt.branch) return null;
-    const tracking = history.refs.find((r) => r.kind === "local" && r.name === wt.branch)?.tracking;
-    return tracking && !tracking.gone ? tracking : null;
+    const ref = history.refs.find((r) => r.kind === "local" && r.name === wt.branch);
+    return ref ? branchTracking(history, ref) : null;
   }
 
   /** What locking does, for the row's tooltip and the menu. */
   const LOCK_WHY = "Git won’t prune or remove a locked worktree, so it stays known while its folder is away, e.g. on a drive that isn’t connected.";
 
   /** The tooltip of a worktree's row. */
-  function worktreeTitle(wt: Worktree): string {
+  function worktreeTitle(wt: Worktree, tracking: ReturnType<typeof worktreeTracking>): string {
     const lines = [wt.missing ? `Folder not found at ${tilde(wt.path)}` : wt.current ? tilde(wt.path) : `${tilde(wt.path)} · double-click to open its window`];
     if (checking(wt)) lines.push("Counting its uncommitted changes…");
     else if (wt.changed === null) lines.push(`Couldn’t count its uncommitted changes: ${errorLine(wt.statusError)}`);
     else if (stale(wt))
       lines.push(`The last count found ${wt.changed ? `${wt.changed} ${wt.changed === 1 ? "file" : "files"} with uncommitted changes` : "no uncommitted changes"}; counting again failed: ${errorLine(wt.statusError)}`);
     else if (wt.changed) lines.push(`${wt.changed} ${wt.changed === 1 ? "file" : "files"} with uncommitted changes there`);
-    const tracking = worktreeTracking(wt);
-    if (tracking && (tracking.ahead || tracking.behind))
-      lines.push(`${wt.branch}: ${[tracking.ahead && `${tracking.ahead} to push`, tracking.behind && `${tracking.behind} to pull`].filter(Boolean).join(", ")} (${tracking.remote}/${tracking.branch})`);
+    if (tracking && (tracking.ahead || tracking.behind)) lines.push(tracking.title);
     const pull = wt.branch && github.repo ? github.pullOf(wt.branch) : null;
     if (pull) lines.push(`Pull request #${pull.number} (${pull.draft && pull.state === "open" ? "draft" : pull.state}): ${pull.title}`);
     if (wt.locked !== null) lines.push(`Locked${wt.locked ? `: ${wt.locked}` : ""}. ${LOCK_WHY}`);
@@ -843,18 +842,19 @@
       {/if}
       {#each shown("branches", branches) as b (b.ref.name)}
         {@const head = b.ref.name === history.head.branch || busy?.branch === b.ref.name}
+        {@const tracking = branchTracking(history, b.ref)}
         <button
-          class="item"
+          class="item local-branch"
           data-ref={b.ref.name}
           class:branch-selected={focused === b.ref.name}
           class:menu-open={menu?.ref === b.ref.name || lens.pointedRef === b.ref.name}
           style:--ring={lane(b.color)}
           style:background={focused === b.ref.name || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
-          title={b.ref.name}
+          title={tracking.title}
           aria-label={branchAccessibleName({
             name: b.ref.name,
             current: b.ref.name === history.head.branch,
-            tracking: b.ref.tracking,
+            tracking,
             worktree: worktreeOf(history, b.ref.name),
             pullNumber: !head ? github.openPullOf(b.ref.name)?.number : null,
             mergeNumber: github.openMergeRequestOf(b.ref.name)?.number,
@@ -865,7 +865,8 @@
         >
           <span class="dot" style:background={lane(b.color)}></span>
           {@render refName(b.ref.name, branchLeads.get(b.ref.name) ?? 0, head)}
-          {#if b.ref.tracking?.gone}<span class="badge" title="Its branch on {b.ref.tracking.remote} was deleted">gone</span>{/if}
+          <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} />
+          {#if tracking.gone}<span class="badge">gone</span>{/if}
           {#if worktreeOf(history, b.ref.name)}
             {@const wt = worktreeOf(history, b.ref.name)!}
             <svg class="icon tiny" class:off={wt.missing} viewBox="0 0 16 16" role="img" aria-label="Checked out in {wt.name}"><title>Checked out in {wt.name}</title><path d={menuIcons.folder} /></svg>
@@ -970,7 +971,7 @@
             onclick={() => (wt.missing ? undefined : showWorktree(wt))}
             ondblclick={() => !wt.current && !wt.missing && openWorktree(wt)}
             oncontextmenu={(e) => worktreeMenu(e, wt)}
-            title={worktreeTitle(wt)}
+            title={worktreeTitle(wt, tracking)}
           >
             {#if wt.missing}
               <svg class="icon off" viewBox="0 0 16 16"><path d="M8 2 1.5 13.5h13zM8 6.5v3.5M8 12v.2" /></svg>
@@ -984,8 +985,8 @@
               </span>
               <span class="wt-line sub">
                 <span class="ellipsis"><span class="mini-dot" style:background={lane(color)}></span>{wt.branch ?? (wt.head ? `detached at ${wt.head.slice(0, 7)}` : "no commits")}</span>
-                {#if tracking?.ahead}<span class="mono nowrap" aria-label="{tracking.ahead} to push">↑{tracking.ahead}</span>{/if}
-                {#if tracking?.behind}<span class="mono nowrap" aria-label="{tracking.behind} to pull">↓{tracking.behind}</span>{/if}
+                {#if tracking?.ahead}<span class="mono nowrap" aria-label={tracking.aheadLabel}>↑{tracking.ahead}</span>{/if}
+                {#if tracking?.behind}<span class="mono nowrap" aria-label={tracking.behindLabel}>↓{tracking.behind}</span>{/if}
                 {#if pull}<span class="nowrap pr" class:closed={pull.state !== "open"}>#{pull.number}</span>{/if}
               </span>
             </span>
@@ -1191,6 +1192,9 @@
     min-width: 8ch;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .local-branch .rest {
+    min-width: 0;
   }
   .ellipsis {
     overflow: hidden;
