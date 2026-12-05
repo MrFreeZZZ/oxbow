@@ -143,13 +143,12 @@ test("oxbow.diff.boldFileNames controls file name weight while keeping folder pa
   assert.match(pathName, /\.dir\s*\{[\s\S]*font-weight:\s*400;/);
 });
 
-test("commit review uses a visible section's identity in compact mode", () => {
+test("commit review uses the visible target section", () => {
   const visible = ["Unstaged", "cl:a", "cl:b", "Staged"] as const;
-  assert.equal(commitReviewSection(true, null, visible), "Staged");
-  assert.equal(commitReviewSection(true, "a", visible), "cl:a");
-  assert.equal(commitReviewSection(true, "b", visible), "cl:b");
-  assert.equal(commitReviewSection(true, "hidden", visible), null);
-  assert.equal(commitReviewSection(false, "a", visible), null);
+  assert.equal(commitReviewSection(null, visible), "Staged");
+  assert.equal(commitReviewSection("a", visible), "cl:a");
+  assert.equal(commitReviewSection("b", visible), "cl:b");
+  assert.equal(commitReviewSection("hidden", visible), null);
   assert.deepEqual(commitReviewFolds(visible, "cl:a"), { Unstaged: true, "cl:a": false, "cl:b": true, Staged: true });
 });
 

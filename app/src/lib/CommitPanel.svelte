@@ -3,11 +3,10 @@
   import FileLineCounts from "./FileLineCounts.svelte";
   import { diffScroll } from "./diffScroll";
   import FileFilter from "./FileFilter.svelte";
-  import FilePaneButtons from "./FilePaneButtons.svelte";
   import { untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { stopped } from "./api";
-  import { diffSettings, filePaneMode, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import type { CommitDetail, DiffPage, FileChange, FileDiff, HistoryRow } from "./types";
   import { fullDate, initials, relativeTime, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
   import { fileTabs, keyFocus, tabStepper } from "./tabs";
@@ -21,7 +20,7 @@
   import CommitChain from "./CommitChain.svelte";
   import FileBadge from "./FileBadge.svelte";
   import { changeBadge } from "./changesList";
-  import { filesWidth, listView, resizeFiles } from "./listView.svelte";
+  import { listView } from "./listView.svelte";
   import { fileTree } from "./fileTree";
   import FileTree from "./FileTree.svelte";
   import FileListMode from "./FileListMode.svelte";
@@ -32,7 +31,7 @@
   import type { HistoryFileSelection } from "./backStack";
   import HistoryIcon from "./HistoryIcon.svelte";
   import HistoryFileRows from "./HistoryFileRows.svelte";
-  import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
+  import { HISTORY_FILE_ROW, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
   import { pressed } from "./shortcuts";
 
   const scope = useRepoScope();
@@ -57,7 +56,6 @@
     inHead = null,
     onSplit = null,
     inHistory = false,
-    showListMode = true,
     filesInHistory = $bindable(),
     restoreFile = null,
     onFileSelection,
@@ -65,7 +63,6 @@
     onActivate,
   }: {
     inHistory?: boolean;
-    showListMode?: boolean;
     filesInHistory?: Snippet<[HistoryFilesViewport]>;
     restoreFile?: { id: string; selection: HistoryFileSelection | null } | null;
     onFileSelection?: (id: string, selection: HistoryFileSelection | null) => void;
@@ -119,10 +116,7 @@
   let loadingMore = $state(false);
   /** Rows of the Summary's file list drawn: a commit of thousands of files draws the rest on request. */
   let listed = $state(LIST_STEP);
-  const paneMode = $derived(panelActions || inHistory ? "both" : filePaneMode());
-  const totalsInDiff = $derived(inHistory || paneMode === "diff");
   let tab = $state<string | null>(null); // null = All Changes, otherwise a file path
-  const diffTab = $derived(paneMode === "diff" ? null : tab);
   let whole = $state(wholeByDefault());
   // Diff & Text's default view applies again when it changes.
   $effect(() => {
@@ -224,7 +218,7 @@
       summary = null;
     }
     loadingMore = false;
-    const still = () => request === diffRequest && id === current && diffTab === path && whole === wholeFile && diffSettings() === settings;
+    const still = () => request === diffRequest && id === current && tab === path && whole === wholeFile && diffSettings() === settings;
     const show = (loaded: FileDiff[]) => {
       if (shownTab !== path && scroller) scroller.scrollTop = 0;
       shownTab = path;
@@ -262,13 +256,13 @@
   /** The next page of Summary's diffs. */
   function loadMore() {
     const page = summary;
-    if (!page || page.next === null || loadingMore || diffTab !== null || shownTab !== null) return;
+    if (!page || page.next === null || loadingMore || tab !== null || shownTab !== null) return;
     const current = id;
     const wholeFile = whole;
     const settings = diffSettings();
     if (summaryKey !== JSON.stringify([current, wholeFile, settings])) return;
     const request = diffRequest;
-    const still = () => request === diffRequest && id === current && diffTab === null && whole === wholeFile && diffSettings() === settings;
+    const still = () => request === diffRequest && id === current && tab === null && whole === wholeFile && diffSettings() === settings;
     loadingMore = true;
     api
       .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF)
@@ -314,15 +308,14 @@
 
   $effect(() => {
     const current = id;
-    const path = diffTab;
+    const path = tab;
     const wholeFile = whole;
-    const mode = paneMode;
     const active = showDetails;
     diffSettings();
     untrack(() => {
-      if (!active || mode === "files") {
+      if (!active) {
         diffRequest++;
-        if (!active) api.stopReads([DIFF, FULL]).catch(() => {});
+        api.stopReads([DIFF, FULL]).catch(() => {});
         return;
       }
       error = null;
@@ -340,14 +333,20 @@
       const again = !!detail?.shallowEnd || error !== null;
       if (!again && !diffs.some((d) => d.submodule) && !summary?.diffs.some((d) => d.submodule)) return;
       if (again) loadDetail(id);
-      if (showDetails && paneMode !== "files") loadDiffs(id, diffTab, whole, true);
+      if (showDetails) loadDiffs(id, tab, whole, true);
     });
   });
 
   function openTab(path: string | null) {
     onActivate?.();
+    if (path !== null) {
+      if (inHistory) revealHistoryFile(filesBox, historyFileKey("commit", path));
+      else {
+        const index = listView.tree ? treeRows.findIndex((entry) => entry.kind === "file" && entry.file.path === path) : paths.indexOf(path);
+        if (index >= listed) listed = index + 1;
+      }
+    }
     tab = path;
-    if (path !== null) revealHistoryFile(filesBox, historyFileKey("commit", path));
   }
 
   /** A click on a row gives it the keys, so ↑ ↓ go on from there: WebKit on macOS doesn't focus
@@ -363,12 +362,19 @@
     const by = pressed("nextFile", event) ? 1 : pressed("previousFile", event) ? -1 : 0;
     if (!by) return;
     event.preventDefault();
-    if (fileTabs(paths, from, openTab)(by, false)) {
+    stepFile(by, false, from);
+  }
+
+  function stepFile(by: 1 | -1, wrap: boolean, from = tab): boolean {
+    const focusedRow = document.activeElement?.closest(".diff-list-row");
+    if (!fileTabs(paths, from, openTab)(by, wrap)) return false;
+    if (focusedRow && filesBox?.contains(focusedRow)) {
       requestAnimationFrame(() => {
         const open = filesBox?.querySelector<HTMLElement>('.list [aria-current="true"]');
         if (open) keyFocus(open);
       });
     }
+    return true;
   }
 
   let menu = $state.raw<({ x: number; y: number; alignRight?: boolean; buttonPath?: string | null } & FileMenu) | null>(null);
@@ -406,15 +412,14 @@
 
   /** Filter the list, or the full-width diff when the list is hidden. */
   let filter = $state("");
-  const showFileFilter = $derived(!!detail && detail.id === id && detail.files.length >= 5);
+  const showFileFilter = $derived(!!detail && detail.id === id && (inHistory ? detail.files.length >= 5 : detail.files.length > 0));
   const needle = $derived(showFileFilter ? filter.trim().toLowerCase() : "");
   const matches = (file: FileChange) => file.path.toLowerCase().includes(needle) || !!file.oldPath?.toLowerCase().includes(needle);
   const shownFiles = $derived(needle ? files.filter(matches) : files);
-  const filterDiff = $derived(!!needle && (paneMode === "diff" || inHistory && diffTab === null));
-  const shownDiffs = $derived(paneMode === "diff" && shownTab !== null ? [] : filterDiff ? diffs.filter(({ file }) => matches(file)) : diffs);
-  const showingAllChanges = $derived(shownTab === null || paneMode === "diff");
+  const filterDiff = $derived(!!needle && inHistory && tab === null);
+  const shownDiffs = $derived(filterDiff ? diffs.filter(({ file }) => matches(file)) : diffs);
   const commitExpanded = $derived(diffView?.hasExpanded() ?? false);
-  const pendingDiffs = $derived(diffTab === null && shownTab === null && summary?.next != null
+  const pendingDiffs = $derived(tab === null && shownTab === null && summary?.next != null
     ? filterDiff && detail ? Math.max(0, shownFiles.length - shownDiffs.length) : summary.files - diffs.length
     : 0);
   const closedFolders = new SvelteSet<string>();
@@ -426,12 +431,6 @@
   function toggleFolder(key: string) {
     if (!closedFolders.delete(key)) closedFolders.add(key);
   }
-
-  /** Two columns, the files beside their diff, from this width of the panel; under it the files
-   *  sit over the diff. */
-  const TWO_COLUMNS = 600;
-  let bodyWidth = $state(0);
-  const stacked = $derived(bodyWidth > 0 && bodyWidth < TWO_COLUMNS);
 
   function copy(text: string, what: string) {
     navigator.clipboard.writeText(text).then(() => confirm.say(`Copied ${what}.`, "done"), () => {});
@@ -471,7 +470,7 @@
 {:else if showDetails}
 <div class="panel">
   {@render banner?.()}
-  <div class="head" class:history-actions={!!panelActions} class:filter-visible={paneMode === "diff" && showFileFilter}>
+  <div class="head" class:history-actions={!!panelActions}>
     <div class="head-meta">
       <h1 class="selectable">
         <span class="head-title" title={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
@@ -519,9 +518,7 @@
           Summary
         </button>
       </div>
-      <div class="panel-actions">
-        {#if panelActions}{@render panelActions()}{:else}<FilePaneButtons bind:filter {color} showFilter={showFileFilter} />{/if}
-      </div>
+      {#if panelActions}<div class="panel-actions">{@render panelActions()}</div>{/if}
     </div>
     <div class="head-chain">
       <CommitChain {row} {childIds} {lookup} {onSelect} />
@@ -541,78 +538,74 @@
   </div>
   {@render searchNote?.()}
 
-  <div class="body" class:stacked={!inHistory && stacked && paneMode === "both"} class:files-only={paneMode === "files"} bind:clientWidth={bodyWidth}>
+  <div class="body">
     {#if !inHistory}{@render filesPane()}{/if}
-
-    {#if !inHistory && paneMode === "both" && !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
-    {#if paneMode !== "files"}
-      <div class="diff" class:diff-only={inHistory || paneMode === "diff"} aria-label="Diff">
-        <div class="dhead diff-toolbar" class:all-changes={showingAllChanges} class:with-totals={totalsInDiff}>
-          {#if showingAllChanges}
-            <div class="heading-slot" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
-              <DiffSectionHeading
-                label="All Changes"
-                expanded={commitExpanded}
-                disabled={shownDiffs.length === 0}
-                onToggle={(fold) => diffView?.setAll(fold)}
-              >
-                {#snippet meta()}
-                  {#if detail}
-                    <span class="diff-count">{filterDiff ? `${shownFiles.length.toLocaleString()} of ` : ""}{detail.files.length.toLocaleString()}</span>
-                    {#if totalsInDiff && !detail.shallowEnd}{@render lineTotals()}{/if}
-                  {/if}
-                {/snippet}
-              </DiffSectionHeading>
-            </div>
-            <FoldAll onFold={(fold) => diffView?.setAll(fold)} disabled={shownDiffs.length === 0} />
-          {:else}
-            {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
-            <span class="caption grow">
-              <span class="diff-count">
-                {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
-              </span>
+    <div class="diff" aria-label="Diff">
+      <div class="dhead diff-toolbar" class:all-changes={shownTab === null} class:with-totals={inHistory}>
+        {#if shownTab === null}
+          <div class="heading-slot" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
+            <DiffSectionHeading
+              label="All Changes"
+              expanded={commitExpanded}
+              disabled={shownDiffs.length === 0}
+              onToggle={(fold) => diffView?.setAll(fold)}
+            >
+              {#snippet meta()}
+                {#if detail}
+                  <span class="diff-count">{filterDiff ? `${shownFiles.length.toLocaleString()} of ` : ""}{detail.files.length.toLocaleString()}</span>
+                  {#if inHistory && !detail.shallowEnd}{@render lineTotals()}{/if}
+                {/if}
+              {/snippet}
+            </DiffSectionHeading>
+          </div>
+          <FoldAll onFold={(fold) => diffView?.setAll(fold)} disabled={shownDiffs.length === 0} />
+        {:else}
+          {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
+          <span class="caption grow">
+            <span class="diff-count">
+              {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
             </span>
-          {/if}
-          <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
-        </div>
-        <div class="scroll" bind:this={scroller} use:diffScroll={color}>
-          {#if error}
-            <p class="error" role="alert">{error}</p>
-          {/if}
-          {#if detail?.shallowEnd}
-            <div class="end">
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M8 7.2v4M8 4.9v.1" /></svg>
-              <span class="end-text">
-                History ends here
-                <span class="sub">This is a shallow clone, and the commit before this one isn’t downloaded, so its changes can’t be shown yet.</span>
-              </span>
-              {#if onUnshallow}<button class="button small" onclick={() => onUnshallow?.()}>Fetch Full History…</button>{/if}
-            </div>
-          {:else if filterDiff && detail && !shownFiles.length}
-            <p class="empty">No files match the filter.</p>
-          {/if}
-          <DiffView
-            bind:this={diffView}
-            foldable={shownTab === null}
-            compactFileHeaders
-            diffs={shownDiffs}
-            {color}
-            {whole}
-            {find}
-            commit={row.id}
-            pending={pendingDiffs}
-            onMore={loadMore}
-            onToggleWhole={() => (whole = !whole)}
-            loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL).then((all) => all[0])}
-            command={(d) =>
-              detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
-            tools={false}
-            onFileMenu={(e, d) => openFileMenu(e, d.file)}
-            menuPath={menu?.buttonPath ?? null}
-          />
-        </div>
+          </span>
+        {/if}
+        <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
       </div>
-    {/if}
+      <div class="scroll" bind:this={scroller} use:diffScroll={color}>
+        {#if error}
+          <p class="error" role="alert">{error}</p>
+        {/if}
+        {#if detail?.shallowEnd}
+          <div class="end">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M8 7.2v4M8 4.9v.1" /></svg>
+            <span class="end-text">
+              History ends here
+              <span class="sub">This is a shallow clone, and the commit before this one isn’t downloaded, so its changes can’t be shown yet.</span>
+            </span>
+            {#if onUnshallow}<button class="button small" onclick={() => onUnshallow?.()}>Fetch Full History…</button>{/if}
+          </div>
+        {:else if filterDiff && detail && !shownFiles.length}
+          <p class="empty">No files match the filter.</p>
+        {/if}
+        <DiffView
+          bind:this={diffView}
+          foldable={shownTab === null}
+          compactFileHeaders
+          diffs={shownDiffs}
+          {color}
+          {whole}
+          {find}
+          commit={row.id}
+          pending={pendingDiffs}
+          onMore={loadMore}
+          onToggleWhole={() => (whole = !whole)}
+          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL).then((all) => all[0])}
+          command={(d) =>
+            detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
+          tools={false}
+          onFileMenu={(e, d) => openFileMenu(e, d.file)}
+          menuPath={menu?.buttonPath ?? null}
+        />
+      </div>
+    </div>
   </div>
 </div>
 
@@ -631,23 +624,28 @@
 {/snippet}
 
 {#snippet filesPane(view?: HistoryFilesViewport)}
-    <div class="files" class:history-file-list={!!view} class:pane-hidden={paneMode === "diff"} use:registerHistoryFiles={view} bind:this={filesBox} data-history-files aria-label="Changed files" data-steps use:tabStepper={fileTabs(paths, tab, openTab)} style:width={view || stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
-      {#if paneMode !== "diff" && (showFileFilter || showListMode && !!detail?.files.length)}
+    <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={view} bind:this={filesBox}
+      data-comparison-files={view ? undefined : ""} aria-label="Changed files"
+      style:--history-file-row-height={view ? undefined : `${HISTORY_FILE_ROW}px`}
+      data-steps use:tabStepper={stepFile}>
+      {#if showFileFilter}
         <div class="tools">
-          <div class="filter">{#if showFileFilter}<FileFilter bind:value={filter} {color} />{/if}</div>
-          {#if showListMode}<FileListMode />{/if}
+          <div class="filter"><FileFilter bind:value={filter} {color} /></div>
+          {#if !view}<FileListMode />{/if}
         </div>
       {/if}
 
-      <div class="list" class:history-file-guide={!!view && !listView.tree} style:--file-deletion-width={fileDeletionWidth(files, totals?.del)} style:--selection-fill={tint(color, "head")} style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
-        {#if (view && !detail || paneMode === "files") && error}<p class="error" role="alert">{error}</p>{/if}
-        {#if view && !detail && !error}<p class="empty" role="status">Loading changed files…</p>{/if}
-        {#if (view || paneMode === "files") && detail?.shallowEnd}
+      <div class="list" class:history-file-guide={!!view && !listView.tree}
+        style:--file-deletion-width={fileDeletionWidth(files, totals?.del)} style:--selection-fill={tint(color, "head")}
+        style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
+        {#if !detail && error && view}<p class="error" role="alert">{error}</p>{/if}
+        {#if !detail && !error}<p class="empty" role="status">Loading changed files…</p>{/if}
+        {#if view && detail?.shallowEnd}
           <p class="empty">This is a shallow clone. Fetch the full history to see the changed files.</p>
           {#if onUnshallow}<button class="button small" onclick={() => onUnshallow?.()}>Fetch Full History…</button>{/if}
         {/if}
         {#if detail && !detail.shallowEnd}
-          {#if !view}
+          {#if !view && detail.files.length}
             <button
               class="diff-list-row diff-list-group"
               aria-current={tab === null ? "true" : undefined}
@@ -665,9 +663,9 @@
             {@const open = showDetails && tab === file.path}
             {@const badge = changeBadge[file.status]}
             <button class="file diff-list-row diff-list-file" aria-current={open ? "true" : undefined} onclick={(e) => rowClick(e, file.path)} onkeydown={(event) => onFilesKey(event, file.path)} oncontextmenu={(e) => openFileMenu(e, file)} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
-              {#if view || listView.tree}<HistoryIcon path={file.path} />{/if}
+              <HistoryIcon path={file.path} />
               <span class="diff-list-badge {badge.tone}" title={badge.title}>{badge.text}</span>
-              <PathName path={file.path} nameFirst={!!view} folders={!listView.tree} />
+              <PathName path={file.path} nameFirst folders={!listView.tree} />
               {#if foundFiles.includes(file.path)}
                 <span class="found" title={find ? `Adds or removes “${find}”` : "The path matches the search"}>
                   <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="M10.3 10.3 14 14" /></svg>{foundText ?? "match"}
@@ -691,6 +689,7 @@
             <button class="file more diff-list-row diff-list-file" onclick={() => (listed += LIST_STEP)} onkeydown={onFilesKey}>Show {Math.min(fileRowCount - listed, LIST_STEP).toLocaleString()} more {listView.tree ? "rows" : fileRowCount - listed === 1 ? "file" : "files"}</button>
           {/if}
           {#if needle && !shownFiles.length}<p class="empty">No files match the filter.</p>{/if}
+          {#if !detail.files.length}<p class="empty">No changed files.</p>{/if}
         {/if}
       </div>
     </div>
@@ -705,9 +704,6 @@
     min-height: 0;
     container: commit-panel / inline-size;
   }
-  .files.history-file-list { border: 0; }
-  .history-file-list .tools { min-height: 0; padding: 3px var(--space-1) 1px; }
-  .history-file-list .list { min-height: 0; overflow: visible; scrollbar-gutter: auto; padding: 0; }
   .head {
     padding: var(--space-3) var(--space-4);
     display: grid;
@@ -785,9 +781,6 @@
     .head, .head:has(.message) {
       grid-template-areas: "meta actions" "chain chain";
     }
-    .head.filter-visible {
-      grid-template-areas: "meta meta" "actions actions" "chain chain";
-    }
     .message {
       grid-area: auto / 1 / auto / -1;
       max-width: none;
@@ -798,25 +791,6 @@
     .history-actions .actions { display: contents; }
     .history-actions .commit-actions { grid-area: commit-tools; }
     .history-actions .panel-actions {
-      grid-area: panel-tools;
-      padding-inline-start: 0;
-      border-inline-start: 0;
-    }
-  }
-  @container commit-panel (width < 460px) {
-    .head:has(.panel-actions) {
-      grid-template-areas: "meta panel-tools" "commit-tools commit-tools" "chain chain";
-    }
-    .head.filter-visible:has(.panel-actions) {
-      grid-template-areas: "meta meta" "commit-tools commit-tools" "panel-tools panel-tools" "chain chain";
-    }
-    .actions:has(.panel-actions) {
-      display: contents;
-    }
-    .commit-actions {
-      grid-area: commit-tools;
-    }
-    .panel-actions {
       grid-area: panel-tools;
       padding-inline-start: 0;
       border-inline-start: 0;
@@ -957,65 +931,38 @@
     color: inherit;
   }
 
-  /* The files beside their diff; in a narrow panel, over it, scrolling as one with the details. */
-  .body {
-    position: relative;
-    flex-grow: 1;
-    min-height: 0;
-    display: flex;
-  }
-  .body.stacked {
-    flex-direction: column;
-  }
-  .files {
-    flex-shrink: 0;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    border-right: 1px solid var(--sep);
-  }
-  .files-only .files {
-    width: 100%;
-    border-right: 0;
-  }
-  .files.pane-hidden {
-    display: none;
-  }
-  .stacked .files {
-    width: auto;
-    max-height: 50%;
-    border-right: 0;
-    border-bottom: 1px solid var(--sep);
-    overflow-y: auto;
-  }
-  .stacked .list {
-    flex: none;
-    overflow: visible;
-  }
-  .diff {
+  .body, .diff {
     flex-grow: 1;
     min-width: 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
   }
+  .standalone-files {
+    --diff-header-height: var(--history-file-row-height);
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 40%;
+    border-bottom: 1px solid var(--sep);
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-1) var(--space-2);
+  }
+  .standalone-files:has(.list:empty):not(:has(.tools)) { display: none; }
   .tools {
     display: flex;
     align-items: center;
-    gap: 8px;
-    min-height: 46px;
-    padding: var(--space-2) var(--space-3);
+    gap: var(--space-1);
+    padding: 3px var(--space-1) 1px;
     flex-shrink: 0;
   }
   .filter {
     flex-grow: 1;
     min-width: 0;
   }
-  .list {
-    flex-grow: 1;
-    min-height: 60px;
+  .standalone-files .list {
+    min-height: 0;
     overflow-y: auto;
-    padding: var(--space-2);
   }
   .list .gtitle {
     font-weight: 700;
@@ -1086,12 +1033,12 @@
     min-height: 46px;
     flex-shrink: 0;
   }
-  .diff.diff-only .dhead {
+  .diff .dhead {
     min-height: 34px;
     padding-top: var(--space-2);
     padding-bottom: var(--space-1);
   }
-  .diff.diff-only .scroll {
+  .diff .scroll {
     --diff-first-file-top: 0px;
   }
   .heading-slot {

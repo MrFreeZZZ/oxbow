@@ -885,7 +885,11 @@
     searching && search.result ? { hits: hitMap, mode: search.parsed.mode, text: search.parsed.text, only: search.only } : null,
   );
   const showInlineFiles = $derived(view === "history");
-  const inGraph = (id: string) => rowsById.has(id) && (!focusIds || focusIds.has(id)) && (!found?.only || found.hits.has(id));
+  const outsideMatch = $derived(found?.only && selectedRow && !found.hits.has(selectedRow.id) ? selectedRow : null);
+  const outsideMatchId = $derived(outsideMatch?.id);
+  $effect(() => {
+    if (outsideMatchId) openFiles.add(outsideMatchId);
+  });
   const activeCommit = $derived(selectedRow && !selectedRow.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair ? selectedRow : null);
   const commitPanels = $derived.by(() => {
     const panels = [...openFiles].flatMap((id) => {
@@ -899,7 +903,7 @@
   /** A search is on and the commit in the details panel is not one it found: it stays from
    *  before, which the panel says, so it isn't taken for a match. */
   const offSearch = $derived(
-    searching && !!search.result && !search.busy && !search.error && !!selectedRow && !selectedRow.worktree && !hitMap.has(selectedRow.id) &&
+    searching && !!search.result && !outsideMatch && !search.busy && !search.error && !!selectedRow && !selectedRow.worktree && !hitMap.has(selectedRow.id) &&
       !pickedSubmodule && !oplog.compare && !oplog.lost && !pair,
   );
   // Cheap to compare, so a reload that changed nothing doesn't search again.
@@ -1169,11 +1173,11 @@
 
   /** The next or the previous tab of the details panel, as ⌥⌘→ steps through VS Code's editors. */
   function stepTab(by: 1 | -1): boolean {
-    // Compare and Stashes have their own file pane outside the History details.
     if (showConflicts) return false;
-    const files = view === "compare" || view === "stashes"
+    const files = view === "compare" || view === "stashes" || view === "series"
       ? document.querySelector("[data-comparison-files]:not([inert] *)")
-      : content?.querySelector(".history .inline-files.active [data-steps]") ?? content?.querySelector("aside.panel [data-steps]");
+      : content?.querySelector("aside.panel [data-comparison-files]") ?? content?.querySelector(".history .inline-files.active [data-steps]")
+        ?? content?.querySelector("aside.panel [data-steps]");
     const steps = stepperOf(files);
     if (steps) return steps(by, true);
     const tabs = [...(content?.querySelectorAll<HTMLElement>('aside.panel [role="tablist"] [role="tab"]') ?? [])];
@@ -2085,7 +2089,7 @@
         return;
       }
       if (!panel) return;
-      const files = panel.querySelector<HTMLElement>('[data-history-files] input[aria-label="Filter files"]');
+      const files = panel.querySelector<HTMLElement>('[data-comparison-files] input[aria-label="Filter files"]');
       const open = files ?? panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? panel.querySelector<HTMLElement>("button:not([tabindex='-1']), input, textarea, [tabindex='0']");
       if (!open) return;
       if (!event.shiftKey && target.closest(".history") && !target.closest(".inline-files")) {
@@ -2719,6 +2723,7 @@
               linkFor={(id) => api.commitLink(repo.path, id)}
               copyLink={(url) => copyText(url, "Copied the commit link.")}
               {found}
+              {outsideMatch}
               second={pair ? second : null}
               onSecond={pickSecond}
               {paging}
@@ -2807,9 +2812,7 @@
                 head={headRow}
                 lookup={(id) => rowsById.get(id)}
                 onSelect={chainJump}
-                inHistory={showInlineFiles && (expanded || inGraph(WORKTREE_ID))}
                 historyOpen={openFiles.has(WORKTREE_ID)}
-                showListMode={false}
                 showDetails={onChanges}
                 onActivate={() => activateHistoryFile(WORKTREE_ID)}
                 bind:filesInHistory={worktreeFiles}
@@ -2832,8 +2835,7 @@
               <CommitPanel {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} localTags={history.localTags} {version}
                 panelActions={panelLabel ? undefined : panelActions}
                 searchNote={panelLabel ? undefined : searchNote}
-                inHistory={showInlineFiles && (expanded || inGraph(row.id))}
-                showListMode={false}
+                inHistory={showInlineFiles && (!focusIds || focusIds.has(row.id) || outsideMatchId === row.id)}
                 showDetails={activeCommit?.id === row.id}
                 onActivate={() => activateHistoryFile(row.id)}
                 bind:filesInHistory={() => commitFiles.get(row.id), (files) => {

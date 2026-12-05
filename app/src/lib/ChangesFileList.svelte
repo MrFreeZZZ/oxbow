@@ -7,14 +7,11 @@
   import type { FileTreeFolder, FileTreeRow } from "./fileTree";
   import { historyFileKey, type HistoryFilesViewport } from "./historyFiles";
 
-  let { files, group, view, limit, step, row: fileRow, onMore, tree }: {
+  let { files, group, view, row: fileRow, tree }: {
     files: FileChange[];
     group: ListKey | "conflicted";
-    view?: HistoryFilesViewport;
-    limit: number;
-    step: number;
+    view: HistoryFilesViewport;
     row: Snippet<[FileChange]>;
-    onMore: () => void;
     tree?: {
       rows: FileTreeRow<FileChange>[];
       onToggle: (key: string) => void;
@@ -25,35 +22,13 @@
     };
   } = $props();
 
-  const historyRows = $derived(view ? files.map((file) => ({ key: historyFileKey(group, file.path), file })) : []);
-  const count = $derived(tree?.rows.length ?? files.length);
+  const historyRows = $derived(files.map((file) => ({ key: historyFileKey(group, file.path), file })));
 </script>
 
 {#if tree}
-  <FileTree {...tree} {view} {limit} row={fileRow} />
-{:else if view}
+  <FileTree {...tree} {view} row={fileRow} />
+{:else}
   <HistoryFileRows rows={historyRows} {view}>
     {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}
   </HistoryFileRows>
-{:else}
-  {#each files.slice(0, limit) as file (file.path)}{@render fileRow(file)}{/each}
 {/if}
-{#if !view && count > limit}
-  {@const more = Math.min(count - limit, step)}
-  <button class="more-rows" onclick={onMore}>Show {more.toLocaleString()} more {tree ? "rows" : more === 1 ? "file" : "files"}</button>
-{/if}
-
-<style>
-  .more-rows {
-    display: block;
-    width: 100%;
-    height: 26px;
-    border-radius: var(--radius-s);
-    color: var(--text2);
-    font-size: var(--text-small);
-    text-align: center;
-  }
-  .more-rows:hover {
-    background: var(--field);
-  }
-</style>

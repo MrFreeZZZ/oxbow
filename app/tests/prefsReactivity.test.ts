@@ -7,7 +7,6 @@ import * as runtime from "svelte/internal/client";
 import { check } from "../src/lib/jsonCheck.ts";
 import { BRANCH_PALETTES } from "../src/lib/branchPalettes.ts";
 import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
-import { diffPanesProblem } from "../src/lib/filePaneMode.ts";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES } from "../src/lib/notifications.ts";
 import { isNewer, loadedOver, SaveQueue } from "../src/lib/settingSaves.ts";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagLabelProblem, tabTagSettingProblem, type TabTagStyle } from "../src/lib/repositoryTabTags.ts";
@@ -444,12 +443,6 @@ assert.equal(localSlider.timers.size, 0);
 assert.equal(Object.hasOwn(stored, intensityKey), false);
 assert.equal(other.get(intensityKey), 20);
 
-const panesKey = "oxbow.diff.panes";
-assert.equal(await prefs.set(panesKey, { fileListHidden: true, diffHidden: false }), true);
-assert.deepEqual(stored[panesKey], { fileListHidden: true, diffHidden: false });
-assert.equal(await prefs.set(panesKey, { fileListHidden: false, diffHidden: false }), true);
-assert.equal(Object.hasOwn(stored, panesKey), false);
-
 const rulesSlice = source
   .slice(source.indexOf("export const rules"), source.indexOf("/** The font stack for code"))
   .replaceAll("export ", "");
@@ -468,7 +461,6 @@ const realProblemOf = Function(
   "prefixesProblem",
   "tabTagSettingProblem",
   "shortcutsProblem",
-  "diffPanesProblem",
   ts.transpile(rulesSlice, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }) + "\nreturn problemOf;",
 )(
   defaults,
@@ -485,8 +477,10 @@ const realProblemOf = Function(
   () => null,
   tabTagSettingProblem,
   () => null,
-  diffPanesProblem,
 ) as (key: string, value: unknown) => string | null;
+
+assert.equal(Object.hasOwn(defaults, "oxbow.diff.panes"), false);
+assert.equal(realProblemOf("oxbow.diff.panes", { fileListHidden: true, diffHidden: true }), null);
 
 assert.equal(realProblemOf("oxbow.notifications.position", "topCenter"), null);
 assert.match(realProblemOf("oxbow.notifications.position", "middle") ?? "", /Expected one of/);

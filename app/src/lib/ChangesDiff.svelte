@@ -41,7 +41,6 @@
     whole = $bindable(),
     sel = $bindable(),
     scroller = $bindable(),
-    headerHeight = $bindable(46),
     openUnstaged,
     openStaged,
     sideFiles,
@@ -91,8 +90,6 @@
     /** Lines picked in one hunk, with the one clicked last for Shift-click. */
     sel: { hunk: Hunk; lines: number[]; anchor: number } | null;
     scroller?: HTMLDivElement;
-    /** The list toolbar follows this height when the columns are side by side. */
-    headerHeight?: number;
     /** The open file's unstaged and staged parts. */
     openUnstaged: FileChange | null;
     openStaged: FileChange | null;
@@ -296,7 +293,7 @@
 {/snippet}
 
 {#if !embedded && lastOpen}
-  <div class="dhead diff-toolbar" bind:clientHeight={headerHeight}>
+  <div class="dhead diff-toolbar">
     <div class="grow">
       <div class="dtitle"><b>From last commit</b></div>
       <div class="caption">Amend keeps these changes in the commit</div>
@@ -307,7 +304,7 @@
   {@const label = shown.kind === "files" ? "Selected files" : listTitle ? listTitle : shown.side === "staged" ? "Next commit" : shown.untracked ? "Untracked files" : "Unstaged changes"}
   {@const help = shown.side === "staged" ? "Only staged changes go into the commit" : listTitle ? "A changelist: its changes stay out of the commit until staged, or committed on their own with Commit…" : shown.untracked ? "New files git does not track yet stay out of the commit until staged" : "They stay out of the commit until staged"}
   {@const groupExpanded = diffView?.hasExpanded() ?? false}
-  <div class="dhead group-head diff-toolbar" bind:clientHeight={headerHeight}>
+  <div class="dhead group-head diff-toolbar">
     <div class="group-title">
       <DiffSectionHeading
         {label}

@@ -8,7 +8,6 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BRANCH_PALETTES, branchPaletteById, branchVariables, type BranchPaletteId } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
-import { diffPanesProblem, diffPanesToMode, type FilePaneMode } from "./filePaneMode";
 import {
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagSettingProblem,
   type RepositoryTabTagId, type TabTagKey, type TabTagStyle,
@@ -62,7 +61,6 @@ export const defaults = {
   "oxbow.diff.view": "changes" as "changes" | "full",
   /** Old and new lines one under the other, or next to each other. */
   "oxbow.diff.layout": "unified" as "unified" | "split",
-  "oxbow.diff.panes": { fileListHidden: false, diffHidden: false },
   "oxbow.diff.contextLines": 3,
   /** The Conflicts screen shows the version both sides started from beside them. */
   "oxbow.conflicts.showBase": false,
@@ -189,10 +187,12 @@ const named = (type: string) => (type === "null" ? "null" : type === "boolean" ?
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(", ");
 
 /** Whether settings.json may hold the key. */
-export const knownSetting = (key: string) => key in defaults || key in internal;
+export const knownSetting = (key: string) => key in defaults || key in internal || key === "oxbow.diff.panes";
 
 /** What is wrong with a value of settings.json, or null when Oxbow can use it. */
 export function problemOf(key: string, value: unknown): string | null {
+  // Old installations may still have the retired file pane preference in settings.json.
+  if (key === "oxbow.diff.panes") return null;
   const fallback = key in defaults ? defaults[key as PrefKey] : undefined;
   const expected = key in defaults ? (Array.isArray(fallback) ? "array" : typeof fallback) : internal[key];
   if (!expected) return `Oxbow has no setting “${key}”`;
@@ -203,7 +203,6 @@ export function problemOf(key: string, value: unknown): string | null {
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);
-  if (key === "oxbow.diff.panes") return diffPanesProblem(value as Record<string, unknown>);
   if (key === "oxbow.tips.seen" && (value as unknown[]).some((id) => typeof id !== "string")) return "Expected a list of tip names";
   const rule = rules[key as PrefKey];
   if (!rule) return null;
@@ -514,10 +513,6 @@ export function diffSettings(): string {
 /** Whether code views start on the whole file, from Diff & Text. */
 export function wholeByDefault(): boolean {
   return prefs.get("oxbow.diff.view") === "full";
-}
-
-export function filePaneMode(): FilePaneMode {
-  return diffPanesToMode(prefs.get("oxbow.diff.panes"));
 }
 
 /** Light or dark, after following the system when the setting says so. */

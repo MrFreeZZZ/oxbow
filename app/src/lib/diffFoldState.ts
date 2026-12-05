@@ -18,9 +18,9 @@ export type DiffSectionTitle = "Conflicted" | "Unstaged" | "Untracked" | "Staged
 export type DiffSectionKey = DiffSectionTitle | `cl:${string}`;
 
 /** The visible section to review when opening Commit or changing its target. */
-export function commitReviewSection(compact: boolean, changelist: string | null, visible: readonly DiffSectionKey[]): DiffSectionKey | null {
+export function commitReviewSection(changelist: string | null, visible: readonly DiffSectionKey[]): DiffSectionKey | null {
   const section = changelist === null ? "Staged" : `cl:${changelist}` as const;
-  return compact && visible.includes(section) ? section : null;
+  return visible.includes(section) ? section : null;
 }
 
 /** Fold the other sections to bars and expand the one being reviewed. */

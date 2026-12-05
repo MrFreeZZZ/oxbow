@@ -765,6 +765,78 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "only matches keeps access to the selected commit and working files",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/search-files`, 3);
+      write(dir, "src/f3.txt", "working copy edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const row = (title) => page.all('[aria-label="Commits"] [role="treeitem"]', title)[0];
+        const search = document.querySelector('input[aria-label="Search history"]');
+        const setSearch = (text) => {
+          search.value = text;
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        (await page.until(() => row("Commit 3"), "latest commit")).click();
+        setSearch("unknown search text");
+        (await page.until(() => page.all('[role="radio"]', "Only Matches")[0], "Only Matches")).click();
+        await page.until(() => page.all("strong", "No matching commits").length, "the empty search");
+        const current = page.all(".history [role=treeitem]").find((item) => item.ariaSelected === "true");
+        if (!current?.textContent.includes("Commit 3")) throw new Error("The selected commit disappeared from the History list");
+        const activeFiles = () => document.querySelector(".history .inline-files.active");
+        const file = (name) => page.all(".history .inline-files.active :is(button.diff-list-file, .diff-list-file button.name)", name)[0];
+        (await page.until(() => file("f3.txt"), "the selected commit's inline file")).click();
+        await page.until(() => document.querySelector('aside.panel .diff [data-path="src/f3.txt"]'), "the selected commit's diff");
+
+        setSearch("Commit 3");
+        await page.until(() => row("Commit 3") && !page.all("strong", "No matching commits").length, "matching child");
+        (await page.until(() => document.querySelector('aside.panel .head-chain button[title$=" Commit 2"]'), "parent in CommitChain")).click();
+        await page.until(() => row("Commit 2")?.ariaSelected === "true" && row("Commit 3") && file("f2.txt"), "selected parent above the results");
+
+        await page.click("Changes");
+        await page.until(() => row("Uncommitted changes")?.ariaSelected === "true" &&
+          activeFiles()?.querySelector('[aria-label="Working copy"]') && file("f3.txt"), "working files above the results");
+        await page.click("Collapse All File Lists");
+        await page.until(() => !activeFiles() && row("Uncommitted changes")?.ariaSelected === "true", "collapse keeps the selection");
+        if (document.querySelector('aside.panel [aria-label="Changed files"], aside.panel [aria-label="Working copy"]'))
+          throw new Error("History opened a separate file list");
+      });
+    },
+  },
+  {
+    name: "reflog keeps files available with current branch only",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/reflog-files`, 3);
+      git(dir, "switch", "-c", "side", "HEAD~1");
+      write(dir, "src/side.txt", "a file only on side\n");
+      write(dir, "src/other.txt", "another file only on side\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Side-only commit");
+      git(dir, "switch", "main");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const row = () => page.all('.history [role="treeitem"]', "Side-only commit")[0];
+        const focus = () => document.querySelector(".history .focus-toggle");
+        await page.until(row, "commit on the side branch");
+        focus().click();
+        await page.until(() => focus()?.getAttribute("aria-pressed") === "true" && !row(), "the branch filter hides the side commit");
+        const log = await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log in the sidebar");
+        log.click();
+        await page.click("Git Reflog");
+        await page.click("Show All Moves");
+        await page.click("Show Side-only commit");
+        await page.until(() => page.all("aside.panel h1", "Side-only commit").length, "the side commit in the details");
+        if (focus()?.getAttribute("aria-pressed") !== "true" || row()) throw new Error("Opening the reflog commit changed the branch filter");
+        const file = await page.until(() => document.querySelector('aside.panel .standalone-files button[title="src/side.txt"]'), "the selected commit's compact file list");
+        file.click();
+        const fileDiff = () => page.all("aside.panel .diff .diff-count", "File 2 of 2")[0];
+        await page.until(fileDiff, "the selected file's diff");
+        focus().click();
+        await page.until(() => row() && fileDiff() && !document.querySelector("aside.panel .standalone-files"), "the graph contains the commit and retains the selected file");
+      });
+    },
+  },
+  {
     name: "history saves graph and diff visibility across repository tabs and restarts",
     async run(ctx) {
       const a = repo(`${ctx.dir}/panes-a`, 1);
@@ -1004,6 +1076,57 @@ export const SCENARIOS = [
       await verify("Common ancestor");
       await app.keys("ArrowUp");
       await verify("Base commit");
+    },
+  },
+  {
+    name: "compare shows a standalone commit file list above its diff",
+    async run(ctx) {
+      const r = repo(`${ctx.dir}/compare-commit-files`, 3);
+      git(r, "switch", "-c", "base", "HEAD~1");
+      git(r, "commit", "--allow-empty", "-m", "Comparison base");
+      git(r, "switch", "main");
+      write(r, "src/router.ts", "export const retryLimit = 3;\n");
+      write(r, "src/settings.ts", "export const timeoutMs = 1800;\n");
+      git(r, "add", "-A");
+      git(r, "commit", "-qm", "Configure retry limits");
+      const app = await ctx.start(r);
+      await app.js(async (page) => {
+        await window.__TAURI_INTERNALS__.invoke("set_setting", {
+          key: "oxbow.diff.panes", value: { fileListHidden: true, diffHidden: false },
+        });
+        const row = (title) => page.all('[aria-label="Commits"] [role="treeitem"]', title)[0];
+        (await page.until(() => row("Comparison base"), "base commit")).click();
+        const target = row("Configure retry limits");
+        const box = target.getBoundingClientRect();
+        target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 8 }));
+        await page.click("Compare");
+        (await page.until(() => page.all('.submenu [role="menuitem"]', "With Selected Commit")[0], "compare with the selected commit")).click();
+        (await page.until(() => page.all(".compare [data-compare-row]", "Configure retry limits")[0], "the individual commit")).click();
+        const files = await page.until(() => {
+          const list = document.querySelector(".compare .standalone-files[data-comparison-files]");
+          return list?.querySelector('input[aria-label="Filter files"]') && list;
+        }, "standalone file filter");
+        const diff = document.querySelector('.compare [aria-label="Diff"]');
+        if (!diff || files.getBoundingClientRect().bottom > diff.getBoundingClientRect().top)
+          throw new Error("The compact standalone list should sit above the diff");
+        await page.click("File list view");
+        await page.click("View as List");
+        const first = await page.until(() => files.querySelector('button[title="src/router.ts"]'), "router.ts");
+        if (first.getBoundingClientRect().height !== 24) throw new Error("The new list uses the History file row height");
+        first.click();
+        await page.until(() => first.getAttribute("aria-current") === "true" && document.activeElement === first, "first file selected and focused");
+        first.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowDown", key: "ArrowDown", bubbles: true, cancelable: true }));
+        await page.until(() => document.activeElement?.matches('button[title="src/settings.ts"][aria-current="true"]') &&
+          diff.querySelector('[data-path="src/settings.ts"]'), "keyboard focus and diff follow settings.ts");
+        await page.click("File list view");
+        await page.click("View as Tree");
+        await page.until(() => files.querySelector('[aria-label="File tree"]'), "standalone file tree");
+        const filter = files.querySelector("input");
+        filter.value = "settings";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => files.querySelector('button[title="src/settings.ts"][aria-current="true"]') &&
+          !files.querySelector('button[title="src/router.ts"]'), "file filter retains the selected file");
+      });
     },
   },
   {

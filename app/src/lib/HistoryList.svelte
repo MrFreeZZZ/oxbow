@@ -27,6 +27,7 @@
     linkFor,
     copyLink,
     found = null,
+    outsideMatch = null,
     second = null,
     onSecond,
     paging = null,
@@ -48,6 +49,7 @@
     copyLink: (url: string) => void;
     /** A search: other commits fade, or only the matches are listed. */
     found?: Found | null;
+    outsideMatch?: HistoryRow | null;
     /** A second commit picked with ⌘-click, compared with the selected one. */
     second?: string | null;
     /** ⌘-click (Ctrl-click off the Mac) on a commit. */
@@ -72,7 +74,7 @@
   const compact = $derived(prefs.get("oxbow.history.rowStyle") === "compact");
   const diameter = $derived(compact ? 6 : 8);
   const ROW = $derived(compact ? 28 : 44);
-  const PAD_TOP = 4;
+  const PAD_TOP = $derived(outsideMatch ? 24 : 4);
   const PAD_LEFT = 8;
   const LANE = 18;
   const FIRST_LANE = 14;
@@ -180,14 +182,14 @@
     }),
   );
 
-  /** Only Matches lists the matching commits alone, without the graph. */
   const only = $derived(!!found?.only);
-  const rows = $derived(found?.only ? history.rows.filter((r) => found.hits.has(r.id)) : history.rows);
+  const matchingRows = $derived(found?.only ? history.rows.filter((r) => found.hits.has(r.id)) : history.rows);
+  const rows = $derived(outsideMatch ? [outsideMatch, ...matchingRows] : matchingRows);
   // A bisect fades what is outside its range, and marks the commits it answered.
   const pills = $derived(bisectPills(history.bisect));
   const inRange = $derived(bisectRange(history.bisect));
   const PILL: Record<BisectPill, string> = { good: "good", bad: "bad", skipped: "skipped", testing: "HEAD · testing", found: "first bad commit", possible: "maybe first bad" };
-  const faded = (row: HistoryRow) => (!!found && !found.hits.has(row.id)) || (!!inRange && !row.worktree && !inRange.has(row.id));
+  const faded = (row: HistoryRow) => (!!found && !only && !found.hits.has(row.id)) || (!!inRange && !row.worktree && !inRange.has(row.id));
   const indexOf = $derived(new Map(rows.map((row, i) => [row.id, i])));
   /** The selected commit's parents, each with what it is called: "parent", or for a merge
    *  "parent 1" (the line it continues) and "parent 2" (the branch it brought in). */
@@ -568,16 +570,11 @@
     onwheel={cancelRestore}
     onpointerdown={cancelRestore}
   >
-    {#if only && !rows.length}
-      <!-- Only Matches with nothing found: the list says so itself, since no row can. -->
-      <div class="none">
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
-        <strong>No matching commits</strong>
-        <span>Nothing in the history matches the search. In Graph keeps the commits in place and fades them instead.</span>
-        {#if onClearSearch}<button class="button small" onclick={onClearSearch}>Clear Search</button>{/if}
-      </div>
-    {/if}
     <div class="canvas" style:height="{rowTop(rows.length) + PAD_TOP + FOOT}px">
+      {#if outsideMatch}
+        <div class="outside-match" id={`${rowId}-outside-match`}>{outsideMatch.worktree ? "Working copy" : "Selected outside search"}</div>
+        <div class="outside-match-end" style:top="{rowTop(1)}px"></div>
+      {/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="graph" role="tree" tabindex="0" aria-label="Commits" bind:this={graph}
         onkeydown={onKey}
@@ -598,6 +595,7 @@
             role="treeitem"
             id={`${rowId}-history-option-${index}`}
             aria-selected={picked}
+            aria-describedby={row.id === outsideMatch?.id ? `${rowId}-outside-match` : undefined}
             tabindex="-1"
             aria-expanded={files ? isExpanded(row.id) : undefined}
             aria-controls={isExpanded(row.id) ? `${rowId}-files-${row.id}` : undefined}
@@ -783,6 +781,14 @@
         </div>
       {/if}
     </div>
+    {#if only && !matchingRows.length}
+      <div class="none" class:after-selection={!!outsideMatch}>
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+        <strong>No matching commits</strong>
+        <span>Nothing in the history matches the search. In Graph keeps the commits in place and fades them instead.</span>
+        {#if onClearSearch}<button class="button small" onclick={onClearSearch}>Clear Search</button>{/if}
+      </div>
+    {/if}
   </div>
 
   {#if menu}
@@ -891,6 +897,20 @@
     font-weight: 500;
   }
   /* Only Matches, nothing found: the empty state in the graph's place. */
+  .outside-match {
+    position: absolute;
+    inset: 4px var(--space-2) auto;
+    color: var(--text2);
+    font-size: var(--text-caption);
+    font-weight: 600;
+  }
+  .outside-match-end {
+    position: absolute;
+    inset-inline: var(--space-2);
+    border-top: 1px solid var(--sep);
+    pointer-events: none;
+  }
+  .none.after-selection { padding-top: var(--space-3); }
   .none {
     display: flex;
     flex-direction: column;

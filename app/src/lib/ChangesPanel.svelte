@@ -1,9 +1,3 @@
-<script lang="ts" module>
-  /** Untracked files start folded away, apart from the edits, and stay open once opened until
-   *  the app quits; every window and repository shares that. */
-  const view = $state({ untracked: false, untrackedTouched: false });
-</script>
-
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
   import FileFilter from "./FileFilter.svelte";
@@ -11,14 +5,13 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { pressed } from "./shortcuts";
   import { stopped } from "./api";
-  import { diffSettings, filePaneMode, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import { type Part, type Request } from "./confirm.svelte";
   import type { Action, ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
   import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
   import { keyFocus as focusByKey, tabStepper } from "./tabs";
   import ChangesDiff from "./ChangesDiff.svelte";
   import CommitChain from "./CommitChain.svelte";
-  import FilePaneButtons from "./FilePaneButtons.svelte";
   import { diffScroll, diffTopBehavior } from "./diffScroll";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import {
@@ -39,7 +32,6 @@
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
   import ChangesFileList from "./ChangesFileList.svelte";
-  import FileListMode from "./FileListMode.svelte";
   import { fileTree, type FileTreeFolder } from "./fileTree";
   import { changeBadge as badge, keysTo } from "./changesList";
   import { discardRequest, stageRequest, stashFilesRequest, unstageRequest } from "./changes";
@@ -50,7 +42,7 @@
   import { ChangesReads } from "./changesReads.svelte";
   import type { HistoryFileSelection } from "./backStack";
   import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
-  import { filesWidth, listView, resizeFiles } from "./listView.svelte";
+  import { listView } from "./listView.svelte";
 
   const scope = useRepoScope();
   const fileHelpId = $props.id();
@@ -76,18 +68,14 @@
     panelActions,
     onChanged,
     onResolve,
-    inHistory = false,
     historyOpen = false,
-    showListMode = true,
     filesInHistory = $bindable(),
     restoreFile = null,
     onFileSelection,
     showDetails = true,
     onActivate,
   }: {
-    inHistory?: boolean;
     historyOpen?: boolean;
-    showListMode?: boolean;
     filesInHistory?: Snippet<[HistoryFilesViewport]>;
     restoreFile?: { id: string; selection: HistoryFileSelection | null } | null;
     onFileSelection?: (selection: HistoryFileSelection) => void;
@@ -122,27 +110,21 @@
     onResolve?: () => void;
   } = $props();
   const color = $derived(row?.graph.color ?? head?.graph.color ?? 0);
+  const draft = $derived(draftFor(repo));
+  const amending = $derived(draft.amend && !!head && head.id === draft.amendOn ? head.id : null);
 
   // What the panel reads from git: changesReads.svelte.ts.
   const reads = new ChangesReads(
     api,
     (next) => {
       // A file staged or unstaged whole is shown where it went; a selection keeps the files still there.
-      const first = shown === null;
-      const opened = inItsList(keepShown(shown, next));
-      if (!overview) shown = opened;
-      // The initial diff must have a visible row, unless the user folded this group.
-      if (first && opened?.kind === "file" && opened.side === "unstaged" && !opened.list &&
-          next.unstaged.some((f) => f.path === opened.path && f.status === "untracked") && !view.untrackedTouched) {
-        view.untracked = true;
-      }
+      if (!overview) shown = inItsList(keepShown(shown, next));
       // Ticks go with the files that left their list.
       pruneTicks();
     },
     // Picked lines belong to the hunks they were picked in.
     () => (sel = null),
   );
-  const paneMode = $derived(panelActions || inHistory ? "both" : filePaneMode());
   let formOpen = $state(false);
   let emptyCommit = $state(false);
   $effect(() => {
@@ -152,11 +134,10 @@
   });
   let overview = $state(false);
   let sectionReview = $state(false);
-  const allDiffs = $derived(showDetails && (paneMode === "diff" || paneMode === "both" && (overview || inHistory && formOpen && !emptyCommit && sectionReview)));
-  const mainDiff = $derived(showDetails && paneMode === "both" && !allDiffs);
+  const allDiffs = $derived(showDetails && (overview || !row && !!amending || formOpen && !emptyCommit && sectionReview));
+  const mainDiff = $derived(showDetails && !allDiffs);
   $effect(() => { if (!formOpen) sectionReview = false; });
   $effect(() => {
-    if (!inHistory) return;
     filesInHistory = filesPane;
     return () => { filesInHistory = undefined; };
   });
@@ -215,7 +196,6 @@
   let sel = $state.raw<{ hunk: Hunk; lines: number[]; anchor: number } | null>(null);
   let menu = $state<{ x: number; y: number; alignRight?: boolean; owner?: string; path?: string; entries: MenuEntry[]; label: string } | null>(null);
   let diffScroller = $state<HTMLDivElement>();
-  let diffHeaderHeight = $state(46);
 
   const staged = $derived(tree?.staged ?? []);
   const unstaged = $derived(tree?.unstaged ?? []);
@@ -306,7 +286,7 @@
     if (historyOpen) shut = {};
   });
   /** Untracked files show while a filter is typed, so it finds them too. */
-  const untrackedOpen = $derived((inHistory ? !shut.untracked : view.untracked) || !!needle);
+  const untrackedOpen = $derived(!shut.untracked || !!needle);
   /** Each list's files by path, for the other side of a file staged in part. */
   const stagedByPath = $derived(new Map(staged.map((f) => [f.path, f])));
   const unstagedByPath = $derived(new Map(unstaged.map((f) => [f.path, f])));
@@ -328,8 +308,6 @@
   const branchPart = $derived<Part>(branch ? { branch, color } : { code: "HEAD" });
 
   const pending = $derived(reads.pending);
-
-  const draft = $derived(draftFor(repo));
 
   $effect(() => {
     const { summary, description, amend, amendOn, prefilled, signOff, changelist } = draft;
@@ -389,8 +367,7 @@
   }
   let reviewScroll = $state<{ key: DiffSectionKey; revision: number } | null>(null);
   function onCommitOpen(context: { changelist: string | null }) {
-    if (paneMode === "files") return;
-    const target = commitReviewSection(paneMode === "diff" || inHistory, context.changelist, visibleSectionKeys);
+    const target = commitReviewSection(context.changelist, visibleSectionKeys);
     const revision = ++reviewChoice;
     sectionReview = !!target;
     reviewScroll = target ? { key: target, revision } : null;
@@ -419,11 +396,6 @@
       if (loaded) reviewScroll = null;
     });
   });
-
-  /** Rows drawn at first in each list, and more on each request: thousands of files draw the
-   *  rest when asked. */
-  const LIST_STEP = 300;
-  let listed = $state<Record<string, number>>({});
 
   /** The files of the diffs on screen by "side:path": their rows take the counts from them
    *  while the list is not counted yet, so the file open shows its counts first. */
@@ -534,8 +506,6 @@
       anchor = group ? { group, path: next.path } : null;
       revealHistoryFile(filesBox, historyFileKey(group ?? "conflicted", next.path));
     }
-    // Stepped to with the keys, the file may be scrolled out of its list.
-    if (!inHistory) requestAnimationFrame(() => filesBox?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" }));
   }
 
   const sideOf = (group: List | "conflicted"): Side => (group === "staged" ? "staged" : "unstaged");
@@ -589,12 +559,7 @@
   /** A list's name shows every file of it; once shown, it folds or unfolds the list, as its
    *  chevron does. */
   function toggleUntracked() {
-    if (inHistory) {
-      shut.untracked = !shut.untracked;
-      return;
-    }
-    view.untracked = !view.untracked;
-    view.untrackedTouched = true;
+    shut.untracked = !shut.untracked;
   }
   function openGroup(event: MouseEvent, group: List) {
     keyFocus(event);
@@ -1184,7 +1149,6 @@
   const toolbarFile = $derived(!lastOpen && shown?.kind === "file" ? shown : null);
   const toolbarSide = $derived(lastOpen ? "staged" : shown?.side ?? "unstaged");
   let lastDiffs = $state<FileDiff[]>([]);
-  const amending = $derived(draft.amend && !!head && head.id === draft.amendOn ? head.id : null);
   $effect(() => {
     const id = amending;
     lastFiles = [];
@@ -1222,7 +1186,7 @@
     reviewChoice++;
     overview = false;
     sectionReview = false;
-    if (paneMode === "both" && lastOpen !== path && diffScroller) diffScroller.scrollTop = 0;
+    if (lastOpen !== path && diffScroller) diffScroller.scrollTop = 0;
     lastOpen = path;
   }
   let restored: typeof restoreFile = null;
@@ -1260,58 +1224,6 @@
   /** Files the amended commit will have: its own and the staged ones. */
   const amendedCount = $derived(new Set([...lastFiles, ...staged].map((f) => f.path)).size);
 
-  /** Two columns, the files beside their diff, from this width of the panel; under it the files
-   *  sit over the diff, with a border to drag between them. */
-  const TWO_COLUMNS = 600;
-  let bodyWidth = $state(0);
-  let bodyHeight = $state(0);
-  const stacked = $derived(!inHistory && paneMode === "both" && bodyWidth > 0 && bodyWidth < TWO_COLUMNS);
-  /** In one column, the share of the height the files take over the diff. */
-  const SHARE_KEY = "oxbow.changes.filesShare";
-  let filesShare = $state(readNumber(SHARE_KEY, 0.6));
-
-  function readNumber(key: string, fallback: number): number {
-    try {
-      const value = Number(localStorage.getItem(key));
-      return localStorage.getItem(key) !== null && Number.isFinite(value) && value > 0 ? value : fallback;
-    } catch {
-      return fallback;
-    }
-  }
-
-  function keepNumber(key: string, value: number) {
-    try {
-      localStorage.setItem(key, String(value));
-    } catch {
-      // Lasts until the app quits.
-    }
-  }
-
-  /** A border dragged up or down: `onMove` gets how far the pointer went, and the value is kept once it is let go. */
-  function drag(event: PointerEvent, onMove: (dy: number) => void, onDone: () => void) {
-    const startY = event.clientY;
-    const target = event.currentTarget as HTMLElement;
-    target.setPointerCapture(event.pointerId);
-    const move = (e: PointerEvent) => onMove(e.clientY - startY);
-    const up = () => {
-      target.removeEventListener("pointermove", move);
-      target.removeEventListener("pointerup", up);
-      onDone();
-    };
-    target.addEventListener("pointermove", move);
-    target.addEventListener("pointerup", up);
-  }
-
-  function dragShare(event: PointerEvent) {
-    const from = filesShare;
-    const height = bodyHeight || 1;
-    drag(
-      event,
-      (dy) => (filesShare = Math.min(Math.max(from + dy / height, 0.2), 0.8)),
-      () => keepNumber(SHARE_KEY, Math.round(filesShare * 1000) / 1000),
-    );
-  }
-
   /** The part of the open file staged in part that the other side holds. */
   const openFile = $derived(shown?.kind === "file" ? shown : null);
   const openUnstaged = $derived(openFile ? ([...conflicted, ...unstaged].find((f) => f.path === openFile.path) ?? null) : null);
@@ -1332,11 +1244,11 @@
   });
 </script>
 
-{#snippet fileRow(file: FileChange, group: List | "conflicted", inline: boolean)}
+{#snippet fileRow(file: FileChange, group: List | "conflicted")}
   {@const other = group === "staged" ? unstagedByPath.get(file.path) : unstagedList(group) ? stagedByPath.get(file.path) : undefined}
   {@const share = unstagedList(group) ? shareOf(lists, file.path, idOf(group)) : null}
-  <ChangesFileRow {file} {group} {inline}
-    strong={inline && (!formOpen || !emptyCommit) && (formOpen && draft.changelist ? group === keyOf(draft.changelist) : group === "staged")} on={group !== "conflicted" && ticksOf(group).has(file.path)}
+  <ChangesFileRow {file} {group}
+    strong={(!formOpen || !emptyCommit) && (formOpen && draft.changelist ? group === keyOf(draft.changelist) : group === "staged")} on={group !== "conflicted" && ticksOf(group).has(file.path)}
     open={isOpen(file, group)} moving={dragging?.group === group && dragging.files.includes(file)}
     dragging={!!dragging} counted={lined(file, sideOf(group))} {modClick}
     stageBlocked={indexBlocked || !!confirm.request}
@@ -1352,8 +1264,7 @@
     }} />
 {/snippet}
 
-{#snippet fileList(files: FileChange[], group: List | "conflicted", view?: HistoryFilesViewport)}
-  {@const limit = listed[group] ?? LIST_STEP}
+{#snippet fileList(files: FileChange[], group: List | "conflicted", view: HistoryFilesViewport)}
   {@const rows = groupTreeRows.get(group)}
   {#snippet controls(folder: FileTreeFolder<FileChange>)}
     {#if group !== "conflicted"}
@@ -1367,15 +1278,14 @@
         }} />
     {/if}
   {/snippet}
-  <ChangesFileList {files} {group} {view} {limit} step={LIST_STEP}
+  <ChangesFileList {files} {group} {view}
     tree={rows ? {
       rows, controls, onToggle: toggleFolder,
       onOpen: (file) => { onActivate?.(); show(fileShown(file.path, group)); },
       onSelect: group === "conflicted" ? undefined : (folder) => tickAll(group, folder.files.map((file) => file.path)),
       onMenu: group === "conflicted" ? undefined : (event, folder) => openFileMenu(event, folder.files[0], group, folder.files),
-    } : undefined}
-    onMore={() => (listed = { ...listed, [group]: (listed[group] ?? LIST_STEP) + LIST_STEP })}>
-    {#snippet row(file)}{@render fileRow(file, group, !!view)}{/snippet}
+    } : undefined}>
+    {#snippet row(file)}{@render fileRow(file, group)}{/snippet}
   </ChangesFileList>
 {/snippet}
 
@@ -1390,7 +1300,7 @@
   <div class="head">
     <div class="heading">
       <h1>
-        <span class="head-title" title={row?.summary}>{row?.summary ?? "Changes"}</span>
+        <span class="head-title" title={row?.summary}>{row?.summary ?? "Uncommitted changes"}</span>
         {#if branch}
           <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branch}>
             <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
@@ -1418,25 +1328,17 @@
       {#if mainDiff && toolbarFile}
         <div class="file-tools"><DiffTools {whole} onToggleWhole={() => (whole = !whole)} working /></div>
       {/if}
-      {#if panelActions}{@render panelActions()}{:else}<FilePaneButtons bind:filter {color} />{/if}
+      {@render panelActions?.()}
     </div>
     {#if row}<div class="head-chain"><CommitChain {row} childIds={[]} {lookup} {onSelect} /></div>{/if}
   </div>
   {@render searchNote?.()}
 
-  {#snippet commitPane()}
+  <div class="body" style:--selection-fill={tint(color, "head")}
+    style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
     <div class="commit-slot">
-      <CommitForm bind:this={commitForm} bind:empty={emptyCommit} bind:formOpen compact={inHistory || paneMode === "diff"} onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
+      <CommitForm bind:this={commitForm} bind:empty={emptyCommit} bind:formOpen compact onOpen={onCommitOpen} {draft} {branch} {color} {head} {locked} {staged} {unstaged} {conflicted} {amendedCount} {stage} {onChanged} {onResolve} {operationInProgress} blockCommit={indexBlocked} lists={lists?.lists ?? null} listFiles={grouped.lists} />
     </div>
-  {/snippet}
-
-  <div class="body" class:stacked class:files-only={!inHistory && paneMode === "files"} class:diff-only={inHistory || paneMode === "diff"} bind:clientWidth={bodyWidth} bind:clientHeight={bodyHeight}
-    style:--files-share={`${Math.round(filesShare * 100)}%`}
-    style:--selection-fill={tint(color, "head")} style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
-    {#each (inHistory ? [commitPane] : paneMode === "files" ? [commitPane, filesPane] : [filesPane, commitPane]) as pane (pane)}
-      {@render pane()}
-    {/each}
-    {#if !inHistory && paneMode === "both" && !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(bodyWidth) - 4}px`} onpointerdown={(e) => resizeFiles(e, bodyWidth)} aria-label="Resize the files"></button>{/if}
     {#if allDiffs}
       <div class="diff" aria-label="Diff" style:--lane={lane(color)}>
         <div class="all-changes diff-toolbar">
@@ -1562,13 +1464,12 @@
         {error}
         diffError={reads.diffError}
         onRetry={reads.canRetry ? () => reads.retry() : undefined}
-        lastOpen={paneMode === "both" ? lastOpen : null}
+        {lastOpen}
         {lastDiffs}
         {needle}
         bind:whole
         bind:sel
         bind:scroller={diffScroller}
-        bind:headerHeight={diffHeaderHeight}
         {openUnstaged}
         {openStaged}
         {sideFiles}
@@ -1601,19 +1502,20 @@
   <Menu x={menu.x} y={menu.y} alignRight={menu.alignRight} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
 {/if}
 
-  {#snippet filesPane(view?: HistoryFilesViewport)}
-    <div class="files" class:pane-hidden={paneMode === "diff"} class:history-file-list={!!view} use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy" data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth} style:--changes-row-cursor={dragging ? "grabbing" : null} style:width={view || stacked || paneMode !== "both" ? null : `${filesWidth(bodyWidth)}px`}>
-      <div class="tools" style:height={!view && paneMode === "both" && !stacked && !toolbarFile && (shown || lastOpen) ? `${diffHeaderHeight}px` : null}>
-        {#if paneMode !== "diff"}<div class="filter"><FileFilter bind:value={filter} {color} /></div>{/if}
-        {#if showListMode}<FileListMode />{/if}
+  {#snippet filesPane(view: HistoryFilesViewport)}
+    <div class="files history-file-list" use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
+      data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
+      style:--changes-row-cursor={dragging ? "grabbing" : null}>
+      <div class="tools">
+        <div class="filter"><FileFilter bind:value={filter} {color} /></div>
         <button class="button icon-only small" onclick={() => newList()} aria-label="New Changelist…" title="New Changelist: a named group of unstaged changes, committed on its own">
           <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 4h7M2.5 8h7M2.5 12h4.5M12 9.5v5M9.5 12h5" /></svg>
         </button>
       </div>
 
-      <div class="lists" class:history-file-guide={!!view && !listView.tree} data-drop={dragging?.group === "staged" ? "unstaged" : undefined}>
-        {#if (view || paneMode === "files") && error}<p class="empty" role="alert">{error}</p>{/if}
-        {#if view && !tree && !error}<p class="empty" role="status">Reading working copy…</p>{/if}
+      <div class="lists" class:history-file-guide={!listView.tree} data-drop={dragging?.group === "staged" ? "unstaged" : undefined}>
+        {#if error}<p class="empty" role="alert">{error}</p>{/if}
+        {#if !tree && !error}<p class="empty" role="status">Reading working copy…</p>{/if}
         {#if shownConflicted.length}
           <div class="group">
             <div class="ghead diff-list-row diff-list-group"><span class="gtitle conflicted">Conflicted</span><span class="n">{shownConflicted.length}</span></div>
@@ -1704,9 +1606,6 @@
       </div>
     </div>
 
-    {#if stacked}
-      <button class="grip" tabindex="-1" onpointerdown={dragShare} aria-label="Resize the files and the diff" title="Drag to resize"></button>
-    {/if}
   {/snippet}
 
 <style>
@@ -1852,42 +1751,12 @@
     display: grid;
     --commit-row: minmax(0, max-content);
     --content-row: minmax(min(88px, 30cqh), 1fr);
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: var(--commit-row) var(--content-row);
-    grid-template-areas: "files commit" "files diff";
-  }
-  .body:is(.stacked, .files-only, .diff-only) {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .body.files-only {
-    grid-template-areas: "commit" "files";
-  }
-  .body.diff-only {
+    grid-template-rows: var(--commit-row) var(--content-row);
     grid-template-areas: "commit" "diff";
-  }
-  .body.stacked {
-    --review-space: 138px;
-    grid-template-areas: "files" "splitter" "commit" "diff";
-    grid-template-rows: clamp(36px, calc(100% - var(--review-space)), var(--files-share)) auto var(--commit-row) var(--content-row);
-  }
-  .stacked:has(.commit-slot > :global(.commit)) {
-    --review-space: 240px;
-  }
-  .body:not(.stacked) {
     --changes-content-top: var(--space-2);
   }
-  .files {
-    grid-area: files;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    border-right: 1px solid var(--sep);
-  }
-  .files-only .files {
-    width: 100%;
-    border-right: 0;
-  }
-  .files.pane-hidden, .diff.pane-hidden {
+  .diff.pane-hidden {
     display: none;
   }
   .commit-slot {
@@ -1896,9 +1765,6 @@
     container: commit-pane / inline-size;
     display: flex;
     flex-direction: column;
-  }
-  .stacked .commit-slot {
-    border-top: 1px solid var(--sep);
   }
   .all-diffs {
     flex: 1;
@@ -2008,27 +1874,12 @@
       letter-spacing: normal;
     }
   }
-  .stacked .files {
-    border-right: 0;
-    overflow-y: auto;
-  }
-  .stacked .lists {
-    flex: none;
-    overflow: visible;
-  }
   .diff {
     grid-area: diff;
     min-width: 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
-  }
-  .lists {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    scrollbar-gutter: stable;
-    padding: var(--changes-content-top, 0px) var(--space-2) var(--space-1);
   }
   .group {
     display: flex;
@@ -2079,24 +1930,6 @@
     font-size: var(--text-body);
     color: var(--text);
     pointer-events: none;
-  }
-  .grip {
-    grid-area: splitter;
-    height: 9px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: row-resize;
-  }
-  .grip::after {
-    content: "";
-    width: 28px;
-    height: 3px;
-    border-radius: var(--radius-pill);
-    background: var(--sep);
-  }
-  .grip:hover::after {
-    background: var(--text2);
   }
   .ghead {
     gap: 2px;
