@@ -9,7 +9,7 @@
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
-  import { segmentsAt } from "./graph";
+  import { GRAPH_FIRST_LANE_X, segmentsAt } from "./graph";
   import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
   import { HISTORY_FILE_ROW, historyFileAt, historyFileTop, type HistoryFilesViewport } from "./historyFiles";
 
@@ -77,7 +77,6 @@
   const PAD_TOP = $derived(outsideMatch ? 24 : 4);
   const PAD_LEFT = 8;
   const LANE = 18;
-  const FIRST_LANE = 14;
   const FLAT_LANE_X = 26;
   const OVERSCAN = 12;
 
@@ -303,7 +302,7 @@
   const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps) + 1 + OVERSCAN));
   const visible = $derived(rows.slice(first, last).map((row, k) => ({ row, index: first + k })));
 
-  const x = (column: number) => PAD_LEFT + FIRST_LANE + LANE * column;
+  const x = (column: number) => GRAPH_FIRST_LANE_X + LANE * column;
 
   // The end of the list: older commits load as it comes into view, or a shallow clone says why
   // the history stops. Only Matches lists matches alone: the search bar loads theirs.
@@ -388,7 +387,7 @@
   function textStart(row: HistoryRow): number {
     if (only) return 30;
     const old = from?.rows.get(row.id)?.graph;
-    return FIRST_LANE + LANE * (old ? mix(old.width, row.graph.width) : row.graph.width) + 18;
+    return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * (old ? mix(old.width, row.graph.width) : row.graph.width) + 18;
   }
 
   /** Where a match is when the summary doesn't show it: the files, or the description. */

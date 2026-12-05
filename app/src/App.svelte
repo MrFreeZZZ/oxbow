@@ -9,7 +9,7 @@
   import FileListMode from "./lib/FileListMode.svelte";
   import { shouldCloseHistoryFiles, type HistoryFilesViewport } from "./lib/historyFiles";
   import GraphLegend from "./lib/GraphLegend.svelte";
-  import { focusedView } from "./lib/graph";
+  import { GRAPH_FIRST_LANE_X, focusedView } from "./lib/graph";
   import CommitPanel from "./lib/CommitPanel.svelte";
   import ChangesPanel from "./lib/ChangesPanel.svelte";
   import { savedMessage } from "./lib/commitDrafts.svelte";
@@ -870,7 +870,7 @@
   // Searching the history: the search runs again when the query, its filters or the commits change.
   const searching = $derived(!!history && view === "history" && !showConflicts && search.active);
   const changesPhase = $derived(loader.changesPhase);
-  const cleanWorktree = $derived(changesPhase === "ready" && !!history && confirmedClean(history, reads));
+  const showCleanWorktree = $derived(view === "history" && changesPhase === "ready" && !!history && confirmedClean(history, reads));
   const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
   /** Matching commits further down than the loaded history, newest first. */
@@ -2664,43 +2664,52 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="content" class:expanded bind:this={content} onkeydown={paneKeys}>
         <section class="history" aria-label="Commit history" aria-hidden={expanded}>
-          {#if view === "history" && cleanWorktree}
-            <div class="history-clean">
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
-              No uncommitted changes
-            </div>
-          {/if}
-          <div class="columns" class:with-note={history.truncated && !found?.only}>
-            <span class="what">
-              {#if found?.only}Matching commits · graph hidden{:else if focusOnly && history.focus}
-                {@const hidden = history.rows.length - history.focus.rows.length}
-                {history.head.branch ?? "HEAD"}{history.trunk && history.head.branch !== history.trunk ? ` with ${history.trunk}` : ""} · {hidden.toLocaleString()} {hidden === 1 ? "commit" : "commits"} hidden
-              {:else}Description{/if}
-            </span>
-            {#if history.truncated && !found?.only}<span class="note" title="Latest {history.loaded.toLocaleString()} commits · older ones load as you scroll">Latest {history.loaded.toLocaleString()} commits · scroll for older</span>{/if}
-            {#if !found?.only}
-              <button
-                class="focus-toggle"
-                class:on={focusOnly}
-                aria-pressed={focusOnly}
-                onclick={() => setFocusOnly(!focusOnly)}
-                title={focusOnly ? "Show All Branches" : `Show only ${history.head.branch ?? "HEAD"}, its upstream and ${history.trunk ?? "its base"}`}
-              >
-                <svg class="icon" viewBox="0 0 16 16"><circle cx="5" cy="3.8" r="1.6" /><circle cx="5" cy="12.2" r="1.6" /><circle cx="11" cy="6.4" r="1.6" /><path d="M5 5.4v5.2M11 8c0 2-3 2.2-5.4 3.2" /></svg>
-                Current Branch Only
-              </button>
+          {#snippet graphContext()}
+            {#if found?.only}
+              <span class="graph-context">Matching commits · graph hidden</span>
+            {:else if focusOnly && history?.focus}
+              {@const hidden = history.rows.length - history.focus.rows.length}
+              <span class="graph-context">{history.head.branch ?? "HEAD"}{history.trunk && history.head.branch !== history.trunk ? ` with ${history.trunk}` : ""}&nbsp;· {hidden.toLocaleString()} {hidden === 1 ? "commit" : "commits"} hidden</span>
             {/if}
-            <div class="graph-tools">
-              {#if !found?.only}<GraphLegend {history} shown={graphHistory!} onShow={jump} />{/if}
-              {#if showInlineFiles}
-                <button class="bar-button" aria-label="Collapse All File Lists" title="Collapse All File Lists"
-                  disabled={!openFiles.size} onclick={() => openFiles.clear()}>
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3" /></svg>
-                </button>
-                <FileListMode />
+          {/snippet}
+          <div class="graph-header" style:--graph-left={`${GRAPH_FIRST_LANE_X}px`}>
+            <div class="graph-top">
+              {#if showCleanWorktree}
+                <div class="history-clean">
+                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
+                  <span>No uncommitted changes</span>
+                </div>
+              {:else}
+                {@render graphContext()}
               {/if}
+              <div class="graph-actions">
+                {#if !found?.only}
+                  <button
+                    class="focus-toggle"
+                    class:on={focusOnly}
+                    aria-pressed={focusOnly}
+                    onclick={() => setFocusOnly(!focusOnly)}
+                    title={focusOnly ? "Show All Branches" : `Show only ${history.head.branch ?? "HEAD"}, its upstream and ${history.trunk ?? "its base"}`}
+                  >
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="3.8" r="1.6" /><circle cx="5" cy="12.2" r="1.6" /><circle cx="11" cy="6.4" r="1.6" /><path d="M5 5.4v5.2M11 8c0 2-3 2.2-5.4 3.2" /></svg>
+                    <span>Current Branch Only</span>
+                  </button>
+                {/if}
+                <div class="graph-tools">
+                  {#if !found?.only}<GraphLegend {history} shown={graphHistory!} onShow={jump} />{/if}
+                  {#if showInlineFiles}
+                    <button class="bar-button" aria-label="Collapse All File Lists" title="Collapse All File Lists"
+                      disabled={!openFiles.size} onclick={() => openFiles.clear()}>
+                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3" /></svg>
+                    </button>
+                    <FileListMode />
+                  {/if}
+                </div>
+                {#if detailsChrome.detailsHidden}{@render panelActions()}{/if}
+              </div>
             </div>
-            {#if detailsChrome.detailsHidden}{@render panelActions()}{/if}
+            {#if showCleanWorktree}{@render graphContext()}{/if}
+            {#if history.truncated && !found?.only}<span class="graph-note" title="Latest {history.loaded.toLocaleString()} commits · older ones load as you scroll">Latest {history.loaded.toLocaleString()} commits · scroll for older</span>{/if}
           </div>
           {#snippet inlineFiles(row: HistoryRow, viewport: HistoryFilesViewport)}
             {#if row.worktree}
@@ -3275,20 +3284,53 @@
     display: flex;
     flex-direction: column;
   }
+  .graph-header {
+    --graph-status-icon: 13px;
+    --graph-status-gap: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex-shrink: 0;
+    padding: 3px 10px 3px var(--graph-left);
+    color: var(--text2);
+    font-size: var(--text-caption);
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .graph-top {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 22px;
+  }
+  .graph-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    margin-inline-start: auto;
+  }
   .history-clean {
     display: flex;
-    flex-shrink: 0;
     align-items: center;
-    gap: 6px;
-    min-height: 24px;
-    padding: 0 var(--space-3) 0 40px;
+    gap: var(--graph-status-gap);
+    min-width: 0;
     color: var(--text);
     font-size: var(--text-small);
-    font-weight: 600;
+    line-height: 1.2;
   }
   .history-clean .icon {
-    width: 13px;
-    height: 13px;
+    width: var(--graph-status-icon);
+    height: var(--graph-status-icon);
+  }
+  .graph-context,
+  .graph-note {
+    min-width: 0;
+    margin-inline-start: calc(var(--graph-status-icon) + var(--graph-status-gap));
+  }
+  .graph-note {
+    font-weight: 400;
   }
   .columns {
     display: flex;
@@ -3302,23 +3344,9 @@
     font-weight: 600;
     color: var(--text2);
   }
-  .columns.with-note {
-    height: 44px;
-    align-content: center;
-    row-gap: 0;
-  }
   .columns .what {
     flex-grow: 1;
     flex-basis: 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .note {
-    order: 5;
-    flex-basis: 100%;
-    font-weight: 400;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3329,14 +3357,16 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    flex-shrink: 0;
-    height: 22px;
-    padding: 0 9px 0 7px;
+    min-width: 0;
+    min-height: 22px;
+    padding: 2px 9px 2px 7px;
     border-radius: var(--radius-s);
     font-size: var(--text-caption);
     font-weight: 600;
     color: var(--text2);
-    white-space: nowrap;
+    line-height: 1.2;
+    text-align: left;
+    white-space: normal;
   }
   .focus-toggle .icon {
     width: 13px;
