@@ -184,7 +184,10 @@
     display: none;
   }
   .stage-action:hover:not(:disabled) {
-    color: var(--accent-ink);
+    color: var(--green);
+  }
+  .file[data-group="staged"] .stage-action:hover:not(:disabled) {
+    color: var(--orange);
   }
   .file.bin:hover :is(.counts, :global(.file-line-counts)) {
     visibility: hidden;
