@@ -635,7 +635,7 @@
         </div>
       {/if}
 
-      <div class="list" class:history-file-guide={!!view && !listView.tree}
+      <div class="list"
         style:--file-deletion-width={fileDeletionWidth(files, totals?.del)} style:--selection-fill={tint(color, "head")}
         style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
         {#if !detail && error && view}<p class="error" role="alert">{error}</p>{/if}
@@ -955,6 +955,9 @@
     gap: var(--space-1);
     padding: 3px var(--space-1) 1px;
     flex-shrink: 0;
+  }
+  .files:not(.standalone-files) .tools {
+    padding-inline-end: 0;
   }
   .filter {
     flex-grow: 1;

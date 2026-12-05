@@ -566,6 +566,7 @@
     bind:this={viewport}
     bind:clientHeight={height}
     bind:clientWidth={width}
+    style:--history-file-row-height={`${HISTORY_FILE_ROW}px`}
     onscroll={syncScroll}
     onwheel={cancelRestore}
     onpointerdown={cancelRestore}
@@ -588,6 +589,7 @@
           <div
             class="row"
             class:compact
+            class:worktree={!!row.worktree}
             class:faded={faded(row)}
             class:flash={flash === row.id}
             class:pointed={pointed === row.id}
@@ -677,21 +679,28 @@
 
       {#if files}
         {#each openRows as { row, index } (row.id)}
-        <div
-          id={`${rowId}-files-${row.id}`}
-          class="inline-files"
-          class:active={row.id === selected}
-          use:trackFileBlock={row.id}
-          role="region"
-          aria-label={`Files in ${row.summary}`}
-          style:top={`${rowTop(index) + ROW}px`}
-          style:padding-left={`${textStart(row) - 8}px`}
-          style:padding-bottom={`${ROW / 2}px`}
-          style:--history-file-row-height={`${HISTORY_FILE_ROW}px`}
-          bind:offsetHeight={null, (size) => { if (typeof size === "number") heights.set(row.id, size); }}
-        >
-          {@render files(row, fileView(row.id))}
-        </div>
+          {@const top = rowTop(index) + ROW}
+          {@const gap = ROW / 2}
+          <div
+            id={`${rowId}-files-${row.id}`}
+            class="inline-files"
+            class:active={row.id === selected}
+            use:trackFileBlock={row.id}
+            role="region"
+            aria-label={`Files in ${row.summary}`}
+            style:top={`${top}px`}
+            style:--file-list-inset={`${textStart(row) - PAD_LEFT}px`}
+            style:--file-list-gap={`${gap}px`}
+            style:--file-list-lane={lane(row.graph.color)}
+            bind:offsetHeight={null, (size) => { if (typeof size === "number") heights.set(row.id, size); }}
+          >
+            {@render files(row, fileView(row.id))}
+            {#if scrollTop >= top && scrollTop < top + blockHeight(row.id) - gap}
+              <div class="file-list-keep-title">
+                <div class="file-list-title" aria-hidden="true">{row.summary}</div>
+              </div>
+            {/if}
+          </div>
         {/each}
       {/if}
 
@@ -815,10 +824,55 @@
 
 <style>
   .inline-files {
+    --file-guide-inset: 5px;
     position: absolute;
     inset-inline: 8px;
+    padding-left: var(--file-list-inset);
+    padding-bottom: var(--file-list-gap);
     z-index: 2;
     font-weight: 400;
+  }
+  .inline-files::before,
+  .inline-files::after {
+    content: "";
+    position: absolute;
+    inset-block: 0 var(--file-list-gap);
+    left: calc(var(--file-list-inset) + var(--file-guide-inset));
+    z-index: 1;
+    pointer-events: none;
+  }
+  .inline-files::before {
+    width: 24px;
+    background: linear-gradient(to right, light-dark(
+      color-mix(in srgb, var(--file-list-lane) 12%, transparent),
+      color-mix(in srgb, var(--file-list-lane) 28%, transparent)
+    ), transparent);
+  }
+  .inline-files::after {
+    width: 8px;
+    border: solid color-mix(in srgb, var(--file-list-lane) 46%, transparent);
+    border-width: 0 0 1px 1px;
+    border-bottom-left-radius: var(--radius-s);
+  }
+  .file-list-keep-title {
+    position: absolute;
+    inset: 0 0 var(--file-list-gap) var(--file-list-inset);
+    z-index: 2;
+    pointer-events: none;
+  }
+  .file-list-title {
+    position: sticky;
+    top: 0;
+    height: var(--history-file-row-height);
+    line-height: var(--history-file-row-height);
+    padding-inline: var(--space-2);
+    background: var(--graph-bg);
+    box-shadow: inset 0 -1px var(--sep);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    pointer-events: auto;
   }
   .upper { clip-path: inset(0 0 50%); }
   .lower { clip-path: inset(50% 0 0); }
@@ -950,6 +1004,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     overflow-anchor: none;
+    scroll-padding-top: var(--history-file-row-height);
     outline: none;
   }
   .canvas {
@@ -991,17 +1046,17 @@
     background: var(--row-hover);
     transition-duration: 0.1s;
   }
-  /* The selected commit: its branch tint while the list has the focus, grey once the focus is
-     elsewhere or the window is in the background, as macOS lists do. */
   .row.picked {
-    background: var(--sel-idle);
+    background: var(--flash);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) var(--tint-head-border), transparent);
     outline: none;
   }
-  .graph:focus-within .row.picked {
-    background: var(--flash);
+  .graph:focus-visible .row.picked:not(.worktree):has(.summary.selected) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
-  :global(:root[data-window="inactive"]) .viewport .row.picked {
+  .graph:not(:focus-within) .row.picked.worktree,
+  :global(:root[data-window="inactive"]) .row.picked.worktree {
     background: var(--sel-idle);
   }
   .row.flash {

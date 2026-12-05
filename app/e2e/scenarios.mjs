@@ -286,6 +286,7 @@ export const SCENARIOS = [
         const files = () => document.querySelector('.history .inline-files.active [aria-label="Changed files"]');
         const filter = () => document.querySelector('.history .inline-files.active input[aria-label="Filter files"]');
         const scroll = document.querySelector('.history .viewport');
+        const pinnedTitle = () => scroll.querySelector('.file-list-title');
         const setFilter = (value) => {
           filter().value = value;
           filter().dispatchEvent(new Event("input", { bubbles: true }));
@@ -321,6 +322,11 @@ export const SCENARIOS = [
         };
         const commitRows = files().querySelectorAll(".diff-list-file");
         assertSpacing([commitRows[0], commitRows[1]], "commit files");
+        if (Math.abs(filter().closest(".search-control").getBoundingClientRect().right - commitRows[0].getBoundingClientRect().right) > 0.5)
+          throw new Error("Filter files and the commit file rows do not share the same right edge");
+        const shadow = getComputedStyle(files().closest(".inline-files"), "::before");
+        if (!shadow.backgroundImage.includes("linear-gradient") || shadow.pointerEvents !== "none" || pinnedTitle())
+          throw new Error("The file guide needs a non-interactive gradient, with no duplicate title before scrolling");
         setFilter("file-150.ts");
         const filtered = await page.until(() => page.all(".history button.diff-list-file", "file-150.ts")[0], "path filter");
         filtered.click();
@@ -330,10 +336,30 @@ export const SCENARIOS = [
         setFilter("");
         await page.until(() => scroll.scrollHeight > 7000, "unfiltered list height");
         scroll.scrollTop = 3650;
-        await page.until(() => page.all(".history button.diff-list-file", "file-150.ts")[0], "the middle of the file list");
+        const fileAt = (name) => page.all(".history button.diff-list-file", name)[0];
+        const previous = await page.until(() => fileAt("file-149.ts"), "previous file in the middle of the list");
+        scroll.scrollTop += previous.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+        const diffControl = page.button("Previous change");
+        diffControl.focus({ preventScroll: true });
+        const previousTab = navigator.platform.startsWith("Mac")
+          ? { key: "ArrowLeft", code: "ArrowLeft", altKey: true, metaKey: true }
+          : { key: "PageUp", code: "PageUp", ctrlKey: true };
+        diffControl.dispatchEvent(new KeyboardEvent("keydown", { ...previousTab, bubbles: true, cancelable: true }));
+        await page.until(() => fileAt("file-149.ts")?.getAttribute("aria-current") === "true", "previous file selected from the diff");
+        await page.paint();
+        const titleBottom = pinnedTitle()?.getBoundingClientRect().bottom;
+        if (titleBottom === undefined || fileAt("file-149.ts").getBoundingClientRect().top < titleBottom - 0.5)
+          throw new Error("The pinned title covers the file opened from the diff");
+        fileAt("file-150.ts").click();
+        scroll.scrollTop = 3650;
         await page.paint();
         const before = scroll.scrollTop;
         if (before < 3000) throw new Error(`The scroll never reached the middle: ${before}`);
+        const pinned = await page.until(() => pinnedTitle()?.textContent.trim() === "Many files" && pinnedTitle(), "pinned title of the file list");
+        const pinnedBox = pinned.getBoundingClientRect();
+        if (Math.abs(pinnedBox.top - scroll.getBoundingClientRect().top) > 1 ||
+            pinnedBox.left < files().getBoundingClientRect().left || pinned.getAttribute("aria-hidden") !== "true")
+          throw new Error("The pinned title must stay at the top of the file column and remain a visual label");
         await chain("parent");
         await page.until(() => opened().length === 2 && isOpen("Commit 2") && active("Commit 2"), "parent expanded");
         const singleRow = await page.until(() => files()?.querySelector(".list .diff-list-file"), "the parent’s single file");
@@ -347,7 +373,7 @@ export const SCENARIOS = [
         await page.click("Forward to History");
         await page.until(() => opened().length === 2 && isOpen("Commit 2") && active("Commit 2"), "Forward restores the parent");
         scroll.scrollTop = 0;
-        await page.paint();
+        await page.until(() => !pinnedTitle(), "the original title replaces the pinned copy at the top");
         await chain("child");
         await page.until(() => opened().length === 2 && isOpen("Many files") && active("Many files"), "child expanded");
         await chain("Uncommitted changes");

@@ -1513,7 +1513,7 @@
         </button>
       </div>
 
-      <div class="lists" class:history-file-guide={!listView.tree} data-drop={dragging?.group === "staged" ? "unstaged" : undefined}>
+      <div class="lists" data-drop={dragging?.group === "staged" ? "unstaged" : undefined}>
         {#if error}<p class="empty" role="alert">{error}</p>{/if}
         {#if !tree && !error}<p class="empty" role="status">Reading working copy…</p>{/if}
         {#if shownConflicted.length}

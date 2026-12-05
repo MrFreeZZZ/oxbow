@@ -86,7 +86,7 @@
   color: var(--red);
 }
 
-/* History has one scroll container, and its file selection stays neutral. */
+/* History has one scroll container and uses compact rows. */
 .history-file-list {
   --search-height: var(--history-file-row-height);
   --history-file-indent: 8px;
@@ -108,6 +108,20 @@
   box-shadow: none;
 }
 
+.inline-files .diff-list-file[aria-current="true"],
+.inline-files .diff-list-file:has(> [aria-current="true"]) {
+  /* Match the branch label composited over the selected commit. */
+  --file-label-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-label), transparent);
+  --file-commit-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-head), transparent);
+  background: linear-gradient(var(--file-label-tint), var(--file-label-tint)),
+    linear-gradient(var(--file-commit-tint), var(--file-commit-tint));
+  background-position: right;
+  background-repeat: no-repeat;
+  background-size: calc(100% - var(--file-guide-inset)) 100%;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
 .history-file-list .diff-list-badge {
   order: 10;
   background: transparent;
@@ -116,18 +130,4 @@
 
 .history-file-list .history-file-icon {
   position: relative;
-}
-
-.history-file-list .history-file-guide {
-  position: relative;
-}
-
-.history-file-list .history-file-guide::before {
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: var(--history-guide-offset, 6px);
-  width: 1px;
-  background: var(--sep);
-  pointer-events: none;
 }
