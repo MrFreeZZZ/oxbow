@@ -2716,7 +2716,10 @@
           {/key}
         </section>
         {#if !detailsChrome.detailsHidden || showInlineFiles}
-        <aside class="panel" class:details-hidden={detailsChrome.detailsHidden} style:width={expanded ? null : `${shownPanelWidth}px`} aria-label="Commit details">
+        <aside class="panel" class:details-hidden={detailsChrome.detailsHidden}
+          style:width={expanded ? null : `${shownPanelWidth}px`}
+          style:max-width={expanded ? null : `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`}
+          aria-label="Commit details">
           {#if !expanded}
             <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
           {/if}
@@ -3405,7 +3408,7 @@
     width: 15px;
     height: 15px;
   }
-  /* Its width comes from shownPanelWidth: never leaving the graph under 360 px. */
+  /* The width limit follows the actual content width while the sidebar slides. */
   .panel {
     position: relative;
     flex-shrink: 0;

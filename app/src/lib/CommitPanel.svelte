@@ -704,7 +704,7 @@
     container: commit-panel / inline-size;
   }
   .files.history-file-list { border: 0; }
-  .history-file-list .tools { min-height: 0; padding: 2px var(--space-1) 0; }
+  .history-file-list .tools { min-height: 0; padding: 3px var(--space-1) 1px; }
   .history-file-list .list { min-height: 0; overflow: visible; scrollbar-gutter: auto; padding: 0; }
   .head {
     padding: var(--space-3) var(--space-4);

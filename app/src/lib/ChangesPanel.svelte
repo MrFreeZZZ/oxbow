@@ -1711,11 +1711,14 @@
   {/snippet}
 
 <style>
-  .files.history-file-list { border: 0; }
+  .files.history-file-list {
+    --history-group-action-inset: calc(var(--space-2) + 22px);
+    border: 0;
+  }
   .history-file-list .lists { overflow: visible; scrollbar-gutter: auto; padding: 0; }
   .history-file-list .lists :global(.diff-list-row:has(> [role="checkbox"])) {
     position: relative;
-    padding-inline-end: calc(var(--space-2) + 22px);
+    padding-inline-end: var(--history-group-action-inset);
   }
   .history-file-list .lists :global(.diff-list-row > [role="checkbox"]) {
     position: absolute;
@@ -1726,7 +1729,10 @@
   .history-file-list .lists :global(.diff-list-file > .row-actions) {
     inset-inline-end: calc(var(--space-2) + 18px);
   }
-  .history-file-list .tools { padding: 2px var(--space-1) 0; }
+  .history-file-list .tools {
+    padding: 3px var(--space-1) 1px;
+    gap: calc(var(--history-group-action-inset) - var(--space-1) - var(--history-file-row-height));
+  }
   .history-file-list .tools .button {
     width: var(--history-file-row-height);
     height: var(--history-file-row-height);

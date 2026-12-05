@@ -268,6 +268,12 @@ export const SCENARIOS = [
           summary().querySelector(".file-line-counts") && page.words(summary().querySelector(".file-line-counts")) === "+301 −0", "commit totals in the right diff");
         if (fileRows().length >= 100 || scroll.scrollHeight < 7000) throw new Error("Files were not virtualized in History");
         const assertSpacing = (elements, label) => {
+          const field = filter().closest(".search-control").getBoundingClientRect();
+          const tools = filter().closest(".tools").getBoundingClientRect();
+          const top = field.top - tools.top;
+          const bottom = elements[0].getBoundingClientRect().top - field.bottom;
+          if (Math.abs(top - 3) > 0.5 || Math.abs(bottom - 1) > 0.5)
+            throw new Error(`${label}: expected filter gaps of 3 px and 1 px, got ${top} and ${bottom}`);
           const centers = elements.map((element) => {
             const { top, height } = element.getBoundingClientRect();
             return top + height / 2;
@@ -277,7 +283,7 @@ export const SCENARIOS = [
             throw new Error(`${label}: expected 24 px between rows, got ${intervals.join(", ")}`);
         };
         const commitRows = files().querySelectorAll(".diff-list-file");
-        assertSpacing([filter().closest(".search-control"), commitRows[0], commitRows[1]], "commit files");
+        assertSpacing([commitRows[0], commitRows[1]], "commit files");
         setFilter("file-150.ts");
         const filtered = await page.until(() => page.all(".history button.diff-list-file", "file-150.ts")[0], "path filter");
         filtered.click();
@@ -314,9 +320,12 @@ export const SCENARIOS = [
         const unstaged = await page.until(() => document.querySelector('.history [data-group=unstaged][data-path="src/f1.txt"]'), "remaining part");
         const staged = document.querySelector('.history [data-group=staged][data-path="src/f1.txt"]');
         if (!staged) throw new Error("The staged side of the same path disappeared");
-        assertSpacing([filter().closest(".search-control"),
-          document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
+        assertSpacing([document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
           document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups");
+        const stageAll = page.all('.history .ghead[data-group=unstaged] button', "Stage All")[0];
+        const filterRight = filter().closest(".search-control").getBoundingClientRect().right;
+        if (!stageAll || Math.abs(stageAll.getBoundingClientRect().right - filterRight) > 0.5)
+          throw new Error("Filter files and Stage All do not share the same right edge");
         unstaged.querySelector(".name").click();
         await page.until(() => unstaged.querySelector('.name[aria-current="true"]') &&
           document.querySelector('aside .diff:not(.pane-hidden) [data-path="src/f1.txt"]'), "one working-copy file in diff");

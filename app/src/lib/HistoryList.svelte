@@ -76,6 +76,7 @@
   const PAD_LEFT = 8;
   const LANE = 18;
   const FIRST_LANE = 14;
+  const FLAT_LANE_X = 26;
   const OVERSCAN = 12;
 
   let viewport = $state<HTMLDivElement>();
@@ -199,7 +200,9 @@
     return { marks, color: row.graph.color };
   });
   const heights = new SvelteMap<string, number>();
+  const fileBlocks = new SvelteMap<string, HTMLDivElement>();
   const fileViews = new Map<string, HistoryFilesViewport>();
+  let selectedFileBand = $state<{ id: string; top: number } | null>(null);
   const openRows = $derived.by(() => {
     if (!files || !expandedIds) return [];
     return [...expandedIds].flatMap((id) => {
@@ -211,6 +214,32 @@
   const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps);
   const blockHeight = (id: string) => heights.get(id) ?? 0;
   const isExpanded = (id: string) => !!files && !!expandedIds?.has(id);
+
+  function trackFileBlock(node: HTMLDivElement, id: string) {
+    fileBlocks.set(id, node);
+    return { destroy: () => { fileBlocks.delete(id); } };
+  }
+
+  $effect(() => {
+    const id = selected;
+    const block = id === null ? undefined : fileBlocks.get(id);
+    if (id === null || !block) {
+      selectedFileBand = null;
+      return;
+    }
+    // Measure the rendered file so filtering, folding and virtual scrolling share its selection.
+    const update = () => {
+      const file = block.querySelector('[data-history-file-key]:has([aria-current="true"])');
+      selectedFileBand = file ? { id, top: file.getBoundingClientRect().top - block.getBoundingClientRect().top } : null;
+    };
+    const changes = new MutationObserver(update);
+    changes.observe(block, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-current", "style"] });
+    const resize = new ResizeObserver(update);
+    resize.observe(block);
+    update();
+    return () => { changes.disconnect(); resize.disconnect(); };
+  });
+
   function fileView(id: string): HistoryFilesViewport {
     const saved = fileViews.get(id);
     if (saved) return saved;
@@ -654,6 +683,7 @@
           id={`${rowId}-files-${row.id}`}
           class="inline-files"
           class:active={row.id === selected}
+          use:trackFileBlock={row.id}
           role="region"
           aria-label={`Files in ${row.summary}`}
           style:top={`${rowTop(index) + ROW}px`}
@@ -667,24 +697,27 @@
         {/each}
       {/if}
 
+      {#each visible as { row, index } (row.id)}
+        {#if isExpanded(row.id)}
+          {@const activeTop = selected === row.id && selectedFileBand?.id === row.id ? ROW / 2 + selectedFileBand.top : null}
+          <span class="file-graph-ticks" class:faded={!!found && !only} aria-hidden="true"
+            style:left={`${only ? FLAT_LANE_X : x(columnOf(row))}px`}
+            style:top={`${y(index)}px`} style:width={`${diameter}px`} style:height={`${blockHeight(row.id)}px`}
+            style:--selected-file-start={activeTop === null ? null : `${activeTop}px`}
+            style:--selected-file-end={activeTop === null ? null : `${activeTop + HISTORY_FILE_ROW}px`}
+            style:--tick-color={lane(row.graph.color)}></span>
+        {/if}
+      {/each}
+
       {#if only}
         {#each visible as { row, index } (row.id)}
-          <span class="flat-dot" class:upper={isExpanded(row.id)} style:top="{y(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
+          <span class="flat-dot" class:upper={isExpanded(row.id)} style:left="{FLAT_LANE_X}px" style:top="{y(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
           {#if isExpanded(row.id)}
-            <span class="flat-dots" style:top={`${y(index)}px`} style:height={`${blockHeight(row.id)}px`} style:--dot-color={lane(row.graph.color)}></span>
-            <span class="flat-dot lower" style:top={`${outgoingY(index)}px`} style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
+            <span class="flat-dot lower" style:left="{FLAT_LANE_X}px" style:top="{outgoingY(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
           {/if}
         {/each}
       {:else}
       <svg class="lines" class:faded={!!found} width="100%" height={rowTop(rows.length) + PAD_TOP} aria-hidden="true">
-        {#each visible as { row: open, index } (open.id)}
-          {#if isExpanded(open.id)}
-          <path d={`M${x(columnOf(open))} ${y(index)}v${blockHeight(open.id)}`}
-            stroke={lane(open.graph.color)} stroke-width={open.graph.color === 0 ? 3 : 2}
-            transform={open.graph.color === 0 && nudge ? `translate(${nudge} 0)` : undefined}
-            stroke-dasharray="0 6" stroke-linecap="round" fill="none" />
-          {/if}
-        {/each}
         <!-- A line that starts below newer work on other branches: a gray lead-in fills its column above it. -->
         {#each leadIns as lead, k (k)}
           {#if lead.row > first - OVERSCAN}
@@ -1104,18 +1137,25 @@
   }
   .flat-dot {
     position: absolute;
-    left: 26px;
     transform: translate(-50%, -50%);
     border-radius: var(--radius-pill);
     pointer-events: none;
   }
-  .flat-dots {
+  .file-graph-ticks {
+    --tick-opacity: 30%;
+    --tick-muted: color-mix(in srgb, var(--tick-color) var(--tick-opacity), transparent);
     position: absolute;
-    left: 25px;
-    width: 2px;
+    transform: translateX(-50%);
     pointer-events: none;
-    background: radial-gradient(circle closest-side, var(--dot-color) 85%, transparent) center / 2px 6px repeat-y;
+    background: linear-gradient(
+      var(--tick-muted) var(--selected-file-start, 100%),
+      var(--tick-color) var(--selected-file-start, 100%) var(--selected-file-end, 100%),
+      var(--tick-muted) var(--selected-file-end, 100%)
+    );
+    mask: repeating-linear-gradient(to bottom, #000 0 1px, transparent 1px 6px)
+      left bottom / 100% calc(100% - 6px) no-repeat;
   }
+  .file-graph-ticks.faded { --tick-opacity: calc(30% * 0.35); }
   .flat-dot.lower { animation: none; }
   .lines {
     position: absolute;
