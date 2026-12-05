@@ -7,7 +7,7 @@
   import Sidebar from "./lib/Sidebar.svelte";
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
-  import type { HistoryFilesViewport } from "./lib/historyFiles";
+  import { shouldCloseHistoryFiles, type HistoryFilesViewport } from "./lib/historyFiles";
   import GraphLegend from "./lib/GraphLegend.svelte";
   import { focusedView } from "./lib/graph";
   import CommitPanel from "./lib/CommitPanel.svelte";
@@ -307,12 +307,12 @@
   let historyRestore = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
 
   function toggleHistoryFiles(id: string) {
-    const file = selected === id && historyFile?.id === id ? historyFile.selection : null;
-    const diffSelected = file && ("path" in file || "shown" in file && (file.shown !== null || file.amend !== null));
+    const file = historyFile?.id === id ? historyFile.selection : null;
+    const close = shouldCloseHistoryFiles(selected === id, openFiles.has(id), file);
     select(id);
     historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
     if (filePaneMode() === "diff") return;
-    if (openFiles.has(id) && !diffSelected) openFiles.delete(id);
+    if (close) openFiles.delete(id);
     else openFiles.add(id);
   }
 
@@ -2696,7 +2696,7 @@
               bind:this={list}
               history={graphHistory!}
               {selected}
-              onSelect={(id) => { select(id); openFiles.add(id); }}
+              onSelect={select}
               onToggle={toggleHistoryFiles}
               expandedIds={openFiles}
               files={showInlineFiles ? inlineFiles : undefined}

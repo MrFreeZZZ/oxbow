@@ -1,3 +1,5 @@
+import type { HistoryFileSelection } from "./backStack";
+
 export const HISTORY_FILE_ROW = 24;
 export type HistoryFileRow = { key: string };
 export type HistoryFilesViewport = {
@@ -7,6 +9,11 @@ export type HistoryFilesViewport = {
   layout: unknown;
   lists: Map<HTMLElement, () => readonly HistoryFileRow[]>;
 };
+
+export function shouldCloseHistoryFiles(isSelected: boolean, isOpen: boolean, file: HistoryFileSelection | null): boolean {
+  const hasDiffSelection = file && ("path" in file || "shown" in file && (file.shown !== null || file.amend !== null));
+  return isSelected && isOpen && !hasDiffSelection;
+}
 
 export const historyFileKey = (group: string, value: string) => JSON.stringify([group, value]);
 

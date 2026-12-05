@@ -176,7 +176,8 @@ export const SCENARIOS = [
         const select = async (label, expanded) => {
           const row = await page.until(() => page.all("[aria-label=Commits] [role=treeitem]", label)[0], label);
           row.click();
-          await page.until(() => (row.getAttribute("aria-expanded") === "true") === expanded, `file list for ${label}`);
+          await page.until(() => row.getAttribute("aria-selected") === "true" &&
+            (row.getAttribute("aria-expanded") === "true") === expanded, `selection and file list for ${label}`);
           await page.paint();
         };
         const files = '.history [aria-label="Working copy"]';
@@ -211,10 +212,11 @@ export const SCENARIOS = [
         if (!page.all("aside.panel .all-diffs").length) throw new Error("Working copy should show grouped diffs");
         await page.click("Show File List");
         await page.click("Hide Diff");
+        await select("Commit 1", true);
         await select("Commit 1", false);
         expectButton("Show Diff");
         if (!page.all(files).length) throw new Error("Closing the commit hid the working-copy files");
-        await select("Uncommitted changes", false);
+        await select("Uncommitted changes", true);
         expectButton("Show Diff");
         expectButton("Commit…");
         await page.click("Show Diff");
@@ -402,7 +404,54 @@ export const SCENARIOS = [
         await page.until(() => selected("Commit 2") && files("Commit 2")?.matches('[aria-current=true]'), "Back restores the selected commit file");
         if (block(worktree)) throw new Error("Back reopened a list the user closed");
         row("Commit 1").click();
-        await page.until(() => !block("Commit 1") && files("Commit 2"), "explicit click closes just the named commit");
+        await page.until(() => selected("Commit 1") && files("Commit 1") && files("Commit 2"), "selecting an open commit keeps both lists open");
+        row("Commit 1").click();
+        await page.until(() => !block("Commit 1") && files("Commit 2"), "repeated click closes just the selected commit");
+      });
+    },
+  },
+  {
+    name: "history selects rows with arrows, Home and Top without opening their lists",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/history-keyboard`, 40);
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const graph = document.querySelector('[aria-label="Commits"]');
+        const row = (title) => page.all('.history [role="treeitem"]', title)
+          .find((item) => page.words(item.querySelector(".summary")) === title);
+        const isOpen = (title) => row(title)?.getAttribute("aria-expanded") === "true";
+        const selected = (title) => row(title)?.getAttribute("aria-selected") === "true";
+        const press = async (key, title) => {
+          graph.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+          await page.until(() => selected(title), `${key} selects ${title}`);
+        };
+        const selectClosed = async (key, title) => {
+          await press(key, title);
+          if (isOpen(title) || !isOpen("Commit 39")) throw new Error(`${key} changed which lists were open`);
+        };
+        (await page.until(() => row("Commit 39"), "History loaded")).click();
+        await page.until(() => selected("Commit 39") && isOpen("Commit 39"), "one list opened by a click");
+        await selectClosed("ArrowDown", "Commit 38");
+        await selectClosed("ArrowDown", "Commit 37");
+        await selectClosed("ArrowUp", "Commit 38");
+        await page.until(() => document.querySelector('aside .diff [data-path="src/f38.txt"]'), "diff of the selected commit with its list closed");
+        await press("Enter", "Commit 38");
+        await page.until(() => isOpen("Commit 38"), "Enter opens the selected list");
+        await press(" ", "Commit 38");
+        await page.until(() => !isOpen("Commit 38"), "Space closes the selected list");
+        await selectClosed("Home", "Commit 40");
+        const viewport = document.querySelector(".history .viewport");
+        viewport.scrollTop = viewport.scrollHeight;
+        await page.click("Go to the newest commit");
+        await page.until(() => selected("Commit 40") && viewport.scrollTop === 0, "Top returns to the first row");
+        if (isOpen("Commit 40") || !isOpen("Commit 39")) throw new Error("Top changed which lists were open");
+        await page.click("Hide File List");
+        await press("ArrowDown", "Commit 39");
+        await press("ArrowDown", "Commit 38");
+        await press("ArrowDown", "Commit 37");
+        await page.click("Show File List");
+        await page.until(() => isOpen("Commit 37") && isOpen("Commit 39"), "current and previously opened lists");
+        if (isOpen("Commit 38")) throw new Error("An arrow opened a list while the file pane was hidden");
       });
     },
   },
@@ -652,9 +701,11 @@ export const SCENARIOS = [
         await page.until(() => !rows().length && filter.isConnected, "filter retained with zero matches");
 
         await select("Four paths");
-        await page.until(() => !document.querySelector(inline), "click closes only the open four-file list");
+        await page.until(() => rows().length === 4 && rows()[0].title.includes("4-path"), "all four files after switching from a filtered commit");
         await select("Four paths");
-        await page.until(() => rows().length === 4 && rows()[0].title.includes("4-path"), "all four files after a filtered commit");
+        await page.until(() => !document.querySelector(inline), "second click closes the four-file list");
+        await select("Four paths");
+        await page.until(() => rows().length === 4, "the four-file list reopens");
         await page.click("Hide File List");
         if (document.querySelector(`aside.panel .head ${field}`)) throw new Error("Four files showed a filter in the diff header");
 

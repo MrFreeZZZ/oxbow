@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, newNavigationTrail, recordPlace } from "../src/lib/backStack.ts";
+import { shouldCloseHistoryFiles } from "../src/lib/historyFiles.ts";
+
+test("activating a different History entry leaves its list open or opens it", () => {
+  assert.equal(shouldCloseHistoryFiles(false, false, null), false);
+  assert.equal(shouldCloseHistoryFiles(false, true, null), false);
+});
+
+test("activating the selected History entry closes its list only from the overview", () => {
+  assert.equal(shouldCloseHistoryFiles(true, false, null), false);
+  assert.equal(shouldCloseHistoryFiles(true, true, { path: "f.ts" }), false);
+  assert.equal(shouldCloseHistoryFiles(true, true, { shown: { kind: "all", side: "staged" }, amend: null }), false);
+  assert.equal(shouldCloseHistoryFiles(true, true, { shown: null, amend: "f.ts" }), false);
+  assert.equal(shouldCloseHistoryFiles(true, true, { overview: true }), true);
+  assert.equal(shouldCloseHistoryFiles(true, true, null), true);
+});
 
 test("the open files occupy one gap in both History row densities", () => {
   const rows = [{ id: "new" }, { id: "open" }, { id: "old" }];
