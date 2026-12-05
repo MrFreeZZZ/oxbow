@@ -778,6 +778,8 @@ fn launch(mut command: Command) -> Result<(), String> {
 }
 
 fn spawn_quietly(command: &mut Command) -> std::io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    oxbow_core::cli::use_system_libraries(command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

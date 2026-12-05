@@ -385,6 +385,12 @@ pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
 /// Commands whose input and output are managed by Oxbow need no Windows console.
 pub(crate) fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let command = Command::new(program);
+    #[cfg(target_os = "linux")]
+    let command = {
+        let mut command = command;
+        use_system_libraries(&mut command);
+        command
+    };
     #[cfg(windows)]
     let command = {
         use std::os::windows::process::CommandExt;
@@ -394,6 +400,33 @@ pub(crate) fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Comman
         command
     };
     command
+}
+
+/// Keep AppImage libraries out of host tools and preserve the user's library search paths.
+#[cfg(target_os = "linux")]
+pub fn use_system_libraries(command: &mut Command) {
+    let (Some(app_dir), Some(library_path)) = (std::env::var_os("APPDIR"), std::env::var_os("LD_LIBRARY_PATH")) else {
+        return;
+    };
+    let app_dir = Path::new(&app_dir);
+    if !app_dir.is_absolute() {
+        return;
+    }
+    let system_path = system_library_path(app_dir, &library_path);
+    if system_path == library_path {
+        return;
+    }
+    if system_path.is_empty() {
+        command.env_remove("LD_LIBRARY_PATH");
+    } else {
+        command.env("LD_LIBRARY_PATH", system_path);
+    }
+}
+
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn system_library_path(app_dir: &Path, library_path: &std::ffi::OsStr) -> std::ffi::OsString {
+    let paths = std::env::split_paths(library_path).filter(|path| !path.starts_with(app_dir));
+    std::env::join_paths(paths).expect("paths split from LD_LIBRARY_PATH can be joined")
 }
 
 /// `git` set up to run `command` in `dir`.
@@ -1125,6 +1158,21 @@ pub(crate) fn shell_quote(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn appimage_paths_are_removed_without_losing_user_library_paths() {
+        use std::ffi::OsStr;
+
+        let app_dir = Path::new("/tmp/.mount_Oxbow");
+        let bundled = "/tmp/.mount_Oxbow/usr/lib/:/tmp/.mount_Oxbow/lib/x86_64-linux-gnu/";
+        let user = "/opt/custom libs:/tmp/.mount_Oxbow-other/lib";
+        assert_eq!(
+            system_library_path(app_dir, OsStr::new(&format!("{bundled}:{user}"))),
+            user
+        );
+        assert!(system_library_path(app_dir, OsStr::new(&format!("{bundled}:"))).is_empty());
+    }
 
     #[test]
     fn raw_output_keeps_binary_bytes_and_never_replaces_a_file_on_failure_or_stop() {
