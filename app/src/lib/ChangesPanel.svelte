@@ -1628,7 +1628,7 @@
     inset-inline-end: calc(var(--space-2) + 18px);
   }
   .history-file-list .tools {
-    padding: 3px var(--space-1) 1px;
+    padding: 3px var(--space-1) 1px var(--history-file-indent);
     gap: calc(var(--history-group-action-inset) - var(--space-1) - var(--history-file-row-height));
   }
   .history-file-list .tools .button {

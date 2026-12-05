@@ -1052,8 +1052,7 @@
     outline: none;
   }
   .graph:focus-visible .row.picked:not(.worktree):has(.summary.selected) {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
+    box-shadow: inset 0 0 0 1px var(--ring);
   }
   .graph:not(:focus-within) .row.picked.worktree,
   :global(:root[data-window="inactive"]) .row.picked.worktree {

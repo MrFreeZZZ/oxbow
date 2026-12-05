@@ -957,7 +957,7 @@
     flex-shrink: 0;
   }
   .files:not(.standalone-files) .tools {
-    padding-inline-end: 0;
+    padding-inline: var(--history-file-indent) 0;
   }
   .filter {
     flex-grow: 1;

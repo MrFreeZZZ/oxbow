@@ -322,8 +322,11 @@ export const SCENARIOS = [
         };
         const commitRows = files().querySelectorAll(".diff-list-file");
         assertSpacing([commitRows[0], commitRows[1]], "commit files");
-        if (Math.abs(filter().closest(".search-control").getBoundingClientRect().right - commitRows[0].getBoundingClientRect().right) > 0.5)
+        const commitFilter = filter().closest(".search-control").getBoundingClientRect();
+        if (Math.abs(commitFilter.right - commitRows[0].getBoundingClientRect().right) > 0.5)
           throw new Error("Filter files and the commit file rows do not share the same right edge");
+        if (Math.abs(commitFilter.left - commitRows[0].querySelector(".history-file-icon").getBoundingClientRect().left) > 0.5)
+          throw new Error("Filter files does not align with the commit file icons");
         const shadow = getComputedStyle(files().closest(".inline-files"), "::before");
         if (!shadow.backgroundImage.includes("linear-gradient") || shadow.pointerEvents !== "none" || pinnedTitle())
           throw new Error("The file guide needs a non-interactive gradient, with no duplicate title before scrolling");
@@ -386,9 +389,11 @@ export const SCENARIOS = [
         assertSpacing([document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
           document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups");
         const stageAll = page.all('.history .ghead[data-group=unstaged] button', "Stage All")[0];
-        const filterRight = filter().closest(".search-control").getBoundingClientRect().right;
-        if (!stageAll || Math.abs(stageAll.getBoundingClientRect().right - filterRight) > 0.5)
+        const worktreeFilter = filter().closest(".search-control").getBoundingClientRect();
+        if (!stageAll || Math.abs(stageAll.getBoundingClientRect().right - worktreeFilter.right) > 0.5)
           throw new Error("Filter files and Stage All do not share the same right edge");
+        if (Math.abs(worktreeFilter.left - unstaged.querySelector(".history-file-icon").getBoundingClientRect().left) > 0.5)
+          throw new Error("Filter files does not align with the working copy file icons");
         unstaged.querySelector(".name").click();
         await page.until(() => unstaged.querySelector('.name[aria-current="true"]') &&
           document.querySelector('aside .diff:not(.pane-hidden) [data-path="src/f1.txt"]'), "one working-copy file in diff");
