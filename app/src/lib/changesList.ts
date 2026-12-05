@@ -32,6 +32,7 @@ export interface ChangesFileEvents {
   open: (event: MouseEvent) => void;
   drag: (event: PointerEvent) => void;
   menu: (event: MouseEvent) => void;
+  stageAction?: () => unknown;
   discard: () => unknown;
   keyDown: (event: KeyboardEvent) => void;
   keyUp: (event: KeyboardEvent) => void;

@@ -1339,11 +1339,14 @@
     strong={inline && (!formOpen || !emptyCommit) && (formOpen && draft.changelist ? group === keyOf(draft.changelist) : group === "staged")} on={group !== "conflicted" && ticksOf(group).has(file.path)}
     open={isOpen(file, group)} moving={dragging?.group === group && dragging.files.includes(file)}
     dragging={!!dragging} counted={lined(file, sideOf(group))} {modClick}
+    stageBlocked={indexBlocked || !!confirm.request}
     partialTitle={other ? (group === "staged" ? `Staged in part: ${counts(file, "staged")} go into the commit, ${counts(other, "unstaged")} stay out` : `Staged in part: ${counts(other, "staged")} go into the commit, ${counts(file, "unstaged")} stay out`) : null}
     share={share ? { runs: share.runs, total: share.total, title: `${share.runs} of its ${share.total} changes are here; the other${share.total - share.runs === 1 ? " is" : "s are"} in ${share.others.map((id) => listName(lists, id)).join(" and ")}` } : null}
     events={{
       tick: (e) => { if (group !== "conflicted" && !dragged) tickFile(group, file.path, e.shiftKey); },
       open: (e) => rowClick(e, file, group), drag: (e) => dragFile(e, file, group),
+      stageAction: group === "staged" ? () => unstage([file])
+        : group === "unstaged" || group === "untracked" ? () => stageIn(group, [file]) : undefined,
       menu: (e) => openFileMenu(e, file, group), discard: () => discardIn(group, [file]),
       keyDown: onFilesKey, keyUp: onFilesKeyUp,
     }} />
@@ -1720,7 +1723,7 @@
     inset-block-start: calc(50% - 7px);
     margin: 0;
   }
-  .history-file-list .lists :global(.diff-list-file > button.discard) {
+  .history-file-list .lists :global(.diff-list-file > .row-actions) {
     inset-inline-end: calc(var(--space-2) + 18px);
   }
   .history-file-list .tools { padding: 2px var(--space-1) 0; }
