@@ -113,7 +113,7 @@ export const SCENARIOS = [
       await app.js(async (page, layout, last) => {
         await page.click("Changes");
         if (layout === "wide") {
-          await page.click("Hide File List");
+          await page.click("Hide Graph");
           const toggle = await page.until(() => document.querySelector(`.all-diffs [data-path="${last}"] .file-toggle`), "unstaged file disclosure");
           toggle.click();
         } else {
@@ -167,7 +167,7 @@ export const SCENARIOS = [
     },
   })),
   {
-    name: "history keeps file pane visibility between changes and commits",
+    name: "history shares graph, diff and list controls between changes and commits",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/file-panes`, 1);
       write(dir, "src/f1.txt", "working copy edit\n");
@@ -182,11 +182,35 @@ export const SCENARIOS = [
         };
         const files = '.history [aria-label="Working copy"]';
         const summary = '[aria-label="Commit summary"]';
-        const expectButton = (label) => {
-          if (!page.button(label)) throw new Error(`Expected ${label} after switching panels`);
+        const toolbar = '[aria-label="History view"]';
+        const visible = (el) => !!el?.getClientRects().length;
+        const controls = async (...labels) => {
+          await page.until(() => page.all(`${toolbar} button`).filter(visible)
+            .map((button) => button.ariaLabel).join("|") === labels.join("|"), labels.join(", "));
+        };
+        const collapse = () => page.button("Collapse All File Lists");
+        const expectCollapseBesideHelp = () => {
+          const help = page.button("How to read the graph");
+          if (!help || !collapse()?.closest(".history .columns") ||
+              collapse().previousElementSibling !== help.parentElement)
+            throw new Error("Collapse All should follow the graph help button");
         };
         await select("Uncommitted changes", true);
-        expectButton("Commit…");
+        expectCollapseBesideHelp();
+        await controls("Hide Graph", "Hide Diff");
+        await page.click("File list view");
+        const menu = document.querySelector('[role=menu][aria-label="File list view"]');
+        const modes = [...menu.querySelectorAll('button[role="menuitemradio"]')];
+        if (modes.map(page.words).join("|") !== "View as List|View as Tree" ||
+            menu.querySelector('.sep, [role="menuitem"]') ||
+            modes.some((mode) => !mode.querySelector("svg path[d]:not([d=''])")))
+          throw new Error("The file list menu should contain two illustrated modes and no Collapse All row or separator");
+        const checked = modes.find((mode) => mode.getAttribute("aria-checked") === "true");
+        if (!checked?.querySelector("svg:last-child path") || checked.querySelectorAll("svg").length !== 2)
+          throw new Error("The selected mode should display both its icon and its checkmark");
+        checked.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !menu.isConnected, "file list menu closed");
+        await page.until(() => page.button("Commit…"), "commit button");
         if (page.all(summary).length) throw new Error("Opening Uncommitted changes expanded the commit form");
         await page.until(() => document.querySelector('.history [data-group=unstaged][data-path="src/f1.txt"]'), "loaded worktree list");
         await page.paint();
@@ -199,27 +223,40 @@ export const SCENARIOS = [
           throw new Error("Commit… should focus the form over the diff column");
         if (resizedList.top !== list.top || resizedList.height !== list.height)
           throw new Error("Opening the commit form moved the file list");
-        await page.click("Hide File List");
-        await select("Commit 1", false);
-        expectButton("Show File List");
-        await page.until(() => document.querySelector("aside.panel .diff .diff-section-heading .label")?.textContent === "All Changes", "All Changes in the right pane");
-        await page.click("Show File List");
-        await page.until(() => page.all('.history [aria-label="Changed files"]').length, "inline commit files");
-        await page.click("Hide File List");
-        await select("Uncommitted changes", false);
-        expectButton("Show File List");
-        expectButton("Commit…");
-        if (!page.all("aside.panel .all-diffs").length) throw new Error("Working copy should show grouped diffs");
-        await page.click("Show File List");
-        await page.click("Hide Diff");
         await select("Commit 1", true);
-        await select("Commit 1", false);
-        expectButton("Show Diff");
-        if (!page.all(files).length) throw new Error("Closing the commit hid the working-copy files");
+        expectCollapseBesideHelp();
+        await controls("Hide Graph", "Hide Diff");
+        (await page.until(() => page.all('.history .inline-files.active button.diff-list-file', "f1.txt")[0], "commit file")).click();
+        const singleDiff = () => document.querySelector('aside .diff [data-path="src/f1.txt"] .code');
+        const caption = () => document.querySelector("aside .diff-toolbar .caption")?.textContent;
+        await page.until(() => singleDiff() && caption()?.includes("File 1 of 1"), "single-file diff");
+        await page.click("Hide Graph");
+        await controls("Show Graph", "Hide Diff");
+        if (visible(document.querySelector(".history")) || collapse() || !page.button("Hide Diff").disabled ||
+            page.all("aside .files:not(.history-file-list)").some(visible) || !visible(singleDiff()))
+          throw new Error("A hidden graph must leave the selected diff and no detached file list");
+        await page.click("Show Graph");
+        await page.until(() => page.all(".history .inline-files").filter(visible).length === 2, "both inline lists restored");
+        await page.click("Collapse All File Lists");
+        await page.until(() => !document.querySelector(".history .inline-files") && page.button("Collapse All File Lists").disabled &&
+          singleDiff() && caption()?.includes("File 1 of 1"), "both lists closed and selected diff kept");
+
+        page.button("Hide Diff").focus();
+        await page.click("Hide Diff");
+        await controls("Hide Graph", "Show Diff");
+        expectCollapseBesideHelp();
+        if (!page.button("Hide Graph").disabled || document.activeElement !== page.button("Show Diff") ||
+            visible(document.querySelector("aside.panel")))
+          throw new Error("Hiding diff must keep the graph and move focus to Show Diff");
         await select("Uncommitted changes", true);
-        expectButton("Show Diff");
-        expectButton("Commit…");
+        await controls("Hide Graph", "Show Diff");
         await page.click("Show Diff");
+        await controls("Hide Graph", "Hide Diff");
+        await page.click("Hide Graph");
+        await controls("Show Graph", "Hide Diff");
+        await page.until(() => visible(document.querySelector("aside .all-diffs")), "working-copy overview fills the space");
+        if (page.all("aside .files:not(.history-file-list)").some(visible)) throw new Error("The old working-copy list is visible");
+        await page.click("Show Graph");
       });
     },
   },
@@ -454,13 +491,10 @@ export const SCENARIOS = [
         await page.click("Go to the newest commit");
         await page.until(() => selected("Commit 40") && viewport.scrollTop === 0, "Top returns to the first row");
         if (isOpen("Commit 40") || !isOpen("Commit 39")) throw new Error("Top changed which lists were open");
-        await page.click("Hide File List");
-        await press("ArrowDown", "Commit 39");
-        await press("ArrowDown", "Commit 38");
-        await press("ArrowDown", "Commit 37");
-        await page.click("Show File List");
-        await page.until(() => isOpen("Commit 37") && isOpen("Commit 39"), "current and previously opened lists");
-        if (isOpen("Commit 38")) throw new Error("An arrow opened a list while the file pane was hidden");
+        await page.click("Hide Graph");
+        await page.click("Show Graph");
+        await page.until(() => selected("Commit 40") && isOpen("Commit 39"), "selection and opened list restored");
+        if (isOpen("Commit 40") || isOpen("Commit 38")) throw new Error("Restoring the graph opened a list");
       });
     },
   },
@@ -500,9 +534,11 @@ export const SCENARIOS = [
         await chooseMode("Tree");
         await page.until(() => folder(block(commit), "app/src/workers/nested") &&
           folder(group("unstaged"), "app/src/lib") && folder(group("staged"), "app/src/lib"), "nested trees in all open lists");
+        const collapse = modeButton().previousElementSibling;
         if (document.querySelectorAll('.history button[aria-label="File list view"]').length !== 1 ||
-          !modeButton().previousElementSibling?.querySelector('[aria-label="How to read the graph"]'))
-          throw new Error("The shared menu is not beside the graph help button");
+          collapse?.getAttribute("aria-label") !== "Collapse All File Lists" ||
+          !collapse.previousElementSibling?.querySelector('[aria-label="How to read the graph"]'))
+          throw new Error("The graph should show help, Collapse All and the file list menu in order");
         if (!folder(block(commit), "app/src/workers/nested").textContent.includes("workers / nested"))
           throw new Error("A chain of single-child folders was not joined");
         if (file().textContent.includes("app/src/lib/")) throw new Error("The filename repeats its path in Tree mode");
@@ -561,15 +597,17 @@ export const SCENARIOS = [
           !changes().querySelector(".folder-name"), "List restores paths and preserves the selected diff");
         await chooseMode("Tree");
         await page.click("File list view");
-        const actions = document.querySelectorAll('[role=menu][aria-label="File list view"] button');
-        if (actions.length !== 3 || page.words(actions[0]) !== "Collapse All" ||
-          !actions[0].parentElement.nextElementSibling?.matches(".sep"))
-          throw new Error("Collapse All must be the first item, followed by a separator");
-        await page.click("Collapse All");
+        const menu = document.querySelector('[role=menu][aria-label="File list view"]');
+        const actions = [...menu.querySelectorAll("button")].map(page.words);
+        if (actions.join("|") !== "View as List|View as Tree" || menu.querySelector(".sep"))
+          throw new Error("The file list menu should contain only List and Tree");
+        page.button("View as Tree").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !menu.isConnected, "file list menu closed");
+        await page.click("Collapse All File Lists");
         await page.until(() => !document.querySelector(".history .inline-files") &&
           document.querySelector('aside .diff [data-path="app/src/lib/alpha.ts"]'), "Collapse All leaves the selected diff open");
         await page.click("File list view");
-        if (page.button("Collapse All")?.getAttribute("aria-disabled") !== "true" ||
+        if (!page.button("Collapse All File Lists")?.disabled ||
           page.button("View as Tree")?.getAttribute("aria-checked") !== "true")
           throw new Error("Collapse All should keep the selected mode and become unavailable");
       });
@@ -715,25 +753,28 @@ export const SCENARIOS = [
         await page.until(() => !document.querySelector(inline), "second click closes the four-file list");
         await select("Four paths");
         await page.until(() => rows().length === 4, "the four-file list reopens");
-        await page.click("Hide File List");
-        if (document.querySelector(`aside.panel .head ${field}`)) throw new Error("Four files showed a filter in the diff header");
-
+        await page.click("Hide Graph");
+        await page.click("Show Graph");
+        await page.until(() => rows().length === 4, "four-file list restored with the graph");
         await select("Five paths");
-        await page.until(() => document.querySelector(`aside.panel .head ${field}`), "filter in the diff header for five files");
-        await page.click("Show File List");
+        await page.until(() => !rows().length && document.querySelector(`${inline} ${field}`)?.value === "no matching path",
+          "the five-file filter survived hiding the graph");
         await select("Uncommitted changes");
         await page.until(() => document.querySelector(`${inline} [aria-label="Working copy"] ${field}`), "the working copy still has its filter");
       });
     },
   },
   {
-    name: "history saves file pane visibility across repository tabs and restarts",
+    name: "history saves graph and diff visibility across repository tabs and restarts",
     async run(ctx) {
       const a = repo(`${ctx.dir}/panes-a`, 1);
       const b = repo(`${ctx.dir}/panes-b`, 1);
       const setup = await ctx.start(a);
       await setup.js(async (_page, a, b) => {
         localStorage.setItem("oxbow.repoTabs.layout", JSON.stringify({ paths: [a, b], active: a }));
+        await window.__TAURI_INTERNALS__.invoke("set_setting", {
+          key: "oxbow.diff.panes", value: { fileListHidden: false, diffHidden: true },
+        });
       }, a, b);
 
       const app = await ctx.start(a);
@@ -745,29 +786,29 @@ export const SCENARIOS = [
           await page.paint();
         };
         await select(b);
-        await page.until(() => page.button("Hide File List"), "the second repository's commit details");
+        await page.until(() => page.button("Hide Graph"), "the second repository's commit details");
+        await page.until(() => page.all('aside.panel .diff [data-path="src/f1.txt"] .code').length, "diff visible with an old file-pane preference");
         await select(a);
-        await page.click("Hide File List");
+        await page.click("Hide Graph");
         await select(b);
-        await page.until(() => page.button("Show File List"), "the second repository with the list hidden", 2500);
+        await page.until(() => page.button("Show Graph"), "the second repository with the graph hidden", 2500);
       }, a, b);
       const settings = path.join(ctx.config, "settings.json");
-      const expectSaved = async (pane) => {
-        const visibility = await eventually(() => {
+      const expectSaved = async (key) => {
+        await eventually(() => {
           if (!fs.existsSync(settings)) return false;
-          const value = JSON.parse(fs.readFileSync(settings, "utf8"))["oxbow.diff.panes"];
-          return value?.[pane] === true && value;
-        }, `${pane} saved`);
-        assert.deepEqual(visibility, { fileListHidden: pane === "fileListHidden", diffHidden: pane === "diffHidden" });
+          return JSON.parse(fs.readFileSync(settings, "utf8"))[key] === true;
+        }, `${key} saved`);
       };
-      await expectSaved("fileListHidden");
+      await expectSaved("oxbow.changes.expanded");
 
       const restarted = await ctx.start(a);
       await restarted.js(async (page) => {
-        await page.until(() => page.button("Show File List"), "the hidden list restored");
+        await page.until(() => page.button("Show Graph"), "the hidden graph restored");
+        await page.click("Show Graph");
         await page.click("Hide Diff");
       });
-      await expectSaved("diffHidden");
+      await expectSaved("oxbow.history.detailsHidden");
       const again = await ctx.start(a);
       await again.js(async (page) => {
         await page.until(() => page.button("Show Diff"), "the hidden diff restored");

@@ -82,7 +82,7 @@
     if (showHome) showHome();
     else overviewShown = true;
   };
-  import { filePaneMode, prefs } from "./lib/prefs.svelte";
+  import { prefs } from "./lib/prefs.svelte";
   import SearchField from "./lib/SearchField.svelte";
   import SearchBar from "./lib/SearchBar.svelte";
   import { type Found } from "./lib/search.svelte";
@@ -311,7 +311,6 @@
     const close = shouldCloseHistoryFiles(selected === id, openFiles.has(id), file);
     select(id);
     historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
-    if (filePaneMode() === "diff") return;
     if (close) openFiles.delete(id);
     else openFiles.add(id);
   }
@@ -410,11 +409,10 @@
     entries.push({ kind: "item", label: "Settings…", icon: SETTINGS_ICON, keys: shortcut("settings") || undefined, run: () => api.openSettings() });
     return entries;
   }
-  /** The details panel over the whole content, for a long diff; the graph comes back with the same
-   *  button or Esc. A commit's goes back once another is picked; Changes stays so, kept in
-   *  settings.json, until the graph is asked back. */
-  let commitExpanded = $state(false);
-  const expanded = $derived.by(() => (onChanges ? detailsChrome.changesExpanded : commitExpanded));
+  /** The diff uses the whole width when the graph is out. Both History views share that choice. */
+  const expanded = $derived(!detailsChrome.detailsHidden && detailsChrome.changesExpanded);
+  const graphLabel = $derived(expanded ? "Show Graph" : "Hide Graph");
+  const diffLabel = $derived(detailsChrome.detailsHidden ? "Show Diff" : "Hide Diff");
   function setChangesExpanded(on: boolean) {
     if (detailsChrome.changesExpanded === on) return;
     noteDetailsChromeEdit();
@@ -422,13 +420,21 @@
     api.setSetting(settings.changesExpanded, on).catch(() => {});
   }
   function toggleDetails() {
-    commitExpanded = false;
-    if (onChanges) setChangesExpanded(false);
+    setChangesExpanded(false);
     noteDetailsChromeEdit();
     detailsChrome.detailsHidden = !detailsChrome.detailsHidden;
     api.setSetting(settings.detailsHidden, detailsChrome.detailsHidden).catch(() => {});
     // Back from the whole width, the list keeps the selected commit in view.
     if (selected) requestAnimationFrame(() => list?.reveal(selected!));
+  }
+  async function toggleHistoryDiff(event: MouseEvent) {
+    const focused = document.activeElement === event.currentTarget;
+    toggleDetails();
+    if (focused) {
+      await tick();
+      const pane = detailsChrome.detailsHidden ? ".history" : "aside.panel";
+      content?.querySelector<HTMLButtonElement>(`${pane} [data-history-diff-toggle]`)?.focus({ preventScroll: true });
+    }
   }
   function showDetails() {
     if (!detailsChrome.detailsHidden) return;
@@ -437,10 +443,10 @@
     api.setSetting(settings.detailsHidden, false).catch(() => {});
   }
   function toggleExpanded() {
-    if (!expanded) showDetails();
-    if (onChanges) setChangesExpanded(!detailsChrome.changesExpanded);
-    else commitExpanded = !commitExpanded;
-    if (!expanded && selected) requestAnimationFrame(() => list?.reveal(selected!));
+    const hideGraph = !expanded;
+    if (hideGraph) showDetails();
+    setChangesExpanded(hideGraph);
+    if (!hideGraph && selected) requestAnimationFrame(() => list?.reveal(selected!));
   }
   /** Changes from the sidebar or the status line: the panel of the row above HEAD, shown even if put away. */
   function showChanges() {
@@ -803,10 +809,6 @@
   /** The commits Current Branch Only shows; null while it is off. */
   const focusIds = $derived(focusOnly && history?.focus ? new Set(history.focus.rows.map((i) => history!.rows[i].id)) : null);
   const selectedRow = $derived(selected ? (rowsById.get(selected) ?? null) : null);
-  // Another screen gives the graph back.
-  $effect(() => {
-    if (view !== "history" || showConflicts) commitExpanded = false;
-  });
   /** A second commit, ⌘-clicked, compared with the selected one in the details panel. */
   let second = $state<string | null>(null);
   /** The path of the submodule picked in the sidebar, shown in place of the commit's details. */
@@ -819,7 +821,7 @@
     const rows = history.rows;
     return rows.indexOf(other) > rows.indexOf(selectedRow) ? { older: other, newer: selectedRow } : { older: selectedRow, newer: other };
   });
-  /** The details panel shows Changes, which keeps its own width and Expand. */
+  /** The details panel shows the working copy. */
   const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
   /** Only panels without their own toolbar need a separate bar. */
   const panelLabel = $derived(
@@ -831,10 +833,8 @@
           ? "Lost commit"
           : pair
             ? "Two commits"
-            : onChanges && !selectedRow
-              ? (expanded ? "Changes" : null)
-            : selectedRow
-              ? (expanded ? (selectedRow.worktree ? (selectedRow.summary === "Uncommitted changes" ? "Changes" : selectedRow.summary) : "Commit") : null)
+            : selectedRow || onChanges
+              ? null
               : "Details",
   );
 
@@ -884,7 +884,7 @@
   const found = $derived<Found | null>(
     searching && search.result ? { hits: hitMap, mode: search.parsed.mode, text: search.parsed.text, only: search.only } : null,
   );
-  const showInlineFiles = $derived(view === "history" && !expanded && filePaneMode() !== "diff");
+  const showInlineFiles = $derived(view === "history");
   const inGraph = (id: string) => rowsById.has(id) && (!focusIds || focusIds.has(id)) && (!found?.only || found.hits.has(id));
   const activeCommit = $derived(selectedRow && !selectedRow.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair ? selectedRow : null);
   const commitPanels = $derived.by(() => {
@@ -894,13 +894,6 @@
     });
     if (activeCommit && !openFiles.has(activeCommit.id)) panels.push(activeCommit);
     return panels;
-  });
-
-  let listWasHidden = filePaneMode() === "diff";
-  $effect(() => {
-    const hidden = filePaneMode() === "diff";
-    if (!hidden && listWasHidden) untrack(() => { if (selected) openFiles.add(selected); });
-    listWasHidden = hidden;
   });
 
   /** A search is on and the commit in the details panel is not one it found: it stays from
@@ -1113,7 +1106,6 @@
       case "show":
         if (item.kind === "stashes" && view === "stashes") stashSel = item.commit;
         else if (item.commit) {
-          commitExpanded = false;
           pick(item.commit, notInHistory(item.commit, item.worktree));
         }
         return;
@@ -1316,8 +1308,8 @@
     add("oplog", () => ((view = "oplog"), (resolving = false)));
     add("localHistory", () => ((view = "local"), (resolving = false)));
     if (view === "history" && !showConflicts) {
-      add("details", toggleDetails, detailsChrome.detailsHidden ? "Show Details" : "Hide Details");
-      add("expand", toggleExpanded, expanded ? "Show Graph" : "Expand Details");
+      add("details", toggleDetails, diffLabel);
+      add("expand", toggleExpanded, graphLabel);
       add("focusOnly", () => void setFocusOnly(!focusOnly), focusOnly ? "Show All Branches" : "Show Current Branch Only");
     }
     add("commit", () => void commitChanges());
@@ -2231,6 +2223,25 @@
     onclick={openUpdates}>{updates.actionLabel}</button>
 {/snippet}
 
+{#snippet panelActions()}
+  <div class="history-view-actions" role="group" aria-label="History view">
+    <button class="bar-button" aria-label={graphLabel} aria-expanded={!expanded} disabled={detailsChrome.detailsHidden}
+      title={withKeys(graphLabel, combo("expand"))} onclick={toggleExpanded}>
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="2" y="3" width="12" height="10" rx="2" />
+        {#if expanded}<path d="M7 3v10" />{:else}<path class="pane-fill" d="M7 3H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3Z" />{/if}
+      </svg>
+    </button>
+    <button class="bar-button" aria-label={diffLabel} aria-expanded={!detailsChrome.detailsHidden} disabled={expanded}
+      title={withKeys(diffLabel, combo("details"))} data-history-diff-toggle onclick={toggleHistoryDiff}>
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="2" y="3" width="12" height="10" rx="2" />
+        {#if detailsChrome.detailsHidden}<path d="M9 3v10" />{:else}<path class="pane-fill" d="M9 3h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9Z" />{/if}
+      </svg>
+    </button>
+  </div>
+{/snippet}
+
 {#if overviewShown || !repo || !history}
   {#if tabStrip}
     <div class="welcome-host" class:mac>
@@ -2295,9 +2306,8 @@
     <Sidebar bind:this={sidebar} {repo} {history} {reads} {changesPhase} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
       onPick={(id, missing, keepSidebarOpen) => {
         if (!keepSidebarOpen) sideShown = false;
-        commitExpanded = false;
         pick(id, missing);
-        if (!narrow || !keepSidebarOpen) requestAnimationFrame(() => list?.focus());
+        if (!expanded && (!narrow || !keepSidebarOpen)) requestAnimationFrame(() => list?.focus());
       }}
       {run}
       view={view === "series" ? seriesBack : reviewing ? "reviews" : view}
@@ -2308,7 +2318,7 @@
         resolving = false;
         // History is the graph, also from Changes: with the commit picked before, else HEAD.
         if (v === "history" && selected === WORKTREE_ID) {
-          commitExpanded = false;
+          setChangesExpanded(false);
           commitOnClean = false;
           const back = lastCommit && rowsById.has(lastCommit) ? lastCommit : headRow?.id;
           if (back) pick(back);
@@ -2675,14 +2685,18 @@
                 <svg class="icon" viewBox="0 0 16 16"><circle cx="5" cy="3.8" r="1.6" /><circle cx="5" cy="12.2" r="1.6" /><circle cx="11" cy="6.4" r="1.6" /><path d="M5 5.4v5.2M11 8c0 2-3 2.2-5.4 3.2" /></svg>
                 Current Branch Only
               </button>
-              <GraphLegend {history} shown={graphHistory!} onShow={jump} />
             {/if}
-            {#if showInlineFiles}<FileListMode hasOpenLists={openFiles.size > 0} onCollapseAll={() => openFiles.clear()} />{/if}
-            {#if detailsChrome.detailsHidden}
-              <button class="bar-button" onclick={toggleDetails} aria-label="Show details" title={withKeys("Show Details", combo("details"))}>
-                <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
-              </button>
-            {/if}
+            <div class="graph-tools">
+              {#if !found?.only}<GraphLegend {history} shown={graphHistory!} onShow={jump} />{/if}
+              {#if showInlineFiles}
+                <button class="bar-button" aria-label="Collapse All File Lists" title="Collapse All File Lists"
+                  disabled={!openFiles.size} onclick={() => openFiles.clear()}>
+                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3" /></svg>
+                </button>
+                <FileListMode />
+              {/if}
+            </div>
+            {#if detailsChrome.detailsHidden}{@render panelActions()}{/if}
           </div>
           {#snippet inlineFiles(row: HistoryRow, viewport: HistoryFilesViewport)}
             {#if row.worktree}
@@ -2723,16 +2737,6 @@
           {#if !expanded}
             <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
           {/if}
-          {#snippet panelActions()}
-            <button class="bar-button" class:on={expanded} onclick={toggleExpanded} aria-pressed={expanded} aria-label={expanded ? "Show the graph again" : "Expand details"} title={withKeys(expanded ? "Show Graph" : "Expand Details", combo("expand"))}>
-              <svg class="icon" viewBox="0 0 16 16"><path d={expanded ? "M13.5 2.5 9.5 6.5M9.5 3.2v3.3h3.3M2.5 13.5l4-4M6.5 12.8V9.5H3.2" : "M9.5 2.5h4v4M13.5 2.5 9.5 6.5M6.5 13.5h-4v-4M2.5 13.5l4-4"} /></svg>
-            </button>
-            {#if !expanded}
-              <button class="bar-button" onclick={toggleDetails} aria-label="Hide details" title={withKeys("Hide Details", combo("details"))}>
-                <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M10 3v10" /></svg>
-              </button>
-            {/if}
-          {/snippet}
           {#snippet searchNote()}
             {#if offSearch}
               <div class="off-search" role="status">
@@ -2803,9 +2807,9 @@
                 head={headRow}
                 lookup={(id) => rowsById.get(id)}
                 onSelect={chainJump}
-                inHistory={showInlineFiles && inGraph(WORKTREE_ID)}
+                inHistory={showInlineFiles && (expanded || inGraph(WORKTREE_ID))}
                 historyOpen={openFiles.has(WORKTREE_ID)}
-                showListMode={expanded}
+                showListMode={false}
                 showDetails={onChanges}
                 onActivate={() => activateHistoryFile(WORKTREE_ID)}
                 bind:filesInHistory={worktreeFiles}
@@ -2828,8 +2832,8 @@
               <CommitPanel {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} localTags={history.localTags} {version}
                 panelActions={panelLabel ? undefined : panelActions}
                 searchNote={panelLabel ? undefined : searchNote}
-                inHistory={showInlineFiles && inGraph(row.id)}
-                showListMode={expanded}
+                inHistory={showInlineFiles && (expanded || inGraph(row.id))}
+                showListMode={false}
                 showDetails={activeCommit?.id === row.id}
                 onActivate={() => activateHistoryFile(row.id)}
                 bind:filesInHistory={() => commitFiles.get(row.id), (files) => {
@@ -3389,6 +3393,13 @@
     padding: 0 8px 0 16px;
     gap: 2px;
   }
+  .graph-tools,
+  .history-view-actions {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 2px;
+  }
   .bar-button {
     display: inline-flex;
     align-items: center;
@@ -3399,14 +3410,21 @@
     border-radius: var(--radius-s);
     color: var(--text2);
   }
-  .bar-button:hover,
-  .bar-button.on {
+  .bar-button:hover:not(:disabled) {
     background: var(--field);
     color: var(--text);
+  }
+  .bar-button:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   .bar-button .icon {
     width: 15px;
     height: 15px;
+  }
+  .bar-button .pane-fill {
+    fill: currentColor;
+    stroke: none;
   }
   /* The width limit follows the actual content width while the sidebar slides. */
   .panel {

@@ -128,13 +128,13 @@
    },
    {
     "id": "details",
-    "title": "Toggle Details",
+    "title": "Toggle Diff",
     "enabled": false,
     "accelerator": "Alt+CmdOrCtrl+B"
    },
    {
     "id": "expand",
-    "title": "Toggle Expanded Details",
+    "title": "Toggle Graph",
     "enabled": false,
     "accelerator": "Ctrl+CmdOrCtrl+E"
    },

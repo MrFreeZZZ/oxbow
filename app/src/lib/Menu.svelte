@@ -337,6 +337,9 @@
             <span>{entry.label}</span>
           {/if}
           {#if entry.keys}<span class="keys">{entry.keys}</span>{/if}
+          {#if entry.checked}
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
+          {/if}
         </button>
         {#if drop}
           <button class="x" tabindex="-1" aria-label={drop.label} title={drop.label} onclick={() => remove(i, drop.run)}>

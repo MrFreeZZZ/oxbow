@@ -119,7 +119,7 @@
   let loadingMore = $state(false);
   /** Rows of the Summary's file list drawn: a commit of thousands of files draws the rest on request. */
   let listed = $state(LIST_STEP);
-  const paneMode = $derived.by(filePaneMode);
+  const paneMode = $derived(panelActions || inHistory ? "both" : filePaneMode());
   const totalsInDiff = $derived(inHistory || paneMode === "diff");
   let tab = $state<string | null>(null); // null = All Changes, otherwise a file path
   const diffTab = $derived(paneMode === "diff" ? null : tab);
@@ -471,7 +471,7 @@
 {:else if showDetails}
 <div class="panel">
   {@render banner?.()}
-  <div class="head" class:filter-visible={paneMode === "diff" && showFileFilter}>
+  <div class="head" class:history-actions={!!panelActions} class:filter-visible={paneMode === "diff" && showFileFilter}>
     <div class="head-meta">
       <h1 class="selectable">
         <span class="head-title" title={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
@@ -519,7 +519,9 @@
           Summary
         </button>
       </div>
-      <div class="panel-actions"><FilePaneButtons bind:filter {color} showFilter={showFileFilter} /></div>
+      <div class="panel-actions">
+        {#if panelActions}{@render panelActions()}{:else}<FilePaneButtons bind:filter {color} showFilter={showFileFilter} />{/if}
+      </div>
     </div>
     <div class="head-chain">
       <CommitChain {row} {childIds} {lookup} {onSelect} />
@@ -789,6 +791,16 @@
     .message {
       grid-area: auto / 1 / auto / -1;
       max-width: none;
+    }
+    .head.history-actions {
+      grid-template-areas: "meta panel-tools" "commit-tools commit-tools" "chain chain";
+    }
+    .history-actions .actions { display: contents; }
+    .history-actions .commit-actions { grid-area: commit-tools; }
+    .history-actions .panel-actions {
+      grid-area: panel-tools;
+      padding-inline-start: 0;
+      border-inline-start: 0;
     }
   }
   @container commit-panel (width < 460px) {

@@ -1,23 +1,14 @@
 <script lang="ts">
   import { listView, setTree } from "./listView.svelte";
+  import { actionIcons } from "./icons";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
 
-  let { onCollapseAll, hasOpenLists = false }: { onCollapseAll?: () => void; hasOpenLists?: boolean } = $props();
   let anchor = $state<HTMLButtonElement>();
   let at = $state<{ x: number; y: number } | null>(null);
-  const entries = $derived.by((): MenuEntry[] => {
-    const items: MenuEntry[] = [];
-    if (onCollapseAll) {
-      items.push({
-        kind: "item", label: "Collapse All", icon: "M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3", off: !hasOpenLists, run: onCollapseAll,
-      }, { kind: "sep" });
-    }
-    items.push(
-      { kind: "item", label: "View as List", checked: !listView.tree, icon: listView.tree ? "" : menuIcons.good, run: () => setTree(false) },
-      { kind: "item", label: "View as Tree", checked: listView.tree, icon: listView.tree ? menuIcons.good : "", run: () => setTree(true) },
-    );
-    return items;
-  });
+  const entries: MenuEntry[] = $derived([
+    { kind: "item", label: "View as List", checked: !listView.tree, icon: actionIcons.lines, run: () => setTree(false) },
+    { kind: "item", label: "View as Tree", checked: listView.tree, icon: menuIcons.folder, run: () => setTree(true) },
+  ]);
   function close() {
     at = null;
     if (document.hasFocus()) anchor?.focus({ preventScroll: true });

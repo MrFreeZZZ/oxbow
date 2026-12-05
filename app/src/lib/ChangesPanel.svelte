@@ -142,7 +142,7 @@
     // Picked lines belong to the hunks they were picked in.
     () => (sel = null),
   );
-  const paneMode = $derived.by(filePaneMode);
+  const paneMode = $derived(panelActions || inHistory ? "both" : filePaneMode());
   let formOpen = $state(false);
   let emptyCommit = $state(false);
   $effect(() => {
@@ -1418,8 +1418,7 @@
       {#if mainDiff && toolbarFile}
         <div class="file-tools"><DiffTools {whole} onToggleWhole={() => (whole = !whole)} working /></div>
       {/if}
-      <FilePaneButtons bind:filter {color} />
-      {#if panelActions}<div class="history-chrome">{@render panelActions()}</div>{/if}
+      {#if panelActions}{@render panelActions()}{:else}<FilePaneButtons bind:filter {color} />{/if}
     </div>
     {#if row}<div class="head-chain"><CommitChain {row} childIds={[]} {lookup} {onSelect} /></div>{/if}
   </div>
@@ -1751,13 +1750,6 @@
     flex-direction: column;
     min-height: 0;
     container: changes-panel / size;
-  }
-  .history-chrome {
-    display: flex;
-    gap: 2px;
-    margin-inline-start: var(--space-1);
-    padding-inline-start: var(--space-1);
-    border-inline-start: 1px solid var(--sep);
   }
   .head {
     min-height: 40px;

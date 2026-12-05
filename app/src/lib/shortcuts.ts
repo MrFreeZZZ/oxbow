@@ -63,9 +63,9 @@ export const COMMANDS = {
   // Toggle Primary Side Bar Visibility; ⌃⌘S, as in Mail, still works on the Mac.
   sidebar: { category: "View", title: "Toggle Sidebar", mac: ["Mod+B", "Ctrl+Mod+S"], other: ["Mod+B"] },
   // Toggle Secondary Side Bar Visibility: the details are the side bar on the right.
-  details: { category: "View", title: "Toggle Details", mac: ["Alt+Mod+B", "Ctrl+Mod+I"], other: ["Ctrl+Alt+B"] },
+  details: { category: "View", title: "Toggle Diff", mac: ["Alt+Mod+B", "Ctrl+Mod+I"], other: ["Ctrl+Alt+B"] },
   // Toggle Maximize Editor Group.
-  expand: { category: "View", title: "Toggle Expanded Details", mac: ["Mod+K Mod+M", "Ctrl+Mod+E"], other: ["Mod+K Mod+M"] },
+  expand: { category: "View", title: "Toggle Graph", mac: ["Mod+K Mod+M", "Ctrl+Mod+E"], other: ["Mod+K Mod+M"] },
   // Open Next Editor and Open Previous Editor: the tabs of the details panel.
   nextTab: { category: "View", title: "Open Next Tab", mac: ["Alt+Mod+Right"], other: ["Mod+PageDown"] },
   previousTab: { category: "View", title: "Open Previous Tab", mac: ["Alt+Mod+Left"], other: ["Mod+PageUp"] },
