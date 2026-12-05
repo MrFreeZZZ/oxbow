@@ -636,8 +636,8 @@ button {
 
 button:focus-visible,
 button.key-focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: 1px solid var(--accent);
+  outline-offset: var(--button-focus-offset, -1px);
 }
 
 /* Floating scroll-to-top buttons in History and Diff: quiet Steel circle, subdued until hovered or focused. */
@@ -667,7 +667,6 @@ button.top.key-focus {
 }
 button.top:focus-visible,
 button.top.key-focus {
-  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -966,6 +965,7 @@ button.top.key-focus {
   --panel-border: rgba(0, 0, 0, 0.24);
   --field: rgba(0, 0, 0, 0.08);
   --focus-ring: 0 0 0 2px var(--accent);
+  --button-focus-offset: -2px;
   --top-border: color-mix(in srgb, var(--accent) 56%, transparent);
   --top-opacity: 1;
   --tint-head-border: 42%;
