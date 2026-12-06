@@ -91,7 +91,6 @@
 
   async function collapseForm() {
     formOpen = false;
-    descOpen = false;
     summaryFocused = false;
     await tick();
     if (scope.isActive()) (closedButton ?? closedStatus)?.focus();
@@ -211,6 +210,18 @@
     }
     return null;
   });
+  const readyText = $derived(
+    empty ? NO_COMMIT_FILES
+      : target ? `${targetFiles.length} ${targetFiles.length === 1 ? "file" : "files"}`
+      : draft.amend ? (staged.length ? `${amendedCount} ${amendedCount === 1 ? "file" : "files"}` : "Message only")
+      : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`,
+  );
+  const readyIcon = $derived(
+    empty ? menuIcons.commit
+      : draft.amend ? menuIcons.edit
+      : target ? menuIcons.changelist
+      : menuIcons.stage,
+  );
 
   async function commit() {
     if (!canCommit) return;
@@ -303,8 +314,6 @@
   let summaryWidth = $state(0);
   let descBox = $state<HTMLTextAreaElement>();
   let descWidth = $state(0);
-  let descOpen = $state(false);
-  const descFolded = $derived(!draft.description && !descOpen && !draft.amend);
 
   function fitText(box: HTMLTextAreaElement) {
     const scroll = box.scrollTop;
@@ -319,7 +328,6 @@
   });
   $effect(() => {
     draft.description;
-    descFolded;
     if (descBox && descWidth) fitText(descBox);
   });
 
@@ -397,36 +405,45 @@
 </script>
 
 {#if !formOpen}
-  <div class="commit-bar" style:background={tint(color)}>
+  <div class="commit-bar" style:background={tint(color, "head")}>
     <span class="bar-status" class:warn={conflicted.length > 0} title={footerStatus} bind:this={closedStatus} tabindex="-1">{footerStatus}</span>
     {#if conflicted.length}
       {#if onResolve}<button class="button small" bind:this={closedButton} onclick={onResolve}>Resolve…</button>{/if}
     {:else}
-      <button class="button small primary" bind:this={closedButton} aria-expanded="false" onclick={() => openForm()}>Commit…</button>
+      <button class="button small primary open-commit" bind:this={closedButton} aria-expanded="false" aria-label="Commit…" title={shortcut("commit") ? `Commit… (${shortcut("commit")})` : undefined} onclick={() => openForm()}>
+        Commit… {#if shortcut("commit")}<span class="keys" aria-hidden="true">{shortcut("commit")}</span>{/if}
+      </button>
     {/if}
   </div>
 {:else}
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape is handled for the controls inside the group.) -->
-<div class="commit" role="group" aria-label="Commit" onkeydown={onFormKey} style:--focus-ring={`0 0 0 1px color-mix(in srgb, ${lane(color)} 40%, transparent)`} style:background={tint(color)}>
-  <div class="editor">
-    <div class="row top">
-      <span class="grow to"
+<div class="commit" role="group" aria-label="Commit" onkeydown={onFormKey} style:--head-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} style:--focus-ring="0 0 0 1px var(--head-border)" style:background={tint(color, "head")}>
+  <div class="head">
+    <div class="head-to">
+      <span class="to"
           >Commit <button class="target" class:list={!!target || empty} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit" data-has-changelists={lists?.length ? "" : undefined}
             >{empty ? "Without Changes" : (target?.name ?? "Staged")}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg></button
           > to <b title={branch ?? "detached HEAD"} style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
         >
-      <span class="switches">
-        <button class="amend" role="switch" aria-checked={draft.signOff} onclick={() => (draft.signOff = !draft.signOff)} title="End the message with Signed-off-by and your name and email (git commit --signoff); stays on for this repository">
-          Sign-off
-          <span class="switch" class:on={draft.signOff}><span class="knob"></span></span>
-        </button>
-        <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={empty || !head || !!locked} title={empty ? "Without Changes makes a new commit" : locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
-          Amend
-          <span class="switch" class:on={draft.amend}><span class="knob"></span></span>
-        </button>
-      </span>
     </div>
-    <div class="message">
+    <div class="head-switches">
+      <button class="amend" role="switch" aria-checked={draft.signOff} onclick={() => (draft.signOff = !draft.signOff)} title="End the message with Signed-off-by and your name and email (git commit --signoff); stays on for this repository">
+        Sign-off
+        <span class="switch" class:on={draft.signOff}><span class="knob"></span></span>
+      </button>
+      <button class="amend" role="switch" aria-checked={draft.amend} onclick={toggleAmend} disabled={empty || !head || !!locked} title={empty ? "Without Changes makes a new commit" : locked ? `${locked} is protected and its last commit is already pushed: make a new commit, or revert it from its menu` : "Replace the last commit instead of adding a new one"}>
+        Amend
+        <span class="switch" class:on={draft.amend}><span class="knob"></span></span>
+      </button>
+    </div>
+    <span class="vsep" aria-hidden="true"></span>
+    <button class="button mini text collapse" aria-expanded="true" onclick={collapseForm} title="Collapse (Esc)" aria-label="Collapse">
+      <span class="collapse-label">Collapse</span>
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 9.5 8 6l3.5 3.5" /></svg>
+    </button>
+  </div>
+  <div class="body">
+    <div class="fields">
       <div class="summary">
         <textarea
           aria-label="Commit summary"
@@ -451,38 +468,30 @@
         placeholder="Description"
         rows="1"
         class="description"
-        class:folded={descFolded}
         bind:this={descBox}
         bind:clientWidth={descWidth}
         bind:value={draft.description}
         onkeydown={onCommitKey}
-        onfocus={() => (descOpen = true)}
-        onblur={() => (descOpen = false)}
       ></textarea>
     </div>
-  </div>
-  <div class="bottom">
-    <div class="row status">
-      {#if commitHint}
-        <WhyNote text={commitHint.text} warn={commitHint.warn} grow />
-        {#if commitHint.fix}
-          <button class="button small" onclick={commitHint.fix.run}>{commitHint.fix.label}</button>
-        {/if}
-      {:else}
-        <span class="staged-count" class:empty-status={empty}
-          >{empty ? NO_COMMIT_FILES
-            : target ? `${targetFiles.length} ${targetFiles.length === 1 ? "file" : "files"}`
-            : draft.amend ? (staged.length ? `${amendedCount} ${amendedCount === 1 ? "file" : "files"}` : "Message only")
-            : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`}</span
-        >
+    <div class="actions" class:two={!!commitHint?.fix}>
+      {#if commitHint?.fix}
+        <button class="button fix" onclick={commitHint.fix.run}>{commitHint.fix.label}</button>
       {/if}
-    </div>
-    <div class="row actions">
-      <button class="button collapse" aria-expanded="true" onclick={collapseForm}>Collapse</button>
       <button class="button primary go" onclick={commit} disabled={!canCommit} title={commitHint?.text ?? (!subject ? missingSummary : undefined)}>
         {draft.amend ? "Amend" : "Commit"} {#if shortcut("commitNow")}<span class="keys">{shortcut("commitNow")}</span>{/if}
       </button>
     </div>
+  </div>
+  <div class="footer">
+    {#if commitHint}
+      <WhyNote text={commitHint.text} warn={commitHint.warn} grow />
+    {:else}
+      <span class="status-note" class:branch={!empty} class:empty-status={empty} style:color={!empty ? plate(color) : undefined} title={readyText}>
+        <svg class="icon status-icon" viewBox="0 0 16 16" aria-hidden="true"><path d={readyIcon} /></svg>
+        <span class="status-text">{readyText}</span>
+      </span>
+    {/if}
   </div>
 </div>
 {/if}
@@ -512,91 +521,200 @@
   .bar-status.warn {
     color: var(--orange);
   }
+  .open-commit {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 70%;
+    overflow: hidden;
+  }
   .commit {
     min-height: 0;
     overflow-y: auto;
     margin-bottom: var(--space-2);
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 10px;
+    flex-wrap: nowrap;
+    padding: 7px var(--space-3);
+    border-bottom: 1px solid var(--sep);
+    flex-shrink: 0;
+  }
+  .head-to {
+    min-width: 0;
+    flex: 1 1 0%;
+  }
+  .head-switches {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .vsep {
+    width: 1px;
+    height: 14px;
+    background: var(--sep);
+    flex-shrink: 0;
+  }
+  .collapse {
+    height: 22px;
+    padding: 0 6px;
+    gap: 4px;
+    border-radius: var(--radius-s);
+    font-size: var(--text-caption);
+  }
+  .collapse .icon {
+    width: 11px;
+    height: 11px;
+    stroke-width: 1.8;
+  }
+  .body {
     padding: var(--space-2) var(--space-3);
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+    min-height: 0;
+    min-width: 0;
   }
-  .editor, .message, .bottom {
+  .fields {
+    display: grid;
+    grid-template-rows: minmax(34px, auto) minmax(34px, auto);
+    gap: var(--space-2);
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+  }
+  .actions {
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
     gap: var(--space-2);
     min-width: 0;
   }
-  .editor {
-    min-height: min(64px, 16cqh);
-    overflow-y: auto;
-    margin: -1px;
-    padding: 1px;
+  .actions .button {
+    width: 100%;
+    height: 34px;
+    min-width: 0;
+    overflow: hidden;
+    padding-inline: 14px;
   }
-  .editor > *, .bottom {
-    flex-shrink: 0;
+  .actions .go {
+    gap: var(--space-2);
   }
-  @container commit-pane (width >= 780px) {
-    .commit {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 316px;
-      grid-template-areas: "message target" "message bottom";
-      align-content: start;
-      grid-template-rows: auto minmax(0, 1fr);
-      gap: var(--space-2) var(--space-4);
-    }
-    .editor {
-      display: contents;
-    }
-    .message {
-      grid-area: message;
-      min-height: 0;
-      overflow-y: auto;
-      margin-block: -1px;
-      margin-inline-start: -1px;
-      padding-block: 1px;
-      padding-inline: 1px var(--space-4);
-      border-inline-end: 1px solid var(--sep);
-    }
-    .top {
-      grid-area: target;
-    }
-    .top .to {
-      flex-basis: 100%;
-    }
-    .bottom {
-      grid-area: bottom;
-    }
-  }
-  .row {
+  .footer {
     display: flex;
     align-items: center;
-    gap: 8px;
-  }
-  /* Where the commit goes keeps its line: the switches move under it when both don't fit. */
-  .top {
-    flex-wrap: wrap;
-    row-gap: 6px;
-  }
-  .top .to {
-    flex: 1 0 auto;
-    max-width: 100%;
-  }
-  .switches {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+    padding: 6px var(--space-3);
+    min-height: 20px;
+    border-top: 1px solid var(--sep);
     flex-shrink: 0;
   }
-  .to {
-    font-size: var(--text-caption);
+  .status-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    font-size: var(--text-small);
+    line-height: 1.35;
     color: var(--text2);
+  }
+  .status-note.branch {
+    font-weight: 500;
+  }
+  .status-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+  .status-text {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .status-note.empty-status .status-text {
+    white-space: normal;
+  }
+  @container commit-pane (width >= 760px) {
+    .body {
+      padding: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 212px;
+      gap: 0;
+      align-items: stretch;
+    }
+    .fields {
+      padding: var(--space-2) 14px var(--space-2) var(--space-3);
+    }
+    .actions {
+      padding: var(--space-2) var(--space-3) var(--space-2) 14px;
+      border-left: 1px solid var(--sep);
+      justify-content: flex-end;
+      align-items: stretch;
+    }
+  }
+  @container commit-pane (width >= 420px) and (width < 760px) {
+    .actions.two {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: var(--space-2);
+    }
+  }
+  @container commit-pane (width < 520px) {
+    .head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 6px;
+      column-gap: var(--space-2);
+    }
+    .head-to {
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .collapse {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+    }
+    .head-switches {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+    .vsep {
+      display: none;
+    }
+  }
+  @container commit-pane (width < 410px) {
+    .collapse-label {
+      display: none;
+    }
+    .collapse {
+      width: 22px;
+      padding: 0;
+    }
+  }
+  .to {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    font-size: var(--text-caption);
+    color: var(--text2);
+    overflow: hidden;
+    white-space: nowrap;
+  }
   .to b {
     font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* A quiet capsule for the commit target. */
   .target {
@@ -615,6 +733,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    flex-shrink: 0;
   }
   .target.list {
     color: var(--accent-ink);
@@ -625,15 +744,6 @@
     height: 10px;
     flex-shrink: 0;
     stroke-width: 1.8;
-  }
-  .staged-count {
-    font-size: var(--text-small);
-    color: var(--text2);
-    white-space: nowrap;
-  }
-  .empty-status {
-    min-width: 0;
-    white-space: normal;
   }
   .amend {
     display: flex;
@@ -678,16 +788,19 @@
     border-radius: var(--radius-m);
     background: var(--win);
     border: 0.5px solid var(--glass-border);
+    transition: border-color 0.12s, box-shadow 0.12s;
   }
-  .summary:focus-within {
+  .summary:focus-within,
+  .description:focus {
+    border-color: var(--head-border);
     box-shadow: var(--focus-ring);
   }
   .summary textarea {
     flex-grow: 1;
     min-width: 0;
     min-height: 33px;
-    max-height: 72px;
-    max-height: clamp(44px, 11cqh, 72px);
+    max-height: min(160px, 100%);
+    overflow-y: auto;
     padding: 7px 0;
     border: 0;
     background: transparent;
@@ -698,9 +811,12 @@
     padding-top: var(--space-2);
     font-size: var(--text-caption);
     color: var(--text2);
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
   }
   .counter.over {
     color: var(--orange);
+    font-weight: 600;
   }
   textarea {
     resize: none;
@@ -716,39 +832,15 @@
   }
   .description {
     padding: 7px var(--space-3);
-    min-height: 52px;
-    max-height: 116px;
-    max-height: clamp(52px, 15cqh, 116px);
-  }
-  /* Empty and not written in: one line, as tall as the summary. */
-  .description.folded {
     min-height: 34px;
-    overflow: hidden;
+    max-height: min(calc(10 * 1.45em + 15px), 100%);
+    overflow-y: auto;
+    transition: border-color 0.12s, box-shadow 0.12s;
   }
   textarea::placeholder {
     color: var(--text2);
     font-weight: 400;
   }
-  .status {
-    min-height: 26px;
-    justify-content: space-between;
-  }
-  .actions {
-    justify-content: flex-end;
-  }
-  .actions .button {
-    height: 32px;
-  }
-  .go {
-    flex-shrink: 1;
-    min-width: 96px;
-    padding-inline: var(--space-4);
-    gap: var(--space-2);
-  }
-  .collapse {
-    padding-inline: var(--space-3);
-  }
-
   .keys {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -757,8 +849,11 @@
     font-weight: 500;
     opacity: 0.85;
   }
-  .grow {
-    flex-grow: 1;
-    min-width: 0;
+
+  @container commit-pane (width < 760px) {
+    .fields {
+      margin: -1px;
+      padding: 1px;
+    }
   }
 </style>

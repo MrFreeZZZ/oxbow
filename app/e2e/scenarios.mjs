@@ -191,7 +191,7 @@ export const SCENARIOS = [
         const collapse = () => page.button("Collapse All File Lists");
         const expectCollapseBesideHelp = () => {
           const help = page.button("How to read the graph");
-          if (!help || !collapse()?.closest(".history .columns") ||
+          if (!help || !collapse()?.closest(".history .graph-tools") ||
               collapse().previousElementSibling !== help.parentElement)
             throw new Error("Collapse All should follow the graph help button");
         };
@@ -257,6 +257,29 @@ export const SCENARIOS = [
         await page.until(() => visible(document.querySelector("aside .all-diffs")), "working-copy overview fills the space");
         if (page.all("aside .files:not(.history-file-list)").some(visible)) throw new Error("The old working-copy list is visible");
         await page.click("Show Graph");
+      });
+    },
+  },
+  {
+    name: "commit shortcut leaves the working-copy file list closed",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/commit-shortcut`, 1);
+      write(dir, "src/f1.txt", "working copy edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const graph = document.querySelector('[role="tree"][aria-label="Commits"]');
+        const row = await page.until(() => page.all('[aria-label="Commits"] [role="treeitem"]', "Uncommitted changes")[0], "working copy row");
+        row.click();
+        await page.until(() => row.ariaSelected === "true" && row.ariaExpanded === "true", "working copy selected and expanded");
+        graph.focus();
+        graph.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await page.until(() => row.ariaExpanded === "false", "plain Enter closes the list");
+        const mac = navigator.platform.startsWith("Mac");
+        graph.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Enter", code: "Enter", shiftKey: true, metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true,
+        }));
+        await page.until(() => document.activeElement?.getAttribute("aria-label") === "Commit summary", "shortcut opens Commit and focuses Summary");
+        if (row.ariaExpanded !== "false") throw new Error("The shortcut reopened the file list");
       });
     },
   },

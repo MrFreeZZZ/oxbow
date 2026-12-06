@@ -465,7 +465,8 @@
   function onKey(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
     cancelRestore();
-    if ((event.key === "Enter" || event.key === " ") && selected) {
+    if ((event.key === "Enter" || event.key === " ") && selected &&
+        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault();
       onToggle(selected);
       return;

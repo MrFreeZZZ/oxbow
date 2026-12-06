@@ -1166,7 +1166,12 @@
     view = "history";
     resolving = false;
     commitOnClean = !rowsById.has(WORKTREE_ID);
-    showChanges();
+    if (selected === WORKTREE_ID && !commitOnClean) {
+      showDetails();
+      select(WORKTREE_ID);
+    } else {
+      showChanges();
+    }
     await tick();
     changesPanel?.openCommit();
   }
