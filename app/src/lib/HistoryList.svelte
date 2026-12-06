@@ -1054,7 +1054,6 @@
   .graph:focus-visible .row.picked:not(.worktree):has(.summary.selected) {
     box-shadow: inset 0 0 0 1px var(--ring);
   }
-  .graph:not(:focus-within) .row.picked.worktree,
   :global(:root[data-window="inactive"]) .row.picked.worktree {
     background: var(--sel-idle);
   }
