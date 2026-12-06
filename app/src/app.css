@@ -13,6 +13,7 @@
   --surface-graph: var(--graph-bg);
   --surface-code: var(--code-bg, transparent);
   --surface-sticky: var(--win);
+  --window-background-brightness: 1;
   --window-background-filter: none;
   /* Laid over a button's own color on hover and while pressed. */
   --hover-wash: rgba(0, 0, 0, 0.065);
@@ -87,7 +88,8 @@
   --lane-6: #cc986e;
   --lane-7: #846047;
   --lane-10: #9b9ea4;
-  --lane-11: #8a8f98;
+  --lane-11-base: #8a8f98;
+  --lane-11: var(--lane-11-base);
   --plate-0: #3b5266;
   --plate-1: #04534e;
   --plate-2: #0b5158;
@@ -243,7 +245,8 @@
 
 /* Dark, when the Appearance setting or the system asks for it (prefs.svelte.ts sets data-theme). */
 :root[data-theme="dark"] {
-  --window-background-filter: brightness(0.55) saturate(0.85);
+  --window-background-brightness: 0.55;
+  --window-background-filter: brightness(var(--window-background-brightness)) saturate(0.85);
   color-scheme: dark;
   --win: #1e1e21;
   --hover-wash: rgba(255, 255, 255, 0.08);
@@ -289,7 +292,7 @@
   --lane-6: #e3ae83;
   --lane-7: #99745b;
   --lane-10: #8f949b;
-  --lane-11: #9ea3ab;
+  --lane-11-base: #9ea3ab;
   --plate-0: #94b2cc;
   --plate-1: #96d9d3;
   --plate-2: #93d8e0;

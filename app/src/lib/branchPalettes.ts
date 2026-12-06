@@ -259,38 +259,60 @@ const darkPaperBase = "#222225";
 const paperShare = 0.3;
 const darkPaper = (bg: string) => `color-mix(in srgb, ${bg} ${paperShare * 100}%, ${darkPaperBase})`;
 
-const rgb = (hex: string) => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
+function rgb(hex: string): number[] {
+  const width = hex.length === 4 ? 1 : 2;
+  const max = width === 1 ? 15 : 255;
+  return [1, 1 + width, 1 + 2 * width].map(i => Number.parseInt(hex.slice(i, i + width), 16) / max);
+}
 function luminance(channels: number[]): number {
   const [red, green, blue] = channels.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
   return red * 0.2126 + green * 0.7152 + blue * 0.0722;
 }
 const contrast = (one: number, other: number) => (Math.max(one, other) + 0.05) / (Math.min(one, other) + 0.05);
 const minTextContrast = 4.5;
-const graphite = "#202124";
-const graphiteLuminance = luminance(rgb(graphite));
+const blend = (from: number[], to: number[], share: number) => from.map((value, i) => value * (1 - share) + to[i] * share);
 
-/** CSS variables for a palette in a look. Oxbow leaves the graph and lane defaults in app.css. */
-export function branchVariables(palette: BranchPalette, look: "light" | "dark", detachedColor: string): Record<string, string | null> {
+function readableLane(hex: string, surface: number, dark: boolean): string {
+  const color = rgb(hex);
+  if (contrast(luminance(color), surface) >= minTextContrast) return hex;
+  const neutral = dark ? [1, 1, 1] : [0, 0, 0];
+  for (let step = 1; step < 100; step++) {
+    const adjusted = blend(color, neutral, step / 100).map(value => Math.round(value * 255));
+    if (contrast(luminance(adjusted.map(value => value / 255)), surface) >= minTextContrast) {
+      return `#${adjusted.map(value => value.toString(16).padStart(2, "0")).join("")}`;
+    }
+  }
+  return dark ? "#ffffff" : "#000000";
+}
+
+interface PhotoBackdrop {
+  opacity: number;
+  windowColor: string;
+  brightness: number;
+}
+
+/** Use one lane color for markers and the clean status in History. */
+export function branchVariables(palette: BranchPalette, look: "light" | "dark", detachedColor: string, photo?: PhotoBackdrop): Record<string, string | null> {
   const { bg, lines, plates } = palette[look];
   const useDefault = palette.id === "oxbow";
-  const vars: Record<string, string | null> = { "--graph-bg": useDefault ? null : look === "dark" ? darkPaper(bg) : bg };
-  const base = rgb(darkPaperBase);
+  const dark = look === "dark";
+  const vars: Record<string, string | null> = { "--graph-bg": useDefault ? null : dark ? darkPaper(bg) : bg };
   const paper = rgb(bg);
-  const graph = luminance(look === "dark" ? paper.map((channel, i) => channel * paperShare + base[i] * (1 - paperShare)) : paper);
-
-  // Keep the marker color intact even over a photo or a low-contrast graph surface.
-  const statusBackground = (color: string, index: number) => {
-    const ink = luminance(rgb(color));
-    const solid = contrast(ink, graphiteLuminance) >= minTextContrast ? graphite
-      : contrast(ink, 1) >= minTextContrast ? "#ffffff" : "#000000";
-    vars[`--history-clean-solid-${index}`] = solid;
-    vars[`--history-clean-bg-${index}`] = contrast(ink, graph) >= minTextContrast ? "transparent" : solid;
-  };
-  for (let i = 0; i < 8; i++) {
-    vars[`--lane-${i}`] = useDefault ? null : lines[i];
-    vars[`--plate-${i}`] = useDefault ? null : plates[i];
-    statusBackground(lines[i], i);
+  let surface = luminance(dark ? blend(rgb(darkPaperBase), paper, paperShare) : paper);
+  if (photo) {
+    // Opaque white or black pixels bound the contrast of any image at its displayed opacity.
+    const edge = dark ? photo.brightness : 0;
+    const round = dark ? Math.ceil : Math.floor;
+    const limit = luminance(blend(rgb(photo.windowColor), [edge, edge, edge], photo.opacity)
+      .map(value => round(value * 255) / 255));
+    surface = dark ? Math.max(surface, limit) : Math.min(surface, limit);
   }
-  statusBackground(detachedColor, NO_BRANCH_COLOR);
+  for (let i = 0; i < 8; i++) {
+    const lane = readableLane(lines[i], surface, dark);
+    vars[`--lane-${i}`] = useDefault && lane === lines[i] ? null : lane;
+    vars[`--plate-${i}`] = useDefault ? null : plates[i];
+  }
+  const detachedLane = readableLane(detachedColor, surface, dark);
+  vars[`--lane-${NO_BRANCH_COLOR}`] = detachedLane === detachedColor ? null : detachedLane;
   return vars;
 }

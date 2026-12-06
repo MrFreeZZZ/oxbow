@@ -523,6 +523,8 @@ export function effectiveLook(): "light" | "dark" {
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+export const windowPhoto = $state({ opacity: 0, hidden: false });
+
 /** Keep the page's light or dark look and its code font in step with the settings. */
 export function followLook() {
   const root = document.documentElement;
@@ -552,9 +554,15 @@ export function followLook() {
   };
   const applyBranchPalette = () => {
     const look = currentLook();
-    const detachedColor = getComputedStyle(root).getPropertyValue(`--lane-${NO_BRANCH_COLOR}`).trim();
+    const style = getComputedStyle(root);
+    const detachedColor = style.getPropertyValue(`--lane-${NO_BRANCH_COLOR}-base`).trim();
+    const photo = !windowPhoto.hidden && windowPhoto.opacity > 0 ? {
+      opacity: windowPhoto.opacity,
+      windowColor: style.getPropertyValue("--win").trim(),
+      brightness: Number(style.getPropertyValue("--window-background-brightness")),
+    } : undefined;
     const palette = branchPaletteById(pick("oxbow.branchPalette"));
-    for (const [name, value] of Object.entries(branchVariables(palette, look, detachedColor))) {
+    for (const [name, value] of Object.entries(branchVariables(palette, look, detachedColor, photo))) {
       if (value) root.style.setProperty(name, value);
       else root.style.removeProperty(name);
     }
@@ -639,9 +647,12 @@ export function followDisplay() {
   const contrast = matchMedia("(prefers-contrast: more)");
   let native = { reduceTransparency: false, increaseContrast: false };
   const apply = () => {
-    if (transparency.matches || native.reduceTransparency) root.dataset.transparency = "reduce";
+    const reduceTransparency = transparency.matches || native.reduceTransparency;
+    const increaseContrast = contrast.matches || native.increaseContrast;
+    windowPhoto.hidden = reduceTransparency || increaseContrast;
+    if (reduceTransparency) root.dataset.transparency = "reduce";
     else delete root.dataset.transparency;
-    if (contrast.matches || native.increaseContrast) root.dataset.contrast = "more";
+    if (increaseContrast) root.dataset.contrast = "more";
     else delete root.dataset.contrast;
   };
   const ask = () =>

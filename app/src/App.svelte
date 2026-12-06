@@ -2680,9 +2680,7 @@
           <div class="graph-header" style:--graph-left={`${GRAPH_FIRST_LANE_X}px`}>
             <div class="graph-top">
               {#if showCleanWorktree}
-                <div class="history-clean" style:color={lane(headColor)}
-                  style:--clean-graph-bg={`var(--history-clean-bg-${headColor})`}
-                  style:--clean-solid-bg={`var(--history-clean-solid-${headColor})`}>
+                <div class="history-clean" style:color={lane(headColor)}>
                   <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
                   <span>No uncommitted changes</span>
                 </div>
@@ -3319,19 +3317,12 @@
     margin-inline-start: auto;
   }
   .history-clean {
-    --clean-bg: var(--clean-graph-bg);
     display: flex;
     align-items: center;
     gap: var(--graph-status-gap);
     min-width: 0;
     font-size: var(--text-small);
     line-height: 1.2;
-    background: var(--clean-bg);
-    border-radius: var(--radius-s);
-    box-shadow: 0 0 0 2px var(--clean-bg);
-  }
-  :global(:root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"])) .history-clean {
-    --clean-bg: var(--clean-solid-bg);
   }
   .history-clean .icon {
     width: var(--graph-status-icon);

@@ -2,7 +2,7 @@
   import { backgroundIntensity } from "./backgroundIntensity.svelte";
   import { backgroundOpacity } from "./background";
   import { background, followBackground } from "./background.svelte";
-  import { prefs } from "./prefs.svelte";
+  import { prefs, windowPhoto } from "./prefs.svelte";
   import { paletteOf, themeById } from "./themes";
 
   followBackground();
@@ -34,8 +34,9 @@
     const root = document.documentElement;
     if (visible) root.dataset.background = "on";
     else delete root.dataset.background;
+    windowPhoto.opacity = visible ? opacity : 0;
     root.dataset.backgroundCode = codeSurface;
-    return () => { delete root.dataset.background; delete root.dataset.backgroundCode; };
+    return () => { delete root.dataset.background; delete root.dataset.backgroundCode; windowPhoto.opacity = 0; };
   });
 </script>
 
