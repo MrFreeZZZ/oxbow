@@ -38,25 +38,44 @@
   import { commandsSection } from "./settingsCommands";
   import ThemeCards from "./ThemeCards.svelte";
   import ThemeSample from "./ThemeSample.svelte";
+  import { TEXT_CONTRAST } from "./themes";
   import UpdateStatusPanel from "./UpdateStatusPanel.svelte";
   import { settingsRoute, settingsSection } from "./settingsNavigation";
 
-  // A close can arrive before the slider's debounce or its final change event.
-  let closingIntensity = false;
+  const textContrastKey = "oxbow.theme.textContrast";
+  let textContrastDraft = $state<number | null>(null);
+  const textContrast = $derived(textContrastDraft ?? prefs.get(textContrastKey));
+
+  function saveTextContrast() {
+    const value = textContrastDraft;
+    textContrastDraft = null;
+    if (value !== null && value !== prefs.get(textContrastKey)) void prefs.set(textContrastKey, value);
+  }
+
+  // A close can arrive before a slider's final change event.
+  let closingSliders = false;
   const closing = getCurrentWindow().onCloseRequested(async (event) => {
-    if (!backgroundIntensity.saving) return;
+    saveTextContrast();
+    if (!backgroundIntensity.saving && !prefs.pending(textContrastKey)) return;
     event.preventDefault();
-    if (closingIntensity) return;
-    closingIntensity = true;
+    if (closingSliders) return;
+    closingSliders = true;
     try {
-      while (backgroundIntensity.saving) await saveIntensity();
+      while (backgroundIntensity.saving || prefs.pending(textContrastKey) || textContrastDraft !== null) {
+        saveTextContrast();
+        await saveIntensity();
+        await prefs.settleWrites();
+      }
       if (!prefs.failure) await getCurrentWindow().destroy();
-    } finally { closingIntensity = false; }
+    } finally { closingSliders = false; }
   });
-  onDestroy(() => { void closing.then((stop) => stop()); void saveIntensity(); });
-  const flushIntensity = () => { void saveIntensity(); };
-  window.addEventListener("blur", flushIntensity);
-  onDestroy(() => window.removeEventListener("blur", flushIntensity));
+  const flushSliders = () => { saveTextContrast(); void saveIntensity(); };
+  window.addEventListener("blur", flushSliders);
+  onDestroy(() => {
+    window.removeEventListener("blur", flushSliders);
+    void closing.then((stop) => stop());
+    flushSliders();
+  });
 
   api.monospaceFonts().then((list) => (model.fonts = list), () => {});
   load();
@@ -68,7 +87,11 @@
   listen("account-changed", () => load()).catch(() => {});
   listen("trust-changed", () => load()).catch(() => {});
 
-  const sections: Section[] = [generalSection, commandsSection, themeSection, accountsSection, gitSection, branchesSection, diffSection, safetySection, keysSection, integrationsSection, repoSection, repoFilesSection];
+  const appearance = themeSection({
+    type: "range", ...TEXT_CONTRAST, step: 1, suffix: "%",
+    get: () => textContrast, set: (value) => { textContrastDraft = value; }, commit: saveTextContrast,
+  });
+  const sections: Section[] = [generalSection, commandsSection, appearance, accountsSection, gitSection, branchesSection, diffSection, safetySection, keysSection, integrationsSection, repoSection, repoFilesSection];
 
   const shownSections = $derived(sections.filter((s) => (s.id !== "repo" && s.id !== "repoFiles") || model.repo));
   const labelOf = (section: Section) => (section.id === "repo" ? (model.repo?.name ?? "") : section.label);
@@ -160,6 +183,7 @@
   function resetGroupSetting(setting: PrefGroup, label: string) {
     const { keys, resetWarning } = setting;
     if (resetWarning) return confirmSettingReset(keys, label, resetWarning);
+    if (keys.includes(textContrastKey)) textContrastDraft = null;
     return prefs.resetGroup(keys, keys.includes("oxbow.background.intensity") ? discardIntensity : undefined);
   }
 
@@ -205,7 +229,7 @@
   let jsonText = $state("");
   let jsonBaseline = $state<{ raw: string | null; text: string }>({ raw: null, text: "" });
   onDestroy(beforeUpdateRestart(() => {
-    if (backgroundIntensity.saving) return "Finish saving your settings before restarting to install the update.";
+    if (backgroundIntensity.saving || textContrastDraft !== null || prefs.pending(textContrastKey)) return "Finish saving your settings before restarting to install the update.";
     if (jsonText !== jsonBaseline.text || editing || Object.keys(repoFiles.drafts).length) return "Save or discard your edits in Settings before restarting to install the update.";
     return null;
   }));
@@ -255,6 +279,7 @@
   }
 
   async function readJson() {
+    saveTextContrast();
     await saveIntensity();
     await prefs.settleWrites();
     const raw = await api.settingsText();
@@ -309,6 +334,8 @@
         commands: [`mv ${shellPath(where.file)} ${shellPath(where.backup)}`],
         comment: "Oxbow does this itself; no git command runs",
         run: async () => {
+          textContrastDraft = null;
+          if (prefs.pending(textContrastKey)) await prefs.settleWrites();
           await api.restoreDefaultSettings();
           await reopen();
           return "Settings are back to their defaults.";
@@ -491,10 +518,14 @@
                   {#if group.detail === "updates"}<UpdateStatusPanel />{/if}
                 </div>
               {/if}
-              {#if !needle && group.preview === "theme"}
-                <div class="theme-choices"><ThemeCards /></div>
-                <p class="foot">Themes color code: diffs, conflicts and stashes. The window keeps its own look.</p>
-                <ThemeSample />
+              {#if group.preview === "theme"}
+                {#if !needle}
+                  <div class="theme-choices"><ThemeCards /></div>
+                  <p class="foot theme-note">Themes color code: diffs, conflicts and stashes. The window keeps its own look.</p>
+                {/if}
+                {#if group.rows.some((row) => row.id === textContrastKey)}
+                  <ThemeSample contrast={textContrast} />
+                {/if}
               {:else if !needle && group.preview === "branches"}
                 <BranchPreview />
               {:else if !needle && group.preview === "diff"}
@@ -925,6 +956,13 @@
   .term-preview .git {
     color: var(--term-git);
     font-weight: 600;
+  }
+
+  @media (max-width: 900px), (max-height: 700px) {
+    .theme-choices,
+    .theme-note {
+      order: 1;
+    }
   }
 
   @media (max-width: 780px) {

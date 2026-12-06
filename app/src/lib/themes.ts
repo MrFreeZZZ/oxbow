@@ -40,6 +40,8 @@ export interface Theme {
   dark?: Palette;
 }
 
+export const TEXT_CONTRAST = { min: 100, max: 200 };
+
 const p = (bg: string, fg: string, kw: string, str: string, type: string, fn: string, num: string, com: string, add: string, del: string): Palette => ({
   bg, fg, kw, str, type, fn, num, com, add, del,
 });
@@ -126,19 +128,22 @@ export function blendHex(base: string, tint: string, alpha: number): string {
 /** CSS variables for code views; an empty value means the app's own. Oxbow's theme in the
  *  window's own look keeps the window's background and the approved diff tints; anything else
  *  brings its own background. */
-export function themeVariables(theme: Theme, palette: Palette, dark: boolean, look: "light" | "dark"): Record<string, string> {
+export function themeVariables(theme: Theme, palette: Palette, dark: boolean, look: "light" | "dark", contrast = TEXT_CONTRAST.min): Record<string, string> {
   const own = theme.id === "oxbow" && dark === (look === "dark");
   const tint = dark ? { line: 0.13, word: 0.3 } : { line: 0.09, word: 0.22 };
   const vars: Record<string, string> = {
-    "--syn-kw": palette.kw,
-    "--syn-str": palette.str,
-    "--syn-type": palette.type,
-    "--syn-fn": palette.fn,
-    "--syn-num": palette.num,
-    "--syn-com": palette.com,
+    "--code-contrast": String(contrast - TEXT_CONTRAST.min),
+    "--code-contrast-pole": dark ? "1" : "0",
+    "--theme-fg": own ? "" : palette.fg,
+    "--theme-kw": palette.kw,
+    "--theme-str": palette.str,
+    "--theme-type": palette.type,
+    "--theme-fn": palette.fn,
+    "--theme-num": palette.num,
+    "--theme-com": palette.com,
   };
   if (own) {
-    for (const name of ["--code-bg", "--code-fg", "--code-dim", "--code-ln", "--code-filler", "--add", "--del", "--add-word", "--del-word", "--fold-bg"]) vars[name] = "";
+    for (const name of ["--code-bg", "--code-dim", "--code-ln", "--code-filler", "--add", "--del", "--add-word", "--del-word", "--fold-bg"]) vars[name] = "";
     return vars;
   }
   const diff = palette.diff;
@@ -146,7 +151,6 @@ export function themeVariables(theme: Theme, palette: Palette, dark: boolean, lo
     return {
       ...vars,
       "--code-bg": palette.bg,
-      "--code-fg": palette.fg,
       "--code-dim": palette.com,
       "--code-ln": diff.ln,
       "--code-filler": diff.filler,
@@ -166,7 +170,6 @@ export function themeVariables(theme: Theme, palette: Palette, dark: boolean, lo
     "--code-filler": "",
     ...vars,
     "--code-bg": palette.bg,
-    "--code-fg": palette.fg,
     "--code-dim": palette.com,
     "--add": addLine,
     "--del": delLine,

@@ -233,6 +233,23 @@ pub struct WorktreeSummary {
     pub unknown: bool,
 }
 
+impl From<&WorkingTree> for WorktreeSummary {
+    fn from(tree: &WorkingTree) -> Self {
+        Self {
+            files: tree.file_count(),
+            staged: tree.staged.len(),
+            unstaged: tree.unstaged.len(),
+            untracked: tree
+                .unstaged
+                .iter()
+                .filter(|f| matches!(f.status, crate::commit::FileStatus::Untracked))
+                .count(),
+            conflicted: tree.conflicted.len(),
+            unknown: false,
+        }
+    }
+}
+
 /// A part of the History read that failed, and git's words for why.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -605,18 +622,7 @@ fn fill_worktree_row(
         .map_or(0, |d| d.as_secs() as i64);
     row.graph.branch = branch.map(str::to_owned);
     row.worktree = Some(match tree {
-        Some(tree) => WorktreeSummary {
-            files: tree.file_count(),
-            staged: tree.staged.len(),
-            unstaged: tree.unstaged.len(),
-            untracked: tree
-                .unstaged
-                .iter()
-                .filter(|f| matches!(f.status, crate::commit::FileStatus::Untracked))
-                .count(),
-            conflicted: tree.conflicted.len(),
-            unknown: false,
-        },
+        Some(tree) => WorktreeSummary::from(tree),
         None => WorktreeSummary {
             files: 0,
             staged: 0,
@@ -629,6 +635,12 @@ fn fill_worktree_row(
 }
 
 impl Repo {
+    /// The same working-copy stamp used by History, for a status read without the graph.
+    pub fn working_changes_stamp(&self, tree: &WorkingTree) -> String {
+        let repo = self.local();
+        self.files_stamp(tree, crate::watch::staged(&repo.index_path(), repo.object_hash()))
+    }
+
     /// A hash of the size and modification time of each changed file on disk, and of what the
     /// index stages.
     fn files_stamp(&self, tree: &WorkingTree, staged: Option<u64>) -> String {
@@ -636,9 +648,23 @@ impl Repo {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         // Staging part of a file changes no file on disk, nor the list of files.
         staged.hash(&mut hasher);
-        for file in tree.staged.iter().chain(&tree.unstaged).chain(&tree.conflicted) {
-            let meta = std::fs::symlink_metadata(self.workdir().join(&file.path)).ok();
-            (&file.path, meta.as_ref().map(|m| (m.len(), m.modified().ok()))).hash(&mut hasher);
+        for side in [&tree.staged, &tree.unstaged, &tree.conflicted] {
+            side.len().hash(&mut hasher);
+            for file in side {
+                let meta = std::fs::symlink_metadata(self.workdir().join(&file.path)).ok();
+                (
+                    &file.path,
+                    &file.old_path,
+                    file.status as u8,
+                    meta.as_ref().map(|m| (m.len(), m.modified().ok())),
+                )
+                    .hash(&mut hasher);
+                #[cfg(unix)]
+                if let Some(meta) = meta {
+                    use std::os::unix::fs::MetadataExt;
+                    (meta.ino(), meta.ctime(), meta.ctime_nsec()).hash(&mut hasher);
+                }
+            }
         }
         format!("{:016x}", hasher.finish())
     }

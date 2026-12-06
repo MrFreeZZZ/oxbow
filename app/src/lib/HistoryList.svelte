@@ -1,15 +1,17 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
   import { withKeys } from "./keys";
-  import { tick, untrack } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import type { History, HistoryRow, Label, RowLayout, Segment, WorktreeSummary } from "./types";
   import { lane, plate, relativeTime, tint } from "./format";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
-  import { segmentsAt } from "./graph";
-  import { historyPosition, historyScrollTop, type HistoryPosition } from "./backStack";
+  import { GRAPH_FIRST_LANE_X, segmentsAt } from "./graph";
+  import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
+  import { HISTORY_FILE_ROW, historyFileAt, historyFileTop, type HistoryFilesViewport } from "./historyFiles";
 
   const scope = useRepoScope();
   const rowId = $props.id();
@@ -18,10 +20,14 @@
     history,
     selected,
     onSelect,
+    onToggle,
+    expandedIds,
+    files,
     menuFor,
     linkFor,
     copyLink,
     found = null,
+    outsideMatch = null,
     second = null,
     onSecond,
     paging = null,
@@ -34,12 +40,16 @@
     history: History;
     selected: string | null;
     onSelect: (id: string) => void;
+    onToggle: (id: string) => void;
+    expandedIds?: ReadonlySet<string>;
+    files?: Snippet<[HistoryRow, HistoryFilesViewport]>;
     /** Entries of a commit's right-click menu; none, no menu. */
     menuFor: (row: HistoryRow) => MenuEntry[];
     linkFor: (id: string) => Promise<string | null>;
     copyLink: (url: string) => void;
     /** A search: other commits fade, or only the matches are listed. */
     found?: Found | null;
+    outsideMatch?: HistoryRow | null;
     /** A second commit picked with ⌘-click, compared with the selected one. */
     second?: string | null;
     /** ⌘-click (Ctrl-click off the Mac) on a commit. */
@@ -64,13 +74,14 @@
   const compact = $derived(prefs.get("oxbow.history.rowStyle") === "compact");
   const diameter = $derived(compact ? 6 : 8);
   const ROW = $derived(compact ? 28 : 44);
-  const PAD_TOP = 4;
+  const PAD_TOP = $derived(outsideMatch ? 24 : 4);
   const PAD_LEFT = 8;
   const LANE = 18;
-  const FIRST_LANE = 14;
+  const FLAT_LANE_X = 26;
   const OVERSCAN = 12;
 
   let viewport = $state<HTMLDivElement>();
+  let graph = $state<HTMLDivElement>();
   let scrollTop = $state(0);
   let height = $state(600);
   let flash = $state<string | null>(null);
@@ -170,14 +181,14 @@
     }),
   );
 
-  /** Only Matches lists the matching commits alone, without the graph. */
   const only = $derived(!!found?.only);
-  const rows = $derived(found?.only ? history.rows.filter((r) => found.hits.has(r.id)) : history.rows);
+  const matchingRows = $derived(found?.only ? history.rows.filter((r) => found.hits.has(r.id)) : history.rows);
+  const rows = $derived(outsideMatch ? [outsideMatch, ...matchingRows] : matchingRows);
   // A bisect fades what is outside its range, and marks the commits it answered.
   const pills = $derived(bisectPills(history.bisect));
   const inRange = $derived(bisectRange(history.bisect));
   const PILL: Record<BisectPill, string> = { good: "good", bad: "bad", skipped: "skipped", testing: "HEAD · testing", found: "first bad commit", possible: "maybe first bad" };
-  const faded = (row: HistoryRow) => (!!found && !found.hits.has(row.id)) || (!!inRange && !row.worktree && !inRange.has(row.id));
+  const faded = (row: HistoryRow) => (!!found && !only && !found.hits.has(row.id)) || (!!inRange && !row.worktree && !inRange.has(row.id));
   const indexOf = $derived(new Map(rows.map((row, i) => [row.id, i])));
   /** The selected commit's parents, each with what it is called: "parent", or for a merge
    *  "parent 1" (the line it continues) and "parent 2" (the branch it brought in). */
@@ -189,33 +200,115 @@
     row.parents.forEach((id, i) => marks.set(id, row.parents.length > 1 ? `parent ${i + 1}` : "parent"));
     return { marks, color: row.graph.color };
   });
-  // Rows that come or go above the ones in view (a commit made in a terminal, the row of
-  // uncommitted changes) don't move what is in view. At the top, the list stays at the top.
-  let anchored: HistoryRow[] | null = null;
-  /** Where to scroll once the new rows are drawn; a reveal or scroll asked for meanwhile wins. */
-  let anchor: number | null = null;
+  const heights = new SvelteMap<string, number>();
+  const fileBlocks = new SvelteMap<string, HTMLDivElement>();
+  const fileViews = new Map<string, HistoryFilesViewport>();
+  let selectedFileBand = $state<{ id: string; top: number } | null>(null);
+  const openRows = $derived.by(() => {
+    if (!files || !expandedIds) return [];
+    return [...expandedIds].flatMap((id) => {
+      const index = indexOf.get(id);
+      return index === undefined ? [] : [{ row: rows[index], index }];
+    }).sort((a, b) => a.index - b.index);
+  });
+  export function hasOpenFiles() { return openRows.length > 0; }
+  const gaps = $derived(openRows.map(({ row, index }) => ({ index, height: heights.get(row.id) ?? 0 })));
+  const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps);
+  const blockHeight = (id: string) => heights.get(id) ?? 0;
+  const isExpanded = (id: string) => !!files && !!expandedIds?.has(id);
+
+  function trackFileBlock(node: HTMLDivElement, id: string) {
+    fileBlocks.set(id, node);
+    return { destroy: () => { fileBlocks.delete(id); } };
+  }
+
+  $effect(() => {
+    const id = selected;
+    const block = id === null ? undefined : fileBlocks.get(id);
+    if (id === null || !block) {
+      selectedFileBand = null;
+      return;
+    }
+    // Measure the rendered file so filtering, folding and virtual scrolling share its selection.
+    const update = () => {
+      const file = block.querySelector('[data-history-file-key]:has([aria-current="true"])');
+      selectedFileBand = file ? { id, top: file.getBoundingClientRect().top - block.getBoundingClientRect().top } : null;
+    };
+    const changes = new MutationObserver(update);
+    changes.observe(block, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-current", "style"] });
+    const resize = new ResizeObserver(update);
+    resize.observe(block);
+    update();
+    return () => { changes.disconnect(); resize.disconnect(); };
+  });
+
+  function fileView(id: string): HistoryFilesViewport {
+    const saved = fileViews.get(id);
+    if (saved) return saved;
+    const view: HistoryFilesViewport = {
+      get node() { return viewport; },
+      get top() { return scrollTop; },
+      get height() { return height; },
+      get layout() { return gaps; },
+      scrollTo(top) {
+        if (!viewport) return;
+        viewport.scrollTop = top;
+        syncScroll();
+      },
+      lists: new Map(),
+    };
+    fileViews.set(id, view);
+    return view;
+  }
+  $effect(() => {
+    const ids = expandedIds;
+    for (const id of fileViews.keys()) {
+      if (ids?.has(id)) continue;
+      fileViews.delete(id);
+      heights.delete(id);
+    }
+  });
+
+  let lastPosition: HistoryPosition | null = null;
+  let restore: HistoryPosition | null = null;
+  let layoutRevision = 0;
+  function setPosition(position: HistoryPosition): boolean {
+    const key = position.inside?.key;
+    const view = fileViews.get(position.id);
+    const keyTop = key && view ? historyFileTop(view, key) : undefined;
+    const top = historyScrollTop(position, indexOf.get(position.id), ROW, PAD_TOP, gaps, keyTop);
+    if (top === null || !viewport) return false;
+    viewport.scrollTop = top;
+    return !position.inside || !isExpanded(position.id) ||
+      blockHeight(position.id) > position.inside.offset && (!key || keyTop !== undefined);
+  }
+
+  // A refresh, density change, or filter keeps the visible row in place.
   $effect.pre(() => {
-    const next = rows;
+    rows;
+    gaps;
+    ROW;
+    const revision = ++layoutRevision;
     untrack(() => {
-      const old = anchored;
-      anchored = next;
-      if (!scope.isActive() || !old || old === next || !viewport) return;
-      const position = viewport.scrollTop < ROW ? null : historyPosition(old, viewport.scrollTop, ROW, PAD_TOP);
-      const top = position ? historyScrollTop(position, indexOf.get(position.id), ROW, PAD_TOP) : null;
-      anchor = top;
-      tick().then(() => {
-        if (anchor === top && top !== null && viewport) viewport.scrollTop = top;
-        if (anchor === top) anchor = null;
+      if (!scope.isActive() || !viewport) return;
+      const position = restore ?? (viewport.scrollTop >= ROW ? lastPosition : null);
+      void tick().then(() => {
+        if (revision !== layoutRevision || !scope.isActive() || !viewport) return;
+        if (position && setPosition(position) && restore === position) restore = null;
         syncScroll();
       });
     });
   });
+  function cancelRestore() {
+    restore = null;
+    layoutRevision++;
+  }
 
-  const first = $derived(Math.max(0, Math.floor((scrollTop - PAD_TOP) / ROW) - OVERSCAN));
-  const last = $derived(Math.min(rows.length, Math.ceil((scrollTop + height) / ROW) + OVERSCAN));
+  const first = $derived(Math.max(0, historyIndexAt(scrollTop, ROW, PAD_TOP, gaps) - OVERSCAN));
+  const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps) + 1 + OVERSCAN));
   const visible = $derived(rows.slice(first, last).map((row, k) => ({ row, index: first + k })));
 
-  const x = (column: number) => PAD_LEFT + FIRST_LANE + LANE * column;
+  const x = (column: number) => GRAPH_FIRST_LANE_X + LANE * column;
 
   // The end of the list: older commits load as it comes into view, or a shallow clone says why
   // the history stops. Only Matches lists matches alone: the search bar loads theirs.
@@ -240,11 +333,12 @@
   const nudge = $derived(Number.isInteger(dpr) && dpr % 2 === 1 ? 0.5 : 0);
   /** The production branch's name, local or on a remote. */
   const isProduction = (name: string) => !!history.trunk && (name === history.trunk || name.endsWith(`/${history.trunk}`));
-  const y = (index: number) => PAD_TOP + ROW / 2 + ROW * index;
+  const y = (index: number) => rowTop(index) + ROW / 2;
+  const outgoingY = (index: number) => y(index) + (isExpanded(rows[index].id) ? blockHeight(rows[index].id) : 0);
 
   /** A line to a parent Current Branch Only hides: half a row down, curving out if it changes column. */
   function cutPath(index: number, from: number, to: number): string {
-    const y0 = y(index);
+    const y0 = outgoingY(index);
     const y1 = y0 + ROW * 0.36;
     if (from === to) return `M${x(from)} ${y0}V${y1}`;
     return `M${x(from)} ${y0}C${x(from)} ${y0 + ROW * 0.3} ${x(to)} ${y0 + ROW * 0.12} ${x(to)} ${y1}`;
@@ -252,7 +346,7 @@
 
   /** Straight line, or an S-curve over one row when the column changes. */
   function segmentPath(index: number, from: number, to: number): string {
-    const y0 = y(index);
+    const y0 = outgoingY(index);
     const y1 = y(index + 1);
     if (from === to) return `M${x(from)} ${y0}V${y1}`;
     const mid = (y0 + y1) / 2;
@@ -264,12 +358,12 @@
     rows.slice(Math.max(0, first - 1), last).map((row, k) => ({ row, index: Math.max(0, first - 1) + k })),
   );
 
-  function dot(row: HistoryRow, index: number) {
+  function dot(row: HistoryRow, index: number, offset = 0) {
     const g = row.graph;
     const isMerge = row.parents.length > 1 && !row.labels.some((label) => label.kind === "stash");
     const isFork = g.forkColors.length > 0;
     const ring = isMerge || isFork;
-    const hollow = row.unpushed && !isMerge;
+    const hollow = !!row.worktree || row.unpushed && !isMerge;
     // A solid commit's 2 px background border sits outside the visible disk.
     const size = ring || hollow ? diameter : diameter + 4;
     const outer = ring ? size + 6 : size;
@@ -277,7 +371,7 @@
       size,
       outer,
       left: x(columnOf(row)) - outer / 2,
-      top: y(index) - outer / 2,
+      top: y(index) + offset - outer / 2,
       color: lane(g.color),
       ring,
       hole: isMerge && isFork,
@@ -299,7 +393,7 @@
   function textStart(row: HistoryRow): number {
     if (only) return 30;
     const old = from?.rows.get(row.id)?.graph;
-    return FIRST_LANE + LANE * (old ? mix(old.width, row.graph.width) : row.graph.width) + 18;
+    return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * (old ? mix(old.width, row.graph.width) : row.graph.width) + 18;
   }
 
   /** Where a match is when the summary doesn't show it: the files, or the description. */
@@ -318,11 +412,12 @@
   export function reveal(id: string) {
     const index = indexOf.get(id);
     if (index === undefined || !viewport) return;
-    anchor = null;
-    const top = PAD_TOP + index * ROW;
+    cancelRestore();
+    const top = rowTop(index);
     if (top < viewport.scrollTop || top + ROW > viewport.scrollTop + viewport.clientHeight) {
       viewport.scrollTop = top - viewport.clientHeight / 2 + ROW / 2;
     }
+    syncScroll();
     if (id !== selected) {
       flash = id;
       setTimeout(() => (flash = flash === id ? null : flash), 900);
@@ -331,19 +426,29 @@
 
   /** Restore the same visible row after Back or Forward, or reveal the selection if it disappeared. */
   export function restorePosition(position: HistoryPosition | null, commit: string | null) {
-    anchor = null;
+    cancelRestore();
     if (!viewport) return;
-    const top = position ? historyScrollTop(position, indexOf.get(position.id), ROW, PAD_TOP) : null;
-    if (top !== null) viewport.scrollTop = top;
-    else if (commit) reveal(commit);
+    if (position && indexOf.has(position.id)) {
+      if (!setPosition(position)) restore = position;
+    } else if (commit) reveal(commit);
     else viewport.scrollTop = 0;
     syncScroll();
+  }
+
+  export function position(): HistoryPosition | null {
+    if (restore) return restore;
+    if (!viewport) return null;
+    const top = viewport.scrollTop;
+    const index = historyIndexAt(top, ROW, PAD_TOP, gaps);
+    const view = fileViews.get(rows[index]?.id);
+    return historyPosition(rows, top, ROW, PAD_TOP, gaps, view ? historyFileAt(view, top) : undefined);
   }
 
   function syncScroll() {
     if (!viewport) return;
     scrollTop = viewport.scrollTop;
-    onScroll?.(historyPosition(rows, scrollTop, ROW, PAD_TOP));
+    lastPosition = position();
+    onScroll?.(lastPosition);
   }
 
   // A remounted graph starts with its own position, even if no scroll event fires.
@@ -353,26 +458,34 @@
 
   /** Hands the keyboard to the list, as Tab from the details panel or opening History do. */
   export function focus() {
-    viewport?.focus({ preventScroll: true });
+    graph?.focus({ preventScroll: true });
   }
 
   /** Back to the newest commit: scroll to the top and select it. */
   export function toTop() {
-    anchor = null;
+    cancelRestore();
     if (viewport) viewport.scrollTo({ top: 0, behavior: "smooth" });
     if (rows[0]) onSelect(rows[0].id);
   }
 
   function onKey(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    cancelRestore();
+    if ((event.key === "Enter" || event.key === " ") && selected &&
+        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      onToggle(selected);
+      return;
+    }
     if (event.key === "Home" || (event.key === "ArrowUp" && (event.metaKey || event.ctrlKey))) {
       event.preventDefault();
-      viewport?.focus({ preventScroll: true });
+      graph?.focus({ preventScroll: true });
       toTop();
       return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    viewport?.focus({ preventScroll: true });
+    graph?.focus({ preventScroll: true });
     const current = selected ? (indexOf.get(selected) ?? -1) : -1;
     const next = Math.min(rows.length - 1, Math.max(0, current + (event.key === "ArrowDown" ? 1 : -1)));
     if (rows[next]) onSelect(rows[next].id);
@@ -453,125 +566,171 @@
 </script>
 
 <div class="wrap">
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     class="viewport thin-scroll"
+    role="region" aria-label="History graph and files"
     bind:this={viewport}
     bind:clientHeight={height}
     bind:clientWidth={width}
+    style:--history-file-row-height={`${HISTORY_FILE_ROW}px`}
     onscroll={syncScroll}
-    onkeydown={onKey}
-    tabindex="0"
-    role="listbox"
-    aria-label="Commits"
-    aria-activedescendant={visible.some(({ row }) => row.id === selected) ? `${rowId}-history-option-${indexOf.get(selected!)}` : undefined}
+    onwheel={cancelRestore}
+    onpointerdown={cancelRestore}
   >
-    {#if only && !rows.length}
-      <!-- Only Matches with nothing found: the list says so itself, since no row can. -->
-      <div class="none">
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
-        <strong>No matching commits</strong>
-        <span>Nothing in the history matches the search. In Graph keeps the commits in place and fades them instead.</span>
-        {#if onClearSearch}<button class="button small" onclick={onClearSearch}>Clear Search</button>{/if}
-      </div>
-    {/if}
-    <div class="canvas" style:height="{PAD_TOP * 2 + rows.length * ROW + FOOT}px">
-      {#each visible as { row, index } (row.id)}
-        {@const isSelected = row.id === selected}
-        {@const picked = isSelected || row.id === second}
-        {@const pill = pills.get(row.id)}
-        {@const fit = fitLabels(row, pill)}
-        <div
-          class="row"
-          class:compact
-          class:faded={faded(row)}
-          class:flash={flash === row.id}
-          class:pointed={pointed === row.id}
-          class:menu-open={menu?.id === row.id}
-          role="option"
-          id={`${rowId}-history-option-${index}`}
-          aria-selected={picked}
-          tabindex="-1"
-          style:top="{PAD_TOP + index * ROW}px"
-          style:padding-left="{textStart(row)}px"
-          class:picked
-          style:--flash={tint(row.graph.color, "head")}
-          style:--ring={lane(row.graph.color)}
-          onclick={(e) => {
-            viewport?.focus({ preventScroll: true });
-            (e.metaKey || e.ctrlKey) && onSecond && !row.worktree ? onSecond(row.id) : onSelect(row.id);
-          }}
-          oncontextmenu={(e) => openMenu(e, row)}
-          onkeydown={() => {}}
-        >
-          <span class="summary" class:selected={isSelected}>
-            {#if found?.mode === "message"}
-              {#each split(row.summary, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
-            {:else}
-              {row.summary}
-            {/if}
-          </span>
-          <span class="meta">
-            {#if pill && pill !== "testing"}
-              <span class="pill bisect {pill}">{pill === "found" && history.bisect?.termBad !== "bad" ? `first ${history.bisect?.termBad} commit` : PILL[pill]}</span>
-            {/if}
-            <!-- origin/x at the same commit as x rides on x's capsule; the ones with no room are in "+N". -->
-            {#each fit.shown as label (label.kind + label.name)}
-              {@const twin = label.kind === "local" ? remoteTwin(row, label.name) : null}
-              {#if label.kind === "tag"}
-                <span class="pill tag" style:flex-shrink={label === fit.last ? 1 : 0} class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `Not on ${history.defaultRemote} yet` : undefined}>
-                  <svg class="icon tiny" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
-                  {label.name}
-                </span>
-              {:else if label.kind === "stash"}
-                <span class="pill" style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:background={tint(label.color, "label")}>
-                  <svg class="icon tiny" viewBox="0 0 16 16"><rect x="3" y="6.5" width="10" height="7" rx="1.5" /><path d="M4.5 4.5h7M6 2.5h4" /></svg>
-                  {label.name}
-                </span>
-              {:else if label.kind === "head" && pill === "testing"}
-                <span class="pill head testing" title="The commit under test">{PILL.testing}</span>
-              {:else if label.kind === "head"}
-                <span class="pill head" style:color={plate(label.color)} style:border-color="color-mix(in srgb, {lane(label.color)} 55%, transparent)">HEAD</span>
-              {:else if label.kind === "remote"}
-                <span class="pill" class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:border-color="color-mix(in srgb, {lane(label.color)} 40%, transparent)" title={label.name}>{label.name}</span>
+    <div class="canvas" style:height="{rowTop(rows.length) + PAD_TOP + FOOT}px">
+      {#if outsideMatch}
+        <div class="outside-match" id={`${rowId}-outside-match`}>{outsideMatch.worktree ? "Working copy" : "Selected outside search"}</div>
+        <div class="outside-match-end" style:top="{rowTop(1)}px"></div>
+      {/if}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="graph" role="tree" tabindex="0" aria-label="Commits" bind:this={graph}
+        onkeydown={onKey}
+        aria-multiselectable={onSecond ? true : undefined}
+        aria-activedescendant={visible.some(({ row }) => row.id === selected) ? `${rowId}-history-option-${indexOf.get(selected!)}` : undefined}>
+        {#each visible as { row, index } (row.id)}
+          {@const isSelected = row.id === selected}
+          {@const picked = isSelected || row.id === second}
+          {@const pill = pills.get(row.id)}
+          {@const fit = fitLabels(row, pill)}
+          <div
+            class="row"
+            class:compact
+            class:worktree={!!row.worktree}
+            class:faded={faded(row)}
+            class:flash={flash === row.id}
+            class:pointed={pointed === row.id}
+            class:menu-open={menu?.id === row.id}
+            role="treeitem"
+            id={`${rowId}-history-option-${index}`}
+            aria-selected={picked}
+            aria-describedby={row.id === outsideMatch?.id ? `${rowId}-outside-match` : undefined}
+            tabindex="-1"
+            aria-expanded={files ? isExpanded(row.id) : undefined}
+            aria-controls={isExpanded(row.id) ? `${rowId}-files-${row.id}` : undefined}
+            style:top="{rowTop(index)}px"
+            style:padding-left="{textStart(row)}px"
+            class:picked
+            style:--flash={tint(row.graph.color, "head")}
+            style:--ring={lane(row.graph.color)}
+            onclick={(e) => {
+              graph?.focus({ preventScroll: true });
+              (e.metaKey || e.ctrlKey) && onSecond && !row.worktree ? onSecond(row.id) : onToggle(row.id);
+            }}
+            oncontextmenu={(e) => openMenu(e, row)}
+            onkeydown={() => {}}
+          >
+            <span class="summary" class:selected={isSelected}>
+              {#if found?.mode === "message"}
+                {#each split(row.summary, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
               {:else}
-                <!-- Only the last capsule gives way, with an ellipsis; the others show whole. -->
-                <span class="pill" class:head={label.head} class:twin class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:background={tint(label.color, "label")} title={twin ? `${label.name}, same as ${twin}` : label.name}>{#if twin}<svg class="icon tiny" viewBox="0 0 16 16"><path d="M4.5 12.5h7a3 3 0 0 0 .4-6 4 4 0 0 0-7.6-1A3.5 3.5 0 0 0 4.5 12.5z" /></svg>{/if}{label.name}</span>
+                {row.summary}
               {/if}
-            {/each}
-            {#if fit.folded.length}
-              <span class="pill more" title={fit.folded.map((l) => l.name).join("\n")}>+{fit.folded.length}</span>
-            {/if}
-            {#if row.worktree}
-              <span class="byline" class:warn={row.worktree.unknown}>{worktreeLine(row.worktree)}</span>
-            {:else}
-              <span class="byline">
-                {#if kin.marks.has(row.id)}<span class="kin" style:color={plate(kin.color)} title="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span> ·{/if}
-                {#if found?.mode === "author"}
-                  {#each split(row.authorName, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
+            </span>
+            <span class="meta">
+              {#if pill && pill !== "testing"}
+                <span class="pill bisect {pill}">{pill === "found" && history.bisect?.termBad !== "bad" ? `first ${history.bisect?.termBad} commit` : PILL[pill]}</span>
+              {/if}
+              <!-- origin/x at the same commit as x rides on x's capsule; the ones with no room are in "+N". -->
+              {#each fit.shown as label (label.kind + label.name)}
+                {@const twin = label.kind === "local" ? remoteTwin(row, label.name) : null}
+                {#if label.kind === "tag"}
+                  <span class="pill tag" style:flex-shrink={label === fit.last ? 1 : 0} class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `Not on ${history.defaultRemote} yet` : undefined}>
+                    <svg class="icon tiny" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
+                    {label.name}
+                  </span>
+                {:else if label.kind === "stash"}
+                  <span class="pill" style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:background={tint(label.color, "label")}>
+                    <svg class="icon tiny" viewBox="0 0 16 16"><rect x="3" y="6.5" width="10" height="7" rx="1.5" /><path d="M4.5 4.5h7M6 2.5h4" /></svg>
+                    {label.name}
+                  </span>
+                {:else if label.kind === "head" && pill === "testing"}
+                  <span class="pill head testing" title="The commit under test">{PILL.testing}</span>
+                {:else if label.kind === "head"}
+                  <span class="pill head" style:color={plate(label.color)} style:border-color="color-mix(in srgb, {lane(label.color)} 55%, transparent)">HEAD</span>
+                {:else if label.kind === "remote"}
+                  <span class="pill" class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:border-color="color-mix(in srgb, {lane(label.color)} 40%, transparent)" title={label.name}>{label.name}</span>
                 {:else}
-                  {row.authorName}
+                  <!-- Only the last capsule gives way, with an ellipsis; the others show whole. -->
+                  <span class="pill" class:head={label.head} class:twin class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:background={tint(label.color, "label")} title={twin ? `${label.name}, same as ${twin}` : label.name}>{#if twin}<svg class="icon tiny" viewBox="0 0 16 16"><path d="M4.5 12.5h7a3 3 0 0 0 .4-6 4 4 0 0 0-7.6-1A3.5 3.5 0 0 0 4.5 12.5z" /></svg>{/if}{label.name}</span>
                 {/if}
-                · {relativeTime(row.time)}
-              </span>
-              {@const note = foundNote(row)}
-              {#if note}
-                <span class="found-note">
-                  <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="M10.3 10.3 14 14" /></svg>
-                  {note}
-                </span>
+              {/each}
+              {#if fit.folded.length}
+                <span class="pill more" title={fit.folded.map((l) => l.name).join("\n")}>+{fit.folded.length}</span>
               {/if}
+              {#if row.worktree}
+                <span class="byline" class:warn={row.worktree.unknown}>{worktreeLine(row.worktree)}</span>
+              {:else}
+                <span class="byline">
+                  {#if kin.marks.has(row.id)}<span class="kin" style:color={plate(kin.color)} title="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span> ·{/if}
+                  {#if found?.mode === "author"}
+                    {#each split(row.authorName, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
+                  {:else}
+                    {row.authorName}
+                  {/if}
+                  · {relativeTime(row.time)}
+                </span>
+                {@const note = foundNote(row)}
+                {#if note}
+                  <span class="found-note">
+                    <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="M10.3 10.3 14 14" /></svg>
+                    {note}
+                  </span>
+                {/if}
+              {/if}
+            </span>
+          </div>
+        {/each}
+
+      </div>
+
+      {#if files}
+        {#each openRows as { row, index } (row.id)}
+          {@const top = rowTop(index) + ROW}
+          {@const gap = ROW / 2}
+          <div
+            id={`${rowId}-files-${row.id}`}
+            class="inline-files"
+            class:active={row.id === selected}
+            use:trackFileBlock={row.id}
+            role="region"
+            aria-label={`Files in ${row.summary}`}
+            style:top={`${top}px`}
+            style:--file-list-inset={`${textStart(row) - PAD_LEFT}px`}
+            style:--file-list-gap={`${gap}px`}
+            style:--file-list-lane={lane(row.graph.color)}
+            bind:offsetHeight={null, (size) => { if (typeof size === "number") heights.set(row.id, size); }}
+          >
+            {@render files(row, fileView(row.id))}
+            {#if scrollTop >= top && scrollTop < top + blockHeight(row.id) - gap}
+              <div class="file-list-keep-title">
+                <div class="file-list-title" aria-hidden="true">{row.summary}</div>
+              </div>
             {/if}
-          </span>
-        </div>
+          </div>
+        {/each}
+      {/if}
+
+      {#each visible as { row, index } (row.id)}
+        {#if isExpanded(row.id)}
+          {@const activeTop = selected === row.id && selectedFileBand?.id === row.id ? ROW / 2 + selectedFileBand.top : null}
+          <span class="file-graph-ticks" class:faded={!!found && !only} aria-hidden="true"
+            style:left={`${only ? FLAT_LANE_X : x(columnOf(row))}px`}
+            style:top={`${y(index)}px`} style:width={`${diameter}px`} style:height={`${blockHeight(row.id)}px`}
+            style:--selected-file-start={activeTop === null ? null : `${activeTop}px`}
+            style:--selected-file-end={activeTop === null ? null : `${activeTop + HISTORY_FILE_ROW}px`}
+            style:--tick-color={lane(row.graph.color)}></span>
+        {/if}
       {/each}
 
       {#if only}
         {#each visible as { row, index } (row.id)}
-          <span class="flat-dot" style:top="{y(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
+          <span class="flat-dot" class:upper={isExpanded(row.id)} style:left="{FLAT_LANE_X}px" style:top="{y(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
+          {#if isExpanded(row.id)}
+            <span class="flat-dot lower" style:left="{FLAT_LANE_X}px" style:top="{outgoingY(index)}px" style:width="{diameter}px" style:height="{diameter}px" style:background={lane(row.graph.color)}></span>
+          {/if}
         {/each}
       {:else}
-      <svg class="lines" class:faded={!!found} width="100%" height={PAD_TOP * 2 + rows.length * ROW} aria-hidden="true">
+      <svg class="lines" class:faded={!!found} width="100%" height={rowTop(rows.length) + PAD_TOP} aria-hidden="true">
         <!-- A line that starts below newer work on other branches: a gray lead-in fills its column above it. -->
         {#each leadIns as lead, k (k)}
           {#if lead.row > first - OVERSCAN}
@@ -580,6 +739,12 @@
         {/each}
         {#each drawn as { row, index } (row.id)}
           {#each segmentsOf(row, index) as seg, k (k)}
+            {#if isExpanded(row.id) && seg.from !== columnOf(row)}
+              <path d={`M${x(seg.from)} ${y(index)}v${blockHeight(row.id)}`} stroke={lane(seg.color)}
+                stroke-width={seg.thick ? 3 : 2}
+                transform={seg.thick && nudge ? `translate(${nudge} 0)` : undefined}
+                stroke-dasharray={seg.dashed ? "2 5" : undefined} opacity={seg.opacity} fill="none" />
+            {/if}
             <path
               d={segmentPath(index, seg.from, seg.to)}
               stroke={lane(seg.color)}
@@ -595,26 +760,24 @@
           {#each row.graph.cuts ?? [] as cut, k (k)}
             <path d={cutPath(index, cut.from, cut.to)} stroke={lane(cut.color)} stroke-width="2" stroke-dasharray={cut.dashed ? "2 5" : undefined} stroke-linecap="round" fill="none" />
             {#each [0, 1, 2] as d (d)}
-              <circle cx={x(cut.to)} cy={y(index) + ROW * 0.36 + 4.5 + d * 4} r="1.3" fill={lane(cut.color)} opacity={1 - d * 0.25} />
+              <circle cx={x(cut.to)} cy={outgoingY(index) + ROW * 0.36 + 4.5 + d * 4} r="1.3" fill={lane(cut.color)} opacity={1 - d * 0.25} />
             {/each}
           {/each}
         {/each}
       </svg>
 
       {#each visible as { row, index } (row.id)}
-        {@const d = dot(row, index)}
-        <span class="halo" class:ring={d.ring} class:faded={faded(row)} style:left="{d.left}px" style:top="{d.top}px" style:width="{d.outer}px" style:height="{d.outer}px" style:--dot-color={d.color}>
-          <span class="gap" style:width="{d.ring ? d.outer - 3 : d.size}px" style:height="{d.ring ? d.outer - 3 : d.size}px">
-            <span class="dot" class:hollow={d.hollow} style:width="{d.size}px" style:height="{d.size}px">
-              {#if d.hole}<span class="hole"></span>{/if}
-            </span>
-          </span>
-        </span>
+        {#if isExpanded(row.id)}
+          {@render marker(row, index, "upper")}
+          {@render marker(row, index, "lower")}
+        {:else}
+          {@render marker(row, index)}
+        {/if}
       {/each}
       {/if}
 
       {#if loadingOlder}
-        <div class="foot" style:top="{PAD_TOP + rows.length * ROW}px" style:height="{ROW}px" style:padding-left="{x(0) + 4}px" role="status">
+        <div class="foot" style:top="{rowTop(rows.length)}px" style:height="{ROW}px" style:padding-left="{x(0) + 4}px" role="status">
           <span class="spinner" aria-hidden="true"></span>
           {#if paging && paging !== "more"}
             Loading history down to <code>{paging.slice(0, 7)}</code>…
@@ -623,7 +786,7 @@
           {/if}
         </div>
       {:else if shallowEnd}
-        <div class="end" style:top="{PAD_TOP + rows.length * ROW + 8}px">
+        <div class="end" style:top="{rowTop(rows.length) + 8}px">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M8 7.2v4M8 4.9v.1" /></svg>
           <span class="end-text">
             History ends here
@@ -633,6 +796,14 @@
         </div>
       {/if}
     </div>
+    {#if only && !matchingRows.length}
+      <div class="none" class:after-selection={!!outsideMatch}>
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+        <strong>No matching commits</strong>
+        <span>Nothing in the history matches the search. In Graph keeps the commits in place and fades them instead.</span>
+        {#if onClearSearch}<button class="button small" onclick={onClearSearch}>Clear Search</button>{/if}
+      </div>
+    {/if}
   </div>
 
   {#if menu}
@@ -641,13 +812,83 @@
 
   {#if scrollTop > ROW * 3}
     <button class="top" onclick={toTop} aria-label="Go to the newest commit" title={withKeys("Go to the Newest Commit", "Home")}>
-      <svg class="icon" viewBox="0 0 16 16"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8" /></svg>
-      <span>Top</span>
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8" /></svg>
     </button>
   {/if}
 </div>
 
+{#snippet marker(row: HistoryRow, index: number, half?: "upper" | "lower")}
+  {@const d = dot(row, index, half === "lower" ? blockHeight(row.id) : 0)}
+  <span class="halo" class:ring={d.ring} class:faded={faded(row)} class:upper={half === "upper"} class:lower={half === "lower"} style:left="{d.left}px" style:top="{d.top}px" style:width="{d.outer}px" style:height="{d.outer}px" style:--dot-color={d.color}>
+    <span class="gap" style:width="{d.ring ? d.outer - 3 : d.size}px" style:height="{d.ring ? d.outer - 3 : d.size}px">
+      <span class="dot" class:hollow={d.hollow} style:width="{d.size}px" style:height="{d.size}px">
+        {#if d.hole}<span class="hole"></span>{/if}
+      </span>
+    </span>
+  </span>
+{/snippet}
+
 <style>
+  .inline-files {
+    --file-guide-inset: 5px;
+    position: absolute;
+    inset-inline: 8px;
+    padding-left: var(--file-list-inset);
+    padding-bottom: var(--file-list-gap);
+    z-index: 2;
+    font-weight: 400;
+  }
+  .inline-files::before,
+  .inline-files::after {
+    content: "";
+    position: absolute;
+    inset-block: 0 var(--file-list-gap);
+    left: calc(var(--file-list-inset) + var(--file-guide-inset));
+    z-index: 1;
+    pointer-events: none;
+  }
+  .inline-files::before {
+    width: 24px;
+    border-bottom-left-radius: var(--radius-s);
+    background: linear-gradient(to right, light-dark(
+      color-mix(in srgb, var(--file-list-lane) 12%, transparent),
+      color-mix(in srgb, var(--file-list-lane) 28%, transparent)
+    ), transparent);
+  }
+  .inline-files::after {
+    width: 8px;
+    border: solid color-mix(in srgb, var(--file-list-lane) 46%, transparent);
+    border-width: 0 0 1px 1px;
+    border-bottom-left-radius: var(--radius-s);
+  }
+  .file-list-keep-title {
+    position: absolute;
+    inset: 0 0 var(--file-list-gap) var(--file-list-inset);
+    z-index: 2;
+    pointer-events: none;
+  }
+  .file-list-title {
+    position: sticky;
+    top: 0;
+    height: var(--history-file-row-height);
+    line-height: var(--history-file-row-height);
+    padding-inline: var(--space-2);
+    background: var(--graph-bg);
+    box-shadow: inset 0 -1px var(--sep);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    pointer-events: auto;
+  }
+  .upper { clip-path: inset(0 0 50%); }
+  .lower { clip-path: inset(50% 0 0); }
+  @media (prefers-reduced-motion: no-preference) {
+    .lower { animation: split-marker 120ms ease-out; }
+  }
+  @keyframes split-marker {
+    from { opacity: 0; transform: translateY(-4px); }
+  }
   .wrap {
     position: relative;
     flex-grow: 1;
@@ -660,22 +901,6 @@
     right: 16px;
     bottom: 16px;
     z-index: 3;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    height: 32px;
-    padding: 0 12px 0 10px;
-    border-radius: var(--radius-m);
-    background: var(--sheet);
-    border: 0.5px solid var(--glass-border);
-    -webkit-backdrop-filter: blur(20px);
-    backdrop-filter: blur(20px);
-    color: var(--icon);
-    font-size: var(--text-small);
-    font-weight: 600;
-  }
-  .top span {
-    color: var(--text);
   }
   .foot {
     position: absolute;
@@ -733,6 +958,20 @@
     font-weight: 500;
   }
   /* Only Matches, nothing found: the empty state in the graph's place. */
+  .outside-match {
+    position: absolute;
+    inset: 4px var(--space-2) auto;
+    color: var(--text2);
+    font-size: var(--text-caption);
+    font-weight: 600;
+  }
+  .outside-match-end {
+    position: absolute;
+    inset-inline: var(--space-2);
+    border-top: 1px solid var(--sep);
+    pointer-events: none;
+  }
+  .none.after-selection { padding-top: var(--space-3); }
   .none {
     display: flex;
     flex-direction: column;
@@ -771,13 +1010,17 @@
     flex-grow: 1;
     overflow-y: auto;
     overflow-x: hidden;
+    overflow-anchor: none;
+    scroll-padding-top: var(--history-file-row-height);
     outline: none;
   }
   .canvas {
     position: relative;
   }
+  .graph { position: absolute; inset: 0; outline: none; pointer-events: none; }
   .row {
     position: absolute;
+    pointer-events: auto;
     left: 8px;
     right: 8px;
     height: 44px;
@@ -810,17 +1053,15 @@
     background: var(--row-hover);
     transition-duration: 0.1s;
   }
-  /* The selected commit: its branch tint while the list has the focus, grey once the focus is
-     elsewhere or the window is in the background, as macOS lists do. */
   .row.picked {
-    background: var(--sel-idle);
+    background: var(--flash);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) var(--tint-head-border), transparent);
     outline: none;
   }
-  .viewport:focus-within .row.picked {
-    background: var(--flash);
+  .graph:focus-visible .row.picked:not(.worktree):has(.summary.selected) {
+    box-shadow: inset 0 0 0 1px var(--ring);
   }
-  :global(:root[data-window="inactive"]) .viewport .row.picked {
+  :global(:root[data-window="inactive"]) .row.picked.worktree {
     background: var(--sel-idle);
   }
   .row.flash {
@@ -976,11 +1217,26 @@
   }
   .flat-dot {
     position: absolute;
-    left: 26px;
     transform: translate(-50%, -50%);
     border-radius: var(--radius-pill);
     pointer-events: none;
   }
+  .file-graph-ticks {
+    --tick-opacity: 30%;
+    --tick-muted: color-mix(in srgb, var(--tick-color) var(--tick-opacity), transparent);
+    position: absolute;
+    transform: translateX(-50%);
+    pointer-events: none;
+    background: linear-gradient(
+      var(--tick-muted) var(--selected-file-start, 100%),
+      var(--tick-color) var(--selected-file-start, 100%) var(--selected-file-end, 100%),
+      var(--tick-muted) var(--selected-file-end, 100%)
+    );
+    mask: repeating-linear-gradient(to bottom, #000 0 1px, transparent 1px 6px)
+      left bottom / 100% calc(100% - 6px) no-repeat;
+  }
+  .file-graph-ticks.faded { --tick-opacity: calc(30% * 0.35); }
+  .flat-dot.lower { animation: none; }
   .lines {
     position: absolute;
     left: 0;

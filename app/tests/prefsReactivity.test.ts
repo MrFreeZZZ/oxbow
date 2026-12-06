@@ -7,17 +7,16 @@ import * as runtime from "svelte/internal/client";
 import { check } from "../src/lib/jsonCheck.ts";
 import { BRANCH_PALETTES } from "../src/lib/branchPalettes.ts";
 import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
-import { diffPanesProblem } from "../src/lib/filePaneMode.ts";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES } from "../src/lib/notifications.ts";
 import { isNewer, loadedOver, SaveQueue } from "../src/lib/settingSaves.ts";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagLabelProblem, tabTagSettingProblem, type TabTagStyle } from "../src/lib/repositoryTabTags.ts";
-import { THEMES } from "../src/lib/themes.ts";
+import { TEXT_CONTRAST, THEMES } from "../src/lib/themes.ts";
 
 const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
-const defaults = Function("BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY",
+const defaults = Function("BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "TEXT_CONTRAST",
   ts.transpile(source.slice(source.indexOf("export const defaults"), source.indexOf("export type PrefKey")).replace("export const", "const")) + "return defaults;",
-)(BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY) as Record<string, unknown>;
+)(BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, TEXT_CONTRAST) as Record<string, unknown>;
 const isDefault = Function("defaults", ts.transpile(source.slice(source.indexOf("function isDefault"), source.indexOf("/** Read inside an effect that loads diffs"))) + "return isDefault;")(defaults);
 const cls = source.slice(source.indexOf("const tabTagSaveKey"), source.indexOf("export const prefs"));
 const compiled = compileModule(ts.transpile(cls, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "prefs.svelte.js", generate: "client" }).js.code
@@ -76,6 +75,26 @@ const Prefs = Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer",
 );
 const prefs = new Prefs();
 await prefs.reload();
+
+const branchesCollapsed = "oxbow.sidebar.branchesCollapsed";
+const tagsCollapsed = "oxbow.sidebar.tagsCollapsed";
+const otherWindow = new Prefs();
+await otherWindow.reload();
+assert.equal(prefs.get(branchesCollapsed), false);
+assert.equal(otherWindow.get(tagsCollapsed), false);
+await Promise.all([prefs.set(branchesCollapsed, true), otherWindow.set(tagsCollapsed, true)]);
+changed({ payload: { key: branchesCollapsed, value: stored[branchesCollapsed], revision: ++revision } });
+changed({ payload: { key: tagsCollapsed, value: stored[tagsCollapsed], revision: ++revision } });
+assert.equal(otherWindow.get(branchesCollapsed), true);
+assert.equal(prefs.get(tagsCollapsed), true);
+const reopenedWindow = new Prefs();
+await reopenedWindow.reload();
+assert.equal(reopenedWindow.get(branchesCollapsed), true);
+assert.equal(reopenedWindow.get(tagsCollapsed), true);
+await prefs.reset(branchesCollapsed);
+await prefs.reset(tagsCollapsed);
+assert.equal(Object.hasOwn(stored, branchesCollapsed), false);
+assert.equal(Object.hasOwn(stored, tagsCollapsed), false);
 
 const editorButtonKey = "oxbow.windows.showOpenInEditor";
 assert.equal(defaults[editorButtonKey], false, "the editor button is opt-in");
@@ -424,12 +443,6 @@ assert.equal(localSlider.timers.size, 0);
 assert.equal(Object.hasOwn(stored, intensityKey), false);
 assert.equal(other.get(intensityKey), 20);
 
-const panesKey = "oxbow.diff.panes";
-assert.equal(await prefs.set(panesKey, { fileListHidden: true, diffHidden: false }), true);
-assert.deepEqual(stored[panesKey], { fileListHidden: true, diffHidden: false });
-assert.equal(await prefs.set(panesKey, { fileListHidden: false, diffHidden: false }), true);
-assert.equal(Object.hasOwn(stored, panesKey), false);
-
 const rulesSlice = source
   .slice(source.indexOf("export const rules"), source.indexOf("/** The font stack for code"))
   .replaceAll("export ", "");
@@ -438,6 +451,7 @@ const realProblemOf = Function(
   "NOTIFICATION_POSITIONS",
   "NOTIFICATION_STYLES",
   "THEMES",
+  "TEXT_CONTRAST",
   "BRANCH_PALETTES",
   "TAB_TAG_COLOR_KEY",
   "TAB_TAG_STYLE_KEY",
@@ -447,13 +461,13 @@ const realProblemOf = Function(
   "prefixesProblem",
   "tabTagSettingProblem",
   "shortcutsProblem",
-  "diffPanesProblem",
   ts.transpile(rulesSlice, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }) + "\nreturn problemOf;",
 )(
   defaults,
   NOTIFICATION_POSITIONS,
   NOTIFICATION_STYLES,
   THEMES,
+  TEXT_CONTRAST,
   BRANCH_PALETTES,
   TAB_TAG_COLOR_KEY,
   TAB_TAG_STYLE_KEY,
@@ -463,8 +477,10 @@ const realProblemOf = Function(
   () => null,
   tabTagSettingProblem,
   () => null,
-  diffPanesProblem,
 ) as (key: string, value: unknown) => string | null;
+
+assert.equal(Object.hasOwn(defaults, "oxbow.diff.panes"), false);
+assert.equal(realProblemOf("oxbow.diff.panes", { fileListHidden: true, diffHidden: true }), null);
 
 assert.equal(realProblemOf("oxbow.notifications.position", "topCenter"), null);
 assert.match(realProblemOf("oxbow.notifications.position", "middle") ?? "", /Expected one of/);
@@ -476,5 +492,17 @@ assert.match(realProblemOf("oxbow.notifications.style", null) ?? "", /Expected a
 
 assert.equal(realProblemOf("oxbow.diff.boldFileNames", false), null);
 assert.match(realProblemOf("oxbow.diff.boldFileNames", "yes") ?? "", /Expected true or false/);
+
+const textContrast = "oxbow.theme.textContrast";
+assert.equal(prefs.get(textContrast), 100);
+for (const value of [100, 150, 200]) assert.equal(realProblemOf(textContrast, value), null);
+for (const value of [99, 201, 125.5, "200"]) assert.ok(realProblemOf(textContrast, value));
+assert.equal(await prefs.set(textContrast, 200), true);
+assert.equal(stored[textContrast], 200);
+await otherWindow.reload();
+assert.equal(otherWindow.get(textContrast), 200);
+await prefs.resetGroup(["oxbow.theme", "oxbow.theme.variant", textContrast]);
+assert.equal(otherWindow.get(textContrast), 100);
+assert.equal(Object.hasOwn(stored, textContrast), false);
 
 assert.match(source, /if\s*\(!prefs\.loaded\s*\|\|\s*prefs\.unreadable\)\s*return;[\s\S]*?writeLookCache\(values\)/);

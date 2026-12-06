@@ -342,7 +342,7 @@ fn shown_folder(dir: &Path, folder: &Path) -> String {
 }
 
 /// A file git would run as a hook: executable on Unix, any file on Windows.
-fn runnable(path: &Path) -> bool {
+pub(crate) fn runnable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };

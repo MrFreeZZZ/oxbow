@@ -40,7 +40,28 @@ for (const look of ["light", "dark"] as const) {
   assert.equal(vars["--fold-bg"], palette.diff!.hunk);
 }
 
+const github = themeById("github");
+const light = themeVariables(github, github.light!, false, "dark", 140);
+const dark = themeVariables(github, github.dark!, true, "light", 200);
+const baseline = themeVariables(github, github.light!, false, "dark", 100);
+assert.equal(light["--code-contrast"], "40");
+assert.equal(light["--code-contrast-pole"], "0");
+assert.equal(dark["--code-contrast"], "100");
+assert.equal(dark["--code-contrast-pole"], "1");
+assert.equal(baseline["--code-contrast"], "0");
+for (const name of ["--theme-fg", "--theme-com", "--theme-kw", "--code-bg", "--code-ln", "--code-dim", "--add", "--del", "--add-word", "--del-word", "--fold-bg"]) {
+  assert.equal(light[name], baseline[name], name);
+}
+assert.equal(light["--theme-fg"], github.light!.fg);
+assert.equal(light["--theme-com"], github.light!.com);
+
 const css = fs.readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+const fallback = css.match(/:root, \.theme-sample\s*\{([^}]+)\}/)?.[1] ?? "";
+assert.match(fallback, /--code-fg: var\(--theme-fg, var\(--code\)\);/);
+for (const token of ["kw", "str", "type", "fn", "num", "com"]) {
+  assert.ok(fallback.includes(`--syn-${token}: var(--theme-${token});`), `Missing base color for ${token}`);
+}
+
 for (const name of ["--add", "--add-word", "--del", "--del-word"]) {
   const matches = [...css.matchAll(new RegExp(`^\\s*${name}:\\s*([^;]+);`, "gm"))].map((m) => m[1].trim());
   assert.equal(matches.length, 2, `${name} appears in both light and dark app.css blocks`);

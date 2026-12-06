@@ -17,14 +17,14 @@ export { followsWord };
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** What the note at the end of a submodule's row says; the most pressing state wins. */
-export function submoduleNote(sub: Submodule): { text: string; warn?: boolean; muted?: boolean } | null {
+export function submoduleNote(sub: Submodule): { text: string; count?: true; warn?: boolean; muted?: boolean } | null {
   if (!sub.cloned) return { text: "not cloned", muted: true };
   if (checking(sub)) return { text: "checking…", muted: true };
   if (sub.missing) return { text: "needs fetch", warn: true };
   if (sub.current !== sub.recorded) return { text: "out of sync", warn: true };
   if (sub.changed === null) return { text: "status unknown", warn: true };
   if (stale(sub)) return { text: "may be stale", warn: true };
-  if (sub.changed) return { text: `${sub.changed} changed` };
+  if (sub.changed) return { text: `${sub.changed} changed`, count: true };
   return null;
 }
 

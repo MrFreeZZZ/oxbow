@@ -13,6 +13,7 @@
   --surface-graph: var(--graph-bg);
   --surface-code: var(--code-bg, transparent);
   --surface-sticky: var(--win);
+  --window-background-brightness: 1;
   --window-background-filter: none;
   /* Laid over a button's own color on hover and while pressed. */
   --hover-wash: rgba(0, 0, 0, 0.065);
@@ -45,6 +46,12 @@
   --accent-quiet: rgba(74, 102, 128, 0.14);
   --accent-ink: #3b5266;
   --accent-text: #0066cc;
+  /* Floating "Top" jump buttons in History and Diff: quiet Steel, subdued at rest. */
+  --top-bg: color-mix(in srgb, var(--accent) 14%, var(--win));
+  --top-border: color-mix(in srgb, var(--accent) 28%, transparent);
+  --top-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(74, 102, 128, 0.12);
+  --top-icon: var(--accent);
+  --top-opacity: 0.74;
   /* Top-bar Update / Restart button: Telegram-style shimmering blue callout. */
   --update-bg: linear-gradient(
     115deg,
@@ -81,7 +88,8 @@
   --lane-6: #cc986e;
   --lane-7: #846047;
   --lane-10: #9b9ea4;
-  --lane-11: #8a8f98;
+  --lane-11-base: #8a8f98;
+  --lane-11: var(--lane-11-base);
   --plate-0: #3b5266;
   --plate-1: #04534e;
   --plate-2: #0b5158;
@@ -237,7 +245,8 @@
 
 /* Dark, when the Appearance setting or the system asks for it (prefs.svelte.ts sets data-theme). */
 :root[data-theme="dark"] {
-  --window-background-filter: brightness(0.55) saturate(0.85);
+  --window-background-brightness: 0.55;
+  --window-background-filter: brightness(var(--window-background-brightness)) saturate(0.85);
   color-scheme: dark;
   --win: #1e1e21;
   --hover-wash: rgba(255, 255, 255, 0.08);
@@ -264,6 +273,10 @@
   --accent-quiet: rgba(148, 178, 204, 0.16);
   --accent-ink: #a9c4dc;
   --accent-text: #5ab0ff;
+  --top-bg: color-mix(in srgb, #94b2cc 18%, var(--win));
+  --top-border: color-mix(in srgb, #94b2cc 32%, transparent);
+  --top-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.28);
+  --top-icon: #94b2cc;
   --update-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.26), 0 1px 4px rgba(0, 0, 0, 0.35);
   --update-shadow-hover: inset 0 0.5px 0 rgba(255, 255, 255, 0.34), 0 2px 7px rgba(34, 158, 217, 0.4);
   --green: #56d364;
@@ -279,7 +292,7 @@
   --lane-6: #e3ae83;
   --lane-7: #99745b;
   --lane-10: #8f949b;
-  --lane-11: #9ea3ab;
+  --lane-11-base: #9ea3ab;
   --plate-0: #94b2cc;
   --plate-1: #96d9d3;
   --plate-2: #93d8e0;
@@ -626,8 +639,38 @@ button {
 
 button:focus-visible,
 button.key-focus {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: 1px solid var(--accent);
+  outline-offset: var(--button-focus-offset, -1px);
+}
+
+/* Floating scroll-to-top buttons in History and Diff: quiet Steel circle, subdued until hovered or focused. */
+button.top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: var(--top-bg);
+  border: 1px solid var(--top-border);
+  box-shadow: var(--top-shadow);
+  color: var(--top-icon);
+  opacity: var(--top-opacity);
+  transition: opacity 140ms ease;
+}
+button.top .icon {
+  stroke-width: 1.65;
+}
+button.top:hover,
+button.top:active,
+button.top:focus-visible,
+button.top.key-focus {
+  opacity: 1;
+}
+button.top:focus-visible,
+button.top.key-focus {
+  outline-offset: 2px;
 }
 
 .toolbar-control {
@@ -811,6 +854,50 @@ button.key-focus {
   -webkit-user-select: text;
 }
 
+/* Recompute ink in each sample so it can use its own contrast with the same palette. */
+:root, .theme-sample {
+  --code-fg: var(--theme-fg, var(--code));
+  --syn-com: var(--theme-com);
+  --syn-kw: var(--theme-kw);
+  --syn-str: var(--theme-str);
+  --syn-type: var(--theme-type);
+  --syn-fn: var(--theme-fn);
+  --syn-num: var(--theme-num);
+  --contrast-pole: var(--code-contrast-pole, 0);
+  --contrast-level: var(--code-contrast, 0);
+  /* Taper the increase at the high end to keep syntax colors distinct. */
+  --contrast-strength: calc(var(--contrast-level) / (1 + var(--contrast-level) * 0.01));
+  --contrast-ink: oklch(var(--contrast-pole) 0 0) calc(var(--contrast-strength) * 1.5%);
+  --syntax-lift: calc(var(--contrast-strength) * 0.0096);
+  --syntax-ink: oklch(var(--contrast-pole) 0 0) calc(var(--syntax-lift) * 100%);
+}
+
+@supports (color: color-mix(in oklab, oklch(0 0 0), white)) {
+  :root, .theme-sample {
+    --code-fg: color-mix(in oklab, var(--theme-fg, var(--code)), var(--contrast-ink));
+    --syn-com: color-mix(in oklab, var(--theme-com), var(--contrast-ink));
+    --syn-kw: color-mix(in oklab, var(--theme-kw), var(--syntax-ink));
+    --syn-str: color-mix(in oklab, var(--theme-str), var(--syntax-ink));
+    --syn-type: color-mix(in oklab, var(--theme-type), var(--syntax-ink));
+    --syn-fn: color-mix(in oklab, var(--theme-fn), var(--syntax-ink));
+    --syn-num: color-mix(in oklab, var(--theme-num), var(--syntax-ink));
+  }
+}
+
+/* Preserve the palette's hues while moving lightness away from the code background. */
+@supports (color: hsl(from red h calc(s * 1.2) calc(l * 0.8))) {
+  :root, .theme-sample {
+    --syntax-vividness: calc(var(--contrast-strength) * 0.006 * (1 - var(--contrast-pole)));
+    --syntax-saturation: calc(s + (100 - s) * var(--syntax-vividness));
+    --syntax-lightness: calc(l + (100 * var(--contrast-pole) - l) * var(--syntax-lift));
+    --syn-kw: hsl(from var(--theme-kw) h var(--syntax-saturation) var(--syntax-lightness));
+    --syn-str: hsl(from var(--theme-str) h var(--syntax-saturation) var(--syntax-lightness));
+    --syn-type: hsl(from var(--theme-type) h var(--syntax-saturation) var(--syntax-lightness));
+    --syn-fn: hsl(from var(--theme-fn) h var(--syntax-saturation) var(--syntax-lightness));
+    --syn-num: hsl(from var(--theme-num) h var(--syntax-saturation) var(--syntax-lightness));
+  }
+}
+
 /* Syntax colors of code views, from the code theme (themes.ts). */
 .syn-kw {
   color: var(--syn-kw);
@@ -859,6 +946,7 @@ button.key-focus {
   --glass: #ffffff;
   --side: #f3f3f6;
   --sheet: #fcfcfd;
+  --top-opacity: 1;
 }
 :root[data-transparency="reduce"][data-theme="dark"] {
   --glass: #38383c;
@@ -880,6 +968,9 @@ button.key-focus {
   --panel-border: rgba(0, 0, 0, 0.24);
   --field: rgba(0, 0, 0, 0.08);
   --focus-ring: 0 0 0 2px var(--accent);
+  --button-focus-offset: -2px;
+  --top-border: color-mix(in srgb, var(--accent) 56%, transparent);
+  --top-opacity: 1;
   --tint-head-border: 42%;
   --diff-bar-shut-border: 30%;
   --update-bg: linear-gradient(
@@ -908,6 +999,8 @@ button.key-focus {
   --glass-border: rgba(255, 255, 255, 0.42);
   --panel-border: rgba(255, 255, 255, 0.26);
   --field: rgba(255, 255, 255, 0.12);
+  --top-border: color-mix(in srgb, #94b2cc 58%, transparent);
+  --top-opacity: 1;
 }
 :root[data-contrast="more"]:not([data-toast-style]),
 :root[data-contrast="more"][data-toast-style="softGraphite"] {
@@ -949,6 +1042,10 @@ button.key-focus {
 :root[data-contrast="more"] .button.primary.update-cta:focus-visible {
   outline-width: 3px;
 }
+:root[data-contrast="more"] button.top:focus-visible,
+:root[data-contrast="more"] button.top.key-focus {
+  outline-width: 3px;
+}
 
 /* A single viewport-sized image sits below the app, never below independent column crops.
    Accessibility preferences restore the ordinary surfaces without changing the saved choice. */
@@ -966,7 +1063,7 @@ button.key-focus {
 :root[data-background="on"][data-background-code="blend"]:not([data-transparency="reduce"]):not([data-contrast="more"]) {
   --surface-code: color-mix(in srgb, var(--code-bg, var(--win)) 60%, transparent);
   --code-dim: var(--text2);
-  --syn-com: var(--text2);
+  --theme-com: var(--text2);
 }
 :root[data-transparency="reduce"] #window-background,
 :root[data-contrast="more"] #window-background { display: none; }

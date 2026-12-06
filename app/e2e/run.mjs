@@ -61,7 +61,7 @@ for (const scenario of chosen) {
           await new Promise((r) => setTimeout(r, 1000));
         }
       }
-      if (repo) await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=option]").length, "the history"));
+      if (repo) await app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=treeitem]").length, "the history"));
       return app;
     },
     get app() {

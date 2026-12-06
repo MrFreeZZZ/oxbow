@@ -283,16 +283,12 @@ pub fn layout(commits: &[GraphCommit], focus: Option<RowIndex>) -> Graph {
     }
 
     let mut lead_ins = Vec::new();
-    let top_left = plan.as_ref().and_then(|p| p.left.iter().position(|&l| l));
+    let top_left = plan
+        .as_ref()
+        .filter(|p| p.focused)
+        .and_then(|p| p.left.iter().position(|&l| l));
     if let Some(top) = top_left.filter(|&t| t > 0) {
         lead_ins.push(LeadIn { column: 0, row: top });
-    }
-    // The trunk starts below newer work: its column stays empty above it, unless the focused line is there.
-    if let Some(tip) = commits.iter().position(|c| c.trunk).filter(|&t| t > 0) {
-        let column = rows[tip].column;
-        if column != 0 || top_left.is_none_or(|top| top > tip) {
-            lead_ins.push(LeadIn { column, row: tip });
-        }
     }
     Graph { rows, lead_ins }
 }
@@ -953,14 +949,14 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_stack_moves_and_the_trunk_keeps_a_lead_in() {
+    fn the_whole_stack_moves_and_the_trunk_starts_at_its_tip() {
         // 0 stack/2 -> 1 stack/1 (HEAD) -> 3 root; 2 main tip -> 3
         let top = named(commit(&[1], false), "stack/2");
         let bottom = named(commit(&[3], false), "stack/1");
         let graph = layout(&[top, bottom, commit(&[3], true), commit(&[], true)], Some(1));
         let columns: Vec<u16> = graph.rows.iter().map(|r| r.column).collect();
         assert_eq!(columns, [0, 0, 1, 0]);
-        assert_eq!(graph.lead_ins, vec![LeadIn { column: 1, row: 2 }]);
+        assert!(graph.lead_ins.is_empty());
     }
 
     #[test]
@@ -1068,10 +1064,14 @@ mod tests {
     }
 
     #[test]
-    fn without_focus_the_trunk_gets_a_lead_in_when_it_starts_lower() {
+    fn the_trunk_starts_at_its_tip_with_or_without_focus() {
         let feature = named(commit(&[1], false), "feature");
-        let graph = layout(&[feature, commit(&[], true)], None);
-        assert_eq!(graph.lead_ins, vec![LeadIn { column: 0, row: 1 }]);
+        let commits = [feature, commit(&[], true)];
+        for focus in [None, Some(1)] {
+            let graph = layout(&commits, focus);
+            assert_eq!(graph.rows[1].column, 0);
+            assert!(graph.lead_ins.is_empty());
+        }
     }
 
     #[test]

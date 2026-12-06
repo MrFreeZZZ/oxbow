@@ -15,21 +15,38 @@ export function worktreeCountParts({ files, staged, unstaged, untracked, conflic
   return parts;
 }
 
+export const NO_COMMIT_FILES = "No files will be committed";
+
 export interface CommitFooterState {
   staged: number;
   amend: boolean;
   amendedCount: number;
   changelist: { name: string; files: number } | null;
+  empty?: boolean;
+  conflicted?: number;
+  summary?: string;
 }
 
-export function commitFooterText({ staged, amend, amendedCount, changelist }: CommitFooterState): string {
+export function conflictStatus(files: number): string {
+  return `${files.toLocaleString()} ${files === 1 ? "file has" : "files have"} conflicts`;
+}
+
+export function commitFooterText({ staged, amend, amendedCount, changelist, empty, conflicted, summary }: CommitFooterState): string {
+  if (conflicted) return conflictStatus(conflicted);
   const count = (n: number) => `${n.toLocaleString()} ${n === 1 ? "file" : "files"}`;
-  if (amend) {
-    if (changelist) return `Amending · ${changelist.name} (${count(changelist.files)})`;
-    return staged ? `Amending · ${count(amendedCount)}` : "Amending · Message only";
+  let status: string;
+  if (empty) {
+    status = NO_COMMIT_FILES;
+  } else if (amend) {
+    if (changelist) status = `Amending · ${changelist.name} (${count(changelist.files)})`;
+    else status = staged ? `Amending · ${count(amendedCount)}` : "Amending · Message only";
+  } else if (changelist) {
+    status = changelist.files ? `${changelist.name} · ${count(changelist.files)}` : `“${changelist.name}” has no changes`;
+  } else {
+    status = staged ? `${staged.toLocaleString()} staged ${staged === 1 ? "file" : "files"}` : "Nothing staged yet";
   }
-  if (changelist) return changelist.files ? `${changelist.name} · ${count(changelist.files)}` : `“${changelist.name}” has no changes`;
-  return staged ? `${staged.toLocaleString()} staged ${staged === 1 ? "file" : "files"}` : "Nothing staged yet";
+  const draft = summary?.trim();
+  return draft ? `${status} · “${draft}”` : status;
 }
 
 /** One file on one side of the staging area, several files of one list selected together, or

@@ -1,6 +1,6 @@
-import { groupFiles, hunkLists, runsOfLines, idOf, keyOf, listName, nameProblem, nameRequest, ownerOf, runList, shareOf, stagePartRequest, discardPartRequest } from "../src/lib/changelists.ts";
+import { groupFiles, hunkLists, runsOfLines, idOf, keyOf, listName, nameProblem, nameRequest, ownerOf, runList, shareOf, stagePartRequest, discardPartRequest, diffOfList, lineInWorktree, originalHunk, stagedPathInList } from "../src/lib/changelists.ts";
 import { sameShown } from "../src/lib/changesView.ts";
-import type { Changelists, FileChange, Hunk } from "../src/lib/types.ts";
+import type { Changelists, FileChange, FileDiff, Hunk } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
 const file = (path: string, status: FileChange["status"] = "modified", additions = 3, deletions = 1) => ({ path, status, additions, deletions }) as FileChange;
@@ -69,6 +69,29 @@ assert.deepEqual(runsOfLines({ ...lined, runs: undefined } as unknown as Hunk, [
 assert.equal(ownerOf(lists, "client.ts"), null);
 assert.equal(ownerOf(lists, "log.ts"), "b");
 assert.equal(ownerOf(null, "log.ts"), null);
+
+const raw = { file: { ...file("client.ts"), mode: { old: "100644", new: "100755" } }, hunks: [{ ...lined, lines: lined.lines.map((line, at) => ({ ...line, newLine: line.kind === "removed" ? null : 10 + at })), runs: ["k1", "k2"], check: "original" }] } as FileDiff;
+const firstPart = diffOfList(raw, lists.split[0].parts[0]);
+assert.equal(firstPart.file.mode, undefined);
+const firstHunk = firstPart.hunks[0];
+assert.deepEqual(firstHunk.lines.map((line) => line.text), ["a", "b", "B", "c", "f"]);
+assert.deepEqual(firstHunk.runs, ["k1"]);
+const secondPart = diffOfList(raw, lists.split[0].parts[1]);
+const secondHunk = secondPart.hunks[0];
+assert.deepEqual(secondHunk.lines.map((line) => [line.kind, line.text]), [
+  ["context", "a"], ["context", "b"], ["context", "c"], ["added", "d"], ["added", "e"], ["context", "f"],
+]);
+assert.equal(lineInWorktree(secondPart, secondHunk.lines[1]), null);
+assert.equal(lineInWorktree(secondPart, secondHunk.lines[3]), 14);
+assert.deepEqual(originalHunk(secondHunk, [3, 4]), { hunk: raw.hunks[0], lines: [4, 5] });
+assert.equal(stagedPathInList([file("other.ts")], [file("client.ts")]), undefined);
+const copied = { ...file("new.ts", "copied"), oldPath: "client.ts" };
+const renamed = { ...file("new.ts", "renamed"), oldPath: "client.ts" };
+assert.equal(stagedPathInList([copied], [file("client.ts")]), undefined);
+assert.equal(stagedPathInList([copied], [file("new.ts")]), "new.ts");
+assert.equal(stagedPathInList([copied, file("client.ts")], [file("client.ts")]), "client.ts");
+assert.equal(stagedPathInList([renamed], [file("client.ts")]), "client.ts");
+assert.equal(stagedPathInList([renamed], [file("new.ts")]), "new.ts");
 
 // What a list holds of a shared file.
 assert.deepEqual(shareOf(lists, "client.ts", "a"), { runs: 1, total: 4, others: ["b", null] });

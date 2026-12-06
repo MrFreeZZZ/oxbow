@@ -16,7 +16,7 @@ function stats(times) {
 }
 
 /** Until the history list shows rows, from now. */
-const historyShown = (app) => app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=option]").length, "the history", 60_000));
+const historyShown = (app) => app.js((page) => page.until(() => page.all("[aria-label=Commits] [role=treeitem]").length, "the history", 60_000));
 
 /** Times from a real key press to the next commit's diff on screen: the page notes when the key
  *  came, and waits until the details show the selected commit with its diff painted. */
@@ -64,7 +64,7 @@ export const SPEED = [
       const times = [];
       for (let i = 0; i < Math.min(RUNS, 10); i++) {
         const app = await ctx.start(repo);
-        await app.tap((page) => page.all("[aria-label=Commits] [role=option]")[0]);
+        await app.tap((page) => page.all("[aria-label=Commits] [role=treeitem]")[0]);
         await app.js((page) => page.sleep(1500));
         times.push(await step(app, "ArrowDown"));
       }
@@ -76,7 +76,7 @@ export const SPEED = [
     // ↓ through the history (each commit read the first time), then ↑ back (read before).
     async run(ctx) {
       const app = await ctx.start(path.join(ctx.perf, "history-100k-clone"));
-      await app.tap((page) => page.all("[aria-label=Commits] [role=option]")[0]);
+      await app.tap((page) => page.all("[aria-label=Commits] [role=treeitem]")[0]);
       await app.js((page) => page.sleep(1500));
       const down = [];
       const up = [];
@@ -98,7 +98,7 @@ export const SPEED = [
       for (let i = 0; i < RUNS; i++) {
         git(repo, "commit", "-q", "--allow-empty", "-m", `Outside ${i}`);
         const t = Date.now();
-        await app.js((page, i) => page.until(() => page.words(page.all("[aria-label=Commits] [role=option]")[0] ?? document.body).startsWith(`Outside ${i}`), "the new commit", 30_000), i);
+        await app.js((page, i) => page.until(() => page.words(page.all("[aria-label=Commits] [role=treeitem]")[0] ?? document.body).startsWith(`Outside ${i}`), "the new commit", 30_000), i);
         times.push(Date.now() - t);
         await app.js((page) => page.sleep(500));
       }

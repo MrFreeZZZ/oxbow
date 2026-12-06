@@ -19,6 +19,7 @@
 .diff-list-file {
   gap: 8px;
   padding: 0 var(--space-2) 0 22px;
+  padding-inline-start: calc(22px + var(--tree-pad, 0px));
   text-align: left;
 }
 
@@ -83,4 +84,73 @@
 .diff-list-badge.red {
   background: var(--red-soft);
   color: var(--red);
+}
+
+/* History has one scroll container and uses compact rows. */
+.history-file-list {
+  --search-height: var(--history-file-row-height);
+  --history-file-indent: 8px;
+}
+
+.history-file-list .diff-list-group {
+  height: var(--history-file-row-height);
+}
+
+.history-file-list .diff-list-file {
+  gap: 6px;
+  padding-inline-start: calc(var(--history-file-indent) + var(--tree-pad, 0px));
+  font-weight: 400;
+}
+
+.history-file-list .diff-list-row[aria-current="true"],
+.history-file-list .diff-list-row:has(> [aria-current="true"]) {
+  background: var(--sel-idle);
+  box-shadow: none;
+}
+
+.inline-files .diff-list-file[aria-current="true"],
+.inline-files .diff-list-file:has(> [aria-current="true"]) {
+  /* Match the branch label composited over the selected commit. */
+  --file-label-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-label), transparent);
+  --file-commit-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-head), transparent);
+  background: linear-gradient(var(--file-label-tint), var(--file-label-tint)),
+    linear-gradient(var(--file-commit-tint), var(--file-commit-tint));
+  background-position: right;
+  background-repeat: no-repeat;
+  background-size: calc(100% - var(--file-guide-inset)) 100%;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.inline-files button.diff-list-file:is(:focus-visible, .key-focus) {
+  position: relative;
+  outline: none;
+}
+
+.inline-files :is(button.diff-list-file, .diff-list-file > button.name):is(:focus-visible, .key-focus)::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 var(--file-guide-inset);
+  border-radius: 0 var(--radius-m) var(--radius-m) 0;
+  box-shadow: inset 0 0 0 1px var(--file-list-lane);
+  outline: none;
+  pointer-events: none;
+}
+
+/* Keep the mask on one row so a large virtualized list does not need a masked layer. */
+.inline-files :is(.list, .lists > .group:last-child) > :is(.history-file-rows, .file-tree):last-child [data-last-history-file] {
+  mask:
+    linear-gradient(#000 0 0) subtract,
+    radial-gradient(circle var(--radius-s) at top right, transparent calc(100% - .5px), #000 100%)
+      left bottom / calc(var(--file-guide-inset) + var(--radius-s)) var(--radius-s) no-repeat;
+}
+
+.history-file-list .diff-list-badge {
+  order: 10;
+  background: transparent;
+  margin-inline-start: auto;
+}
+
+.history-file-list .history-file-icon {
+  position: relative;
 }

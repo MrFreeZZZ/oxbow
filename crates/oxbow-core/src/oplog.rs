@@ -14,7 +14,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::PathBuf;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +37,8 @@ pub const OPLOG_REF: &str = "refs/oxbow/oplog";
 pub const MAX_UNTRACKED: u64 = 50 * 1024 * 1024;
 /// The empty tree, for a working copy or staging area with nothing in it.
 pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// Below this many tracked edits, a cold snapshot keeps the regular whole-tree pass.
+pub const MIN_COLD_EDITS: usize = 1_024;
 
 static KEEP_DAYS: AtomicU32 = AtomicU32::new(30);
 
@@ -157,6 +161,78 @@ pub struct Snapshot {
     trees: Trees,
 }
 
+/// A session's private working index. The Operation Log keeps trees independently of it.
+#[derive(Default)]
+pub(crate) enum WorktreeIndex {
+    #[default]
+    Cold,
+    ManyEdits,
+    Saved(tempfile::TempPath, String),
+}
+
+struct WorktreePrewrite {
+    index: Option<tempfile::TempPath>,
+}
+
+#[cfg(unix)]
+pub(crate) struct ScratchIndexes {
+    dir: PathBuf,
+    identity: (u64, u64),
+    _lease: std::fs::File,
+}
+
+#[cfg(unix)]
+impl ScratchIndexes {
+    fn new(parent: &Path) -> std::io::Result<Self> {
+        const PREFIX: &str = "snapshot-indexes-";
+        const LEASED: &str = ".leased";
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                if !entry.file_name().to_string_lossy().starts_with(PREFIX)
+                    || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+                {
+                    continue;
+                }
+                let path = entry.path();
+                if path.join(LEASED).is_file()
+                    && let Ok(owner) = std::fs::File::open(&path)
+                    && owner.try_lock().is_ok()
+                {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+            }
+        }
+        let dir = tempfile::Builder::new().prefix(PREFIX).tempdir_in(parent)?;
+        let lease = std::fs::File::open(dir.path())?;
+        let metadata = lease.metadata()?;
+        // Publish the marker only after taking the lock. On filesystems without locks the
+        // directory is still private, but only its owner removes it.
+        if lease.try_lock().is_ok() {
+            let _ = std::fs::File::create(dir.path().join(LEASED));
+        }
+        Ok(Self {
+            dir: dir.keep(),
+            identity: (metadata.dev(), metadata.ino()),
+            _lease: lease,
+        })
+    }
+
+    fn current_path(&self) -> Option<&Path> {
+        let metadata = self.dir.symlink_metadata().ok()?;
+        (metadata.is_dir() && (metadata.dev(), metadata.ino()) == self.identity).then_some(&self.dir)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ScratchIndexes {
+    fn drop(&mut self) {
+        // The name might now belong to a different directory.
+        if let Some(path) = self.current_path() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
 /// Steps that change only what is staged: the files, branches and stashes stay as they were.
 pub(crate) fn stages_only(action: &Action) -> bool {
     matches!(
@@ -181,7 +257,7 @@ impl Repo {
             let (helpers, stop) = (&helpers, &stop);
             let worktree = scope.spawn(move || {
                 let tree = || {
-                    self.worktree_tree_with(|| {
+                    self.snapshot_worktree(helpers, || {
                         untracked
                             .recv()
                             .unwrap_or_else(|_| Err(Error::Git("the untracked files weren't listed".into())))
@@ -811,28 +887,40 @@ impl Repo {
     pub(crate) fn scratch_index(&self) -> Result<std::path::PathBuf> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let scratch = self
-            .git_path("oxbow")?
-            .join(format!("snapshot-{}-{n}.index", std::process::id()));
-        if let Some(dir) = scratch.parent() {
-            make_folder(dir)?;
-        }
+        let oxbow = self.git_path("oxbow")?;
+        make_folder(&oxbow)?;
+        #[cfg(unix)]
+        let dir = self.scratch_index_dir(&oxbow)?;
+        #[cfg(not(unix))]
+        let dir = oxbow.as_path();
+        let scratch = dir.join(format!("snapshot-{}-{n}.index", std::process::id()));
         let real = self.git_path("index")?;
         if real.exists() {
-            std::fs::copy(&real, &scratch).map_err(io)?;
-            // The copy keeps the index's time, or git takes a file changed in the same second
-            // as the index for unchanged (same size and time) and the snapshot misses the edit.
-            let modified = std::fs::metadata(&real).and_then(|m| m.modified()).map_err(io)?;
-            std::fs::File::options()
-                .write(true)
-                .open(&scratch)
-                .and_then(|f| f.set_modified(modified))
-                .map_err(io)?;
+            copy_index(&real, &scratch).map_err(io)?;
         } else {
             // A scratch left from before; if it can't go, git reads the index as missing anyway.
             let _ = std::fs::remove_file(&scratch);
         }
         Ok(scratch)
+    }
+
+    #[cfg(unix)]
+    fn scratch_index_dir(&self, parent: &Path) -> Result<PathBuf> {
+        let lock = || self.scratch_indexes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = lock().as_ref().and_then(ScratchIndexes::current_path) {
+            return Ok(path.to_owned());
+        }
+        // Keep cleanup and directory creation outside the lock, so Stage can overtake warmup.
+        let fresh = ScratchIndexes::new(parent).map_err(io)?;
+        let mut indexes = lock();
+        if let Some(path) = indexes.as_ref().and_then(ScratchIndexes::current_path) {
+            return Ok(path.to_owned());
+        }
+        let path = fresh.dir.clone();
+        let previous = indexes.replace(fresh);
+        drop(indexes);
+        drop(previous);
+        Ok(path)
     }
 
     /// Hidden files, expanding sparse-directory entries through Git when necessary. The
@@ -902,7 +990,344 @@ impl Repo {
     /// The working copy as a tree: tracked files as they are on disk, and untracked ones that
     /// are not ignored or too big, written through a scratch index so the real one is untouched.
     fn worktree_tree(&self) -> Result<String> {
-        self.worktree_tree_with(|| self.untracked_files())
+        let scratch = tempfile::TempPath::try_from_path(self.scratch_index()?).map_err(io)?;
+        self.worktree_tree_with(&scratch, || self.untracked_files())
+    }
+
+    /// Prepare a session's optional worktree index. A later Undo snapshot still reads the
+    /// actual index, stats every tracked file and discovers new files before staging.
+    pub fn warm_undo_index(&self, cancel: &Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
+        let lock = || self.undo_worktree_index.lock().unwrap_or_else(|e| e.into_inner());
+        if !cfg!(unix) || !matches!(*lock(), WorktreeIndex::Cold) {
+            return Ok(());
+        }
+        let helpers = crate::console::Helpers::here();
+        let prepared = crate::cli::stoppable(cancel, || {
+            let scratch = tempfile::TempPath::try_from_path(self.scratch_index()?).map_err(io)?;
+            let Some(config) = self.snapshot_index_config(&scratch, true) else {
+                return Ok(None);
+            };
+            if !self.untracked_files()?.is_empty() {
+                return Ok(None);
+            }
+            let Some(prewrite) = self.prewrite_worktree_objects(&scratch, &helpers)? else {
+                return Ok(None);
+            };
+            let (_, saved) = self.finish_prepared_worktree(scratch, prewrite.index, &config, Vec::new())?;
+            Ok(saved.map(|index| (index, config)))
+        });
+        helpers.join();
+        if let Some((scratch, config)) = prepared? {
+            let mut cached = lock();
+            if matches!(*cached, WorktreeIndex::Cold) && !cancel.load(Ordering::Relaxed) {
+                *cached = WorktreeIndex::Saved(scratch, config);
+            }
+        }
+        Ok(())
+    }
+
+    fn snapshot_worktree(
+        &self,
+        helpers: &crate::console::Helpers,
+        untracked: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<String> {
+        let fresh = tempfile::TempPath::try_from_path(self.scratch_index()?).map_err(io)?;
+        // The reused stat records rely on Git comparing Unix change times as well as mtimes.
+        if !cfg!(unix) {
+            return self.worktree_tree_with(&fresh, untracked);
+        }
+        let lock = || self.undo_worktree_index.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = std::mem::take(&mut *lock());
+        let cold = matches!(cached, WorktreeIndex::Cold);
+        if let Some(config) = self.snapshot_index_config(&fresh, cold) {
+            let prewrite = if cold {
+                self.prewrite_worktree_objects(&fresh, helpers)?
+                    .and_then(|prewrite| prewrite.index)
+            } else {
+                None
+            };
+            let (tree, saved) = match cached {
+                WorktreeIndex::Saved(path, previous) if previous == config && path.parent() == fresh.parent() => {
+                    let paths = untracked()?;
+                    let preferred =
+                        (paths.is_empty() && self.worth_reusing_worktree_index(&fresh, &path)).then_some(path);
+                    self.finish_prepared_worktree(fresh, preferred, &config, paths)?
+                }
+                _ => match prewrite {
+                    Some(path) => self.finish_prepared_worktree(fresh, Some(path), &config, untracked()?)?,
+                    None => self.finish_fresh_worktree(fresh, &config, untracked)?,
+                },
+            };
+            if let Some(index) = saved {
+                *lock() = WorktreeIndex::Saved(index, config);
+            }
+            return Ok(tree);
+        }
+        let mut tracked_only = false;
+        let tree = self.worktree_tree_with(&fresh, || {
+            let paths = untracked()?;
+            tracked_only = paths.is_empty();
+            Ok(paths)
+        })?;
+        if cold && tracked_only && self.has_many_worktree_edits(&fresh) {
+            *lock() = WorktreeIndex::ManyEdits;
+        }
+        Ok(tree)
+    }
+
+    fn finish_prepared_worktree(
+        &self,
+        fresh: tempfile::TempPath,
+        preferred: Option<tempfile::TempPath>,
+        config: &str,
+        untracked: Vec<String>,
+    ) -> Result<(String, Option<tempfile::TempPath>)> {
+        let compatible = || self.snapshot_index_config(&fresh, false).as_deref() == Some(config);
+        let tracked_only = untracked.is_empty();
+        if let Some(preferred) = preferred
+            && compatible()
+        {
+            match self.worktree_tree_with(&preferred, || Ok(untracked.clone())) {
+                Ok(tree) if compatible() => {
+                    let keep = tracked_only && self.has_many_worktree_edits(&preferred);
+                    return Ok((tree, keep.then_some(preferred)));
+                }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                // The original copy still has the old stat data and can apply new attributes.
+                _ => {}
+            }
+        }
+        self.finish_fresh_worktree(fresh, config, || Ok(untracked))
+    }
+
+    fn finish_fresh_worktree(
+        &self,
+        fresh: tempfile::TempPath,
+        config: &str,
+        untracked: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<(String, Option<tempfile::TempPath>)> {
+        let mut tracked_only = false;
+        let tree = self.worktree_tree_with(&fresh, || {
+            let paths = untracked()?;
+            tracked_only = paths.is_empty();
+            Ok(paths)
+        })?;
+        let keep = tracked_only
+            && self.has_many_worktree_edits(&fresh)
+            && self.snapshot_index_config(&fresh, false).as_deref() == Some(config);
+        Ok((tree, keep.then_some(fresh)))
+    }
+
+    fn snapshot_index_config(&self, scratch: &Path, cold: bool) -> Option<String> {
+        let index = self.read_regular_worktree_index(scratch)?;
+        if cold && index.entries().len() < MIN_COLD_EDITS {
+            return None;
+        }
+        self.worktree_index_config(&index)
+    }
+
+    /// Write changed blobs ahead of the full snapshot. Git still builds the tree and keeps
+    /// the stat data in the full index, rechecking files that changed during this pass.
+    fn prewrite_worktree_objects(
+        &self,
+        scratch: &Path,
+        helpers: &crate::console::Helpers,
+    ) -> Result<Option<WorktreePrewrite>> {
+        const WORKERS: usize = 4;
+        // shortcut: use disjoint directory prefixes up to two components and bound the
+        // pathspec list; flat or heavily fragmented trees keep the whole-tree Git pass.
+        const MAX_PREFIXES: usize = 128;
+        let changed = self.spawn(
+            &GitCommand::new([
+                "diff-files",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--diff-filter=AM",
+                "--",
+            ])
+            .env("GIT_INDEX_FILE", scratch.to_string_lossy().into_owned()),
+            None,
+        );
+        let changed = match changed {
+            Ok(out) if out.status.success() => out.stdout,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            _ => return Ok(None),
+        };
+        #[cfg(unix)]
+        if let Some(input) = crate::snapshot_pack::prepare(self.workdir(), scratch, &changed, MIN_COLD_EDITS)? {
+            let mut pack = GitCommand::new([
+                "-c",
+                "fastimport.unpackLimit=0",
+                "fast-import",
+                "--quiet",
+                "--done",
+                "--depth=0",
+            ]);
+            let marks = if input.hints.is_empty() {
+                None
+            } else {
+                scratch
+                    .parent()
+                    .and_then(|parent| tempfile::NamedTempFile::new_in(parent).ok())
+            };
+            if let Some(marks) = &marks {
+                pack.args.push(format!("--export-marks={}", marks.path().display()));
+            }
+            match self.run_with_input(&pack, Some(&input.bytes)) {
+                Ok(_) => {
+                    let index = if let Some(marks) = marks
+                        && let Some(original) = self.read_regular_worktree_index(scratch)
+                    {
+                        crate::snapshot_pack::marked_index(scratch, original, marks.path(), &input.hints)?
+                    } else {
+                        None
+                    };
+                    return Ok(Some(WorktreePrewrite { index }));
+                }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(_) => {} // A failed seed leaves the normal snapshot path available.
+            }
+        }
+        let mut edits = 0;
+        let mut prefixes = BTreeSet::new();
+        let changed = String::from_utf8_lossy(&changed);
+        for path in changed.split_terminator('\0') {
+            if let Some((end, _)) = path.match_indices('/').nth(1) {
+                edits += 1;
+                prefixes.insert(&path[..end]);
+            }
+        }
+        if edits < MIN_COLD_EDITS || !(WORKERS..=MAX_PREFIXES).contains(&prefixes.len()) {
+            return Ok(None);
+        }
+        let Some(dir) = scratch.parent().and_then(|parent| {
+            tempfile::Builder::new()
+                .prefix("snapshot-objects-")
+                .tempdir_in(parent)
+                .ok()
+        }) else {
+            return Ok(None);
+        };
+        let mut groups: [Vec<String>; WORKERS] = Default::default();
+        for (i, prefix) in prefixes.into_iter().enumerate() {
+            groups[i % WORKERS].push(literal(prefix));
+        }
+        let stop = crate::cli::current_stop();
+        std::thread::scope(|scope| {
+            for (i, paths) in groups.into_iter().enumerate() {
+                let index = dir.path().join(i.to_string());
+                let stop = &stop;
+                scope.spawn(move || {
+                    helpers.help(|| {
+                        let run = || {
+                            // Failed prewrites leave the normal snapshot to read these files.
+                            if copy_index(scratch, &index).is_ok() {
+                                let args = ["add".into(), "-u".into(), "--".into()].into_iter().chain(paths);
+                                let _ = self.run(
+                                    &GitCommand::new(args).env("GIT_INDEX_FILE", index.to_string_lossy().into_owned()),
+                                );
+                            }
+                        };
+                        match stop {
+                            Some(stop) => crate::cli::stoppable(stop, run),
+                            None => run(),
+                        }
+                    });
+                });
+            }
+        });
+        crate::cli::check_stop()?;
+        Ok(Some(WorktreePrewrite { index: None }))
+    }
+
+    fn has_many_worktree_edits(&self, scratch: &Path) -> bool {
+        self.git_path("index")
+            .is_ok_and(|real| self.worth_reusing_worktree_index(&real, scratch))
+    }
+
+    fn read_regular_worktree_index(&self, path: &Path) -> Option<gix::index::File> {
+        use gix::index::entry::{Flags, Mode};
+
+        let index = gix::index::File::at(path, self.local().object_hash(), true, Default::default()).ok()?;
+        (index.link().is_none()
+            && index.fs_monitor().is_none()
+            && index.entries().iter().all(|entry| {
+                let path: &[u8] = entry.path(&index).as_ref();
+                matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+                    && (entry.flags - Flags::PATH_LEN).is_empty()
+                    && path != b".gitattributes"
+                    && !path.ends_with(b"/.gitattributes")
+            }))
+        .then_some(index)
+    }
+
+    fn worth_reusing_worktree_index(&self, real: &Path, cached: &Path) -> bool {
+        // shortcut: skip the extra Git checks for small sets of edits; revisit if rehashing a few large files dominates.
+        const MIN_EDITS: usize = 128;
+        let (Some(real), Some(cached)) = (
+            self.read_regular_worktree_index(real),
+            self.read_regular_worktree_index(cached),
+        ) else {
+            return false;
+        };
+        if real.entries().len() != cached.entries().len() {
+            return false;
+        }
+        let mut edits = 0;
+        for (original, working) in real.entries().iter().zip(cached.entries()) {
+            // A file deleted on disk may have vanished from the saved index. Starting from that
+            // index would miss the file if an editor put it back while Git still tracks it.
+            if original.mode != working.mode || original.path(&real) != working.path(&cached) {
+                return false;
+            }
+            edits += usize::from(original.id != working.id);
+        }
+        edits >= MIN_EDITS
+    }
+
+    fn worktree_index_config(&self, index: &gix::index::File) -> Option<String> {
+        let config = match self.run(&GitCommand::new([
+                "config",
+                "--includes",
+                "--null",
+                "--get-regexp",
+                r"^(core\.(autocrlf|checkstat|filemode|fsmonitor|ignorecase|ignorestat|precomposeunicode|safecrlf|sparsecheckout|splitindex|symlinks|trustctime)|index\.sparse)$",
+            ])) {
+            Ok(out) => out.stdout,
+            Err(Error::Command { code: Some(1), .. }) => String::new(),
+            Err(_) => return None,
+        };
+        for entry in config.split_terminator('\0') {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+            let value = value.to_ascii_lowercase();
+            let supported = match key {
+                "core.trustctime" => matches!(value.as_str(), "true" | "yes" | "on" | "1"),
+                "core.checkstat" => value == "default",
+                "core.autocrlf"
+                | "core.fsmonitor"
+                | "core.ignorestat"
+                | "core.sparsecheckout"
+                | "core.splitindex"
+                | "index.sparse" => matches!(value.as_str(), "false" | "no" | "off" | "0" | ""),
+                _ => true,
+            };
+            if !supported {
+                return None;
+            }
+        }
+        // Attributes from the checkout, the Git directory or global configuration can change
+        // what Git stores even when the file hasn't changed. Use the real index in those cases.
+        let mut paths = Vec::new();
+        for entry in index.entries() {
+            paths.extend_from_slice(entry.path(index).as_ref());
+            paths.push(0);
+        }
+        self.run_with_input(&GitCommand::new(["check-attr", "--all", "-z", "--stdin"]), Some(&paths))
+            .ok()?
+            .stdout
+            .is_empty()
+            .then_some(config)
     }
 
     /// The untracked files a snapshot keeps: not ignored, and not too big.
@@ -918,8 +1343,7 @@ impl Repo {
 
     /// [`Self::worktree_tree`] with the untracked files from `untracked`, asked once the tracked
     /// ones are in: a snapshot finds them on another thread meanwhile.
-    fn worktree_tree_with(&self, untracked: impl FnOnce() -> Result<Vec<String>>) -> Result<String> {
-        let scratch = self.scratch_index()?;
+    fn worktree_tree_with(&self, scratch: &Path, untracked: impl FnOnce() -> Result<Vec<String>>) -> Result<String> {
         let file = scratch.to_string_lossy().into_owned();
         let with_scratch = |cmd: GitCommand| cmd.env("GIT_INDEX_FILE", file.clone());
         let result = (|| {
@@ -929,7 +1353,7 @@ impl Repo {
             // scratch index; absent sparse-checkout files keep their recorded contents.
             let mut reveal = Vec::new();
             if scratch.exists() {
-                for (path, flags) in self.hidden_index_files(&scratch)? {
+                for (path, flags) in self.hidden_index_files(scratch)? {
                     if flags.contains(gix::index::entry::Flags::SKIP_WORKTREE) {
                         match self.workdir().join(&path).symlink_metadata() {
                             Ok(_) => {}
@@ -974,8 +1398,6 @@ impl Repo {
                 .trim()
                 .to_owned())
         })();
-        // As above: left behind, it only takes space.
-        let _ = std::fs::remove_file(&scratch);
         // With nothing at all to write, the scratch index has no entries: the empty tree.
         result.map(|tree: String| if tree.is_empty() { EMPTY_TREE.to_owned() } else { tree })
     }
@@ -1135,6 +1557,7 @@ impl Repo {
             Action::Ignore { pattern, .. } => ("ignore", format!("Ignore {pattern}")),
             Action::Untrack { paths } => ("ignore", format!("Stop tracking {}", files(paths))),
             Action::Commit { amend: true, .. } => ("commit", format!("Amend the last commit on {here}")),
+            Action::Commit { empty: true, .. } => ("commit", format!("Commit without changes to {here}")),
             Action::Commit {
                 changelist: Some(id), ..
             } => match self.changelist_name(id) {
@@ -1524,6 +1947,13 @@ fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Keep the index's time so Git will recheck files changed in the same tick.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    let modified = std::fs::metadata(from)?.modified()?;
+    std::fs::File::options().write(true).open(to)?.set_modified(modified)
 }
 
 fn io(err: std::io::Error) -> Error {

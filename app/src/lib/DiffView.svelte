@@ -37,12 +37,12 @@
   import { stopped } from "./api";
   import { languageOf, occurrences, paint } from "./syntax";
   import Lazy, { BLOCK, type FindHits } from "./Lazy.svelte";
-  import { onDestroy, untrack } from "svelte";
+  import { flushSync, onDestroy, untrack } from "svelte";
   import { foldReason, startsFolded } from "./diffFold";
   import { hasExpandedFile } from "./diffFoldState";
   import { diffLineEndingLabel } from "./diffLineEndings";
   import { changeBadge } from "./changesList";
-  import { addKnown, blockText, changedRow, changeStarts, pieces, rowsOf, sideKind, splitFindLine, type Known, type Piece, type Row } from "./diffRows";
+  import { addKnown, blockText, changedRow, changeStarts, pieces, rowsOf, scrollerOf, sideKind, splitFindLine, type Known, type Piece, type Row } from "./diffRows";
   import { mac, withKeys } from "./keys";
   import { combo } from "./shortcuts";
   import ImageDiff from "./ImageDiff.svelte";
@@ -239,6 +239,7 @@
     hunkBar,
     fileActions,
     openable = true,
+    editorLine = (_diff: FileDiff, line: DiffLine) => line.newLine,
     find = null,
     matchCase = true,
     commit = null,
@@ -255,7 +256,10 @@
     focus = null,
     hits = $bindable([]),
     tools = true,
+    preview = false,
     shut,
+    fileFolds,
+    foldPaths,
     notes = null,
     onFileMenu,
     menuPath = null,
@@ -271,6 +275,8 @@
     fileActions?: Snippet<[FileDiff]>;
     /** Offer to open the working copy in an external app. */
     openable?: boolean;
+    /** Resolve a displayed new line into the working file when the diff is projected. */
+    editorLine?: (diff: FileDiff, line: DiffLine) => number | null;
     /** Code being searched for in History: marked wherever it appears. */
     find?: string | null;
     /** Whether `find` must match letter case. */
@@ -303,8 +309,13 @@
     /** Wrap, Side by Side, Whole File and Ignore Whitespace on each file's bar; off where
      *  DiffTools shows them once over the diff. */
     tools?: boolean;
+    /** A settings sample uses a wrapped, unified diff regardless of the user's layout. */
+    preview?: boolean;
     /** Files that start folded whatever the setting says, such as the ones a review ticked Viewed. */
     shut?: (diff: FileDiff) => boolean;
+    /** Manual choices kept by the working-copy section, including files outside the current page. */
+    fileFolds?: Map<string, boolean>;
+    foldPaths?: readonly string[];
     /** Comments on lines, for reviewing a pull request. */
     notes?: LineNotes | null;
     /** Opens a file's context menu on right-click of its header bar or click on its ⋯ button. */
@@ -325,6 +336,7 @@
   let totals = $state.raw(new Map<string, number>());
   $effect(() => {
     fileSet;
+    nav.repo;
     untrack(() => {
       full = new Map();
       showEol = {};
@@ -385,7 +397,7 @@
     const key = fileSet;
     prefs.get("oxbow.diff.files");
     prefs.get("oxbow.diff.foldOver");
-    if (!foldable || !key) return;
+    if (fileFolds || !foldable || !key) return;
     untrack(() => {
       // More files of the same commit keep how the ones already shown are folded.
       const kept = foldedFor && key.startsWith(foldedFor + "\n") ? folded : {};
@@ -398,8 +410,12 @@
     });
   });
 
-  const isFolded = (diff: FileDiff) => foldable && !!own(folded, diff.file.path);
-  const anyExpanded = $derived(hasExpandedFile(diffs.map((d) => d.file.path), folded, foldable));
+  const isFolded = (diff: FileDiff) => foldable && (fileFolds
+    ? fileFolds.get(diff.file.path) ?? (diffs.length + pending > 1 && startsFolded(diff))
+    : !!own(folded, diff.file.path));
+  const anyExpanded = $derived(fileFolds
+    ? foldable && diffs.some((diff) => !isFolded(diff))
+    : hasExpandedFile(diffs.map((d) => d.file.path), folded, foldable));
 
   /** Whether any loaded file in this diff view is currently expanded. */
   export function hasExpanded(): boolean {
@@ -408,19 +424,23 @@
 
   /** Fold or unfold one file, as when a review ticks it Viewed. */
   export function fold(path: string, shut: boolean) {
-    folded = { ...folded, [path]: shut };
+    if (fileFolds) fileFolds.set(path, shut);
+    else folded = { ...folded, [path]: shut };
   }
 
   /** Fold or unfold every file, from the file list's buttons or ⌥-click on a chevron. */
   export function setAll(fold: boolean) {
-    folded = Object.fromEntries(diffs.map((d) => [d.file.path, fold]));
+    const paths = foldPaths ?? diffs.map((d) => d.file.path);
+    if (fileFolds) {
+      for (const path of paths) fileFolds.set(path, fold);
+    } else folded = Object.fromEntries(paths.map((path) => [path, fold]));
     if (!fold) extra += PORTION;
   }
 
   function toggle(diff: FileDiff, event: MouseEvent) {
-    const fold = !isFolded(diff);
-    if (event.altKey) setAll(fold);
-    else folded = { ...folded, [diff.file.path]: fold };
+    const shut = !isFolded(diff);
+    if (event.altKey) setAll(shut);
+    else fold(diff.file.path, shut);
   }
 
   /** While a line's + is held down, dragging over the other lines of its hunk makes the comment
@@ -453,8 +473,8 @@
 
   /** Open the working copy. Text opens at its first change or at `line`. */
   function openFile(diff: FileDiff, line: number | null = null) {
-    const first = diff.hunks[0]?.lines.find((l) => l.kind !== "context" && l.newLine !== null) ?? diff.hunks[0]?.lines[0];
-    openWorkingFile(diff.file.path, line ?? first?.newLine ?? null);
+    const first = diff.hunks[0]?.lines.find((l) => l.kind !== "context" && editorLine(diff, l) !== null) ?? diff.hunks[0]?.lines[0];
+    openWorkingFile(diff.file.path, line ?? (first ? editorLine(diff, first) : null));
   }
 
   /** Whether a line number of the file's new side opens it in the editor there. */
@@ -525,6 +545,7 @@
 
   /** Lines one click opens over or under a hunk. */
   const STEP = 20;
+  type FoldedPiece = Extract<Piece, { kind: "folded" }>;
 
   /** Filtered context can differ between the two versions. */
   const newContextSource = (diff: FileDiff) => ignoring && diff.old?.kind === "blob" && diff.new?.kind === "blob" ? diff.new : null;
@@ -540,23 +561,115 @@
     return pieces(hunks, (key && opened.get(key)) || [], key && !cut ? (totals.get(key) ?? null) : null);
   }
 
+  const contextReads = new Set<{ diff: FileDiff; key: string; from: number; to: number }>();
+  const canReveal = (diff: FileDiff, key: string) =>
+    mounted && !whole && scope.isActive() && openKey(diff) === key &&
+    shown.files.includes(diff) && !isFolded(diff) && !special(diff);
+
+  $effect(() => {
+    // Drop reads also when leaving and returning to the same diff before its answer arrives.
+    shown.files;
+    whole;
+    scope.isActive();
+    nav.repo;
+    ignoring;
+    for (const read of contextReads) if (!canReveal(read.diff, read.key)) contextReads.delete(read);
+  });
+
+  function contextViewport(file: HTMLElement) {
+    const root = scrollerOf(file);
+    const bounds = root?.getBoundingClientRect();
+    const top = Math.max(bounds?.top ?? 0, file.querySelector("header")?.getBoundingClientRect().bottom ?? 0);
+    return { top, bottom: bounds?.bottom ?? innerHeight, scroller: root ?? document.scrollingElement };
+  }
+
+  function contextPosition(file: HTMLElement, collapse = false, skip?: HTMLElement) {
+    const { top, bottom, scroller } = contextViewport(file);
+    const code = file.querySelector(":scope > .code");
+    for (const child of code?.children ?? []) {
+      if (!(child instanceof HTMLElement) || child === skip || child.classList.contains("hbar")) continue;
+      const bounds = child.getBoundingClientRect();
+      if (bounds.bottom <= top || bounds.top >= bottom) continue;
+      const gap = child.dataset.contextGap;
+      const y = collapse && gap ? Math.max(top, bounds.top) : bounds.top;
+      return () => {
+        const anchor = collapse && gap ? code!.querySelector(`[data-context-fold][data-context-gap="${gap}"]`) : child;
+        if (anchor?.isConnected && scroller) scroller.scrollTop += anchor.getBoundingClientRect().top - y;
+      };
+    }
+  }
+
+  function focusContext(file: HTMLElement, gap?: number, step?: string) {
+    const { top, bottom } = contextViewport(file);
+    const selector = gap === undefined ? "[data-context-fold]" : `[data-context-fold][data-context-gap="${gap}"]`;
+    for (const fold of file.querySelectorAll<HTMLElement>(selector)) {
+      const bounds = fold.getBoundingClientRect();
+      if (bounds.bottom <= top || bounds.top >= bottom) continue;
+      const button = fold instanceof HTMLButtonElement ? fold :
+        fold.querySelector<HTMLElement>(`[data-context-step="${step ?? "all"}"]`) ?? fold.querySelector<HTMLElement>("button");
+      button?.focus({ preventScroll: true });
+      if (button) return;
+    }
+    const heading = file.querySelector<HTMLElement>(".hide-unchanged") ?? file.querySelector<HTMLElement>(".file-toggle, .file-name");
+    heading?.focus({ preventScroll: true });
+  }
+
   /** Open context by its old line numbers, with both versions when whitespace is hidden. */
-  function reveal(diff: FileDiff, from: number, to: number, shift: number) {
+  async function reveal(event: MouseEvent, diff: FileDiff, piece: FoldedPiece, from = piece.from, to = piece.to) {
+    const button = event.currentTarget as HTMLButtonElement;
+    const file = button.closest<HTMLElement>(".file");
+    const bar = button.closest<HTMLElement>("[data-context-fold]");
     const key = openKey(diff);
-    if (!key || !diff.old) return;
+    if (!key || !diff.old || !file || !bar || !canReveal(diff, key)) return;
+    if ([...contextReads].some((read) => read.diff === diff && read.from === from && read.to === to)) return;
+    const read = { diff, key, from, to };
+    contextReads.add(read);
     const newSource = newContextSource(diff);
     const count = to - from + 1;
-    Promise.all([api.sourceLines(diff.old, from, count), newSource && api.sourceLines(newSource, from + shift, count)]).then(
-      ([before, after]) => {
-        const lines = after ? after.lines.map((line, i) => ({
-          ...line,
-          oldText: before.lines[i]?.text !== line.text ? before.lines[i]?.text : undefined,
-        })) : before.lines;
+    try {
+      const [before, after] = await Promise.all([
+        api.sourceLines(diff.old, from, count),
+        newSource && api.sourceLines(newSource, from + piece.shift, count),
+      ]);
+      if (!contextReads.has(read) || !canReveal(diff, key)) return;
+      const lines = after ? after.lines.map((line, i) => ({
+        ...line,
+        oldText: before.lines[i]?.text !== line.text ? before.lines[i]?.text : undefined,
+      })) : before.lines;
+      const keep = contextPosition(file, false, from > piece.from ? bar : undefined);
+      const focused = document.activeElement === button;
+      // Measure and restore each update before another completed read can move the same anchor.
+      flushSync(() => {
         opened = new Map(opened).set(key, addKnown(opened.get(key) ?? [], from, lines));
         totals = new Map(totals).set(key, before.total);
-      },
-      (err) => stopped(err) || confirm.fail(err),
-    );
+      });
+      keep?.();
+      if (focused) {
+        const { top, bottom } = contextViewport(file);
+        const bounds = button.getBoundingClientRect();
+        if (document.activeElement === document.body ||
+            (document.activeElement === button && (bounds.bottom <= top || bounds.top >= bottom))) {
+          focusContext(file, piece.gap, button.dataset.contextStep);
+        }
+      }
+    } catch (err) {
+      if (contextReads.has(read) && canReveal(diff, key) && !stopped(err)) confirm.fail(err);
+    } finally {
+      contextReads.delete(read);
+    }
+  }
+
+  function hideUnchanged(event: MouseEvent, key: string) {
+    const button = event.currentTarget as HTMLButtonElement;
+    const file = button.closest<HTMLElement>(".file")!;
+    const focused = file.contains(document.activeElement);
+    const keep = contextPosition(file, true);
+    for (const read of contextReads) if (read.key === key) contextReads.delete(read);
+    const next = new Map(opened);
+    next.delete(key);
+    flushSync(() => (opened = next));
+    keep?.();
+    if (focused && document.activeElement === document.body) focusContext(file);
   }
 
   // How long each file drawn is, so the lines after its last hunk can be opened too.
@@ -607,11 +720,11 @@
   }
 
   /** Old and new lines next to each other, from Settings › Diff & Text or this view's button. */
-  const split = $derived(prefs.get("oxbow.diff.layout") === "split");
+  const split = $derived(!preview && prefs.get("oxbow.diff.layout") === "split");
   /** As VS Code's Toggle Inline View, the button changes the setting, so every diff follows. */
   const toggleLayout = () => prefs.set("oxbow.diff.layout", split ? "unified" : "split");
   /** Long lines wrap, or run on and scroll sideways: VS Code's Toggle Word Wrap, for every diff. */
-  const wrap = $derived(prefs.get("oxbow.diff.wrap"));
+  const wrap = $derived(preview || prefs.get("oxbow.diff.wrap"));
   const toggleWrap = () => prefs.set("oxbow.diff.wrap", !wrap);
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
   /** The sideways scrolling of a file's lines, under No Wrap only. */
@@ -635,7 +748,7 @@
   /** The widest of the hunks' lines and the unchanged lines opened around them. */
   function columns(diff: FileDiff): number {
     const key = openKey(diff);
-    const known = key ? opened.get(key) : undefined;
+    const known = !whole && key ? opened.get(key) : undefined;
     const texts = (line: { text: string; oldText?: string }) => line.oldText === undefined ? [line.text] : [line.text, line.oldText];
     const cols = widest(diff, () => diff.hunks.flatMap((h) => h.lines.flatMap(texts)));
     return known ? Math.max(cols, widest(known, () => known.flatMap((run) => run.lines.flatMap(texts)))) : cols;
@@ -779,9 +892,11 @@
 {/snippet}
 
 <!-- The number of a line of the file as it is now: a click opens the file in the editor there. -->
-{#snippet newNo(diff: FileDiff, no: number | null)}
-  {#if no !== null && lineOpens(diff)}
-    <button class="no opens" tabindex="-1" onclick={() => openFile(diff, no)} title={`${workingFileAction(statusOf(diff.file.path), !working).label} at line ${no}`}>{no}</button>
+{#snippet newNo(diff: FileDiff, line: DiffLine)}
+  {@const no = line.newLine}
+  {@const destination = editorLine(diff, line)}
+  {#if no !== null && destination !== null && lineOpens(diff)}
+    <button class="no opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${workingFileAction(statusOf(diff.file.path), !working).label} at line ${destination}`}>{no}</button>
   {:else}
     <span class="no">{no ?? ""}</span>
   {/if}
@@ -805,7 +920,7 @@
     {#if picking}
       {#if line && at !== null && line.kind !== "context"}{@render pickBox(hunk, line, at, on)}{:else}<span></span>{/if}
     {/if}
-    {#if side === "right" && line}{@render newNo(diff, line.newLine)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
+    {#if side === "right" && line}{@render newNo(diff, line)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
       {@render code(diff, line, language, counted, text)}
@@ -859,7 +974,7 @@
               {#if line.kind !== "context"}{@render pickBox(hunk, line, i, on)}{:else}<span></span>{/if}
             {/if}
             <span class="no">{line.oldLine ?? ""}</span>
-            {@render newNo(diff, line.newLine)}
+            {@render newNo(diff, line)}
             {@render code(diff, line, language, true)}
           </div>
           {@render under(diff, line)}
@@ -870,25 +985,33 @@
 {/snippet}
 
 <!-- Unchanged lines still folded: a few more open next to the code above or below, or all of them. -->
-{#snippet foldBar(diff: FileDiff, piece: Extract<Piece, { kind: "folded" }>)}
+{#snippet foldBar(diff: FileDiff, piece: FoldedPiece)}
   {@const count = piece.to - piece.from + 1}
-  {@const label = `⋯ ${count.toLocaleString()} unchanged ${count === 1 ? "line" : "lines"}`}
+  {@const label = `${count.toLocaleString()} unchanged ${count === 1 ? "line" : "lines"}`}
   {#if !diff.old}
-    <button class="fold" onclick={onToggleWhole} title="Show whole file">{label}</button>
+    <button class="fold" data-context-fold data-context-gap={piece.gap} onclick={onToggleWhole} title="Show whole file">
+      <span aria-hidden="true">⋯</span> {label}
+    </button>
+  {:else if count <= STEP}
+    <button class="fold" data-context-fold data-context-gap={piece.gap} onclick={(e) => reveal(e, diff, piece)}>
+      <span aria-hidden="true">⋯</span> Show {count.toLocaleString()} {count === 1 ? "Line" : "Lines"}
+    </button>
   {:else}
-    <div class="fold">
-      <span class="grow">{label}</span>
-      {#if count > STEP && piece.above}
-        <button class="open" onclick={() => reveal(diff, piece.from, piece.from + STEP - 1, piece.shift)} title="Show {STEP} more lines under the code above">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M8 3v9M4.5 8.5 8 12l3.5-3.5" /></svg>{STEP} More Lines
-        </button>
-      {/if}
-      {#if count > STEP && piece.below}
-        <button class="open" onclick={() => reveal(diff, piece.to - STEP + 1, piece.to, piece.shift)} title="Show {STEP} more lines over the code below">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M8 13V4M4.5 7.5 8 4l3.5 3.5" /></svg>{STEP} More Lines
-        </button>
-      {/if}
-      <button class="open" onclick={() => reveal(diff, piece.from, piece.to, piece.shift)} title="Show every unchanged line here">Show All</button>
+    <div class="fold" data-context-fold data-context-gap={piece.gap}>
+      <span class="grow"><span aria-hidden="true">⋯ </span>{label}</span>
+      <div class="fold-actions">
+        {#if piece.above}
+          <button class="open" data-context-step="down" onclick={(e) => reveal(e, diff, piece, piece.from, piece.from + STEP - 1)} aria-label="Show {STEP} more lines under the code above" title="Show {STEP} more lines under the code above">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9M4.5 8.5 8 12l3.5-3.5" /></svg>{STEP} More Lines
+          </button>
+        {/if}
+        {#if piece.below}
+          <button class="open" data-context-step="up" onclick={(e) => reveal(e, diff, piece, piece.to - STEP + 1, piece.to)} aria-label="Show {STEP} more lines over the code below" title="Show {STEP} more lines over the code below">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V4M4.5 7.5 8 4l3.5 3.5" /></svg>{STEP} More Lines
+          </button>
+        {/if}
+        <button class="open" data-context-step="all" onclick={(e) => reveal(e, diff, piece)} title="Show every unchanged line here">Show All</button>
+      </div>
     </div>
   {/if}
 {/snippet}
@@ -957,6 +1080,7 @@
   {@const why = isShut ? foldReason(diff) : null}
   {@const kind = isShut ? null : special(diff)}
   {@const open = workingFileAction(statusOf(diff.file.path), !working)}
+  {@const contextKey = openKey(diff)}
   <section class="file" class:shut={isShut} class:compact={compactFileHeaders} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
@@ -977,10 +1101,16 @@
             {@render fileHeading(diff, isShut, why)}
           </button>
         {:else}
-          <div class="file-name">{@render fileHeading(diff, isShut, why)}</div>
+          <div class="file-name" tabindex="-1">{@render fileHeading(diff, isShut, why)}</div>
         {/if}
         <div class="file-actions">
         {#if fileActions}{@render fileActions(diff)}{/if}
+        {#if !whole && !isShut && !kind && contextKey && opened.get(contextKey)?.length}
+          <button class="toggle hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, contextKey)}>
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10M3 10.5h10M8 1.5v2.5M8 12v2.5M6 3l2 1.5L10 3M6 13l2-1.5 2 1.5" /></svg>
+            <span>Hide Unchanged</span>
+          </button>
+        {/if}
         {#if openable && history && diff.file.status !== "untracked" && !diff.file.submodule}
           <button class="toggle" onclick={() => nav.openFile(diff.file.path, commit)} aria-label="File history" title="File History and Blame">
             <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></svg>
@@ -1136,7 +1266,9 @@
             {@render foldBar(diff, piece)}
           {:else if piece.kind === "shown"}
             <!-- Never picked, but in line with the hunks' lines where those can be. -->
-            {@render hunkLines(diff, piece.hunk, partOf(piece), piece.hunk.lines.length, language, !!picker && diff.hunks.some((h) => picker.enabled(h)), [])}
+            <div data-context-gap={piece.gap}>
+              {@render hunkLines(diff, piece.hunk, partOf(piece), piece.hunk.lines.length, language, !!picker && diff.hunks.some((h) => picker.enabled(h)), [])}
+            </div>
           {:else}
             {@const hunk = diff.hunks[piece.h]}
             {@const picking = !!picker?.enabled(hunk)}
@@ -1245,6 +1377,7 @@
     z-index: 1;
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
+    container-type: inline-size;
   }
   .file.compact > header {
     padding: 0 0 1px;
@@ -1346,6 +1479,30 @@
   .toggle.on {
     background: var(--win);
     color: var(--text);
+  }
+  .hide-unchanged {
+    width: auto;
+    gap: 4px;
+    padding: 0 7px;
+    white-space: nowrap;
+  }
+  @container (max-width: 350px) {
+    .bar:has(.hide-unchanged) :is(.file-toggle, .file-name) {
+      gap: var(--space-1);
+    }
+    .bar:has(.hide-unchanged) .path {
+      min-width: 4ch;
+    }
+    .file-actions:has(.hide-unchanged) {
+      gap: 0;
+    }
+    .hide-unchanged {
+      width: 26px;
+      padding: 0;
+    }
+    .hide-unchanged > span {
+      display: none;
+    }
   }
   .note {
     margin: 4px 8px;
@@ -1626,11 +1783,12 @@
   .fold {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 4px;
     width: 100%;
     margin: 4px 0;
-    padding: 0 3px 0 12px;
-    height: 24px;
+    padding: 3px 3px 3px 12px;
+    min-height: 24px;
     border-radius: var(--radius-m);
     background: var(--fold-bg, var(--field));
     color: var(--code-dim, var(--text2));
@@ -1639,11 +1797,22 @@
     text-align: left;
   }
   .fold .grow {
-    flex-grow: 1;
+    flex: 1 1 auto;
     min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  button.fold:hover {
+    color: var(--text);
+  }
+  .fold-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+    max-width: 100%;
+    margin-left: auto;
   }
   /* Opens unchanged lines: a quiet capsule on the fold, lit on hover. */
   .open {

@@ -61,6 +61,7 @@ fn commit_list(id: &str, message: &str) -> Action {
     Action::Commit {
         message: message.into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks: false,
@@ -452,20 +453,23 @@ fn a_list_stages_and_discards_only_its_part() {
 }
 
 #[test]
-fn the_staged_lines_of_a_shared_file_go_with_it() {
+fn a_list_cannot_commit_while_its_file_has_staged_changes() {
     let (mut fx, repo) = setup();
     let mut l = lines();
-    l[1] = "line 2 for login".into();
     l[9] = "line 10 staged".into();
     fx.write("a.txt", &text(&l));
     fx.git(&["add", "a.txt"]);
-    let staged = l.clone();
-    l[17] = "line 18 for logging".into();
+    let index = fx.git(&["write-tree"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
     l[4] = "line 5 for login".into();
+    l[17] = "line 18 for logging".into();
     fx.write("a.txt", &text(&l));
-    let keys = run_keys(&repo, "a.txt");
-    assert_eq!(keys.len(), 2);
     let login = create(&repo, "Login", &["a.txt"]);
+    let action = commit_list(&login, "Login");
+    let err = repo.perform(&action).unwrap_err();
+    assert!(err.to_string().contains("Unstage changes in a.txt"), "{err}");
+    // This also applies once the rest of the file is split with another list.
+    let keys = run_keys(&repo, "a.txt");
     edit(
         &repo,
         ChangelistEdit::Move {
@@ -476,17 +480,103 @@ fn the_staged_lines_of_a_shared_file_go_with_it() {
             to: None,
         },
     );
-    let action = commit_list(&login, "Login");
-    let plan = repo.plan(&action).unwrap();
-    assert_eq!(plan.commands[1].display(), "git update-index -z --index-info");
-    repo.perform(&action).unwrap();
-    let mut committed = staged;
-    committed[4] = "line 5 for login".into();
-    assert_eq!(fx.git(&["show", "HEAD:a.txt"]) + "\n", text(&committed));
-    // Logging's line is all that is left, unstaged.
-    let tree = repo.working_tree().unwrap();
-    assert!(tree.staged.is_empty());
-    assert_eq!(tree.unstaged.len(), 1);
+    let err = repo.perform(&action).unwrap_err();
+    assert!(err.to_string().contains("Unstage changes in a.txt"), "{err}");
+    assert_eq!(fx.git(&["write-tree"]), index);
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read_to_string(fx.path().join("a.txt")).unwrap(), text(&l));
+}
+
+#[test]
+fn committing_a_list_keeps_a_staged_copy_of_its_source() {
+    let (mut fx, repo) = setup();
+    let source = text(&lines());
+    fx.write("copy.txt", &source);
+    fx.git(&["add", "copy.txt"]);
+    assert_eq!(
+        fx.git(&["diff", "--cached", "--find-copies-harder", "--name-status"]),
+        "C100\ta.txt\tcopy.txt"
+    );
+    fx.write("a.txt", &both_changed());
+    let list = create(&repo, "Login", &["a.txt"]);
+    repo.perform(&commit_list(&list, "Login")).unwrap();
+    assert_eq!(fx.git(&["show", "--format=", "--name-only", "HEAD"]), "a.txt");
+    assert_eq!(fx.git(&["show", "HEAD:a.txt"]) + "\n", both_changed());
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "copy.txt");
+    assert_eq!(fx.git(&["show", ":copy.txt"]) + "\n", source);
+}
+
+#[test]
+fn a_list_cannot_commit_a_recreated_source_of_a_staged_rename() {
+    let (mut fx, repo) = setup();
+    fx.git(&["config", "status.renames", "true"]);
+    fx.git(&["mv", "a.txt", "renamed.txt"]);
+    fx.write("a.txt", &both_changed());
+    let list = create(&repo, "Login", &["a.txt"]);
+    let error = repo.plan(&commit_list(&list, "Login")).unwrap_err();
+    assert!(error.to_string().contains("Unstage changes in a.txt"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_list_stages_and_commits_its_lines_without_changing_the_file_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut fx, repo) = setup();
+    fx.git(&["config", "core.filemode", "true"]);
+    fx.write("a.txt", &both_changed());
+    std::fs::set_permissions(fx.path().join("a.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let login = create(&repo, "Login", &["a.txt"]);
+    let logging = create(&repo, "Logging", &[]);
+    let keys = run_keys(&repo, "a.txt");
+    edit(
+        &repo,
+        ChangelistEdit::Move {
+            moving: Moving::Runs {
+                path: "a.txt".into(),
+                keys: vec![keys[1].clone()],
+            },
+            to: Some(logging),
+        },
+    );
+
+    let diff = repo.working_diff("a.txt", Side::Unstaged, false).unwrap();
+    let hunk = &diff.hunks[0];
+    repo.perform(&Action::StageHunk {
+        path: "a.txt".into(),
+        header: hunk.header.clone(),
+        check: hunk.check.clone(),
+        lines: Some(vec![1, 2]),
+    })
+    .unwrap();
+    let line_mode = fx.git(&["ls-files", "-s", "a.txt"]);
+    fx.git(&["reset", "-q"]);
+
+    let mut expected = lines();
+    expected[1] = "line 2 for login".into();
+    repo.perform(&Action::StageChangelist {
+        list: Some(login.clone()),
+        paths: vec!["a.txt".into()],
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["show", ":a.txt"]) + "\n", text(&expected));
+    let staged_mode = fx.git(&["ls-files", "-s", "a.txt"]);
+    fx.git(&["reset", "-q"]);
+
+    repo.perform(&commit_list(&login, "Login")).unwrap();
+    assert_eq!(fx.git(&["show", "HEAD:a.txt"]) + "\n", text(&expected));
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join("a.txt")).unwrap(),
+        both_changed()
+    );
+    assert!(fx.git(&["diff", "--summary"]).contains("mode change 100644 => 100755"));
+    let committed_mode = fx.git(&["ls-tree", "HEAD", "a.txt"]);
+    assert!(
+        [line_mode, staged_mode, committed_mode]
+            .iter()
+            .all(|mode| mode.starts_with("100644 ")),
+        "selecting text changes must preserve the tracked file mode"
+    );
 }
 
 #[test]

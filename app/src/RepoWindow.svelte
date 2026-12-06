@@ -35,6 +35,7 @@
   const reopeningProjects = new Set<string>();
   let activeId = $state<RepoSessionId | null>(null);
   let highlightedId = $state<RepoSessionId | null>(null);
+  const openingTab = $derived(tabs.find(tab => tab.id === highlightedId && isPending(tab)));
   let home = $state<"closed" | "open" | "selected">("closed");
   const showingHome = $derived(home === "selected");
   let launched = $state(false);
@@ -61,6 +62,12 @@
     !document.querySelector('[aria-modal="true"]:not([hidden] *)');
   const canSwitch = () => !blocked && noDialog();
   const report = (error: unknown) => activeScreen()?.fileOpenError(String(error));
+
+  function openTabInFileManager(tab: ShownTab) {
+    void manager.openFolder(tab, (id, path) => id === null
+      ? api.openInFileManager(path)
+      : apiForSession(id).openInFileManager()).catch(report);
+  }
 
   let numberPhase = $state<TabNumberPhase>("idle");
   let numberTimer: ReturnType<typeof setTimeout> | undefined;
@@ -485,12 +492,14 @@
 <svelte:window onkeydown={onTabModifier} onkeyup={onTabModifier} onblur={() => setNumberPhase("idle")} />
 
 <span class="sr-only" role="status">{updates.actionLabel ? updates.notice.title : ""}</span>
+<span class="sr-only" role="status">{openingTab ? `Opening ${openingTab.repo.name}…` : ""}</span>
 
 {#snippet tabStrip(openMenu: ((event: MouseEvent, extra: MenuEntry[]) => void) | undefined, openRecent: (pick?: (path: string) => void) => void, copyPath: (path: string) => void, update: Snippet | undefined)}
   {#if tabs.length > 0 || home !== "closed" || savedProjects.length}
     <RepoTabStrip {tabs} {projects} {savedProjects} {projectActions}
-      activeId={highlightedId} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath} {update}
-      home={home !== "closed"} homeSelected={showingHome && highlightedId === activeId} {showHome} {closeHome}
+      {activeId} openingId={openingTab?.id} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath}
+      openInFileManager={openTabInFileManager} {update}
+      home={home !== "closed"} homeSelected={showingHome} {showHome} {closeHome}
       activate={activateTab} close={closeTab} closeOthers={closeOtherTabs}
       canSwitch={canSwitch} activeNow={activeNow} move={moveTab}
       saveTag={(path, id) => void prefs.saveRepositoryTabTag(path, id).catch(report)}

@@ -22,7 +22,7 @@ use crate::repo::Repo;
 
 mod patch_parse;
 
-pub(crate) use patch_parse::partial_hunk;
+pub(crate) use patch_parse::{content_patch_header, partial_hunk};
 use patch_parse::{parse_patch, parse_patch_within};
 
 /// Files with more changed lines than this are not shown line by line.
@@ -111,12 +111,15 @@ impl Repo {
     /// thousands of edited files, counting their lines takes ten times as long as listing them.
     /// [`Repo::count_lines`] counts them after.
     pub fn working_files(&self) -> Result<WorkingTree> {
-        let out = self.run(&GitCommand::new([
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--untracked-files=all",
-        ]))?;
+        self.working_files_at(None)
+    }
+
+    fn working_files_at(&self, path: Option<&str>) -> Result<WorkingTree> {
+        let path = path.map(literal);
+        let args = ["status", "--porcelain=v2", "-z", "--untracked-files=all"]
+            .into_iter()
+            .chain(path.as_deref().into_iter().flat_map(|path| ["--", path]));
+        let out = self.run(&GitCommand::new(args))?;
         Ok(parse_status(&out.stdout))
     }
 
@@ -778,7 +781,7 @@ impl Repo {
         lines: Option<&[usize]>,
         forward: bool,
     ) -> Result<String> {
-        let tree = self.working_files()?;
+        let tree = self.working_files_at(Some(path))?;
         let list = match side {
             Side::Staged => &tree.staged,
             Side::Unstaged => &tree.unstaged,
@@ -797,12 +800,16 @@ impl Repo {
             // The header gives only line numbers: an edit inside the hunk keeps them.
             .find(|h| h.header == header && h.hunk.check == check)
             .ok_or_else(|| Error::Git(format!("{path} changed since it was shown; refresh and try again")))?;
-        let text = match lines {
-            None => hunk.text.clone(),
-            Some(lines) => partial_hunk(&hunk.text, lines, forward)
-                .ok_or_else(|| Error::Git("pick at least one changed line".into()))?,
-        };
-        Ok(format!("{}{}", parsed.file_header, text))
+        match lines {
+            None => Ok(format!("{}{}", parsed.file_header, hunk.text)),
+            Some(lines) => {
+                let text = partial_hunk(&hunk.text, lines, forward)
+                    .ok_or_else(|| Error::Git("pick at least one changed line".into()))?;
+                let mut patch: String = content_patch_header(&parsed.file_header).collect();
+                patch.push_str(&text);
+                Ok(patch)
+            }
+        }
     }
 
     /// The unstaged patch of `file`, a tracked file: its file header, and each hunk's text with

@@ -60,14 +60,13 @@ fn main() {
     // Other systems have no menu bar; the window's own ⌘, / Ctrl+, opens Settings there.
     #[cfg(target_os = "macos")]
     let builder = builder.menu(windows::app_menu);
+    // About always opens at its built-in size.
+    let window_state = tauri_plugin_window_state::Builder::default().with_denylist(&["about"]);
+    #[cfg(target_os = "macos")]
+    let window_state = window_state.skip_initial_state("settings");
     builder
         .plugin(tauri_plugin_dialog::init())
-        // About always opens at its built-in size.
-        .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .with_denylist(&["about"])
-                .build(),
-        )
+        .plugin(window_state.build())
         .manage(Session::default())
         .manage(user_command_window::CommandWindows::default())
         .manage(commit_summary_window::SummaryWindows::default())
@@ -235,6 +234,7 @@ fn main() {
             history::save_file_at,
             history::save_file_patch,
             working::working_tree,
+            working::working_snapshot,
             working::working_counts,
             working::recent_messages,
             working::working_diff,
@@ -294,6 +294,7 @@ fn main() {
             outside::open_working_file,
             outside::folder_editor_name,
             outside::open_repository_in_editor,
+            outside::open_in_file_manager,
             outside::open_in_terminal,
             outside::reveal_worktree,
             windows::open_window,

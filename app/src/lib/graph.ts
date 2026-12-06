@@ -3,6 +3,8 @@
 
 import type { History, Run, Segment } from "./types";
 
+export const GRAPH_FIRST_LANE_X = 22;
+
 /** Rows per bucket of the run index. */
 const BLOCK = 64;
 

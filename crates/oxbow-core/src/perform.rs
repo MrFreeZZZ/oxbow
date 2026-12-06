@@ -9,6 +9,7 @@
 //! exactly the hunk `git apply` gets when it is staged. Every change to the repository is an
 //! [`Action`] that turns into the [`GitCommand`]s shown in the confirmation sheet.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -87,9 +88,14 @@ impl Repo {
                 return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
             }
         }
+        if matches!(action, Action::Commit { empty: true, .. }) {
+            self.check_empty_commit_state(&self.plan(action)?.commands[0])?;
+        }
         // A commit the secrets check stops never starts: nothing runs, nothing to undo.
         if let Action::Commit {
-            allow_secrets: false, ..
+            allow_secrets: false,
+            empty: false,
+            ..
         }
         | Action::AddToCommit {
             allow_secrets: false, ..
@@ -281,6 +287,10 @@ impl Repo {
             && message.trim().is_empty()
         {
             return Err(Error::Git("the commit message is empty".into()));
+        }
+        if matches!(action, Action::Commit { empty: true, .. }) {
+            let command = self.plan(action)?.commands.remove(0);
+            return self.perform_empty_commit(command, on_event, cancel);
         }
         // Each file is a part, with its progress, and one that fails doesn't stop the others.
         if let Action::LfsPull { include, paths } = action {
@@ -481,12 +491,114 @@ impl Repo {
         // Staging goes forward; unstaging and discarding apply the patch in reverse.
         let forward = matches!(action, Action::StageHunk { .. });
         let patch = self.hunk_patch(path, side, header, check, lines.as_deref(), forward)?;
-        let command = &self.plan(action)?.commands[0];
+        let command = crate::plan::hunk_command(side, forward);
         on_event(ActionEvent::Command {
             display: command.display(),
         });
-        let out = crate::console::main(|| self.run_with_input(command, Some(patch.as_bytes())))?;
+        let out = crate::console::main(|| self.run_with_input(&command, Some(patch.as_bytes())))?;
         Ok(out.stdout)
+    }
+
+    fn check_empty_commit_state(&self, command: &GitCommand) -> Result<()> {
+        if self.operation()?.is_some() || !self.conflicted_paths()?.is_empty() {
+            return Err(Error::Git(
+                "finish the current Git operation or resolve the conflicts before making a commit without changes"
+                    .into(),
+            ));
+        }
+        if self.config_bool("hook.prepare-commit-msg.enabled") == Some(false)
+            && (command
+                .args
+                .iter()
+                .take_while(|arg| *arg != "-m")
+                .any(|arg| arg == "--no-verify")
+                || self.config_bool("hook.commit-msg.enabled") == Some(false))
+        {
+            return Err(Error::Git(
+                "Git's hook settings disable the file check for a commit without changes".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn perform_empty_commit(
+        &self,
+        mut command: GitCommand,
+        on_event: &mut dyn FnMut(ActionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        // A check before commit or an external Git command can change the state since preflight.
+        self.check_empty_commit_state(&command)?;
+        let repo = self.local();
+        let tree = match self.head()?.commit {
+            Some(id) => crate::commit::find_commit(&repo, &id)?
+                .tree_id()
+                .map_err(Error::git)?
+                .detach(),
+            None => gix::ObjectId::empty_tree(repo.object_hash()),
+        };
+        let original = self.run_cancellable(&GitCommand::new(["rev-parse", "--git-path", "hooks"]), cancel)?;
+        let original = self.workdir().join(original.stdout.trim_end_matches(['\r', '\n']));
+        let guarded = crate::cli::private_temp_folder("oxbow-commit-").map_err(Error::git)?;
+        let git = crate::config::git();
+        // Git passes command-line config to hooks; restore the caller's config before forwarding.
+        let config = std::env::var("GIT_CONFIG_PARAMETERS").ok();
+        for name in [
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+            "post-index-change",
+            "reference-transaction",
+            "pre-auto-gc",
+        ] {
+            let original = original.join(name);
+            let forward = crate::trust::runnable(&original);
+            // Git can stage from a hook even with --only and caches the tree after pre-commit.
+            let check = matches!(name, "pre-commit" | "prepare-commit-msg" | "commit-msg");
+            if !check && !forward {
+                continue;
+            }
+            let script = empty_commit_hook(
+                forward.then_some(original.as_path()),
+                Path::new(git.get_program()),
+                config.as_deref(),
+                check.then_some(tree),
+            );
+            let hook = guarded.path().join(name);
+            crate::cli::write_private(&hook, script.as_bytes()).map_err(Error::git)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o700)).map_err(Error::git)?;
+            }
+        }
+
+        on_event(ActionEvent::Command {
+            display: command.display(),
+        });
+        let config = format!("core.hooksPath={}", guarded.path().display());
+        command.args.splice(
+            ..0,
+            [
+                "-c".to_owned(),
+                config,
+                "-c".to_owned(),
+                "hook.pre-commit.jobs=1".to_owned(),
+                "-c".to_owned(),
+                "hook.prepare-commit-msg.jobs=1".to_owned(),
+                "-c".to_owned(),
+                "hook.commit-msg.jobs=1".to_owned(),
+            ],
+        );
+        let out = crate::console::main(|| {
+            self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel)
+        })?;
+        Ok(if out.stdout.trim().is_empty() {
+            out.stderr
+        } else {
+            out.stdout
+        })
     }
 
     /// Add `pattern` as a line at the end of the top `.gitignore`, creating it if needed.
@@ -544,4 +656,50 @@ impl Repo {
         }
         written.map_err(|err| Error::Git(format!("could not write .gitignore: {err}")))
     }
+}
+
+fn empty_commit_hook(original: Option<&Path>, git: &Path, config: Option<&str>, tree: Option<gix::ObjectId>) -> String {
+    let quote_path = |path: &Path| {
+        let path = path.to_string_lossy();
+        #[cfg(windows)]
+        let path = path.replace('\\', "/");
+        crate::cli::shell_literal(&path)
+    };
+    let mut script = "#!/bin/sh\n".to_owned();
+    if let Some(config) = config {
+        script.push_str(&format!(
+            "export GIT_CONFIG_PARAMETERS={}\n",
+            crate::cli::shell_literal(config)
+        ));
+    } else {
+        script.push_str("unset GIT_CONFIG_PARAMETERS\n");
+    }
+    if let Some(original) = original {
+        let hook = quote_path(original);
+        if tree.is_some() {
+            script.push_str(&format!("{hook} \"$@\" || exit $?\n"));
+        } else {
+            script.push_str(&format!("exec {hook} \"$@\"\n"));
+        }
+    }
+    if let Some(tree) = tree {
+        let git = quote_path(git);
+        script.push_str(&format!(
+            "actual=$({git} write-tree) || exit $?\n[ \"$actual\" = {tree} ] || {{\n  printf '%s\\n' 'A Git hook changed the files of the commit without changes.' >&2\n  exit 1\n}}\n"
+        ));
+    }
+    script
+}
+
+#[test]
+fn empty_commit_hook_quotes_each_inserted_word() {
+    let original = Some(Path::new("/repo/{docs,notes}/hook"));
+    let git = Path::new("/tools/git");
+    let tree = gix::ObjectId::empty_tree(gix::hash::Kind::Sha1);
+    let check = empty_commit_hook(original, git, Some("~notes"), Some(tree));
+    assert!(check.contains("export GIT_CONFIG_PARAMETERS='~notes'\n"));
+    assert!(check.contains("'/repo/{docs,notes}/hook' \"$@\" || exit $?"));
+    assert!(check.contains("actual=$('/tools/git' write-tree)"));
+    let forward = empty_commit_hook(original, git, None, None);
+    assert!(forward.contains("exec '/repo/{docs,notes}/hook' \"$@\""));
 }

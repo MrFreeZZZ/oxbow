@@ -84,6 +84,9 @@ pub enum Action {
     Commit {
         message: String,
         amend: bool,
+        /// Make a new commit with the same tree as HEAD.
+        #[serde(default)]
+        empty: bool,
         /// Skip the pre-commit and commit-msg hooks this one time.
         #[serde(default)]
         no_verify: bool,

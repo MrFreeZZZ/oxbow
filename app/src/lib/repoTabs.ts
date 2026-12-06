@@ -1,4 +1,5 @@
 import type { ProjectChange, ProjectUpdate, RepoNotice, RepoProject, RepoSessionId, RepoTabOpen } from "./api";
+import { openInFileManagerLabel } from "./openFile.ts";
 import type { RepositoryTabTagId } from "./repositoryTabTags";
 import { moveProjectTab, normalizeProjectLayout, projectForPath, readProjects, visibleRepoTabs, type OpenRepoProject, type ProjectLayout } from "./repoProjects.ts";
 import type { History, RepoSummary, TrustFinding } from "./types";
@@ -95,12 +96,14 @@ export function removeSavedWorktree(path: string, storage?: Pick<Storage, "getIt
 
 export function repoTabActions(tab: ShownTab, count: number, actions: {
   copyPath(path: string): void;
+  openInFileManager(tab: ShownTab): void;
   close(id: RepoSessionId): void;
   closeOthers(id: RepoSessionId): void;
   saveTag(path: string, id: RepositoryTabTagId | null): void;
-}) {
+}, platform?: string) {
   return {
     copy: { label: "Copy Repository Path", run: () => actions.copyPath(tab.repo.path) },
+    openInFileManager: { label: openInFileManagerLabel(platform), run: () => actions.openInFileManager(tab) },
     tag: (id: RepositoryTabTagId | null) => actions.saveTag(tab.repo.canonicalPath, id),
     close: { label: "Close Tab", run: () => actions.close(tab.id) },
     others: { label: "Close Other Tabs", off: count < 2, run: () => actions.closeOthers(tab.id) },
@@ -478,6 +481,22 @@ export class RepoTabs {
       else await this.#serialize(() => this.#activate(id, claim));
     } finally {
       this.#clearPick(claim);
+    }
+  }
+
+  async openFolder(tab: ShownTab, open: (id: RepoSessionId | null, path?: string) => Promise<void>) {
+    if (!isPending(tab)) return open(tab.id);
+    try {
+      await open(null, tab.repo.path);
+    } catch (error) {
+      if (!error || typeof error !== "object" || !("kind" in error) || error.kind !== "repositoryNotRemembered"
+        || !("message" in error) || typeof error.message !== "string") throw error;
+      // Old layouts can outlive Recent Repositories. Open the tab through the normal trust checks.
+      await this.activate(tab.id);
+      const loaded = this.#tabs.find(next => !isPending(next) &&
+        (next.repo.path === tab.repo.path || next.repo.canonicalPath === tab.repo.canonicalPath));
+      if (!loaded) throw error.message;
+      await open(loaded.id);
     }
   }
 

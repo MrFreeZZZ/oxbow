@@ -4,6 +4,8 @@
   import type { History } from "./types";
   import { lane, NO_BRANCH_COLOR, shortId, tint } from "./format";
   import { onNoBranch } from "./branches";
+  import { branchAccessibleName, branchTracking } from "./branchAccessibility";
+  import BranchTrackingCounts from "./BranchTrackingCounts.svelte";
   import { worktreeOf } from "./worktrees";
 
   let {
@@ -107,18 +109,22 @@
         {#each shown as b, i (b.name)}
           {@const color = colorOf(b.name)}
           {@const current = b.name === head}
+          {@const tracking = branchTracking(history, b)}
+          {@const worktree = worktreeOf(history, b.name)}
           <button
             role="menuitemradio"
             aria-checked={current}
+            aria-label={branchAccessibleName({ name: b.name, current, tracking, worktree })}
+            title={tracking.title}
             style:background={current ? tint(color) : i === active && query ? "var(--side-sel)" : undefined}
             onclick={() => pick(b.name)}
             onpointerenter={() => (active = i)}
           >
             <span class="dot" style:background={lane(color)}></span>
             <span class="name" class:bold={current}>{b.name}</span>
-            {#if worktreeOf(history, b.name)}<span class="note">in {worktreeOf(history, b.name)?.name}</span>{/if}
-            {#if b.tracking?.ahead}<span class="note">↑{b.tracking.ahead}</span>{/if}
-            {#if b.tracking?.gone}<span class="note">gone</span>{/if}
+            {#if worktree}<span class="note" title="Checked out in {worktree.name}">in {worktree.name}</span>{/if}
+            <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} />
+            {#if tracking.gone}<span class="note">gone</span>{/if}
             <span class="check" style:color={lane(color)}>{current ? "✓" : ""}</span>
           </button>
         {:else}
@@ -223,11 +229,17 @@
     font-weight: 600;
   }
   .note {
+    flex-shrink: 0;
+    max-width: 35%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--text-caption);
     color: var(--text2);
   }
   .check {
     width: 14px;
+    flex-shrink: 0;
     font-size: var(--text-small);
     font-weight: 700;
   }

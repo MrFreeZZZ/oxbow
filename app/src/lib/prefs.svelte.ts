@@ -8,14 +8,14 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BRANCH_PALETTES, branchPaletteById, branchVariables, type BranchPaletteId } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
-import { diffPanesProblem, diffPanesToMode, type FilePaneMode } from "./filePaneMode";
+import { NO_BRANCH_COLOR } from "./format";
 import {
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagSettingProblem,
   type RepositoryTabTagId, type TabTagKey, type TabTagStyle,
 } from "./repositoryTabTags";
 import { isNewer, loadedOver, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { paletteOf, THEMES, themeById, themeVariables } from "./themes";
+import { paletteOf, TEXT_CONTRAST, THEMES, themeById, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
 
@@ -31,6 +31,14 @@ export const defaults = {
   "oxbow.startup.reopenRepository": true,
   "oxbow.windows.repositoryTabs": true,
   "oxbow.windows.showOpenInEditor": false,
+  "oxbow.sidebar.workspaceCollapsed": false,
+  "oxbow.sidebar.branchesCollapsed": false,
+  "oxbow.sidebar.stashesCollapsed": false,
+  "oxbow.sidebar.lfsCollapsed": false,
+  "oxbow.sidebar.worktreesCollapsed": false,
+  "oxbow.sidebar.submodulesCollapsed": false,
+  "oxbow.sidebar.remotesCollapsed": false,
+  "oxbow.sidebar.tagsCollapsed": false,
   [TAB_TAG_COLOR_KEY]: {} as Partial<Record<RepositoryTabTagId, string>>,
   [TAB_TAG_STYLE_KEY]: {} as Partial<Record<RepositoryTabTagId, TabTagStyle>>,
   [TAB_TAG_ASSIGNMENT_KEY]: {} as Partial<Record<string, RepositoryTabTagId>>,
@@ -54,7 +62,6 @@ export const defaults = {
   "oxbow.diff.view": "changes" as "changes" | "full",
   /** Old and new lines one under the other, or next to each other. */
   "oxbow.diff.layout": "unified" as "unified" | "split",
-  "oxbow.diff.panes": { fileListHidden: false, diffHidden: false },
   "oxbow.diff.contextLines": 3,
   /** The Conflicts screen shows the version both sides started from beside them. */
   "oxbow.conflicts.showBase": false,
@@ -111,6 +118,7 @@ export const defaults = {
   "oxbow.github.clientId": "",
   "oxbow.theme": "oxbow",
   "oxbow.theme.variant": "auto" as "auto" | "light" | "dark",
+  "oxbow.theme.textContrast": TEXT_CONTRAST.min,
   /** Colors of branches everywhere: graph, sidebar, capsules, stacks. */
   "oxbow.branchPalette": "mineral" as BranchPaletteId,
   /** New branch names: spaces become dashes and what git refuses goes, as they are typed. */
@@ -168,6 +176,7 @@ export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.commit.subjectGuide": { min: 0, max: 500, whole: true },
   "oxbow.theme": { oneOf: THEMES.map((theme) => theme.id) },
   "oxbow.theme.variant": { oneOf: ["auto", "light", "dark"] },
+  "oxbow.theme.textContrast": { ...TEXT_CONTRAST, whole: true },
   "oxbow.branchPalette": { oneOf: BRANCH_PALETTES.map((palette) => palette.id) },
   "oxbow.branch.uncommitted": { oneOf: ["bring", "stash"] },
 };
@@ -179,10 +188,12 @@ const named = (type: string) => (type === "null" ? "null" : type === "boolean" ?
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(", ");
 
 /** Whether settings.json may hold the key. */
-export const knownSetting = (key: string) => key in defaults || key in internal;
+export const knownSetting = (key: string) => key in defaults || key in internal || key === "oxbow.diff.panes";
 
 /** What is wrong with a value of settings.json, or null when Oxbow can use it. */
 export function problemOf(key: string, value: unknown): string | null {
+  // Old installations may still have the retired file pane preference in settings.json.
+  if (key === "oxbow.diff.panes") return null;
   const fallback = key in defaults ? defaults[key as PrefKey] : undefined;
   const expected = key in defaults ? (Array.isArray(fallback) ? "array" : typeof fallback) : internal[key];
   if (!expected) return `Oxbow has no setting “${key}”`;
@@ -193,7 +204,6 @@ export function problemOf(key: string, value: unknown): string | null {
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);
-  if (key === "oxbow.diff.panes") return diffPanesProblem(value as Record<string, unknown>);
   if (key === "oxbow.tips.seen" && (value as unknown[]).some((id) => typeof id !== "string")) return "Expected a list of tip names";
   const rule = rules[key as PrefKey];
   if (!rule) return null;
@@ -506,16 +516,14 @@ export function wholeByDefault(): boolean {
   return prefs.get("oxbow.diff.view") === "full";
 }
 
-export function filePaneMode(): FilePaneMode {
-  return diffPanesToMode(prefs.get("oxbow.diff.panes"));
-}
-
 /** Light or dark, after following the system when the setting says so. */
 export function effectiveLook(): "light" | "dark" {
   const appearance = prefs.get("oxbow.appearance");
   if (appearance !== "system") return appearance;
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
+
+export const windowPhoto = $state({ opacity: 0, hidden: false });
 
 /** Keep the page's light or dark look and its code font in step with the settings. */
 export function followLook() {
@@ -539,14 +547,22 @@ export function followLook() {
     const look = currentLook();
     const theme = themeById(pick("oxbow.theme"));
     const { palette, dark } = paletteOf(theme, pick("oxbow.theme.variant"), look);
-    for (const [name, value] of Object.entries(themeVariables(theme, palette, dark, look))) {
+    for (const [name, value] of Object.entries(themeVariables(theme, palette, dark, look, pick("oxbow.theme.textContrast")))) {
       if (value) root.style.setProperty(name, value);
       else root.style.removeProperty(name);
     }
   };
   const applyBranchPalette = () => {
     const look = currentLook();
-    for (const [name, value] of Object.entries(branchVariables(branchPaletteById(pick("oxbow.branchPalette")), look))) {
+    const style = getComputedStyle(root);
+    const detachedColor = style.getPropertyValue(`--lane-${NO_BRANCH_COLOR}-base`).trim();
+    const photo = !windowPhoto.hidden && windowPhoto.opacity > 0 ? {
+      opacity: windowPhoto.opacity,
+      windowColor: style.getPropertyValue("--win").trim(),
+      brightness: Number(style.getPropertyValue("--window-background-brightness")),
+    } : undefined;
+    const palette = branchPaletteById(pick("oxbow.branchPalette"));
+    for (const [name, value] of Object.entries(branchVariables(palette, look, detachedColor, photo))) {
       if (value) root.style.setProperty(name, value);
       else root.style.removeProperty(name);
     }
@@ -631,9 +647,12 @@ export function followDisplay() {
   const contrast = matchMedia("(prefers-contrast: more)");
   let native = { reduceTransparency: false, increaseContrast: false };
   const apply = () => {
-    if (transparency.matches || native.reduceTransparency) root.dataset.transparency = "reduce";
+    const reduceTransparency = transparency.matches || native.reduceTransparency;
+    const increaseContrast = contrast.matches || native.increaseContrast;
+    windowPhoto.hidden = reduceTransparency || increaseContrast;
+    if (reduceTransparency) root.dataset.transparency = "reduce";
     else delete root.dataset.transparency;
-    if (contrast.matches || native.increaseContrast) root.dataset.contrast = "more";
+    if (increaseContrast) root.dataset.contrast = "more";
     else delete root.dataset.contrast;
   };
   const ask = () =>

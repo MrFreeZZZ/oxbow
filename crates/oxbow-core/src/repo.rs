@@ -24,6 +24,9 @@ pub struct Repo {
     /// Where git keeps its files (`git rev-parse --git-path`), asked once each: that never
     /// changes for a repository, and an Undo snapshot needs several.
     pub(crate) git_paths: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, PathBuf>>>,
+    pub(crate) undo_worktree_index: std::sync::Arc<std::sync::Mutex<crate::oplog::WorktreeIndex>>,
+    #[cfg(unix)]
+    pub(crate) scratch_indexes: std::sync::Arc<std::sync::Mutex<Option<crate::oplog::ScratchIndexes>>>,
 }
 
 /// How diffs are shown, from the user's settings.
@@ -156,6 +159,9 @@ impl Repo {
             pair_changes: Default::default(),
             unpushed: Default::default(),
             git_paths: Default::default(),
+            undo_worktree_index: Default::default(),
+            #[cfg(unix)]
+            scratch_indexes: Default::default(),
         })
     }
 
@@ -173,6 +179,11 @@ impl Repo {
             fresh.diff = self.diff;
             if fresh.shared.git_dir() == self.shared.git_dir() {
                 fresh.git_paths = self.git_paths.clone();
+                fresh.undo_worktree_index = self.undo_worktree_index.clone();
+                #[cfg(unix)]
+                {
+                    fresh.scratch_indexes = self.scratch_indexes.clone();
+                }
             }
         }
         Ok(fresh)

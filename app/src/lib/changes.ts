@@ -246,7 +246,7 @@ export function commitRecovery(failure: Failure, action: Action & { kind: "commi
   const both = hook.includes(" or ");
   return {
     title: both ? "A commit hook stopped the commit" : `The ${hook} hook stopped the commit`,
-    body: [`The repository’s ${hook} hook found a problem, so nothing was committed. Its output is below: fix what it reports, stage the fixes and try again.`],
+    body: [`The repository’s ${hook} hook found a problem, so nothing was committed. Its output is below.`, action.empty ? " Fix what it reports and try again." : " Fix what it reports, stage the fixes and try again."],
     icon: "hook",
     tone: "err",
     button: { label: "Try Again", action, status: `Committing to ${branch}…`, done: "Committed." },

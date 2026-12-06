@@ -1,28 +1,66 @@
 <script lang="ts">
   import type { FileChange } from "./types";
+  import { SvelteSet } from "svelte/reactivity";
   import { changeBadge as badge } from "./changesList";
+  import { fileTree } from "./fileTree";
+  import FileTree from "./FileTree.svelte";
+  import HistoryFileRows from "./HistoryFileRows.svelte";
+  import HistoryIcon from "./HistoryIcon.svelte";
+  import { historyFileKey, type HistoryFilesViewport } from "./historyFiles";
   import PathName from "./PathName.svelte";
+  import { listView } from "./listView.svelte";
 
-  let { files, total, opened, onOpen, onKeyDown, onKeyUp }: {
+  let { files, total, opened, expanded = true, onToggle, onOpen, onKeyDown, onKeyUp, view, strong = false }: {
+    view?: HistoryFilesViewport; strong?: boolean;
     files: FileChange[]; total: number; opened: string | null;
-    onOpen: (path: string) => void; onKeyDown: (event: KeyboardEvent) => void; onKeyUp: (event: KeyboardEvent) => void;
+    expanded?: boolean; onToggle?: () => void;
+    onOpen: (path: string) => void; onKeyDown?: (event: KeyboardEvent) => void; onKeyUp?: (event: KeyboardEvent) => void;
   } = $props();
+  const help = "Files of the commit Amend replaces: they stay in it, with the staged changes added";
+  const tree = $derived(!onToggle && listView.tree);
+  const closedFolders = new SvelteSet<string>();
+  const treeRows = $derived(tree ? fileTree(files, "amend", closedFolders) : []);
+  const historyRows = $derived(view ? files.map((file) => ({ key: historyFileKey("amend", file.path), file })) : []);
+
+  function toggleFolder(key: string) {
+    if (!closedFolders.delete(key)) closedFolders.add(key);
+  }
 </script>
 
 <!-- Amend: the commit it replaces keeps its files, and the staged ones join them. -->
-<div class="from-last" title="Files of the commit Amend replaces: they stay in it, with the staged changes added">
-  <span class="grow">From last commit</span><span class="n">{total}</span>
-</div>
-{#each files as file (file.path)}
-  {@const b = badge[file.status]}
-  {@const open = opened === file.path}
-  <div class="file diff-list-row diff-list-file">
-    <button class="name diff-list-row-control" onkeydown={onKeyDown} onkeyup={onKeyUp} onclick={() => onOpen(file.path)} aria-current={open ? "true" : undefined} title="{file.path} · its changes in the last commit">
-      <span class="diff-list-badge {b.tone}" title={b.title}>{b.text}</span>
-      <PathName path={file.path} />
-    </button>
+{#if onToggle}
+  <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} title={help} onclick={onToggle}>
+    <svg class="icon" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6 8 9.5 11.5 6" /></svg>
+    From last commit <span>{total.toLocaleString()}</span>
+  </button>
+{:else}
+  <div class="from-last" class:history-heading={!!view} title={help}>
+    <span class="grow">From last commit</span><span class="n">{total}</span>
   </div>
-{/each}
+{/if}
+{#if expanded}
+  {#if onToggle && !files.length}<p class="no-match">No files from the last commit match the filter.</p>{/if}
+  {#snippet fileRow(file: FileChange)}
+    {@const b = badge[file.status]}
+    {@const open = opened === file.path}
+    <div class="file diff-list-row diff-list-file">
+      <button class="name diff-list-row-control" onkeydown={onKeyDown} onkeyup={onKeyUp} onclick={() => onOpen(file.path)} aria-current={open ? "true" : undefined} title="{file.path} · its changes in the last commit">
+        {#if view || tree}<HistoryIcon path={file.path} />{/if}
+        <span class="diff-list-badge {b.tone}" title={b.title}>{b.text}</span>
+        <PathName path={file.path} nameFirst={!!view} strong={!!view && strong} folders={!tree} />
+      </button>
+    </div>
+  {/snippet}
+  {#if tree}
+    <FileTree rows={treeRows} {view} row={fileRow} onToggle={toggleFolder} onOpen={(file) => onOpen(file.path)} />
+  {:else if view}
+    <HistoryFileRows rows={historyRows} {view}>
+      {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}
+    </HistoryFileRows>
+  {:else}
+    {#each files as file (file.path)}{@render fileRow(file)}{/each}
+  {/if}
+{/if}
 
 <style>
   .from-last {
@@ -37,6 +75,30 @@
   }
   .n {
     font-weight: 400;
+  }
+  .from-last.history-heading {
+    height: var(--history-file-row-height);
+    margin-top: 0;
+  }
+  .disclosure {
+    gap: 5px;
+    margin-left: -4px;
+    padding-left: 4px;
+    font-size: var(--text-caption);
+  }
+  .disclosure .icon {
+    width: 14px;
+    height: 14px;
+  }
+  .disclosure .shut {
+    transform: rotate(-90deg);
+  }
+  .disclosure span, .no-match {
+    color: var(--text2);
+  }
+  .no-match {
+    margin: var(--space-1) 0;
+    font-size: var(--text-caption);
   }
   .grow {
     flex-grow: 1;

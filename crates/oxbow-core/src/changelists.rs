@@ -18,7 +18,7 @@ use crate::cli::{GitCommand, literal};
 use crate::commit::{DiffLine, FileChange, FileStatus, LineKind};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
-use crate::worktree::{Side, WorkingTree, fingerprint, partial_hunk};
+use crate::worktree::{Side, WorkingTree, content_patch_header, fingerprint, partial_hunk};
 
 /// Where the lists are kept, in each working copy's own git folder.
 const STORE: &str = "oxbow/changelists.json";
@@ -355,6 +355,33 @@ fn listable(tree: &WorkingTree) -> impl Iterator<Item = &FileChange> {
     tree.unstaged.iter().filter(|f| f.status != FileStatus::Conflicted)
 }
 
+fn staged_path_in_list<'a>(staged: &'a [FileChange], paths: &HashSet<&str>) -> Option<&'a str> {
+    staged
+        .iter()
+        .flat_map(|file| {
+            let source = file.old_path.as_deref().filter(|_| file.status == FileStatus::Renamed);
+            [Some(file.path.as_str()), source]
+        })
+        .flatten()
+        .find(|path| paths.contains(path))
+}
+
+#[cfg(test)]
+#[test]
+fn staged_overlap_includes_a_rename_source_and_excludes_a_copy_source() {
+    let mut staged = [FileChange {
+        path: "b.txt".into(),
+        old_path: Some("a.txt".into()),
+        status: FileStatus::Copied,
+        ..FileChange::default()
+    }];
+    assert_eq!(staged_path_in_list(&staged, &HashSet::from(["a.txt"])), None);
+    assert_eq!(staged_path_in_list(&staged, &HashSet::from(["b.txt"])), Some("b.txt"));
+    staged[0].status = FileStatus::Renamed;
+    assert_eq!(staged_path_in_list(&staged, &HashSet::from(["a.txt"])), Some("a.txt"));
+    assert_eq!(staged_path_in_list(&staged, &HashSet::from(["b.txt"])), Some("b.txt"));
+}
+
 /// The runs of each hunk of a file, with each hunk's text; nothing for a file taken whole.
 type FileRuns = (String, Vec<(String, Vec<Run>)>);
 
@@ -672,7 +699,7 @@ impl Repo {
                 part.whole.push(file.clone());
             } else {
                 part.partial.push(file.path.clone());
-                part.patch.push_str(&header);
+                part.patch.extend(content_patch_header(&header));
                 part.patch.push_str(&patch);
             }
         }
@@ -713,6 +740,21 @@ impl Repo {
         if part.is_empty() {
             return Err(Error::Git(format!("“{name}” has no changes to commit")));
         }
+        let paths_to_commit: HashSet<_> = part
+            .partial
+            .iter()
+            .map(String::as_str)
+            .chain(
+                part.whole
+                    .iter()
+                    .flat_map(|file| [Some(file.path.as_str()), file.old_path.as_deref()])
+                    .flatten(),
+            )
+            .collect();
+        let tree = self.working_files()?;
+        if let Some(path) = staged_path_in_list(&tree.staged, &paths_to_commit) {
+            return Err(Error::Git(format!("Unstage changes in {path} to commit “{name}”")));
+        }
         let index = self.git_path(INDEX)?;
         if let Some(dir) = index.parent() {
             std::fs::create_dir_all(dir)
@@ -742,26 +784,6 @@ impl Repo {
         ));
         first.before = checks;
         commands.push(first);
-        // The staged lines of a file it shares with other lists go with the file.
-        let carried: Vec<String> = {
-            let tree = self.working_tree()?;
-            let staged: HashSet<&str> = tree.staged.iter().map(|f| f.path.as_str()).collect();
-            part.partial
-                .iter()
-                .filter(|p| staged.contains(p.as_str()))
-                .cloned()
-                .collect()
-        };
-        if !carried.is_empty() {
-            let mut args: Vec<String> = ["ls-files", "-s", "-z", "--"].map(str::to_owned).into();
-            args.extend(carried.iter().map(|p| literal(p)));
-            let entries = self.run(&GitCommand::new(args))?.stdout;
-            commands.push(
-                own(GitCommand::new(["update-index", "-z", "--index-info"]))
-                    .comment("with what is staged of the files it shares with other lists")
-                    .input(entries),
-            );
-        }
         if !part.whole.is_empty() {
             let whole: Vec<String> = part.whole.iter().map(|f| f.path.clone()).collect();
             commands.push(own(paths(&["add", "-A"], &whole)).comment(format!("the files of “{name}” as they are now")));

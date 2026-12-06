@@ -6,17 +6,17 @@
   import type { FileChange } from "./types";
   import { fileBadge } from "./unusual";
 
-  let { file }: { file: FileChange } = $props();
+  let { file, showRename = true }: { file: FileChange; showRename?: boolean } = $props();
 
   const badge = $derived(fileBadge(file));
-  const renamed = $derived(file.status === "renamed" || file.status === "copied");
+  const moveBadge = $derived(file.status === "copied" ? "Copied" : file.status === "renamed" && showRename ? "Renamed" : null);
 </script>
 
 {#if badge}
   <span class="badge" title={badge.title}>{badge.badge}</span>
   <span class="note" class:warn={badge.warn}>{badge.note}</span>
 {:else}
-  {#if renamed}<span class="badge" title={file.oldPath ? `From ${file.oldPath}` : undefined}>{file.status === "copied" ? "Copied" : "Renamed"}</span>{/if}
+  {#if moveBadge}<span class="badge" title={file.oldPath ? `From ${file.oldPath}` : undefined}>{moveBadge}</span>{/if}
   <FileLineCounts add={file.additions} del={file.deletions} />
 {/if}
 

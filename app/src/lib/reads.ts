@@ -37,6 +37,14 @@ export function loadingStates(): ReadStates {
   return Object.fromEntries(READ_PARTS.map((part) => [part, { phase: "loading", error: null, at: null }])) as ReadStates;
 }
 
+/** An empty, successfully read worktree with no Git operation in progress. */
+export function confirmedClean(history: History, reads: ReadStates | null): boolean {
+  const { changes, operation, bisect } = history;
+  return !!changes && !changes.staged.length && !changes.unstaged.length && !changes.conflicted.length &&
+    !operation && !bisect &&
+    reads?.changes.phase === "ready" && reads.operation.phase === "ready" && reads.bisect.phase === "ready";
+}
+
 /** The history to show for `next`, the newest read, and the state of each of its parts. A part
  *  that failed keeps `prev`'s reading when that one was good or stale, and is stale; without one
  *  it is failed. The changes are never kept: their row says they aren't known instead, so no

@@ -57,7 +57,7 @@
       { mark: "mergeFork", name: "Merge and branch point", text: "A light center and a thin outer ring. A branch also starts at this merge.", row: mergeFork },
       { mark: "tag", name: "Tag", text: "Yellow capsule. A dashed edge: the remote doesn’t have the tag yet.", row: find((r) => r.labels.some((l) => l.kind === "tag")) },
       { mark: "stash", name: "Stash", text: "Gray dashed line down to the commit it was made on.", row: find(isStash) },
-      { mark: "leadIn", name: "Starts lower", text: "Gray dotted line from the top: newer commits of other branches come first.", row: history.leadIns.length ? history.rows[history.leadIns[0].row] : undefined },
+      { mark: "leadIn", name: "Starts lower", text: "A gray dotted line leads to the checked-out side branch when newer commits come first.", row: history.leadIns.length ? history.rows[history.leadIns[0].row] : undefined },
       { mark: "noBranch", name: "On no branch", text: "Gray: made on a detached HEAD. Nothing keeps it once you switch away.", row: find((r) => r.noBranch) },
     ];
     if (cut) list.push({ mark: "cut", name: "Hidden line", text: "Current Branch Only hides where this line goes: it stops short.", row: cut });

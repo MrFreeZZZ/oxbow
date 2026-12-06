@@ -315,6 +315,8 @@ export class ConfirmState {
   phase = $state<Phase>("ask");
   /** Runs without having asked: the sheet stays out of sight unless it takes a while or fails. */
   quiet = $state(false);
+  /** An index action in Changes is running, or its previous snapshot still needs to be replaced. */
+  indexUpdate = $state<"running" | number | null>(null);
   /** git's output while the action runs and after it failed. */
   lines = $state<TermLine[]>([]);
   status = $state("");
@@ -373,6 +375,7 @@ export class ConfirmState {
 
   /** Ask, then run. Resolves to true once the action ran, false if it was cancelled or failed. */
   async run(request: Request): Promise<boolean> {
+    if (this.request || this.#resolve) return false;
     const done = new Promise<boolean>((resolve) => (this.#resolve = resolve));
     await this.#askOrRun(request);
     return done;
@@ -619,8 +622,8 @@ export class ConfirmState {
     this.failure = failure;
     // Why Undo isn't ready, in one line, is in the sheet's words already: not again under them.
     const said = failure.kind === "noUndo" && !failure.output.trim().includes("\n");
-    if (!this.lines.length && failure.output && !said) {
-      const lines: TermLine[] = [];
+    if (failure.output && !said && this.lines.every((line) => line.kind === "cmd" || line.kind === "hint")) {
+      const lines = [...this.lines];
       for (const text of failure.output.split("\n")) addLine(lines, { kind: lineKind(text, true), text }, cutLine);
       this.lines = lines;
     }

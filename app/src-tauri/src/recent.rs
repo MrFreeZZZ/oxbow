@@ -18,6 +18,9 @@ pub(crate) struct RecentRepo {
     pub(crate) path: String,
     /// When it was last opened, in seconds since 1970.
     opened: i64,
+    /// Locate updates the row before the repository has been opened at its new path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    awaiting_open: bool,
     /// Filled in when listed: the folder name, and whether the folder is gone.
     #[serde(default)]
     pub(crate) name: String,
@@ -91,6 +94,7 @@ fn entry(path: &str) -> RecentRepo {
     RecentRepo {
         path: path.to_owned(),
         opened: now(),
+        awaiting_open: false,
         name: String::new(),
         missing: false,
         gone: None,
@@ -101,6 +105,25 @@ fn remember(list: &mut Vec<RecentRepo>, path: &str) {
     list.retain(|r| r.path != path);
     list.insert(0, entry(path));
     list.truncate(RECENT_LIMIT);
+}
+
+fn relocate(list: &mut Vec<RecentRepo>, from: &str, to: &str) {
+    if from == to {
+        return;
+    }
+    list.retain(|r| r.path != to);
+    if let Some(entry) = list.iter_mut().find(|r| r.path == from) {
+        entry.path = to.to_owned();
+        entry.awaiting_open = true;
+    }
+}
+
+fn opened_path(list: &[RecentRepo], path: &str) -> bool {
+    list.iter().any(|repo| repo.path == path && !repo.awaiting_open)
+}
+
+pub(crate) fn was_opened(app: &AppHandle, path: &str) -> bool {
+    opened_path(&read_recent(app), path)
 }
 
 pub(crate) fn now() -> i64 {
@@ -162,12 +185,7 @@ pub(crate) fn drafts_dir(app: &AppHandle) -> CommandResult<PathBuf> {
 #[tauri::command]
 pub(crate) fn forget_repo(app: AppHandle, path: String, to: Option<String>) -> CommandResult<()> {
     update_recent(&app, |list| match to {
-        Some(to) => {
-            list.retain(|r| r.path != to);
-            if let Some(entry) = list.iter_mut().find(|r| r.path == path) {
-                entry.path = to;
-            }
-        }
+        Some(to) => relocate(list, &path, &to),
         None => list.retain(|r| r.path != path),
     })
 }
@@ -187,6 +205,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_relocated_recent_path_requires_a_successful_open() {
+        let dir = folder("relocate");
+        let file = dir.join("recent-repositories.json");
+        update(&file, None, |list| remember(list, "/original")).unwrap();
+        assert!(opened_path(&read(&file, None).unwrap(), "/original"));
+        update(&file, None, |list| relocate(list, "/original", "/moved")).unwrap();
+        let moved = read(&file, None).unwrap();
+        assert_eq!(moved[0].path, "/moved");
+        assert!(!opened_path(&moved, "/moved"));
+        update(&file, None, |list| remember(list, "/moved")).unwrap();
+        assert!(opened_path(&read(&file, None).unwrap(), "/moved"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

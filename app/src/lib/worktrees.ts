@@ -355,10 +355,11 @@ export function elsewhereRequest(scope: RepoScope, ctx: BranchContext, branch: s
   if (wt.missing) {
     return {
       title: `${branch} is checked out in a missing worktree`,
-      body: ["Git won’t check out ", chip, " here: the worktree ", { code: wt.name }, " has it, and its folder is gone. Prune forgets that worktree, then the branch is free."],
+      body: ["Git won’t check out ", chip, " here: the worktree ", { code: wt.name }, " has it, and its folder is gone. Prune forgets all unlocked worktrees whose folders are gone. Branches and commits stay."],
       icon: "worktree",
       tone: "warn",
       button: "Prune",
+      always: true,
       invalid: wt.locked !== null ? `${wt.name} is locked: unlock it in the sidebar first.` : null,
       note: "Git keeps a branch in one folder at a time.",
       status: "Pruning worktrees…",

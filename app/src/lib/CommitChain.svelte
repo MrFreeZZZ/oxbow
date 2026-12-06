@@ -71,6 +71,7 @@
               <span class="id worktree-label">{@render worktreeLabel()}</span>
             {:else}
               <span class="id mono selectable" style:color={plate(color)} title={row.id}>{shortId(row.id)}</span>
+              {#if row.summary}<span class="title" title={row.summary}>{row.summary}</span>{/if}
             {/if}
           {:else}
             {#each block.ids.slice(0, MAX_IDS) as id (id)}
@@ -142,7 +143,7 @@
   .current:only-of-type {
     flex-grow: 1;
   }
-  .current,
+  .current:not(:has(.title)),
   .worktree {
     flex-shrink: 0;
   }

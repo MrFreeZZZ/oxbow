@@ -16,6 +16,7 @@ const acceptAll = (_key: LookKey, value: unknown) => value !== null;
 
 writeLookCache({
   "oxbow.theme": "nightowl",
+  "oxbow.theme.textContrast": 200,
   "oxbow.appearance": "light",
   "oxbow.text.fontSize": 16,
   // Unknown key should not be persisted even if forced via cast.
@@ -28,6 +29,7 @@ assert.equal("oxbow.unknown" in storedRaw, false);
 const roundTrip = readLookCache(acceptAll, storage);
 assert.deepEqual(roundTrip, {
   "oxbow.theme": "nightowl",
+  "oxbow.theme.textContrast": 200,
   "oxbow.appearance": "light",
   "oxbow.text.fontSize": 16,
 });

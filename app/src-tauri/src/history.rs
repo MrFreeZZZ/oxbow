@@ -22,6 +22,7 @@ pub(crate) async fn history(
     quiet: Option<bool>,
     lane: Option<String>,
 ) -> CommandResult<History> {
+    let snapshot = session.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
     // Taken together: a repository opened in between must not get this one's answer. What the
     // watch noticed is counted before the read begins: a change after it is told again.
     let (repo, number, seen, mut cache, cancel) = session
@@ -66,22 +67,10 @@ pub(crate) async fn history(
     // The diffs the Changes panel asks for next are of these files; when nothing changed, the
     // panel keeps the reading it has.
     session
-        .slot(&window, |slot| {
-            let changes = match slot.changes.clone().filter(|_| history.unchanged) {
-                Some(kept) => {
-                    history.snapshot = kept.0;
-                    Some(kept)
-                }
-                None => {
-                    history.snapshot = session.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
-                    history.changes.clone().map(|tree| (history.snapshot, Arc::new(tree)))
-                }
-            };
-            let folders = Arc::new((history.worktrees.clone(), history.submodules.clone()));
-            slot.keep_history(number, cache, changes, folders)
-        })
+        .slot(&window, |slot| slot.keep_history(number, cache, &mut history, snapshot))
         .filter(|kept| *kept)
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
+    session.queue_undo_warmup(&window);
     Ok(history)
 }
 

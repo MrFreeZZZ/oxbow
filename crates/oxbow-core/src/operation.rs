@@ -407,7 +407,7 @@ impl Repo {
     /// Paths with unresolved conflicts, from the index.
     pub(crate) fn conflicted_paths(&self) -> Result<Vec<String>> {
         let repo = self.local();
-        let index = repo.open_index().map_err(Error::git)?;
+        let index = repo.index_or_empty().map_err(Error::git)?;
         let mut paths: Vec<String> = index
             .entries()
             .iter()

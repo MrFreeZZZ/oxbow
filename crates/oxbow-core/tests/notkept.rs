@@ -269,6 +269,7 @@ fn undoing_a_pushed_commit_says_only_this_copy_changes_and_offers_revert() {
     repo.perform(&Action::Commit {
         message: "Second".into(),
         amend: false,
+        empty: false,
         no_verify: false,
         allow_secrets: false,
         skip_checks: false,

@@ -385,6 +385,12 @@ pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
 /// Commands whose input and output are managed by Oxbow need no Windows console.
 pub(crate) fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let command = Command::new(program);
+    #[cfg(target_os = "linux")]
+    let command = {
+        let mut command = command;
+        use_system_libraries(&mut command);
+        command
+    };
     #[cfg(windows)]
     let command = {
         use std::os::windows::process::CommandExt;
@@ -394,6 +400,39 @@ pub(crate) fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Comman
         command
     };
     command
+}
+
+/// Keep AppImage libraries out of host tools and preserve the user's library search paths.
+#[cfg(target_os = "linux")]
+pub fn use_system_libraries(command: &mut Command) {
+    let (Some(app_dir), Some(library_path)) = (std::env::var_os("APPDIR"), std::env::var_os("LD_LIBRARY_PATH")) else {
+        return;
+    };
+    let app_dir = Path::new(&app_dir);
+    if !app_dir.is_absolute() {
+        return;
+    }
+    let system_path = system_library_path(app_dir, &library_path);
+    if system_path == library_path {
+        return;
+    }
+    if system_path.is_empty() {
+        command.env_remove("LD_LIBRARY_PATH");
+    } else {
+        command.env("LD_LIBRARY_PATH", system_path);
+    }
+}
+
+#[cfg(any(target_os = "linux", all(unix, test)))]
+fn system_library_path(app_dir: &Path, library_path: &std::ffi::OsStr) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStrExt;
+    let paths = library_path
+        .as_bytes()
+        .split(|&byte| matches!(byte, b':' | b';'))
+        .filter(|part| !part.is_empty())
+        .map(std::ffi::OsStr::from_bytes)
+        .filter(|path| !Path::new(path).starts_with(app_dir));
+    std::env::join_paths(paths).expect("paths split from LD_LIBRARY_PATH can be joined")
 }
 
 /// `git` set up to run `command` in `dir`.
@@ -1115,16 +1154,80 @@ pub(crate) fn is_oid(text: &str) -> bool {
 /// Quote an argument for display the way a POSIX shell would need it.
 pub(crate) fn shell_quote(arg: &str) -> String {
     let plain = !arg.is_empty() && arg.chars().all(|c| c.is_alphanumeric() || "-_./:=@+,%^~{}".contains(c));
-    if plain {
-        arg.to_owned()
-    } else {
-        format!("'{}'", arg.replace('\'', r"'\''"))
-    }
+    if plain { arg.to_owned() } else { shell_literal(arg) }
+}
+
+/// Quote a literal word for use in a POSIX shell script.
+pub(crate) fn shell_literal(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn appimage_paths_are_removed_without_losing_user_library_paths() {
+        use std::ffi::OsStr;
+
+        let app_dir = Path::new("/tmp/.mount_Oxbow");
+        let bundled = "/tmp/.mount_Oxbow/usr/lib/:/tmp/.mount_Oxbow/lib/x86_64-linux-gnu/";
+        let user = "/opt/custom libs:/tmp/.mount_Oxbow-other/lib";
+        assert_eq!(
+            system_library_path(app_dir, OsStr::new(&format!(":{bundled}::{user}:"))),
+            user
+        );
+        for value in [format!("{bundled}::"), format!(":{bundled}:")] {
+            assert!(system_library_path(app_dir, OsStr::new(&value)).is_empty());
+        }
+        assert_eq!(
+            system_library_path(
+                app_dir,
+                OsStr::new(";/opt/custom libs;:/tmp/.mount_Oxbow/usr/lib;;/usr/local/lib:")
+            ),
+            "/opt/custom libs:/usr/local/lib"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn appimage_commands_use_the_sanitized_library_environment() {
+        const CHILD: &str = "OXBOW_TEST_APPIMAGE_ENV";
+        const USER_LIB: &str = "/opt/oxbow-user-test";
+        if let Ok(case) = std::env::var(CHILD) {
+            let mut command = Command::new("git");
+            use_system_libraries(&mut command);
+            let (_, path) = command.get_envs().find(|(key, _)| *key == "LD_LIBRARY_PATH").unwrap();
+            let expected = (case == "keep").then(|| std::ffi::OsStr::new(USER_LIB));
+            assert_eq!(path, expected);
+            return;
+        }
+
+        for (case, path) in [
+            ("keep", format!("/tmp/.mount_Oxbow/usr/lib;:{USER_LIB};")),
+            ("remove", ";/tmp/.mount_Oxbow/usr/lib::".to_owned()),
+        ] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::tests::appimage_commands_use_the_sanitized_library_environment",
+                ])
+                .env(CHILD, case)
+                .env("APPDIR", "/tmp/.mount_Oxbow")
+                .env("LD_LIBRARY_PATH", path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        }
+    }
+
+    #[test]
+    fn shell_literals_quote_even_words_without_spaces() {
+        assert_eq!(shell_literal("/repo/{a,b}/hooks"), "'/repo/{a,b}/hooks'");
+        assert_eq!(shell_literal("~owner"), "'~owner'");
+        assert_eq!(shell_literal("owner's"), r#"'owner'\''s'"#);
+    }
 
     #[test]
     fn raw_output_keeps_binary_bytes_and_never_replaces_a_file_on_failure_or_stop() {

@@ -1,6 +1,6 @@
 name: CI
 
-# Pull requests run Linux checks. Manual runs also build and test macOS.
+# Pull requests run Linux checks. Manual runs also build every release target and test macOS.
 # Preview pushes are checked, built and published once by Preview/Distribution.
 on:
   push:
@@ -21,7 +21,7 @@ env:
 jobs:
   release-policy:
     name: Release branch policy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Validate the source of a release merge
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
@@ -40,7 +40,9 @@ jobs:
 
   checks:
     name: Checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
+    outputs:
+      matrix: ${{ steps.packages.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install what Tauri needs on Linux
@@ -52,11 +54,15 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2.9.3
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Resolve package targets for a manual build
+        id: packages
+        if: github.event_name == 'workflow_dispatch'
+        run: echo "matrix=$(node scripts/release.mjs matrix)" >> "$GITHUB_OUTPUT"
       - name: Install npm
         run: npm install --global npm@12.2.3
       - run: npm ci
@@ -72,7 +78,7 @@ jobs:
       # Known vulnerabilities in what the app is built from: RustSec for Cargo.lock, npm's
       # advisories for package-lock.json. Warnings (unmaintained crates of Tauri's Linux side)
       # and low npm findings in build tools don't fail it; a vulnerability does.
-      - uses: taiki-e/install-action@v2.90.11
+      - uses: taiki-e/install-action@v2.90.13
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -80,9 +86,16 @@ jobs:
         working-directory: app
 
   app:
-    name: App (macOS, unchecked until the checks are green)
+    name: Package check (${{ matrix.name }})
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.checks.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -91,12 +104,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.100.1
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2.9.3
-      - uses: actions/setup-node@v7.1.0
         with:
-          node-version: 26.13.1
+          key: package-check-${{ matrix.target }}
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.14.0
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf libfuse2
       - name: Install npm
         run: npm install --global npm@12.2.3
       - run: npm ci
@@ -119,19 +140,21 @@ jobs:
           OXBOW_BUILD_COMMIT: ${{ steps.identity.outputs.sha }}
           OXBOW_BASE_RELEASE: ${{ steps.identity.outputs.base_release }}
           OXBOW_COMMITS_SINCE_RELEASE: ${{ steps.identity.outputs.commits_since_release }}
+          BUNDLES: ${{ matrix.bundles }}
+          TARGET: ${{ matrix.target }}
         run: |
           node scripts/release.mjs config
           node --input-type=module -e 'import fs from "node:fs"; const p = "app/release-config.json"; const c = JSON.parse(fs.readFileSync(p)); c.bundle.createUpdaterArtifacts = false; fs.writeFileSync(p, JSON.stringify(c));'
           cd app
-          npx tauri build --ci --bundles app --config release-config.json
+          npx tauri build --ci --bundles "$BUNDLES" --target "$TARGET" --config release-config.json
+      - name: Test empty commits with Git for Windows
+        if: runner.os == 'Windows'
+        run: cargo test -p oxbow-core --test worktree empty_commit
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: oxbow-macOS
-          path: target/release/bundle/macos/*.app
-      - name: Say what the build is
-        run: |
-          echo "The oxbow-macOS artifact is built beside the checks, not after them: it counts as" >> "$GITHUB_STEP_SUMMARY"
-          echo "checked only when Checks and Tests (macOS) of this run are green too." >> "$GITHUB_STEP_SUMMARY"
+          name: package-check-${{ matrix.platform }}
+          path: target/${{ matrix.target }}/release/bundle/
+          if-no-files-found: error
 
   macos-tests:
     name: Tests (macOS)
@@ -146,9 +169,9 @@ jobs:
         with:
           # Test builds of their own, apart from the release build of the app job.
           key: tests
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.13.1
+          node-version: 26.14.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install npm

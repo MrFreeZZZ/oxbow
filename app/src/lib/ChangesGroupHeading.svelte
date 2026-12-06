@@ -7,10 +7,10 @@
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
 
   let { group, files, total, color, needle, expanded, selected, ticked, picked,
-    changelist = null, active = false, foldDisabled = false, events }: {
+    changelist = null, active = false, foldDisabled = false, blocked = false, feedback = null, events }: {
     group: ListKey; files: FileChange[]; total: number; color: number; needle: string;
     expanded: boolean; selected: boolean; ticked: Set<string>; picked: FileChange[];
-    changelist?: Changelist | null; active?: boolean; foldDisabled?: boolean; events: ChangesGroupEvents;
+    changelist?: Changelist | null; active?: boolean; foldDisabled?: boolean; blocked?: boolean; feedback?: string | null; events: ChangesGroupEvents;
   } = $props();
   const n = $derived(files.filter((f) => ticked.has(f.path)).length);
   const all = $derived(n > 0 && n === files.length);
@@ -44,16 +44,16 @@
     {#if group !== "staged"}
       {@const fresh = picked.every((f) => f.status === "untracked")}
       {@const what = picked.length === 1 ? splitPath(picked[0].path).name : `${picked.length} files`}
-      <button class="discard held" onclick={() => events.discard?.()} aria-label={fresh ? `Delete ${what}` : `Discard changes in ${what}`} title={fresh ? `Delete ${what}…` : `Discard changes in ${what}…`}>
+      <button class="discard held" disabled={blocked} onclick={() => events.discard?.()} aria-label={fresh ? `Delete ${what}` : `Discard changes in ${what}`} title={fresh ? `Delete ${what}…` : `Discard changes in ${what}…`}>
         <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4 4.5l.7 9a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-9" /></svg>
       </button>
     {/if}
-    <button class="button mini primary" onclick={events.picked}>
-      {#if picked.length === 1}{verb} File{:else}{verb} {picked.length}<span class="word"> Files</span>{/if}
+    <button class="button mini primary" disabled={blocked} onclick={events.picked}>
+      {#if feedback}{feedback}{:else if picked.length === 1}{verb} File{:else}{verb} {picked.length}<span class="word"> Files</span>{/if}
     </button>
   {:else if changelist ? total > 0 : files.length > 0}
-    <button class="button mini" onclick={events.all} title={changelist ? `Commit the changes of ${name}, and only those` : undefined}>
-      {changelist ? "Commit…" : needle && files.length < total ? `${verb} Shown` : `${verb} All`}
+    <button class="button mini" disabled={blocked} onclick={events.all} title={changelist ? `Commit the changes of ${name}, and only those` : undefined}>
+      {feedback ?? (changelist ? "Commit…" : needle && files.length < total ? `${verb} Shown` : `${verb} All`)}
     </button>
   {/if}
   {#if changelist}

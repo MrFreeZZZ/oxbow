@@ -148,6 +148,13 @@ pub(super) fn parse_patch_within(patch: &str, max: usize) -> ParsedPatch {
     }
 }
 
+/// A selection of lines leaves the file's executable bit on the side the patch applies to.
+pub(crate) fn content_patch_header(header: &str) -> impl Iterator<Item = &str> {
+    header
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("old mode ") && !line.starts_with("new mode "))
+}
+
 /// The hunk `text` (its `@@` line first) with only the changed lines whose indexes, counted
 /// as in [`Hunk::lines`], are in `selected`, for `git apply` going `forward` or with `--reverse`.
 /// git has no command for single lines; this is what `git add -p` and `e` do by hand. A changed

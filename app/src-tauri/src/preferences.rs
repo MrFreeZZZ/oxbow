@@ -157,7 +157,7 @@ const RESET_GROUPS: &[&[&str]] = &[
         "oxbow.background.image",
         "oxbow.background.intensity",
     ],
-    &["oxbow.theme", "oxbow.theme.variant"],
+    &["oxbow.theme", "oxbow.theme.variant", "oxbow.theme.textContrast"],
     &["oxbow.repositoryTabTags.styles", "oxbow.repositoryTabTags.colors"],
 ];
 
@@ -230,6 +230,8 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     std::fs::remove_dir(next).unwrap();
 
     original.insert("oxbow.theme".into(), json!("newer edit"));
+    original.insert("oxbow.theme.variant".into(), json!("dark"));
+    original.insert("oxbow.theme.textContrast".into(), json!(140));
     settings::write(&file, &original).unwrap();
     let reset = read_reset_group(&file, &keys).unwrap();
     for key in &keys {
@@ -238,6 +240,13 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     settings::write(&file, &reset).unwrap();
     assert_eq!(settings::read(&file).unwrap(), original);
     assert_eq!(read_reset_group(&file, &keys).unwrap(), original);
+
+    let theme_keys = ["oxbow.theme", "oxbow.theme.variant", "oxbow.theme.textContrast"].map(str::to_owned);
+    let reset = read_reset_group(&file, &theme_keys).unwrap();
+    for key in theme_keys {
+        original.remove(&key);
+    }
+    assert_eq!(reset, original);
 
     std::fs::write(&file, "{broken").unwrap();
     assert!(read_reset_group(&file, &keys).is_err());
@@ -506,6 +515,8 @@ pub(crate) fn show_settings(app: &AppHandle) -> CommandResult<()> {
 }
 
 pub(crate) fn show_settings_at(app: &AppHandle, section: Option<&str>) -> CommandResult<()> {
+    const WIDTH: f64 = 940.0;
+    const MIN_HEIGHT: f64 = 520.0;
     let section = section.filter(|section| matches!(*section, "commands" | "updates" | "repository-tab-tags"));
     if let Some(window) = app.get_webview_window("settings") {
         if let Some(section) = section {
@@ -522,15 +533,48 @@ pub(crate) fn show_settings_at(app: &AppHandle, section: Option<&str>) -> Comman
     let builder = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .initialization_script(format!("window.__OXBOW_SETTINGS_VERSION__ = {version};"))
         .title("Settings")
-        .inner_size(940.0, 720.0)
-        .min_inner_size(760.0, 520.0)
+        .inner_size(WIDTH, 720.0)
+        .min_inner_size(760.0, MIN_HEIGHT)
         .theme(appearance(&read_settings(app)));
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder.build().map(|_| ()).map_err(|err| err.to_string())
+    }
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(22.0, 24.0));
-    builder.build().map(|_| ()).map_err(|err| err.to_string())
+    {
+        use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior as Behavior};
+        use tauri::{LogicalUnit, WindowSizeConstraints};
+        use tauri_plugin_window_state::{StateFlags, WindowExt};
+
+        let window = builder
+            .visible(false)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(22.0, 24.0))
+            .build()
+            .map_err(|err| err.to_string())?;
+        app.run_on_main_thread(move || {
+            // The window-state plugin also takes its cache lock on the main thread during creation.
+            let _ = window.restore_state(StateFlags::POSITION | StateFlags::SIZE);
+            // Applying the limits after restore clamps widths saved before Settings had a fixed width.
+            let _ = window.set_size_constraints(WindowSizeConstraints {
+                min_width: Some(LogicalUnit(WIDTH).into()),
+                min_height: Some(LogicalUnit(MIN_HEIGHT).into()),
+                max_width: Some(LogicalUnit(WIDTH).into()),
+                max_height: None,
+            });
+            if let Ok(native) = window.ns_window() {
+                // The window keeps the AppKit object alive on this thread.
+                let native = unsafe { &*native.cast::<NSWindow>() };
+                let behavior =
+                    native.collectionBehavior() - Behavior::FullScreenPrimary - Behavior::FullScreenAllowsTiling;
+                native.setCollectionBehavior(behavior | Behavior::FullScreenNone | Behavior::FullScreenDisallowsTiling);
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+        })
+        .map_err(|err| err.to_string())
+    }
 }
 
 /// The key the app menu's Settings… shows and answers to: the one Settings › Keyboard Shortcuts

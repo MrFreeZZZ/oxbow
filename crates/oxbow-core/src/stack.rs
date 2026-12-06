@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{BranchPush, RemoteBranch};
-use crate::cli::{GitCommand, check_stop, shell_quote};
+use crate::cli::{GitCommand, check_stop, shell_literal};
 use crate::error::{Error, Result};
 use crate::plan::paragraphs;
 use crate::remote::CommitBrief;
@@ -901,7 +901,7 @@ impl Repo {
         }
         let rebase = GitCommand::new(args).comment(comment).todo(todo).env(
             "GIT_SEQUENCE_EDITOR",
-            format!("cp {}", shell_quote(&file.to_string_lossy())),
+            format!("cp {}", shell_literal(&file.to_string_lossy())),
         );
         let mut commands = vec![rebase];
         let stops = emits.iter().any(|e| matches!(e, Emit::Pick { edit: true, .. }));
@@ -1559,14 +1559,13 @@ fn reword_line(message: &GroupMessage, edited: Option<(&str, &str)>) -> String {
     let amend = if paragraphs.is_empty() {
         format!("{AMEND}{cleanup} --allow-empty-message -m ''")
     } else if paragraphs.iter().all(|p| !p.contains('\n')) {
-        let flags: Vec<String> = paragraphs.iter().map(|p| format!("-m {}", shell_quote(p))).collect();
+        let flags: Vec<String> = paragraphs.iter().map(|p| format!("-m {}", shell_literal(p))).collect();
         format!("{AMEND}{cleanup} {}", flags.join(" "))
     } else {
         let lines: Vec<String> = paragraphs
             .iter()
-            .flat_map(|p| std::iter::once(String::new()).chain(p.split('\n').map(shell_quote)))
+            .flat_map(|p| std::iter::once("''".to_owned()).chain(p.split('\n').map(shell_literal)))
             .skip(1)
-            .map(|l| if l.is_empty() { "''".to_owned() } else { l })
             .collect();
         format!("printf '%s\\n' {} | {AMEND}{cleanup} -F -", lines.join(" "))
     };
@@ -1575,7 +1574,7 @@ fn reword_line(message: &GroupMessage, edited: Option<(&str, &str)>) -> String {
         let saved = format!("refs/rewritten/{label}");
         let show = "git show -s --no-notes --no-show-signature --format=%B%x01";
         let after_edit = if let Some(squashed) = &message.append_to_edit {
-            let lines = squashed.lines().map(shell_quote).collect::<Vec<_>>().join(" ");
+            let lines = squashed.lines().map(shell_literal).collect::<Vec<_>>().join(" ");
             // Remove the sentinel and trailing newlines before appending a blank line.
             format!(
                 "prefix=$(printf '%s' \"${{edited%?}}\") && \
@@ -1697,4 +1696,20 @@ fn short(id: &str) -> String {
 /// A sha in a todo line: long enough not to clash in a big repository.
 fn short_todo(id: &str) -> &str {
     &id[..id.len().min(12)]
+}
+
+#[test]
+fn rebase_todo_quotes_commit_message_text() {
+    let message = GroupMessage {
+        text: "notes{draft,final}".into(),
+        append_to_edit: None,
+    };
+    assert!(reword_line(&message, None).ends_with("-m 'notes{draft,final}'"));
+    let message = GroupMessage {
+        text: "Notes\n~draft".into(),
+        append_to_edit: Some("review{draft,final}".into()),
+    };
+    let todo = reword_line(&message, Some(("abcd", "edited")));
+    assert!(todo.contains("'Notes' '~draft'"));
+    assert!(todo.contains("'review{draft,final}'"));
 }

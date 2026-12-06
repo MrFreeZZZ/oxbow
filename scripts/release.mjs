@@ -199,7 +199,9 @@ export function verifyMacPackage(app, info, platform, allowModified = false) {
 
 function main() {
   const command = process.argv[2];
-  if (command === "prepare" || command === "resolve") {
+  if (command === "matrix") {
+    console.log(JSON.stringify({ include: matrix }));
+  } else if (command === "prepare" || command === "resolve") {
     if (command === "prepare") {
       try {
         execFileSync("git", ["merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/main"], { stdio: "ignore" });

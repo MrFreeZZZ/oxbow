@@ -44,6 +44,15 @@ pub(crate) fn stdin_note(path: &str, header: &str) -> String {
     format!("the patch of the {header} hunk of {path} comes on stdin")
 }
 
+pub(crate) fn hunk_command(side: Side, forward: bool) -> GitCommand {
+    let args: &[&str] = match (side, forward) {
+        (_, true) => &["apply", "--cached", "-"],
+        (Side::Staged, false) => &["apply", "--cached", "--reverse", "-"],
+        (Side::Unstaged, false) => &["apply", "--reverse", "-"],
+    };
+    GitCommand::new(args.iter().copied())
+}
+
 /// A message split at its blank lines, each paragraph trimmed.
 pub(crate) fn paragraphs(message: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -82,7 +91,7 @@ impl Repo {
             Action::Unstage { paths: p } => {
                 if self.head()?.commit.is_some() {
                     // A rename is a deletion of the old path too: unstage both halves.
-                    let tree = self.working_tree()?;
+                    let tree = self.working_files()?;
                     let mut p = p.clone();
                     for file in &tree.staged {
                         if let Some(old) = file.old_path.as_ref().filter(|_| p.contains(&file.path))
@@ -102,7 +111,7 @@ impl Repo {
                 }
             }
             Action::Discard { paths: p } => {
-                let tree = self.working_tree()?;
+                let tree = self.working_files()?;
                 let untracked: Vec<String> = p
                     .iter()
                     .filter(|path| {
@@ -143,16 +152,15 @@ impl Repo {
                 check,
                 lines,
             } => {
-                let (side, args): (_, &[&str]) = match action {
-                    Action::StageHunk { .. } => (Side::Unstaged, &["apply", "--cached", "-"]),
-                    Action::UnstageHunk { .. } => (Side::Staged, &["apply", "--cached", "--reverse", "-"]),
-                    _ => (Side::Unstaged, &["apply", "--reverse", "-"]),
+                let forward = matches!(action, Action::StageHunk { .. });
+                let side = match action {
+                    Action::UnstageHunk { .. } => Side::Staged,
+                    _ => Side::Unstaged,
                 };
-                let cmd = GitCommand::new(args.iter().copied());
+                let cmd = hunk_command(side, forward);
                 match lines {
                     None => vec![cmd.comment(stdin_note(path, header))],
                     Some(lines) => {
-                        let forward = matches!(action, Action::StageHunk { .. });
                         let patch = self.hunk_patch(path, side, header, check, Some(lines), forward)?;
                         let what = match action {
                             Action::StageHunk { .. } => {
@@ -189,13 +197,20 @@ impl Repo {
             Action::Commit {
                 message,
                 amend,
+                empty,
                 no_verify,
                 sign_off,
                 skip_checks,
                 changelist,
                 ..
             } => {
+                if *empty && (*amend || changelist.is_some()) {
+                    return Err(Error::Git("a commit without changes can't amend or take a changelist".into()));
+                }
                 let mut args = vec!["commit".to_owned()];
+                if *empty {
+                    args.extend(["--allow-empty".to_owned(), "--only".to_owned()]);
+                }
                 if *amend {
                     args.push("--amend".to_owned());
                 }
@@ -226,17 +241,20 @@ impl Repo {
                     };
                     self.plan_changelist_commit(id, cmd)?
                 } else {
-                    vec![if *amend {
-                    cmd.comment("replace the last commit with one that also has the staged changes")
-                } else if *no_verify {
-                    cmd.comment("--no-verify: skip the pre-commit and commit-msg hooks this once")
-                } else if !config::run_hooks() {
-                    cmd.comment(HOOKS_OFF)
-                } else if *sign_off {
-                    cmd.comment("--signoff: the message ends with Signed-off-by and your name and email")
-                } else {
-                    cmd
-                }]
+                    let cmd = if *empty {
+                        cmd.comment("make a commit without changing any files")
+                    } else if *amend {
+                        cmd.comment("replace the last commit with one that also has the staged changes")
+                    } else if *no_verify {
+                        cmd.comment("--no-verify: skip the pre-commit and commit-msg hooks this once")
+                    } else if !config::run_hooks() {
+                        cmd.comment(HOOKS_OFF)
+                    } else if *sign_off {
+                        cmd.comment("--signoff: the message ends with Signed-off-by and your name and email")
+                    } else {
+                        cmd
+                    };
+                    vec![cmd]
                 }
             }
             Action::Fetch { remote } => vec![self.fetch_command(remote.as_deref()).with_progress()],

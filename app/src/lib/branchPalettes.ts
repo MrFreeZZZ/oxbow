@@ -6,6 +6,8 @@
 // lives in app.css. Stash (10) and no-branch (11) grays are the same in every palette, also in
 // app.css.
 
+import { NO_BRANCH_COLOR } from "./format.ts";
+
 export type BranchPaletteId =
   | "mineral" | "paper" | "signal" | "winter" | "oxbow"
   | "violet"
@@ -253,20 +255,64 @@ export const branchPaletteById = (id: string): BranchPalette => BRANCH_PALETTES.
 
 /** In the dark the graph keeps only a trace of the palette's paper: mostly the neutral gray of the
  *  window, so the graph and the details beside it don't read as two temperatures. */
-const darkPaper = (bg: string) => `color-mix(in srgb, ${bg} 30%, #222225)`;
+const darkPaperBase = "#222225";
+const paperShare = 0.3;
+const darkPaper = (bg: string) => `color-mix(in srgb, ${bg} ${paperShare * 100}%, ${darkPaperBase})`;
 
-/** CSS variables for a palette in a look. Oxbow's are app.css's own, so it sets none and the
- *  others' are removed (`null`). */
-export function branchVariables(palette: BranchPalette, look: "light" | "dark"): Record<string, string | null> {
-  const vars: Record<string, string | null> = { "--graph-bg": null };
-  for (let i = 0; i < 8; i++) {
-    vars[`--lane-${i}`] = null;
-    vars[`--plate-${i}`] = null;
+function rgb(hex: string): number[] {
+  const width = hex.length === 4 ? 1 : 2;
+  const max = width === 1 ? 15 : 255;
+  return [1, 1 + width, 1 + 2 * width].map(i => Number.parseInt(hex.slice(i, i + width), 16) / max);
+}
+function luminance(channels: number[]): number {
+  const [red, green, blue] = channels.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  return red * 0.2126 + green * 0.7152 + blue * 0.0722;
+}
+const contrast = (one: number, other: number) => (Math.max(one, other) + 0.05) / (Math.min(one, other) + 0.05);
+const minTextContrast = 4.5;
+const blend = (from: number[], to: number[], share: number) => from.map((value, i) => value * (1 - share) + to[i] * share);
+
+function readableLane(hex: string, surface: number, dark: boolean): string {
+  const color = rgb(hex);
+  if (contrast(luminance(color), surface) >= minTextContrast) return hex;
+  const neutral = dark ? [1, 1, 1] : [0, 0, 0];
+  for (let step = 1; step < 100; step++) {
+    const adjusted = blend(color, neutral, step / 100).map(value => Math.round(value * 255));
+    if (contrast(luminance(adjusted.map(value => value / 255)), surface) >= minTextContrast) {
+      return `#${adjusted.map(value => value.toString(16).padStart(2, "0")).join("")}`;
+    }
   }
-  if (palette.id === "oxbow") return vars;
+  return dark ? "#ffffff" : "#000000";
+}
+
+interface PhotoBackdrop {
+  opacity: number;
+  windowColor: string;
+  brightness: number;
+}
+
+/** Use one lane color for markers and the clean status in History. */
+export function branchVariables(palette: BranchPalette, look: "light" | "dark", detachedColor: string, photo?: PhotoBackdrop): Record<string, string | null> {
   const { bg, lines, plates } = palette[look];
-  vars["--graph-bg"] = look === "dark" ? darkPaper(bg) : bg;
-  lines.forEach((color, i) => (vars[`--lane-${i}`] = color));
-  plates.forEach((color, i) => (vars[`--plate-${i}`] = color));
+  const useDefault = palette.id === "oxbow";
+  const dark = look === "dark";
+  const vars: Record<string, string | null> = { "--graph-bg": useDefault ? null : dark ? darkPaper(bg) : bg };
+  const paper = rgb(bg);
+  let surface = luminance(dark ? blend(rgb(darkPaperBase), paper, paperShare) : paper);
+  if (photo) {
+    // Opaque white or black pixels bound the contrast of any image at its displayed opacity.
+    const edge = dark ? photo.brightness : 0;
+    const round = dark ? Math.ceil : Math.floor;
+    const limit = luminance(blend(rgb(photo.windowColor), [edge, edge, edge], photo.opacity)
+      .map(value => round(value * 255) / 255));
+    surface = dark ? Math.max(surface, limit) : Math.min(surface, limit);
+  }
+  for (let i = 0; i < 8; i++) {
+    const lane = readableLane(lines[i], surface, dark);
+    vars[`--lane-${i}`] = useDefault && lane === lines[i] ? null : lane;
+    vars[`--plate-${i}`] = useDefault ? null : plates[i];
+  }
+  const detachedLane = readableLane(detachedColor, surface, dark);
+  vars[`--lane-${NO_BRANCH_COLOR}`] = detachedLane === detachedColor ? null : detachedLane;
   return vars;
 }

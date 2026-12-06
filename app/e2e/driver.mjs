@@ -166,6 +166,14 @@ export class App {
 
   /** A real click, with the mouse, on the element `find(page, ...args)` gives (waited for). */
   async tap(find, ...args) {
+    await this.#tap(find, args, 1);
+  }
+
+  async doubleTap(find, ...args) {
+    await this.#tap(find, args, 2);
+  }
+
+  async #tap(find, args, count) {
     const at = await this.js(
       `async (page, ...args) => {
         const el = await page.until(() => (${find})(page, ...args), "the element to click");
@@ -176,11 +184,10 @@ export class App {
       }`,
       ...args,
     );
-    const actions = [
-      { type: "pointerMove", duration: 0, origin: "viewport", x: at.x, y: at.y },
-      { type: "pointerDown", button: 0 },
-      { type: "pointerUp", button: 0 },
-    ];
+    const actions = [{ type: "pointerMove", duration: 0, origin: "viewport", x: at.x, y: at.y }];
+    for (let click = 0; click < count; click++) {
+      actions.push({ type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 });
+    }
     await wd("POST", `/session/${this.id}/actions`, {
       actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }],
     });

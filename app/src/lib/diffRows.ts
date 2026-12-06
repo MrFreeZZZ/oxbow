@@ -140,8 +140,8 @@ export function addKnown(known: Known, start: number, lines: ContextLine[]): Kno
  *  bottom when something is below. */
 export type Piece =
   | { kind: "hunk"; h: number }
-  | { kind: "shown"; from: number; hunk: Hunk }
-  | { kind: "folded"; from: number; to: number; shift: number; above: boolean; below: boolean };
+  | { kind: "shown"; gap: number; from: number; hunk: Hunk }
+  | { kind: "folded"; gap: number; from: number; to: number; shift: number; above: boolean; below: boolean };
 
 const shownHunks = new WeakMap<SourceLine[], Map<string, Hunk>>();
 
@@ -177,7 +177,7 @@ export function pieces(hunks: Hunk[], known: Known, total: number | null): Piece
       const shift = last ? at[g - 1].newHi - at[g - 1].oldHi : at[g].newLo - at[g].oldLo;
       let n = from;
       const fold = (end: number) => {
-        if (end >= n) out.push({ kind: "folded", from: n, to: end, shift, above: n > 1, below: !last || end < to });
+        if (end >= n) out.push({ kind: "folded", gap: from, from: n, to: end, shift, above: n > 1, below: !last || end < to });
       };
       for (const run of known) {
         const runEnd = run.start + run.lines.length - 1;
@@ -185,7 +185,7 @@ export function pieces(hunks: Hunk[], known: Known, total: number | null): Piece
         fold(Math.min(to, run.start - 1));
         const end = Math.min(to, runEnd);
         const start = Math.max(n, run.start);
-        out.push({ kind: "shown", from: start, hunk: shownHunk(run, start, end, shift) });
+        out.push({ kind: "shown", gap: from, from: start, hunk: shownHunk(run, start, end, shift) });
         n = end + 1;
       }
       fold(to);
@@ -201,7 +201,7 @@ const BELOW_TOP = 64;
 /** The change each list was last stepped to, and where it was scrolled then. */
 const lastStep = new WeakMap<HTMLElement, { block: HTMLElement; at: number; scrollTop: number }>();
 
-function scrollerOf(el: Element): HTMLElement | null {
+export function scrollerOf(el: Element): HTMLElement | null {
   for (let up = el.parentElement; up; up = up.parentElement) {
     const overflow = getComputedStyle(up).overflowY;
     if (overflow === "auto" || overflow === "scroll") return up;

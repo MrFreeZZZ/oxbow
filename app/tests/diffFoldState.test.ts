@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import { hasExpandedFile, nextFoldAll } from "../src/lib/diffFoldState.ts";
+import {
+  hasExpandedFile,
+  needsScrollToSection,
+  nextFoldAll,
+  commitReviewSection,
+  commitReviewFolds,
+} from "../src/lib/diffFoldState.ts";
 
 test("hasExpandedFile reports whether at least one loaded file is expanded", () => {
   assert.equal(hasExpandedFile([], {}, true), false);
@@ -113,9 +119,9 @@ test("highlighted branch elements share --tint-head and --tint-head-border with 
   assert.match(changesPanel, /style:--selection-fill=\{tint\(color,\s*"head"\)\}[\s\S]*var\(--tint-head-border\)/);
 
   const sidebar = read("Sidebar.svelte");
-  assert.match(sidebar, /focused === "HEAD" \? tint\(color,\s*"head"\)/);
-  assert.match(sidebar, /focused === b\.ref\.name \|\| lens\.pointedRef === b\.ref\.name \? tint\(b\.color,\s*"head"\)/);
-  assert.match(sidebar, /focused === rb\.ref\.name \|\| lens\.pointedRef === rb\.ref\.name \? tint\(rb\.color,\s*"head"\)/);
+  assert.match(sidebar, /sameSidebarRef\(detachedRef, focused\) \? tint\(color,\s*"head"\)/);
+  assert.match(sidebar, /selected \|\| lens\.pointedRef === b\.ref\.name \? tint\(b\.color,\s*"head"\)/);
+  assert.match(sidebar, /sameSidebarRef\(rb\.ref, focused\) \|\| lens\.pointedRef === rb\.ref\.name \? tint\(rb\.color,\s*"head"\)/);
   assert.match(sidebar, /\.item\.branch-selected\s*\{[\s\S]*var\(--tint-head-border\)/);
 });
 
@@ -135,4 +141,45 @@ test("oxbow.diff.boldFileNames controls file name weight while keeping folder pa
 
   const pathName = read("PathName.svelte");
   assert.match(pathName, /\.dir\s*\{[\s\S]*font-weight:\s*400;/);
+});
+
+test("commit review uses the visible target section", () => {
+  const visible = ["Unstaged", "cl:a", "cl:b", "Staged"] as const;
+  assert.equal(commitReviewSection(null, visible), "Staged");
+  assert.equal(commitReviewSection("a", visible), "cl:a");
+  assert.equal(commitReviewSection("b", visible), "cl:b");
+  assert.equal(commitReviewSection("hidden", visible), null);
+  assert.deepEqual(commitReviewFolds(visible, "cl:a"), { Unstaged: true, "cl:a": false, "cl:b": true, Staged: true });
+});
+
+test("needsScrollToSection detects when STAGED heading or body needs scrolling into view", () => {
+  const container = { top: 100, bottom: 500 };
+  // Heading inside viewport and at least 120px available for body
+  assert.equal(needsScrollToSection({ top: 150, bottom: 172 }, { top: 150, bottom: 400 }, container), false);
+  // Short section that fits completely
+  assert.equal(needsScrollToSection({ top: 430, bottom: 452 }, { top: 430, bottom: 490 }, container), false);
+  // Heading scrolled above container top
+  assert.equal(needsScrollToSection({ top: 80, bottom: 102 }, { top: 80, bottom: 300 }, container), true);
+  // Heading below container bottom
+  assert.equal(needsScrollToSection({ top: 510, bottom: 532 }, { top: 510, bottom: 700 }, container), true);
+  // Heading barely visible near bottom with insufficient room for body
+  assert.equal(needsScrollToSection({ top: 460, bottom: 482 }, { top: 460, bottom: 660 }, container), true);
+});
+
+test("ChangesPanel and CommitForm wire file-bar section folding and STAGED commit focus", () => {
+  const changesPanel = fs.readFileSync(new URL("../src/lib/ChangesPanel.svelte", import.meta.url), "utf8");
+  const commitForm = fs.readFileSync(new URL("../src/lib/CommitForm.svelte", import.meta.url), "utf8");
+
+  assert.doesNotMatch(changesPanel, /\bsectionShut\b/);
+  assert.doesNotMatch(changesPanel, /\{#if sectionOpen\}/);
+  assert.match(changesPanel, /expanded=\{anySectionExpanded\}/);
+  assert.match(changesPanel, /onToggle=\{foldAllSections\}/);
+  assert.match(changesPanel, /sectionDiffs\[key\]\?\.hasExpanded\(\)/);
+  assert.match(changesPanel, /onToggle=\{\(fold\) => sectionDiffs\[key\]\?\.setAll\(fold\)\}/);
+  assert.match(changesPanel, /<FoldAll\s+onFold=\{foldAllSections\}/);
+  assert.match(changesPanel, /onOpen=\{onCommitOpen\}/);
+  assert.match(changesPanel, /commitReviewFolds\(/);
+  assert.match(changesPanel, /diffTopBehavior\(/);
+
+  assert.match(commitForm, /onOpen\?\.\(\{\s*compact,\s*changelist:\s*target\?\.id\s*\?\?\s*null\s*\}\)/);
 });

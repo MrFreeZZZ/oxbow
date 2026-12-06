@@ -24,6 +24,26 @@ for (const onMac of [true, false]) {
   assert.equal(own.match(press(tab)), null);
 }
 
+for (const onMac of [true, false]) {
+  const enter = { key: "Enter", code: "Enter", metaKey: onMac, ctrlKey: !onMac };
+  const open = press({ ...enter, shiftKey: true });
+  const submit = press(enter);
+  assert.equal(id(new Keymap(onMac).match(open)), "commit");
+  assert.equal(pressed("commitNow", open, {}, onMac), false);
+  assert.equal(pressed("commitNow", submit, {}, onMac), true);
+
+  const reassigned = new Keymap(onMac, () => ({ commit: ["Mod+F6"] }));
+  assert.equal(reassigned.match(open), null);
+  assert.equal(id(reassigned.match(press({ ...enter, key: "F6", code: "F6" }))), "commit");
+
+  const existing: Custom = { commitNow: ["Mod+Shift+Enter"] };
+  assert.deepEqual(bindingsOf("commit", existing, onMac), []);
+  assert.equal(changedKeys("commit", existing, onMac), false);
+  assert.equal(changedKeys("commit", { ...existing, commit: [] }, onMac), true);
+  assert.equal(new Keymap(onMac, () => existing).match(open), null);
+  assert.equal(pressed("commitNow", open, existing, onMac), true);
+}
+
 // The Mac's keys are VS Code's: ⇧⌘P, ⌘B, ⌥⌘B, ⇧⌘U, ⌃⇧G, ⌘G.
 {
   const map = new Keymap(true);

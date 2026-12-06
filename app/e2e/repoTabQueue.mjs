@@ -5,6 +5,7 @@ export async function exerciseRepositoryTabQueue(page, paths) {
   const tab = (folder) => page.all(".repo-tab-view.active [data-tab-id]").find(el => el.title === folder);
   const label = (folder) => folder.split("/").at(-1);
   const selected = (folder) => tab(folder)?.getAttribute("aria-current") === "true";
+  const opening = (folder) => tab(folder)?.getAttribute("aria-busy") === "true";
   const panel = (folder) => document.querySelector(".repo-tab-view.active[role=region]")?.getAttribute("aria-label") === label(folder);
   const welcome = () => page.all(".repo-tab-view.active .welcome-body").length > 0;
   const shown = (folder) => page.until(() => selected(folder) && panel(folder), `${label(folder)} selected and visible`);
@@ -77,6 +78,11 @@ export async function exerciseRepositoryTabQueue(page, paths) {
 
   try {
     await shown(a);
+    tab(a).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await page.click("Add Tab to Project");
+    await page.click("New Project");
+    const project = await page.until(() => document.querySelector(".repo-tab-view.active [data-project-button]"),
+      "A is grouped in a project");
     const extraRead = hold(extra);
     const bRead = hold(b);
     await page.click("Open recent repository");
@@ -87,20 +93,29 @@ export async function exerciseRepositoryTabQueue(page, paths) {
     option.click();
     await page.until(() => extraRead.started, "an ordinary App open waiting for History");
     tab(b).click();
-    await page.until(() => selected(b), "restored B highlighted");
+    await page.until(() => opening(b) && selected(a) && panel(a), "B waiting in the queue while A is current");
     key();
-    await page.until(() => selected(c), "Ctrl+Tab advanced from B to C");
+    await page.until(() => opening(c) && !opening(b) && selected(a), "Ctrl+Tab advanced the pending selection from B to C");
     key(true);
-    await page.until(() => selected(b), "Ctrl+Shift+Tab reselected B");
+    await page.until(() => opening(b) && !opening(c) && selected(a), "Ctrl+Shift+Tab reselected B without changing the current repository");
     extraRead.release();
     await page.until(() => bRead.started, "B reached the window queue while App.openingPath was set");
 
     await page.click(`Close ${label(extra)} tab`);
     await page.until(() => !tab(extra), "background repository closed");
+    project.focus();
+    project.click();
+    await page.until(() => !tab(a) && opening(b) && panel(a), "A hidden in its project while its History remains visible");
+    document.querySelector('.repo-tab-view.active [aria-label="Repository menu"]').focus();
+    await page.paint();
+    if (tab(b).tabIndex !== 0 || selected(b)) throw new Error("B should be keyboard reachable without becoming current");
+    project.click();
+    await shown(a);
     await page.click(`Close ${label(a)} tab`);
     await page.until(() => !tab(a) && welcome(), "source screen closed during B's History");
     bRead.release();
     await shown(b);
+    if (opening(b)) throw new Error("B still busy after activation");
     await page.until(() => openStarts.includes(c), "the second restored request was also queued");
     if (openStarts.filter(folder => folder === b).length !== 1) throw new Error("B opened twice");
 
@@ -109,7 +124,7 @@ export async function exerciseRepositoryTabQueue(page, paths) {
     await page.click("Oxbow Home");
     await page.until(() => selected("Oxbow Home") && welcome(), "Home visible");
     key(true);
-    await page.until(() => dRead.started && selected(d) && welcome(), "Home to highlighted D");
+    await page.until(() => dRead.started && opening(d) && selected("Oxbow Home") && welcome(), "D loading while Home is current");
     key();
     await shown(b);
     dRead.release();
