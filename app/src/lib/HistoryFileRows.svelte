@@ -42,16 +42,17 @@
   }
 </script>
 
-<div class="rows" bind:this={block} style:height={`${rows.length * HISTORY_FILE_ROW}px`} onfocusin={focusIn} onfocusout={focusOut}>
+<div class="history-file-rows" bind:this={block} style:height={`${rows.length * HISTORY_FILE_ROW}px`} onfocusin={focusIn} onfocusout={focusOut}>
   {#each visible as { value, index } (value.key)}
-    <div class="row" data-history-file-key={value.key} style:top={`${index * HISTORY_FILE_ROW}px`} style:height={`${HISTORY_FILE_ROW}px`}>
+    <div class="row" data-history-file-key={value.key} data-last-history-file={index === rows.length - 1 ? "" : undefined}
+      style:top={`${index * HISTORY_FILE_ROW}px`} style:height={`${HISTORY_FILE_ROW}px`}>
       {@render row(value)}
     </div>
   {/each}
 </div>
 
 <style>
-  .rows { position: relative; }
+  .history-file-rows { position: relative; }
   .row { position: absolute; inset-inline: 0; }
   .row > :global(*) { height: 100%; }
 </style>

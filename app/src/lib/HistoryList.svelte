@@ -843,6 +843,7 @@
   }
   .inline-files::before {
     width: 24px;
+    border-bottom-left-radius: var(--radius-s);
     background: linear-gradient(to right, light-dark(
       color-mix(in srgb, var(--file-list-lane) 12%, transparent),
       color-mix(in srgb, var(--file-list-lane) 28%, transparent)

@@ -137,6 +137,14 @@
   pointer-events: none;
 }
 
+/* Keep the mask on one row so a large virtualized list does not need a masked layer. */
+.inline-files :is(.list, .lists > .group:last-child) > :is(.history-file-rows, .file-tree):last-child [data-last-history-file] {
+  mask:
+    linear-gradient(#000 0 0) subtract,
+    radial-gradient(circle var(--radius-s) at top right, transparent calc(100% - .5px), #000 100%)
+      left bottom / calc(var(--file-guide-inset) + var(--radius-s)) var(--radius-s) no-repeat;
+}
+
 .history-file-list .diff-list-badge {
   order: 10;
   background: transparent;
