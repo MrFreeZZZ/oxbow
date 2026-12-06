@@ -22,6 +22,7 @@ pub(crate) async fn history(
     quiet: Option<bool>,
     lane: Option<String>,
 ) -> CommandResult<History> {
+    let snapshot = session.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
     // Taken together: a repository opened in between must not get this one's answer. What the
     // watch noticed is counted before the read begins: a change after it is told again.
     let (repo, number, seen, mut cache, cancel) = session
@@ -67,21 +68,47 @@ pub(crate) async fn history(
     // panel keeps the reading it has.
     session
         .slot(&window, |slot| {
-            let changes = match slot.changes.clone().filter(|_| history.unchanged) {
-                Some(kept) => {
-                    history.snapshot = kept.0;
-                    Some(kept)
-                }
-                None => {
-                    history.snapshot = session.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
-                    history.changes.clone().map(|tree| (history.snapshot, Arc::new(tree)))
+            let followed_index_read = slot
+                .index_changes
+                .as_ref()
+                .is_some_and(|index| snapshot > index.snapshot && !history.unchanged);
+            let index = slot.index_changes.as_ref().filter(|index| {
+                index.snapshot > snapshot
+                    || history.unchanged
+                    || (history.changes.is_some()
+                        && index.head == history.head.commit
+                        && index.stamp == history.changes_stamp)
+            });
+            let changes = if let Some(index) = index {
+                history.snapshot = index.snapshot;
+                history.changes = Some((*index.changes).clone());
+                history.changes_stamp = index.stamp.clone();
+                history
+                    .problems
+                    .retain(|problem| problem.part != oxbow_core::history::ReadPart::Changes);
+                Some((index.snapshot, index.changes.clone()))
+            } else {
+                match slot.changes.clone().filter(|_| history.unchanged) {
+                    Some(kept) => {
+                        history.snapshot = kept.0;
+                        Some(kept)
+                    }
+                    None => {
+                        history.snapshot = snapshot;
+                        history.changes.clone().map(|tree| (history.snapshot, Arc::new(tree)))
+                    }
                 }
             };
             let folders = Arc::new((history.worktrees.clone(), history.submodules.clone()));
-            slot.keep_history(number, cache, changes, folders)
+            let kept = slot.keep_history(number, cache, changes, folders);
+            if kept && followed_index_read {
+                slot.index_changes = None;
+            }
+            kept
         })
         .filter(|kept| *kept)
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
+    session.queue_undo_warmup(&window);
     Ok(history)
 }
 

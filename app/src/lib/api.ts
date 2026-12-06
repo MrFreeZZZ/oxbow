@@ -281,6 +281,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   filePickaxe: (path: string, text: string, matchCase: boolean, rev: string, lane: string | null = null) =>
     invoke<string[]>("file_pickaxe", { path, text, matchCase, rev, lane }),
   workingTree: () => invoke<WorkingTree>("working_tree"),
+  workingSnapshot: () => invoke<{ snapshot: number; changes: WorkingTree; changesStamp: string }>("working_snapshot"),
   /** The files of reading `snapshot` with their changed lines counted; null once a newer reading
    *  came in. A newer request in the same `lane` stops this one. */
   workingCounts: (snapshot: number, lane: string | null = null) => invoke<WorkingTree | null>("working_counts", { snapshot, lane }),

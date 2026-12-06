@@ -234,6 +234,7 @@ fn main() {
             history::save_file_at,
             history::save_file_patch,
             working::working_tree,
+            working::working_snapshot,
             working::working_counts,
             working::recent_messages,
             working::working_diff,

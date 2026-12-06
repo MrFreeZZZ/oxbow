@@ -629,6 +629,12 @@ fn fill_worktree_row(
 }
 
 impl Repo {
+    /// The same working-copy stamp used by History, for a status read without the graph.
+    pub fn working_changes_stamp(&self, tree: &WorkingTree) -> String {
+        let repo = self.local();
+        self.files_stamp(tree, crate::watch::staged(&repo.index_path(), repo.object_hash()))
+    }
+
     /// A hash of the size and modification time of each changed file on disk, and of what the
     /// index stages.
     fn files_stamp(&self, tree: &WorkingTree, staged: Option<u64>) -> String {
@@ -636,9 +642,23 @@ impl Repo {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         // Staging part of a file changes no file on disk, nor the list of files.
         staged.hash(&mut hasher);
-        for file in tree.staged.iter().chain(&tree.unstaged).chain(&tree.conflicted) {
-            let meta = std::fs::symlink_metadata(self.workdir().join(&file.path)).ok();
-            (&file.path, meta.as_ref().map(|m| (m.len(), m.modified().ok()))).hash(&mut hasher);
+        for side in [&tree.staged, &tree.unstaged, &tree.conflicted] {
+            side.len().hash(&mut hasher);
+            for file in side {
+                let meta = std::fs::symlink_metadata(self.workdir().join(&file.path)).ok();
+                (
+                    &file.path,
+                    &file.old_path,
+                    file.status as u8,
+                    meta.as_ref().map(|m| (m.len(), m.modified().ok())),
+                )
+                    .hash(&mut hasher);
+                #[cfg(unix)]
+                if let Some(meta) = meta {
+                    use std::os::unix::fs::MetadataExt;
+                    (meta.ino(), meta.ctime(), meta.ctime_nsec()).hash(&mut hasher);
+                }
+            }
         }
         format!("{:016x}", hasher.finish())
     }

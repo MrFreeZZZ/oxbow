@@ -45,6 +45,8 @@ pub mod search;
 pub mod secrets;
 pub mod series;
 pub mod setup;
+#[cfg(unix)]
+mod snapshot_pack;
 pub mod split;
 pub mod ssh;
 pub mod stack;

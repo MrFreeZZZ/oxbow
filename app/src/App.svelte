@@ -2833,14 +2833,14 @@
                 restoreFile={onChanges && historyRestore?.id === WORKTREE_ID ? historyRestore : null}
                 onFileSelection={(selection) => { historyFile = { id: WORKTREE_ID, selection }; }}
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}
-                {version}
                 changes={history.changes}
                 snapshot={history.snapshot}
                 showSummary={!showStatusLine}
                 onCounts={(reading, counts) => (worktreeCounts = { reading, counts })}
                 searchNote={panelLabel ? undefined : searchNote}
                 panelActions={panelLabel ? undefined : panelActions}
-                onChanged={(afterPaging) => afterPaging ? loader.refreshForSync() : refresh()}
+                onChanged={(read) => read === "index" ? loader.refreshQuietly() : read === "sync" ? loader.refreshForSync() : refresh()}
+                onIndexChanged={() => loader.refreshIndex()}
                 operationInProgress={!!operation}
                 onResolve={operation ? () => (resolving = true) : undefined}
               />

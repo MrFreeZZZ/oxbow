@@ -3,14 +3,16 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use oxbow_core::{
     ChangelistEdit, Changelists, CommitBrief, DeletionCheck, DiffPage, FileDiff, MergePreview, PatchPreview, Side,
     Source, StashCheck, WorkingTree,
 };
+use serde::Serialize;
 use tauri::State;
 
-use crate::session::{RepoRequest, Session, at, current, current_full, read};
+use crate::session::{IndexChanges, RepoRequest, Session, at, current, current_full, read};
 use crate::{CommandResult, open_in};
 
 /// Bytes of one side of a picture read at most to preview it.
@@ -119,6 +121,55 @@ pub(crate) async fn working_tree(window: RepoRequest, session: State<'_, Session
     read(&window, at(&repo), "Read the changes", move || repo.working_tree()).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkingSnapshot {
+    snapshot: u64,
+    changes: WorkingTree,
+    changes_stamp: String,
+}
+
+/// Refresh the working files after a write to the index, independently of History and paging.
+#[tauri::command]
+pub(crate) async fn working_snapshot(
+    window: RepoRequest,
+    session: State<'_, Session>,
+) -> CommandResult<WorkingSnapshot> {
+    let repo = current(&session, &window)?;
+    let snapshot = session.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
+    let cancel = session.lane(&window, Some("changes-snapshot".to_owned()));
+    let (changes, stamp, head) = read(&window, at(&repo), "Read the changes after staging", move || {
+        oxbow_core::cli::stoppable(&cancel, || {
+            let changes = repo.working_files()?;
+            let stamp = repo.working_changes_stamp(&changes);
+            Ok((changes, stamp, repo.head()?.commit))
+        })
+    })
+    .await?;
+    session
+        .slot(&window, |slot| {
+            if slot.changes.as_ref().is_some_and(|(id, _)| *id > snapshot)
+                || slot.index_changes.as_ref().is_some_and(|kept| kept.snapshot > snapshot)
+            {
+                return false;
+            }
+            slot.index_changes = Some(IndexChanges {
+                snapshot,
+                changes: Arc::new(changes.clone()),
+                stamp: stamp.clone(),
+                head,
+            });
+            true
+        })
+        .filter(|kept| *kept)
+        .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
+    Ok(WorkingSnapshot {
+        snapshot,
+        changes,
+        changes_stamp: stamp,
+    })
+}
+
 /// The files of `snapshot`, the reading of the working tree the history read last, with their
 /// changed lines counted: the history lists the files at once, and they are counted after.
 /// `None` when a newer reading came in since, which is counted on its own.
@@ -130,12 +181,7 @@ pub(crate) async fn working_counts(
     lane: Option<String>,
 ) -> CommandResult<Option<WorkingTree>> {
     let repo = current(&session, &window)?;
-    let kept = |slot: &mut crate::session::Slot| {
-        slot.changes
-            .as_ref()
-            .filter(|(number, _)| *number == snapshot)
-            .map(|(_, tree)| tree.clone())
-    };
+    let kept = |slot: &mut crate::session::Slot| slot.working_snapshot(snapshot);
     let Some(tree) = session.slot(&window, kept).flatten() else {
         return Ok(None);
     };
@@ -153,6 +199,9 @@ pub(crate) async fn working_counts(
     let counted = Arc::new(counted);
     session
         .slot(&window, |slot| {
+            if let Some(index) = slot.index_changes.as_mut().filter(|index| index.snapshot == snapshot) {
+                index.changes = counted.clone();
+            }
             if slot.changes.as_ref().is_some_and(|(number, _)| *number == snapshot) {
                 slot.changes = Some((snapshot, counted.clone()));
                 slot.history.keep_counts(&counted);
@@ -249,22 +298,18 @@ pub(crate) async fn working_diff_page(
     let repo = current(&session, &window)?;
     let cancel = session.lane(&window, lane);
     // The files as the history just read them, when the panel shows that reading.
-    let tree = session
-        .slot(&window, |slot| {
-            slot.changes
-                .as_ref()
-                .filter(|(number, _)| Some(*number) == snapshot)
-                .map(|(_, tree)| tree.clone())
-        })
-        .flatten();
-    read(&window, at(&repo), "Read a change", move || {
+    let tree = snapshot.and_then(|id| session.slot(&window, |slot| slot.working_snapshot(id)).flatten());
+    let page = read(&window, at(&repo), "Read a change", move || {
         let tree = match tree {
             Some(tree) => tree,
-            None => Arc::new(repo.working_tree()?),
+            None if snapshot.is_some() => return Err(oxbow_core::Error::Cancelled),
+            None => Arc::new(repo.working_files()?),
         };
         repo.working_diff_page(&tree, &paths, side, whole_file, from, budget, &cancel)
     })
-    .await
+    .await?;
+    session.queue_undo_warmup(&window);
+    Ok(page)
 }
 
 /// The changelists and what each holds of the unstaged files: of the files the history just read
@@ -276,14 +321,7 @@ pub(crate) async fn changelists(
     snapshot: Option<u64>,
 ) -> CommandResult<Changelists> {
     let repo = current(&session, &window)?;
-    let tree = session
-        .slot(&window, |slot| {
-            slot.changes
-                .as_ref()
-                .filter(|(number, _)| Some(*number) == snapshot)
-                .map(|(_, tree)| tree.clone())
-        })
-        .flatten();
+    let tree = snapshot.and_then(|id| session.slot(&window, |slot| slot.working_snapshot(id)).flatten());
     read(&window, at(&repo), "Read the changelists", move || {
         // With none kept, the files needn't be read again.
         if !repo.has_changelists() {
@@ -291,7 +329,8 @@ pub(crate) async fn changelists(
         }
         let tree = match tree {
             Some(tree) => tree,
-            None => Arc::new(repo.working_tree()?),
+            None if snapshot.is_some() => return Err(oxbow_core::Error::Cancelled),
+            None => Arc::new(repo.working_files()?),
         };
         repo.changelists(&tree)
     })

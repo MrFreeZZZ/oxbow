@@ -55,6 +55,99 @@ function setup() {
   return { state, section, pagingView, reads, counts, files, pages, get listed() { return listed; } };
 }
 
+test("Changes rejects old hunk coordinates and counts only after the new diff", async () => {
+  const { state, reads, counts, pages } = setup();
+  const path = "src/scroll.ts";
+  const shown = { kind: "file", path, side: "unstaged" };
+  const old = { header: "@@ -48,3 +49,3 @@", check: "before" };
+  const fresh = { header: "@@ -48,3 +48,3 @@", check: "after" };
+  const reply = (hunk: typeof old) => ({ diffs: [{ file: { path }, hunks: [hunk] }], files: 1, next: null });
+  const show = () => state.show(shown, false, "", {}, () => "");
+  const accepts = (hunk: typeof old) => state.acceptsHunk("unstaged", path, hunk.header, hunk.check);
+  const before = state.load(tree(path), 1);
+  reads[0].resolve(lists("before"));
+  await before;
+  show();
+  pages[0].reply.resolve(reply(old));
+  await turn();
+  assert.equal(accepts(old), true);
+
+  const after = state.load(tree(path, false), 2, true);
+  reads[1].resolve(lists("after"));
+  await after;
+  show();
+  assert.equal(accepts(old), false);
+  assert.equal(counts.length, 0);
+  pages[1].reply.resolve(reply(fresh));
+  await turn();
+  assert.equal(accepts(old), false);
+  assert.equal(accepts(fresh), true);
+  assert.equal(counts.length, 0);
+  state.count();
+  state.count();
+  assert.equal(counts.length, 1);
+});
+
+test("the selected file can show its new diff while changelists are still loading", async () => {
+  const { state, section, reads, pages } = setup();
+  const path = "selected.txt";
+  const shown = { kind: "file", side: "staged", path } as const;
+  const staged = [{ path }];
+  const reading = state.load({ ...tree(path, false), staged }, 2, true);
+
+  const grouped = { tracked: [], untracked: [], lists: [] };
+  const readSection = section("staged");
+  const showSection = () => readSection.show({ kind: "files", side: "staged", paths: [path] }, false, "", grouped, () => "");
+  showSection();
+  const showFile = () => state.show(shown, false, "", grouped, () => "");
+  showFile();
+  assert.deepEqual(pages.map(page => [page.lane, page.reading, page.paths]), [["changes-staged", 2, [path]]]);
+  const diffs = [{ file: { path }, hunks: [] }];
+  pages[0].reply.resolve({ diffs, next: null, files: 1 });
+  await turn();
+  assert.deepEqual(state.diffs, diffs);
+  assert.equal(state.diffReady, false);
+
+  reads[0].resolve(lists("new"));
+  await reading;
+  showFile();
+  assert.equal(state.diffReady, true);
+  assert.equal(pages.length, 1);
+  showSection();
+  assert.equal(pages[1].lane, "changes-section-staged");
+});
+
+for (const diffFirst of [true, false]) {
+  test(`Unstage reuses a single file diff when its changelist arrives ${diffFirst ? "after" : "before"} the diff`, async () => {
+    const { state, reads, pages } = setup();
+    const path = "selected.txt";
+    const file = { kind: "file", side: "unstaged", path } as const;
+    const inList = { ...file, list: "new" };
+    const grouped = { tracked: [], untracked: [], lists: [] };
+    const show = (target: typeof file | typeof inList) => state.show(target, false, "", grouped, () => "");
+    const reading = state.load(tree(path, false), 2, true);
+    show(file);
+    const diff = { diffs: [{ file: { path }, hunks: [] }], next: null, files: 1 };
+    if (diffFirst) {
+      pages[0].reply.resolve(diff);
+      await turn();
+      assert.deepEqual(state.diffsOf, file);
+    }
+
+    reads[0].resolve(lists("new"));
+    await reading;
+    show(inList);
+    assert.equal(pages.length, 1);
+    if (!diffFirst) {
+      pages[0].reply.resolve(diff);
+      await turn();
+    }
+    assert.deepEqual(state.diffsOf, inList);
+    assert.deepEqual(state.diffs, diff.diffs);
+    assert.equal(state.diffReady, true);
+  });
+}
+
 // An older changelist result, including an error, cannot replace the latest files and lists.
 for (const fails of [false, true]) {
   const s = setup(), fresh = tree("fresh.txt");

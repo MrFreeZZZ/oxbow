@@ -59,7 +59,6 @@
     lookup,
     onSelect,
     locked = null,
-    version,
     changes,
     snapshot,
     showSummary = true,
@@ -67,6 +66,7 @@
     searchNote,
     panelActions,
     onChanged,
+    onIndexChanged,
     onResolve,
     historyOpen = false,
     filesInHistory = $bindable(),
@@ -92,8 +92,6 @@
     onSelect: (id: string) => void;
     /** The protected branch whose last commit is already pushed: Amend stays off. */
     locked?: string | null;
-    /** Goes up whenever the history is reloaded; the panel reloads with it. */
-    version: number;
     /** The files the reload read, and which reading that was: the panel shows those, so git
      *  lists them once per reload. Null when git could not list them; the panel then asks itself
      *  to show why. */
@@ -105,7 +103,8 @@
     searchNote?: Snippet;
     panelActions?: Snippet;
     /** Called after an action changed the repository; index actions need the updated snapshot. */
-    onChanged: (afterPaging?: boolean) => void | Promise<void>;
+    onChanged: (read?: "sync" | "index") => void | Promise<void>;
+    onIndexChanged: () => Promise<number | null>;
     /** Opens the Conflicts screen. */
     onResolve?: () => void;
   } = $props();
@@ -168,6 +167,8 @@
   type IndexAction = Extract<Action, { kind: "stage" | "stageHunk" | "stageChangelist" | "unstage" | "unstageHunk" }>;
   let indexFeedback = $state.raw<{ action: IndexAction; group?: List; read?: ChangesReads; updatingFrom: number | null } | null>(null);
   const indexBlocked = $derived(confirm.indexUpdate === "running" || confirm.indexUpdate === snapshot || reads.snapshot !== snapshot);
+  let backgroundHistory = $state(false);
+  let closed = false;
 
   $effect(() => {
     const feedback = indexFeedback;
@@ -454,10 +455,14 @@
   }
 
   $effect(() => {
-    version;
-    // The files often come with the reload, so `load` runs at once: what it reads must not tie
-    // this effect to it.
-    untrack(() => reads.load(changes, snapshot));
+    const reading = snapshot;
+    const given = changes;
+    // History can reuse the working snapshot the panel has already rendered.
+    untrack(() => {
+      if (reads.snapshot !== reading) void reads.load(given, reading, true, (next) => {
+        if (mainDiff && shown?.kind === "file") shown = keepShown(shown, next);
+      });
+    });
   });
 
   $effect(() => {
@@ -489,8 +494,30 @@
     };
   });
 
+  $effect(() => {
+    const history = backgroundHistory;
+    if (reads.snapshot === null || reads.snapshot !== snapshot || confirm.indexUpdate === "running") return;
+    if ((mainDiff && shown && !reads.diffSettled) || (allDiffs && visibleSections.some(({ read }) => !read.diffSettled))) return;
+    let nextFrame = 0;
+    const frame = requestAnimationFrame(() => {
+      // Give WebKit a frame to show the new diff before the other Git reads start.
+      nextFrame = requestAnimationFrame(() => {
+        reads.count();
+        if (history && backgroundHistory) {
+          backgroundHistory = false;
+          void onChanged("index");
+        }
+      });
+    });
+    return () => { cancelAnimationFrame(frame); cancelAnimationFrame(nextFrame); };
+  });
+
   // The panel's reads stop when it closes: their answers would go nowhere.
-  $effect(() => () => reads.stop());
+  $effect(() => () => {
+    closed = true;
+    if (backgroundHistory) void onChanged("index");
+    reads.stop();
+  });
 
   let filesBox = $state<HTMLDivElement>();
 
@@ -853,6 +880,8 @@
   async function act(request: Request, group?: List, read?: ChangesReads): Promise<boolean> {
     if (indexBlocked || confirm.request || (read && !read.diffReady)) return false;
     const action = request.action;
+    if ((action?.kind === "stageHunk" || action?.kind === "unstageHunk") &&
+        !read?.acceptsHunk(action.kind === "stageHunk" ? "unstaged" : "staged", action.path, action.header, action.check)) return false;
     const editsIndex = action?.kind === "stage" || action?.kind === "stageHunk" || action?.kind === "stageChangelist" ||
       action?.kind === "unstage" || action?.kind === "unstageHunk";
     const paths = action?.kind === "stage" || action?.kind === "stageChangelist" ? new Set(action.paths)
@@ -872,7 +901,17 @@
         const updatingFrom = snapshot;
         indexFeedback = done ? { action, group, read, updatingFrom } : null;
         // A failed bulk operation can have written part of the index. Reconcile it as well.
-        await onChanged(true);
+        const fresh = await onIndexChanged();
+        if (closed) {
+          void onChanged("index");
+          return done;
+        }
+        if (fresh !== null) {
+          await tick();
+          await reads.loaded;
+        }
+        if (fresh !== null && reads.snapshot === fresh) backgroundHistory = true;
+        else await onChanged("sync");
         if (snapshot === updatingFrom) {
           confirm.indexUpdate = updatingFrom;
           indexFeedback = null;

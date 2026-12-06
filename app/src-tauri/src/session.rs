@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use oxbow_core::console;
 use oxbow_core::{
@@ -49,6 +50,47 @@ pub(crate) struct Session {
 pub(crate) struct Stops {
     running: Mutex<HashMap<StopScope, Vec<Arc<AtomicBool>>>>,
     paused: AtomicBool,
+    undo_idle: Mutex<UndoIdle>,
+}
+
+const UNDO_IDLE_DELAY: Duration = Duration::from_millis(750);
+
+/// One optional warmup across the app, preempted by foreground repository work.
+#[derive(Default)]
+struct UndoIdle {
+    readers: usize,
+    last_activity: Option<Instant>,
+    warming: Option<Arc<AtomicBool>>,
+}
+
+impl UndoIdle {
+    fn interrupt(&mut self) {
+        self.last_activity = Some(Instant::now());
+        if let Some(cancel) = &self.warming {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+struct ForegroundRead<'a>(&'a Stops);
+
+impl Drop for ForegroundRead<'_> {
+    fn drop(&mut self) {
+        let mut idle = self.0.undo_idle.lock().expect("Undo idle lock");
+        idle.readers -= 1;
+        idle.last_activity = Some(Instant::now());
+    }
+}
+
+struct UndoWarmupRun {
+    stops: Arc<Stops>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for UndoWarmupRun {
+    fn drop(&mut self) {
+        self.stops.undo_idle.lock().expect("Undo idle lock").warming = None;
+    }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -80,6 +122,7 @@ impl Stops {
             return false;
         }
         self.paused.store(true, Ordering::SeqCst);
+        self.undo_idle.lock().expect("Undo idle lock").interrupt();
         true
     }
 
@@ -112,6 +155,7 @@ impl Stops {
         if !live || self.paused.load(Ordering::SeqCst) {
             cancel.store(true, Ordering::Relaxed);
         } else {
+            self.undo_idle.lock().expect("Undo idle lock").interrupt();
             running.entry(scope.clone()).or_default().push(cancel.clone());
         }
         RunStop {
@@ -150,6 +194,30 @@ impl Stops {
         }
         Ok(())
     }
+
+    fn foreground_read(&self) -> ForegroundRead<'_> {
+        let mut idle = self.undo_idle.lock().expect("Undo idle lock");
+        idle.readers += 1;
+        idle.interrupt();
+        ForegroundRead(self)
+    }
+
+    fn try_undo_warmup(self: &Arc<Self>, delay: Duration) -> Option<UndoWarmupRun> {
+        let running = self.running.lock().expect("stops lock");
+        if !running.is_empty() || self.paused.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut idle = self.undo_idle.lock().expect("Undo idle lock");
+        if idle.readers != 0 || idle.warming.is_some() || idle.last_activity.is_some_and(|at| at.elapsed() < delay) {
+            return None;
+        }
+        let cancel = Arc::default();
+        idle.warming = Some(Arc::clone(&cancel));
+        Some(UndoWarmupRun {
+            stops: Arc::clone(self),
+            cancel,
+        })
+    }
 }
 
 impl Drop for RunStop {
@@ -160,6 +228,7 @@ impl Drop for RunStop {
             if list.is_empty() {
                 running.remove(&self.scope);
             }
+            self.stops.undo_idle.lock().expect("Undo idle lock").last_activity = Some(Instant::now());
         }
     }
 }
@@ -177,6 +246,7 @@ pub(crate) struct Slot {
     /// Stop of the fetch running in the background, apart from actions in the sheet.
     pub(crate) fetch_cancel: Arc<AtomicBool>,
     pub(crate) close_cancel: Arc<AtomicBool>,
+    undo_warmup: Option<UndoWarmup>,
     fetch_id: u64,
     /// The commit rows of the last history, for the next reload to reuse.
     pub(crate) history: HistoryCache,
@@ -187,6 +257,8 @@ pub(crate) struct Slot {
     history_kept: u64,
     /// The working tree read with the last history, by number, for the Changes panel's diffs.
     pub(crate) changes: Option<(u64, Arc<WorkingTree>)>,
+    /// The Changes panel can read ahead of a slow or paged History request after an index edit.
+    pub(crate) index_changes: Option<IndexChanges>,
     /// The worktrees and submodules the last history listed, whose folders `folder_states` reads.
     pub(crate) folders: Arc<(Vec<Worktree>, Vec<Submodule>)>,
     /// What those folders had when last read.
@@ -198,6 +270,19 @@ pub(crate) struct Slot {
     files_fetch_id: u64,
     /// Tells the window what changes in its repository outside it; stops when dropped.
     pub(crate) watch: Option<oxbow_core::Watch>,
+}
+
+enum UndoWarmup {
+    Waiting,
+    Running(Arc<AtomicBool>),
+    Done,
+}
+
+pub(crate) struct IndexChanges {
+    pub(crate) snapshot: u64,
+    pub(crate) changes: Arc<WorkingTree>,
+    pub(crate) stamp: String,
+    pub(crate) head: Option<String>,
 }
 
 impl Slot {
@@ -236,6 +321,7 @@ impl Slot {
         self.repo = None;
         self.history = HistoryCache::default();
         self.changes = None;
+        self.index_changes = None;
         self.folders = Arc::default();
         self.folder_cache = FolderCache::default();
         self.commits = CommitCache::default();
@@ -277,9 +363,22 @@ impl Slot {
         true
     }
 
+    pub(crate) fn working_snapshot(&self, snapshot: u64) -> Option<Arc<WorkingTree>> {
+        if let Some(index) = self.index_changes.as_ref().filter(|index| index.snapshot == snapshot) {
+            return Some(index.changes.clone());
+        }
+        self.changes
+            .as_ref()
+            .filter(|(id, _)| *id == snapshot)
+            .map(|(_, tree)| tree.clone())
+    }
+
     /// Stop every read running for this window: its repository changed, or it closed.
     fn cancel_reads(&mut self) {
         self.stop_reads();
+        if let Some(UndoWarmup::Running(cancel)) = self.undo_warmup.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.fetch_cancel.store(true, Ordering::Relaxed);
         self.close_cancel.store(true, Ordering::Relaxed);
     }
@@ -698,6 +797,77 @@ impl RepoRequest {
 }
 
 impl Session {
+    /// Ask for one warmup after the active repository's foreground reads have settled.
+    pub(crate) fn queue_undo_warmup(&self, request: &RepoRequest) {
+        let Some(address) = request.address.clone().filter(|_| cfg!(unix)) else {
+            return;
+        };
+        let queued = self.with_slot(&address, |slot| {
+            let changes = slot
+                .index_changes
+                .as_ref()
+                .map(|index| &index.changes)
+                .or_else(|| slot.changes.as_ref().map(|(_, changes)| changes));
+            if slot.undo_warmup.is_none()
+                && changes.is_some_and(|tree| tree.unstaged.len() >= oxbow_core::oplog::MIN_COLD_EDITS)
+            {
+                slot.undo_warmup = Some(UndoWarmup::Waiting);
+                return true;
+            }
+            false
+        });
+        if queued == Some(true) {
+            let app = request.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let session = app.state::<Session>();
+                while session.warm_undo_when_idle(&address).await {}
+            });
+        }
+    }
+
+    /// True while the selected repository is still waiting for a quiet period.
+    async fn warm_undo_when_idle(&self, address: &Address) -> bool {
+        tokio::time::sleep(UNDO_IDLE_DELAY).await;
+        let (repo, run) = {
+            let mut repositories = self.repositories.lock().expect("session lock");
+            let active = repositories.active(&address.window).as_ref() == Some(address);
+            let Some(slot) = repositories.slots.get_mut(&address.id) else {
+                return false;
+            };
+            if !active {
+                slot.undo_warmup = None;
+                return false;
+            }
+            let Some(repo) = slot.repo.clone() else {
+                return false;
+            };
+            let Some(run) = self.stops.try_undo_warmup(UNDO_IDLE_DELAY) else {
+                return true;
+            };
+            slot.undo_warmup = Some(UndoWarmup::Running(run.cancel.clone()));
+            (repo, run)
+        };
+        let cancel = run.cancel.clone();
+        let _ = logged(
+            Some(at(&repo)),
+            console::EntryKind::Read,
+            "Prepare Undo snapshot",
+            move || repo.warm_undo_index(&cancel),
+        )
+        .await;
+        let interrupted = run.cancel.load(Ordering::Relaxed);
+        drop(run);
+        self.with_slot(address, |slot| {
+            slot.undo_warmup = Some(if interrupted {
+                UndoWarmup::Waiting
+            } else {
+                UndoWarmup::Done
+            });
+        })
+        .is_some()
+            && interrupted
+    }
+
     pub(crate) fn resolve(&self, caller: &str, id: Option<u64>) -> CommandResult<Option<Address>> {
         // Settings may use the focused repository implicitly. An explicit ID is owner-only.
         let owner = if caller == "settings" && id.is_none() {
@@ -1365,6 +1535,8 @@ pub(crate) async fn read<T: Send + 'static>(
     title: &'static str,
     work: impl FnOnce() -> oxbow_core::Result<T> + Send + 'static,
 ) -> CommandResult<T> {
+    let session = request.state::<Session>();
+    let _reading = session.stops.foreground_read();
     let result = logged(Some(dir), console::EntryKind::Read, title, work).await;
     request.ensure_open()?;
     result
@@ -1411,6 +1583,29 @@ pub(crate) fn stop_action(window: RepoRequest, session: State<'_, Session>) {
 mod tests {
     use super::*;
     use oxbow_core::HistoryOptions;
+
+    #[test]
+    fn undo_warmup_yields_to_reads_and_writes_without_waiting_for_it_to_finish() {
+        let stops = Arc::new(Stops::default());
+        let quiet = std::time::Duration::ZERO;
+        let open_diff = stops.foreground_read();
+        assert!(stops.try_undo_warmup(quiet).is_none());
+        drop(open_diff);
+        assert!(stops.try_undo_warmup(std::time::Duration::from_secs(1)).is_none());
+        let warming = stops.try_undo_warmup(quiet).unwrap();
+        let next_diff = stops.foreground_read();
+        assert!(warming.cancel.load(Ordering::Relaxed));
+        assert!(stops.try_undo_warmup(quiet).is_none());
+        drop(next_diff);
+        drop(warming);
+        let warming = stops.try_undo_warmup(quiet).unwrap();
+        let stage = stops.start("main");
+        assert!(warming.cancel.load(Ordering::Relaxed));
+        drop(warming);
+        assert!(stops.try_undo_warmup(quiet).is_none());
+        drop(stage);
+        assert!(stops.try_undo_warmup(quiet).is_some());
+    }
 
     /// A repository with one commit in a folder of its own.
     fn repo(name: &str) -> Repo {

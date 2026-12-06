@@ -130,6 +130,25 @@ export class HistoryLoader {
     return this.#reloads.ask();
   }
 
+  /** After an index write, make the fresh files available without waiting for commit history. */
+  async refreshIndex(): Promise<number | null> {
+    const opened = this.#session.repo;
+    this.#invalidateWorktree();
+    this.#readSince = Date.now();
+    const revision = this.#worktreeRevision;
+    try {
+      const next = await this.scope.api.workingSnapshot();
+      if (!opened || this.#session.repo !== opened || this.#session.loading || !this.history ||
+          revision !== this.#worktreeRevision || next.snapshot < this.history.snapshot) return null;
+      this.history = { ...this.history, ...next };
+      this.#worktreePhase = "ready";
+      return next.snapshot;
+    } catch {
+      // The usual History reload can still reconcile a failed fast read.
+      return null;
+    }
+  }
+
   /** A sync sheet needs the reloaded refs even when an older page delays the reload. */
   async refreshForSync(): Promise<void> {
     const opened = this.#session.repo;
@@ -197,6 +216,11 @@ export class HistoryLoader {
   /** Show `next`, read after `shown`: a part it couldn't read keeps `shown`'s reading, marked
    *  stale, or is not known (see reads.ts). What the other folders have comes after it. */
   #take(next: History, shown: History | null, revision: number) {
+    const current = this.history;
+    if (shown && current && next.snapshot < current.snapshot) {
+      const { snapshot, changes, changesStamp } = current;
+      next = { ...next, snapshot, changes, changesStamp };
+    }
     const settled = settle(carryStates(next, shown), shown, shown ? this.reads : null, Date.now());
     this.history = settled.history;
     this.reads = settled.states;

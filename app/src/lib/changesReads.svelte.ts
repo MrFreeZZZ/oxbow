@@ -24,7 +24,13 @@ interface Ask {
 }
 
 function sameAsk(a: Ask, b: Ask) {
-  return sameShown(a.target, b.target) && a.side === b.side && a.whole === b.whole && a.reading === b.reading && a.settings === b.settings && a.round === b.round && a.paths.length === b.paths.length && a.paths.every((p, i) => p === b.paths[i]);
+  // The main file view reads the same whole-file diff regardless of its changelist.
+  const sameTarget = a.target.kind === "file" && b.target.kind === "file"
+    ? a.target.path === b.target.path
+    : sameShown(a.target, b.target);
+  return sameTarget && a.side === b.side && a.whole === b.whole && a.reading === b.reading &&
+    a.settings === b.settings && a.round === b.round && a.paths.length === b.paths.length &&
+    a.paths.every((p, i) => p === b.paths[i]);
 }
 
 export class ChangesReads {
@@ -48,7 +54,7 @@ export class ChangesReads {
   }
   /** The first page of the latest diff request is ready for actions. */
   get diffReady(): boolean {
-    return this.diffSettled && this.#diffResult?.ready === true;
+    return !(this.sectionOf?.source ?? this).#pendingFiles && this.diffSettled && this.#diffResult?.ready === true;
   }
   /** Where the next page of diffs starts (null once all are loaded), and how many files are still to come. */
   more = $state<number | null>(null);
@@ -57,7 +63,10 @@ export class ChangesReads {
   /** Which reading of the files `tree` is, for diffs of the same one; null for one of its own. */
   #reading = $state<number | null>(null);
   get reading() { return this.#reading; }
+  #pendingFiles = $state.raw<{ tree: WorkingTree; reading: number | null } | null>(null);
+  loaded: Promise<void> = Promise.resolve();
   #load = 0;
+  #countLoad = 0;
   #asked: Ask | null = null;
   #loadingMore = false;
   #listed: (next: WorkingTree) => void;
@@ -81,14 +90,22 @@ export class ChangesReads {
   }
 
   /** Show the files of the reload, `given` as reading `snapshot`, or read them when it has none. */
-  async load(given: WorkingTree | null, snapshot: number) {
+  load(given: WorkingTree | null, snapshot: number, deferCounts = false, filesReady?: (next: WorkingTree) => void) {
+    return this.loaded = this.#loadFiles(given, snapshot, deferCounts, filesReady);
+  }
+
+  async #loadFiles(given: WorkingTree | null, snapshot: number, deferCounts: boolean, filesReady?: (next: WorkingTree) => void) {
     const mine = ++this.#load;
+    this.#pendingFiles = null;
     try {
       const read = given ? snapshot : null;
       // The same reading again, counted here already: its counts stay.
       const kept = given && !given.counted && read === this.#reading && this.tree?.counted ? this.tree : null;
       const next = kept ?? given ?? (await this.api.workingTree());
       if (mine !== this.#load) return;
+      this.#pendingFiles = { tree: next, reading: read };
+      this.loads++;
+      filesReady?.(next);
       let listsError: string | null = null;
       const found = await this.api.changelists(read).catch((err) => ((listsError = String(err)), null));
       if (mine !== this.#load) return;
@@ -98,11 +115,26 @@ export class ChangesReads {
       this.error = listsError;
       this.#listed(next);
       this.snapshot = snapshot;
-      this.loads++;
-      if (!next.counted && read !== null) this.#countLines(read, mine);
+      this.#pendingFiles = null;
+      if (!deferCounts) this.count();
     } catch (err) {
-      if (mine === this.#load) this.error = String(err);
+      if (mine === this.#load) {
+        this.#pendingFiles = null;
+        this.error = String(err);
+      }
     }
+  }
+
+  count() {
+    const read = this.#reading;
+    if (read === null || this.tree?.counted || this.#countLoad === this.#load) return;
+    this.#countLoad = this.#load;
+    void this.#countLines(read, this.#load);
+  }
+
+  acceptsHunk(side: Side, path: string, header: string, check: string) {
+    return this.diffReady && this.diffsOf?.side === side && this.diffs.some(diff =>
+      diff.file.path === path && diff.hunks.some(hunk => hunk.header === header && (hunk.check ?? "") === check));
   }
 
   /** The changed lines of the files of reading `read`, which the history lists before they are
@@ -118,7 +150,10 @@ export class ChangesReads {
   show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, needle: () => string) {
     const source = this.sectionOf?.source ?? this;
     const round = source.loads;
-    const t = source.tree;
+    const early = source.#pendingFiles;
+    // The main file view shows the whole diff. Sections need the current changelist grouping.
+    if (early && target && (this.sectionOf || target.kind !== "file")) return;
+    const t = early?.tree ?? source.tree;
     const g = grouped;
     if (!t || !target) {
       this.#start(null);
@@ -141,9 +176,14 @@ export class ChangesReads {
     const paths = pool
       .filter((f) => (target.kind === "file" ? f.path === target.path : chosen ? chosen.has(f.path) : !n || f.path.toLowerCase().includes(n) || !!f.oldPath?.toLowerCase().includes(n)))
       .map((f) => f.path);
-    const ask: Ask = { side: target.side, paths, whole: wholeFile, reading: source.reading, settings, round, target };
-    // The counts of the same reading came in: the diffs shown or on their way are still the ones asked for.
-    if (this.#asked && sameAsk(this.#asked, ask)) return;
+    const ask: Ask = { side: target.side, paths, whole: wholeFile, reading: early ? early.reading : source.reading, settings, round, target };
+    if (this.#asked && sameAsk(this.#asked, ask)) {
+      if (!sameShown(this.#asked.target, target)) {
+        this.#asked.target = target;
+        if (this.#diffResult?.ready) this.diffsOf = target;
+      }
+      return;
+    }
     this.#start(ask);
   }
 
@@ -214,6 +254,7 @@ export class ChangesReads {
   /** The panel closes: its reads stop, their answers would go nowhere. */
   stop() {
     this.#load++;
+    this.#pendingFiles = null;
     this.#start(null);
     this.api.stopReads(this.sectionOf ? [this.sectionOf.lane] : Object.values(LANES)).catch(() => {});
   }

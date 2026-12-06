@@ -350,7 +350,11 @@ const firstPage = {
   operation: null, bisect: null, problems: [],
 } as History & { remote: string };
 
-function historyLoader(history: (limit: number) => Promise<typeof firstPage>, reloaded = (_next: typeof firstPage) => {}) {
+function historyLoader(
+  history: (limit: number) => Promise<typeof firstPage>,
+  reloaded = (_next: typeof firstPage) => {},
+  workingSnapshot?: () => Promise<Pick<History, "snapshot" | "changes" | "changesStamp">>,
+) {
   const source = fs.readFileSync(new URL("../src/lib/historyLoad.svelte.ts", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace(/export /g, "");
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
@@ -358,7 +362,7 @@ function historyLoader(history: (limit: number) => Promise<typeof firstPage>, re
     Reloads,
     $state: (value: unknown) => value,
     $derived: (value: unknown) => value,
-    api: { history },
+    api: { history, workingSnapshot },
     confirm: {},
     withRows: (history: unknown) => history,
     carryStates: (history: unknown) => history,
@@ -377,6 +381,25 @@ function historyLoader(history: (limit: number) => Promise<typeof firstPage>, re
   loader.opened(firstPage);
   return { loader, session };
 }
+
+test("an index refresh reaches Changes before an older History page and survives its late reply", async () => {
+  const page = Promise.withResolvers<typeof firstPage>();
+  const reads: number[] = [];
+  const fresh = { snapshot: 2, changesStamp: "new-index", changes: { ...firstPage.changes!, counted: false } };
+  const { loader } = historyLoader(limit => { reads.push(limit); return page.promise; }, undefined, async () => fresh);
+  loader.opened({ ...firstPage, snapshot: 1 });
+  const paging = loader.loadOlder();
+  assert.deepEqual(reads, [4000]);
+  assert.equal(await loader.refreshIndex(), 2);
+  assert.deepEqual(loader.history?.changes, fresh.changes);
+  assert.equal(loader.paging, "more");
+  assert.deepEqual(reads, [4000]);
+  page.resolve({ ...firstPage, snapshot: 1, loaded: 4000, changesStamp: "old-index" });
+  await paging;
+  assert.equal(loader.history?.loaded, 4000);
+  assert.equal(loader.history?.snapshot, 2);
+  assert.equal(loader.history?.changesStamp, "new-index");
+});
 
 test("a failed older page preserves the worktree phase and a failed reload marks it failed", async () => {
   const { loader, session } = historyLoader(async () => { throw new Error("History unavailable"); });

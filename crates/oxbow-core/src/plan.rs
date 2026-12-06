@@ -91,7 +91,7 @@ impl Repo {
             Action::Unstage { paths: p } => {
                 if self.head()?.commit.is_some() {
                     // A rename is a deletion of the old path too: unstage both halves.
-                    let tree = self.working_tree()?;
+                    let tree = self.working_files()?;
                     let mut p = p.clone();
                     for file in &tree.staged {
                         if let Some(old) = file.old_path.as_ref().filter(|_| p.contains(&file.path))
@@ -111,7 +111,7 @@ impl Repo {
                 }
             }
             Action::Discard { paths: p } => {
-                let tree = self.working_tree()?;
+                let tree = self.working_files()?;
                 let untracked: Vec<String> = p
                     .iter()
                     .filter(|path| {
