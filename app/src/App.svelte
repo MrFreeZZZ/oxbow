@@ -882,7 +882,10 @@
   // Searching the history: the search runs again when the query, its filters or the commits change.
   const searching = $derived(!!history && view === "history" && !showConflicts && search.active);
   const changesPhase = $derived(loader.changesPhase);
-  const showCleanWorktree = $derived(view === "history" && changesPhase === "ready" && !!history && confirmedClean(history, reads));
+  const checkouts = new SvelteSet<{ repo: RepoSummary }>();
+  // Keep the clean status in the layout while refreshing so a wrapped header doesn't move the graph.
+  const cleanWorktree = $derived(view === "history" && changesPhase !== "failed" && !!history && confirmedClean(history, reads));
+  const showCleanWorktree = $derived(changesPhase === "ready" || [...checkouts].some((checkout) => checkout.repo === repo));
   const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
   /** Matching commits further down than the loaded history, newest first. */
@@ -988,9 +991,17 @@
     const before = history?.head;
     const opBefore = history?.operation ?? null;
     if (!alive) return false;
-    const ok = await confirm.run(request);
-    if (!alive) return ok;
-    await refresh();
+    const checkout = request.action?.kind === "switch" && repo ? { repo } : null;
+    if (checkout) checkouts.add(checkout);
+    let ok: boolean;
+    try {
+      ok = await confirm.run(request);
+      if (!alive) return ok;
+      // The confirmed status stays until checkout's refresh, even if it is waiting for a page.
+      await (checkout ? loader.refreshForSync() : refresh());
+    } finally {
+      if (checkout) checkouts.delete(checkout);
+    }
     if (!alive) return ok;
     if (ok && request.action?.kind === "fetchTags") checkRemoteTags();
     // A stash made or put back is the newest, and the Stashes screen shows it.
@@ -2052,14 +2063,14 @@
 
   /** Picking a commit from the sidebar goes back to History, which mounts the graph again.
    *  `missing` says why History can't show it, when no branch or tag reaches it. */
-  function pick(id: string, missing?: string) {
+  function pick(id: string, missing?: string, openFileList = true) {
     const before = selected;
     if (id !== WORKTREE_ID) commitOnClean = false;
     const clean = id === WORKTREE_ID && commitOnClean;
     if (!clean && id !== selected && view === "history" && !showConflicts) navigation.jumping = list?.position() ?? navigation.scroll;
     if (!clean) unhide(id);
     if (id !== selected) historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
-    if (!clean) openFiles.add(id);
+    if (!clean && openFileList) openFiles.add(id);
     selected = id;
     second = null;
     submoduleSel = null;
@@ -2357,9 +2368,9 @@
       <div class="side-catcher" onclick={() => (sideShown = false)}></div>
     {/if}
     <Sidebar bind:this={sidebar} {repo} {history} {reads} {changesPhase} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
-      onPick={(id, missing, keepSidebarOpen) => {
+      onPick={(id, missing, { keepSidebarOpen, openFileList } = {}) => {
         if (!keepSidebarOpen) sideShown = false;
-        pick(id, missing);
+        pick(id, missing, openFileList);
         if (!expanded && (!narrow || !keepSidebarOpen)) requestAnimationFrame(() => list?.focus());
       }}
       {run}
@@ -2727,8 +2738,9 @@
           {/snippet}
           <div class="graph-header" style:--graph-left={`${GRAPH_FIRST_LANE_X}px`}>
             <div class="graph-top">
-              {#if showCleanWorktree}
-                <div class="history-clean" style:color={lane(headColor)}>
+              {#if cleanWorktree}
+                <div class="history-clean" style:color={lane(headColor)} style:visibility={showCleanWorktree ? undefined : "hidden"}
+                  aria-busy={changesPhase === "loading"}>
                   <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
                   <span>No uncommitted changes</span>
                 </div>
@@ -2761,7 +2773,7 @@
                 {#if detailsChrome.detailsHidden}{@render panelActions()}{/if}
               </div>
             </div>
-            {#if showCleanWorktree}{@render graphContext()}{/if}
+            {#if cleanWorktree}{@render graphContext()}{/if}
             {#if history.truncated && !found?.only}<span class="graph-note" title="Latest {history.loaded.toLocaleString()} commits · older ones load as you scroll">Latest {history.loaded.toLocaleString()} commits · scroll for older</span>{/if}
           </div>
           {#snippet inlineFiles(row: HistoryRow, viewport: HistoryFilesViewport)}

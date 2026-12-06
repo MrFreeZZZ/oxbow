@@ -1583,10 +1583,65 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "history and its clean status stay in place during branch checkout",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/branch-history-layout`, 3);
+      git(dir, "branch", "topic");
+      const app = await ctx.start(dir);
+      // Keep checkout in progress long enough for a frame to show the pending status.
+      const hook = path.join(dir, ".git", "hooks", "post-checkout");
+      write(dir, ".git/hooks/post-checkout", "#!/bin/sh\nsleep 0.18\n");
+      fs.chmodSync(hook, 0o755);
+      await app.js(async (page) => {
+        await page.click("Current Branch Only");
+        const header = document.querySelector(".graph-header");
+        const graph = document.querySelector(".history .viewport");
+        const head = (branch) => document.querySelector(`.local-branch[data-ref="${branch}"] .head`)?.textContent === "HEAD";
+        await page.until(() => header.querySelector(":scope > .graph-context"), "the filter context below the clean status");
+        for (const [via, branch] of [["picker", "topic"], ["sidebar", "main"]]) {
+          if (via === "sidebar" && page.button("Show sidebar")) await page.click("Show sidebar");
+          await page.until(() => page.all(".history-clean").length, "confirmed clean status");
+          await page.paint();
+          const top = graph.getBoundingClientRect().top;
+          let shift = 0;
+          let hidden = false;
+          let frame;
+          function sample() {
+            shift = Math.max(shift, Math.abs(graph.getBoundingClientRect().top - top));
+            hidden ||= !page.all(".history-clean").length;
+            frame = requestAnimationFrame(sample);
+          }
+          sample();
+          try {
+            if (via === "picker") {
+              document.querySelector('button[title="Check out a branch"]').click();
+              (await page.until(() => page.all('[role="menuitemradio"]', branch)[0], branch)).click();
+            } else {
+              const row = document.querySelector(`.local-branch[data-ref="${branch}"]`);
+              for (const [type, detail] of [["click", 1], ["click", 2], ["dblclick", 2]]) {
+                row.dispatchEvent(new MouseEvent(type, { bubbles: true, detail }));
+              }
+            }
+            await page.until(() => head(branch) && page.all(".history-clean").length, `${branch} checked out`);
+            await page.paint();
+            if (shift > 1) throw new Error(`The ${via} moved History by ${shift}px during checkout`);
+            if (hidden) throw new Error(`The clean status disappeared during checkout via the ${via}`);
+          } finally {
+            cancelAnimationFrame(frame);
+          }
+        }
+      });
+    },
+  },
+  {
     name: "double click a local branch to check it out",
     async run(ctx) {
       const { main } = withWorktree(`${ctx.dir}/branches`);
-      git(main, "branch", "topic");
+      git(main, "switch", "-c", "topic");
+      write(main, "topic.txt", "a change on topic\n");
+      git(main, "add", "topic.txt");
+      git(main, "commit", "-m", "Topic tip");
+      git(main, "switch", "main");
       const missing = ["missing", "another-missing"];
       for (const branch of missing) {
         const folder = `${main}-${branch}`;
@@ -1604,14 +1659,23 @@ export const SCENARIOS = [
         await page.click("Show sidebar");
         await page.until(() => getComputedStyle(document.querySelector('nav[aria-label="Sidebar"]')).transform === "none", "the sidebar to slide in");
       });
-      await app.tap(branchName, "topic");
       await app.js(async (page) => {
-        await page.until(() => page.all('.local-branch[data-ref="topic"].branch-selected').length, "the topic commit selected in History");
+        const branch = await page.until(() => page.all('.local-branch[data-ref="topic"]')[0], "the topic branch");
+        branch.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+        await Promise.resolve();
+        const [tip] = page.all('[aria-label="Commits"] [role=treeitem][aria-selected=true]', "Topic tip");
+        if (!branch.classList.contains("branch-selected") || tip?.getAttribute("aria-expanded") !== "false") {
+          throw new Error("Single click should select the topic tip immediately and leave its files collapsed");
+        }
         if (!document.querySelector(".window.narrow.side-shown")) throw new Error("Single click closed the sidebar");
       });
       assert.equal(git(main, "branch", "--show-current"), "main", "single click keeps HEAD");
       await app.doubleTap(branchName, "topic");
-      await app.js((page) => page.until(() => page.all('.local-branch[data-ref="topic"] .head', "HEAD").length, "HEAD to move to topic"));
+      await app.js(async (page) => {
+        await page.until(() => page.all('.local-branch[data-ref="topic"] .head', "HEAD").length, "HEAD to move to topic");
+        const [tip] = page.all('[aria-label="Commits"] [role=treeitem][aria-selected=true]', "Topic tip");
+        if (tip?.getAttribute("aria-expanded") !== "false") throw new Error("Double click should leave the topic tip selected with its files collapsed");
+      });
 
       await app.js(async (page) => {
         await window.__TAURI_INTERNALS__.invoke("set_setting", { key: "oxbow.confirm.enabled", value: false });
