@@ -8,6 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BRANCH_PALETTES, branchPaletteById, branchVariables, type BranchPaletteId } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
+import { NO_BRANCH_COLOR } from "./format";
 import {
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagSettingProblem,
   type RepositoryTabTagId, type TabTagKey, type TabTagStyle,
@@ -551,7 +552,9 @@ export function followLook() {
   };
   const applyBranchPalette = () => {
     const look = currentLook();
-    for (const [name, value] of Object.entries(branchVariables(branchPaletteById(pick("oxbow.branchPalette")), look))) {
+    const detachedColor = getComputedStyle(root).getPropertyValue(`--lane-${NO_BRANCH_COLOR}`).trim();
+    const palette = branchPaletteById(pick("oxbow.branchPalette"));
+    for (const [name, value] of Object.entries(branchVariables(palette, look, detachedColor))) {
       if (value) root.style.setProperty(name, value);
       else root.style.removeProperty(name);
     }

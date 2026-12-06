@@ -6,6 +6,8 @@
 // lives in app.css. Stash (10) and no-branch (11) grays are the same in every palette, also in
 // app.css.
 
+import { NO_BRANCH_COLOR } from "./format.ts";
+
 export type BranchPaletteId =
   | "mineral" | "paper" | "signal" | "winter" | "oxbow"
   | "violet"
@@ -253,20 +255,42 @@ export const branchPaletteById = (id: string): BranchPalette => BRANCH_PALETTES.
 
 /** In the dark the graph keeps only a trace of the palette's paper: mostly the neutral gray of the
  *  window, so the graph and the details beside it don't read as two temperatures. */
-const darkPaper = (bg: string) => `color-mix(in srgb, ${bg} 30%, #222225)`;
+const darkPaperBase = "#222225";
+const paperShare = 0.3;
+const darkPaper = (bg: string) => `color-mix(in srgb, ${bg} ${paperShare * 100}%, ${darkPaperBase})`;
 
-/** CSS variables for a palette in a look. Oxbow's are app.css's own, so it sets none and the
- *  others' are removed (`null`). */
-export function branchVariables(palette: BranchPalette, look: "light" | "dark"): Record<string, string | null> {
-  const vars: Record<string, string | null> = { "--graph-bg": null };
-  for (let i = 0; i < 8; i++) {
-    vars[`--lane-${i}`] = null;
-    vars[`--plate-${i}`] = null;
-  }
-  if (palette.id === "oxbow") return vars;
+const rgb = (hex: string) => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255);
+function luminance(channels: number[]): number {
+  const [red, green, blue] = channels.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  return red * 0.2126 + green * 0.7152 + blue * 0.0722;
+}
+const contrast = (one: number, other: number) => (Math.max(one, other) + 0.05) / (Math.min(one, other) + 0.05);
+const minTextContrast = 4.5;
+const graphite = "#202124";
+const graphiteLuminance = luminance(rgb(graphite));
+
+/** CSS variables for a palette in a look. Oxbow leaves the graph and lane defaults in app.css. */
+export function branchVariables(palette: BranchPalette, look: "light" | "dark", detachedColor: string): Record<string, string | null> {
   const { bg, lines, plates } = palette[look];
-  vars["--graph-bg"] = look === "dark" ? darkPaper(bg) : bg;
-  lines.forEach((color, i) => (vars[`--lane-${i}`] = color));
-  plates.forEach((color, i) => (vars[`--plate-${i}`] = color));
+  const useDefault = palette.id === "oxbow";
+  const vars: Record<string, string | null> = { "--graph-bg": useDefault ? null : look === "dark" ? darkPaper(bg) : bg };
+  const base = rgb(darkPaperBase);
+  const paper = rgb(bg);
+  const graph = luminance(look === "dark" ? paper.map((channel, i) => channel * paperShare + base[i] * (1 - paperShare)) : paper);
+
+  // Keep the marker color intact even over a photo or a low-contrast graph surface.
+  const statusBackground = (color: string, index: number) => {
+    const ink = luminance(rgb(color));
+    const solid = contrast(ink, graphiteLuminance) >= minTextContrast ? graphite
+      : contrast(ink, 1) >= minTextContrast ? "#ffffff" : "#000000";
+    vars[`--history-clean-solid-${index}`] = solid;
+    vars[`--history-clean-bg-${index}`] = contrast(ink, graph) >= minTextContrast ? "transparent" : solid;
+  };
+  for (let i = 0; i < 8; i++) {
+    vars[`--lane-${i}`] = useDefault ? null : lines[i];
+    vars[`--plate-${i}`] = useDefault ? null : plates[i];
+    statusBackground(lines[i], i);
+  }
+  statusBackground(detachedColor, NO_BRANCH_COLOR);
   return vars;
 }
