@@ -916,6 +916,120 @@ export const SCENARIOS = [
       });
     },
   },
+  ...[true, false].map((tabs) => ({
+    name: `history search stays centered between the editor and Fetch when switching branches ${tabs ? "with" : "without"} tabs`,
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/search-toolbar-demo-repository`, 1);
+      const long = "feature/keep-history-search-in-one-place-when-switching-branches";
+      const unpublished = "feature/unpublished";
+      const origin = path.join(ctx.dir, "origin.git");
+      git(dir, "init", "--bare", origin);
+      git(dir, "remote", "add", "origin", origin);
+      git(dir, "branch", long);
+      git(dir, "push", "-u", "origin", "main", long);
+      if (!tabs) {
+        git(dir, "branch", unpublished);
+        git(dir, "switch", "-c", "incoming");
+        git(dir, "commit", "--allow-empty", "-m", "Incoming commit");
+        git(dir, "push", "origin", "incoming:diverged");
+        git(dir, "switch", "-c", "diverged", "main");
+        git(dir, "commit", "--allow-empty", "-m", "Outgoing commit");
+        git(dir, "branch", "--set-upstream-to", "origin/diverged");
+        git(dir, "switch", "main");
+        write(dir, "draft.txt", "working copy edit\n");
+      }
+      write(ctx.config, "settings.json", JSON.stringify({
+        "oxbow.windows.showOpenInEditor": true, "oxbow.windows.repositoryTabs": tabs,
+      }));
+      const app = await ctx.start(dir);
+      await app.js(async (page, { long, tabs, unpublished }) => {
+        const editor = await page.until(() => document.querySelector('header button[aria-label="Open Repository in Editor"]'),
+          "the editor button");
+        const toolbar = editor.closest("header");
+        const fetch = await page.until(() => toolbar.querySelector(".fetch"), "Fetch");
+        const picker = toolbar.querySelector('.branch button[aria-haspopup="menu"]');
+        const search = toolbar.querySelector('input[aria-label="Search history"]').closest(".search-control");
+        const midpoint = (element) => {
+          const box = element.getBoundingClientRect();
+          return box.left + box.width / 2;
+        };
+        const sample = () => {
+          const field = search.getBoundingClientRect();
+          if (field.width < 200 || picker.getBoundingClientRect().right > field.left)
+            throw new Error(`The branch picker squeezed Search History at ${innerWidth}px`);
+          return { search: midpoint(search), target: (midpoint(editor) + midpoint(fetch)) / 2 };
+        };
+        for (const [width, name] of [[1440, long], [900, "main"]]) {
+          await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
+            label: "main", value: { Logical: { width, height: 860 } },
+          });
+          await page.until(() => Math.abs(innerWidth - width) <= 1, `the ${width}px toolbar`);
+          await page.paint();
+          await page.until(() => [toolbar, toolbar.parentElement].every((el) =>
+            !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")),
+          "the toolbar transition to finish");
+          const before = sample();
+          picker.click();
+          const branch = await page.until(() => page.all('[aria-label="Check out branch"] [role="menuitemradio"]', name)[0], name);
+          if (branch.closest("[role=menu]").getBoundingClientRect().top < search.getBoundingClientRect().bottom)
+            throw new Error(`At ${width}px, the branch menu overlaps Search History`);
+          branch.click();
+          await page.until(() => picker.textContent.trim() === name, `${name} checked out`);
+          await page.paint();
+          const after = sample();
+          if (Math.abs(after.search - before.search) > 1)
+            throw new Error(`At ${width}px, the branch name shifted Search History from ${before.search} to ${after.search}`);
+          for (const { search, target } of [before, after]) {
+            if ((tabs || width === 1440) && Math.abs(search - target) > 1)
+              throw new Error(`At ${width}px, Search History was centered at ${search} instead of ${target}`);
+          }
+        }
+        if (!tabs) {
+          const more = toolbar.querySelector('button[aria-label="More"]');
+          for (const [name, action] of [[unpublished, "Publish branch"], ["diverged", "Push 1 commits"]]) {
+            picker.click();
+            const branch = await page.until(() => page.all('[aria-label="Check out branch"] [role="menuitemradio"]', name)[0], name);
+            branch.click();
+            await page.until(() => picker.textContent.trim() === name && toolbar.querySelector(`[aria-label="${action}"]`),
+              `${name} checked out`);
+            await page.paint();
+            const { left, right, top, height } = more.getBoundingClientRect();
+            if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
+              throw new Error(`More is clipped in the ${innerWidth}px toolbar on ${name} (right edge ${right})`);
+            sample();
+            more.click();
+            await page.until(() => page.all('[role="menuitem"]', "Settings…").length, "Settings in More");
+            more.click();
+          }
+        }
+      }, { long, tabs, unpublished });
+    },
+  })),
+  {
+    name: "history search leaves More accessible without tabs or a remote",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/search-toolbar-local-repository`, 1);
+      write(ctx.config, "settings.json", JSON.stringify({
+        "oxbow.windows.showOpenInEditor": true, "oxbow.windows.repositoryTabs": false,
+      }));
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
+          label: "main", value: { Logical: { width: 900, height: 860 } },
+        });
+        const more = await page.until(() => document.querySelector('header button[aria-label="More"]'), "More");
+        const toolbar = more.closest("header");
+        await page.until(() => innerWidth === 900 && [toolbar, toolbar.parentElement].every((el) =>
+          !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")), "the compact toolbar");
+        const { left, right, top, height } = more.getBoundingClientRect();
+        if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
+          throw new Error(`More is clipped in the local repository (right edge ${right})`);
+        more.click();
+        await page.until(() => page.all('[role="menuitem"]', "Publish to GitHub…").length &&
+          page.all('[role="menuitem"]', "Settings…").length, "Publish to GitHub and Settings in More");
+      });
+    },
+  },
   {
     name: "only matches keeps access to the selected commit and working files",
     async run(ctx) {
