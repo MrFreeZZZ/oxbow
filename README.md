@@ -8,13 +8,13 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/code-dark.png">
-    <img src="docs/images/code-light.png" alt="Your code is half the story. Oxbow tells the other half: commits, branches, history.">
+    <img src="docs/images/code-light.png" width="640" alt="Your code is half the story. Oxbow tells the other half: commits, branches, history.">
   </picture>
 </p>
 
 <p align="center">
   A fast, modern desktop Git client.<br>
-  History stays clear, a commit can be as small as the lines you choose, and a risky step shows its command before it runs.
+  Open changed files right in the commit graph, stage the lines you want, and see the Git command before a risky operation runs.
 </p>
 
 <p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> for macOS, Linux and Windows</p>
@@ -22,22 +22,30 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.png">
-    <img src="docs/images/history-light.png" width="100%" alt="Oxbow History with the Payments project expanded, the Web project collapsed, and a commit diff with the file list hidden">
+    <img src="docs/images/history-light.png" width="100%" alt="Oxbow History with a commit’s changed files grouped into folders beneath the commit and the selected file’s diff on the right">
   </picture>
 </p>
 
-<p align="center"><sub>Follow the commit graph and inspect a diff in History. Click a project label to expand or collapse its repository tabs.</sub></p>
+<p align="center"><sub>Open a commit’s file tree right in History. Click a file to see its diff beside the graph.</sub></p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/summer-dark.png">
-    <img src="docs/images/summer-light.png" width="100%" alt="Oxbow Uncommitted changes with the commit form, a full-width diff, and two projects expanded over the Summer background">
+    <img src="docs/images/summer-light.png" width="100%" alt="Oxbow Uncommitted changes with unstaged, untracked and staged file lists beside the commit form and diffs over the Summer background">
   </picture>
 </p>
 
-<p align="center"><sub>Review staged changes and write a commit message in the same view. The Summer background is available in Settings → Appearance.</sub></p>
+<p align="center"><sub>Keep the working copy’s file list open while you review diffs and write your commit message. The Summer background is available in Settings → Appearance.</sub></p>
 
-Oxbow brings the commit graph, diffs, code review and recovery into one window. It reads commits and diffs in the app to keep large histories responsive. Git operations use your system Git, SSH and credentials, with hooks governed by Oxbow’s trust and hook settings.
+Oxbow brings the commit graph, diffs, code review and recovery into one window. It reads commits and diffs in the app to keep large histories responsive. Fetch, push and rebase use your system Git, SSH and credentials. Oxbow’s trust and hook settings govern when repository hooks can run.
+
+## Browse changed files right in History
+
+Click a commit or **Uncommitted changes** to see its files right beneath it in the graph. Keep several lists open and jump from a file in one commit to a file in another with a click. The diff follows your selection, and the commit title stays in view as you scroll through its files.
+
+In **File List View**, choose **View as List** to scan filenames or **View as Tree** to browse collapsible folders. Use **Filter files** to narrow a long list by filename or path. File icons, change badges and line counts let you see what changed at a glance.
+
+Stage or unstage files from their rows in **Uncommitted changes**. Use **Hide Diff** to give the graph and its file lists the whole width, or **Hide Graph** to focus on the diff. **Collapse All File Lists** folds every open list and keeps the selected diff in view.
 
 ## What you can do
 
@@ -53,9 +61,9 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 
 The **Branches** sidebar shows how far local branches are ahead of or behind their upstreams. Double-click a local branch to check it out.
 
-**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the working folder. Oxbow checks staged lines for secrets by default and runs the repository’s configured commit checks. View diffs side by side or in one column, see line endings when available, and copy selected code in one click. Hide the file list or the diff from the panel header. Oxbow remembers the layout across tabs and restarts.
+**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the working folder. Oxbow checks staged lines for secrets by default and runs the repository’s configured commit checks. View diffs side by side or in one column, see line endings when available, and copy selected code in one click. Oxbow remembers the History layout across tabs and restarts.
 
-In **Uncommitted changes**, open the commit form with **Commit…** or its default shortcut, Command+Shift+Enter on macOS and Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes** from **What to commit**. With the file list hidden, review and stage changes by section in the full-width diff. Expand unchanged lines and fold them again with **Hide Unchanged**.
+In **Uncommitted changes**, open the commit form with **Commit…** or its default shortcut, Command+Shift+Enter on macOS and Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes** from **What to commit**. In the full-width diff, review and stage changes by section. Expand unchanged lines and fold them again with **Hide Unchanged**.
 
 **Step back.** A confirmation for a risky action explains the effect and shows the exact Git command. The Console and Activity show what ran. The Operation Log records supported local actions and can undo them, including commits, rebases, merges, deleted branches, dropped stashes, hard resets and discards. Lost commits and the other ways back are described below.
 
@@ -197,9 +205,9 @@ scripts/check.sh all  # formatting, lint, type, unit and distribution checks
 - `app/src/` — Svelte 5 and TypeScript interface
 - `app/tests/` and `app/e2e/` — frontend unit tests and application acceptance scenarios
 
-History and diffs use [gitoxide](https://github.com/GitoxideLabs/gitoxide); repository changes
-run the system Git CLI. Personal commands run only when invoked and show live output in a
-resizable native window that remembers its size and position.
+History and diffs use [gitoxide](https://github.com/GitoxideLabs/gitoxide). Oxbow uses the system
+Git CLI for operations such as commit, merge and rebase. Personal commands run only when invoked
+and show live output in a resizable native window that remembers its size and position.
 
 Third-party credits are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
