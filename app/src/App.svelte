@@ -2082,7 +2082,6 @@
     if (isTab) {
       const inline = content?.querySelector(".inline-files.active");
       const inlineEntry = inline?.querySelector<HTMLElement>('input[aria-label="Filter files"]') ??
-        inline?.querySelector<HTMLElement>('button[aria-label="New Changelist…"]') ??
         inline?.querySelector<HTMLElement>("button.folder-name, button.diff-list-file");
       if (!event.shiftKey && target.matches('[role="tree"][aria-label="Commits"]') && inlineEntry) {
         event.preventDefault();

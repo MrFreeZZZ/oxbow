@@ -1,7 +1,6 @@
 import type { HistoryFileSelection } from "./backStack";
 
 export const HISTORY_FILE_ROW = 24;
-export const HISTORY_FILE_FILTER_MIN = 5;
 export type HistoryFileRow = { key: string };
 export type HistoryFilesViewport = {
   node: HTMLDivElement | undefined;

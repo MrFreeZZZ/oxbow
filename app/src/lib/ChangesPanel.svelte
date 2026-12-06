@@ -41,7 +41,7 @@
   import { draftFor, saveDraft } from "./commitDrafts.svelte";
   import { ChangesReads } from "./changesReads.svelte";
   import type { HistoryFileSelection } from "./backStack";
-  import { HISTORY_FILE_FILTER_MIN, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
+  import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
   import { listView } from "./listView.svelte";
 
   const scope = useRepoScope();
@@ -276,11 +276,9 @@
    *  not track yet; those in a changelist are listed in it. */
   const tracked = $derived(grouped.tracked);
   const untracked = $derived(grouped.untracked);
-  const fileCount = $derived(new Set([...conflicted, ...unstaged, ...staged].map((f) => f.path)).size);
-  const showFileFilter = $derived(fileCount >= HISTORY_FILE_FILTER_MIN);
   /** Only files whose path has this text are listed, and their diffs shown with every file of a side. */
   let filter = $state("");
-  const needle = $derived(showFileFilter ? filter.trim().toLowerCase() : "");
+  const needle = $derived(filter.trim().toLowerCase());
   const matchesPath = (file: FileChange, search: string) => file.path.toLowerCase().includes(search) || !!file.oldPath?.toLowerCase().includes(search);
   const matches = (file: FileChange) => !needle || matchesPath(file, needle);
   let shut = $state<Record<string, boolean>>({});
@@ -294,6 +292,7 @@
   const unstagedByPath = $derived(new Map(unstaged.map((f) => [f.path, f])));
   /** Unstaged files in a changelist. */
   const listedCount = $derived(new Set(grouped.lists.flatMap((g) => g.files.map((f) => f.path))).size);
+  const fileCount = $derived(new Set([...conflicted, ...unstaged, ...staged].map((f) => f.path)).size);
   const summaryCounts = $derived({
     files: fileCount,
     staged: staged.length,
@@ -322,11 +321,10 @@
   /** Each changelist with its files, and those of them the filter lets through. */
   const shownLists = $derived(grouped.lists.map((g) => ({ ...g, shown: g.files.filter(matches) })));
   /** The filter the diffs of a whole side follow, a moment after typing stops. */
-  let debouncedNeedle = $state("");
-  const diffNeedle = $derived(showFileFilter ? debouncedNeedle : "");
+  let diffNeedle = $state("");
   $effect(() => {
     const next = needle;
-    const timer = setTimeout(() => (debouncedNeedle = next), 200);
+    const timer = setTimeout(() => (diffNeedle = next), 200);
     return () => clearTimeout(timer);
   });
   const filteredSections = $derived(diffNeedle
@@ -1509,9 +1507,7 @@
       data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
       <div class="tools">
-        {#if showFileFilter}
-          <div class="filter"><FileFilter bind:value={filter} {color} /></div>
-        {/if}
+        <div class="filter"><FileFilter bind:value={filter} {color} /></div>
         <button class="button icon-only small" onclick={() => newList()} aria-label="New Changelist…" title="New Changelist: a named group of unstaged changes, committed on its own">
           <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 4h7M2.5 8h7M2.5 12h4.5M12 9.5v5M9.5 12h5" /></svg>
         </button>
@@ -1970,7 +1966,6 @@
   .tools {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
     gap: 8px;
     padding: var(--space-3) var(--space-3) var(--space-1);
     flex-shrink: 0;
