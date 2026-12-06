@@ -639,7 +639,7 @@ export const SCENARIOS = [
         const worktree = "Uncommitted changes";
         const path = "app/src/lib/alpha.ts";
         const file = () => block(commit)?.querySelector(`button.diff-list-file[title="${path}"]`);
-        const modeButton = () => document.querySelector('.history .columns button[aria-label="File list view"]');
+        const modeButton = () => document.querySelector('.history .graph-tools button[aria-label="File list view"]');
         const chooseMode = async (name) => {
           (await page.until(modeButton, "the graph's file list menu")).click();
           await page.click(`View as ${name}`);
@@ -748,6 +748,40 @@ export const SCENARIOS = [
       });
       assert.equal(git(dir, "diff", "--cached", "--name-only"), "README.md");
       assert.match(git(dir, "diff"), /unstaged edit/);
+    },
+  },
+  {
+    name: "history renders the lower file list when an upper commit collapses",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/collapse-history-files`, 12);
+      for (let i = 0; i < 100; i++) write(dir, `src/new-${i}.txt`, "New file\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Upper commit");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const commit = (title) => page.all('[aria-label="Commits"] [role=treeitem]', title)[0];
+        const lower = () => document.querySelector('.history [aria-label="Files in Commit 9"]');
+        const lowerFile = () => lower()?.querySelector("[data-history-file-key]");
+        const viewport = document.querySelector(".history .viewport");
+        const isBelowViewport = () => lower()?.getBoundingClientRect().top > viewport.getBoundingClientRect().bottom;
+        const upper = commit("Upper commit");
+
+        commit("Commit 9").click();
+        await page.until(lowerFile, "lower commit file");
+        upper.click();
+        await page.until(() => upper.getAttribute("aria-expanded") === "true" &&
+          isBelowViewport(), "upper list pushes the lower files out of view");
+        viewport.scrollTop = 1;
+        await page.until(() => !lowerFile(), "lower files virtualized");
+        viewport.scrollTop = 0;
+        await page.paint();
+        const top = viewport.scrollTop;
+        upper.click();
+        await page.until(() => upper.getAttribute("aria-expanded") === "false" &&
+          lower() && !isBelowViewport(), "lower list back in view");
+        await page.until(lowerFile, "lower commit file rendered without scrolling");
+        if (viewport.scrollTop !== top) throw new Error("Collapsing the upper commit scrolled History");
+      });
     },
   },
   {
