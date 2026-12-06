@@ -31,7 +31,7 @@
   import type { HistoryFileSelection } from "./backStack";
   import HistoryIcon from "./HistoryIcon.svelte";
   import HistoryFileRows from "./HistoryFileRows.svelte";
-  import { HISTORY_FILE_ROW, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
+  import { HISTORY_FILE_FILTER_MIN, HISTORY_FILE_ROW, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
   import { pressed } from "./shortcuts";
 
   const scope = useRepoScope();
@@ -412,7 +412,7 @@
 
   /** Filter the list, or the full-width diff when the list is hidden. */
   let filter = $state("");
-  const showFileFilter = $derived(!!detail && detail.id === id && (inHistory ? detail.files.length >= 5 : detail.files.length > 0));
+  const showFileFilter = $derived(!!detail && detail.id === id && detail.files.length >= (inHistory ? HISTORY_FILE_FILTER_MIN : 1));
   const needle = $derived(showFileFilter ? filter.trim().toLowerCase() : "");
   const matches = (file: FileChange) => file.path.toLowerCase().includes(needle) || !!file.oldPath?.toLowerCase().includes(needle);
   const shownFiles = $derived(needle ? files.filter(matches) : files);

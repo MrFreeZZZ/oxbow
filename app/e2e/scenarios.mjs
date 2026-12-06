@@ -293,7 +293,8 @@ export const SCENARIOS = [
       git(dir, "commit", "-qm", "Many files");
       const file = "src/f1.txt";
       write(dir, file, "staged edit\n");
-      git(dir, "add", file);
+      for (let i = 1; i <= 4; i++) write(dir, `src/staged-${i}.txt`, "staged\n");
+      git(dir, "add", "-A");
       write(dir, file, "staged edit\nremaining edit\n");
       const app = await ctx.start(dir);
       await app.js(async (page) => {
@@ -696,6 +697,7 @@ export const SCENARIOS = [
       git(dir, "add", tracked);
       write(dir, tracked, first.replace("file 1 2\n", "unstaged edit\n"));
       write(dir, "tests/new.txt", "first\nsecond\n");
+      for (let i = 1; i <= 3; i++) write(dir, `other-${i}.txt`, "");
       const app = await ctx.start(dir);
       await app.js(async (page) => {
         const row = await page.until(() => page.all('.history [role="treeitem"]', "Uncommitted changes")[0], "working copy");
@@ -749,7 +751,7 @@ export const SCENARIOS = [
     },
   },
   {
-    name: "history shows the commit file filter at five files",
+    name: "history shows the commit and working copy file filters at five files",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/commit-filter`, 1);
       git(dir, "mv", "src/f1.txt", "src/4-path-1.txt");
@@ -759,7 +761,10 @@ export const SCENARIOS = [
         git(dir, "add", "-A");
         git(dir, "commit", "-qm", summary);
       }
+      write(dir, "src/5-path-1.txt", "Staged edit\n");
+      git(dir, "add", "src/5-path-1.txt");
       write(dir, "src/5-path-1.txt", "Working edit\n");
+      for (let i = 2; i <= 4; i++) write(dir, `work-${i}.txt`, "");
       const app = await ctx.start(dir);
       await app.js(async (page) => {
         const inline = ".history .inline-files.active";
@@ -814,7 +819,28 @@ export const SCENARIOS = [
         await page.until(() => !rows().length && document.querySelector(`${inline} ${field}`)?.value === "no matching path",
           "the five-file filter survived hiding the graph");
         await select("Uncommitted changes");
-        await page.until(() => document.querySelector(`${inline} [aria-label="Working copy"] ${field}`), "the working copy still has its filter");
+        const working = `${inline} [aria-label="Working copy"]`;
+        await page.until(() => document.querySelectorAll(`${working} .diff-list-file`).length === 5, "four working-copy files, one partly staged");
+        if (document.querySelector(`${working} ${field}`)) throw new Error("Four distinct working-copy files showed a filter");
+        const newList = document.querySelector(`${working} button[aria-label="New Changelist…"]`);
+        graph.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        if (document.activeElement !== newList) throw new Error("Tab skipped New Changelist when the filter was hidden");
+        newList.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+        if (document.activeElement !== graph) throw new Error("Shift+Tab did not return to History");
+      });
+      write(dir, "work-5.txt", "");
+      await app.js(async (page) => {
+        const working = '.history .inline-files.active [aria-label="Working copy"]';
+        const filter = await page.until(() => document.querySelector(`${working} input[aria-label="Filter files"]`), "filter for five working-copy files");
+        filter.value = "no matching path";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => !document.querySelector(`${working} .diff-list-file`) && filter.isConnected, "working-copy filter retained with zero matches");
+      });
+      fs.unlinkSync(path.join(dir, "work-5.txt"));
+      await app.js(async (page) => {
+        const working = '.history .inline-files.active [aria-label="Working copy"]';
+        await page.until(() => !document.querySelector(`${working} input[aria-label="Filter files"]`) &&
+          document.querySelectorAll(`${working} .diff-list-file`).length === 5, "all files reappear when the working-copy filter is hidden");
       });
     },
   },
