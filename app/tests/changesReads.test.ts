@@ -117,6 +117,99 @@ test("the selected file can show its new diff while changelists are still loadin
   assert.equal(pages[1].lane, "changes-section-staged");
 });
 
+test("adopting a working snapshot again reuses its in-flight lists and diff", async () => {
+  const { state, reads, pages } = setup();
+  const path = "selected.txt";
+  const show = () => state.show({ kind: "file", side: "unstaged", path }, false, "", {}, () => "");
+  const first = state.load(tree(path, false), 2);
+  show();
+  const adopted = state.load(tree(path, false), 2);
+  show();
+  assert.equal(first, adopted);
+  assert.equal(reads.length, 1);
+  assert.equal(pages.length, 1);
+  reads[0].resolve(lists("new"));
+  await adopted;
+});
+
+test("refresh queues one new changelist read behind an in-flight read of the same snapshot", async () => {
+  const { state, reads } = setup();
+  const files = tree("file.txt");
+  const first = state.load(files, 2);
+  const refresh = state.load(files, 2, false, undefined, 1);
+  const latest = state.load(files, 2, false, undefined, 2);
+  assert.equal(state.load(files, 2, false, undefined, 2), latest);
+  assert.equal(reads.length, 1);
+  reads[0].reject("could not read changelists");
+  await first;
+  await turn();
+  assert.equal(reads.length, 2);
+  assert.equal(state.error, null);
+  reads[1].resolve(lists("retried"));
+  await Promise.all([refresh, latest]);
+  assert.deepEqual(state.lists, lists("retried"));
+});
+
+test("a stopped changelist read preserves the displayed lists until a fresh snapshot arrives", async () => {
+  const { state, reads } = setup();
+  const before = state.load(tree("old.txt"), 1);
+  reads[0].resolve(lists("old"));
+  await before;
+
+  const cancelled = state.load(tree("obsolete.txt"), 2);
+  reads[1].reject("stopped");
+  await cancelled;
+  assert.deepEqual(state.tree, tree("old.txt"));
+  assert.deepEqual(state.lists, lists("old"));
+  assert.equal(state.snapshot, 1);
+  assert.equal(state.error, null);
+
+  const next = state.load(tree("fresh.txt"), 3);
+  reads[2].resolve(lists("fresh"));
+  await next;
+  assert.deepEqual(state.lists, lists("fresh"));
+  assert.equal(state.snapshot, 3);
+});
+
+test("a stopped first diff page settles without enabling hunk actions", async () => {
+  const { state, reads, pages, counts } = setup();
+  const path = "selected.txt";
+  const show = () => state.show({ kind: "file", side: "unstaged", path }, false, "", {}, () => "");
+  const cancelled = state.load(tree(path, false), 1, true);
+  reads[0].resolve(lists("old"));
+  await cancelled;
+  show();
+  pages[0].reply.reject("stopped");
+  await turn();
+  assert.equal(state.diffSettled, true);
+  assert.equal(state.diffReady, false);
+  assert.equal(state.diffError, null);
+  state.count();
+  assert.equal(counts.length, 1);
+
+  const fresh = state.load(tree(path, false), 2);
+  reads[1].resolve(lists("fresh"));
+  await fresh;
+  show();
+  pages[1].reply.resolve({ diffs: [], next: null, files: 0 });
+  await turn();
+  assert.equal(state.diffReady, true);
+});
+
+test("refresh can retry a failed changelist read of the same snapshot", async () => {
+  const { state, reads } = setup();
+  const first = state.load(tree("file.txt"), 1);
+  reads[0].reject("could not read changelists");
+  await first;
+  assert.equal(state.error, "could not read changelists");
+
+  const refresh = state.load(tree("file.txt"), 1);
+  reads[1].resolve(lists("retried"));
+  await refresh;
+  assert.deepEqual(state.lists, lists("retried"));
+  assert.equal(state.error, null);
+});
+
 for (const diffFirst of [true, false]) {
   test(`Unstage reuses a single file diff when its changelist arrives ${diffFirst ? "after" : "before"} the diff`, async () => {
     const { state, reads, pages } = setup();

@@ -48,7 +48,7 @@ export class ChangesReads {
   diffs = $state<FileDiff[]>([]);
   diffsOf = $state<Shown | null>(null);
   #diffResult = $state.raw<{ round: number; ready: boolean } | null>(null);
-  /** The first page for the current working changes has arrived or reported an error. */
+  /** The first page for the current working changes has finished, including a stopped read. */
   get diffSettled(): boolean {
     return this.#diffResult?.round === (this.sectionOf?.source ?? this).loads;
   }
@@ -65,6 +65,7 @@ export class ChangesReads {
   get reading() { return this.#reading; }
   #pendingFiles = $state.raw<{ tree: WorkingTree; reading: number | null } | null>(null);
   loaded: Promise<void> = Promise.resolve();
+  #loading: { snapshot: number; revision: number } | null = null;
   #load = 0;
   #countLoad = 0;
   #asked: Ask | null = null;
@@ -90,12 +91,19 @@ export class ChangesReads {
   }
 
   /** Show the files of the reload, `given` as reading `snapshot`, or read them when it has none. */
-  load(given: WorkingTree | null, snapshot: number, deferCounts = false, filesReady?: (next: WorkingTree) => void) {
-    return this.loaded = this.#loadFiles(given, snapshot, deferCounts, filesReady);
+  load(given: WorkingTree | null, snapshot: number, deferCounts = false, filesReady?: (next: WorkingTree) => void, revision = 0) {
+    const sameSnapshot = this.#loading?.snapshot === snapshot;
+    if (sameSnapshot && this.#loading?.revision === revision) return this.loaded;
+    const mine = ++this.#load;
+    this.#loading = { snapshot, revision };
+    const read = () => {
+      if (mine === this.#load) return this.#loadFiles(mine, given, snapshot, deferCounts, filesReady);
+    };
+    // A full refresh must see changes made while this snapshot's earlier list read was in flight.
+    return this.loaded = sameSnapshot ? this.loaded.then(read) : this.#loadFiles(mine, given, snapshot, deferCounts, filesReady);
   }
 
-  async #loadFiles(given: WorkingTree | null, snapshot: number, deferCounts: boolean, filesReady?: (next: WorkingTree) => void) {
-    const mine = ++this.#load;
+  async #loadFiles(mine: number, given: WorkingTree | null, snapshot: number, deferCounts: boolean, filesReady?: (next: WorkingTree) => void) {
     this.#pendingFiles = null;
     try {
       const read = given ? snapshot : null;
@@ -107,7 +115,11 @@ export class ChangesReads {
       this.loads++;
       filesReady?.(next);
       let listsError: string | null = null;
-      const found = await this.api.changelists(read).catch((err) => ((listsError = String(err)), null));
+      const found = await this.api.changelists(read).catch((err) => {
+        if (stopped(err)) throw err;
+        listsError = String(err);
+        return null;
+      });
       if (mine !== this.#load) return;
       this.#reading = read;
       this.tree = next;
@@ -115,12 +127,13 @@ export class ChangesReads {
       this.error = listsError;
       this.#listed(next);
       this.snapshot = snapshot;
-      this.#pendingFiles = null;
       if (!deferCounts) this.count();
     } catch (err) {
+      if (mine === this.#load && !stopped(err)) this.error = String(err);
+    } finally {
       if (mine === this.#load) {
+        this.#loading = null;
         this.#pendingFiles = null;
-        this.error = String(err);
       }
     }
   }
@@ -220,10 +233,9 @@ export class ChangesReads {
         this.#diffResult = { round: ask.round, ready: true };
       },
       (err) => {
-        if (this.#asked === ask && !stopped(err)) {
-          this.diffError = String(err);
-          this.#diffResult = { round: ask.round, ready: false };
-        }
+        if (this.#asked !== ask) return;
+        if (!stopped(err)) this.diffError = String(err);
+        this.#diffResult = { round: ask.round, ready: false };
       },
     );
   }
@@ -254,6 +266,7 @@ export class ChangesReads {
   /** The panel closes: its reads stop, their answers would go nowhere. */
   stop() {
     this.#load++;
+    this.#loading = null;
     this.#pendingFiles = null;
     this.#start(null);
     this.api.stopReads(this.sectionOf ? [this.sectionOf.lane] : Object.values(LANES)).catch(() => {});

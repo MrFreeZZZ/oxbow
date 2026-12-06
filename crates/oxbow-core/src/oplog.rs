@@ -1042,28 +1042,26 @@ impl Repo {
         if let Some(config) = self.snapshot_index_config(&fresh, cold) {
             let prewrite = if cold {
                 self.prewrite_worktree_objects(&fresh, helpers)?
+                    .and_then(|prewrite| prewrite.index)
             } else {
-                Some(WorktreePrewrite { index: None })
+                None
             };
-            if let Some(prewrite) = prewrite {
-                let untracked = untracked()?;
-                let preferred = match cached {
-                    WorktreeIndex::Saved(path, previous)
-                        if untracked.is_empty()
-                            && previous == config
-                            && path.parent() == fresh.parent()
-                            && self.worth_reusing_worktree_index(&fresh, &path) =>
-                    {
-                        Some(path)
-                    }
-                    _ => prewrite.index,
-                };
-                let (tree, saved) = self.finish_prepared_worktree(fresh, preferred, &config, untracked)?;
-                if let Some(index) = saved {
-                    *lock() = WorktreeIndex::Saved(index, config);
+            let (tree, saved) = match cached {
+                WorktreeIndex::Saved(path, previous) if previous == config && path.parent() == fresh.parent() => {
+                    let paths = untracked()?;
+                    let preferred =
+                        (paths.is_empty() && self.worth_reusing_worktree_index(&fresh, &path)).then_some(path);
+                    self.finish_prepared_worktree(fresh, preferred, &config, paths)?
                 }
-                return Ok(tree);
+                _ => match prewrite {
+                    Some(path) => self.finish_prepared_worktree(fresh, Some(path), &config, untracked()?)?,
+                    None => self.finish_fresh_worktree(fresh, &config, untracked)?,
+                },
+            };
+            if let Some(index) = saved {
+                *lock() = WorktreeIndex::Saved(index, config);
             }
+            return Ok(tree);
         }
         let mut tracked_only = false;
         let tree = self.worktree_tree_with(&fresh, || {
@@ -1099,8 +1097,24 @@ impl Repo {
                 _ => {}
             }
         }
-        let tree = self.worktree_tree_with(&fresh, || Ok(untracked))?;
-        let keep = tracked_only && self.has_many_worktree_edits(&fresh) && compatible();
+        self.finish_fresh_worktree(fresh, config, || Ok(untracked))
+    }
+
+    fn finish_fresh_worktree(
+        &self,
+        fresh: tempfile::TempPath,
+        config: &str,
+        untracked: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<(String, Option<tempfile::TempPath>)> {
+        let mut tracked_only = false;
+        let tree = self.worktree_tree_with(&fresh, || {
+            let paths = untracked()?;
+            tracked_only = paths.is_empty();
+            Ok(paths)
+        })?;
+        let keep = tracked_only
+            && self.has_many_worktree_edits(&fresh)
+            && self.snapshot_index_config(&fresh, false).as_deref() == Some(config);
         Ok((tree, keep.then_some(fresh)))
     }
 

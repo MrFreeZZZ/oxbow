@@ -38,6 +38,8 @@ for (const onMac of [true, false]) {
 
   const existing: Custom = { commitNow: ["Mod+Shift+Enter"] };
   assert.deepEqual(bindingsOf("commit", existing, onMac), []);
+  assert.equal(changedKeys("commit", existing, onMac), false);
+  assert.equal(changedKeys("commit", { ...existing, commit: [] }, onMac), true);
   assert.equal(new Keymap(onMac, () => existing).match(open), null);
   assert.equal(pressed("commitNow", open, existing, onMac), true);
 }

@@ -1451,6 +1451,8 @@ export interface RecentRepo {
   name: string;
   /** Last opened, in seconds since 1970. */
   opened: number;
+  /** Locate updated the path, but the repository hasn't been opened there yet. */
+  awaitingOpen?: boolean;
   /** The folder is gone: moved, renamed or deleted. */
   missing: boolean;
   /** Why it is gone, when it is. */

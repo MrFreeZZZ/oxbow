@@ -425,7 +425,13 @@ pub fn use_system_libraries(command: &mut Command) {
 
 #[cfg(any(target_os = "linux", all(unix, test)))]
 fn system_library_path(app_dir: &Path, library_path: &std::ffi::OsStr) -> std::ffi::OsString {
-    let paths = std::env::split_paths(library_path).filter(|path| !path.starts_with(app_dir));
+    use std::os::unix::ffi::OsStrExt;
+    let paths = library_path
+        .as_bytes()
+        .split(|&byte| matches!(byte, b':' | b';'))
+        .filter(|part| !part.is_empty())
+        .map(std::ffi::OsStr::from_bytes)
+        .filter(|path| !Path::new(path).starts_with(app_dir));
     std::env::join_paths(paths).expect("paths split from LD_LIBRARY_PATH can be joined")
 }
 
@@ -1148,11 +1154,12 @@ pub(crate) fn is_oid(text: &str) -> bool {
 /// Quote an argument for display the way a POSIX shell would need it.
 pub(crate) fn shell_quote(arg: &str) -> String {
     let plain = !arg.is_empty() && arg.chars().all(|c| c.is_alphanumeric() || "-_./:=@+,%^~{}".contains(c));
-    if plain {
-        arg.to_owned()
-    } else {
-        format!("'{}'", arg.replace('\'', r"'\''"))
-    }
+    if plain { arg.to_owned() } else { shell_literal(arg) }
+}
+
+/// Quote a literal word for use in a POSIX shell script.
+pub(crate) fn shell_literal(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
@@ -1168,10 +1175,58 @@ mod tests {
         let bundled = "/tmp/.mount_Oxbow/usr/lib/:/tmp/.mount_Oxbow/lib/x86_64-linux-gnu/";
         let user = "/opt/custom libs:/tmp/.mount_Oxbow-other/lib";
         assert_eq!(
-            system_library_path(app_dir, OsStr::new(&format!("{bundled}:{user}"))),
+            system_library_path(app_dir, OsStr::new(&format!(":{bundled}::{user}:"))),
             user
         );
-        assert!(system_library_path(app_dir, OsStr::new(&format!("{bundled}:"))).is_empty());
+        for value in [format!("{bundled}::"), format!(":{bundled}:")] {
+            assert!(system_library_path(app_dir, OsStr::new(&value)).is_empty());
+        }
+        assert_eq!(
+            system_library_path(
+                app_dir,
+                OsStr::new(";/opt/custom libs;:/tmp/.mount_Oxbow/usr/lib;;/usr/local/lib:")
+            ),
+            "/opt/custom libs:/usr/local/lib"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn appimage_commands_use_the_sanitized_library_environment() {
+        const CHILD: &str = "OXBOW_TEST_APPIMAGE_ENV";
+        const USER_LIB: &str = "/opt/oxbow-user-test";
+        if let Ok(case) = std::env::var(CHILD) {
+            let mut command = Command::new("git");
+            use_system_libraries(&mut command);
+            let (_, path) = command.get_envs().find(|(key, _)| *key == "LD_LIBRARY_PATH").unwrap();
+            let expected = (case == "keep").then(|| std::ffi::OsStr::new(USER_LIB));
+            assert_eq!(path, expected);
+            return;
+        }
+
+        for (case, path) in [
+            ("keep", format!("/tmp/.mount_Oxbow/usr/lib;:{USER_LIB};")),
+            ("remove", ";/tmp/.mount_Oxbow/usr/lib::".to_owned()),
+        ] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::tests::appimage_commands_use_the_sanitized_library_environment",
+                ])
+                .env(CHILD, case)
+                .env("APPDIR", "/tmp/.mount_Oxbow")
+                .env("LD_LIBRARY_PATH", path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        }
+    }
+
+    #[test]
+    fn shell_literals_quote_even_words_without_spaces() {
+        assert_eq!(shell_literal("/repo/{a,b}/hooks"), "'/repo/{a,b}/hooks'");
+        assert_eq!(shell_literal("~owner"), "'~owner'");
+        assert_eq!(shell_literal("owner's"), r#"'owner'\''s'"#);
     }
 
     #[test]

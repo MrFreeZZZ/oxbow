@@ -15,6 +15,36 @@ import type { RepoSession } from "./repoSession.svelte";
 export const FIRST_HISTORY_PAGE = 2_000;
 const MAX_STEP = 50_000;
 
+type WorkingChanges = Pick<History, "snapshot" | "changes" | "changesStamp">;
+
+function worktreeRowMatches(history: History, changes: NonNullable<History["changes"]>): boolean {
+  const dirty = changes.staged.length + changes.unstaged.length + changes.conflicted.length > 0;
+  return !!history.rows[0]?.worktree === dirty;
+}
+
+/** When the index read wins a race with History, its files and counts must stay together. */
+function withWorkingChanges(history: History, { snapshot, changes, changesStamp }: WorkingChanges): History {
+  const updated = { ...history, snapshot, changes, changesStamp };
+  if (!changes) return updated;
+  updated.problems = history.problems.filter(({ part }) => part !== "changes");
+  const row = history.rows[0];
+  if (!row?.worktree) return updated;
+  const { staged, unstaged, conflicted } = changes;
+  const rows = history.rows.slice();
+  rows[0] = {
+    ...row,
+    worktree: {
+      files: new Set([...staged, ...unstaged, ...conflicted].map(({ path }) => path)).size,
+      staged: staged.length,
+      unstaged: unstaged.length,
+      untracked: unstaged.filter(({ status }) => status === "untracked").length,
+      conflicted: conflicted.length,
+      unknown: false,
+    },
+  };
+  return { ...updated, rows };
+}
+
 export class HistoryLoader {
   history = $state<History | null>(null);
   /** How well each part of `history` besides the commits was read: see reads.ts. */
@@ -27,6 +57,8 @@ export class HistoryLoader {
   focusOnly = $state(false);
   /** Goes up on every reload of the history, so the views showing it reload too. */
   version = $state(0);
+  /** Full refreshes reread changelists even when History reuses its working files. */
+  changesRevision = $state(0);
   readonly rowsById = $derived(new Map<string, HistoryRow>(this.history?.rows.map((r) => [r.id, r]) ?? []));
 
   #session: RepoSession;
@@ -39,6 +71,8 @@ export class HistoryLoader {
   #settling = false;
   /** The next reload asks git for everything: something was done here since the last one began. */
   #all = true;
+  /** Undo is refreshed by History after the fast index read has reached Changes. */
+  #indexSinceOplog = false;
   readonly #reloads = new Reloads(
     () => this.#reloadNow(),
     () => (!this.#session.repo || this.#session.loading ? "off" : this.paging ? "paging" : "on"),
@@ -101,6 +135,7 @@ export class HistoryLoader {
   opened(next: History) {
     this.#take(next, null, this.#worktreeRevision);
     this.version++;
+    this.#indexSinceOplog = false;
     this.scope.oplog.load();
     this.scope.lfs.load();
   }
@@ -139,8 +174,11 @@ export class HistoryLoader {
     try {
       const next = await this.scope.api.workingSnapshot();
       if (!opened || this.#session.repo !== opened || this.#session.loading || !this.history ||
-          revision !== this.#worktreeRevision || next.snapshot < this.history.snapshot) return null;
-      this.history = { ...this.history, ...next };
+          revision !== this.#worktreeRevision || next.snapshot < this.history.snapshot ||
+          !next.changes || !worktreeRowMatches(this.history, next.changes)) return null;
+      this.history = withWorkingChanges(this.history, next);
+      if (this.reads) this.reads = { ...this.reads, changes: { phase: "ready", error: null, at: Date.now() } };
+      this.#indexSinceOplog = true;
       this.#worktreePhase = "ready";
       return next.snapshot;
     } catch {
@@ -194,11 +232,14 @@ export class HistoryLoader {
       const next = withRows(await this.scope.api.history(this.#limit, null, shown?.key ?? null, this.focusOnly, quiet), shown);
       // Another repository was opened meanwhile: this answer may come from the old one.
       if (!session.tickets.current(mine) || session.loading) return;
-      this.#take(next, shown, revision);
-      // Nothing changed: the views, Undo and LFS have it all already.
+      if (!this.#take(next, shown, revision)) return;
+      if (!quiet) this.changesRevision++;
+      if (!next.unchanged || this.#indexSinceOplog || (shown && next.snapshot > shown.snapshot)) {
+        this.#indexSinceOplog = false;
+        this.scope.oplog.load();
+      }
       if (!next.unchanged) {
         this.version++;
-        this.scope.oplog.load();
         this.scope.lfs.load();
       }
       this.#reloaded(next);
@@ -218,14 +259,19 @@ export class HistoryLoader {
   #take(next: History, shown: History | null, revision: number) {
     const current = this.history;
     if (shown && current && next.snapshot < current.snapshot) {
-      const { snapshot, changes, changesStamp } = current;
-      next = { ...next, snapshot, changes, changesStamp };
+      if (current.changes && !worktreeRowMatches(next, current.changes)) {
+        // The row changes graph offsets. Keep the current graph until History reads both together.
+        void this.refresh();
+        return false;
+      }
+      next = withWorkingChanges(next, current);
     }
     const settled = settle(carryStates(next, shown), shown, shown ? this.reads : null, Date.now());
     this.history = settled.history;
     this.reads = settled.states;
     if (revision === this.#worktreeRevision) this.#worktreePhase = "ready";
     this.#loadFolders();
+    return true;
   }
 
   /** Read what the other worktrees and the submodules' folders have, after the history: each
@@ -354,10 +400,11 @@ export class HistoryLoader {
       const next = withRows(await this.scope.api.history(until ? limit : limit + Math.min(limit, MAX_STEP), until, shown?.key ?? null, this.focusOnly), shown);
       if (!session.tickets.current(mine) || session.loading) return false;
       this.#limit = Math.max(this.#limit, next.loaded);
-      this.#take(next, shown, revision);
-      const found = !!until && next.rows.some((r) => r.id === until);
-      if (until && !found) this.#unreachable.add(until);
-      return found;
+      if (this.#take(next, shown, revision)) {
+        const found = !!until && next.rows.some((r) => r.id === until);
+        if (until && !found) this.#unreachable.add(until);
+        return found;
+      }
     } catch (err) {
       if (session.tickets.current(mine)) session.error = String(err);
       return false;
@@ -368,6 +415,9 @@ export class HistoryLoader {
         this.#reloads.paged();
       }
     }
+    // The page conflicted with a newer worktree. Check its target after the replacement reload.
+    await this.#reloads.running;
+    return !!until && session.tickets.current(mine) && !!this.history?.rows.some((row) => row.id === until);
   }
 
   /** Make sure History has the commit, loading older commits down to it when it is further down

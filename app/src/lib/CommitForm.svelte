@@ -135,8 +135,9 @@
   }
 
   /** What Commit takes: the staged changes, one changelist, or zero files. */
-  function openTargets(event: MouseEvent) {
-    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  export function openTargets() {
+    if (!targetButton) return;
+    const box = targetButton.getBoundingClientRect();
     const count = (n: number) => (n === 1 ? "1 file" : `${n} files`);
     const entries: MenuEntry[] = [
       { kind: "header", label: "Commit" },
@@ -421,7 +422,7 @@
   <div class="head">
     <div class="head-to">
       <span class="to"
-          >Commit <button class="target" class:list={!!target || empty} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit" data-has-changelists={lists?.length ? "" : undefined}
+          >Commit <button class="target" class:list={!!target || empty} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit"
             >{empty ? "Without Changes" : (target?.name ?? "Staged")}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg></button
           > to <b title={branch ?? "detached HEAD"} style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
         >

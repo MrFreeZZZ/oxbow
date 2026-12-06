@@ -24,6 +24,10 @@ async function eventually(test, what, ms = 10_000) {
 /** Waits until the window shows `text` and gives the milliseconds it took. */
 const shows = (app, text, ms = 10_000) => app.js((page, text, ms) => page.timed(() => {}, () => page.words(document.body).includes(text), ms), text, ms);
 
+const oneChangedFile = (app) => app.js((page) => page.until(
+  () => page.all('header .trail button[aria-label="1 file"]').length > 0, "one changed file",
+));
+
 /** The words of the screen, for assertions on what it says. */
 const screen = (app) => app.js(async (page) => page.words(document.body));
 
@@ -285,6 +289,62 @@ export const SCENARIOS = [
         await page.until(() => document.activeElement?.getAttribute("aria-label") === "Commit summary", "shortcut opens Commit and focuses Summary");
         if (row.ariaExpanded !== "false") throw new Error("The shortcut reopened the file list");
       });
+    },
+  },
+  {
+    name: "history focuses a file tree parent beyond the virtualized rows",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/tree-focus`, 1);
+      for (let i = 0; i < 80; i++) write(dir, `src/file-${String(i).padStart(3, "0")}.txt`, `${i}\n`);
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Many files");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        await page.click("File list view");
+        await page.click("View as Tree");
+        (await page.until(() => page.all(".history [role=treeitem]", "Many files")[0], "commit row")).click();
+        const viewport = document.querySelector(".history .viewport");
+        const folder = () => page.all(".history button.folder-name", "src")[0];
+        await page.until(folder, "folder");
+        viewport.scrollTop = 1000;
+        const file = await page.until(() => page.all(".history button.diff-list-file", "file-045.txt")[0], "scrolled file");
+        if (folder()) throw new Error("The folder must be outside the virtualized rows");
+        file.focus({ preventScroll: true });
+        file.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+        await page.until(() => folder() && document.activeElement === folder(), "focus on the revealed folder");
+      });
+    },
+  },
+  {
+    name: "history retains the amend review and closes file lists for vanished rows",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/amend-review`, 1);
+      write(dir, "src/f1.txt", "working copy edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        await page.click("Changes");
+        await page.click("Commit…");
+        await page.click("Amend");
+        (await page.until(() => page.all(".wide-amend button:not(:disabled)", "From last commit")[0], "Amend file list")).click();
+        const file = () => page.all(".wide-amend .diff-list-file button.name", "f1.txt")[0];
+        const diff = () => document.querySelector(".wide-amend .code");
+        (await page.until(file, "file from last commit")).click();
+        await page.until(diff, "inline amend diff");
+        file().click();
+        await page.until(() => file() && !diff(), "inline diff closed with amend review still visible");
+      });
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Commit working copy");
+      await app.js(async (page) => {
+        const row = (name) => page.all(".history [role=treeitem]", name)[0];
+        const collapse = () => page.button("Collapse All File Lists");
+        await page.until(() => row("Commit working copy") && !row("Uncommitted changes") && collapse()?.disabled, "the vanished worktree list closed");
+        row("Commit working copy").click();
+        await page.until(() => !collapse()?.disabled, "the commit file list open");
+      });
+      git(dir, "commit", "--amend", "-qm", "Replace working copy commit");
+      await app.js((page) => page.until(() => page.all(".history [role=treeitem]", "Replace working copy commit")[0] &&
+        page.button("Collapse All File Lists")?.disabled, "the replaced commit's list closed"));
     },
   },
   {
@@ -875,7 +935,20 @@ export const SCENARIOS = [
       await app.js(async (page) => {
         const row = () => page.all('.history [role="treeitem"]', "Side-only commit")[0];
         const focus = () => document.querySelector(".history .focus-toggle");
-        await page.until(row, "commit on the side branch");
+        const collapse = () => page.button("Collapse All File Lists");
+        (await page.until(row, "commit on the side branch")).click();
+        await page.until(() => row()?.ariaExpanded === "true" && !collapse()?.disabled, "the side commit file list");
+        const graph = document.querySelector('[aria-label="Commits"]');
+        const key = page.all('.history [role="treeitem"]')[0] === row() ? "ArrowDown" : "ArrowUp";
+        graph.dispatchEvent(new KeyboardEvent("keydown", {
+          key, bubbles: true, cancelable: true,
+        }));
+        await page.until(() => row()?.ariaExpanded === "true" && row()?.ariaSelected === "false", "main selected without opening another file list");
+        focus().click();
+        await page.until(() => !row() && collapse()?.disabled, "no visible file lists with the filter on");
+        focus().click();
+        await page.until(() => row()?.ariaExpanded === "true" && !collapse()?.disabled, "the open side list is back");
+        await page.click("Collapse All File Lists");
         focus().click();
         await page.until(() => focus()?.getAttribute("aria-pressed") === "true" && !row(), "the branch filter hides the side commit");
         const log = await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log in the sidebar");
@@ -1505,7 +1578,7 @@ export const SCENARIOS = [
       const r = repo(`${ctx.dir}/r`, 2);
       write(r, "src/f1.txt", "changed\n");
       const app = await ctx.start(r);
-      await shows(app, "1 changed");
+      await oneChangedFile(app);
       await app.js(async (page) => {
         const status = await page.until(() => page.all('header .trail button[aria-label="1 file"]')[0], "the History toolbar status");
         status.click();
@@ -1519,7 +1592,7 @@ export const SCENARIOS = [
       fs.rmSync(path.join(r, ".git", "index"));
       git(r, "reset", "-q");
       await app.keys("F5");
-      await shows(app, "1 changed");
+      await oneChangedFile(app);
     },
   },
   {
@@ -1646,10 +1719,14 @@ export const SCENARIOS = [
         });
         await page.paint();
       }, b);
+      const activeRepo = (name) => app.js((page, name) => !!(
+        page.all('[aria-label="Repository tabs"] .tab-button[aria-current="true"] span', name)[0] ||
+        page.button(`Repository ${name}`)
+      ), name);
 
       write(a, "src/f1.txt", "changed in A\n");
       write(b, "src/f1.txt", "changed in B\n");
-      await shows(app, "1 changed");
+      await oneChangedFile(app);
       await openChanged(app, "f1.txt");
       await app.js(async (page) => {
         await page.click("Discard");
@@ -1657,14 +1734,14 @@ export const SCENARIOS = [
       });
 
       await openRecent();
-      assert.equal(await app.js(async (page) => page.all('button[aria-label="Repository repo-a"]').length), 1);
+      assert.equal(await activeRepo("repo-a"), true);
       await app.js((page) => page.answer("Discard"));
       await eventually(() => read(a, "src/f1.txt") === original, "A's change to be discarded");
       assert.equal(read(b, "src/f1.txt"), "changed in B\n");
       await app.js((page) => page.until(() => !page.all("[role=alertdialog]").length, "the confirmation to close"));
 
       await openRecent();
-      await app.js((page) => page.until(() => page.all('button[aria-label="Repository repo-b"]').length, "repository B"));
+      await eventually(() => activeRepo("repo-b"), "repository B");
     },
   },
   {
@@ -1688,7 +1765,7 @@ export const SCENARIOS = [
       assert.equal(after, before, `the focus didn't come back: ${before} → ${after}`);
       // A confirmation keeps Tab inside it, and Escape cancels it.
       write(r, "src/f1.txt", "changed\n");
-      await shows(app, "1 changed");
+      await oneChangedFile(app);
       await openChanged(app, "f1.txt");
       await app.js(async (page) => {
         await page.click("Discard");
@@ -1745,7 +1822,7 @@ export const SCENARIOS = [
       await eventually(() => read(r, "src/f1.txt").includes("five"), "the file back");
 
       write(r, "src/f1.txt", "changed\n");
-      await shows(app, "1 changed");
+      await oneChangedFile(app);
       await app.js(async (page) => {
         await page.click("Changes");
         await page.click("Commit…");
@@ -1811,7 +1888,7 @@ export const SCENARIOS = [
       git(r, "add", "src/f1.txt");
       write(r, "src/f1.txt", "Working edit\n");
       const before = git(r, "status", "--porcelain");
-      await shows(app, "1 changed");
+      await oneChangedFile(app);
       await commitWithoutChanges("Run CI again");
       assert.equal(git(r, "status", "--porcelain"), before);
     },
@@ -1851,6 +1928,19 @@ export const SCENARIOS = [
         chips[1].click();
         (await page.until(() => page.all("[role=menu] [role=menuitem]").find((b) => page.words(b) === "Fix"), "Fix in the menu")).click();
         await page.until(() => page.all(".note.partial", "1 of 2").length === 2, "f2.txt in both lists");
+        if (page.button("What to commit")) throw new Error("The commit form should start collapsed");
+        const onMac = navigator.platform.startsWith("Mac");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "P", code: "KeyP", shiftKey: true, metaKey: onMac, ctrlKey: !onMac, bubbles: true, cancelable: true,
+        }));
+        const search = await page.until(() => document.querySelector('[aria-label="Command Palette"] input'), "the command palette");
+        search.value = ">Commit Changelist";
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+        const command = await page.until(() => page.all('[aria-label="Commands"] button[role="option"]', "Commit Changelist…")[0], "Commit Changelist…");
+        command.click();
+        const target = await page.until(() => page.all('[role="menu"][aria-label="What to commit"] [role="menuitem"]', "Fix")[0], "Fix in the commit targets");
+        target.click();
+        await page.until(() => page.words(page.button("What to commit")) === "Fix", "the chosen commit target");
         await page.click("Commit the changes of Fix, and only those");
         await page.until(() => document.querySelector("[aria-label='Commit summary']").value === "Fix", "the list's name as the summary");
       });

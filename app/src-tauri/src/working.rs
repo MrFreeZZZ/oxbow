@@ -148,18 +148,12 @@ pub(crate) async fn working_snapshot(
     .await?;
     session
         .slot(&window, |slot| {
-            if slot.changes.as_ref().is_some_and(|(id, _)| *id > snapshot)
-                || slot.index_changes.as_ref().is_some_and(|kept| kept.snapshot > snapshot)
-            {
-                return false;
-            }
-            slot.index_changes = Some(IndexChanges {
+            slot.keep_index_changes(IndexChanges {
                 snapshot,
                 changes: Arc::new(changes.clone()),
                 stamp: stamp.clone(),
                 head,
-            });
-            true
+            })
         })
         .filter(|kept| *kept)
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;

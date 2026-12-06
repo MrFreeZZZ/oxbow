@@ -38,3 +38,15 @@ const definitions: Record<string, { iconPath: string }> = theme.iconDefinitions;
 export function materialIconSource(icon: string): string {
   return definitions[icon].iconPath.replace("./../icons/", "");
 }
+
+/** Ship the path associations Oxbow uses in either theme. */
+export function materialIconSources(): string[] {
+  const maps = [theme, theme.light];
+  const icons = new Set([theme.file, theme.folder, theme.folderExpanded]);
+  for (const map of maps) {
+    for (const key of ["fileNames", "fileExtensions", "folderNames", "folderNamesExpanded"] as const) {
+      for (const icon of Object.values(map[key])) icons.add(icon);
+    }
+  }
+  return [...new Set([...icons].map(materialIconSource))];
+}

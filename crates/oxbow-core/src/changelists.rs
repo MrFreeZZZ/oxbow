@@ -751,7 +751,7 @@ impl Repo {
                     .flatten(),
             )
             .collect();
-        let tree = self.working_tree()?;
+        let tree = self.working_files()?;
         if let Some(path) = staged_path_in_list(&tree.staged, &paths_to_commit) {
             return Err(Error::Git(format!("Unstage changes in {path} to commit “{name}”")));
         }

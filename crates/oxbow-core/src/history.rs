@@ -233,6 +233,23 @@ pub struct WorktreeSummary {
     pub unknown: bool,
 }
 
+impl From<&WorkingTree> for WorktreeSummary {
+    fn from(tree: &WorkingTree) -> Self {
+        Self {
+            files: tree.file_count(),
+            staged: tree.staged.len(),
+            unstaged: tree.unstaged.len(),
+            untracked: tree
+                .unstaged
+                .iter()
+                .filter(|f| matches!(f.status, crate::commit::FileStatus::Untracked))
+                .count(),
+            conflicted: tree.conflicted.len(),
+            unknown: false,
+        }
+    }
+}
+
 /// A part of the History read that failed, and git's words for why.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -605,18 +622,7 @@ fn fill_worktree_row(
         .map_or(0, |d| d.as_secs() as i64);
     row.graph.branch = branch.map(str::to_owned);
     row.worktree = Some(match tree {
-        Some(tree) => WorktreeSummary {
-            files: tree.file_count(),
-            staged: tree.staged.len(),
-            unstaged: tree.unstaged.len(),
-            untracked: tree
-                .unstaged
-                .iter()
-                .filter(|f| matches!(f.status, crate::commit::FileStatus::Untracked))
-                .count(),
-            conflicted: tree.conflicted.len(),
-            unknown: false,
-        },
+        Some(tree) => WorktreeSummary::from(tree),
         None => WorktreeSummary {
             files: 0,
             staged: 0,

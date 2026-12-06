@@ -16,6 +16,38 @@ fn undo_last(repo: &Repo) {
     .unwrap();
 }
 
+#[test]
+fn undo_restores_the_state_before_an_empty_commit() {
+    for unborn in [false, true] {
+        let mut fx = Fixture::new();
+        let head = (!unborn).then(|| fx.commit("file", "base\n", "Root"));
+        fx.write("file", "staged\n");
+        fx.git(&["add", "file"]);
+        fx.write("file", "working\n");
+        let status = fx.git(&["status", "--porcelain"]);
+        let repo = Repo::open(fx.path()).unwrap();
+
+        repo.perform(&Action::Commit {
+            message: "Run CI".into(),
+            amend: false,
+            empty: true,
+            no_verify: false,
+            allow_secrets: false,
+            skip_checks: false,
+            sign_off: false,
+            changelist: None,
+        })
+        .unwrap();
+        undo_last(&repo);
+
+        assert_eq!(repo.head().unwrap().commit, head);
+        assert_eq!(repo.head().unwrap().branch.as_deref(), Some("main"));
+        assert_eq!(fx.git(&["status", "--porcelain"]), status);
+        assert_eq!(fx.git(&["show", ":file"]), "staged");
+        assert_eq!(read(&fx, "file").as_deref(), Some("working\n"));
+    }
+}
+
 #[cfg(unix)]
 fn many_tracked_edits() -> Fixture {
     let mut fx = Fixture::new();
@@ -250,6 +282,31 @@ fn packed_cold_snapshot_keeps_a_reusable_index_and_persists_undo() {
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
     assert_eq!(read(&fx, "stage-me").as_deref(), Some("new\n"));
     assert_eq!(read(&fx, "keep/4/50").as_deref(), Some("edited\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cold_snapshot_without_prewrite_keeps_its_worktree_index() {
+    let mut fx = Fixture::new();
+    for n in 0..1100 {
+        fx.write(&format!("file-{n:04}"), "base\n");
+    }
+    fx.commit("stage-me", "old\n", "Root");
+    for n in 0..200 {
+        fx.write(&format!("file-{n:04}"), "edited\n");
+    }
+    fx.write("stage-me", "first\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let first = stage_with_trace(&repo);
+    assert!(!first.iter().any(|cmd| cmd.contains("fast-import")), "{first:?}");
+    let kept = scratch_entries(fx.path());
+    assert_eq!(kept.len(), 1);
+    fx.write("stage-me", "second\n");
+    stage_with_trace(&repo);
+    assert_eq!(scratch_entries(fx.path()), kept);
+    undo_last(&repo);
+    assert_eq!(fx.git(&["show", ":stage-me"]), "first");
+    assert_eq!(read(&fx, "stage-me").as_deref(), Some("second\n"));
 }
 
 #[cfg(unix)]

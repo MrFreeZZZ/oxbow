@@ -194,7 +194,7 @@ export function bindingsOf(id: ShortcutId, mine: Custom = custom(), onMac = mac)
 
 /** Whether you changed the command's keys. */
 export function changedKeys(id: ShortcutId, mine: Custom = custom(), onMac = mac): boolean {
-  return !same(bindingsOf(id, mine, onMac), defaultsOf(id, onMac));
+  return Object.hasOwn(mine, id) && !same(bindingsOf(id, mine, onMac), defaultsOf(id, onMac));
 }
 
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((c, i) => c === b[i]);

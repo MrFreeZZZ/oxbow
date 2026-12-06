@@ -7,6 +7,7 @@ export type HistoryFilesViewport = {
   top: number;
   height: number;
   layout: unknown;
+  scrollTo(top: number): void;
   lists: Map<HTMLElement, () => readonly HistoryFileRow[]>;
 };
 
@@ -58,6 +59,6 @@ export function revealHistoryFile(node: HTMLElement | undefined, key: string): v
   // Leave the same room for the pinned title as the viewport's scroll padding.
   const revealTop = top - HISTORY_FILE_ROW;
   const scrollTop = view.node.scrollTop;
-  if (revealTop < scrollTop) view.node.scrollTop = revealTop;
-  else if (top + HISTORY_FILE_ROW > scrollTop + view.height) view.node.scrollTop = top + HISTORY_FILE_ROW - view.height;
+  if (revealTop < scrollTop) view.scrollTo(revealTop);
+  else if (top + HISTORY_FILE_ROW > scrollTop + view.height) view.scrollTo(top + HISTORY_FILE_ROW - view.height);
 }

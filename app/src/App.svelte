@@ -804,6 +804,13 @@
     });
   }
   const rowsById = $derived(loader.rowsById);
+  $effect(() => {
+    if (!history) return;
+    for (const id of openFiles) {
+      // A commit can return when an older page loads. The worktree only has one possible row.
+      if (!rowsById.has(id) && (id === WORKTREE_ID || !history.truncated)) openFiles.delete(id);
+    }
+  });
   /** What the graph shows: the whole history, or Current Branch Only once its rows are in. */
   const graphHistory = $derived(history && focusOnly ? focusedView(history) : history);
   /** The commits Current Branch Only shows; null while it is off. */
@@ -1145,23 +1152,29 @@
     picker = { kind: "recent", repos: repos.filter((r) => !r.missing && (pick || r.path !== repo?.path)), pick };
   }
 
-  /** Changes, with the cursor in the commit's summary, as VS Code's Source Control view has it. */
-  /** Shows Changes and clicks its button `label`; says `missing` when the button never comes. */
-  function inChanges(label: string, missing?: string, qualifier = "") {
+  /** Shows Changes and clicks New Changelist when its file list is mounted. */
+  function newChangelist() {
     view = "history";
     resolving = false;
     showChanges();
-    // The panel and its changelists come up a few frames later.
     let tries = 0;
     const click = () => {
-      const button = content?.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]${qualifier}`);
+      const button = content?.querySelector<HTMLButtonElement>('button[aria-label="New Changelist…"]');
       if (button) button.click();
       else if (++tries < 40) requestAnimationFrame(click);
-      else if (missing) confirm.say(missing);
     };
     requestAnimationFrame(click);
   }
 
+  async function commitChangelist() {
+    view = "history";
+    resolving = false;
+    showChanges();
+    await tick();
+    await changesPanel?.openCommitChangelist();
+  }
+
+  /** Changes, with the cursor in the commit's summary, as VS Code's Source Control view has it. */
   async function commitChanges() {
     view = "history";
     resolving = false;
@@ -1324,8 +1337,8 @@
     add("commit", () => void commitChanges());
     if (h.rows.some((r) => r.worktree)) {
       add("changes", () => ((view = "history"), (resolving = false), showChanges()));
-      add("newChangelist", () => inChanges("New Changelist…"));
-      add("commitChangelist", () => inChanges("What to commit", "There are no changelists yet: make one with New Changelist…", "[data-has-changelists]"));
+      add("newChangelist", newChangelist);
+      add("commitChangelist", commitChangelist);
       if (!busy) add("stash", () => void run(stashRequest(branchCtx!)));
       if (!busy && h.rows[0]?.worktree?.staged) add("stashStaged", () => void run(stashRequest(branchCtx!, "", false, true)));
     }
@@ -2015,7 +2028,7 @@
     if (!clean && id !== selected && view === "history" && !showConflicts) navigation.jumping = list?.position() ?? navigation.scroll;
     if (!clean) unhide(id);
     if (id !== selected) historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
-    openFiles.add(id);
+    if (!clean) openFiles.add(id);
     selected = id;
     second = null;
     submoduleSel = null;
@@ -2704,7 +2717,7 @@
                   {#if !found?.only}<GraphLegend {history} shown={graphHistory!} onShow={jump} />{/if}
                   {#if showInlineFiles}
                     <button class="bar-button" aria-label="Collapse All File Lists" title="Collapse All File Lists"
-                      disabled={!openFiles.size} onclick={() => openFiles.clear()}>
+                      disabled={!list?.hasOpenFiles()} onclick={() => openFiles.clear()}>
                       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3" /></svg>
                     </button>
                     <FileListMode />
@@ -2835,6 +2848,7 @@
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}
                 changes={history.changes}
                 snapshot={history.snapshot}
+                changesRevision={loader.changesRevision}
                 showSummary={!showStatusLine}
                 onCounts={(reading, counts) => (worktreeCounts = { reading, counts })}
                 searchNote={panelLabel ? undefined : searchNote}

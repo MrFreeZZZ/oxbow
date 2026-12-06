@@ -67,45 +67,7 @@ pub(crate) async fn history(
     // The diffs the Changes panel asks for next are of these files; when nothing changed, the
     // panel keeps the reading it has.
     session
-        .slot(&window, |slot| {
-            let followed_index_read = slot
-                .index_changes
-                .as_ref()
-                .is_some_and(|index| snapshot > index.snapshot && !history.unchanged);
-            let index = slot.index_changes.as_ref().filter(|index| {
-                index.snapshot > snapshot
-                    || history.unchanged
-                    || (history.changes.is_some()
-                        && index.head == history.head.commit
-                        && index.stamp == history.changes_stamp)
-            });
-            let changes = if let Some(index) = index {
-                history.snapshot = index.snapshot;
-                history.changes = Some((*index.changes).clone());
-                history.changes_stamp = index.stamp.clone();
-                history
-                    .problems
-                    .retain(|problem| problem.part != oxbow_core::history::ReadPart::Changes);
-                Some((index.snapshot, index.changes.clone()))
-            } else {
-                match slot.changes.clone().filter(|_| history.unchanged) {
-                    Some(kept) => {
-                        history.snapshot = kept.0;
-                        Some(kept)
-                    }
-                    None => {
-                        history.snapshot = snapshot;
-                        history.changes.clone().map(|tree| (history.snapshot, Arc::new(tree)))
-                    }
-                }
-            };
-            let folders = Arc::new((history.worktrees.clone(), history.submodules.clone()));
-            let kept = slot.keep_history(number, cache, changes, folders);
-            if kept && followed_index_read {
-                slot.index_changes = None;
-            }
-            kept
-        })
+        .slot(&window, |slot| slot.keep_history(number, cache, &mut history, snapshot))
         .filter(|kept| *kept)
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
     session.queue_undo_warmup(&window);

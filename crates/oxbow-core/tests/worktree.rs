@@ -52,11 +52,14 @@ fn working_tree_groups_staged_unstaged_and_untracked() {
 #[test]
 fn hunks_can_be_staged_unstaged_and_discarded_one_by_one() {
     let mut fx = Fixture::new();
-    fx.commit("a.txt", &lines(30, &[]), "Root");
+    let path = "[a].txt";
+    fx.write("a.txt", &lines(30, &[]));
+    fx.commit(path, &lines(30, &[]), "Root");
     fx.write("a.txt", &lines(30, &[3, 25]));
+    fx.write(path, &lines(30, &[3, 25]));
     let repo = Repo::open(fx.path()).unwrap();
 
-    let diff = repo.working_diff("a.txt", Side::Unstaged, false).unwrap();
+    let diff = repo.working_diff(path, Side::Unstaged, false).unwrap();
     assert_eq!(diff.hunks.len(), 2);
     // The front end sends back the header it was given.
     let header = |h: &oxbow_core::Hunk| h.header.clone();
@@ -64,13 +67,13 @@ fn hunks_can_be_staged_unstaged_and_discarded_one_by_one() {
 
     // Stage only the second change.
     repo.perform(&Action::StageHunk {
-        path: "a.txt".into(),
+        path: path.into(),
         header: second.clone(),
         check: diff.hunks[1].check.clone(),
         lines: None,
     })
     .unwrap();
-    let staged = repo.working_diff("a.txt", Side::Staged, false).unwrap();
+    let staged = repo.working_diff(path, Side::Staged, false).unwrap();
     assert_eq!(staged.hunks.len(), 1);
     assert!(
         staged.hunks[0]
@@ -78,27 +81,25 @@ fn hunks_can_be_staged_unstaged_and_discarded_one_by_one() {
             .iter()
             .any(|l| l.kind == LineKind::Added && l.text == "line 25 changed")
     );
-    let unstaged = repo.working_diff("a.txt", Side::Unstaged, false).unwrap();
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), path);
+    let unstaged = repo.working_diff(path, Side::Unstaged, false).unwrap();
     assert_eq!(unstaged.hunks.len(), 1);
 
     // Discard the first change from the working copy.
     let first = header(&unstaged.hunks[0]);
     repo.perform(&Action::DiscardHunk {
-        path: "a.txt".into(),
+        path: path.into(),
         header: first,
         check: unstaged.hunks[0].check.clone(),
         lines: None,
     })
     .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(fx.path().join("a.txt")).unwrap(),
-        lines(30, &[25])
-    );
+    assert_eq!(std::fs::read_to_string(fx.path().join(path)).unwrap(), lines(30, &[25]));
 
     // A stale header is refused instead of patching the wrong place.
     let err = repo
         .perform(&Action::UnstageHunk {
-            path: "a.txt".into(),
+            path: path.into(),
             header: "@@ -1,2 +1,2 @@".into(),
             check: String::new(),
             lines: None,
@@ -107,9 +108,9 @@ fn hunks_can_be_staged_unstaged_and_discarded_one_by_one() {
     assert!(err.to_string().contains("changed since"), "{err}");
 
     // Unstage it again: the working copy keeps the change.
-    let staged = repo.working_diff("a.txt", Side::Staged, false).unwrap();
+    let staged = repo.working_diff(path, Side::Staged, false).unwrap();
     repo.perform(&Action::UnstageHunk {
-        path: "a.txt".into(),
+        path: path.into(),
         header: header(&staged.hunks[0]),
         check: staged.hunks[0].check.clone(),
         lines: None,
@@ -117,7 +118,11 @@ fn hunks_can_be_staged_unstaged_and_discarded_one_by_one() {
     .unwrap();
     let tree = repo.working_tree().unwrap();
     assert!(tree.staged.is_empty());
-    assert_eq!(tree.unstaged.len(), 1);
+    assert_eq!(tree.unstaged.len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join("a.txt")).unwrap(),
+        lines(30, &[3, 25])
+    );
 }
 
 #[test]
@@ -848,32 +853,31 @@ fn empty_commit_refuses_to_finish_a_pending_merge() {
     assert!(fx.path().join(".git/MERGE_HEAD").is_file());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn empty_commit_refuses_files_added_by_a_hook() {
-    use std::os::unix::fs::PermissionsExt;
-
     let mut fx = Fixture::new();
     let parent = fx.commit("file.txt", "Original\n", "Root");
     fx.write("file.txt", "Edited\n");
     let before = fx.git(&["status", "--porcelain"]);
-    fx.git(&["config", "core.hooksPath", ".git/custom hooks"]);
-    fx.write(".git/custom hooks/pre-commit", "#!/bin/sh\ngit add file.txt\n");
+    let hooks = ".git/owner's-{first,second}";
+    fx.git(&["config", "core.hooksPath", hooks]);
+    fx.write(&format!("{hooks}/pre-commit"), "#!/bin/sh\ngit add file.txt\n");
     // Git can cache the tree after pre-commit, before this hook resets the temporary index.
     fx.write(
-        ".git/custom hooks/prepare-commit-msg",
+        &format!("{hooks}/prepare-commit-msg"),
         "#!/bin/sh\ngit reset -q HEAD -- file.txt\n",
     );
     fx.write(
-        ".git/custom hooks/post-commit",
+        &format!("{hooks}/post-commit"),
         "#!/bin/sh\ngit symbolic-ref --short HEAD > .git/post-ran\n",
     );
-    for hook in ["pre-commit", "prepare-commit-msg", "post-commit"] {
-        std::fs::set_permissions(
-            fx.path().join(".git/custom hooks").join(hook),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for hook in ["pre-commit", "prepare-commit-msg", "post-commit"] {
+            std::fs::set_permissions(fx.path().join(hooks).join(hook), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     let err = Repo::open(fx.path())
@@ -886,7 +890,7 @@ fn empty_commit_refuses_files_added_by_a_hook() {
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), parent);
     assert_eq!(fx.git(&["status", "--porcelain"]), before);
 
-    fx.write(".git/custom hooks/pre-commit", "#!/bin/sh\nexit 0\n");
+    fx.write(&format!("{hooks}/pre-commit"), "#!/bin/sh\nexit 0\n");
     Repo::open(fx.path()).unwrap().perform(&empty_commit_action()).unwrap();
 
     assert_eq!(fx.git(&["rev-parse", "HEAD^1"]), parent);
@@ -902,13 +906,72 @@ fn empty_commit_refuses_disabled_tree_checks() {
     let mut fx = Fixture::new();
     let parent = fx.commit("file.txt", "Original\n", "Root");
     fx.git(&["config", "hook.prepare-commit-msg.enabled", "false"]);
-    fx.git(&["config", "hook.commit-msg.enabled", "false"]);
+    fx.git(&["config", "oxbow.check", "exit 1"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut skipped = empty_commit_action();
+    let Action::Commit { no_verify, .. } = &mut skipped else {
+        unreachable!()
+    };
+    *no_verify = true;
 
-    let err = Repo::open(fx.path())
-        .unwrap()
-        .perform(&empty_commit_action())
-        .unwrap_err();
-
-    assert!(err.to_string().contains("disable the file check"), "{err}");
+    for (action, disabled_msg_hook) in [(skipped, false), (empty_commit_action(), true)] {
+        fx.git(&[
+            "config",
+            "hook.commit-msg.enabled",
+            if disabled_msg_hook { "false" } else { "true" },
+        ]);
+        let err = repo.perform(&action).unwrap_err();
+        assert!(err.to_string().contains("disable the file check"), "{err}");
+    }
+    assert!(repo.operation_log().unwrap().is_empty());
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), parent);
+}
+
+#[test]
+fn empty_commit_refuses_amend_and_changelist() {
+    let mut fx = Fixture::new();
+    let parent = fx.commit("file.txt", "Original\n", "Root");
+    let repo = Repo::open(fx.path()).unwrap();
+    for (amend, changelist) in [(true, None), (false, Some("a list"))] {
+        let action: Action = serde_json::from_value(serde_json::json!({
+            "kind": "commit",
+            "message": "Run CI",
+            "empty": true,
+            "amend": amend,
+            "changelist": changelist,
+        }))
+        .unwrap();
+        let err = repo.perform(&action).unwrap_err();
+        assert!(err.to_string().contains("can't amend or take a changelist"), "{err}");
+        assert!(repo.operation_log().unwrap().is_empty());
+    }
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), parent);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn empty_commit_does_not_run_repository_hooks_when_restricted() {
+    use oxbow_core::trust;
+
+    let mut fx = Fixture::new();
+    let parent = fx.commit("file.txt", "Original\n", "Root");
+    fx.write(".git/hooks/post-commit", "#!/bin/sh\ntouch .git/post-ran\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            fx.path().join(".git/hooks/post-commit"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let found = trust::scan(fx.path()).unwrap();
+    assert!(found.iter().any(|entry| entry.kind == oxbow_core::TrustKind::Hook));
+    trust::restrict(fx.path(), &found).unwrap();
+    let result = Repo::open(fx.path()).unwrap().perform(&empty_commit_action());
+    trust::lift(fx.path());
+
+    result.unwrap();
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1"]), parent);
+    assert!(!fx.path().join(".git/post-ran").exists());
 }

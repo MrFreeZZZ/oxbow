@@ -1,12 +1,5 @@
-<script module lang="ts">
-  const assets = import.meta.glob<string>("../../node_modules/material-icon-theme/icons/*.svg", {
-    query: "?url&no-inline",
-    import: "default",
-    eager: true,
-  });
-</script>
-
 <script lang="ts">
+  import assets from "virtual:history-icon-assets";
   import { materialFileIcon, materialFolderIcon, materialIconSource } from "./historyIcons";
 
   let { path, folderOpen }: { path: string; folderOpen?: boolean } = $props();
@@ -15,7 +8,7 @@
   const lightIcon = $derived(folderOpen === undefined ? materialFileIcon(path, true) : materialFolderIcon(path, folderOpen, true));
 
   function source(id: string) {
-    return assets[`../../node_modules/material-icon-theme/icons/${materialIconSource(id)}`];
+    return assets[materialIconSource(id)];
   }
 </script>
 

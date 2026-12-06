@@ -211,6 +211,7 @@
       return index === undefined ? [] : [{ row: rows[index], index }];
     }).sort((a, b) => a.index - b.index);
   });
+  export function hasOpenFiles() { return openRows.length > 0; }
   const gaps = $derived(openRows.map(({ row, index }) => ({ index, height: heights.get(row.id) ?? 0 })));
   const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps);
   const blockHeight = (id: string) => heights.get(id) ?? 0;
@@ -249,6 +250,11 @@
       get top() { return scrollTop; },
       get height() { return height; },
       get layout() { return gaps; },
+      scrollTo(top) {
+        if (!viewport) return;
+        viewport.scrollTop = top;
+        syncScroll();
+      },
       lists: new Map(),
     };
     fileViews.set(id, view);

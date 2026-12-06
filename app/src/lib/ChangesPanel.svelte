@@ -61,6 +61,7 @@
     locked = null,
     changes,
     snapshot,
+    changesRevision,
     showSummary = true,
     onCounts,
     searchNote,
@@ -97,6 +98,7 @@
      *  to show why. */
     changes: WorkingTree | null;
     snapshot: number;
+    changesRevision: number;
     /** The History status line usually carries the counts. */
     showSummary?: boolean;
     onCounts?: (reading: number, counts: WorktreeCounts) => void;
@@ -456,12 +458,11 @@
 
   $effect(() => {
     const reading = snapshot;
-    const given = changes;
-    // History can reuse the working snapshot the panel has already rendered.
+    const revision = changesRevision;
     untrack(() => {
-      if (reads.snapshot !== reading) void reads.load(given, reading, true, (next) => {
+      void reads.load(changes, reading, true, (next) => {
         if (mainDiff && shown?.kind === "file") shown = keepShown(shown, next);
-      });
+      }, revision);
     });
   });
 
@@ -1133,6 +1134,21 @@
   export function openCommit() {
     void commitForm?.openForm();
   }
+  export async function openCommitChangelist() {
+    let loading: Promise<void>;
+    do {
+      loading = reads.loaded;
+      await loading;
+    } while (loading !== reads.loaded && !closed && scope.isActive() && showDetails);
+    const form = commitForm;
+    if (closed || !scope.isActive() || !showDetails || !form || !lists) return;
+    if (!lists.lists.length) {
+      confirm.say("There are no changelists yet: make one with New Changelist…");
+      return;
+    }
+    await form.openForm();
+    if (!closed && scope.isActive() && showDetails) form.openTargets();
+  }
   /** Commit takes list `id`, and the cursor goes to the message. */
   async function commitList(id: string) {
     onActivate?.();
@@ -1221,11 +1237,13 @@
     );
     return () => (live = false);
   });
-  function openLast(path: string | null) {
+  function openLast(path: string | null, inline = false) {
     reviewChoice++;
-    overview = false;
-    sectionReview = false;
-    if (lastOpen !== path && diffScroller) diffScroller.scrollTop = 0;
+    if (!inline) {
+      overview = false;
+      sectionReview = false;
+      if (lastOpen !== path && diffScroller) diffScroller.scrollTop = 0;
+    }
     lastOpen = path;
   }
   let restored: typeof restoreFile = null;
@@ -1419,7 +1437,7 @@
               <div class="amend-files">
                 <ChangesAmendFiles files={wideLastFiles} total={lastFiles.length} opened={lastOpen}
                   expanded={lastExpanded} onToggle={() => (lastExpanded = !lastExpanded)}
-                  onOpen={(path) => openLast(lastOpen === path ? null : path)} />
+                  onOpen={(path) => openLast(lastOpen === path ? null : path, true)} />
               </div>
               {#if lastExpanded && lastOpen && wideLastFiles.some((file) => file.path === lastOpen)}
                 <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
