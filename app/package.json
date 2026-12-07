@@ -19,7 +19,7 @@
     "@tauri-apps/api": "~2.13.0",
     "@tauri-apps/plugin-dialog": "~2.9.0",
     "highlight.js": "~11.12.0",
-    "material-icon-theme": "5.40.0"
+    "material-icon-theme": "5.41.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
