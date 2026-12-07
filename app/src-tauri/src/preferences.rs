@@ -562,6 +562,7 @@ pub(crate) fn show_settings_at(app: &AppHandle, section: Option<&str>) -> Comman
         .title("Settings")
         .inner_size(WIDTH, 720.0)
         .min_inner_size(760.0, MIN_HEIGHT)
+        .minimizable(false)
         .theme(appearance(&read_settings(app)));
     #[cfg(not(target_os = "macos"))]
     {
