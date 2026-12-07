@@ -972,6 +972,7 @@ export const SCENARIOS = [
         git(dir, "branch", unpublished);
         git(dir, "switch", "-c", "incoming");
         git(dir, "commit", "--allow-empty", "-m", "Incoming commit");
+        git(dir, "commit", "--allow-empty", "-m", "Second incoming commit");
         git(dir, "push", "origin", "incoming:diverged");
         git(dir, "switch", "-c", "diverged", "main");
         git(dir, "commit", "--allow-empty", "-m", "Outgoing commit");
@@ -1025,7 +1026,49 @@ export const SCENARIOS = [
               throw new Error(`At ${width}px, Search History was centered at ${search} instead of ${target}`);
           }
         }
-        if (!tabs) {
+        if (tabs) {
+          const field = search.querySelector('input[aria-label="Search history"]');
+          for (const [width, enabled] of [[900, false], [1440, false], [1440, true]]) {
+            await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
+              label: "main", value: { Logical: { width, height: 860 } },
+            });
+            await window.__TAURI_INTERNALS__.invoke("set_setting", { key: "oxbow.windows.repositoryTabs", value: enabled });
+            await page.until(() => Math.abs(innerWidth - width) <= 1 &&
+              !!toolbar.querySelector(".repo-picker") === !enabled, `the ${width}px toolbar ${enabled ? "with" : "without"} tabs`);
+            for (const query of ["", "Commit", ""]) {
+              field.value = query;
+              field.dispatchEvent(new Event("input", { bubbles: true }));
+              await page.until(() => !!toolbar.querySelector(".trail > .status") === !query, "the toolbar status to match the search");
+              await page.paint();
+              const { search, target } = sample();
+              if (width === 1440 && Math.abs(search - target) > 1)
+                throw new Error(`Changing tabs or search centered Search History at ${search} instead of ${target}`);
+            }
+            if (width === 1440 && !enabled) {
+              // Moving a child can shift the editor anchor without resizing the toolbar.
+              const lead = toolbar.querySelector(".lead");
+              const repoPicker = lead.querySelector(".repo-picker");
+              const next = repoPicker.nextSibling;
+              await page.until(() => [toolbar, toolbar.parentElement].every((el) =>
+                !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")),
+              "the toolbar transition to finish");
+              await page.paint();
+              const before = sample();
+              lead.append(repoPicker);
+              try {
+                await page.paint();
+                const { search, target } = sample();
+                if (Math.abs(before.target - target) < 10)
+                  throw new Error("Moving the repository picker did not shift the editor anchor");
+                if (Math.abs(search - target) > 1)
+                  throw new Error(`Reordering toolbar controls centered Search History at ${search} instead of ${target}`);
+              } finally {
+                lead.insertBefore(repoPicker, next);
+                await page.paint();
+              }
+            }
+          }
+        } else {
           const more = toolbar.querySelector('button[aria-label="More"]');
           for (const [name, action] of [[unpublished, "Publish branch"], ["diverged", "Push 1 commits"]]) {
             picker.click();
@@ -1034,6 +1077,11 @@ export const SCENARIOS = [
             await page.until(() => picker.textContent.trim() === name && toolbar.querySelector(`[aria-label="${action}"]`),
               `${name} checked out`);
             await page.paint();
+            if (name === "diverged") {
+              const counts = [...document.querySelectorAll('.local-branch[data-ref="diverged"] .branch-counts > span')];
+              if (counts.map((count) => count.textContent).join(" ") !== "1↑ 2↓")
+                throw new Error("The sidebar must show the counts before their tracking arrows");
+            }
             const { left, right, top, height } = more.getBoundingClientRect();
             if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
               throw new Error(`More is clipped in the ${innerWidth}px toolbar on ${name} (right edge ${right})`);
@@ -1060,14 +1108,24 @@ export const SCENARIOS = [
         });
         const more = await page.until(() => document.querySelector('header button[aria-label="More"]'), "More");
         const toolbar = more.closest("header");
-        await page.until(() => innerWidth === 900 && [toolbar, toolbar.parentElement].every((el) =>
+        await page.until(() => Math.abs(innerWidth - 900) <= 1 && [toolbar, toolbar.parentElement].every((el) =>
           !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")), "the compact toolbar");
-        const { left, right, top, height } = more.getBoundingClientRect();
-        if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
-          throw new Error(`More is clipped in the local repository (right edge ${right})`);
-        more.click();
-        await page.until(() => page.all('[role="menuitem"]', "Publish to GitHub…").length &&
-          page.all('[role="menuitem"]', "Settings…").length, "Publish to GitHub and Settings in More");
+        const search = toolbar.querySelector('input[aria-label="Search history"]');
+        for (const query of ["", "Commit"]) {
+          search.value = query;
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+          await page.until(() => !!toolbar.querySelector(".trail > .status") === !query, "the toolbar status to match the search");
+          await page.paint();
+          if (toolbar.querySelector('.trail > .divider + [aria-label="Undo"]'))
+            throw new Error(`A divider appears before Undo without sync or publish buttons ${query ? "during search" : "at rest"}`);
+          const { left, right, top, height } = more.getBoundingClientRect();
+          if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
+            throw new Error(`More is clipped in the local repository (right edge ${right})`);
+          more.click();
+          await page.until(() => page.all('[role="menuitem"]', "Publish to GitHub…").length &&
+            page.all('[role="menuitem"]', "Settings…").length, "Publish to GitHub and Settings in More");
+          more.click();
+        }
       });
     },
   },
@@ -1628,6 +1686,11 @@ export const SCENARIOS = [
     async run(ctx) {
       const dir = repo(`${ctx.dir}/branch-history-layout`, 3);
       git(dir, "branch", "topic");
+      git(dir, "tag", "v1", "HEAD~1");
+      const origin = path.join(ctx.dir, "origin.git");
+      git(dir, "init", "--bare", origin);
+      git(dir, "remote", "add", "origin", origin);
+      git(dir, "push", "origin", "main:tracked");
       const app = await ctx.start(dir);
       // Keep checkout in progress long enough for a frame to show the pending status.
       const hook = path.join(dir, ".git", "hooks", "post-checkout");
@@ -1639,16 +1702,21 @@ export const SCENARIOS = [
         const graph = document.querySelector(".history .viewport");
         const head = (branch) => document.querySelector(`.local-branch[data-ref="${branch}"] .head`)?.textContent === "HEAD";
         await page.until(() => header.querySelector(":scope > .graph-context"), "the filter context below the clean status");
-        for (const [via, branch] of [["picker", "topic"], ["sidebar", "main"]]) {
-          if (via === "sidebar" && page.button("Show sidebar")) await page.click("Show sidebar");
+        if (page.button("Show sidebar")) await page.click("Show sidebar");
+        document.querySelector('.local-branch[data-ref="main"]').click();
+        await page.until(() => page.all('[aria-label="Commits"] [role="treeitem"][aria-selected="true"][aria-expanded="true"]', "Commit 3").length,
+          "the current branch's files to open");
+        for (const [via, branch] of [["picker", "topic"], ["sidebar", "main"], ["remote", "tracked"], ["tag", "v1"]]) {
           await page.until(() => page.all(".history-clean").length, "confirmed clean status");
           await page.paint();
-          const top = graph.getBoundingClientRect().top;
+          // Detached HEAD adds banners above History. Measure the graph below its own header.
+          const graphTop = () => graph.getBoundingClientRect().top - (via === "tag" ? header.getBoundingClientRect().top : 0);
+          const top = graphTop();
           let shift = 0;
           let hidden = false;
           let frame;
           function sample() {
-            shift = Math.max(shift, Math.abs(graph.getBoundingClientRect().top - top));
+            shift = Math.max(shift, Math.abs(graphTop() - top));
             hidden ||= !page.all(".history-clean").length;
             frame = requestAnimationFrame(sample);
           }
@@ -1657,13 +1725,20 @@ export const SCENARIOS = [
             if (via === "picker") {
               document.querySelector('button[title="Check out a branch"]').click();
               (await page.until(() => page.all('[role="menuitemradio"]', branch)[0], branch)).click();
-            } else {
+            } else if (via === "sidebar") {
               const row = document.querySelector(`.local-branch[data-ref="${branch}"]`);
               for (const [type, detail] of [["click", 1], ["click", 2], ["dblclick", 2]]) {
                 row.dispatchEvent(new MouseEvent(type, { bubbles: true, detail }));
               }
+            } else {
+              const ref = via === "remote" ? `origin/${branch}` : branch;
+              const row = await page.until(() => page.all(`nav button[data-ref="${ref}"][data-ref-kind="${via}"]`)[0], ref);
+              const box = row.getBoundingClientRect();
+              row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 12, clientY: box.top + 8 }));
+              await page.click(via === "remote" ? "Check Out as Local Branch" : "Check Out");
             }
-            await page.until(() => head(branch) && page.all(".history-clean").length, `${branch} checked out`);
+            await page.until(() => (via === "tag" ? page.button("Check out a branch")?.textContent.includes(`Detached at ${branch}`) : head(branch)) &&
+              page.all(".history-clean").length, `${branch} checked out`);
             await page.paint();
             if (shift > 1) throw new Error(`The ${via} moved History by ${shift}px during checkout`);
             if (hidden) throw new Error(`The clean status disappeared during checkout via the ${via}`);

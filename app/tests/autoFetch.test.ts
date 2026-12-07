@@ -364,7 +364,7 @@ function historyLoader(
     $state: (value: unknown) => value,
     $derived: (value: unknown) => value,
     api: { history, workingSnapshot },
-    confirm: {},
+    confirm: { running: false, indexUpdate: null as "running" | number | null },
     document: { visibilityState: "visible" },
     activity: { outside: () => {} },
     withRows: (history: unknown) => history,
@@ -383,7 +383,7 @@ function historyLoader(
   };
   const loader = new HistoryLoader(globals, session, reloaded) as import("../src/lib/historyLoad.svelte.ts").HistoryLoader;
   loader.opened(firstPage);
-  return { loader, session, get oplogLoads() { return oplogLoads; } };
+  return { loader, session, confirm: globals.confirm, get oplogLoads() { return oplogLoads; } };
 }
 
 test("a late checkout notification keeps the last clean status until the new read", async ({ mock }) => {
@@ -410,6 +410,72 @@ test("a late checkout notification keeps the last clean status until the new rea
   assert.equal(loader.changesPhase, "ready");
   assert.equal(loader.checkingOutsideChanges, false);
   assert.equal(confirmedClean(loader.history!, loader.reads), false);
+});
+
+test("an outside notification during an explicit refresh keeps the old status hidden", async ({ mock }) => {
+  let now = 100;
+  mock.method(Date, "now", () => now);
+  const first = Promise.withResolvers<typeof firstPage>();
+  const next = Promise.withResolvers<typeof firstPage>();
+  const reads = [first.promise, next.promise];
+  const { loader } = historyLoader(() => reads.shift()!);
+  const refreshed = loader.refresh();
+  const outside = loader.outsideChanged({ git: false, files: true, at: ++now, window: null });
+  try {
+    assert.equal(loader.changesPhase, "loading");
+    assert.equal(loader.checkingOutsideChanges, false);
+    first.resolve(firstPage);
+    await refreshed;
+    assert.equal(loader.changesPhase, "loading");
+    assert.equal(loader.checkingOutsideChanges, false);
+  } finally {
+    first.resolve(firstPage);
+    next.resolve(firstPage);
+    await outside;
+  }
+  assert.equal(loader.changesPhase, "ready");
+});
+
+test("an outside notification after a failed refresh keeps the old status hidden", async () => {
+  const retry = Promise.withResolvers<typeof firstPage>();
+  let calls = 0;
+  const { loader } = historyLoader(async () => {
+    if (++calls === 1) throw new Error("History failed");
+    return retry.promise;
+  });
+  await loader.refresh();
+  assert.equal(loader.changesPhase, "failed");
+  const outside = loader.outsideChanged({ git: false, files: true, at: Date.now(), window: null });
+  assert.equal(loader.changesPhase, "loading");
+  assert.equal(loader.checkingOutsideChanges, false);
+  retry.resolve(firstPage);
+  await outside;
+  assert.equal(loader.changesPhase, "ready");
+});
+
+test("a repository action or index write hides the old status during an outside read", async () => {
+  const read = Promise.withResolvers<typeof firstPage>();
+  const { loader, confirm } = historyLoader(() => read.promise);
+  const outside = loader.outsideChanged({ git: false, files: true, at: Date.now(), window: null });
+  assert.equal(loader.checkingOutsideChanges, true);
+  confirm.running = true;
+  assert.equal(loader.checkingOutsideChanges, false);
+  confirm.running = false;
+  confirm.indexUpdate = "running";
+  assert.equal(loader.checkingOutsideChanges, false);
+  read.resolve(firstPage);
+  await outside;
+});
+
+test("a failed outside read clears the last confirmed status", async () => {
+  const read = Promise.withResolvers<typeof firstPage>();
+  const { loader } = historyLoader(() => read.promise);
+  const outside = loader.outsideChanged({ git: false, files: true, at: Date.now(), window: null });
+  assert.equal(loader.checkingOutsideChanges, true);
+  read.reject(new Error("History failed"));
+  await outside;
+  assert.equal(loader.changesPhase, "failed");
+  assert.equal(loader.checkingOutsideChanges, false);
 });
 
 test("an index refresh reaches Changes before an older History page and survives its late reply", async () => {

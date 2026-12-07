@@ -992,7 +992,8 @@
     const before = history?.head;
     const opBefore = history?.operation ?? null;
     if (!alive) return false;
-    const checkout = request.action?.kind === "switch" && repo ? { repo } : null;
+    const kind = request.action?.kind;
+    const checkout = repo && (kind === "switch" || kind === "track" || kind === "detach") ? { repo } : null;
     if (checkout) checkouts.add(checkout);
     let ok: boolean;
     try {
@@ -1078,6 +1079,8 @@
     if (view !== "history" || showConflicts || !lead || !trail) return;
     const editor = editorButton;
     const fetch = fetchButton;
+    // The compact layout can change the gap without changing the controls.
+    void compactHistoryToolbar;
     const measure = () => {
       const left = editor?.getBoundingClientRect();
       const right = fetch?.getBoundingClientRect();
@@ -1086,10 +1089,20 @@
       const rightInset = right ? right.left + right.width / 2 - trail.getBoundingClientRect().left : 0;
       searchBalance = leftInset + rightInset;
     };
-    const observer = new ResizeObserver(measure);
-    for (const element of [lead, ...lead.children, trail, ...trail.children]) observer.observe(element);
-    measure();
-    return () => observer.disconnect();
+    const resized = new ResizeObserver(measure);
+    const observeControls = () => {
+      resized.disconnect();
+      for (const element of [lead, ...lead.children, trail, ...trail.children]) resized.observe(element);
+      measure();
+    };
+    const changed = new MutationObserver(observeControls);
+    changed.observe(lead, { childList: true });
+    changed.observe(trail, { childList: true });
+    observeControls();
+    return () => {
+      changed.disconnect();
+      resized.disconnect();
+    };
   });
 
   /** Your own keys come with Settings › Keyboard Shortcuts, through prefs. */
@@ -2533,7 +2546,7 @@
               Open on {lab ? "GitLab" : "GitHub"}
             </button>
           {/if}
-          {#if (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit) || (view === "pull" && shownPull && !showConflicts)}
+          {#if (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit && !compactHistoryToolbar) || (view === "pull" && shownPull && !showConflicts)}
             <span class="divider"></span>
           {/if}
           <!-- Undo and Fix a Mistake: the two ways back, side by side. -->

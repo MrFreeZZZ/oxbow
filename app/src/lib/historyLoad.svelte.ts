@@ -329,7 +329,9 @@ export class HistoryLoader {
    *  or what is staged moving goes to Activity. The selection and the scrolled-to commit stay. */
   async outsideChanged(change: OutsideChange) {
     if (!this.#session.repo || !this.history) return;
-    if (this.#readSince <= change.at) this.#invalidateWorktree(this.#worktreePhase === "failed" ? "loading" : "outside");
+    if (this.#readSince <= change.at) {
+      this.#invalidateWorktree(this.#worktreePhase === "ready" || this.#worktreePhase === "outside" ? "outside" : "loading");
+    }
     // This window's own action and the reload after it go first: what they changed is no news.
     while (this.scope.confirm.running || this.#reloads.running) await (this.#reloads.running ?? new Promise((done) => setTimeout(done, 200)));
     // A reload that began after it sees it already, e.g. the one after an action here.
