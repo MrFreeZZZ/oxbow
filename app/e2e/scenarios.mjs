@@ -785,6 +785,47 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "history pinned headers return to the start of their file lists",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/pinned-history-files`, 4);
+      for (let i = 0; i < 100; i++) write(dir, `src/commit-${i}.txt`, "Committed file\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Long commit");
+      git(dir, "commit", "--allow-empty", "-qm", "Newer commit");
+      for (let i = 0; i < 100; i++) write(dir, `src/working-${i}.txt`, "Working copy file\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const viewport = document.querySelector(".history .viewport");
+        const commit = (title) => page.all('[aria-label="Commits"] [role=treeitem]', title)[0];
+        for (const [title, group, path] of [
+          ["Long commit", "commit", "src/commit-0.txt"],
+          ["Uncommitted changes", "untracked", "src/working-0.txt"],
+        ]) {
+          viewport.scrollTop = 0;
+          const row = await page.until(() => commit(title), title);
+          row.click();
+          const block = () => document.getElementById(commit(title)?.getAttribute("aria-controls"));
+          const key = CSS.escape(JSON.stringify([group, path]));
+          const firstFile = () => block()?.querySelector(`[data-history-file-key=${key}] :is(button.diff-list-file, button.name)`);
+          (await page.until(firstFile, "first file in the list")).click();
+          await page.until(() => firstFile()?.matches('[aria-current="true"]'), "first file selected");
+
+          const start = parseFloat(row.style.top);
+          viewport.scrollTop = parseFloat(block().style.top) + 960;
+          const pinned = await page.until(() => block()?.querySelector(".file-list-title"), "pinned title");
+          pinned.click();
+          await page.paint();
+          if (Math.abs(viewport.scrollTop - start) > 1)
+            throw new Error(`The pinned title did not return to the start of ${title}`);
+          await page.until(() => !block()?.querySelector(".file-list-title") &&
+            firstFile()?.matches('[aria-current="true"]') &&
+            firstFile().getBoundingClientRect().top >= viewport.getBoundingClientRect().top,
+          "the open list and its selected first file are visible");
+        }
+      });
+    },
+  },
+  {
     name: "history reviews all working copy groups and line totals",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/worktree-overview`, 1);
