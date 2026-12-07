@@ -890,7 +890,7 @@
           {#if github.openMergeRequestOf(b.ref.name)}<span class="meta" title="Merge request !{github.openMergeRequestOf(b.ref.name)?.number}">!{github.openMergeRequestOf(b.ref.name)?.number}</span>{/if}
           {#if busy?.branch === b.ref.name}<span class="head busy">{busy.word}</span>{/if}
           {#if tracking.ahead || tracking.behind}
-            <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} /></span>
+            <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} arrowAfterCount /></span>
           {/if}
         </button>
       {/each}
@@ -1019,7 +1019,9 @@
             {#if note || (tracking && (tracking.ahead || tracking.behind))}
               <span class="count-stack">
                 {#if tracking && (tracking.ahead || tracking.behind)}
-                  <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} label={tracking.label.join(", ")} /></span>
+                  <span class="sidebar-count">
+                    <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} label={tracking.label.join(", ")} arrowAfterCount />
+                  </span>
                 {/if}
                 {#if note}<span class={note.count ? "sidebar-count" : "meta nowrap"} class:accent={note.tone === "accent"} class:warn={note.tone === "warn"}>{note.text}</span>{/if}
               </span>

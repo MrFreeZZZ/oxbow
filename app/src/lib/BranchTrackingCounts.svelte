@@ -1,11 +1,13 @@
 <script lang="ts">
-  let { ahead, behind, label }: { ahead: number; behind: number; label?: string } = $props();
+  let { ahead, behind, label, arrowAfterCount = false }: {
+    ahead: number; behind: number; label?: string; arrowAfterCount?: boolean;
+  } = $props();
 </script>
 
 {#if ahead || behind}
   <span class="branch-counts mono" role={label ? "img" : undefined} aria-label={label} aria-hidden={!label}>
-    {#if ahead}<span>↑{ahead}</span>{/if}
-    {#if behind}<span>↓{behind}</span>{/if}
+    {#if ahead}<span>{arrowAfterCount ? `${ahead}↑` : `↑${ahead}`}</span>{/if}
+    {#if behind}<span>{arrowAfterCount ? `${behind}↓` : `↓${behind}`}</span>{/if}
   </span>
 {/if}
 
