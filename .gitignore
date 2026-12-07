@@ -10,6 +10,7 @@ node_modules/
 __pycache__/
 *.[mM][dD]
 !/README.md
+!/SECURITY.md
 /AGENTS.md
 /docs/project-context.md
 /design-qa.md
