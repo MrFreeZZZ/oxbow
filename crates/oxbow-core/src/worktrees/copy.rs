@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::repo::Repo;
 
 pub const WORKTREE_FILES_CONFIG: &str = "oxbow.worktreefiles";
+const COPY_ROLE: &str = "copy ignored files";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeCopy {
@@ -63,12 +64,15 @@ impl Repo {
         let destination = self.workdir().join(path);
         let target = crate::cli::unstoppable(|| {
             let from_matches = super::same(self.workdir(), Path::new(&copy.source));
-            let registered = self.listed_worktrees().ok()?.into_iter().any(|tree| {
-                !tree.main
-                    && !tree.missing
-                    && super::same(Path::new(&tree.path), &destination)
-                    && tree.branch.as_deref() == Some(branch)
-            });
+            let registered = crate::console::role(COPY_ROLE, || self.listed_worktrees())
+                .ok()?
+                .into_iter()
+                .any(|tree| {
+                    !tree.main
+                        && !tree.missing
+                        && super::same(Path::new(&tree.path), &destination)
+                        && tree.branch.as_deref() == Some(branch)
+                });
             if !from_matches || !registered {
                 return None;
             }
@@ -111,7 +115,7 @@ impl Repo {
             } else if !names.insert(path) {
                 Err("duplicate path".to_owned())
             } else if let Some(target) = &target {
-                self.copy_ignored_file(target, path, cancel)
+                crate::console::role(COPY_ROLE, || self.copy_ignored_file(target, path, cancel))
             } else {
                 Err("couldn’t verify the source and new worktree".to_owned())
             };
@@ -145,7 +149,9 @@ impl Repo {
         }
         crate::console::note(notes.join("\n"));
         let folder = super::folder_name(path);
-        let mut output = format!("Created {folder} and copied {copied} of {} files.", copy.paths.len());
+        let total = copy.paths.len();
+        let files = if total == 1 { "file" } else { "files" };
+        let mut output = format!("Created {folder} and copied {copied} of {total} {files}.");
         if !skipped.is_empty() {
             output.push_str(&format!(" Skipped {}.", skipped.join(", ")));
         }
@@ -349,9 +355,21 @@ mod safe {
 mod safe {
     use super::*;
     use std::fs::OpenOptions;
-    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
     use std::path::PathBuf;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_SECURITY_DESCR, ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, GetVolumeInformationByHandleW, WRITE_DAC,
+    };
+    use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 
     fn open(path: &Path, directory: bool) -> io::Result<File> {
         let file = OpenOptions::new()
@@ -406,9 +424,22 @@ mod safe {
         cancel: &AtomicBool,
         check_destination: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        let (_parents, path) = parent(root, path, true)?;
-        let mut file = tempfile::NamedTempFile::new_in(path.parent().expect("destination has a parent"))?;
-        restrict(file.path())?;
+        let (parents, path) = parent(root, path, true)?;
+        let folder = path.parent().expect("destination has a parent");
+        let mut file = if supports_acls(parents.last().expect("at least the worktree root is open"))? {
+            let file = tempfile::Builder::new().make_in(folder, |temp| {
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC)
+                    .open(temp)
+            })?;
+            restrict(file.as_file())?;
+            file
+        } else {
+            tempfile::NamedTempFile::new_in(folder)?
+        };
         transfer(source, file.as_file_mut(), cancel)?;
         check_destination()?;
         check_stop(cancel)?;
@@ -416,43 +447,63 @@ mod safe {
         Ok(())
     }
 
-    fn restrict(path: &Path) -> io::Result<()> {
-        use std::ffi::c_void;
-
-        #[link(name = "advapi32")]
-        unsafe extern "system" {
-            fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl: *const u16,
-                revision: u32,
-                security: *mut *mut c_void,
-                size: *mut u32,
-            ) -> i32;
-            fn SetFileSecurityW(path: *const u16, info: u32, descriptor: *const c_void) -> i32;
+    fn supports_acls(folder: &File) -> io::Result<bool> {
+        let mut flags = 0;
+        // SAFETY: the directory handle is live and omitted outputs are optional.
+        let read = unsafe {
+            GetVolumeInformationByHandleW(
+                folder.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                null_mut(),
+                &mut flags,
+                null_mut(),
+                0,
+            )
+        };
+        if read == 0 {
+            return Err(io::Error::last_os_error());
         }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn LocalFree(pointer: *mut c_void) -> *mut c_void;
-        }
+        Ok(flags & FILE_PERSISTENT_ACLS != 0)
+    }
 
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    fn restrict(file: &File) -> io::Result<()> {
         let sddl: Vec<u16> = "D:P(A;;FA;;;OW)(A;;FA;;;SY)".encode_utf16().chain([0]).collect();
-        let mut descriptor = std::ptr::null_mut();
-        // SAFETY: both strings are NUL-terminated, and the allocated descriptor stays valid until LocalFree.
+        let mut descriptor = null_mut();
+        // SAFETY: SDDL is NUL-terminated, the file handle is live, and the descriptor owns the DACL until LocalFree.
         unsafe {
             if ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
-                1,
+                SDDL_REVISION_1,
                 &mut descriptor,
-                std::ptr::null_mut(),
+                null_mut(),
             ) == 0
             {
                 return Err(io::Error::last_os_error());
             }
-            let written = SetFileSecurityW(path.as_ptr(), 0x80000004, descriptor);
-            let result = if written == 0 {
+            let mut present = 0;
+            let mut dacl = null_mut();
+            let mut defaulted = 0;
+            let result = if GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) == 0 {
                 Err(io::Error::last_os_error())
+            } else if present == 0 || dacl.is_null() {
+                Err(io::Error::from_raw_os_error(ERROR_INVALID_SECURITY_DESCR as i32))
             } else {
-                Ok(())
+                let status = SetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    dacl,
+                    null_mut(),
+                );
+                if status == ERROR_SUCCESS {
+                    Ok(())
+                } else {
+                    Err(io::Error::from_raw_os_error(status as i32))
+                }
             };
             LocalFree(descriptor);
             result

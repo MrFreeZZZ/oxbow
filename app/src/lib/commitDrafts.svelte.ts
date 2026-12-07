@@ -37,10 +37,18 @@ function savedDraft(repo: string): Partial<Draft> {
   }
 }
 
+function writeDraft(repo: string, draft: Draft) {
+  const key = DRAFT_KEY + repo;
+  if (!draft.summary.trim() && !draft.description.trim() && !draft.amend && !draft.signOff && !draft.changelist && !draft.template) {
+    localStorage.removeItem(key);
+  } else {
+    localStorage.setItem(key, JSON.stringify(draft));
+  }
+}
+
 export function saveDraft(repo: string, draft: Draft) {
   try {
-    if (!draft.summary.trim() && !draft.description.trim() && !draft.amend && !draft.signOff && !draft.changelist && !draft.templateChecked) localStorage.removeItem(DRAFT_KEY + repo);
-    else localStorage.setItem(DRAFT_KEY + repo, JSON.stringify(draft));
+    writeDraft(repo, draft);
   } catch {
     // Private mode or full storage: the draft lasts until the app quits.
   }
@@ -72,14 +80,15 @@ export function draftFor(repo: string): Draft {
   const text = (value: unknown) => (typeof value === "string" ? value : "");
   const summary = text(saved.summary);
   const description = text(saved.description);
+  const template = typeof saved.template === "string" ? saved.template : null;
   const draft = $state<Draft>({
     summary,
     description,
     amend: saved.amend === true,
     amendOn: typeof saved.amendOn === "string" ? saved.amendOn : null,
     prefilled: text(saved.prefilled),
-    templateChecked: saved.templateChecked === true || !!(summary || description),
-    template: typeof saved.template === "string" ? saved.template : null,
+    templateChecked: !!(template || summary || description),
+    template,
     signOff: saved.signOff === true,
     changelist: typeof saved.changelist === "string" ? saved.changelist : null,
   });
@@ -113,7 +122,7 @@ export function keepCommitMessage(repo: string): string | null {
   const draft = drafts.get(repo);
   if (!draft) return null;
   try {
-    localStorage.setItem(DRAFT_KEY + repo, JSON.stringify($state.snapshot(draft)));
+    writeDraft(repo, $state.snapshot(draft));
     return null;
   } catch {
     return "Oxbow could not save a commit message draft. Copy or clear it before closing the tab.";

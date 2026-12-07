@@ -505,7 +505,7 @@ pub(crate) async fn fetch_in_background(
                             return None;
                         }
                         let remote = target.name().to_owned();
-                        console::read_note(format!("Auto Fetch paused for {remote}. Fetch manually to resume it."));
+                        console::note(format!("Auto Fetch paused for {remote}. Fetch manually to resume it."));
                         Some((remote, target.pause_id()))
                     });
                     let (paused_remote, paused_target) = paused.unzip();
@@ -554,7 +554,7 @@ fn notify_fetch_resumed(
         return;
     }
     let (remotes, targets): (Vec<_>, Vec<_>) = resumed.into_iter().unzip();
-    console::read_note(format!("Auto Fetch resumed for {}.", remotes.join(", ")));
+    console::note(format!("Auto Fetch resumed for {}.", remotes.join(", ")));
     let event = oxbow_core::ActionEvent::AutoFetchResumed { targets };
     window.progress(
         "fetch-event",

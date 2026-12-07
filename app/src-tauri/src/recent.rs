@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::repos::last_repo_file;
-use crate::session::{RepoRequest, Session, blocking, workdir_key};
+use crate::session::{RepoRequest, Session, blocking};
 use crate::{CommandResult, menu};
 
 /// Repositories opened before, newest first, kept in `recent-repositories.json`.
@@ -177,13 +177,13 @@ fn discoverable_url(url: &str) -> bool {
         && oxbow_core::console::mask(url) == url
 }
 
-fn clone_match(path: &Path, url: &str, cancel: &AtomicBool) -> Option<Repo> {
+fn clone_match(path: &Path, canonical: &Path, url: &str, cancel: &AtomicBool) -> Option<Repo> {
     if cancel.load(Ordering::Relaxed) || !path.is_dir() {
         return None;
     }
     let repo = Repo::open(path).ok()?;
     // A vanished or replaced root must not resolve to a repository in its parent.
-    (repo.workdir().canonicalize().ok()?.as_path() == path && repo.matches_fetch_url(url, cancel)).then_some(repo)
+    (repo.workdir().canonicalize().ok()?.as_path() == canonical && repo.matches_fetch_url(url, cancel)).then_some(repo)
 }
 
 fn clone_matches(candidates: Vec<(PathBuf, bool)>, url: &str, cancel: &AtomicBool) -> Vec<CloneMatch> {
@@ -192,14 +192,18 @@ fn clone_matches(candidates: Vec<(PathBuf, bool)>, url: &str, cancel: &AtomicBoo
         .into_iter()
         .take_while(|_| !cancel.load(Ordering::Relaxed))
         .filter_map(|(path, already_open)| {
-            let path = path.canonicalize().ok()?;
-            if !seen.insert(path.clone()) {
+            let path = dunce::simplified(&path);
+            let canonical = path.canonicalize().ok()?;
+            if !seen.insert(canonical.clone()) {
                 return None;
             }
-            let repo = clone_match(&path, url, cancel)?;
+            let repo = clone_match(path, &canonical, url, cancel)?;
+            let name = path
+                .file_name()
+                .map_or_else(|| repo.name(), |name| name.to_string_lossy().into_owned());
             Some(CloneMatch {
                 path: path.to_str()?.to_owned(),
-                name: repo.name(),
+                name,
                 already_open,
             })
         })
@@ -256,12 +260,17 @@ pub(crate) fn cancel_clone_matches(window: RepoRequest, session: State<'_, Sessi
 pub(crate) async fn revalidate_clone_match(path: String, url: String) -> CommandResult<Option<String>> {
     blocking(move || {
         let url = url.trim();
-        let path = PathBuf::from(path);
-        let canonical = workdir_key(&path);
-        if !discoverable_url(url) || path != canonical {
+        let folder = dunce::simplified(Path::new(&path));
+        if !discoverable_url(url) || !folder.is_absolute() {
             return Ok(None);
         }
-        Ok(clone_match(&path, url, &AtomicBool::new(false)).map(|_| path.to_string_lossy().into_owned()))
+        let Ok(canonical) = folder.canonicalize() else {
+            return Ok(None);
+        };
+        Ok(
+            clone_match(folder, &canonical, url, &AtomicBool::new(false))
+                .map(|_| folder.to_string_lossy().into_owned()),
+        )
     })
     .await
 }
@@ -354,6 +363,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("first", true), ("second", false)]
         );
+        assert_eq!(Path::new(&rows[0].path), first);
+        assert_eq!(
+            tauri::async_runtime::block_on(revalidate_clone_match(rows[0].path.clone(), url.into())).unwrap(),
+            Some(rows[0].path.clone())
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(revalidate_clone_match(
+                first.join("nested").display().to_string(),
+                url.into()
+            ))
+            .unwrap(),
+            None
+        );
+        #[cfg(windows)]
+        {
+            let legacy = first.canonicalize().unwrap();
+            let legacy_path = legacy.to_str().unwrap();
+            if let Some(ordinary) = legacy_path.strip_prefix(r"\\?\").filter(|p| Path::new(p).is_absolute())
+                && ordinary.len() < 240
+            {
+                let rows = clone_matches(vec![(legacy.clone(), true)], url, &cancel);
+                assert_eq!(rows[0].path, ordinary);
+                assert_eq!(
+                    tauri::async_runtime::block_on(revalidate_clone_match(legacy_path.into(), url.into()))
+                        .unwrap()
+                        .as_deref(),
+                    Some(ordinary)
+                );
+            }
+        }
+        #[cfg(unix)]
+        {
+            let alias = dir.join("alias");
+            std::os::unix::fs::symlink(&first, &alias).unwrap();
+            let rows = clone_matches(vec![(alias.clone(), true), (first.clone(), false)], url, &cancel);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(Path::new(&rows[0].path), alias);
+            assert_eq!(rows[0].name, "alias");
+            assert_eq!(
+                tauri::async_runtime::block_on(revalidate_clone_match(rows[0].path.clone(), url.into())).unwrap(),
+                Some(rows[0].path.clone())
+            );
+        }
         assert!(
             clone_matches(
                 vec![(second.clone(), false)],
@@ -363,7 +415,10 @@ mod tests {
             .is_empty()
         );
         std::fs::remove_dir_all(&second).unwrap();
-        assert!(clone_match(&second, url, &cancel).is_none());
+        assert_eq!(
+            tauri::async_runtime::block_on(revalidate_clone_match(second.display().to_string(), url.into())).unwrap(),
+            None
+        );
         cancel.store(true, Ordering::Relaxed);
         assert!(clone_matches(vec![(first, true)], url, &cancel).is_empty());
         std::fs::remove_dir_all(dir).unwrap();

@@ -955,6 +955,28 @@ test("a template is offered once, and its unchanged text stays guarded after res
   assert.equal(cleared.description, "");
 });
 
+test("a missing template leaves no stored draft and can be added before the next start", async () => {
+  const repo = "/repo";
+  const key = "oxbow.commitDraft:" + repo;
+  const store = draftStore();
+  const draft = store.draftFor(repo);
+  await store.initializeTemplate(draft, async () => null, () => true);
+  store.saveDraft(repo, draft);
+  assert.equal(store.storage.has(key), false);
+  store.fill(true);
+  assert.equal(store.keepCommitMessage(repo), null, "closing a tab need not write an empty draft");
+  store.fill(false);
+  assert.equal(store.keepCommitMessage(repo), null);
+  assert.equal(store.storage.has(key), false);
+
+  for (const storage of [store.storage, new Map([[key, JSON.stringify(draft)]])]) {
+    const reopened = draftStore(storage);
+    const restored = reopened.draftFor(repo);
+    await reopened.initializeTemplate(restored, async () => "New template\n", () => true);
+    assert.equal(restored.summary, "New template");
+  }
+});
+
 test("a late template leaves manual input, Amend, Changelist and other worktrees alone", async () => {
   const { draftFor, initializeTemplate } = draftStore();
   const active = draftFor("/common/active");

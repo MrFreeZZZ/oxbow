@@ -156,6 +156,9 @@ export async function exerciseFileHistoryCompare(page, ids) {
     JSON.stringify = stringify;
     window.fetch = rawFetch;
   }
+
+  await select(ids.binaryEnd);
+  await page.until(() => mark(ids.binaryEnd), "the commit about to be amended is marked");
 }
 
 export default {
@@ -185,6 +188,7 @@ export default {
     const binaryStart = commit("Add binary");
     write(dir, "binary.dat", "binary\0after");
     const binaryEnd = commit("Replace binary");
+    git(dir, "branch", "keep-binary-version");
     write(dir, "src/server.txt", "working copy is separate\n");
     const status = git(dir, "status", "--porcelain");
     const app = await ctx.start(dir);
@@ -192,5 +196,27 @@ export default {
     assert.equal(git(dir, "status", "--porcelain"), status);
     assert.equal(git(dir, "rev-parse", "HEAD"), binaryEnd);
     assert.equal(read(dir, "src/server.txt"), "working copy is separate\n");
+    git(dir, "commit", "--amend", "-qm", "Rewrite the binary change");
+    const rewritten = git(dir, "rev-parse", "HEAD");
+    await app.js(async (page, { binaryEnd, rewritten }) => {
+      await page.until(() => document.querySelector(`[data-file-commit="${rewritten}"]`) &&
+        document.querySelector(`[data-file-commit="${binaryEnd}"] [aria-label="Selected for Compare"]`),
+      "the selection is kept on the other branch");
+    }, { binaryEnd, rewritten });
+
+    git(dir, "branch", "-D", "keep-binary-version");
+    await app.js(async (page, { binaryEnd, rewritten }) => {
+      const row = await page.until(() => !document.querySelector(`[data-file-commit="${binaryEnd}"]`) &&
+        document.querySelector(`[data-file-commit="${rewritten}"]`), "the file history without the old commit");
+      if (document.querySelector('[aria-label="Selected for Compare"]')) {
+        throw new Error("the compare marker was moved to a different commit");
+      }
+      const box = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true, cancelable: true, clientX: box.left + 12, clientY: box.top + 8,
+      }));
+      await page.until(() => page.all('[role="menuitem"][aria-disabled="true"]', "Compare with Selected")[0],
+        "Compare with Selected is disabled");
+    }, { binaryEnd, rewritten });
   },
 };

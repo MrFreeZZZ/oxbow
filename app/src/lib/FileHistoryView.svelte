@@ -112,6 +112,13 @@
       (h) => {
         if (!current) return;
         file = h;
+        if (compareSelection) {
+          const id = compareSelection.id;
+          const onBranch = h.commits.find((c) => c.id === id);
+          compareSelection = onBranch ?? h.elsewhere.find((c) => c.id === id) ?? null;
+          if (compareSelection && !onBranch) showElsewhere = true;
+        }
+        menu = null;
         if (!selected || (!h.commits.some((c) => c.id === selected) && !h.elsewhere.some((c) => c.id === selected))) {
           const wanted = start && (h.commits.some((c) => c.id === start) || h.elsewhere.some((c) => c.id === start)) ? start : h.commits[0]?.id ?? null;
           if (wanted && h.elsewhere.some((c) => c.id === wanted)) showElsewhere = true;

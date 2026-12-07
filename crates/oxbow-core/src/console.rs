@@ -357,10 +357,10 @@ pub fn read_note(note: impl Into<String>) {
 }
 
 /// Attach diagnostics to the current entry without marking it as a gitoxide read.
-pub(crate) fn note(note: String) {
+pub fn note(note: impl Into<String>) {
     OPEN.with(|open| {
         if let Some(open) = open.borrow_mut().as_mut() {
-            open.entry.note = Some(note);
+            open.entry.note = Some(note.into());
         }
     });
 }
@@ -1225,6 +1225,7 @@ mod tests {
                 let _ = repo.run(&crate::GitCommand::new(["status", "--short"]));
                 let _ = repo.run(&crate::GitCommand::new(["no-such-command"]));
             });
+            note("A diagnostic from Git.");
             Err(())
         });
         assert!(result.is_err());
@@ -1232,6 +1233,8 @@ mod tests {
         assert_eq!(log.len(), 1);
         let e = &log[0];
         assert!(e.failed && e.title == "Commit" && e.kind == EntryKind::Action);
+        assert_eq!(e.note.as_deref(), Some("A diagnostic from Git."));
+        assert!(!e.gitoxide);
         let roles: Vec<Option<&str>> = e.commands.iter().map(|c| c.role.as_deref()).collect();
         assert_eq!(roles, [Some("snapshot for Undo"), Some("check"), None, None]);
         assert_eq!(

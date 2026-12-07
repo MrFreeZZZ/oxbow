@@ -169,6 +169,11 @@ impl Turns {
                 .lock()
                 .expect("auto fetch lock")
                 .entry((common, remaining))
+                .and_modify(|previous| {
+                    if let Some(previous) = previous {
+                        *previous = (*previous).max(started);
+                    }
+                })
                 .or_insert(Some(started));
         }
         true
@@ -441,6 +446,27 @@ mod tests {
             [("origin".into(), origin.pause_id())]
         );
         assert!(!turns.fetch_paused(&common, origin));
+        let started = now + Duration::from_secs(120);
+        assert!(turns.pause_fetch(&common, origin, &linked_plan, started));
+        let filtered = turns.auto_fetch_plan(&alternative, &linked).unwrap();
+        assert!(matches!(
+            turns.reserve_auto_fetch(&alternative, filtered.targets.clone(), started + Duration::from_secs(1)),
+            Err(Some(delay)) if delay == Duration::from_secs(119)
+        ));
+        let reservation = turns
+            .reserve_auto_fetch(
+                &alternative,
+                filtered.targets.clone(),
+                started + Duration::from_secs(120),
+            )
+            .unwrap();
+        assert!(!turns.resume_fetches(&common, vec![origin]).is_empty());
+        assert!(turns.pause_fetch(&common, origin, &linked_plan, started + Duration::from_secs(121)));
+        assert!(matches!(
+            turns.reserve_auto_fetch(&alternative, filtered.targets, started + Duration::from_secs(122)),
+            Err(None)
+        ));
+        drop(reservation);
         turns.set_fetch_interval(1);
         assert!(reserve(now + Duration::from_secs(60)).is_ok());
     }

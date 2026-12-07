@@ -7,7 +7,8 @@ use std::time::SystemTime;
 use std::path::{Path, PathBuf};
 
 use oxbow_core::{
-    Action, Error, FolderCache, FolderState, GoneWhy, HistoryOptions, Repo, Worktree, gone_folder, reconnect_folder,
+    Action, Error, FolderCache, FolderState, GoneWhy, HistoryOptions, Repo, Worktree, console, gone_folder,
+    reconnect_folder,
 };
 use support::Fixture;
 
@@ -52,6 +53,7 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
     fx.write("nested/local tests.json", "second");
     fx.write("branch-file", "ignored on the source");
     fx.write("exists", "original source");
+    fx.write("not-ignored", "leave in the original worktree");
     #[cfg(unix)]
     std::os::unix::fs::symlink(fx.path().join("nested"), fx.path().join("linked")).unwrap();
     let target = PathBuf::from(sibling(&fx, "with-files"));
@@ -73,6 +75,7 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
         "branch-file",
         "missing",
         "../outside",
+        "not-ignored",
     ];
     if cfg!(unix) {
         paths.extend(["exists", "linked/local tests.json"]);
@@ -83,7 +86,39 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
     }))
     .unwrap();
     let repo = Repo::open(fx.path()).unwrap();
-    let result = repo.perform(&action).unwrap();
+    let result = console::scope(Some(fx.path()), console::EntryKind::Action, "Add Worktree", || {
+        repo.perform(&action)
+    })
+    .unwrap();
+    let log = console::entries(Some(fx.path()));
+    let entry = log.iter().find(|entry| entry.title == "Add Worktree").unwrap();
+    assert!(
+        entry
+            .commands
+            .iter()
+            .any(|command| command.role.is_none() && command.display.starts_with("git worktree add"))
+    );
+    assert!(
+        entry
+            .commands
+            .iter()
+            .any(|command| command.role.as_deref() == Some("copy ignored files")
+                && command.display.starts_with("git worktree list"))
+    );
+    assert!(
+        entry
+            .commands
+            .iter()
+            .any(|command| command.role.as_deref() == Some("copy ignored files")
+                && command.display.starts_with("git check-ignore")
+                && command.code == Some(1))
+    );
+    assert!(
+        !entry
+            .commands
+            .iter()
+            .any(|command| command.role.is_none() && command.code == Some(1))
+    );
     assert_eq!(
         std::fs::read_to_string(target.join(".env.local")).unwrap_or_else(|err| panic!("{err}: {result}")),
         "PRIVATE TEST CONTENT"
@@ -101,6 +136,7 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
         "{result}"
     );
     assert!(!result.contains("PRIVATE TEST CONTENT"), "{result}");
+    assert!(!target.join("not-ignored").exists());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -115,6 +151,25 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
             0o600
         );
     }
+}
+
+#[test]
+fn copying_one_ignored_file_uses_a_singular_count() {
+    let mut fx = repo_with_branch();
+    fx.commit(".gitignore", ".env.local\n", "Ignore a local file");
+    fx.write(".env.local", "local settings");
+    let action = Action::WorktreeAdd {
+        path: sibling(&fx, "with-one-file"),
+        branch: "with-one-file".into(),
+        create: true,
+        start: None,
+        copy: Some(oxbow_core::worktrees::WorktreeCopy {
+            source: fx.path().display().to_string(),
+            paths: vec![".env.local".into()],
+        }),
+    };
+    let result = Repo::open(fx.path()).unwrap().perform(&action).unwrap();
+    assert_eq!(result, "Created with-one-file and copied 1 of 1 file.");
 }
 
 #[test]

@@ -150,6 +150,11 @@ jobs:
       - name: Test empty commits with Git for Windows
         if: runner.os == 'Windows'
         run: cargo test -p oxbow-core --test worktree empty_commit
+      - name: Test linked worktrees and Clone paths with Git for Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo test -p oxbow-core --test worktrees
+          cargo test -p oxbow-app clone_matches_only_live_exact_fetch_urls_and_deduplicates_paths
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: package-check-${{ matrix.platform }}
