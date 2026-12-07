@@ -379,7 +379,7 @@
     return null;
   }
 
-  /** The header's path: a rename within one folder reads `dir/old.rs → new.rs`. */
+  /** A rename within one folder can share a single directory label. */
   function renamedName(diff: FileDiff): string | null {
     const old = diff.file.oldPath;
     if (!old) return null;
@@ -850,13 +850,17 @@
 </script>
 
 {#snippet name(diff: FileDiff)}
-  {@const path = splitPath(diff.file.path)}
+  {@const file = diff.file}
   {@const old = renamedName(diff)}
-  {#if old}
+  {#if old && !compactFileHeaders}
+    {@const path = splitPath(file.path)}
     <span class="path" class:bold={boldFileNames}><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
   {:else}
-    <span class="path" class:bold={boldFileNames}><PathName path={diff.file.path} grow={false} /></span>
-    {#if diff.file.oldPath}<span class="from">from {diff.file.oldPath}</span>{/if}
+    {@const fullPath = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+    <span class="path" class:bold={boldFileNames} title={compactFileHeaders ? fullPath : undefined}>
+      <PathName path={file.path} grow={false} nameFirst={compactFileHeaders} oldName={old} />
+    </span>
+    {#if !old && file.oldPath}<span class="from">from {file.oldPath}</span>{/if}
   {/if}
 {/snippet}
 
