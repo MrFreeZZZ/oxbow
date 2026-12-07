@@ -42,6 +42,7 @@
   import { hasExpandedFile } from "./diffFoldState";
   import { diffLineEndingLabel } from "./diffLineEndings";
   import { changeBadge } from "./changesList";
+  import HistoryIcon from "./HistoryIcon.svelte";
   import { addKnown, blockText, changedRow, changeStarts, pieces, rowsOf, scrollerOf, sideKind, splitFindLine, type Known, type Piece, type Row } from "./diffRows";
   import { mac, withKeys } from "./keys";
   import { combo } from "./shortcuts";
@@ -857,7 +858,7 @@
     <span class="path" class:bold={boldFileNames}><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
   {:else}
     {@const fullPath = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-    <span class="path" class:bold={boldFileNames} title={compactFileHeaders ? fullPath : undefined}>
+    <span class="path" class:bold={boldFileNames} class:deleted={file.status === "deleted"} title={compactFileHeaders ? fullPath : undefined}>
       <PathName path={file.path} grow={false} nameFirst={compactFileHeaders} oldName={old} />
     </span>
     {#if !old && file.oldPath}<span class="from">from {file.oldPath}</span>{/if}
@@ -1055,6 +1056,7 @@
     <svg class="icon chevron" class:shut={isShut} viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6 8 9.5 11.5 6" /></svg>
   {/if}
   <span class="diff-list-badge {badge.tone}" role="img" aria-label={badge.title} title={badge.title}>{badge.text}</span>
+  <HistoryIcon path={diff.file.path} />
   {@render name(diff)}
   {#if diff.file.submodule}
     <span class="size">Submodule</span>
@@ -1343,16 +1345,17 @@
   .file-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
     min-width: 0;
   }
   .file-name,
   .file-toggle {
     flex: 1;
+    gap: var(--space-1);
     overflow: hidden;
   }
   .file-actions {
     flex-shrink: 0;
+    gap: var(--space-2);
   }
   .file-actions:empty {
     display: none;
@@ -1432,6 +1435,9 @@
   .bar:has(> .file-toggle:active) {
     background-image: linear-gradient(var(--press-wash), var(--press-wash));
   }
+  .bar .diff-list-badge {
+    background: transparent;
+  }
   .path {
     min-width: 0;
     display: flex;
@@ -1443,6 +1449,11 @@
   }
   .path.bold {
     font-weight: 600;
+  }
+  .path.deleted :global(.path-name > .file) {
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, currentColor 65%, transparent);
+    text-decoration-thickness: 1px;
   }
   .dir {
     color: var(--text2);
@@ -1491,9 +1502,6 @@
     white-space: nowrap;
   }
   @container (max-width: 350px) {
-    .bar:has(.hide-unchanged) :is(.file-toggle, .file-name) {
-      gap: var(--space-1);
-    }
     .bar:has(.hide-unchanged) .path {
       min-width: 4ch;
     }
