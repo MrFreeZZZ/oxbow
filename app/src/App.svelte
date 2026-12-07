@@ -885,7 +885,8 @@
   const checkouts = new SvelteSet<{ repo: RepoSummary }>();
   // Keep the clean status in the layout while refreshing so a wrapped header doesn't move the graph.
   const cleanWorktree = $derived(view === "history" && changesPhase !== "failed" && !!history && confirmedClean(history, reads));
-  const showCleanWorktree = $derived(changesPhase === "ready" || [...checkouts].some((checkout) => checkout.repo === repo));
+  const showCleanWorktree = $derived(changesPhase === "ready" || loader.checkingOutsideChanges ||
+    [...checkouts].some((checkout) => checkout.repo === repo));
   const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
   /** Matching commits further down than the loaded history, newest first. */

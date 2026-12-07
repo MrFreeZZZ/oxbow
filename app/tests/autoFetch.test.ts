@@ -3,7 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import { Reloads, Tickets } from "../src/lib/loads.ts";
-import { confirmedClean, settle } from "../src/lib/reads.ts";
+import { confirmedClean, reloadNews, settle } from "../src/lib/reads.ts";
 import { autoFetchScheduled, repoWorkOnFocus } from "../src/lib/tabWork.ts";
 import type { FileChange, FileStatus, History } from "../src/lib/types.ts";
 
@@ -345,7 +345,7 @@ test("switching repositories during the resumed Push's refresh prevents confirma
 });
 
 const firstPage = {
-  remote: "origin", loaded: 2000, truncated: true, rows: [], worktrees: [], submodules: [],
+  remote: "origin", loaded: 2000, truncated: true, rows: [], worktrees: [], submodules: [], refs: [], stashes: [],
   changes: { staged: [], unstaged: [], conflicted: [], counted: true },
   operation: null, bisect: null, problems: [],
 } as History & { remote: string };
@@ -365,8 +365,11 @@ function historyLoader(
     $derived: (value: unknown) => value,
     api: { history, workingSnapshot },
     confirm: {},
+    document: { visibilityState: "visible" },
+    activity: { outside: () => {} },
     withRows: (history: unknown) => history,
     carryStates: (history: unknown) => history,
+    reloadNews,
     settle,
     oplog: { load: () => ++oplogLoads },
     lfs: { load: () => {} },
@@ -382,6 +385,32 @@ function historyLoader(
   loader.opened(firstPage);
   return { loader, session, get oplogLoads() { return oplogLoads; } };
 }
+
+test("a late checkout notification keeps the last clean status until the new read", async ({ mock }) => {
+  let now = 100;
+  mock.method(Date, "now", () => now);
+  const checkout = Promise.withResolvers<typeof firstPage>();
+  const outsideRead = Promise.withResolvers<typeof firstPage>();
+  const reads = [checkout.promise, outsideRead.promise];
+  const { loader } = historyLoader(() => reads.shift()!);
+  const refreshed = loader.refreshForSync();
+  now++;
+  checkout.resolve(firstPage);
+  await refreshed;
+  assert.equal(loader.changesPhase, "ready");
+
+  const outside = loader.outsideChanged({ git: true, files: true, at: now, window: null });
+  assert.equal(loader.changesPhase, "loading");
+  assert.equal(loader.checkingOutsideChanges, true);
+  assert.equal(confirmedClean(loader.history!, loader.reads), true);
+
+  const file: FileChange = { path: "new.txt", status: "untracked", oldPath: null, additions: 0, deletions: 0, binary: false };
+  outsideRead.resolve({ ...firstPage, changes: { ...firstPage.changes!, unstaged: [file] } });
+  await outside;
+  assert.equal(loader.changesPhase, "ready");
+  assert.equal(loader.checkingOutsideChanges, false);
+  assert.equal(confirmedClean(loader.history!, loader.reads), false);
+});
 
 test("an index refresh reaches Changes before an older History page and survives its late reply", async () => {
   const page = Promise.withResolvers<typeof firstPage>();

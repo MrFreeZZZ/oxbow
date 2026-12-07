@@ -16,6 +16,7 @@ export const FIRST_HISTORY_PAGE = 2_000;
 const MAX_STEP = 50_000;
 
 type WorkingChanges = Pick<History, "snapshot" | "changes" | "changesStamp">;
+type WorktreePhase = "loading" | "outside" | "ready" | "failed";
 
 function worktreeRowMatches(history: History, changes: NonNullable<History["changes"]>): boolean {
   const dirty = changes.staged.length + changes.unstaged.length + changes.conflicted.length > 0;
@@ -49,7 +50,7 @@ export class HistoryLoader {
   history = $state<History | null>(null);
   /** How well each part of `history` besides the commits was read: see reads.ts. */
   reads = $state<ReadStates | null>(null);
-  #worktreePhase = $state<"loading" | "ready" | "failed">("loading");
+  #worktreePhase = $state<WorktreePhase>("loading");
   #worktreeRevision = 0;
   /** Older commits on their way: "more" for the next page, or the commit loaded down to. */
   paging = $state<string | null>(null);
@@ -105,8 +106,17 @@ export class HistoryLoader {
 
   /** The latest status, including a change or an error after the history on screen. */
   get changesPhase(): ReadPhase {
-    if (this.scope.confirm.running || this.scope.confirm.indexUpdate === "running") return "loading";
+    if (this.#writingWorktree || this.#worktreePhase === "outside") return "loading";
     return this.#worktreePhase === "ready" ? this.reads?.changes.phase ?? "loading" : this.#worktreePhase;
+  }
+
+  /** History can keep its last confirmed status while a background notification is checked. */
+  get checkingOutsideChanges(): boolean {
+    return this.#worktreePhase === "outside" && !this.#writingWorktree;
+  }
+
+  get #writingWorktree(): boolean {
+    return this.scope.confirm.running || this.scope.confirm.indexUpdate === "running";
   }
 
   /** Commits loaded down to that no branch reaches, so History never gets them. */
@@ -147,7 +157,7 @@ export class HistoryLoader {
     this.#invalidateWorktree();
   }
 
-  #invalidateWorktree(phase: "loading" | "failed" = "loading") {
+  #invalidateWorktree(phase: Exclude<WorktreePhase, "ready"> = "loading") {
     this.#worktreePhase = phase;
     this.#worktreeRevision++;
   }
@@ -319,7 +329,7 @@ export class HistoryLoader {
    *  or what is staged moving goes to Activity. The selection and the scrolled-to commit stay. */
   async outsideChanged(change: OutsideChange) {
     if (!this.#session.repo || !this.history) return;
-    if (this.#readSince <= change.at) this.#invalidateWorktree();
+    if (this.#readSince <= change.at) this.#invalidateWorktree(this.#worktreePhase === "failed" ? "loading" : "outside");
     // This window's own action and the reload after it go first: what they changed is no news.
     while (this.scope.confirm.running || this.#reloads.running) await (this.#reloads.running ?? new Promise((done) => setTimeout(done, 200)));
     // A reload that began after it sees it already, e.g. the one after an action here.
