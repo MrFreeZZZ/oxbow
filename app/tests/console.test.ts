@@ -1,4 +1,4 @@
-import { afterClear, dayOf, duration, entryText, exitOf, outputOpen, picked, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
+import { afterClear, consoleEntryFor, dayOf, duration, entryText, exitOf, outputOpen, picked, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
 import assert from "node:assert/strict";
 
 const ran = (display: string, extra: Partial<ConsoleRan> = {}): ConsoleRan => ({ display, time: 0, millis: 5, code: 0, stopped: false, ...extra });
@@ -36,6 +36,19 @@ const entry = (id: number, extra: Partial<ConsoleEntry> = {}): ConsoleEntry => (
   const done = upsert(list, { ...entry(5), title: "Push main" });
   assert.equal(done.length, 2);
   assert.equal(done[1].title, "Push main");
+}
+
+// Reusing an ID in another log or later in the same log leaves both failures available.
+{
+  const first = { ...entry(2, { time: 48, failed: true }), log: "a" };
+  const anotherLog = { ...first, log: "b" };
+  const reusedId = { ...first, time: 50 };
+  assert.deepEqual(upsert([first, anotherLog], reusedId), [first, anotherLog, reusedId]);
+  const history = [first, reusedId, anotherLog];
+  assert.equal(consoleEntryFor(history, { log: "a", id: 2, time: 50 }), reusedId);
+  assert.equal(consoleEntryFor(history, { log: "b", id: 2, time: 48 }), anotherLog);
+  assert.equal(consoleEntryFor(history, { log: "b", id: 2, time: 50 }), undefined);
+  assert.equal(consoleEntryFor([{ ...first, running: true }], { log: "a", id: 2, time: 48 }), undefined);
 }
 
 // The exit code shown on a failed entry is of its own command, not of a check before it.

@@ -475,6 +475,16 @@ export class ConfirmState {
     }
   }
 
+  async openConsole() {
+    const target = this.failure?.console;
+    if (this.phase !== "failed" || !target) return;
+    try {
+      await this.api.openConsole(target);
+    } catch (err) {
+      this.#showToast(String(err), null, "error");
+    }
+  }
+
   /** Open the recovery's other choice, e.g. Force Push…, as a new confirmation. */
   async alternative() {
     const alt = this.recovery?.alt;
@@ -651,6 +661,22 @@ export class ConfirmState {
         icon: "warn",
         tone: "err",
         act: { label: "Open Git Settings…", run: () => this.api.openSettings("repository-identity") },
+        note: "",
+      };
+    } else if (failure.indexLock && (failure.kind === "indexLock" || failure.kind === "stashKept")) {
+      const kept = failure.kind === "stashKept";
+      const after = failure.output.includes("': File exists.") ? "Once the lock is released" : "After resolving the lock error";
+      this.recovery = {
+        title: kept ? "Your files wait in the stash" : "Git couldn’t lock the index",
+        body: [
+          ...(kept ? ["The earlier steps ran. Your uncommitted changes are still in the stash. "] : []),
+          "Git couldn’t acquire the index lock at ",
+          { code: failure.indexLock },
+          kept ? `. ${after}, apply the stash in Stashes to bring them back.` : `. ${after}, try the action again.`,
+        ],
+        icon: "warn",
+        tone: kept ? "warn" : "err",
+        close: kept ? "OK" : undefined,
         note: "",
       };
     } else {

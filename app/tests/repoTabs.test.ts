@@ -6,6 +6,7 @@ import * as runtime from "svelte/internal/client";
 import type * as Drafts from "../src/lib/commitDrafts.svelte.ts";
 import { test } from "node:test";
 import { api, apiForSession, type RepoNotice, type RepoTabOpen } from "../src/lib/api.ts";
+import { splitMessage } from "../src/lib/messageHistory.ts";
 import { DIALOG_IN_THE_WAY, isPending, readTabLayout, removeSavedWorktree, repoTabActions, RepoTabs, saveTabLayout, type OpenFrom, type OpenTab, type ShownTab } from "../src/lib/repoTabs.ts";
 import type { History, RepoSummary } from "../src/lib/types.ts";
 
@@ -893,21 +894,26 @@ test("A → B → A leaves History, diff, fetch, Stop, and notices with their or
   ]);
 });
 
-test("different worktrees keep separate commit drafts even after their panels return", () => {
-  const source = fs.readFileSync(new URL("../src/lib/commitDrafts.svelte.ts", import.meta.url), "utf8").replace(/^export /gm, "");
+function draftStore(storage = new Map<string, string>()) {
+  const source = fs.readFileSync(new URL("../src/lib/commitDrafts.svelte.ts", import.meta.url), "utf8")
+    .replace(/^export /gm, "").replace(/^import .* from ["']\.\/messageHistory["'];?$/m, "");
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
   const compiled = compileModule(js, { filename: "commitDrafts.svelte.js", generate: "client" }).js.code
     .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
-  const storage = new Map<string, string>();
   let full = false;
-  const { draftFor, saveDraft, keepCommitMessage } = Function("$", "localStorage", `${compiled}; return { draftFor, saveDraft, keepCommitMessage };`)(runtime, {
+  const api = Function("$", "localStorage", "splitMessage", `${compiled}; return { draftFor, saveDraft, keepCommitMessage, initializeTemplate, unchangedTemplate };`)(runtime, {
     getItem: (key: string) => storage.get(key),
+    removeItem: (key: string) => storage.delete(key),
     setItem: (key: string, value: string) => {
       if (full) throw new Error("Full");
       storage.set(key, value);
     },
-  }) as typeof Drafts;
+  }, splitMessage) as typeof Drafts;
+  return { ...api, storage, fill: (value: boolean) => { full = value; } };
+}
 
+test("different worktrees keep separate commit drafts even after their panels return", () => {
+  const { draftFor, saveDraft, keepCommitMessage, storage, fill } = draftStore();
   const a = draftFor("/common/main");
   a.summary = "Changes on main";
   const b = draftFor("/common/worktree");
@@ -917,11 +923,72 @@ test("different worktrees keep separate commit drafts even after their panels re
   assert.equal(draftFor("/common/main").summary, "Changes on main");
   assert.equal(draftFor("/common/worktree").summary, "Changes on topic");
   assert.deepEqual([...storage.values()].map(value => JSON.parse(value).summary), ["Changes on main", "Changes on topic"]);
-  full = true;
+  fill(true);
   assert.match(keepCommitMessage("/common/main")!, /could not save a commit message draft/);
   assert.equal(keepCommitMessage("/common/unvisited"), null);
-  full = false;
+  fill(false);
   assert.equal(keepCommitMessage("/common/main"), null);
+});
+
+test("a template is offered once, and its unchanged text stays guarded after restoration", async () => {
+  const { draftFor, initializeTemplate, saveDraft, storage } = draftStore();
+  const draft = draftFor("/repo");
+  await initializeTemplate(draft, async () => "Describe the change\n\nExplain why.\n", () => true);
+  assert.equal(draft.summary, "Describe the change");
+  assert.equal(draft.description, "Explain why.");
+  saveDraft("/repo", draft);
+
+  const restoredStore = draftStore(storage);
+  const restored = restoredStore.draftFor("/repo");
+  assert.equal(restoredStore.unchangedTemplate(restored, "Describe the change\n\n\nExplain why.   "), true);
+  assert.equal(restoredStore.unchangedTemplate(restored, "Implemented the change\n\nExplain why."), false);
+
+  restored.summary = "";
+  restored.description = "";
+  restoredStore.saveDraft("/repo", restored);
+  const reopened = draftStore(storage);
+  const cleared = reopened.draftFor("/repo");
+  let rereads = 0;
+  await reopened.initializeTemplate(cleared, async () => { rereads++; return "Another template\n"; }, () => true);
+  assert.equal(rereads, 0);
+  assert.equal(cleared.summary, "");
+  assert.equal(cleared.description, "");
+});
+
+test("a late template leaves manual input, Amend, Changelist and other worktrees alone", async () => {
+  const { draftFor, initializeTemplate } = draftStore();
+  const active = draftFor("/common/active");
+  const read = Promise.withResolvers<string>();
+  const manual = draftFor("/manual");
+  const cleared = draftFor("/cleared");
+  const amend = draftFor("/amend");
+  const list = draftFor("/list");
+  const old = draftFor("/common/old");
+  let open = true;
+  const pending = [manual, cleared, amend, list, old].map((draft) => initializeTemplate(draft, () => read.promise, () => open || draft !== old));
+  manual.summary = "My text";
+  cleared.templateChecked = true;
+  amend.amend = true;
+  list.changelist = "fixes";
+  open = false;
+  read.resolve("Stale template\n");
+  await Promise.all(pending);
+  assert.equal(manual.summary, "My text");
+  assert.equal(cleared.summary, "");
+  assert.equal(amend.summary, "");
+  assert.equal(list.summary, "");
+  assert.equal(old.summary, "");
+  await initializeTemplate(active, async () => "Current template\n", () => true);
+  assert.equal(active.summary, "Current template");
+});
+
+test("a saved draft predating templates keeps its own text", async () => {
+  const storage = new Map([["oxbow.commitDraft:/repo", JSON.stringify({ summary: "Saved before restart", description: "The original draft." })]]);
+  const { draftFor, initializeTemplate } = draftStore(storage);
+  const draft = draftFor("/repo");
+  await initializeTemplate(draft, async () => "New template\n", () => true);
+  assert.equal(draft.summary, "Saved before restart");
+  assert.equal(draft.description, "The original draft.");
 });
 
 test("legacy replacement preserves the previous screen on refusal and enabling tabs keeps its session", async () => {

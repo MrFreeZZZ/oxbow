@@ -1,6 +1,8 @@
 // The commit message of the Changes panel, kept for each repository folder while the app runs
 // and in localStorage after it quits.
 
+import { splitMessage } from "./messageHistory";
+
 export interface Draft {
   summary: string;
   description: string;
@@ -8,6 +10,10 @@ export interface Draft {
   /** The commit Amend was turned on for: it replaces that one only. */
   amendOn: string | null;
   prefilled: string;
+  /** Whether this draft has already had its chance to use a template. */
+  templateChecked: boolean;
+  /** The original template message, kept so restoring a draft cannot enable an unchanged commit. */
+  template: string | null;
   /** Sign-off: the message ends with Signed-off-by (`--signoff`). It stays on for the folder
    *  until turned off, over commits. */
   signOff: boolean;
@@ -33,7 +39,7 @@ function savedDraft(repo: string): Partial<Draft> {
 
 export function saveDraft(repo: string, draft: Draft) {
   try {
-    if (!draft.summary.trim() && !draft.description.trim() && !draft.amend && !draft.signOff && !draft.changelist) localStorage.removeItem(DRAFT_KEY + repo);
+    if (!draft.summary.trim() && !draft.description.trim() && !draft.amend && !draft.signOff && !draft.changelist && !draft.templateChecked) localStorage.removeItem(DRAFT_KEY + repo);
     else localStorage.setItem(DRAFT_KEY + repo, JSON.stringify(draft));
   } catch {
     // Private mode or full storage: the draft lasts until the app quits.
@@ -55,7 +61,7 @@ export function moveMessage(from: string, to: string): boolean {
   Object.assign(there, $state.snapshot(draft));
   saveDraft(to, there);
   drafts.delete(from);
-  saveDraft(from, { summary: "", description: "", amend: false, amendOn: null, prefilled: "", signOff: false, changelist: null });
+  saveDraft(from, { summary: "", description: "", amend: false, amendOn: null, prefilled: "", templateChecked: false, template: null, signOff: false, changelist: null });
   return true;
 }
 
@@ -64,17 +70,42 @@ export function draftFor(repo: string): Draft {
   if (known) return known;
   const saved = savedDraft(repo);
   const text = (value: unknown) => (typeof value === "string" ? value : "");
+  const summary = text(saved.summary);
+  const description = text(saved.description);
   const draft = $state<Draft>({
-    summary: text(saved.summary),
-    description: text(saved.description),
+    summary,
+    description,
     amend: saved.amend === true,
     amendOn: typeof saved.amendOn === "string" ? saved.amendOn : null,
     prefilled: text(saved.prefilled),
+    templateChecked: saved.templateChecked === true || !!(summary || description),
+    template: typeof saved.template === "string" ? saved.template : null,
     signOff: saved.signOff === true,
     changelist: typeof saved.changelist === "string" ? saved.changelist : null,
   });
   drafts.set(repo, draft);
   return draft;
+}
+
+// Match the whitespace cleanup Git normally applies to a message passed with `-m`.
+const comparableMessage = (message: string) => message.trim().replace(/[ \t\r\v\f]+$/gm, "").replace(/\n{3,}/g, "\n\n");
+
+export function unchangedTemplate(draft: Draft, message: string): boolean {
+  return draft.template !== null && draft.template === comparableMessage(message);
+}
+
+export async function initializeTemplate(draft: Draft, read: () => Promise<string | null>, stillOpen: () => boolean) {
+  const eligible = () => stillOpen() && !draft.templateChecked && !draft.amend && !draft.changelist && !draft.summary && !draft.description;
+  if (!eligible()) return;
+  const template = await read().catch(() => null);
+  if (!eligible()) return;
+  draft.templateChecked = true;
+  if (!template) return;
+  const { summary, description } = splitMessage(template);
+  if (!summary) return;
+  draft.summary = summary.replace(/[\u2028\u2029]+/g, " ");
+  draft.description = description;
+  draft.template = comparableMessage([draft.summary, description.trim()].filter(Boolean).join("\n\n"));
 }
 
 /** A closing tab must keep its message even when storage was full during typing. */

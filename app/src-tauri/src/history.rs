@@ -340,6 +340,40 @@ pub(crate) async fn file_history(
     .await
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct FileVersion {
+    commit: String,
+    path: String,
+}
+
+#[tauri::command]
+pub(crate) async fn file_history_compare(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    left: FileVersion,
+    right: FileVersion,
+    whole_file: bool,
+    full: Option<bool>,
+    lane: Option<String>,
+) -> CommandResult<FileDiff> {
+    let repo = current_full(&session, &window, full)?;
+    let cancel = session.lane(&window, lane);
+    let context = if whole_file {
+        DiffContext::WholeFile
+    } else {
+        DiffContext::Compact
+    };
+    read(&window, at(&repo), "Compare two file versions", move || {
+        repo.file_version_diff(
+            (&left.commit, &left.path),
+            (&right.commit, &right.path),
+            context,
+            &cancel,
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn blame(
     window: RepoRequest,

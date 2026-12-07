@@ -43,6 +43,7 @@
 
   let copied = $state(false);
   let goButton = $state<HTMLButtonElement>();
+  let consoleButton = $state<HTMLButtonElement>();
   let fieldsBox = $state<HTMLDivElement>();
   let linesBox = $state<HTMLDivElement>();
   let toastEl = $state<HTMLDivElement>();
@@ -109,6 +110,8 @@
   /** A commit message: Return makes a new line, so the action runs with ⌘Return. */
   const multiline = $derived(!!request?.fields?.some((f) => f.text?.multiline));
   const recovery = $derived(failed ? confirm.recovery : null);
+  const consoleTarget = $derived(failed ? confirm.failure?.console : undefined);
+  const recoveryAction = $derived(recovery?.button ?? recovery?.act);
   // What the sheet says: the request, or after a failure the way out of it.
   const shown = $derived.by(() => {
     if (!request) return null;
@@ -316,7 +319,9 @@
   $effect(() => {
     // A closed sheet forgets, so the same sheet opened again gets the focus again.
     if (!request) focusedFor = null;
-    const key = request && (confirm.phase === "ask" || recovery?.button) ? `${confirm.phase}:${request.title}` : null;
+    const key = request && (confirm.phase === "ask" || recoveryAction || consoleTarget)
+      ? `${confirm.phase}:${request.title}:${consoleTarget?.id ?? ""}`
+      : null;
     if (!scope.isActive()) { focusedFor = null; return; }
     if (!key || key === focusedFor) return;
     // A disabled primary button can't take focus. Wait for the plan if there's no text field.
@@ -329,7 +334,7 @@
       if (confirm.phase === "ask" && textBox) {
         textBox.focus();
         textBox.select();
-      } else goButton?.focus();
+      } else (goButton ?? consoleButton)?.focus();
     });
   });
 
@@ -372,7 +377,7 @@
             <span class="body">
               {#each shown.body as part, i (i)}
                 {#if typeof part === "string"}{part}{:else if "branch" in part}<span class="chip" style:background={tint(part.color, "label")} style:color={plate(part.color)}>{part.branch}</span
-                  >{:else if "code" in part}<span class="chip mono">{part.code}</span>{:else}<span class="quote">“{part.quote}”</span>{/if}
+                  >{:else if "code" in part}<span class="chip mono" class:lock-path={!!confirm.failure?.indexLock}>{part.code}</span>{:else}<span class="quote">“{part.quote}”</span>{/if}
               {/each}
             </span>
           {/if}
@@ -696,6 +701,9 @@
           {/if}
           {#if failed}
             <button class="button" onclick={() => confirm.cancel()} title={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
+            {#if consoleTarget}
+              <button class="button" class:primary={!recoveryAction} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
+            {/if}
             {#if recovery?.button}
               <button class="button primary" class:danger={recovery.button.danger} bind:this={goButton} onclick={() => confirm.recover()}>{recovery.button.label}</button>
             {:else if recovery?.act}
@@ -823,6 +831,10 @@
     padding: 1px 5px;
     font-weight: 400;
     font-size: var(--text-small);
+  }
+  .chip.lock-path {
+    padding: 0;
+    background: transparent;
   }
   .quote {
     font-weight: 600;

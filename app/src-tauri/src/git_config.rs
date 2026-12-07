@@ -106,6 +106,15 @@ pub(crate) async fn worktree_copy_files(
     .await
 }
 
+#[tauri::command]
+pub(crate) async fn commit_template(window: RepoRequest, session: State<'_, Session>) -> CommandResult<Option<String>> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Read the commit template", move || {
+        Ok(repo.commit_template())
+    })
+    .await
+}
+
 /// Settings › This Repository, or nothing when no repository is open.
 #[tauri::command]
 pub(crate) async fn repo_settings(

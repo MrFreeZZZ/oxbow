@@ -107,12 +107,18 @@ import type {
   TreeItem,
 } from "./types";
 import type { PullSetup } from "./remote";
-import type { ConsoleEntry, ConsoleRepos } from "./console";
+import type { ConsoleEntry, ConsoleReference, ConsoleRepos, ConsoleReveal } from "./console";
 
 /** What a read answers when a newer one in its lane, or `stopReads`, stopped it. */
 export const stopped = (err: unknown) => String(err) === "stopped";
 
 export type RepoSessionId = number;
+
+export interface CloneMatch {
+  path: string;
+  name: string;
+  alreadyOpen: boolean;
+}
 
 export interface RepoProject {
   id: string;
@@ -210,6 +216,9 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   openUpdateRelease: () => invoke<void>("open_update_release"),
   folderState: (path: string) => invoke<"missing" | "empty" | "files" | "file">("folder_state", { path }),
   probeRemote: (url: string) => invoke<RemoteProbe>("probe_remote", { url }),
+  cloneMatchesForUrl: (url: string, id: string) => invoke<CloneMatch[]>("clone_matches_for_url", { url, id }),
+  cancelCloneMatches: (id: string) => invoke<void>("cancel_clone_matches", { id }),
+  revalidateCloneMatch: (path: string, url: string) => invoke<string | null>("revalidate_clone_match", { path, url }),
   cloneCommand: (options: CloneOptions) => invoke<GitCommand>("clone_command", { options }),
   /** Sends `clone-line` events while it runs; Stop is `stopAction`. */
   cloneRepo: (options: CloneOptions) => invoke<string>("clone_repo", { options }),
@@ -258,6 +267,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** The full id of the commit a SHA prefix names, anywhere in the repository. */
   resolveCommit: (prefix: string) => invoke<string | null>("resolve_commit", { prefix }),
   fileHistory: (path: string, rev: string | null, lane: string | null = null) => invoke<FileHistory>("file_history", { path, rev, lane }),
+  fileHistoryCompare: (left: { commit: string; path: string }, right: { commit: string; path: string }, wholeFile: boolean, full = false, lane: string | null = null) =>
+    invoke<FileDiff>("file_history_compare", { left, right, wholeFile, full, lane }),
   blame: (path: string, rev: string, options: BlameOptions, lane: string | null = null) => invoke<Blame>("blame", { path, rev, options, lane }),
   lineHistory: (path: string, line: number, rev: string, lane: string | null = null) => invoke<string[]>("line_history", { path, line, rev, lane }),
   files: () => invoke<string[]>("files"),
@@ -289,6 +300,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   editChangelists: (edit: ChangelistEdit) => invoke<Changelists>("edit_changelists", { edit }),
   /** Your latest commit messages, newest first, for ↑ in the commit message box. */
   recentMessages: () => invoke<string[]>("recent_messages"),
+  commitTemplate: () => invoke<string | null>("commit_template"),
   workingDiff: (path: string, side: Side, wholeFile: boolean, full = false) =>
     invoke<FileDiff>("working_diff", { path, side, wholeFile, full }),
   /** A page of the diffs of `paths` on one side, in that order, from the `from`th file with
@@ -370,10 +382,11 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   openCommitSummary: (repository: string, summary: import("./commitSummary").CommitSummary) => invoke<void>("open_commit_summary", { repository, summary }),
   commitSummaryState: () => invoke<{ summary: import("./commitSummary").CommitSummary; context: import("./commitSummary").SummaryContext }>("commit_summary_state"),
   openSummaryCommitLink: () => invoke<void>("open_summary_commit_link"),
-  openConsole: () => invoke<void>("open_console"),
+  openConsole: (target?: ConsoleReference) => invoke<void>("open_console", { target }),
+  consoleReveal: () => invoke<ConsoleReveal | null>("console_take_reveal"),
   consoleRepos: () => invoke<ConsoleRepos>("console_repos"),
   /** The log of a repository (null: what ran outside any), oldest first. */
-  consoleEntries: (path: string | null) => invoke<ConsoleEntry[]>("console_entries", { path }),
+  consoleEntries: (path: string | null, log?: string) => invoke<ConsoleEntry[]>("console_entries", { path, log }),
   consoleClear: (paths: (string | null)[]) => invoke<void>("console_clear", { paths }),
   /** Resolves to the number of the change, as `settings-changed` sends it. */
   setSetting: (key: string, value: unknown) => invoke<number>("set_setting", { key, value }),

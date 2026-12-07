@@ -297,6 +297,8 @@ pub enum FailureKind {
     LocalChanges,
     /// `git branch -d` refused: the branch has commits that are not merged.
     NotMerged,
+    /// Git reported that it could not acquire the index lock.
+    IndexLock,
     /// The user pressed Stop.
     Cancelled,
     /// The secrets check found what looks like a password or key in the staged lines.
@@ -307,7 +309,7 @@ pub enum FailureKind {
     CommitIdentity,
     /// The repository changed since the action was planned, so nothing ran.
     Changed,
-    /// A fix ran, but the files it put aside stay in the stash: their staged changes no longer fit.
+    /// The steps ran, but the files put aside could not be brought back from the stash.
     StashKept,
     /// The snapshot for Undo couldn't be taken, so nothing ran.
     NoUndo,
@@ -353,6 +355,10 @@ pub struct Failure {
     /// with the lease to use and what others pushed on top of the old versions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<Box<Tracking>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub console: Option<Box<crate::console::EntryReference>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_lock: Option<Box<String>>,
 }
 
 impl Repo {
@@ -389,7 +395,7 @@ impl Repo {
             }
         }
         let output = match error {
-            Error::Command { output, .. } => output.trim().to_owned(),
+            Error::Command { output, .. } | Error::StashKeptByIndexLock(output) => output.trim().to_owned(),
             // Nothing ran: the sheet lists the lines instead.
             Error::Secrets(_) => String::new(),
             // The end of what the check printed; git did not run.
@@ -414,6 +420,8 @@ impl Repo {
                 _ => None,
             },
             tracking: None,
+            console: None,
+            index_lock: index_lock_path(error).map(|path| Box::new(crate::console::mask(path))),
         };
         if kind == FailureKind::Auth
             && let Some(remote) = self.remote_of(action)
@@ -952,13 +960,14 @@ pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
         return FailureKind::PullMultipleBranches;
     }
     let output = match error {
+        Error::Command { .. } if index_lock_path(error).is_some() => return FailureKind::IndexLock,
         Error::Command { output, .. } => output,
         Error::Cancelled => return FailureKind::Cancelled,
         Error::Secrets(_) => return FailureKind::Secrets,
         Error::Check(_) => return FailureKind::Check,
         Error::CommitIdentity => return FailureKind::CommitIdentity,
         Error::Changed(_) => return FailureKind::Changed,
-        Error::StashKept => return FailureKind::StashKept,
+        Error::StashKept | Error::StashKeptByIndexLock(_) => return FailureKind::StashKept,
         Error::NoUndo(_) => return FailureKind::NoUndo,
         Error::PartlyDone { .. } => return FailureKind::PartlyDone,
         _ => return FailureKind::Other,
@@ -1000,6 +1009,19 @@ pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
     } else {
         FailureKind::Other
     }
+}
+
+pub(crate) fn index_lock_path(error: &Error) -> Option<&str> {
+    let output = match error {
+        Error::Command { output, .. } | Error::StashKeptByIndexLock(output) => output,
+        _ => return None,
+    };
+    output.lines().find_map(|line| {
+        let line = line.trim();
+        let diagnostic = line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: "))?;
+        let (path, _) = diagnostic.strip_prefix("Unable to create '")?.rsplit_once("': ")?;
+        (Path::new(path).file_name()?.to_str()? == "index.lock").then_some(path)
+    })
 }
 
 pub(crate) fn pull_multiple_branches(error: &Error) -> bool {

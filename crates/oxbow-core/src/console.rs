@@ -8,7 +8,8 @@
 //! process run outside any scope gets an entry of its own, so nothing goes unlogged.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque, hash_map::RandomState};
+use std::hash::BuildHasher;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,6 +68,15 @@ pub struct Entry {
     /// Still running: only in the live updates, never in the log.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
+}
+
+/// A precise address for an entry in this app session, independent of the selected worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryReference {
+    pub log: String,
+    pub id: u64,
+    pub time: i64,
 }
 
 /// One process of an entry.
@@ -224,8 +234,18 @@ pub fn scope<T, E>(
     title: impl Into<String>,
     f: impl FnOnce() -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
+    scope_with_reference(repo, kind, title, f).0
+}
+
+/// As [`scope`], returning the address of a failed entry once it has been written to its log.
+pub fn scope_with_reference<T, E>(
+    repo: Option<&Path>,
+    kind: EntryKind,
+    title: impl Into<String>,
+    f: impl FnOnce() -> std::result::Result<T, E>,
+) -> (std::result::Result<T, E>, Option<EntryReference>) {
     if OPEN.with(|open| open.borrow().is_some()) {
-        return f();
+        return (f(), None);
     }
     OPEN.with(|open| {
         *open.borrow_mut() = Some(Open {
@@ -259,17 +279,24 @@ pub fn scope<T, E>(
         ..
     }) = open
     else {
-        return result;
+        return (result, None);
     };
     running_done(entry.id);
     entry.millis = elapsed_ms(started);
     entry.running = false;
     entry.stopped = entry.commands.iter().any(|c| c.stopped);
     entry.failed = result.is_err() && !entry.stopped;
-    if !entry.commands.is_empty() || entry.gitoxide {
-        finish(repo.as_deref(), &entry);
-    }
-    result
+    let reference = if !entry.commands.is_empty() || entry.gitoxide {
+        let file = finish(repo.as_deref(), &entry);
+        file.filter(|_| entry.failed).map(|file| EntryReference {
+            log: log_key(&file),
+            id: entry.id,
+            time: entry.time,
+        })
+    } else {
+        None
+    };
+    (result, reference)
 }
 
 /// Run `f` as the action's own commands: what its sheet shows, with their output in full.
@@ -498,17 +525,16 @@ fn read_by_oxbow(ran: Ran) -> Entry {
 }
 
 /// Write `entry` to its log and tell the listener.
-fn finish(repo: Option<&Path>, entry: &Entry) {
+fn finish(repo: Option<&Path>, entry: &Entry) -> Option<PathBuf> {
     let file = repo.and_then(log_file);
     let (shown, file) = match file {
         Some(file) => (repo, Some(file)),
         None => (None, outside_file()),
     };
-    if let Some(file) = file {
-        // The log is a convenience: a folder that can't be written never stops the work.
-        let _ = append(&file, entry);
-    }
+    // The log is a convenience: a folder that can't be written never stops the work.
+    let written = file.filter(|file| append(file, entry).is_ok());
     tell(shown, entry);
+    written
 }
 
 /// Tell the listener of `entry`, still running, and keep it for [`running`].
@@ -562,6 +588,12 @@ fn outside_file() -> Option<PathBuf> {
 /// worktrees of one repository give the same one, so it tells their logs apart from others.
 pub fn log_of(dir: Option<&Path>) -> Option<PathBuf> {
     dir.and_then(log_file).or_else(outside_file)
+}
+
+/// The UI compares journal keys without passing log file paths back to the backend.
+pub fn log_key(file: &Path) -> String {
+    static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    format!("{:016x}", KEYS.hash_one(file))
 }
 
 /// The log file of the repository whose working tree (or git folder) is `dir`: in its git
@@ -1184,7 +1216,7 @@ mod tests {
             .status()
             .unwrap();
         let repo = crate::Repo::open(dir.path()).unwrap();
-        let result: Result<(), ()> = scope(Some(dir.path()), EntryKind::Action, "Commit", || {
+        let (result, reference) = scope_with_reference::<(), _>(Some(dir.path()), EntryKind::Action, "Commit", || {
             role("snapshot for Undo", || {
                 let _ = repo.run(&crate::GitCommand::new(["write-tree"]));
             });
@@ -1202,6 +1234,14 @@ mod tests {
         assert!(e.failed && e.title == "Commit" && e.kind == EntryKind::Action);
         let roles: Vec<Option<&str>> = e.commands.iter().map(|c| c.role.as_deref()).collect();
         assert_eq!(roles, [Some("snapshot for Undo"), Some("check"), None, None]);
+        assert_eq!(
+            reference,
+            Some(EntryReference {
+                log: log_key(&log_file(dir.path()).unwrap()),
+                id: e.id,
+                time: e.time,
+            })
+        );
         assert_eq!(e.commands[1].output[0].text, ".git");
         assert_eq!(e.commands[2].code, Some(0));
         assert_eq!(e.commands[3].code, Some(1));
@@ -1211,6 +1251,8 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert_eq!(log[1].commands.len(), 1);
         assert_eq!(log[1].kind, EntryKind::Read);
+        let (_, empty) = scope_with_reference::<(), _>(Some(dir.path()), EntryKind::Action, "Commit", || Err(()));
+        assert!(empty.is_none());
         clear(Some(dir.path())).unwrap();
         assert!(entries(Some(dir.path())).is_empty());
     }

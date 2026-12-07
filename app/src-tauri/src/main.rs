@@ -71,6 +71,7 @@ fn main() {
         .manage(user_command_window::CommandWindows::default())
         .manage(commit_summary_window::SummaryWindows::default())
         .manage(overview::OverviewRuns::default())
+        .manage(console_window::ConsoleRequests::default())
         .manage(menu::MenuState::default())
         .manage(updates::UpdateChecks::default())
         .manage(accounts::Accounts::default())
@@ -181,6 +182,9 @@ fn main() {
             trusted::untrust_repo,
             repos::initial_repo,
             recent::recent_repos,
+            recent::clone_matches_for_url,
+            recent::cancel_clone_matches,
+            recent::revalidate_clone_match,
             overview::repository_overview,
             overview::cancel_repository_overview,
             recent::forget_repo,
@@ -218,6 +222,7 @@ fn main() {
             history::compare_diff_page,
             history::compare_counts,
             history::file_history,
+            history::file_history_compare,
             history::blame,
             history::line_history,
             history::file_pickaxe,
@@ -276,6 +281,7 @@ fn main() {
             preferences::set_settings_key,
             menu::set_menu,
             git_config::git_settings,
+            git_config::commit_template,
             git_config::repo_settings,
             git_config::repository_remotes,
             git_config::worktree_copy_files,
@@ -331,6 +337,7 @@ fn main() {
             commit_summary_window::commit_summary_state,
             commit_summary_window::open_summary_commit_link,
             console_window::open_console,
+            console_window::console_take_reveal,
             console_window::console_repos,
             console_window::console_entries,
             console_window::console_clear,

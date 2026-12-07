@@ -13,6 +13,8 @@
     CONSOLE_KEEP,
     afterClear,
     clock,
+    consoleEntryFor,
+    consoleEntryKey as keyOf,
     dayOf,
     duration,
     entryText,
@@ -29,6 +31,7 @@
     type ConsoleFilter,
     type ConsoleLine,
     type ConsoleRan,
+    type ConsoleReference,
     type ConsoleRepos,
   } from "./console";
   import { mac } from "./keys";
@@ -40,7 +43,7 @@
   /** What the core sends of each entry as it is filled and once it is done. */
   type Followed = { repo: string | null; log: string | null; entry: ConsoleEntry };
   /** This Repository follows the window used last; a picked one stays. */
-  type Source = { kind: "current" } | { kind: "repo"; path: string | null } | { kind: "all" };
+  type Source = { kind: "current" } | { kind: "repo"; path: string | null; log?: string } | { kind: "all" };
 
   const CLOCK = "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11M8 5v3l2 1.5";
   const CHECK = "M3.5 8.5 6.5 11.5 12.5 4.5";
@@ -66,6 +69,8 @@
   let rowMenu = $state<{ x: number; y: number; text: string } | null>(null);
   let log = $state<HTMLDivElement>();
   let search = $state<HTMLInputElement>();
+  let missingTarget = $state<ConsoleReference | null>(null);
+  let pendingReveal: ConsoleReference | null = null;
 
   /** The path the source stands for; undefined for All Repositories. */
   const path = $derived(source.kind === "current" ? (repos?.current ?? null) : source.kind === "repo" ? source.path : undefined);
@@ -73,13 +78,13 @@
   const sourceName = $derived(path === undefined ? "All Repositories" : nameOf(path));
   const pickerLabel = $derived(source.kind === "current" ? "This Repository" : sourceName);
   const shown = $derived(entries.filter((e) => shows(e, filter, query)));
-  /** Ids are of one log; in All Repositories the log tells them apart. */
-  const keyOf = (e: Shown) => `${e.log}\u0000${e.id}`;
   const picks = $derived(shown.filter((e) => selected.has(keyOf(e))));
   const commandTotal = $derived(shown.reduce((n, e) => n + e.commands.length, 0));
   const allCount = $derived(repos?.repos.reduce((n, r) => n + r.count, 0) ?? 0);
   /** The log of the repository at `p`; undefined while the list of logs has none for it. */
-  const logOf = (p: string | null) => repos?.repos.find((r) => r.path === p)?.log;
+  const logOf = (p: string | null) => source.kind === "repo" && source.path === p && source.log
+    ? source.log
+    : repos?.repos.find((r) => r.path === p)?.log;
 
   /** The days of the shown entries, each with its entries in time order. */
   const days = $derived.by(() => {
@@ -98,6 +103,7 @@
   let pending: Followed[] | null = null;
   async function load() {
     const mine = ++generation;
+    const target = pendingReveal;
     pending ??= [];
     const next = await api.consoleRepos().catch(() => null);
     if (mine !== generation) return;
@@ -107,7 +113,7 @@
       paths.map((p) => {
         const log = logOf(p) ?? null;
         return api
-          .consoleEntries(p)
+          .consoleEntries(p, log ?? undefined)
           .then((list) => list.map((e): Shown => ({ ...e, repo: p, log })))
           .catch(() => [] as Shown[]);
       }),
@@ -117,9 +123,15 @@
     pending = null;
     entries = lists.flat().sort((a, b) => a.time - b.time);
     loaded = true;
+    const exact = target && consoleEntryFor(entries, target);
+    if (target) {
+      pendingReveal = null;
+      missingTarget = exact ? null : target;
+    }
+    following = !exact;
     for (const payload of late) take(payload, false);
-    following = true;
-    await toBottom();
+    if (exact) await revealEntry(exact, mine);
+    else await toBottom();
   }
 
   /** Show an entry the core sent, when it is of the shown source; `reload` when that may be
@@ -129,6 +141,7 @@
       pending.push(payload);
       return;
     }
+    if (missingTarget && keyOf({ ...payload.entry, log: payload.log }) === keyOf(missingTarget)) return;
     const known = path === undefined ? (repos?.repos.some((r) => r.log === payload.log) ?? false) : payload.log === (logOf(path) ?? null);
     // A repository new to All Repositories, or a source before its first entry.
     if (!known && reload && (path === undefined || (logOf(path) === undefined && payload.repo === path))) {
@@ -164,17 +177,73 @@
     const changed = listen("repo-changed", () => {
       if (source.kind === "current") void load();
     });
+    let active = true;
+    let reveals = Promise.resolve();
+    function checkReveal() {
+      reveals = reveals.then(async () => {
+        if (!active) return;
+        const reveal = await api.consoleReveal().catch(() => null);
+        if (!active || !reveal) return;
+        pendingReveal = reveal.target;
+        missingTarget = null;
+        filter = "all";
+        query = "";
+        selected = new Set();
+        anchor = null;
+        picker = null;
+        rowMenu = null;
+        clearing = null;
+        entries = [];
+        loaded = false;
+        source = { kind: "repo", path: reveal.source.path, log: reveal.target.log };
+      });
+    }
+    const reveal = listen("console-reveal", checkReveal);
+    reveal.then(checkReveal).catch(() => {});
     return () => {
+      active = false;
       entry.then((off) => off()).catch(() => {});
       changed.then((off) => off()).catch(() => {});
+      reveal.then((off) => off()).catch(() => {});
     };
   });
+
+  async function revealEntry(entry: Shown, mine: number) {
+    const key = keyOf(entry);
+    const folds = new Set(flipped);
+    const own = ownCommands(entry);
+    own.forEach((ran, i) => {
+      if (failed(ran)) folds.delete(`${key}:o${i}`);
+    });
+    if (!own.some(failed)) {
+      helperCommands(entry).forEach((ran, i) => {
+        if (failed(ran) && ran.output?.length) {
+          folds.add(`${key}:h`);
+          folds.add(`${key}:h${i}`);
+        }
+      });
+    }
+    flipped = folds;
+    selected = new Set([key]);
+    anchor = key;
+    await tick();
+    if (mine !== generation) return;
+    const row = log?.querySelector<HTMLElement>(`[data-entry-id="${entry.id}"][data-entry-time="${entry.time}"]`);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+  }
 
   const isOpen = (key: string, initially: boolean) => initially !== flipped.has(key);
   function flip(key: string) {
     const next = new Set(flipped);
     if (!next.delete(key)) next.add(key);
     flipped = next;
+  }
+
+  function chooseSource(next: Source) {
+    pendingReveal = null;
+    missingTarget = null;
+    source = next;
   }
 
   function pickerEntries(): MenuEntry[] {
@@ -185,7 +254,7 @@
       label: "This Repository",
       icon: menuIcons.folder,
       detail: current ? nameOf(current) : "No repository is open",
-      run: () => (source = { kind: "current" }),
+      run: () => chooseSource({ kind: "current" }),
     });
     const others = (repos?.repos ?? []).filter((r) => r.path !== current);
     if (others.length) list.push({ kind: "sep" });
@@ -193,9 +262,9 @@
       // Two folders of one name tell apart by where they are.
       const twin = (repos?.repos ?? []).some((r) => r !== repo && r.name === repo.name);
       const where = twin && repo.path ? ` · ${repo.path.split(/[\\/]/).slice(-2, -1)[0] ?? repo.path}` : "";
-      list.push({ kind: "item", label: repo.name, icon: repo.path ? menuIcons.folder : menuIcons.open, detail: entryCount(repo.count) + where, run: () => (source = { kind: "repo", path: repo.path }) });
+      list.push({ kind: "item", label: repo.name, icon: repo.path ? menuIcons.folder : menuIcons.open, detail: entryCount(repo.count) + where, run: () => chooseSource({ kind: "repo", path: repo.path }) });
     }
-    list.push({ kind: "sep" }, { kind: "item", label: "All Repositories", icon: menuIcons.history, run: () => (source = { kind: "all" }) });
+    list.push({ kind: "sep" }, { kind: "item", label: "All Repositories", icon: menuIcons.history, run: () => chooseSource({ kind: "all" }) });
     return list;
   }
 
@@ -314,7 +383,7 @@
 
 {#snippet ownCommand(entry: Shown, ran: ConsoleRan, i: number)}
   {@const lines = ran.output?.length ?? 0}
-  {@const key = `${entry.id}:o${i}`}
+  {@const key = `${keyOf(entry)}:o${i}`}
   {@const open = isOpen(key, outputOpen(entry, ran))}
   <div class="own">
     {@render command(ran)}
@@ -336,14 +405,19 @@
   {@const own = entry.kind === "read" && entry.commands.length > 1 ? [] : entry.kind === "read" ? entry.commands : ownCommands(entry)}
   {@const helpers = entry.kind === "read" && entry.commands.length > 1 ? entry.commands : helperCommands(entry)}
   {@const exit = exitOf(entry)}
-  {@const foldKey = `${entry.id}:h`}
+  {@const foldKey = `${keyOf(entry)}:h`}
   {@const folded = !isOpen(foldKey, false)}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (the row groups selectable output and its own buttons) -->
   <div
     class="entry"
     class:quiet={entry.kind !== "action"}
     class:failed={entry.failed}
     class:picked={selected.has(keyOf(entry))}
+    data-entry-id={entry.id}
+    data-entry-time={entry.time}
+    role="group"
+    aria-label={entry.title}
+    tabindex="-1"
     onmousedown={(event) => {
       // Shift-click picks entries, not the text between them.
       if (event.shiftKey) event.preventDefault();
@@ -383,7 +457,7 @@
         {#if !folded}
           <div class="helpers">
             {#each helpers as ran, i (i)}
-              {@const key = `${entry.id}:h${i}`}
+              {@const key = `${keyOf(entry)}:h${i}`}
               {@const lines = ran.output?.length ?? 0}
               <button class="helper" class:roled={entry.kind !== "read"} disabled={!lines} aria-expanded={lines ? isOpen(key, false) : undefined} onclick={() => flip(key)} title={lines ? (isOpen(key, false) ? "Hide its output" : `Show its output: ${plural(lines, "line")}`) : "No output"}>
                 {#if entry.kind !== "read"}<span class="role">{ran.role}</span>{/if}
@@ -432,6 +506,10 @@
     </button>
   </header>
 
+  {#if missingTarget}
+    <div class="notice" role="status">This Console entry is no longer available.</div>
+  {/if}
+
   <div class="log" bind:this={log} onscroll={onScroll}>
     {#if loaded && !shown.length}
       <div class="empty">
@@ -446,7 +524,7 @@
     {/if}
     {#each days as day (day.day)}
       <div class="day">{day.day}</div>
-      {#each day.entries as entry (entry.id)}
+      {#each day.entries as entry (keyOf(entry))}
         {@render entryRow(entry)}
       {/each}
     {/each}
@@ -601,6 +679,16 @@
   /* Picked: a soft grey wash, as other lists that are not the graph. */
   .entry.picked {
     background: var(--hover-wash);
+  }
+  .entry:focus {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .notice {
+    padding: var(--space-2) 18px;
+    background: var(--hover-wash);
+    border-bottom: 0.5px solid var(--sep);
+    color: var(--text2);
   }
   /* Commands, their output and the times follow Diff & Text › Console & Activity; the time column
      grows with them, so it never runs into the titles. */

@@ -12,6 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::CommandResult;
+use crate::console_window::ConsoleRequests;
 use crate::repos::tell_others;
 use crate::session::{RepoRequest, Session, at, current, logged, read, workdir_key};
 use crate::turns::{GiveWay, Running};
@@ -42,20 +43,24 @@ pub(crate) async fn perform_action(
     session: State<'_, Session>,
     action: Action,
     without_undo: Option<bool>,
-) -> Result<String, Failure> {
+) -> Result<String, Box<Failure>> {
     // Only the window that asked shows the output: Settings runs actions of its own.
     let from_settings = window.label() == "settings";
     let progress = window.clone();
-    let failed = |message| Failure {
-        kind: oxbow_core::FailureKind::Other,
-        output: message,
-        incoming: Vec::new(),
-        remote_tip: None,
-        hook: None,
-        ssh: None,
-        secrets: None,
-        check: None,
-        tracking: None,
+    let failed = |message| {
+        Box::new(Failure {
+            kind: oxbow_core::FailureKind::Other,
+            output: message,
+            incoming: Vec::new(),
+            remote_tip: None,
+            hook: None,
+            ssh: None,
+            secrets: None,
+            check: None,
+            tracking: None,
+            console: None,
+            index_lock: None,
+        })
     };
     let repo = current(&session, &window).map_err(failed)?;
     // Resolve aliases while the folder still exists, and keep tab-mode changes out of removal.
@@ -100,23 +105,15 @@ pub(crate) async fn perform_action(
             progress.progress("action-event", event);
         });
         let Some(_turn) = turn else {
-            return Err(Failure {
-                kind: oxbow_core::FailureKind::Cancelled,
-                output: String::new(),
-                incoming: Vec::new(),
-                remote_tip: None,
-                hook: None,
-                ssh: None,
-                secrets: None,
-                check: None,
-                tracking: None,
-            });
+            let mut failure = failed(String::new());
+            failure.kind = oxbow_core::FailureKind::Cancelled;
+            return Err(failure);
         };
         if let Some(path) = &removing {
             // Git also accepts a worktree name or path suffix. Only remove the folder we reserved.
             let known = repo
                 .worktree_list()
-                .map_err(|err| repo.explain_failure(&action, &err))?;
+                .map_err(|err| Box::new(repo.explain_failure(&action, &err)))?;
             if !known.iter().any(|tree| workdir_key(Path::new(&tree.path)) == *path) {
                 return Err(failed(format!(
                     "{} isn’t a worktree of this repository.",
@@ -124,13 +121,16 @@ pub(crate) async fn perform_action(
                 )));
             }
         }
-        let done = console::scope(Some(repo.workdir()), console::EntryKind::Action, title, || {
+        let kind = console::EntryKind::Action;
+        let (mut done, target) = console::scope_with_reference(Some(repo.workdir()), kind, title, || {
             let mut emit = |event| {
                 progress.progress("action-event", event);
             };
             let fresh;
             let repo = if matches!(action, Action::Fetch { .. }) {
-                fresh = repo.reopen().map_err(|err| repo.explain_failure(&action, &err))?;
+                fresh = repo
+                    .reopen()
+                    .map_err(|err| Box::new(repo.explain_failure(&action, &err)))?;
                 &fresh
             } else {
                 &repo
@@ -151,8 +151,12 @@ pub(crate) async fn perform_action(
                 let resumed = turns.resume_fetches(&common, successful_fetch_targets(&targets, result.as_ref().err()));
                 notify_fetch_resumed(&events, &progress, repo, resumed);
             }
-            result.map_err(|err| repo.explain_failure(&action, &err))
+            result.map_err(|err| Box::new(repo.explain_failure(&action, &err)))
         });
+        if let (Err(failure), Some(target)) = (&mut done, target) {
+            events.state::<ConsoleRequests>().remember(&target, repo.workdir());
+            failure.console = Some(Box::new(target));
+        }
         let session = events.state::<Session>();
         if done.is_ok()
             && let Some(path) = &removing
@@ -168,19 +172,7 @@ pub(crate) async fn perform_action(
     if from_settings && let Some(address) = &window.address {
         session.emit_repo(&app, address, "repo-touched", (), true);
     }
-    joined.unwrap_or_else(|err| {
-        Err(Failure {
-            kind: oxbow_core::FailureKind::Other,
-            output: err.to_string(),
-            incoming: Vec::new(),
-            remote_tip: None,
-            hook: None,
-            ssh: None,
-            secrets: None,
-            check: None,
-            tracking: None,
-        })
-    })
+    joined.unwrap_or_else(|err| Err(failed(err.to_string())))
 }
 
 #[derive(Serialize)]
@@ -276,6 +268,8 @@ fn fetch_failure_names_the_newly_paused_target_in_activity() {
             secrets: None,
             check: None,
             tracking: None,
+            console: None,
+            index_lock: None,
         }),
         remote: Some(None),
         paused_remote: Some("origin".into()),
@@ -320,6 +314,8 @@ pub(crate) async fn fetch_in_background(
         secrets: None,
         check: None,
         tracking: None,
+        console: None,
+        index_lock: None,
     };
     let failed = move |output: String| FetchFailure {
         failure: Box::new(failure(output)),
@@ -449,7 +445,7 @@ pub(crate) async fn fetch_in_background(
         }
         let manual_targets = (!auto).then(|| repo.fetch_targets(remote.as_deref()));
         let mut updated = 0;
-        let done = console::scope(Some(repo.workdir()), kind, title, || {
+        let (mut done, target) = console::scope_with_reference(Some(repo.workdir()), kind, title, || {
             let command = plan
                 .as_ref()
                 .map_or_else(|| repo.fetch_command(remote.as_deref()), |plan| plan.command.clone());
@@ -528,6 +524,10 @@ pub(crate) async fn fetch_in_background(
                 }
             }
         });
+        if let (Err(failure), Some(target)) = (&mut done, target) {
+            app.state::<ConsoleRequests>().remember(&target, repo.workdir());
+            failure.failure.console = Some(Box::new(target));
+        }
         if updated > 0 {
             tell_others(&app, &app.state::<Session>(), &repo, progress.address.as_ref());
         }

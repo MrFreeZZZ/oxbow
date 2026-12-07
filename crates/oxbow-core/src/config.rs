@@ -6,6 +6,7 @@
 //! own settings, set once for the whole process.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::RwLock;
@@ -432,6 +433,55 @@ impl Repo {
             .map(|out| out.stdout.trim().to_owned())
     }
 
+    /// The commit message template of this worktree, cleaned as text for the commit form.
+    pub fn commit_template(&self) -> Option<String> {
+        // A restricted repository's config can point outside the checkout, including via an include.
+        if crate::trust::is_restricted(self.workdir()) {
+            return None;
+        }
+        crate::console::without_output(|| {
+            let config = GitCommand::new([
+                "config",
+                "--includes",
+                "--null",
+                "--type=path",
+                "--get",
+                "commit.template",
+            ]);
+            let output = self.spawn(&config, None).ok()?;
+            let path = output
+                .stdout
+                .strip_suffix(b"\0")
+                .filter(|p| output.status.success() && !p.is_empty())?;
+            #[cfg(unix)]
+            let path = {
+                use std::os::unix::ffi::OsStrExt;
+                std::ffi::OsStr::from_bytes(path)
+            };
+            #[cfg(not(unix))]
+            let path = std::str::from_utf8(path).ok()?;
+            let contents = read_commit_template(&self.workdir().join(path))?;
+
+            // `auto` in git commit chooses a marker absent from the message already on disk.
+            // `stripspace --strip-comments` by itself uses `#` in that case.
+            let comments = GitCommand::new(["config", "--null", "--get-regexp", r"^core\.comment(char|string)$"]);
+            let auto = self.run(&comments).ok().and_then(|output| {
+                output.stdout.rsplit('\0').find_map(|record| {
+                    let (key, value) = record.split_once('\n')?;
+                    (key == "core.commentchar" || (key == "core.commentstring" && git_at_least(2, 45)))
+                        .then_some(value == "auto")
+                })
+            });
+            let clean = if auto == Some(true) {
+                GitCommand::new(["stripspace"])
+            } else {
+                GitCommand::new(["stripspace", "--strip-comments"])
+            };
+            let text = self.run_with_input(&clean, Some(&contents)).ok()?.stdout;
+            (!text.is_empty()).then_some(text)
+        })
+    }
+
     /// A boolean the way git reads it, `None` when it is not set.
     pub(crate) fn config_bool(&self, key: &str) -> Option<bool> {
         self.config_value(key).map(|value| git_bool(&value))
@@ -451,6 +501,21 @@ impl Repo {
         Ok(parse_remotes(&out.stdout))
     }
 
+    /// Compare the configured fetch addresses without contacting any remote or keeping its URLs in Console.
+    pub fn matches_fetch_url(&self, url: &str, cancel: &AtomicBool) -> bool {
+        let out = crate::console::without_output(|| {
+            self.run_cancellable(
+                &GitCommand::new(["config", "--null", "--get-regexp", r"^remote\..*\.url$"]),
+                cancel,
+            )
+        });
+        out.is_ok_and(|out| {
+            parse_remotes(&out.stdout)
+                .iter()
+                .any(|remote| remote.fetch_url.trim() == url)
+        })
+    }
+
     /// How much room the repository's objects take, and what Git LFS tracks.
     pub fn storage(&self) -> Result<Storage> {
         let out = self.run(&GitCommand::new(["count-objects", "-v"]))?;
@@ -468,6 +533,33 @@ impl Repo {
             lfs_patterns: lfs_patterns(self.workdir()),
         })
     }
+}
+
+fn read_commit_template(path: &Path) -> Option<Vec<u8>> {
+    const LIMIT: u64 = 64 * 1024;
+    let seen = path.metadata().ok()?;
+    if !seen.is_file() || seen.len() > LIMIT {
+        return None;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || opened.len() > LIMIT {
+        return None;
+    }
+    let mut contents = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut contents).ok()?;
+    if contents.len() > LIMIT as usize {
+        return None;
+    }
+    let text = std::str::from_utf8(&contents).ok()?;
+    (!text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))).then_some(contents)
 }
 
 /// `true`, `yes`, `on` and non-zero numbers are true to git.

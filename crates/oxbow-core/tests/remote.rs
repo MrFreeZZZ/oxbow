@@ -3,8 +3,82 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use oxbow_core::console::{self, EntryKind};
 use oxbow_core::{Action, ActionEvent, FailureKind, PullMode, Repo};
 use support::Fixture;
+
+#[test]
+fn an_index_lock_identifies_each_worktree_without_changing_its_index_or_lock() {
+    let mut fixture = Fixture::new();
+    fixture.commit("a.txt", "one", "Init");
+    let linked = tempfile::tempdir().unwrap();
+    let worktree = linked.path().join("linked");
+    fixture.git(&["worktree", "add", "-b", "linked", worktree.to_str().unwrap()]);
+
+    let mut targets = Vec::new();
+    for path in [fixture.path(), worktree.as_path(), worktree.as_path()] {
+        let repo = Repo::open(path).unwrap();
+        let index = repo
+            .run(&oxbow_core::GitCommand::new([
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "index",
+            ]))
+            .unwrap()
+            .stdout;
+        let index = std::path::Path::new(index.trim());
+        let lock = index.with_extension("lock");
+        std::fs::write(&lock, b"owned by another Git process").unwrap();
+        std::fs::write(path.join("a.txt"), b"two").unwrap();
+        let original = std::fs::read(index).unwrap();
+        let action = Action::Stage {
+            paths: vec!["a.txt".into()],
+        };
+        let (result, target) =
+            console::scope_with_reference(Some(path), EntryKind::Action, "Stage File", || repo.perform(&action));
+        targets.push(target.unwrap());
+        let err = result.unwrap_err();
+        let failure = serde_json::to_value(repo.explain_failure(&action, &err)).unwrap();
+        assert_eq!(failure["kind"], "indexLock", "{err}");
+        assert_eq!(failure["indexLock"], lock.to_str().unwrap());
+        assert_eq!(std::fs::read(index).unwrap(), original);
+        assert_eq!(std::fs::read(&lock).unwrap(), b"owned by another Git process");
+    }
+    let log = console::log_key(&console::log_file(fixture.path()).unwrap());
+    let saved = console::entries(Some(worktree.as_path()));
+    for target in &targets {
+        assert_eq!(target.log, log);
+        let entry = saved
+            .iter()
+            .find(|entry| entry.id == target.id && entry.time == target.time)
+            .unwrap();
+        assert_eq!(entry.title, "Stage File");
+        assert!(entry.failed);
+    }
+    assert_ne!(targets[1].id, targets[2].id);
+    console::clear(Some(fixture.path())).unwrap();
+    assert!(console::entries(Some(worktree.as_path())).is_empty());
+}
+
+#[test]
+fn another_git_lock_keeps_its_own_diagnostic() {
+    let fixture = Fixture::new();
+    let repo = Repo::open(fixture.path()).unwrap();
+    let output = "error: could not lock ref 'refs/heads/index': Unable to create '/repo/.git/refs/heads/index.lock': File exists.";
+    let action = Action::Stage {
+        paths: vec!["a.txt".into()],
+    };
+    let err = oxbow_core::Error::Command {
+        command: "git update-ref".into(),
+        code: Some(128),
+        output: output.into(),
+    };
+    let failure = serde_json::to_value(repo.explain_failure(&action, &err)).unwrap();
+    assert_eq!(failure["kind"], "other");
+    assert!(failure.get("indexLock").is_none());
+    assert_eq!(failure["output"], output);
+}
 
 #[test]
 fn timer_auth_failure_is_attributed_only_to_a_single_failed_remote() {
@@ -255,7 +329,7 @@ fn pull_logs_fetch_head_when_git_refuses_two_rebase_targets() {
                 "Pull fixture",
                 || {
                     repo.perform(action)
-                        .map_err(|error| repo.explain_failure(action, &error))
+                        .map_err(|error| Box::new(repo.explain_failure(action, &error)))
                 },
             )
             .unwrap_err();

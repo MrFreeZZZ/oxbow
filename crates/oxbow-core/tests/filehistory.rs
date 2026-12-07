@@ -2,8 +2,114 @@ mod support;
 
 use std::sync::atomic::AtomicBool;
 
-use oxbow_core::{BlameOptions, FileStatus, Repo};
+use oxbow_core::{BlameOptions, DiffContext, DiffOptions, Error, FileStatus, Repo, Source};
 use support::Fixture;
+
+#[test]
+fn file_versions_compare_git_paths_in_the_order_selected() {
+    let mut fx = Fixture::new();
+    let first = fx.commit("old/a.txt", "before\n", "Add old/a.txt");
+    fx.git(&["mv", "old/a.txt", "a.txt"]);
+    fx.git(&["commit", "-m", "Rename a.txt"]);
+    let moved = fx.git(&["rev-parse", "HEAD"]);
+    let edited = fx.commit("a.txt", "after\n", "Edit a.txt");
+    fx.git(&["rm", "a.txt"]);
+    fx.git(&["commit", "-m", "Remove a.txt"]);
+    let deleted = fx.git(&["rev-parse", "HEAD"]);
+    fx.write("a.txt", "working copy\n");
+    let index = std::fs::read(fx.path().join(".git/index")).unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    let compare = |left, right| {
+        repo.file_version_diff(left, right, DiffContext::Compact, &AtomicBool::new(false))
+            .unwrap()
+    };
+    let before = (first.as_str(), "old/a.txt");
+    let after = (edited.as_str(), "a.txt");
+    let removed = (deleted.as_str(), "a.txt");
+    let forward = compare(before, after);
+    assert_eq!(forward.file.path, after.1);
+    assert_eq!(forward.file.old_path.as_deref(), Some(before.1));
+    assert_eq!((forward.file.additions, forward.file.deletions), (1, 1));
+    assert_eq!(
+        forward.old,
+        Some(Source::Blob {
+            id: fx.git(&["rev-parse", &format!("{first}:old/a.txt")])
+        })
+    );
+    assert_eq!(
+        forward.new,
+        Some(Source::Blob {
+            id: fx.git(&["rev-parse", &format!("{edited}:a.txt")])
+        })
+    );
+
+    let reverse = compare(after, before);
+    assert_eq!(reverse.file.path, before.1);
+    assert_eq!(reverse.file.old_path.as_deref(), Some(after.1));
+    assert_eq!(reverse.old, forward.new);
+    assert_eq!(reverse.new, forward.old);
+    assert_eq!(reverse.hunks[0].lines[0].text, "after");
+    assert_eq!(reverse.hunks[0].lines[1].text, "before");
+    assert_eq!(compare(after, removed).file.status, FileStatus::Deleted);
+    assert_eq!(compare(after, removed).new, None);
+    assert_eq!(compare(removed, after).file.status, FileStatus::Added);
+    assert_eq!(compare(removed, after).old, None);
+    let same = compare(before, (moved.as_str(), "a.txt"));
+    assert_eq!(same.old, same.new);
+    assert!(same.hunks.is_empty());
+    assert_eq!(std::fs::read(fx.path().join(".git/index")).unwrap(), index);
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join("a.txt")).unwrap(),
+        "working copy\n"
+    );
+}
+
+#[test]
+fn file_versions_keep_diff_limits_and_distinguish_missing_objects() {
+    let mut fx = Fixture::new();
+    let first = fx.commit("data", "one\0two", "Add binary");
+    let second = fx.commit("data", "three\0four", "Edit binary");
+    let small = fx.commit("text", "one\n", "Add text");
+    let big = fx.commit("text", &"other\n".repeat(6_000), "Edit text");
+    let mut repo = Repo::open(fx.path()).unwrap();
+    let off = AtomicBool::new(false);
+    let left = (small.as_str(), "text");
+    let right = (big.as_str(), "text");
+    let binary = repo
+        .file_version_diff((&first, "data"), (&second, "data"), DiffContext::Compact, &off)
+        .unwrap();
+    assert!(binary.file.binary && binary.hunks.is_empty());
+    assert!(binary.old.is_some() && binary.new.is_some());
+    let limited = repo.file_version_diff(left, right, DiffContext::Compact, &off).unwrap();
+    assert!(limited.limited && limited.hunks.is_empty());
+    assert_eq!(limited.file.additions, 6_000);
+    repo.set_diff_options(DiffOptions {
+        max_lines: 0,
+        ..DiffOptions::default()
+    });
+    let full = repo
+        .file_version_diff(left, right, DiffContext::WholeFile, &off)
+        .unwrap();
+    assert_eq!(full.hunks[0].lines.len(), 6_001);
+    assert!(matches!(
+        repo.file_version_diff(left, right, DiffContext::Compact, &AtomicBool::new(true)),
+        Err(Error::Cancelled)
+    ));
+
+    let missing_commit = "0".repeat(40);
+    assert!(matches!(
+        repo.file_version_diff((&missing_commit, "text"), right, DiffContext::Compact, &off),
+        Err(Error::UnknownCommit(_))
+    ));
+    let blob = fx.git(&["rev-parse", &format!("{small}:text")]);
+    std::fs::remove_file(fx.path().join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    let reopened = Repo::open(fx.path()).unwrap();
+    assert!(
+        reopened
+            .file_version_diff(left, right, DiffContext::Compact, &off)
+            .is_err()
+    );
+}
 
 #[test]
 fn history_follows_renames_and_blame_names_each_line() {

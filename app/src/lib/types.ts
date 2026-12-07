@@ -1109,6 +1109,7 @@ export type FailureKind =
   | "pullMultipleBranches"
   | "localChanges"
   | "notMerged"
+  | "indexLock"
   | "cancelled"
   | "changed"
   | "stashKept"
@@ -1141,6 +1142,10 @@ export interface Failure {
   /** For a rejected push of commits rewritten here: tracking after the fetch, with the lease
    *  and what others pushed on top of the old versions. */
   tracking?: Tracking | null;
+  /** The grouped action in Console, only when it was written to its journal. */
+  console?: import("./console").ConsoleReference;
+  /** The index lock path named in Git's error. */
+  indexLock?: string;
 }
 
 /** An added line of a commit that looks like it holds a secret. */

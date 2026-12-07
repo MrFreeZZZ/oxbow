@@ -467,16 +467,20 @@ impl Repo {
                         let after = crate::remote::fetch_head_diagnostics(repo.git_dir());
                         crate::console::note(format!("FETCH_HEAD before: {before}.\nFETCH_HEAD after: {after}."));
                     }
-                    // The files a fix or a bisect put aside whose staged changes no longer fit:
-                    // git changed nothing and kept the stash. Say so rather than bring them back
-                    // unstaged.
-                    if ran.is_err()
+                    // This is the last step. Earlier changes stand and the stash keeps what
+                    // git couldn't bring back as it was.
+                    if let Err(error) = &ran
                         && command
                             .args
                             .starts_with(&["stash".to_owned(), "pop".to_owned(), "--index".to_owned()])
                         && (fix_start.is_some() || matches!(action, Action::Abort | Action::BisectReset))
                         && self.conflicted_paths().is_ok_and(|p| p.is_empty())
                     {
+                        if let Error::Command { output, .. } = error
+                            && crate::remote::index_lock_path(error).is_some()
+                        {
+                            return Err(Error::StashKeptByIndexLock(output.clone()));
+                        }
                         return Err(Error::StashKept);
                     }
                     // A squash stopped on conflicts, or merged and left to its commit, which can

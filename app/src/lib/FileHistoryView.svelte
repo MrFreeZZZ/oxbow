@@ -16,7 +16,7 @@
   import DiffView from "./DiffView.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
-  import { commitFileEntries as commitFileEntriesInRepo } from "./changesMenu";
+  import { commitFileEntries as commitFileEntriesInRepo, openMenuWithKey } from "./changesMenu";
   import Lazy, { BLOCK, matchesIn, placeOf, type FindHits } from "./Lazy.svelte";
   import LocalVersionView from "./LocalVersionView.svelte";
   import { countsOf, keyOf, NEWEST_SAVED, whenSaved } from "./localHistory";
@@ -86,7 +86,10 @@
   // Changes or Blame shows its own again.
   $effect(() => {
     mode;
-    untrack(() => (comparing = null));
+    untrack(() => {
+      comparing = null;
+      closeVersionComparison();
+    });
   });
   const all = $derived(file ? [...(showElsewhere ? file.elsewhere : []), ...file.commits] : []);
   const byId = $derived(new Map(all.map((c) => [c.id, c])));
@@ -159,6 +162,7 @@
     savedPick = v;
     savedComparing = compare;
     comparing = null;
+    closeVersionComparison();
   }
 
   // Another file starts over at HEAD.
@@ -177,6 +181,7 @@
     const goal = nav.file;
     if (!goal || goal.path !== path) return;
     untrack(() => {
+      closeVersionComparison();
       if (goal.commit && file) {
         if (file.elsewhere.some((c) => c.id === goal.commit)) showElsewhere = true;
         if (byId.has(goal.commit)) selected = goal.commit;
@@ -223,7 +228,7 @@
   });
 
   $effect(() => {
-    if (mode !== "changes" || !pick) return;
+    if (mode !== "changes" || !pick || versionComparison) return;
     const commit = pick;
     const wholeFile = whole;
     diffSettings();
@@ -247,9 +252,10 @@
   const BLAME = "history-blame";
   const LINE = "history-line";
   const PICKAXE = "history-pickaxe";
+  const VERSIONS = "history-versions";
   // Its reads stop when it closes, and Show Diff Anyway's when another commit is picked.
   $effect(() => () => {
-    api.stopReads([DIFF, FULL, LOG, BLAME, LINE, PICKAXE]).catch(() => {});
+    api.stopReads([DIFF, FULL, LOG, BLAME, LINE, PICKAXE, VERSIONS]).catch(() => {});
   });
   $effect(() => {
     selected;
@@ -319,6 +325,7 @@
     selected = id;
     comparing = null;
     savedPick = null;
+    closeVersionComparison();
   }
 
   /** Blame as of the commit before this one: who wrote the lines it changed. */
@@ -366,6 +373,108 @@
   let menu = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
   /** Compare with Working Copy: a commit's file beside the file on disk, in place of the diff. */
   let comparing = $state<FileCommit | null>(null);
+  let compareSelection = $state.raw<FileCommit | null>(null);
+  type VersionPair = { left: FileCommit; right: FileCommit };
+  let versionComparison = $state.raw<VersionPair | null>(null);
+  let versionDiffs = $state.raw<FileDiff[]>([]);
+  let versionError = $state<string | null>(null);
+  let closeButton = $state<HTMLButtonElement>();
+  let stopButton = $state<HTMLButtonElement>();
+
+  function readVersions(pair: VersionPair, wholeFile: boolean, full = false) {
+    const side = (c: FileCommit) => ({ commit: c.id, path: c.path });
+    return api.fileHistoryCompare(side(pair.left), side(pair.right), wholeFile, full, VERSIONS);
+  }
+
+  function compareVersions(right: FileCommit) {
+    if (!compareSelection || compareSelection.id === right.id) return;
+    const pair = { left: compareSelection, right };
+    // Let the new request in VERSIONS stop any older one in the same lane.
+    selected = right.id;
+    comparing = null;
+    savedPick = null;
+    versionDiffs = [];
+    versionError = null;
+    versionComparison = pair;
+    void tick().then(() => {
+      if (scope.isActive() && versionComparison === pair) (stopButton ?? closeButton)?.focus();
+    });
+  }
+
+  function focusCommit(id: string | null) {
+    void tick().then(() => {
+      if (!id || !scope.isActive() || versionComparison || !list) return;
+      (list.querySelector<HTMLButtonElement>(`[data-file-commit="${CSS.escape(id)}"]`) ??
+        list.querySelector<HTMLButtonElement>(".commit.on"))?.focus();
+    });
+  }
+
+  function closeVersionComparison(restoreFocus = false) {
+    if (!versionComparison) return;
+    versionComparison = null;
+    versionDiffs = [];
+    api.stopReads([VERSIONS]).catch(() => {});
+    if (restoreFocus) focusCommit(selected);
+  }
+
+  $effect(() => {
+    if (scope.isActive()) return;
+    untrack(() => {
+      compareSelection = null;
+      menu = null;
+      closeVersionComparison();
+    });
+  });
+
+  $effect(() => {
+    const pair = versionComparison;
+    if (!pair || !scope.isActive()) return;
+    const wholeFile = whole;
+    const settings = diffSettings();
+    let active = true;
+    const current = () => active && scope.isActive() && versionComparison === pair && wholeFile === whole && settings === diffSettings();
+    versionDiffs = [];
+    versionError = null;
+    const finished = () => {
+      if (document.activeElement === stopButton) void tick().then(() => current() && closeButton?.focus());
+    };
+    void readVersions(pair, wholeFile).then(
+      (diff) => {
+        if (!current()) return;
+        finished();
+        versionDiffs = [diff];
+      },
+      (err) => {
+        if (!current()) return;
+        if (stopped(err)) closeVersionComparison(true);
+        else {
+          finished();
+          versionError = `Couldn’t read this version: ${String(err)}`;
+        }
+      },
+    );
+    return () => { active = false; };
+  });
+
+  async function loadFullComparison(pair: VersionPair, diff: FileDiff) {
+    const wholeFile = whole;
+    const settings = diffSettings();
+    const current = () => versionComparison === pair && versionDiffs.includes(diff) && scope.isActive() && wholeFile === whole && settings === diffSettings();
+    try {
+      const full = await readVersions(pair, wholeFile, true);
+      if (current()) return full;
+    } catch (err) {
+      if (current()) throw err;
+    }
+    throw "stopped";
+  }
+
+  function closeComparisonWithEscape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || !scope.isActive() || !versionComparison || menu || nav.quickOpen || confirm.request) return;
+    event.preventDefault();
+    closeVersionComparison(true);
+  }
+
   const outsideHistory = (c: FileCommit) => !!file?.elsewhere.some((e) => e.id === c.id);
   function inHead(c: FileCommit): boolean | null {
     if (!base) return !outsideHistory(c);
@@ -375,6 +484,14 @@
   function changeMenu(event: MouseEvent, c: FileCommit) {
     event.preventDefault();
     const entries: MenuEntry[] = [{ kind: "header", label: `${splitPath(c.path).name} in ${shortId(c.id)}` }];
+    entries.push(
+      { kind: "item", label: "Select for Compare", icon: menuIcons.compare, run: () => {
+        compareSelection = c;
+        closeVersionComparison();
+        focusCommit(c.id);
+      } },
+      { kind: "item", label: "Compare with Selected", icon: menuIcons.compare, off: !compareSelection || compareSelection.id === c.id, run: () => compareVersions(c) },
+    );
     entries.push(...commitFileEntries(c, c.id, { summary: c.summary, inHead: inHead(c), compare: () => (select(c.id), (comparing = c)) }));
     if (c.status !== "deleted") entries.push({ kind: "item", label: "Browse Files at This Commit", icon: menuIcons.folder, run: () => nav.openBrowse(c.id, null, c.path) });
     entries.push({ kind: "sep" }, { kind: "item", label: "Copy SHA", icon: menuIcons.copy, run: () => copy(c.id) });
@@ -460,7 +577,7 @@
     }
     return out;
   });
-  const hits = $derived(mode === "changes" ? diffHits : blameHits);
+  const hits = $derived(versionComparison || mode === "changes" ? diffHits : blameHits);
   /** The block with the current match. */
   let focus = $state<string | null>(null);
   let findKey = "";
@@ -471,7 +588,7 @@
 
   $effect(() => {
     const key = `${find}\u0000${query.value.matchCase}\u0000${mode}\u0000${path}`;
-    const shown = mode === "changes" ? diffs : blame;
+    const shown = versionComparison ? versionDiffs : mode === "changes" ? diffs : blame;
     const count = hits.reduce((n, h) => n + h.count, 0);
     untrack(() => {
       const fresh = key !== findKey || shown !== findShown;
@@ -600,10 +717,17 @@
 {#snippet commitRow(c: FileCommit, other: boolean)}
   {@const color = colorOfCommit(c.id)}
   {@const dim = (!!line && !line.ids.includes(c.id)) || (!!finding && !finding.ids.includes(c.id))}
-  <button class="commit" class:on={selected === c.id && !savedPick} class:dim class:other style:--lane={lane(color)} style:--sel={tint(color)} onclick={() => select(c.id)} oncontextmenu={(e) => changeMenu(e, c)}>
+  <button class="commit" data-file-commit={c.id} class:on={selected === c.id && !savedPick} class:dim class:other style:--lane={lane(color)} style:--sel={tint(color)} aria-haspopup="menu" onclick={() => select(c.id)} oncontextmenu={(e) => changeMenu(e, c)} onkeydown={openMenuWithKey}>
     <span class="rail"><span class="dot" class:hollow={other}></span></span>
     <span class="lines">
-      <span class="summary">{c.summary}</span>
+      <span class="summary-line">
+        <span class="summary">{c.summary}</span>
+        {#if compareSelection?.id === c.id}
+          <svg class="icon compare-mark" viewBox="0 0 16 16" role="img" aria-label="Selected for Compare">
+            <title>Selected for Compare</title><path d={menuIcons.compare} />
+          </svg>
+        {/if}
+      </span>
       <span class="byline">{c.authorName} · {relativeTime(c.time)}{#if other && lookup(c.id)?.graph.branch} · on {lookup(c.id)?.graph.branch}{/if}</span>
     </span>
     <span class="stats">
@@ -618,6 +742,20 @@
     </div>
   {/if}
 {/snippet}
+
+{#snippet versionSide(c: FileCommit, label: string, missing: boolean)}
+  <div class="version-side">
+    <span class="byline">{label} · <span class="mono" title={c.id}>{shortId(c.id)}</span></span>
+    <span class="mono version-path" title={c.path}>{c.path}</span>
+    {#if c.status === "deleted"}
+      <span class="byline">Deleted in this commit</span>
+    {:else if missing}
+      <span class="byline">File absent in this commit</span>
+    {/if}
+  </div>
+{/snippet}
+
+<svelte:window onkeydown={closeComparisonWithEscape} />
 
 <div class="screen">
   <section class="side" aria-label="Commits that changed the file">
@@ -672,11 +810,47 @@
     {/if}
   </section>
 
-  <section class="main" bind:this={main} aria-label={savedPick ? "Saved version" : comparing ? "Compare with Working Copy" : mode === "blame" ? "Blame" : "Changes"}>
+  <section class="main" bind:this={main} aria-label={savedPick ? "Saved version" : comparing ? "Compare with Working Copy" : versionComparison ? "Compare Versions" : mode === "blame" ? "Blame" : "Changes"}>
     {#if savedPick}
       <LocalVersionView version={savedPick} color={colorOfCommit(headCommit ?? "")} reload={version} bind:comparing={savedComparing} />
     {:else if comparing}
       <WorkingCopyPanel commit={comparing.id} summary={comparing.summary} file={comparing} color={colorOfCommit(comparing.id)} {version} onClose={() => (comparing = null)} />
+    {:else if versionComparison}
+      {@const pair = versionComparison}
+      {@const color = colorOfCommit(pair.right.id)}
+      <div class="head">
+        <span class="who title">Compare Versions</span>
+        <button class="button" bind:this={closeButton} onclick={() => closeVersionComparison(true)}>Close Comparison</button>
+      </div>
+      {#if versionError}
+        <p class="error" role="alert">{versionError}</p>
+      {:else if versionDiffs.length}
+        {@const diff = versionDiffs[0]}
+        <div class="version-sides">
+          {@render versionSide(pair.left, "Left", !diff.old)}
+          {@render versionSide(pair.right, "Right", !diff.new)}
+        </div>
+        <div class="scroll" use:diffScroll={color}>
+          <DiffView
+            diffs={versionDiffs}
+            {color}
+            {whole}
+            openable={false}
+            history={false}
+            find={find || null}
+            matchCase={query.value.matchCase}
+            {focus}
+            bind:hits={diffHits}
+            onToggleWhole={() => (whole = !whole)}
+            loadFull={(diff) => loadFullComparison(pair, diff)}
+          />
+        </div>
+      {:else}
+        <div class="head">
+          <span class="who byline" role="status">Reading the two versions…</span>
+          <button class="button" bind:this={stopButton} onclick={() => closeVersionComparison(true)}>Stop</button>
+        </div>
+      {/if}
     {:else if mode === "changes"}
       {#if pick}
         {@const color = colorOfCommit(pick.id)}
@@ -687,7 +861,7 @@
             <span class="byline">{pick.authorName} · {relativeTime(pick.time)} · <button class="mono link" onclick={() => copy(pick.id)} title="Copy the SHA">{shortId(pick.id)}</button></span>
           </span>
           <button class="button" onclick={() => blameHere(pick)} disabled={pick.status === "deleted"}>Blame Here</button>
-          <button class="button more" onclick={(e) => changeMenu(e, pick)} aria-label="More for this change" title="Revert, Cherry-Pick, Take This Version, Compare with Working Copy">
+          <button class="button more" onclick={(e) => changeMenu(e, pick)} aria-label="More for this change" title="File actions">
             <svg class="icon" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" /></svg>
           </button>
         </div>
@@ -987,6 +1161,17 @@
     flex-direction: column;
     gap: 2px;
   }
+  .summary-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .compare-mark {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    color: var(--accent-text);
+  }
   .summary,
   .title {
     white-space: nowrap;
@@ -1065,6 +1250,27 @@
     padding: var(--space-3) var(--space-4);
     border-bottom: 1px solid var(--sep);
     flex-shrink: 0;
+  }
+  .version-sides {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex-shrink: 0;
+  }
+  .version-side {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-1);
+    padding: var(--space-2) var(--space-4);
+  }
+  .version-side + .version-side {
+    border-left: 1px solid var(--sep);
+  }
+  .version-path {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .avatar,
   .mini {

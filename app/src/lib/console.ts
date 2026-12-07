@@ -55,9 +55,30 @@ export interface ConsoleRepo {
   name: string;
   /** null: what ran outside any repository. */
   path: string | null;
-  /** Its log file: one for all worktrees of a repository, which tells logs apart. */
+  /** Its log key: one for all worktrees of a repository. */
   log: string | null;
   count: number;
+}
+
+export interface ConsoleReference {
+  log: string;
+  id: number;
+  time: number;
+}
+
+export interface ConsoleReveal {
+  target: ConsoleReference;
+  source: ConsoleRepo;
+}
+
+type EntryIdentity = Pick<ConsoleEntry, "id" | "time"> & { log?: string | null };
+
+export const consoleEntryKey = ({ log, id, time }: EntryIdentity) => `${log ?? ""}:${id}:${time}`;
+
+/** Resolve a reveal only to the same completed entry, even if a log or an ID was reused. */
+export function consoleEntryFor<T extends ConsoleEntry & EntryIdentity>(entries: T[], target: ConsoleReference): T | undefined {
+  const key = consoleEntryKey(target);
+  return entries.find((entry) => !entry.running && consoleEntryKey(entry) === key);
 }
 
 export interface ConsoleRepos {
@@ -131,10 +152,10 @@ export function dayOf(time: number, now: number = Date.now()): string {
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/** `list` with `entry` in it: in place of the one with its id, or added in time order. A running
+/** `list` with `entry` in it: in place of the matching entry, or added in time order. A running
  *  one never takes the place of the same entry done: an update can come after the log has it. */
-export function upsert<T extends ConsoleEntry>(list: T[], entry: T): T[] {
-  const at = list.findIndex((e) => e.id === entry.id);
+export function upsert<T extends ConsoleEntry & EntryIdentity>(list: T[], entry: T): T[] {
+  const at = list.findIndex((e) => e.id === entry.id && e.time === entry.time && e.log === entry.log);
   if (at >= 0 && entry.running && !list[at].running) return list;
   if (at >= 0) return [...list.slice(0, at), entry, ...list.slice(at + 1)];
   let i = list.length;
@@ -172,7 +193,7 @@ export function trimmed<T extends ConsoleEntry>(list: T[], logOf: (entry: T) => 
  *  its earlier running updates too. */
 export function afterClear<T extends { log: string | null; entry: ConsoleEntry }>(pending: T[], cleared: (string | null)[]): T[] {
   const logs = new Set(cleared);
-  const key = (p: T) => `${p.log}\u0000${p.entry.id}`;
+  const key = (p: T) => consoleEntryKey({ ...p.entry, log: p.log });
   const done = new Set(pending.filter((p) => logs.has(p.log) && !p.entry.running).map(key));
   return pending.filter((p) => !logs.has(p.log) || (p.entry.running && !done.has(key(p))));
 }

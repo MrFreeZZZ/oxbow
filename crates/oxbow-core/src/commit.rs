@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gix::ObjectId;
-use gix::bstr::{BStr, ByteSlice};
+use gix::bstr::{BStr, BString, ByteSlice};
 use gix::diff::blob::{Algorithm, Diff, InternedInput};
 use gix::object::tree::diff::ChangeDetached;
 use serde::{Deserialize, Serialize};
@@ -578,6 +578,61 @@ impl Repo {
         let repo = self.local();
         let changes = self.pair_changes(&repo, from, to)?;
         self.diffs(&repo, &changes, path, context, cancel)
+    }
+
+    /// Compare the file at each exact historical path, in the order selected in File History.
+    pub fn file_version_diff(
+        &self,
+        left: (&str, &str),
+        right: (&str, &str),
+        context: DiffContext,
+        cancel: &AtomicBool,
+    ) -> Result<FileDiff> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let repo = self.local();
+        let entry = |(commit, path): (&str, &str)| -> Result<_> {
+            let mut tree = find_commit(&repo, commit)?.tree().map_err(Error::git)?;
+            let entry = tree
+                .peel_to_entry(path.split('/').map(BString::from))
+                .map_err(Error::git)?
+                .filter(|entry| entry.mode().is_blob() || entry.mode().is_link());
+            if let Some(entry) = &entry {
+                // A missing blob is an error even if the other side is over the diff size limit.
+                repo.find_header(entry.object_id()).map_err(Error::git)?;
+            }
+            Ok(entry)
+        };
+        let (old, new) = (entry(left)?, entry(right)?);
+        let id = |entry: &gix::object::tree::Entry<'_>| entry.object_id();
+        let mode = old.as_ref().zip(new.as_ref()).and_then(|(old, new)| {
+            (old.mode() != new.mode()).then(|| ModeChange {
+                old: mode_text(old.mode()),
+                new: mode_text(new.mode()),
+            })
+        });
+        let change = Change {
+            file: FileChange {
+                path: right.1.to_owned(),
+                old_path: (left.1 != right.1).then(|| left.1.to_owned()),
+                status: match (&old, &new) {
+                    (None, Some(_)) => FileStatus::Added,
+                    (Some(_), None) => FileStatus::Deleted,
+                    _ => FileStatus::Modified,
+                },
+                mode,
+                ..FileChange::default()
+            },
+            old: old.as_ref().map(id),
+            new: new.as_ref().map(id),
+            symlink: [&old, &new].into_iter().flatten().any(|entry| entry.mode().is_link()),
+        };
+        let result = self.diff_one(&repo, change, context, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        result
     }
 
     /// The changes between the trees of `from` and `to`, kept for the pair compared last.

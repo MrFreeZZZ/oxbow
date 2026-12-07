@@ -8,6 +8,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { exerciseRepositoryTabQueue } from "./repoTabQueue.mjs";
 import { exerciseRepositoryProjects } from "./repoProjects.mjs";
+import cloneExisting from "./clone-existing.mjs";
+import { commitTemplateScenarios } from "./commitTemplate.mjs";
+import fileHistoryCompare from "./file-history-compare.mjs";
 import { git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
 
 /** Waits until `test()` gives something truthy, and gives it back. */
@@ -68,6 +71,9 @@ const openChanged = (app, name, action = "Stage Hunk") =>
   }, { name, action });
 
 export const SCENARIOS = [
+  cloneExisting,
+  ...commitTemplateScenarios,
+  fileHistoryCompare,
   ...[false, true].map((unstage) => ({
     name: `${unstage ? "unstaging" : "staging"} an insertion waits for the remaining hunk's new header`,
     async run(ctx) {

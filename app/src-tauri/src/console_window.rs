@@ -1,10 +1,11 @@
 //! The Console window: every process Oxbow ran, with its output, per repository. The log itself
 //! is kept by [`oxbow_core::console`]; this opens the window and answers what it asks.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use oxbow_core::console::{self, Entry};
+use oxbow_core::console::{self, Entry, EntryReference};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -32,6 +33,30 @@ pub struct ConsoleRepos {
     repos: Vec<ConsoleRepo>,
 }
 
+#[derive(Default)]
+pub(crate) struct ConsoleRequests {
+    origins: Mutex<HashMap<String, Option<String>>>,
+    pending: Mutex<Option<EntryReference>>,
+}
+
+impl ConsoleRequests {
+    pub(crate) fn remember(&self, target: &EntryReference, worktree: &Path) {
+        let path = console::log_file(worktree)
+            .filter(|file| console::log_key(file) == target.log)
+            .map(|_| worktree.display().to_string());
+        self.origins
+            .lock()
+            .expect("Console origins lock")
+            .insert(target.log.clone(), path);
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct ConsoleReveal {
+    target: EntryReference,
+    source: ConsoleRepo,
+}
+
 /// A new or changed entry, for the Console window to follow.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +80,7 @@ pub fn follow(app: &AppHandle) {
                 "console-entry",
                 Followed {
                     repo: repo.map(|p| p.display().to_string()),
-                    log: shown(console::log_of(repo)),
+                    log: console::log_of(repo).as_deref().map(console::log_key),
                     entry,
                 },
             );
@@ -63,15 +88,49 @@ pub fn follow(app: &AppHandle) {
     });
 }
 
-fn shown(log: Option<PathBuf>) -> Option<String> {
-    log.map(|p| p.display().to_string())
+fn log_name(path: Option<&str>) -> String {
+    path.map_or_else(
+        || "Outside Repositories".into(),
+        |path| {
+            Path::new(path)
+                .file_name()
+                .map_or_else(|| path.into(), |name| name.to_string_lossy().into_owned())
+        },
+    )
 }
 
 /// Open the Console window, or bring it to the front. Async, because making a window in a
 /// synchronous command deadlocks on Windows.
 #[tauri::command]
-pub async fn open_console(app: AppHandle) -> CommandResult<()> {
-    show_console(&app)
+pub async fn open_console(
+    app: AppHandle,
+    requests: State<'_, ConsoleRequests>,
+    target: Option<EntryReference>,
+) -> CommandResult<()> {
+    if let Some(target) = &target {
+        let known = requests
+            .origins
+            .lock()
+            .expect("Console origins lock")
+            .contains_key(&target.log);
+        if !known {
+            return Err("The Console log is no longer available.".into());
+        }
+        *requests.pending.lock().expect("Console request lock") = Some(target.clone());
+    }
+    let result = show_console(&app);
+    if let Some(target) = target {
+        if result.is_ok() {
+            // A new window takes the same pending request after subscribing, once it is ready.
+            let _ = app.emit_to("console", "console-reveal", ());
+        } else {
+            let mut pending = requests.pending.lock().expect("Console request lock");
+            if pending.as_ref() == Some(&target) {
+                *pending = None;
+            }
+        }
+    }
+    result
 }
 
 pub fn show_console(app: &AppHandle) -> CommandResult<()> {
@@ -90,6 +149,43 @@ pub fn show_console(app: &AppHandle) -> CommandResult<()> {
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(22.0, 30.0));
     builder.build().map(|_| ()).map_err(|err| err.to_string())
+}
+
+/// A pending reveal is consumed only by the Console after its event listener is installed.
+#[tauri::command]
+pub(crate) async fn console_take_reveal(
+    app: AppHandle,
+    session: State<'_, Session>,
+    requests: State<'_, ConsoleRequests>,
+    window: tauri::WebviewWindow,
+) -> CommandResult<Option<ConsoleReveal>> {
+    if window.label() != "console" {
+        return Err("This request belongs to the Console window.".into());
+    }
+    let Some(target) = requests.pending.lock().expect("Console request lock").take() else {
+        return Ok(None);
+    };
+    let origin = requests
+        .origins
+        .lock()
+        .expect("Console origins lock")
+        .get(&target.log)
+        .cloned()
+        .flatten();
+    // Worktrees of a repository share the same journal. Use the existing source metadata
+    // where it is still known, and keep the original source available after Clear History.
+    let source = console_repos(app, session)
+        .await?
+        .repos
+        .into_iter()
+        .find(|repo| repo.log.as_ref() == Some(&target.log))
+        .unwrap_or_else(|| ConsoleRepo {
+            name: log_name(origin.as_deref()),
+            path: origin,
+            log: Some(target.log.clone()),
+            count: 0,
+        });
+    Ok(Some(ConsoleReveal { target, source }))
 }
 
 /// The repositories with a log: the open ones and Recent Repositories, and what ran outside any.
@@ -128,11 +224,9 @@ pub async fn console_repos(app: AppHandle, session: State<'_, Session>) -> Comma
                 continue;
             }
             repos.push(ConsoleRepo {
-                name: Path::new(path)
-                    .file_name()
-                    .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()),
+                name: log_name(Some(path)),
                 path: Some(path.clone()),
-                log: shown(Some(file)),
+                log: Some(console::log_key(&file)),
                 count,
             });
         }
@@ -141,7 +235,7 @@ pub async fn console_repos(app: AppHandle, session: State<'_, Session>) -> Comma
             repos.push(ConsoleRepo {
                 name: "Outside Repositories".into(),
                 path: None,
-                log: shown(console::log_of(None)),
+                log: console::log_of(None).as_deref().map(console::log_key),
                 count: outside,
             });
         }
@@ -154,9 +248,14 @@ pub async fn console_repos(app: AppHandle, session: State<'_, Session>) -> Comma
 /// The log of the repository at `path` (none: what ran outside any), oldest first, with what
 /// runs in it now.
 #[tauri::command]
-pub async fn console_entries(path: Option<String>) -> CommandResult<Vec<Entry>> {
+pub async fn console_entries(path: Option<String>, log: Option<String>) -> CommandResult<Vec<Entry>> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = path.as_deref().map(Path::new);
+        if let Some(log) = log
+            && !console::log_of(dir).is_some_and(|file| console::log_key(&file) == log)
+        {
+            return Vec::new();
+        }
         let mut list = console::entries(dir);
         list.extend(console::running(dir));
         list

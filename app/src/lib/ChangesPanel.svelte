@@ -313,8 +313,8 @@
   const pending = $derived(reads.pending);
 
   $effect(() => {
-    const { summary, description, amend, amendOn, prefilled, signOff, changelist } = draft;
-    saveDraft(repo, { summary, description, amend, amendOn, prefilled, signOff, changelist });
+    const { summary, description, amend, amendOn, prefilled, templateChecked, template, signOff, changelist } = draft;
+    saveDraft(repo, { summary, description, amend, amendOn, prefilled, templateChecked, template, signOff, changelist });
   });
 
   const shownConflicted = $derived(conflicted.filter(matches));
