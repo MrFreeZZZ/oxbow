@@ -87,7 +87,22 @@ impl Repo {
         };
         let mut steps = Vec::new();
         let commands = match action {
-            Action::Stage { paths: p } => vec![paths(&["add"], p).comment("add the files to the next commit")],
+            Action::Stage { paths: p } => {
+                if p.iter().any(|path| path.contains('\0')) {
+                    return Err(Error::Git("a path cannot contain a NUL byte".into()));
+                }
+                let add = if !p.is_empty() && config::git_at_least(2, 25) {
+                    let mut input = String::new();
+                    for path in p {
+                        input.push_str(&literal(path));
+                        input.push('\0');
+                    }
+                    GitCommand::new(["add", "--pathspec-from-file=-", "--pathspec-file-nul"]).input(input)
+                } else {
+                    paths(&["add"], p)
+                };
+                vec![add.comment("add the files to the next commit")]
+            }
             Action::Unstage { paths: p } => {
                 if self.head()?.commit.is_some() {
                     // A rename is a deletion of the old path too: unstage both halves.

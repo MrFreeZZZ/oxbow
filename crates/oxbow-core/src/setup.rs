@@ -90,7 +90,7 @@ fn neutral_dir() -> PathBuf {
 /// commits of its default branch where that needs no clone; `github` asks github.com.
 pub fn probe_remote(url: &str, github: &crate::github::Client) -> Result<RemoteProbe> {
     let url = check_url(url)?;
-    let command = GitCommand::new(["ls-remote", "--symref", url]);
+    let command = crate::ssh::noninteractive(GitCommand::new(["ls-remote", "--symref", url]));
     let cancel = Arc::new(AtomicBool::new(false));
     let timer = cancel.clone();
     std::thread::spawn(move || {
@@ -178,7 +178,7 @@ pub fn clone(options: &CloneOptions, on_line: &mut dyn FnMut(OutputLine), cancel
             target.display()
         )));
     }
-    let command = clone_command(options)?.with_progress();
+    let command = crate::ssh::clone_askpass(clone_command(options)?.with_progress());
     let result = run_streaming_in(&neutral_dir(), &command, on_line, cancel).map(|_| ());
     if result.is_err() && !existed && target.exists() {
         // Git cleans up after a failure, but not when it was stopped.

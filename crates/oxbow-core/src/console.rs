@@ -60,7 +60,7 @@ pub struct Entry {
     /// Read with gitoxide inside Oxbow, which starts no git process.
     #[serde(default)]
     pub gitoxide: bool,
-    /// What a read found, e.g. "refs 41 · commits 1 240 · status 0 changes".
+    /// What a read found, or extra diagnostics for the action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub commands: Vec<Ran>,
@@ -325,6 +325,15 @@ pub fn read_note(note: impl Into<String>) {
         if let Some(open) = open.borrow_mut().as_mut() {
             open.entry.gitoxide = true;
             open.entry.note = Some(note.into());
+        }
+    });
+}
+
+/// Attach diagnostics to the current entry without marking it as a gitoxide read.
+pub(crate) fn note(note: String) {
+    OPEN.with(|open| {
+        if let Some(open) = open.borrow_mut().as_mut() {
+            open.entry.note = Some(note);
         }
     });
 }

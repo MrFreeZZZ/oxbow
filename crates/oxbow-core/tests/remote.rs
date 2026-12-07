@@ -134,6 +134,108 @@ fn push(set_upstream: bool) -> Action {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn pull_logs_fetch_head_when_git_refuses_two_rebase_targets() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    const CHILD: &str = "OXBOW_TEST_PULL_MULTIPLE_TARGETS";
+    if let Some(wrapper) = std::env::var_os(CHILD) {
+        let mut team = Team::new();
+        team.kirill.commit("theirs", "remote\n", "Remote update");
+        team.kirill.git(&["push", "origin", "main"]);
+        team.kirill.git(&["checkout", "-qb", "peer"]);
+        team.kirill.commit("peer", "other\n", "Other branch");
+        team.kirill.git(&["push", "origin", "peer"]);
+        team.me.git(&["config", "pull.rebase", "true"]);
+        team.me.git(&["fetch", "origin", "main"]);
+        team.me.git(&["checkout", "-qb", "linked-base"]);
+        let linked = team.me.path().parent().unwrap().join("linked");
+        team.me
+            .git(&["worktree", "add", "-qb", "linked", linked.to_str().unwrap(), "main"]);
+        let marker = linked.join(".extra-target");
+        oxbow_core::config::set_git_program(Some(wrapper.into()));
+        let repo = Repo::open(&linked).unwrap();
+        let base = repo.head().unwrap().commit;
+        let pull = Action::Pull {
+            remote: "origin".into(),
+            branch: "main".into(),
+            fetch_first: false,
+            submodules: false,
+            mode: Some(PullMode::Rebase),
+        };
+        let pull_and_push = Action::PullAndPush {
+            remote: "origin".into(),
+            branch: "linked".into(),
+            upstream: "main".into(),
+            no_verify: false,
+        };
+        for action in [&pull, &pull_and_push] {
+            std::fs::write(&marker, "").unwrap();
+            let failure = oxbow_core::console::scope(
+                Some(&linked),
+                oxbow_core::console::EntryKind::Action,
+                "Pull fixture",
+                || {
+                    repo.perform(action)
+                        .map_err(|error| repo.explain_failure(action, &error))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(serde_json::to_value(failure.kind).unwrap(), "pullMultipleBranches");
+            assert!(failure.output.contains("Cannot rebase onto multiple branches."));
+            assert_eq!(repo.head().unwrap().commit, base);
+            let entries = oxbow_core::console::entries(Some(&linked));
+            let entry = entries.last().unwrap();
+            let note = entry.note.as_deref().unwrap();
+            assert!(!entry.gitoxide);
+            assert!(note.starts_with("FETCH_HEAD before:"), "{note}");
+            assert!(
+                note.contains("FETCH_HEAD after:") && note.contains("2 merge targets"),
+                "{note}"
+            );
+            assert!(!note.contains("acme.git") && !note.contains("refs/heads"), "{note}");
+            let own: Vec<_> = entry.commands.iter().filter(|command| command.role.is_none()).collect();
+            assert_eq!(own.len(), 1);
+            assert!(own[0].display.starts_with("git pull --rebase "));
+        }
+        std::fs::remove_file(marker).unwrap();
+        repo.perform(&pull).unwrap();
+        assert_ne!(repo.head().unwrap().commit, base);
+        let id = repo.operation_log().unwrap()[0].id.clone();
+        repo.perform(&Action::Restore { id, after: false }).unwrap();
+        assert_eq!(repo.head().unwrap().commit, base);
+        repo.perform(&pull_and_push).unwrap();
+        assert_ne!(repo.head().unwrap().commit, base);
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = dir.path().join("git");
+    let real = oxbow_core::config::find_on_path("git").unwrap();
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+shift 2
+if [ "$1" = pull ] && [ -f .extra-target ]; then
+    exec "$OXBOW_TEST_REAL_GIT" "$@" refs/heads/peer
+fi
+exec "$OXBOW_TEST_REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "pull_logs_fetch_head_when_git_refuses_two_rebase_targets"])
+        .env(CHILD, wrapper)
+        .env("OXBOW_TEST_REAL_GIT", real)
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
 #[test]
 fn tracking_counts_commits_both_ways() {
     let mut team = Team::new();

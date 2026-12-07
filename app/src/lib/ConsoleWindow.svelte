@@ -697,6 +697,7 @@
     color: var(--term-dim);
     font-style: italic;
     font-size: var(--term-size);
+    white-space: pre-wrap;
   }
   .own {
     display: flex;

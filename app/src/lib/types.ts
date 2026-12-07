@@ -1085,6 +1085,7 @@ export type FailureKind =
   | "network"
   | "hook"
   | "conflict"
+  | "pullMultipleBranches"
   | "localChanges"
   | "notMerged"
   | "cancelled"

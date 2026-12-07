@@ -50,6 +50,67 @@ fn working_tree_groups_staged_unstaged_and_untracked() {
 }
 
 #[test]
+fn history_status_preserves_the_index_when_refreshing_file_stats() {
+    let mut fx = Fixture::new();
+    for path in ["clean.txt", "conflict.txt", "rename.txt", "staged.txt", "unstaged.txt"] {
+        fx.write(path, path);
+    }
+    fx.git(&["add", "-A"]);
+    fx.git(&["commit", "-qm", "Start"]);
+    fx.git(&["checkout", "-qb", "side"]);
+    fx.commit("conflict.txt", "side\n", "Side");
+    fx.git(&["checkout", "main"]);
+    fx.commit("conflict.txt", "main\n", "Main");
+    let merge = std::process::Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(fx.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    fx.git(&["mv", "rename.txt", "renamed.txt"]);
+    fx.write("staged.txt", "staged\n");
+    fx.git(&["add", "staged.txt"]);
+    fx.write("unstaged.txt", "unstaged\n");
+    fx.write("untracked.txt", "untracked\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let active = repo.working_files().unwrap();
+    assert_eq!(
+        active
+            .staged
+            .iter()
+            .map(|file| (file.path.as_str(), file.status))
+            .collect::<Vec<_>>(),
+        [
+            ("renamed.txt", FileStatus::Renamed),
+            ("staged.txt", FileStatus::Modified)
+        ]
+    );
+    assert_eq!(active.conflicted[0].path, "conflict.txt");
+    assert!(active.unstaged.iter().any(|file| file.status == FileStatus::Untracked));
+    assert!(active.unstaged.iter().any(|file| file.path == "unstaged.txt"));
+
+    std::fs::File::open(fx.path().join("clean.txt"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .unwrap();
+    let index = fx.path().join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    let history = repo.history(&oxbow_core::HistoryOptions::default()).unwrap();
+    assert_eq!(
+        serde_json::to_value(history.changes.unwrap()).unwrap(),
+        serde_json::to_value(active).unwrap()
+    );
+    assert!(std::fs::read(&index).unwrap() == before, "History rewrote the index");
+    repo.working_files().unwrap();
+    assert!(
+        std::fs::read(&index).unwrap() != before,
+        "Git did not refresh the stat cache"
+    );
+}
+
+#[test]
 fn hunks_can_be_staged_unstaged_and_discarded_one_by_one() {
     let mut fx = Fixture::new();
     let path = "[a].txt";
@@ -199,10 +260,13 @@ fn a_file_name_with_pattern_characters_means_just_that_file() {
 
     let only = vec!["a*.txt".to_owned()];
     let stage = Action::Stage { paths: only.clone() };
-    assert_eq!(
-        repo.plan(&stage).unwrap().commands[0].display(),
-        "git add -- ':(literal)a*.txt'"
-    );
+    let command = repo.plan(&stage).unwrap().commands.remove(0);
+    if let Some(input) = &command.input {
+        assert_eq!(input, ":(literal)a*.txt\0");
+        assert_eq!(command.display(), "git add --pathspec-from-file=- --pathspec-file-nul");
+    } else {
+        assert_eq!(command.display(), "git add -- ':(literal)a*.txt'");
+    }
     repo.perform(&stage).unwrap();
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "a*.txt");
     repo.perform(&Action::Unstage { paths: only.clone() }).unwrap();

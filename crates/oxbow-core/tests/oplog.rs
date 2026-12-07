@@ -17,6 +17,121 @@ fn undo_last(repo: &Repo) {
 }
 
 #[test]
+fn stage_selection_and_undo_preserve_the_other_files_and_index() {
+    let mut fx = Fixture::new();
+    fx.write("already staged", "base\n");
+    fx.commit("deleted", "base\n", "Start");
+    fx.write("already staged", "index\n");
+    fx.git(&["add", "already staged"]);
+    fx.write("already staged", "worktree\n");
+    let before = fx.git(&["ls-files", "--stage", "-z"]);
+    std::fs::remove_file(fx.path().join("deleted")).unwrap();
+    let mut paths = vec!["-dash", "[draft].txt", "a space", "apostrophe's"];
+    if cfg!(unix) {
+        paths.push("line\nbreak");
+    }
+    for path in paths.iter().copied().chain(["d.txt", "unselected"]) {
+        fx.write(path, "new\n");
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(
+        repo.perform(&Action::Stage {
+            paths: vec!["-dash\0unselected".into()]
+        })
+        .is_err()
+    );
+    assert_eq!(fx.git(&["ls-files", "--stage", "-z"]), before);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = repo.perform_with(
+        &Action::Stage {
+            paths: vec!["-dash".into()],
+        },
+        &mut |event| {
+            if matches!(event, oxbow_core::ActionEvent::Command { .. }) {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+        &cancel,
+    );
+    assert!(matches!(stopped, Err(oxbow_core::Error::Cancelled)));
+    assert_eq!(fx.git(&["ls-files", "--stage", "-z"]), before);
+
+    for selection in [Vec::new(), paths.iter().copied().chain(["deleted"]).collect()] {
+        repo.perform(&Action::Stage {
+            paths: selection.iter().map(|path| (*path).to_owned()).collect(),
+        })
+        .unwrap();
+        let changes = fx.git(&["diff", "--cached", "--name-only", "-z"]);
+        let mut expected = selection;
+        expected.push("already staged");
+        expected.sort_unstable();
+        assert_eq!(changes.trim_end_matches('\0').split('\0').collect::<Vec<_>>(), expected);
+    }
+    undo_last(&repo);
+    assert_eq!(fx.git(&["ls-files", "--stage", "-z"]), before);
+    for path in paths.into_iter().chain(["d.txt", "unselected"]) {
+        assert_eq!(read(&fx, path).as_deref(), Some("new\n"));
+    }
+    assert_eq!(read(&fx, "already staged").as_deref(), Some("worktree\n"));
+    assert!(read(&fx, "deleted").is_none());
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn stage_more_paths_than_the_command_line_can_hold_with_undo() {
+    let mut fx = Fixture::new();
+    fx.commit("already staged", "base\n", "Start");
+    fx.write("already staged", "index\n");
+    fx.git(&["add", "already staged"]);
+    fx.write("not selected", "outside the selection\n");
+    let before = fx.git(&["ls-files", "--stage", "-z"]);
+    let count = if cfg!(windows) { 350 } else { 6_003 };
+    let padding = "a".repeat(if cfg!(windows) { 100 } else { 185 });
+    let paths: Vec<_> = (0..count)
+        .map(|n| {
+            let path = format!("selected/{n:04}-{padding}");
+            fx.write(&path, "selected\n");
+            path
+        })
+        .collect();
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::Stage { paths: paths.clone() };
+    oxbow_core::console::scope(
+        Some(fx.path()),
+        oxbow_core::console::EntryKind::Action,
+        "Stage files",
+        || repo.perform(&action),
+    )
+    .unwrap();
+    let entries = oxbow_core::console::entries(Some(fx.path()));
+    let own: Vec<_> = entries
+        .last()
+        .unwrap()
+        .commands
+        .iter()
+        .filter(|command| command.role.is_none())
+        .map(|command| command.display.as_str())
+        .collect();
+    assert_eq!(own, ["git add --pathspec-from-file=- --pathspec-file-nul"]);
+    let changes = fx.git(&["diff", "--cached", "--name-only", "-z"]);
+    assert_eq!(
+        changes.trim_end_matches('\0').split('\0').collect::<Vec<_>>(),
+        std::iter::once("already staged")
+            .chain(paths.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(repo.operation_log().unwrap().len(), 1);
+    undo_last(&repo);
+    assert_eq!(fx.git(&["ls-files", "--stage", "-z"]), before);
+    assert!(
+        paths
+            .iter()
+            .all(|path| read(&fx, path).as_deref() == Some("selected\n"))
+    );
+    assert_eq!(read(&fx, "not selected").as_deref(), Some("outside the selection\n"));
+}
+
+#[test]
 fn undo_restores_the_state_before_an_empty_commit() {
     for unborn in [false, true] {
         let mut fx = Fixture::new();

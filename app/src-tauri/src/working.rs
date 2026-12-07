@@ -140,7 +140,7 @@ pub(crate) async fn working_snapshot(
     let cancel = session.lane(&window, Some("changes-snapshot".to_owned()));
     let (changes, stamp, head) = read(&window, at(&repo), "Read the changes after staging", move || {
         oxbow_core::cli::stoppable(&cancel, || {
-            let changes = repo.working_files()?;
+            let changes = repo.working_files_passive()?;
             let stamp = repo.working_changes_stamp(&changes);
             Ok((changes, stamp, repo.head()?.commit))
         })
@@ -297,7 +297,7 @@ pub(crate) async fn working_diff_page(
         let tree = match tree {
             Some(tree) => tree,
             None if snapshot.is_some() => return Err(oxbow_core::Error::Cancelled),
-            None => Arc::new(repo.working_files()?),
+            None => Arc::new(repo.working_files_passive()?),
         };
         repo.working_diff_page(&tree, &paths, side, whole_file, from, budget, &cancel)
     })
@@ -324,7 +324,7 @@ pub(crate) async fn changelists(
         let tree = match tree {
             Some(tree) => tree,
             None if snapshot.is_some() => return Err(oxbow_core::Error::Cancelled),
-            None => Arc::new(repo.working_files()?),
+            None => Arc::new(repo.working_files_passive()?),
         };
         repo.changelists(&tree)
     })

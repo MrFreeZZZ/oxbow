@@ -875,7 +875,7 @@ impl Repo {
                 Ok(tree.clone())
             }
             // The files alone: their lines are counted after, see `Repo::count_lines`.
-            _ => self.working_files(),
+            _ => self.working_files_passive(),
         };
         if let (Ok(tree), Some(key)) = (&changes, changes_key) {
             asked.changes = Some((key, tree.clone()));

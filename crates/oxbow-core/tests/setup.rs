@@ -162,6 +162,95 @@ fn clone_probe_and_glance() {
     assert!(!dir.path().join("nothing").exists());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn clone_gets_the_dialog_but_probes_and_timer_fetches_are_noninteractive() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    const CHILD: &str = "OXBOW_TEST_CLONE_ASKPASS";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let root = std::path::PathBuf::from(path);
+        oxbow_core::console::set_outside_dir(root.clone());
+        let mut fx = Fixture::new();
+        fx.git(&["remote", "add", "origin", "https://example.invalid/repo"]);
+        oxbow_core::config::set_git_program(Some(root.join("git")));
+        let target = root.join("copy");
+        let options = CloneOptions {
+            url: "https://example.invalid/repo".into(),
+            path: target.clone(),
+            submodules: true,
+            shallow: false,
+        };
+        let mut output = Vec::new();
+        let err = oxbow_core::console::scope(None, oxbow_core::console::EntryKind::Action, "Clone fixture", || {
+            setup::clone(&options, &mut |line| output.push(line.text), &AtomicBool::new(false))
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("fixture refusal after checking askpass"),
+            "{err}"
+        );
+        assert!(!target.exists());
+        std::fs::create_dir(&target).unwrap();
+        assert!(setup::clone(&options, &mut |_| {}, &AtomicBool::new(false)).is_err());
+        assert!(target.is_dir());
+        assert!(!output.join("\n").contains("test-credential"));
+        assert!(!err.to_string().contains("test-credential"));
+        assert!(
+            !serde_json::to_string(&oxbow_core::console::entries(None))
+                .unwrap()
+                .contains("test-credential")
+        );
+
+        assert!(setup::probe_remote(&options.url, &Default::default()).is_ok());
+        let repo = Repo::open(fx.path()).unwrap();
+        repo.run(&repo.auto_fetch().unwrap().command).unwrap();
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = dir.path().join("git");
+    let real = oxbow_core::config::find_on_path("git").unwrap();
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+shift 2
+case "$1" in
+  clone)
+    test -x "$SSH_ASKPASS" && test "$SSH_ASKPASS_REQUIRE" = force &&
+      test "$GIT_ASKPASS" = /test-credential ||
+      { echo 'clone did not keep Git askpass and add SSH askpass' >&2; exit 97; }
+    shift
+    for path do :; done
+    mkdir -p "$path/.git"
+    echo 'fixture refusal after checking askpass' >&2
+    exit 128 ;;
+  ls-remote|fetch)
+    test -z "$GIT_ASKPASS" && test "$GIT_TERMINAL_PROMPT" = 0 &&
+      test "$SSH_ASKPASS_REQUIRE" = never
+    exit $? ;;
+esac
+exec "$OXBOW_TEST_REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "clone_gets_the_dialog_but_probes_and_timer_fetches_are_noninteractive",
+        ])
+        .env(CHILD, dir.path())
+        .env("OXBOW_TEST_REAL_GIT", real)
+        .env("GIT_ASKPASS", "/test-credential")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_ASKPASS_REQUIRE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
 #[test]
 fn glance_sees_a_merge_that_stopped() {
     let mut fx = Fixture::new();

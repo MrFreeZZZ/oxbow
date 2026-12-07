@@ -17,6 +17,7 @@
   import { type TipId } from "./tips.svelte";
   import { bytes } from "./unusual";
   import { errorLine } from "./reads";
+  import { commandForCopy, stdinPaths, visiblePath } from "./term";
   import type { Action, NotKept } from "./types";
 
   const scope = useRepoScope();
@@ -274,7 +275,7 @@
 
   async function copy() {
     const commands = failed ? confirm.recoveryCommands : confirm.commands;
-    await navigator.clipboard.writeText(commands.map((c) => c.display).join("\n")).catch(() => {});
+    await navigator.clipboard.writeText(commands.map(commandForCopy).join("\n")).catch(() => {});
     copied = true;
     setTimeout(() => (copied = false), 1500);
   }
@@ -625,17 +626,22 @@
         <div class="lines mono selectable" bind:this={linesBox} aria-live="polite">
           {#if confirm.phase === "ask"}
             {#each confirm.commands as command, i (i)}
+              {@const paths = stdinPaths(command)}
               {#if stepPlaces.starts.has(i) && stepLines.length}
                 {@const n = stepPlaces.starts.get(i)!}
                 <div class="comment step-head">{`# ${n + 1} · ${stepLines[n]?.head ?? ""}`}</div>
               {/if}
               {#if command.before}{@render prompt(command.before)}{/if}
-              {#if command.input}
+              {#if command.input && !paths}
                 <div class="comment"># Oxbow writes a patch with just these lines and feeds it on stdin:</div>
                 {#each patchLines(command.input) as line, k (k)}<div class="patch {line.kind}">{line.text}</div>{/each}
               {/if}
               {@render prompt(command.display, stepPlaces.branches[i] ?? branch)}
-              {#if command.comment}<div class="comment"># {command.comment}</div>{/if}
+              {#if paths}
+                <div class="comment"># {paths.length.toLocaleString("en-US")} {paths.length === 1 ? "path" : "paths"} on stdin</div>
+                {#each paths.slice(0, 4) as path, k (k)}<div class="stdin-path">{visiblePath(path)}</div>{/each}
+                {#if paths.length > 4}<div class="comment"># … {(paths.length - 4).toLocaleString("en-US")} more {paths.length === 5 ? "path" : "paths"}</div>{/if}
+              {:else if command.comment}<div class="comment"># {command.comment}</div>{/if}
               {#if command.todo}
                 <div class="comment"># Oxbow hands git this todo list instead of opening an editor:</div>
                 {#each todoLines(command.todo) as line, k (k)}<div class="todo {line.kind}"><span class="todo-word">{line.word}</span>{line.rest}</div>{/each}
@@ -885,6 +891,12 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--term-dim);
+  }
+  .stdin-path {
+    padding-left: 16px;
+    color: var(--term-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .patch.at {
     color: var(--term-hint);

@@ -281,7 +281,7 @@ impl Repo {
         &self,
         action: &Action,
         on_event: &mut dyn FnMut(ActionEvent),
-        cancel: &AtomicBool,
+        cancel: &Arc<AtomicBool>,
     ) -> Result<String> {
         if let Action::Commit { message, .. } | Action::Reword { message, .. } = action
             && message.trim().is_empty()
@@ -407,11 +407,25 @@ impl Repo {
                     on_event(ActionEvent::Command {
                         display: command.display(),
                     });
-                    // A patch Oxbow made, e.g. one file's change in a commit, goes in on stdin.
+                    let is_pull = command.args.first().is_some_and(|arg| arg == "pull")
+                        && command.args.get(1).is_some_and(|arg| arg == "--rebase");
+                    let git = is_pull.then(|| self.local());
+                    let before_pull = git
+                        .as_ref()
+                        .map(|repo| crate::remote::fetch_head_diagnostics(repo.git_dir()));
+                    // Patches and path lists both go in on stdin and share the action's Stop.
                     let ran = crate::console::main(|| match &command.input {
-                        Some(input) => self.run_with_input(&command, Some(input.as_bytes())),
+                        Some(input) => {
+                            crate::cli::stoppable(cancel, || self.run_with_input(&command, Some(input.as_bytes())))
+                        }
                         None => self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel),
                     });
+                    if let (Some(repo), Some(before), Err(error)) = (git, before_pull, &ran)
+                        && crate::remote::pull_multiple_branches(error)
+                    {
+                        let after = crate::remote::fetch_head_diagnostics(repo.git_dir());
+                        crate::console::note(format!("FETCH_HEAD before: {before}.\nFETCH_HEAD after: {after}."));
+                    }
                     // The files a fix or a bisect put aside whose staged changes no longer fit:
                     // git changed nothing and kept the stash. Say so rather than bring them back
                     // unstaged.

@@ -1,7 +1,9 @@
 //! Talking to remotes: where the checked-out branch is tracked, and what went wrong when a
 //! fetch, pull or push failed.
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use gix::bstr::ByteSlice;
 use serde::Serialize;
@@ -51,7 +53,7 @@ impl Repo {
         Some(AutoFetchPlan {
             targets,
             remote,
-            command,
+            command: crate::ssh::noninteractive(command),
         })
     }
 
@@ -168,6 +170,8 @@ pub enum FailureKind {
     Hook,
     /// A pull stopped on conflicts.
     Conflict,
+    /// Git found more than one FETCH_HEAD merge target while pulling with rebase.
+    PullMultipleBranches,
     /// Switching branches would overwrite uncommitted changes.
     LocalChanges,
     /// `git branch -d` refused: the branch has commits that are not merged.
@@ -820,6 +824,9 @@ pub fn is_ref_update(line: &str) -> bool {
 
 /// Sort a failure by what git printed.
 pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
+    if pull_multiple_branches(error) {
+        return FailureKind::PullMultipleBranches;
+    }
     let output = match error {
         Error::Command { output, .. } => output,
         Error::Cancelled => return FailureKind::Cancelled,
@@ -870,9 +877,136 @@ pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
     }
 }
 
+pub(crate) fn pull_multiple_branches(error: &Error) -> bool {
+    matches!(error, Error::Command { command, output, .. }
+        if command.starts_with("git pull --rebase ")
+            && output.lines().any(|line| line.trim() == "fatal: Cannot rebase onto multiple branches."))
+}
+
+/// Read only bounded, non-identifying metadata from this worktree's FETCH_HEAD.
+pub(crate) fn fetch_head_diagnostics(git_dir: &Path) -> String {
+    const LIMIT: usize = 64 * 1024;
+    let path = git_dir.join("FETCH_HEAD");
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return "missing".into(),
+        _ => return "unreadable".into(),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(mut file) = options.open(path) else {
+        return "unreadable".into();
+    };
+    let Ok(meta) = file.metadata() else {
+        return "unreadable".into();
+    };
+    if !meta.is_file() {
+        return "unreadable".into();
+    }
+    let mut bytes = Vec::new();
+    if (&mut file).take(LIMIT as u64).read_to_end(&mut bytes).is_err() {
+        return "unreadable".into();
+    }
+    let truncated = meta.len() > LIMIT as u64
+        || (bytes.len() == LIMIT && file.metadata().is_ok_and(|meta| meta.len() > LIMIT as u64));
+    if truncated && !bytes.ends_with(b"\n") {
+        bytes.truncate(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |end| end + 1));
+    }
+    // Git skips lines without an object ID, and IDs followed by the not-for-merge marker.
+    let targets = bytes
+        .split(|&b| b == b'\n')
+        .filter(|line| {
+            line.get(..40).is_some_and(|id| id.iter().all(u8::is_ascii_hexdigit))
+                && !line[40..].starts_with(b"\tnot-for-merge\t")
+        })
+        .count();
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|time| i64::try_from(time.as_secs()).ok())
+        .map_or_else(
+            || "unknown".into(),
+            |seconds| gix::date::Time::new(seconds, 0).format_or_unix(gix::date::time::format::ISO8601_STRICT),
+        );
+    let suffix = if truncated { " (first 64 KiB; truncated)" } else { "" };
+    let target_word = if targets == 1 { "target" } else { "targets" };
+    format!(
+        "{} B, mtime {modified}, {targets} merge {target_word}{suffix}",
+        meta.len()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiple_rebase_targets_are_classified_only_from_the_pull_command() {
+        let failure = |command: &str, output: &str| Error::Command {
+            command: command.into(),
+            code: Some(128),
+            output: output.into(),
+        };
+        let pull = "git pull --rebase --autostash origin refs/heads/main";
+        let signature = "fatal: Cannot rebase onto multiple branches.";
+        assert_eq!(
+            classify_failure(&failure(pull, signature), true),
+            FailureKind::PullMultipleBranches
+        );
+        assert_eq!(
+            classify_failure(&failure("git push origin main", signature), true),
+            FailureKind::Hook
+        );
+        assert_eq!(
+            classify_failure(&failure("git fetch origin", signature), false),
+            FailureKind::Other
+        );
+        assert_eq!(
+            classify_failure(&failure(pull, "fatal: Délai de connexion dépassé."), false),
+            FailureKind::Other
+        );
+        assert_eq!(
+            classify_failure(&failure(pull, "fatal: unable to access 'origin'"), false),
+            FailureKind::Network
+        );
+        assert_eq!(
+            classify_failure(&failure(pull, "CONFLICT (content): Edit"), false),
+            FailureKind::Conflict
+        );
+    }
+
+    #[test]
+    fn fetch_head_diagnostics_count_only_complete_merge_targets_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(fetch_head_diagnostics(dir.path()), "missing");
+        let path = dir.path().join("FETCH_HEAD");
+        let id = "a".repeat(40);
+        let contents = format!(
+            "{id}\t\tsecret-url\n{id}\tnot-for-merge\tsecret-url\n{bad}\n{id}\t\t{long}\n",
+            bad = "x".repeat(45),
+            long = "x".repeat(64 * 1024)
+        );
+        std::fs::write(&path, &contents).unwrap();
+        let details = fetch_head_diagnostics(dir.path());
+        assert!(
+            details.starts_with(&format!("{} B, mtime ", contents.len())),
+            "{details}"
+        );
+        assert!(
+            details.ends_with("1 merge target (first 64 KiB; truncated)"),
+            "{details}"
+        );
+        assert!(!details.contains("secret-url"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(path).unwrap();
+        assert_eq!(fetch_head_diagnostics(dir.path()), "unreadable");
+    }
 
     fn failed(output: &str) -> Error {
         Error::Command {
