@@ -1,10 +1,9 @@
-// Syntax colors for code views. highlight.js tokenizes each line on its own: a diff shows pieces of
-// a file, so a line can't rely on the ones before it (a comment that started above the hunk shows
-// as code). The theme picks the colors through --syn-* variables (see themes.ts).
+// Code overlays shared by Diff and Blame. Blame still uses highlight.js to color individual lines.
 
 import type { HLJSApi, LanguageFn } from "highlight.js";
 import { SvelteSet } from "svelte/reactivity";
 import type { WordPart } from "./types";
+import type { CodeRange } from "./browseCodeSyntax";
 
 // Each grammar, and highlight.js itself, loads the first time a file in its language is shown:
 // they are not part of what the window loads to start.
@@ -172,7 +171,25 @@ function tokens(text: string, language: string): { text: string; role: Role }[] 
 /** The line in pieces to draw: syntax colors from `language`, changed words from `words`, and
  *  `find` (searched code, matched as git's -S does: exact case) marked. */
 export function paint(text: string, words: WordPart[] | null, language: string | null, find: string | null = null, matchCase = true): Piece[] {
-  const pieces = colored(text, words, language);
+  const runs = language ? tokens(text, language) : [{ text, role: null }];
+  return withFind(withWords(runs, words), text, find, matchCase);
+}
+
+export function paintWithSyntax(text: string, words: WordPart[] | null, ranges: readonly CodeRange[], find: string | null, matchCase: boolean): Piece[] {
+  if (!ranges.length && !words && !find) return [{ text, role: null, changed: false }];
+
+  const pieces: Piece[] = [];
+  let at = 0;
+  for (const { from, to, role } of ranges) {
+    if (at < from) pieces.push({ text: text.slice(at, from), role: null, changed: false });
+    pieces.push({ text: text.slice(from, to), role, changed: false });
+    at = to;
+  }
+  if (at < text.length || !pieces.length) pieces.push({ text: text.slice(at), role: null, changed: false });
+  return withFind(words ? withWords(pieces, words) : pieces, text, find, matchCase);
+}
+
+function withFind(pieces: Piece[], text: string, find: string | null, matchCase: boolean) {
   if (!find) return pieces;
   const inside = occurrences(text, find, matchCase);
   return inside.length ? mark(pieces, text, inside) : pieces;
@@ -211,8 +228,7 @@ function mark(pieces: Piece[], text: string, inside: [number, number][]): Piece[
   return out;
 }
 
-function colored(text: string, words: WordPart[] | null, language: string | null): Piece[] {
-  const runs = language ? tokens(text, language) : [{ text, role: null as Role }];
+function withWords(runs: readonly { text: string; role: Role }[], words: WordPart[] | null): Piece[] {
   if (!words) return runs.map((run) => ({ ...run, changed: false }));
   // Cut the colored runs where changed words start and end.
   const pieces: Piece[] = [];

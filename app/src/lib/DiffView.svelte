@@ -35,7 +35,9 @@
   import { lane, plate, splitPath } from "./format";
   import { prefs } from "./prefs.svelte";
   import { stopped } from "./api";
-  import { languageOf, occurrences, paint } from "./syntax";
+  import { occurrences, paintWithSyntax } from "./syntax";
+  import { diffHighlight } from "./diffHighlight.svelte";
+  import { codeLimits, type CodeRanges, type CodeSide } from "./diffSyntax";
   import Lazy, { BLOCK, type FindHits } from "./Lazy.svelte";
   import { flushSync, onDestroy, untrack } from "svelte";
   import { foldReason, startsFolded } from "./diffFold";
@@ -60,6 +62,8 @@
 
   const scope = useRepoScope();
   const { api, confirm, nav } = scope;
+  const syntax = diffHighlight(scope);
+  const wordHighlight = $derived(prefs.get("oxbow.diff.wordHighlight"));
   const openWorkingFile = openWorkingFileInRepo.bind(null, scope);
   const watchWorkingFiles = watchWorkingFilesInRepo.bind(null, scope);
 
@@ -69,6 +73,19 @@
   type CopySide = "left" | "right";
   let mouseCopyBlock = $state<string>();
   let mouseCopyStart: { code: Element; side: CopySide } | null = null;
+
+  function syntaxForBlock(diff: FileDiff, hunk: Hunk, start: number, end: number, rows?: Row[]) {
+    return () => {
+      if (!rows) return syntax.need(diff, false, codeLimits(hunk.lines, false, start, end));
+      const limits = { left: 0, right: 0 };
+      for (let at = start; at < end; at++) {
+        const { left, right } = rows[at];
+        if (left !== null) limits.left = Math.max(limits.left, hunk.lines[left].oldLine ?? 0);
+        if (right !== null) limits.right = Math.max(limits.right, hunk.lines[right].newLine ?? 0);
+      }
+      return syntax.need(diff, true, limits);
+    };
+  }
 
   function selectedCode(withRects = false) {
     const selection = document.getSelection();
@@ -866,7 +883,12 @@
 {/snippet}
 
 <!-- A line's code: syntax colors, changed words, and matches of Find. -->
-{#snippet code(diff: FileDiff, line: DiffLine, language: ReturnType<typeof languageOf>, counted: boolean, text = line.text)}<span class="text"><span class="ink"><span class="selection-text" data-empty={text ? undefined : ""}>{#each paint(text || " ", prefs.get("oxbow.diff.wordHighlight") ? line.words : null, language, split && !text ? null : find, matchCase) as piece, w (w)}<span class:word={piece.changed} class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{/each}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
+{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, side: CodeSide, counted: boolean, text = line.text)}
+  {@const shownText = text || " "}
+  {@const words = wordHighlight ? line.words : null}
+  {@const ranges = rangesFor(line, side, text)}
+  {@const search = split && !text ? null : find}
+  <span class="text"><span class="ink"><span class="selection-text" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{#each paintWithSyntax(shownText, words, ranges, search, matchCase) as piece, w (w)}{#if piece.role || piece.changed || piece.found}<span class:word={piece.changed} class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button
@@ -908,7 +930,7 @@
 {/snippet}
 
 <!-- One side of a Side by Side row: the old line on the left, the new one on the right. -->
-{#snippet half(diff: FileDiff, hunk: Hunk, h: number | string, rows: Row[], r: number, side: "left" | "right", language: ReturnType<typeof languageOf>, picking: boolean, picked: number[])}
+{#snippet half(rangesFor: CodeRanges, diff: FileDiff, hunk: Hunk, h: number | string, rows: Row[], r: number, side: CodeSide, picking: boolean, picked: number[])}
   {@const at = side === "left" ? rows[r].left : rows[r].right}
   {@const line = at === null ? null : hunk.lines[at]}
   {@const on = at !== null && picked.includes(at)}
@@ -928,27 +950,30 @@
     {#if side === "right" && line}{@render newNo(diff, line)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
-      {@render code(diff, line, language, counted, text)}
+      {@render code(rangesFor, diff, line, side, counted, text)}
     {/if}
   </div>
 {/snippet}
 
 <!-- Diff reads replace the line objects. Keep each block's height while its line count is stable. -->
-{#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, language: ReturnType<typeof languageOf>, picking: boolean, picked: number[])}
+{#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, picking: boolean, picked: number[])}
+  {@const rangesFor = syntax.rangesFor(diff)}
   {#if split}
     {@const rows = rowsOf(hunk, count)}
     {#each blocks(rows.length) as start (start)}
       {@const end = Math.min(rows.length, start + BLOCK)}
+      {@const onDraw = syntaxForBlock(diff, hunk, start, end, rows)}
       <Lazy
         lines={end - start}
         name={blockKey(diff, h, start)}
         force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)}
         marks={rowMarks(rows, start, end)}
+        {onDraw}
       >
         {#each rows.slice(start, end) as _, j (j)}
           <div class="row">
-            {@render half(diff, hunk, h, rows, start + j, "left", language, picking, picked)}
-            {@render half(diff, hunk, h, rows, start + j, "right", language, picking, picked)}
+            {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, picked)}
+            {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, picked)}
           </div>
           {#if notes}
             {@const row = rows[start + j]}
@@ -961,7 +986,8 @@
   {:else}
     {#each blocks(count) as start (start)}
       {@const end = Math.min(count, start + BLOCK)}
-      <Lazy lines={end - start} name={blockKey(diff, h, start)} force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)} marks={lineMarks(hunk, start, end)}>
+      {@const onDraw = syntaxForBlock(diff, hunk, start, end)}
+      <Lazy lines={end - start} name={blockKey(diff, h, start)} force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)} marks={lineMarks(hunk, start, end)} {onDraw}>
         {#each hunk.lines.slice(start, end) as line, j (j)}
           {@const i = start + j}
           {@const on = picked.includes(i)}
@@ -980,7 +1006,7 @@
             {/if}
             <span class="no">{line.oldLine ?? ""}</span>
             {@render newNo(diff, line)}
-            {@render code(diff, line, language, true)}
+            {@render code(rangesFor, diff, line, line.kind === "removed" ? "left" : "right", true)}
           </div>
           {@render under(diff, line)}
         {/each}
@@ -1262,18 +1288,17 @@
         {/if}
       </p>
     {:else}
-      {@const language = languageOf(diff.file.path)}
       {@const cut = shown.cut?.diff === diff ? shown.cut : null}
       {#if notes?.top}{@render notes.top(diff)}{/if}
       {#key wrap}
-      <div class="code mono selectable" use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digits(diff)} style:--cols={wrap ? null : columns(diff)} use:sideways={wrap ? null : `${textLayout}:${columns(diff)}:${digits(diff)}`}>
+      <div class="code mono selectable" use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digits(diff)} style:--cols={wrap ? null : columns(diff)} use:sideways={wrap ? null : `${textLayout}:${columns(diff)}:${digits(diff)}`}>
         {#each piecesOf(diff, drawnHunks(diff, cut), !!cut) as piece (piece.kind === "hunk" ? `h${piece.h}` : `${piece.kind}${piece.from}`)}
           {#if piece.kind === "folded"}
             {@render foldBar(diff, piece)}
           {:else if piece.kind === "shown"}
             <!-- Never picked, but in line with the hunks' lines where those can be. -->
             <div data-context-gap={piece.gap}>
-              {@render hunkLines(diff, piece.hunk, partOf(piece), piece.hunk.lines.length, language, !!picker && diff.hunks.some((h) => picker.enabled(h)), [])}
+              {@render hunkLines(diff, piece.hunk, partOf(piece), piece.hunk.lines.length, !!picker && diff.hunks.some((h) => picker.enabled(h)), [])}
             </div>
           {:else}
             {@const hunk = diff.hunks[piece.h]}
@@ -1281,7 +1306,7 @@
             {@const picked = picking ? picker!.picked(hunk) : []}
             <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} data-diff-preview={changePreview(hunk)}>
             {#if hunkBar}{@render hunkBar(diff, hunk)}{/if}
-            {@render hunkLines(diff, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, language, picking, picked)}
+            {@render hunkLines(diff, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, picking, picked)}
             </div>
           {/if}
         {/each}

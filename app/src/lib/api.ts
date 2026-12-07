@@ -309,8 +309,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   workingDiffPage: (paths: string[], side: Side, wholeFile: boolean, snapshot: number | null, from: number, budget: number, lane: string | null = null) =>
     invoke<DiffPage>("working_diff_page", { paths, side, wholeFile, snapshot, from, budget, lane }),
   /** The raw bytes arrive as an ArrayBuffer, or as a list of numbers when the IPC falls back to JSON. */
-  sourceBytes: (source: Source) =>
-    invoke<ArrayBuffer | ArrayBufferView | number[]>("source_bytes", { source }).then((data) =>
+  sourceBytes: (source: Source, maxBytes?: number) =>
+    invoke<ArrayBuffer | ArrayBufferView | number[]>("source_bytes", { source, maxBytes }).then((data) =>
       data instanceof ArrayBuffer
         ? new Uint8Array(data)
         : ArrayBuffer.isView(data)

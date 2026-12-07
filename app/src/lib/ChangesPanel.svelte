@@ -12,7 +12,7 @@
   import { keyFocus as focusByKey, tabStepper } from "./tabs";
   import ChangesDiff from "./ChangesDiff.svelte";
   import CommitChain from "./CommitChain.svelte";
-  import { diffScroll, diffTopBehavior } from "./diffScroll";
+  import { cancelDiffEndAnchor, diffScroll, diffTopBehavior } from "./diffScroll";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import {
     needsScrollToSection,
@@ -359,6 +359,7 @@
   }
   function scrollToSection(scroller: HTMLDivElement, offset: number) {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    cancelDiffEndAnchor(scroller);
     scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + offset), behavior: diffTopBehavior(reduced) });
   }
   function jumpToSection(key: DiffSectionKey) {

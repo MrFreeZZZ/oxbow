@@ -17,7 +17,7 @@
   const lineHeights = new WeakMap<Element, number>();
 
   /** The element `el` scrolls in, or null for the window. */
-  function scrollerOf(el: Element): Element | null {
+  export function scrollerOf(el: Element): Element | null {
     for (let up = el.parentElement; up; up = up.parentElement) {
       const overflow = getComputedStyle(up).overflowY;
       if (overflow === "auto" || overflow === "scroll") return up;
@@ -43,10 +43,20 @@
   }
 
   /** Whether `el` is within reach of the visible part of `root`, measured now. */
-  function nearNow(el: Element, root: Element | null): boolean {
+  export function nearNow(el: Element, root: Element | null): boolean {
     const box = el.getBoundingClientRect();
     const view = root ? root.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
     return box.bottom >= view.top - AHEAD && box.top <= view.bottom + AHEAD;
+  }
+
+  export function observeNear(el: Element, root: Element | null, onNear: (near: boolean) => void) {
+    const observer = observerOf(root);
+    watchers.set(el, onNear);
+    observer.observe(el);
+    return () => {
+      observer.unobserve(el);
+      watchers.delete(el);
+    };
   }
 
   /** Blocks with matches of Find in file, in order, and how many each has. */
@@ -83,7 +93,7 @@
 </script>
 
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
 
   let {
     lines,
@@ -91,6 +101,7 @@
     force = false,
     name,
     marks = [],
+    onDraw,
     children,
   }: {
     /** Lines in the block, for its height before it is drawn. */
@@ -103,6 +114,7 @@
     name?: string;
     /** Rows of the block where a change starts, for Next Change to step to them drawn or not. */
     marks?: number[];
+    onDraw?: () => void | (() => void);
     children: Snippet;
   } = $props();
 
@@ -113,6 +125,9 @@
   /** Height the block had when last drawn. */
   let height = $state<number | null>(null);
   const live = $derived(near || force);
+  $effect(() => {
+    if (live && onDraw) return untrack(onDraw);
+  });
 
   // Lines about to go: their height keeps their place.
   let drawn = false;
@@ -146,8 +161,7 @@
     }
     // Measured at once, so the first frame already has the lines on screen.
     near = nearNow(el, root);
-    const observer = observerOf(root);
-    watchers.set(el, (now) => {
+    return observeNear(el, root, (now) => {
       if (now === near) return;
       if (!now) {
         if (!holdsSelection(el)) near = false;
@@ -162,11 +176,6 @@
         if (grew && root && !(root instanceof HTMLElement && root.dataset.scrollingToTop === "1") && el.getBoundingClientRect().top < root.getBoundingClientRect().top) root.scrollTop += grew;
       });
     });
-    observer.observe(el);
-    return () => {
-      observer.unobserve(el);
-      watchers.delete(el);
-    };
   });
 
   const estimate = $derived(lines * lineHeight);

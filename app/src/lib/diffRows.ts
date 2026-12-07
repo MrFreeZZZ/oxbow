@@ -2,6 +2,7 @@
 // opened a few at a time, and stepping from change to change in whatever diff is on screen,
 // drawn or not.
 
+import { cancelDiffEndAnchor } from "./diffScroll.ts";
 import type { DiffLine, Hunk, SourceLine } from "./types";
 
 /** A row of Side by Side: the line on the old side and the line on the new side, by index in
@@ -244,6 +245,7 @@ export function stepChange(by: 1 | -1): boolean {
       : by > 0
         ? (marks.find((m) => top(m.block, m.at) > line + 4) ?? marks[0])
         : ([...marks].reverse().find((m) => top(m.block, m.at) < line - 4) ?? marks[marks.length - 1]);
+  cancelDiffEndAnchor(scroller);
   scroller.scrollTop += top(target.block, target.at) - line;
   const remember = () => lastStep.set(scroller, { block: target.block, at: target.at, scrollTop: scroller.scrollTop });
   remember();
@@ -253,7 +255,10 @@ export function stepChange(by: 1 | -1): boolean {
     requestAnimationFrame(() => {
       if (lastStep.get(scroller)?.block !== target.block || lastStep.get(scroller)?.at !== target.at) return;
       const off = top(target.block, target.at) - line;
-      if (Math.abs(off) > 1) scroller.scrollTop += off;
+      if (Math.abs(off) > 1) {
+        cancelDiffEndAnchor(scroller);
+        scroller.scrollTop += off;
+      }
       remember();
     }),
   );

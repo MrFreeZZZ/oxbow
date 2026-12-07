@@ -45,6 +45,48 @@ export function isFileHeaderStuck(scrollTop: number, top: number, bottom: number
   return headerHeight > 0 && scrollTop > top + 1 && scrollTop + headerHeight < bottom;
 }
 
+const endAnchors = new WeakMap<Element, () => void>();
+
+/** Release the bottom hold before a jump initiated outside the scrolling pane. */
+export function cancelDiffEndAnchor(root: Element | null | undefined) {
+  if (root) endAnchors.get(root)?.();
+}
+
+export function diffEndAnchor(root: HTMLElement) {
+  let end = 0;
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  const max = () => root.scrollHeight - root.clientHeight;
+  function cancel() {
+    clearTimeout(settle);
+    end = 0;
+  }
+  function restore(limit: number) {
+    if (limit < end || root.scrollTop <= 0) cancel();
+    else if (root.scrollTop < limit) root.scrollTop = limit;
+  }
+  endAnchors.set(root, cancel);
+  return {
+    cancel,
+    destroy() {
+      cancel();
+      endAnchors.delete(root);
+    },
+    sync(previousEnd?: number) {
+      const limit = max();
+      const reached = previousEnd ?? limit;
+      if (!end && reached > 0 && Math.abs(root.scrollTop - reached) <= 1) {
+        // WebKit can report an older scroll limit after painting a larger virtual block.
+        end = limit;
+        settle = setTimeout(() => {
+          restore(max());
+          cancel();
+        }, 300);
+      }
+      if (end) restore(limit);
+    },
+  };
+}
+
 function createDiffTopButton(): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
@@ -69,6 +111,7 @@ function createDiffTopButton(): HTMLButtonElement {
 /** One navigation rail for the entire scrolling diff, including lazy blocks in every file. */
 export function diffScroll(root: HTMLElement, color: number) {
   root.classList.add("diff-scroll", "thin-scroll");
+  const endAnchor = diffEndAnchor(root);
   const anchor = document.createElement("div");
   anchor.className = "diff-rail-anchor";
   const rail = document.createElement("nav");
@@ -86,6 +129,7 @@ export function diffScroll(root: HTMLElement, color: number) {
   let frame = 0;
   let dirty = true;
   let focused = 0;
+  let measuredEnd = 0;
   let hovered: Mark | null = null;
   let escaped = false;
   let dismissTimer: ReturnType<typeof setTimeout> | undefined;
@@ -100,7 +144,8 @@ export function diffScroll(root: HTMLElement, color: number) {
 
   function hidePreview() {
     clearTimeout(dismissTimer);
-    hovered?.button.removeAttribute("aria-describedby");
+    if (!hovered) return;
+    hovered.button.removeAttribute("aria-describedby");
     hovered = null;
     preview.hidden = true;
     rail.classList.remove("previewing");
@@ -160,6 +205,7 @@ export function diffScroll(root: HTMLElement, color: number) {
   }
 
   function toTop() {
+    endAnchor.cancel();
     hidePreview();
     const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const behavior = diffTopBehavior(reduced);
@@ -181,23 +227,24 @@ export function diffScroll(root: HTMLElement, color: number) {
     topButton.style.right = `${right}px`;
   }
 
-  function syncTop() {
-    if (root.scrollTop <= 0) clearScrollingToTop();
-    const showTop = shouldShowDiffTop(root.scrollTop);
+  function syncTop(top: number) {
+    if (top <= 0) clearScrollingToTop();
+    const showTop = shouldShowDiffTop(top);
     topButton.hidden = !showTop;
     rail.hidden = marks.length === 0;
     anchor.hidden = marks.length === 0 && !showTop;
   }
 
-  function syncStuck() {
+  function syncStuck(top: number) {
     for (const file of files) {
-      const stuck = isFileHeaderStuck(root.scrollTop, file.top, file.bottom, file.headerHeight);
+      const stuck = isFileHeaderStuck(top, file.top, file.bottom, file.headerHeight);
       if (stuck) file.element.dataset.stuck = "";
       else delete file.element.dataset.stuck;
     }
   }
 
   function jump(mark: Mark) {
+    endAnchor.cancel();
     clearScrollingToTop();
     // Read the position afresh: mounting a lazy block can correct its estimated height.
     const top = mark.element.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
@@ -208,6 +255,9 @@ export function diffScroll(root: HTMLElement, color: number) {
   const observed = new Set<Element>();
   resized.observe(root);
   function measure() {
+    const end = root.scrollHeight - root.clientHeight;
+    if (end > measuredEnd && !scrollingToTop) endAnchor.sync(measuredEnd);
+    measuredEnd = end;
     const elements = [...root.querySelectorAll<HTMLElement>("[data-diff-change]")];
     const fileElements = [...root.querySelectorAll<HTMLElement>("section.file")];
     const old = new Map(marks.map(mark => [mark.element, mark]));
@@ -279,11 +329,13 @@ export function diffScroll(root: HTMLElement, color: number) {
       dirty = false;
       measure();
     }
-    syncTop();
-    syncStuck();
+    const top = root.scrollTop;
+    const bottom = top + root.clientHeight;
+    syncTop(top);
+    syncStuck(top);
     let first: Mark | undefined;
     for (const mark of marks) {
-      const visible = mark.bottom > root.scrollTop + mark.inset && mark.top < root.scrollTop + root.clientHeight;
+      const visible = mark.bottom > top + mark.inset && mark.top < bottom;
       mark.button.classList.toggle("visible", visible);
       if (visible && !first) first = mark;
     }
@@ -312,20 +364,25 @@ export function diffScroll(root: HTMLElement, color: number) {
   }
 
   const changed = new MutationObserver(records => {
-    if (records.some(record => !anchor.contains(record.target))) schedule(true);
+    // ResizeObserver measures the hunks when drawing rows or adding colors changes their height.
+    if (records.some(({ target, type }) => !anchor.contains(target)
+      && (type !== "childList" || !(target instanceof Element && target.closest(".lazy"))))) schedule(true);
   });
   changed.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-diff-change", "data-diff-preview"] });
   const onScroll = () => {
     if (scrollingToTop && root.scrollTop <= 0) clearScrollingToTop();
+    if (!scrollingToTop) endAnchor.sync();
     hidePreview();
     schedule();
   };
   const onResize = () => { hidePreview(); schedule(true); };
   const onInterrupt = (event: Event) => {
+    endAnchor.cancel();
     if (!scrollingToTop) return;
     if (event.target instanceof Node && topButton.contains(event.target)) return;
     clearScrollingToTop();
   };
+  const onDrag = (event: PointerEvent) => { if (event.buttons) endAnchor.cancel(); };
   const onEscape = (event: KeyboardEvent) => {
     if (root.closest("[inert]")) return;
     if (!hovered || event.key !== "Escape" || document.querySelector('[role="menu"]:not([inert] *)')) return;
@@ -353,7 +410,9 @@ export function diffScroll(root: HTMLElement, color: number) {
   root.addEventListener("scroll", onScroll, { passive: true });
   root.addEventListener("wheel", onInterrupt, { passive: true });
   root.addEventListener("touchstart", onInterrupt, { passive: true });
+  root.addEventListener("touchmove", endAnchor.cancel, { passive: true });
   root.addEventListener("pointerdown", onInterrupt);
+  root.addEventListener("pointermove", onDrag, { passive: true });
   root.addEventListener("keydown", onInterrupt);
   rail.addEventListener("keydown", onKey);
   schedule(true);
@@ -362,6 +421,7 @@ export function diffScroll(root: HTMLElement, color: number) {
       rail.style.setProperty("--diff-rail-color", lane(color));
     },
     destroy() {
+      endAnchor.destroy();
       hidePreview();
       clearScrollingToTop();
       cancelAnimationFrame(frame);
@@ -371,7 +431,9 @@ export function diffScroll(root: HTMLElement, color: number) {
       root.removeEventListener("scroll", onScroll);
       root.removeEventListener("wheel", onInterrupt);
       root.removeEventListener("touchstart", onInterrupt);
+      root.removeEventListener("touchmove", endAnchor.cancel);
       root.removeEventListener("pointerdown", onInterrupt);
+      root.removeEventListener("pointermove", onDrag);
       root.removeEventListener("keydown", onInterrupt);
       window.removeEventListener("resize", onResize);
       document.removeEventListener("keydown", onEscape, true);

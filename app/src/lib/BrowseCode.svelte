@@ -3,20 +3,17 @@
   import { Compartment, EditorState, RangeSetBuilder, StateEffect, Text } from "@codemirror/state";
   import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, lineNumbers, type ViewUpdate } from "@codemirror/view";
   import { untrack } from "svelte";
-  import { SYNTAX_BLOCK_LINES, syntaxRoles, type SyntaxBlock, type SyntaxRequest } from "./browseCodeSyntax";
+  import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles } from "./browseCodeSyntax";
+  import { codeSyntaxWorker } from "./codeSyntaxWorker";
   import { codeEditorTheme } from "./codeEditorTheme";
   import { prefs } from "./prefs.svelte";
 
   let { path, lines }: { path: string; lines: string[] | null } = $props();
   let host = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
-  let worker: Worker | undefined;
-  let requestId = 0;
   const tabs = new Compartment();
   const refreshSyntax = StateEffect.define<null>();
   const marks = syntaxRoles.map((role) => Decoration.mark({ class: `syn-${role}` }));
-
-  $effect(() => () => worker?.terminate());
 
   $effect(() => {
     if (!host || !lines) return;
@@ -63,25 +60,15 @@
     });
     editor = view;
 
-    const id = ++requestId;
-    try {
-      worker ??= new Worker(new URL("./browseCode.worker.ts", import.meta.url), { type: "module" });
-      worker.onmessage = ({ data }: MessageEvent<SyntaxBlock>) => {
-        if (data.id !== id) return;
-        blocks.set(data.block, data.ranges);
-        if (data.block >= blockAt(view.viewport.from) && data.block <= blockAt(view.viewport.to)) {
-          view.dispatch({ effects: refreshSyntax.of(null) });
-        }
-      };
-      worker.postMessage({ id, path: name, text: doc.toString() } satisfies SyntaxRequest);
-    } catch {
-      // The editor can display and copy the document before highlighting is available.
-    }
-    return () => {
-      if (worker) {
-        worker.onmessage = null;
-        worker.postMessage({ id: ++requestId, cancel: true } satisfies SyntaxRequest);
+    const request = new AbortController();
+    if (doc.length && syntaxLanguage(name)) void codeSyntaxWorker.read(name, doc.toString(), ({ block, ranges }) => {
+      blocks.set(block, ranges);
+      if (block >= blockAt(view.viewport.from) && block <= blockAt(view.viewport.to)) {
+        view.dispatch({ effects: refreshSyntax.of(null) });
       }
+    }, { signal: request.signal });
+    return () => {
+      request.abort();
       view.destroy();
       editor = undefined;
     };

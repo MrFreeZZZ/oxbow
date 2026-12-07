@@ -1,0 +1,302 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
+import { createDiffHighlight } from "../src/lib/diffHighlight.ts";
+import type { DiffLine, FileDiff, Source } from "../src/lib/types.ts";
+import { SYNTAX_BLOCK_LINES } from "../src/lib/browseCodeSyntax.ts";
+
+const encode = (text: string) => new TextEncoder().encode(text);
+const blob = (id: string): Source => ({ kind: "blob", id });
+const working: Source = { kind: "worktree", path: "a.ts" };
+const line: DiffLine = { kind: "context", oldLine: 1, newLine: 1, text: "let", words: null };
+const diffOf = (old: Source | null, next: Source, path = "a.ts"): FileDiff => ({
+  file: { path, oldPath: null, status: old ? "modified" : "added", additions: 1, deletions: 0, binary: false },
+  hunks: [], old, new: next, limited: false, tooLarge: false,
+});
+const frame = () => new Promise<void>((resolve) => setTimeout(resolve, 2));
+async function until(check: () => boolean) {
+  for (let retry = 0; retry < 100; retry++) {
+    if (check()) return;
+    await frame();
+  }
+  assert.ok(check(), "highlighting did not reach the expected state");
+}
+const readTokens: typeof codeSyntaxWorker.read = async (_path, _text, onBlock, { fromBlock = 0 }) =>
+  onBlock({ id: 1, block: fromBlock, ranges: Uint32Array.of(0, 3, 0) }) !== false;
+
+test("scrolling defers uncached blocks without clearing displayed colors", async () => {
+  const second = SYNTAX_BLOCK_LINES + 1;
+  const data = encode("let\n".repeat(second));
+  const requests: number[] = [];
+  const syntax = createDiffHighlight(async () => data, {
+    delayMs: 0,
+    readSyntax: async (_path, _text, onBlock, { fromBlock = 0 }) => {
+      requests.push(fromBlock);
+      const start = fromBlock * SYNTAX_BLOCK_LINES * 4;
+      return onBlock({ id: 1, block: fromBlock, ranges: Uint32Array.of(start, start + 3, 0) }) !== false;
+    },
+  });
+  const diff = diffOf(null, blob("scrolling"));
+  const range = syntax.rangesFor(diff);
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { left: 0, right: 1 });
+    await until(() => range(line, "right", "let").length === 1);
+
+    syntax.scrolled();
+    syntax.need(diff, false, { left: 0, right: second });
+    await frame();
+    assert.deepEqual(requests, [0]);
+    assert.equal(range(line, "right", "let").length, 1);
+
+    await until(() => range({ ...line, newLine: second }, "right", "let").length === 1);
+    assert.deepEqual(requests, [0, 1]);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("completed blob sides survive worktree refresh and replacement of a diff", async () => {
+  const sources: Source[] = [];
+  let work = "let";
+  const syntax = createDiffHighlight(async (source) => {
+    sources.push(source);
+    return encode(source.kind === "worktree" ? work : "let");
+  }, { readSyntax: readTokens, delayMs: 0 });
+  const node = {};
+  const old = blob("before");
+  const diff = diffOf(old, working);
+  const ready = (d: FileDiff, side: "left" | "right", text = "let") => syntax.rangesFor(d)(line, side, text).length === 1;
+  syntax.active(true);
+  try {
+    syntax.attach(node, { diff, split: true, near: true });
+    const first = syntax.need(diff, true, { left: 1, right: 1 });
+    await until(() => ready(diff, "left") && ready(diff, "right"));
+    assert.deepEqual(sources, [working, old]);
+
+    work = "var";
+    syntax.refresh();
+    assert.equal(ready(diff, "right"), false);
+    assert.equal(ready(diff, "left"), true);
+    await until(() => ready(diff, "right", "var"));
+    assert.equal(ready(diff, "right", "let"), false);
+    assert.deepEqual(sources, [working, old, working]);
+
+    const next = diffOf(old, working);
+    syntax.attach(node, { diff: next, split: true, near: true });
+    const last = syntax.need(next, true, { left: 1, right: 1 });
+    first();
+    await until(() => ready(next, "right", "var"));
+    assert.equal(ready(diff, "right", "var"), false);
+    assert.equal(ready(next, "left"), true);
+    assert.deepEqual(sources, [working, old, working, working]);
+    last();
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("extending a worktree side validates fresh text before resuming the tokenizer", async () => {
+  const second = SYNTAX_BLOCK_LINES + 1;
+  const third = SYNTAX_BLOCK_LINES * 2 + 1;
+  const original = "let\n".repeat(third);
+  const changed = original.replace("let\nlet\n", "a\nlong!\n");
+  const jobs: { from: number; resume: number | undefined; text: string }[] = [];
+  let work = original;
+  const syntax = createDiffHighlight(async () => encode(work), {
+    delayMs: 0,
+    readSyntax: async (_path, text, onBlock, { fromBlock = 0, maxLine, resume }) => {
+      jobs.push({ from: fromBlock, resume, text });
+      const lines = text.split("\n");
+      let offset = 0;
+      for (let block = 0; block < Math.ceil(maxLine! / SYNTAX_BLOCK_LINES); block++) {
+        const index = block * SYNTAX_BLOCK_LINES;
+        if (block >= fromBlock && onBlock({ id: 1, block, ranges: Uint32Array.of(offset, offset + lines[index].length, 0) }) === false) return false;
+        for (const row of lines.slice(index, index + SYNTAX_BLOCK_LINES)) offset += row.length + 1;
+      }
+      return true;
+    },
+  });
+  const node = {};
+  const diff = diffOf(null, working);
+  const range = syntax.rangesFor(diff);
+  const demand = (right: number) => syntax.need(diff, false, { left: 0, right });
+  const show = (near: boolean) => syntax.attach(node, { diff, split: false, near });
+  syntax.active(true);
+  try {
+    show(true);
+    demand(1);
+    await until(() => range(line, "right", "let").length === 1);
+
+    // Leaving the viewport discards the temporary text while preserving the cached ranges.
+    show(false);
+    show(true);
+    demand(second);
+    await until(() => range({ ...line, newLine: second }, "right", "let").length === 1);
+    assert.equal(jobs[1].from, 1);
+    assert.equal(jobs[1].resume, jobs[0].resume);
+
+    assert.equal(original.length, changed.length);
+    await new Promise((resolve) => setTimeout(resolve, 170));
+    work = changed;
+    demand(third);
+    await until(() => jobs.length === 3);
+    assert.equal(jobs[2].from, 0);
+    assert.notEqual(jobs[2].resume, jobs[1].resume);
+    assert.equal(jobs[2].text, changed);
+    assert.equal(range(line, "right", "let").length, 0);
+    assert.equal(range(line, "right", "a").length, 1);
+    assert.equal(range({ ...line, newLine: third }, "right", "let").length, 1);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("canceling a side leaves the finished side warm and stale IPC cannot block a different file", async () => {
+  const sources: Source[] = [];
+  const tokens: typeof codeSyntaxWorker.read = async (path, text, onBlock, options) => {
+    if (text === "old") {
+      await new Promise<void>((resolve) => options.signal.addEventListener("abort", () => resolve(), { once: true }));
+      return false;
+    }
+    return readTokens(path, text, onBlock, options);
+  };
+  let release = (_value: Uint8Array) => {};
+  const stale = new Promise<Uint8Array>((resolve) => { release = resolve; });
+  const slow = blob("slow");
+  const old = blob("before");
+  const added = blob("after");
+  const syntax = createDiffHighlight(async (source) => {
+    sources.push(source);
+    return source === slow ? stale : encode(source === old ? "old" : "let");
+  }, { readSyntax: tokens, delayMs: 0 });
+  const node = {};
+  const diff = diffOf(old, added);
+  const wait = diffOf(null, slow, "waiting.ts");
+  const next = diffOf(null, added);
+  const ready = (d: FileDiff) => syntax.rangesFor(d)(line, "right", "let").length === 1;
+  syntax.active(true);
+  try {
+    syntax.attach(node, { diff, split: true, near: true });
+    syntax.need(diff, true, { left: 1, right: 1 });
+    await until(() => ready(diff));
+    assert.deepEqual(sources, [added, old]);
+
+    syntax.attach(node, { diff: wait, split: false, near: true });
+    syntax.need(wait, false, { left: 0, right: 1 });
+    await until(() => sources.includes(slow));
+    syntax.attach(node, { diff: next, split: false, near: true });
+    syntax.need(next, false, { left: 0, right: 1 });
+    assert.equal(ready(next), true);
+    assert.deepEqual(sources, [added, old, slow]);
+
+    syntax.reset();
+    release(encode("let"));
+    await frame();
+    assert.equal(ready(next), false);
+    assert.equal(ready(wait), false);
+  } finally {
+    release(encode("let"));
+    syntax.active(false);
+  }
+});
+
+test("growing displayed context requests new blocks and an exhausted side stops without starving the other", async () => {
+  const jobs: { from: number; to: number | undefined }[] = [];
+  let reads = 0;
+  let rejected = false;
+  const tokens: typeof codeSyntaxWorker.read = async (_path, text, onBlock, { maxLine, fromBlock = 0 }) => {
+    jobs.push({ from: fromBlock, to: maxLine });
+    if (text === "dense") {
+      rejected = onBlock({ id: 1, block: 0, ranges: new Uint32Array(1000) }) === false;
+      return !rejected;
+    }
+    for (let block = fromBlock; block < Math.ceil(maxLine! / SYNTAX_BLOCK_LINES); block++) {
+      if (onBlock({ id: 1, block, ranges: block === 0 ? Uint32Array.of(0, 3, 0) : new Uint32Array() }) === false) return false;
+    }
+    return true;
+  };
+  const syntax = createDiffHighlight(async (source) => {
+    reads++;
+    return encode(source.kind === "blob" && source.id === "before" ? "dense" : "let\n".repeat(300));
+  }, { readSyntax: tokens, cacheBytes: 8000, delayMs: 0 });
+  const node = {};
+  const diff = diffOf(blob("before"), blob("after"));
+  syntax.active(true);
+  try {
+    syntax.attach(node, { diff, split: true, near: true });
+    syntax.need(diff, true, { left: 1, right: 1 });
+    await until(() => rejected);
+    assert.ok(syntax.rangesFor(diff)(line, "right", "let").length);
+    assert.deepEqual(syntax.rangesFor(diff)(line, "left", "dense"), []);
+    assert.deepEqual(jobs, [{ from: 0, to: 256 }, { from: 0, to: 1 }]);
+
+    syntax.need(diff, true, { left: 1, right: 290 });
+    await until(() => jobs.length === 3);
+    assert.deepEqual(jobs[2], { from: 1, to: 300 });
+    assert.equal(reads, 2);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("eviction uses the last visible access and drops disconnected patch sides", async () => {
+  const syntax = createDiffHighlight(async () => encode("let"), { readSyntax: readTokens, cacheBytes: 450, delayMs: 0 });
+  const node = {};
+  const [a, b, c] = ["a", "b", "c"].map((id) => diffOf(null, blob(id), id + ".ts"));
+  const visible = (diff: FileDiff) => {
+    syntax.attach(node, { diff, split: false, near: true });
+    return syntax.need(diff, false, { left: 0, right: 1 });
+  };
+  const ready = (d: FileDiff) => syntax.rangesFor(d)(line, "right", "let").length === 1;
+  syntax.active(true);
+  try {
+    for (const diff of [a, b, a, c]) {
+      const stop = visible(diff);
+      await until(() => ready(diff));
+      stop();
+    }
+    assert.equal(ready(a), true);
+    assert.equal(ready(b), false);
+    const patch: FileDiff = {
+      ...c, new: null, hunks: [{
+        header: "", oldStart: 0, newStart: 1, oldLines: 0, newLines: 1,
+        lines: [{ ...line, kind: "added", oldLine: null }],
+      }],
+    };
+    visible(patch);
+    await until(() => ready(patch));
+    syntax.attach(node);
+    assert.equal(ready(patch), false);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("both 8 MiB sides fit the cache when viewed at the start of the file", async () => {
+  const size = 8 * 1024 * 1024;
+  const row = "let" + " ".repeat(124) + "\n";
+  const data = encode(row.repeat(size / row.length));
+  const parsed: { rows: number | undefined; bytes: number }[] = [];
+  const tokens: typeof codeSyntaxWorker.read = async (path, text, onBlock, options) => {
+    parsed.push({ rows: options.maxLine, bytes: text.length });
+    return readTokens(path, text, onBlock, options);
+  };
+  const syntax = createDiffHighlight(async () => data, { readSyntax: tokens, delayMs: 0 });
+  const diff = { ...diffOf(blob("before"), blob("after")), file: {
+    ...diffOf(null, blob("after")).file, status: "modified" as const, newSize: size, oldSize: size,
+  } };
+  const displayed = row.slice(0, -1);
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: true, near: true });
+    syntax.need(diff, true, { left: 1, right: 1 });
+    await until(() => parsed.length === 2);
+    assert.deepEqual(parsed, Array(2).fill({ rows: 256, bytes: 32 * 1024 }));
+    assert.ok(syntax.rangesFor(diff)(line, "left", displayed).length);
+    assert.ok(syntax.rangesFor(diff)(line, "right", displayed).length);
+  } finally {
+    syntax.active(false);
+  }
+});

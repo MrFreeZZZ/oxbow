@@ -3,6 +3,8 @@ import fs from "node:fs";
 import { test } from "node:test";
 import {
   DIFF_TOP_THRESHOLD,
+  cancelDiffEndAnchor,
+  diffEndAnchor,
   diffTopBehavior,
   diffTopPlacement,
   dismissPreviewOnEscape,
@@ -52,6 +54,56 @@ test("diff Top placement keeps a 16 px margin from the right and bottom edges", 
 test("diff Top scroll behavior respects reduced motion", () => {
   assert.equal(diffTopBehavior(false), "smooth");
   assert.equal(diffTopBehavior(true), "instant");
+});
+
+test("the diff restores the bottom after WebKit applies a stale limit", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = { clientHeight: 100, scrollHeight: 500, scrollTop: 400 };
+  const anchor = diffEndAnchor(root as HTMLElement);
+  anchor.sync();
+  t.mock.timers.tick(200);
+  root.scrollTop = 350;
+  root.scrollHeight = 550;
+  anchor.sync();
+  assert.equal(root.scrollTop, 450);
+
+  anchor.cancel();
+  root.scrollTop = 400;
+  anchor.sync();
+  assert.equal(root.scrollTop, 400);
+  anchor.sync(400);
+  assert.equal(root.scrollTop, 450);
+  t.mock.timers.tick(300);
+  root.scrollTop = 400;
+  anchor.sync();
+  assert.equal(root.scrollTop, 400);
+});
+
+test("an explicit jump releases only its diff's bottom hold and can reach the end again", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = { clientHeight: 200, scrollHeight: 2400, scrollTop: 2200 };
+  const other = { ...root };
+  const anchor = diffEndAnchor(root as HTMLElement);
+  const otherAnchor = diffEndAnchor(other as HTMLElement);
+  anchor.sync();
+  otherAnchor.sync();
+  t.mock.timers.tick(100);
+
+  cancelDiffEndAnchor(root as HTMLElement);
+  root.scrollTop = 410;
+  anchor.sync();
+  other.scrollTop = 2100;
+  otherAnchor.sync();
+  t.mock.timers.tick(300);
+  assert.equal(root.scrollTop, 410);
+  assert.equal(other.scrollTop, 2200);
+
+  root.scrollTop = 2200;
+  anchor.sync();
+  root.scrollTop = 2100;
+  anchor.sync();
+  assert.equal(root.scrollTop, 2200);
+  anchor.cancel();
 });
 
 test("isFileHeaderStuck tracks when an expanded file header is pinned inside its range", () => {

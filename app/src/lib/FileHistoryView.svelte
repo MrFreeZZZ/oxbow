@@ -1,6 +1,6 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
-  import { diffScroll } from "./diffScroll";
+  import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
   // File History: the commits that changed one file, across renames, with either what each one
   // changed (Changes) or who last changed every line (Blame). A line number shows every commit
   // that changed that line (git log -L).
@@ -644,6 +644,7 @@
       match.forEach((el) => el.classList.add("current"));
       if (scroll || scrollDue) {
         scrollDue = false;
+        cancelDiffEndAnchor(match[0].closest(".diff-scroll"));
         match[0].scrollIntoView({ block: "center", inline: "nearest" });
       }
     });

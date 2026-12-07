@@ -18,16 +18,17 @@ use crate::{CommandResult, open_in};
 /// Bytes of one side of a picture read at most to preview it.
 const MAX_PREVIEW_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The bytes of one side of a file diff, to show an image.
+/// The bytes of one side of a file diff, for an image or a bounded code preview.
 #[tauri::command]
 pub(crate) async fn source_bytes(
     window: RepoRequest,
     session: State<'_, Session>,
     source: Source,
+    max_bytes: Option<u64>,
 ) -> CommandResult<tauri::ipc::Response> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Read a file", move || {
-        repo.read_source_within(&source, MAX_PREVIEW_BYTES)
+        repo.read_source_within(&source, max_bytes.unwrap_or(MAX_PREVIEW_BYTES).min(MAX_PREVIEW_BYTES))
     })
     .await
     .map(tauri::ipc::Response::new)

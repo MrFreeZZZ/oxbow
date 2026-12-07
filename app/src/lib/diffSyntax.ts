@@ -1,0 +1,138 @@
+import { SYNTAX_BLOCK_LINES, syntaxRoles, type CodeRange } from "./browseCodeSyntax.ts";
+import { lineText } from "./diffRows.ts";
+import type { DiffLine, FileDiff } from "./types.ts";
+
+export const MAX_CODE_BYTES = 8 * 1024 * 1024;
+export const MAX_CODE_LINES = 100_000;
+export const EMPTY_RANGES: readonly CodeRange[] = [];
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+let runId = 0;
+
+export type CodeSide = "left" | "right";
+export type CodeLimits = Record<CodeSide, number>;
+export type CodeRanges = (line: DiffLine, side: CodeSide, text: string) => readonly CodeRange[];
+type CodeText = { start: number; text: string };
+export type CodeRun = NonNullable<ReturnType<typeof codeRun>>;
+
+export type SyntaxSlot<T> = { value: T | undefined };
+export const plainSyntaxSlot = <T>(): SyntaxSlot<T> => ({ value: undefined });
+
+export const codePath = (diff: FileDiff, side: CodeSide) =>
+  side === "left" ? diff.file.oldPath ?? diff.file.path : diff.file.path;
+export const codeSource = (diff: FileDiff, side: CodeSide) => side === "left" ? diff.old : diff.new;
+
+export function blobSyntaxKey(diff: FileDiff, side: CodeSide): string | undefined {
+  const source = codeSource(diff, side);
+  if (source?.kind === "blob") return `${codePath(diff, side)}\0${source.id}`;
+}
+
+export function codeLimits(lines: readonly DiffLine[], split: boolean, start = 0, end = lines.length): CodeLimits {
+  const limits = { left: 0, right: 0 };
+  for (let index = start; index < end; index++) {
+    const line = lines[index];
+    if (split || line.kind === "removed") limits.left = Math.max(limits.left, line.oldLine ?? 0);
+    limits.right = Math.max(limits.right, line.newLine ?? 0);
+  }
+  return limits;
+}
+
+export function decodeCode(data: Uint8Array): string {
+  if (!data.length || data.length > MAX_CODE_BYTES || data.includes(0)) return "";
+  const text = decoder.decode(data);
+  return text.includes("\r") ? text.replace(/\r(?=\n|$)/g, "") : text;
+}
+
+/** Patch coordinates have gaps where the grammar state is unknown. */
+export function patchCodeRuns(diff: FileDiff, side: CodeSide, maxLine = Infinity): CodeText[] {
+  const runs: CodeText[] = [];
+  let start = 0;
+  let lines: string[] = [];
+  let length = 0;
+  let count = 0;
+  for (const hunk of diff.hunks) {
+    for (const line of hunk.lines) {
+      const number = side === "left" ? line.oldLine : line.newLine;
+      if (number === null || number > maxLine) continue;
+      const text = lineText(line, side);
+      length += text.length + 1;
+      if (++count > MAX_CODE_LINES || length > MAX_CODE_BYTES) return [];
+      if (number !== start + lines.length) {
+        if (lines.length) runs.push({ start, text: lines.join("\n") + "\n" });
+        if (runs.length === 256) return runs;
+        start = number;
+        lines = [];
+      }
+      lines.push(text);
+    }
+  }
+  if (lines.length) runs.push({ start, text: lines.join("\n") + "\n" });
+  return runs;
+}
+
+function hash(text: string, start: number, end: number) {
+  let value = 0x811c9dc5;
+  for (let at = start; at < end; at++) value = Math.imul(value ^ text.charCodeAt(at), 0x01000193);
+  return value >>> 0;
+}
+
+export function codeRun({ start, text }: CodeText, slot = plainSyntaxSlot) {
+  const offsets = [0];
+  const hashes: number[] = [];
+  for (let at = 0; at < text.length; ) {
+    if (hashes.length === MAX_CODE_LINES) return;
+    const newline = text.indexOf("\n", at);
+    const end = newline < 0 ? text.length : newline;
+    hashes.push(hash(text, at, end));
+    at = end + 1;
+    offsets.push(at);
+  }
+  const blocks = Array.from({ length: Math.ceil(hashes.length / SYNTAX_BLOCK_LINES) }, () => slot<Uint32Array>());
+  return {
+    start, offsets: Uint32Array.from(offsets), hashes: Uint32Array.from(hashes), blocks, id: ++runId, textLength: text.length,
+    bytes: (offsets.length + hashes.length) * 4 + blocks.length * 128, ready: 0,
+  };
+}
+
+/** Fresh worktree reads must agree with the cached text and line boundaries before resuming. */
+export function matchesCodeRun(run: CodeRun, text: string): boolean {
+  return run.textLength === text.length && run.hashes.every((value, index) => {
+    const start = run.offsets[index];
+    const newline = text.indexOf("\n", start);
+    const end = newline < 0 ? text.length : newline;
+    return end + 1 === run.offsets[index + 1] && value === hash(text, start, end);
+  });
+}
+
+export function codeAt(runs: readonly CodeRun[], number: number | null, text: string): readonly CodeRange[] {
+  if (number === null || !text) return EMPTY_RANGES;
+  let left = 0;
+  let right = runs.length;
+  while (left < right) {
+    const mid = (left + right) >>> 1;
+    if (runs[mid].start <= number) left = mid + 1;
+    else right = mid;
+  }
+  const run = runs[left - 1];
+  if (!run) return EMPTY_RANGES;
+  const index = number - run.start;
+  if (index < 0 || index >= run.hashes.length) return EMPTY_RANGES;
+  const ranges = run.blocks[Math.floor(index / SYNTAX_BLOCK_LINES)]?.value;
+  if (!ranges?.length) return EMPTY_RANGES;
+
+  const start = run.offsets[index];
+  const end = run.offsets[index + 1] - 1;
+  // Whitespace-filtered patches and worktree refreshes may show different text at this number.
+  if (end - start !== text.length || run.hashes[index] !== hash(text, 0, text.length)) return EMPTY_RANGES;
+  left = 0;
+  right = ranges.length / 3;
+  while (left < right) {
+    const mid = (left + right) >>> 1;
+    if (ranges[mid * 3 + 1] <= start) left = mid + 1;
+    else right = mid;
+  }
+  const out: CodeRange[] = [];
+  for (let i = left * 3; i < ranges.length && ranges[i] < end; i += 3) {
+    out.push({ from: Math.max(start, ranges[i]) - start, to: Math.min(end, ranges[i + 1]) - start, role: syntaxRoles[ranges[i + 2]] });
+  }
+  return out.length ? out : EMPTY_RANGES;
+}

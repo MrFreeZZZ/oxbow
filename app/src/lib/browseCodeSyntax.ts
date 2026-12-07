@@ -1,6 +1,37 @@
 export const SYNTAX_BLOCK_LINES = 256;
 export const syntaxRoles = ["kw", "str", "type", "fn", "num", "com"] as const;
 
-export type SyntaxRequest = { id: number; path: string; text: string } | { id: number; cancel: true };
+export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number };
+export type SyntaxRequest = SyntaxJob | { id: number; cancel: true };
 /** Absolute from, to and role index for each colored run in the block. */
 export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array };
+
+export type SyntaxMessage = SyntaxBlock | { id: number; done: true };
+export type SyntaxRole = typeof syntaxRoles[number];
+export type CodeRange = { from: number; to: number; role: SyntaxRole };
+
+const extensions = {
+  sh: "shellscript", bash: "shellscript", zsh: "shellscript",
+  c: "c", h: "c", cc: "cpp", cpp: "cpp", cxx: "cpp", hpp: "cpp", hh: "cpp", cs: "csharp",
+  css: "css", scss: "scss", less: "less", go: "go", toml: "toml", ini: "ini", cfg: "ini", conf: "ini",
+  java: "java", kt: "kotlin", kts: "kotlin",
+  js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "jsx",
+  ts: "typescript", mts: "typescript", cts: "typescript", tsx: "tsx",
+  json: "json", jsonc: "jsonc", md: "markdown", markdown: "markdown",
+  m: "objectivec", mm: "objectivecpp", php: "php", py: "python", rb: "ruby", rs: "rust", sql: "sql", swift: "swift",
+  html: "html", htm: "html", xml: "xml", svg: "xml", svelte: "svelte", vue: "vue", plist: "xml",
+  yml: "yaml", yaml: "yaml",
+} as const;
+const filenames = {
+  dockerfile: "dockerfile", makefile: "makefile", gnumakefile: "makefile", gemfile: "ruby", rakefile: "ruby",
+} as const;
+
+type Language = typeof extensions[keyof typeof extensions] | typeof filenames[keyof typeof filenames];
+
+export function syntaxLanguage(path: string): Language | undefined {
+  const name = path.split("/").at(-1)!.toLowerCase();
+  const dot = name.lastIndexOf(".");
+  const ext = name.slice(dot + 1);
+  if (Object.hasOwn(filenames, name)) return filenames[name as keyof typeof filenames];
+  if (dot > 0 && Object.hasOwn(extensions, ext)) return extensions[ext as keyof typeof extensions];
+}
