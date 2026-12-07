@@ -102,9 +102,13 @@ pub struct History {
     pub refs: Vec<RefInfo>,
     /// Tags the default remote does not have yet, as far as Oxbow knows.
     pub local_tags: Vec<String>,
+    /// The last verified comparison with the default remote.
+    pub tag_comparison: Option<crate::tags::TagComparison>,
     pub remotes: Vec<String>,
     /// When each remote was last fetched, in the order of `remotes`.
     pub fetched: Vec<RemoteFetch>,
+    /// Current effective targets, including remotes opted out of group fetches.
+    pub fetch_targets: Vec<String>,
     /// Upstream of the checked-out branch, with ahead/behind counts.
     pub tracking: Option<Tracking>,
     /// Remote a branch without an upstream is published to.
@@ -977,6 +981,8 @@ impl Repo {
         }
         let unchanged = quiet && taken == 4 && rows_before == Some(key);
         cache.asked = asked;
+        let default_remote = self.default_remote();
+        let (local_tags, tag_comparison) = self.compare_tags(&refs, default_remote.as_deref());
         Ok(History {
             head,
             trunk: built.trunk.clone(),
@@ -989,11 +995,13 @@ impl Repo {
             worktrees,
             submodules,
             problems,
-            local_tags: self.local_tags(&refs),
+            local_tags,
+            tag_comparison,
             fetched: self.fetch_times_of(&remotes, &refs),
+            fetch_targets: self.fetch_target_ids(),
             refs,
             tracking,
-            default_remote: self.default_remote(),
+            default_remote,
             protected: self.protected_branches(),
             remotes,
             stashes,

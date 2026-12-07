@@ -122,7 +122,7 @@
       {/each}
       {#if activity.recent.length}<div class="section">Done</div>{/if}
       {#each activity.recent as item (item.id)}
-        {@const open = item.state === "failed" && !item.fixed && activity.problem?.id === item.id}
+        {@const open = item.state === "failed" && !item.fixed && !item.pauseInactive && (item.pausedRemote || activity.problem?.id === item.id)}
         {@const commands = item.commands ?? []}
         {@const shown = unfolded.has(item.id) ? commands : commands.slice(0, FEW)}
         <div class="row" class:live={open}>
@@ -145,7 +145,7 @@
             {#if open}
               <span class="buttons">
                 <button class="button small primary" onclick={() => fix(item)}>{fixable(item) ? "Fix…" : "Details…"}</button>
-                <button class="button small" disabled={!!activity.running} onclick={() => retry(item)}>Try Again</button>
+                <button class="button small" disabled={!!activity.running} onclick={() => retry(item)}>{item.pausedRemote ? "Fetch Now" : "Try Again"}</button>
               </span>
             {/if}
           </span>

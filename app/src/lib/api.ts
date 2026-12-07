@@ -383,6 +383,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   gitSettings: () => invoke<GitSettings>("git_settings"),
   repoSettings: () => invoke<RepoSettings | null>("repo_settings"),
   repositoryRemotes: () => invoke<[string, RemoteInfo[]] | null>("repository_remotes"),
+  worktreeCopyFiles: () => invoke<string[]>("worktree_copy_files"),
   /** `null` removes the value. */
   setGitConfig: (scope: ConfigScope, key: string, value: string | null) =>
     invoke<void>("set_git_config", { scope, values: [[key, value]], expectedRepo: null }),
@@ -406,8 +407,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
    *  with a `Failure`. Without a number, Stop doesn't reach it. One of the timer (`auto`) stops
    *  for an action and comes back with `gaveWay`. A duplicate returns the time left until
    *  the next interval, or null while the other fetch is still running. */
-  fetchInBackground: (remote: string | null, fetch: number | null = null, auto = false) =>
-    invoke<{ updated: number; gaveWay: boolean; remote: string | null } | { retryAfterMs: number | null }>("fetch_in_background", { remote, fetch, auto }),
+  fetchInBackground: (remote: string | null, fetch: number | null = null, auto = false, expectedTarget?: string) =>
+    invoke<{ updated: number; gaveWay: boolean; remote: string | null } | { retryAfterMs: number | null }>("fetch_in_background", { remote, fetch, auto, expectedTarget }),
   stopFetch: (fetch: number) => invoke<void>("stop_fetch", { fetch }),
   publicKey: (key: string) => invoke<string>("public_key", { key }),
   pullSetup: () => invoke<PullSetup>("pull_setup"),
@@ -440,7 +441,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   worktrees: () => invoke<Worktree[]>("worktrees"),
   /** After removing the worktree at `path`, close the window that showed it. */
   monospaceFonts: () => invoke<string[]>("monospace_fonts"),
-  refreshRemoteTags: () => invoke<boolean>("refresh_remote_tags"),
+  refreshRemoteTags: (auto = false) => invoke<boolean>("refresh_remote_tags", { auto }),
   /** Newest first. */
   operationLog: () => invoke<OpEntry[]>("operation_log"),
   series: (old: string, next: string, rewritten: string[]) => invoke<Series>("series", { old, new: next, rewritten }),

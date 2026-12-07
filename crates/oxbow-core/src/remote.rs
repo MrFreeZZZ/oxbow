@@ -1,6 +1,7 @@
 //! Talking to remotes: where the checked-out branch is tracked, and what went wrong when a
 //! fetch, pull or push failed.
 
+use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -22,6 +23,30 @@ pub struct FetchTarget {
     refspecs: Vec<gix::refspec::RefSpec>,
 }
 
+impl FetchTarget {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Only for matching pause notices during this app process.
+    pub fn pause_id(&self) -> String {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hash);
+        format!("{:016x}", hash.finish())
+    }
+
+    pub(crate) fn tag_target(&self, workdir: &Path) -> Option<String> {
+        let address = self.url.as_ref()?.to_bstring();
+        let mut hash = gix::hash::hasher(gix::hash::Kind::Sha1);
+        hash.update(address.as_ref());
+        if self.local_path.is_some() && self.url.as_ref().is_some_and(|url| !url.path.starts_with(b"/")) {
+            hash.update(workdir.as_os_str().as_encoded_bytes());
+        }
+        Some(hash.try_finalize().expect("SHA-1 is available").to_string())
+    }
+}
+
+#[derive(PartialEq, Eq)]
 pub struct AutoFetchPlan {
     pub targets: Vec<FetchTarget>,
     /// The one configured remote, or None for an all-remotes fetch.
@@ -29,16 +54,98 @@ pub struct AutoFetchPlan {
     pub command: GitCommand,
 }
 
+impl AutoFetchPlan {
+    pub fn credential_failure(&self, error: &Error) -> Option<&FetchTarget> {
+        let output = fetch_error_output(error)?;
+        if output.contains("Host key verification failed") || output.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+        {
+            return None;
+        }
+        let credential = output.lines().any(|line| {
+            line.starts_with("fatal: Authentication failed for ")
+                || line.starts_with("fatal: could not read Username for ")
+                || line.starts_with("fatal: could not read Password for ")
+                || (line.starts_with("fatal: unable to access ")
+                    && line.ends_with("The requested URL returned error: 401"))
+                || line.split_once(": Permission denied (").is_some_and(|(host, methods)| {
+                    !host.starts_with("remote: ")
+                        && host.contains('@')
+                        && methods.ends_with(").")
+                        && methods.contains("publickey")
+                })
+        });
+        if !credential {
+            return None;
+        }
+        if let [target] = self.targets.as_slice() {
+            return Some(target);
+        }
+        let failed = failed_fetch_children(output, &self.targets)?;
+        match failed.as_slice() {
+            [target] => Some(target),
+            _ => None,
+        }
+    }
+}
+
+fn fetch_error_output(error: &Error) -> Option<&str> {
+    let Error::Command {
+        code: Some(1 | 128),
+        output,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    (!output.contains("Oxbow stopped it:")).then_some(output)
+}
+
+/// Git prints these exact summaries for failed children of --multiple/--all. Child
+/// stderr may interleave, so individual lines cannot be paired with names in order.
+fn failed_fetch_children<'a>(output: &str, targets: &'a [FetchTarget]) -> Option<Vec<&'a FetchTarget>> {
+    let mut failed = Vec::new();
+    for name in output
+        .lines()
+        .filter_map(|line| line.strip_prefix("error: could not fetch "))
+    {
+        let target = targets.iter().find(|target| target.name() == name)?;
+        if failed.contains(&target) {
+            return None;
+        }
+        failed.push(target);
+    }
+    (!failed.is_empty()).then_some(failed)
+}
+
+pub fn successful_fetch_targets<'a>(targets: &'a [FetchTarget], error: Option<&Error>) -> Vec<&'a FetchTarget> {
+    let Some(error) = error else {
+        return targets.iter().collect();
+    };
+    fetch_error_output(error)
+        .and_then(|output| failed_fetch_children(output, targets))
+        .map_or_else(Vec::new, |failed| {
+            targets.iter().filter(|target| !failed.contains(target)).collect()
+        })
+}
+
 impl Repo {
     /// Resolve the timer's targets and command from this snapshot of the repository config.
     pub fn auto_fetch(&self) -> Option<AutoFetchPlan> {
+        self.auto_fetch_matching(|_| true)
+    }
+
+    pub fn auto_fetch_matching(&self, include: impl FnMut(&FetchTarget) -> bool) -> Option<AutoFetchPlan> {
         let remotes = self.remotes();
         let remote = match remotes.as_slice() {
             [] => return None,
             [remote] => Some(remote.clone()),
             _ => None,
         };
-        let targets = self.fetch_targets(remote.as_deref());
+        let targets: Vec<_> = self
+            .fetch_targets(remote.as_deref())
+            .into_iter()
+            .filter(include)
+            .collect();
         if targets.is_empty() {
             return None;
         }
@@ -49,16 +156,30 @@ impl Repo {
             command.args.extend(["--multiple".into(), "--".into()]);
             command.args.extend(targets.iter().map(|target| target.name.clone()));
             command.comment = None;
+        } else {
+            command.args.insert(command.args.len() - 1, "--".into());
         }
         Some(AutoFetchPlan {
             targets,
             remote,
-            command: crate::ssh::noninteractive(command),
+            command: crate::ssh::noninteractive(command).env("LC_ALL", "C"),
         })
     }
 
     /// Normalize an explicit remote and an all-remotes fetch to comparable target lists.
     pub fn fetch_targets(&self, remote: Option<&str>) -> Vec<FetchTarget> {
+        self.fetch_targets_for(remote, false)
+    }
+
+    /// Settings changes can retire a pause even if nothing is fetched.
+    pub fn fetch_target_ids(&self) -> Vec<String> {
+        self.fetch_targets_for(None, true)
+            .iter()
+            .map(FetchTarget::pause_id)
+            .collect()
+    }
+
+    fn fetch_targets_for(&self, remote: Option<&str>, include_skipped: bool) -> Vec<FetchTarget> {
         let repo = self.local();
         let config = repo.config_snapshot();
         let names = match remote {
@@ -68,7 +189,7 @@ impl Repo {
         names
             .into_iter()
             .filter(|name| {
-                if remote.is_some() {
+                if remote.is_some() || include_skipped {
                     return true;
                 }
                 // Git uses whichever spelling of this setting occurs last.
@@ -182,6 +303,8 @@ pub enum FailureKind {
     Secrets,
     /// A check before commit failed.
     Check,
+    /// Git could not resolve the identity for a commit.
+    CommitIdentity,
     /// The repository changed since the action was planned, so nothing ran.
     Changed,
     /// A fix ran, but the files it put aside stay in the stash: their staged changes no longer fit.
@@ -327,6 +450,7 @@ impl Repo {
             | Action::ReplayAndPush { remote, .. }
             | Action::PushTags { remote, .. }
             | Action::FetchTags { remote }
+            | Action::UseRemoteTag { remote, .. }
             | Action::Unshallow { remote }
             | Action::PushBranches { remote, .. }
             | Action::PullRequestMerged { remote, .. }
@@ -832,6 +956,7 @@ pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
         Error::Cancelled => return FailureKind::Cancelled,
         Error::Secrets(_) => return FailureKind::Secrets,
         Error::Check(_) => return FailureKind::Check,
+        Error::CommitIdentity => return FailureKind::CommitIdentity,
         Error::Changed(_) => return FailureKind::Changed,
         Error::StashKept => return FailureKind::StashKept,
         Error::NoUndo(_) => return FailureKind::NoUndo,

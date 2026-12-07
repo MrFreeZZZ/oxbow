@@ -200,6 +200,10 @@
   const loader = session.loader;
   const repo = $derived(session.repo);
   const history = $derived(loader.history);
+  $effect(() => {
+    const targets = history?.fetchTargets;
+    if (targets) untrack(() => activity.reconcileFetchPauses(targets));
+  });
   let worktreeCounts = $state.raw<{ reading: number; counts: WorktreeCounts } | null>(null);
   const showEditorButton = $derived(prefs.get("oxbow.windows.showOpenInEditor"));
   const editorButtonOff = $derived(folderEditorName === null && !prefs.get("oxbow.openIn.editor"));
@@ -1907,14 +1911,14 @@
   }
 
   /** Fetch in the background; one someone asked for says how it went. */
-  async function backgroundFetch(auto: boolean) {
-    const target = auto ? null : fetchTarget();
+  async function backgroundFetch(auto: boolean, only?: string, expectedTarget?: string) {
+    const target = auto ? null : only ? { remote: only, label: only } : fetchTarget();
     if (!auto && !target) return;
     const opened = repo;
-    const result = await activity.fetch(target?.remote ?? null, auto);
+    const result = await activity.fetch(target?.remote ?? null, auto, expectedTarget);
     if (typeof result !== "boolean") return result.retryAfterMs;
     if (!result || repo !== opened) return;
-    await api.refreshRemoteTags().catch(() => false);
+    await api.refreshRemoteTags(auto).catch(() => false);
     if (repo !== opened) return;
     await refreshQuietly();
     if (target && repo === opened) confirm.say(activity.recent[0]?.sub === "Nothing new" ? `Fetched ${target.label}. Nothing new.` : `Fetched ${target.label}.`, "done");
@@ -1923,9 +1927,11 @@
   /** Fix… of a failed fetch in Activity: the sheet with the way out, e.g. Add Key to Agent. */
   async function fixFetch(item: ActivityItem) {
     activity.open = false;
-    const target = fetchTarget();
+    const remote = item.pausedRemote;
+    const target = remote ? { remote, label: remote } : fetchTarget();
     if (!remoteCtx || !item.failure || !target) return;
-    const ok = await confirm.show(fetchRequest(remoteCtx), item.failure, item.lines);
+    const ctx = remote ? { ...remoteCtx, remote, remotes: [remote] } : remoteCtx;
+    const ok = await confirm.show(fetchRequest(ctx), item.failure, item.lines);
     const ran = confirm.ran;
     await refresh();
     if (!ok) return;
@@ -1941,7 +1947,7 @@
   /** Ask the remote which tags it has, so the ones it lacks show as local; quiet when offline. */
   async function checkRemoteTags() {
     if (!history?.remotes.length) return;
-    if (await api.refreshRemoteTags().catch(() => false)) await refreshQuietly();
+    if (await api.refreshRemoteTags().catch(() => true)) await refreshQuietly();
   }
 
   // Background fetch, from Settings › Git › Fetch: keeps ahead/behind counts current. It skips a
@@ -2519,7 +2525,7 @@
               bind:why
               onSync={(kind) => sync(kind)}
               onFixFetch={fixFetch}
-              onRetryFetch={() => backgroundFetch(false)}
+              onRetryFetch={(item) => backgroundFetch(false, item.pausedRemote, item.pausedTarget)}
               onReload={reload}
               onFix={fixSync}
             />

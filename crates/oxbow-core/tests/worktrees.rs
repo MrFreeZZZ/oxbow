@@ -35,6 +35,149 @@ fn shown(repo: &Repo, action: &Action) -> Vec<String> {
 }
 
 #[test]
+fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
+    let mut fx = repo_with_branch();
+    fx.write(
+        ".gitignore",
+        ".env.local\nnested/\nbranch-file\nexists\nmissing\nlinked/\n",
+    );
+    fx.git(&["add", ".gitignore"]);
+    fx.git(&["commit", "-qm", "Ignore local files"]);
+    fx.git(&["switch", "-qc", "copy-target"]);
+    fx.write("branch-file", "tracked destination");
+    fx.git(&["add", "-f", "branch-file"]);
+    fx.git(&["commit", "-qm", "Track one local file on this branch"]);
+    fx.git(&["switch", "main"]);
+    fx.write(".env.local", "PRIVATE TEST CONTENT");
+    fx.write("nested/local tests.json", "second");
+    fx.write("branch-file", "ignored on the source");
+    fx.write("exists", "original source");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fx.path().join("nested"), fx.path().join("linked")).unwrap();
+    let target = PathBuf::from(sibling(&fx, "with-files"));
+    std::fs::create_dir(&target).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // A post-checkout hook can make the ignored destination before copying starts.
+        fx.write(".git/hooks/post-checkout", "#!/bin/sh\nprintf keep > exists\n");
+        std::fs::set_permissions(
+            fx.path().join(".git/hooks/post-checkout"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    let mut paths = vec![
+        ".env.local",
+        "nested/local tests.json",
+        "branch-file",
+        "missing",
+        "../outside",
+    ];
+    if cfg!(unix) {
+        paths.extend(["exists", "linked/local tests.json"]);
+    }
+    let action = serde_json::from_value::<Action>(serde_json::json!({
+        "kind": "worktreeAdd", "path": target, "branch": "copy-target", "create": false,
+        "copy": { "source": fx.path(), "paths": paths },
+    }))
+    .unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    let result = repo.perform(&action).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(target.join(".env.local")).unwrap_or_else(|err| panic!("{err}: {result}")),
+        "PRIVATE TEST CONTENT"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("nested/local tests.json")).unwrap(),
+        "second"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("branch-file")).unwrap(),
+        "tracked destination"
+    );
+    assert!(
+        result.contains("branch-file") && result.contains("missing") && result.contains("../outside"),
+        "{result}"
+    );
+    assert!(!result.contains("PRIVATE TEST CONTENT"), "{result}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::read_to_string(target.join("exists")).unwrap(), "keep");
+        assert!(!target.join("linked").exists());
+        assert_eq!(
+            std::fs::metadata(target.join(".env.local"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn stopping_copy_leaves_the_linked_worktree_and_files_already_copied() {
+    let mut fx = repo_with_branch();
+    fx.write(".gitignore", ".env.*\n");
+    fx.git(&["add", ".gitignore"]);
+    fx.git(&["commit", "-qm", "Ignore local files"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let linked = sibling(&fx, "linked-source");
+    repo.perform(&Action::WorktreeAdd {
+        path: linked.clone(),
+        branch: "source".into(),
+        create: true,
+        start: None,
+        copy: None,
+    })
+    .unwrap();
+    let linked_repo = Repo::open(&linked).unwrap();
+    std::fs::write(Path::new(&linked).join(".env.first"), "from linked").unwrap();
+    std::fs::write(Path::new(&linked).join(".env.second"), "not copied").unwrap();
+    let target = PathBuf::from(sibling(&fx, "stopped-copy"));
+    let action = Action::WorktreeAdd {
+        path: target.display().to_string(),
+        branch: "target".into(),
+        create: true,
+        start: None,
+        copy: Some(oxbow_core::worktrees::WorktreeCopy {
+            source: linked,
+            paths: vec![".env.first".into(), ".env.second".into()],
+        }),
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result = linked_repo
+        .perform_with(
+            &action,
+            &mut |event| {
+                if matches!(
+                    event,
+                    oxbow_core::ActionEvent::Part {
+                        state: oxbow_core::action::PartState::Done,
+                        ..
+                    }
+                ) {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(target.join(".env.first")).unwrap(),
+        "from linked"
+    );
+    assert!(!target.join(".env.second").exists());
+    assert!(
+        result.contains("copied 1 of 2") && result.contains("\".env.second\" (stopped)"),
+        "{result}"
+    );
+    assert!(Repo::open(target).is_ok());
+}
+
+#[test]
 fn adding_a_worktree_checks_the_branch_out_in_a_new_folder() {
     let fx = repo_with_branch();
     let repo = Repo::open(fx.path()).unwrap();
@@ -44,6 +187,7 @@ fn adding_a_worktree_checks_the_branch_out_in_a_new_folder() {
         branch: "fix/login".into(),
         create: false,
         start: None,
+        copy: None,
     };
     assert_eq!(shown(&repo, &add), ["git worktree add ../repo-fix-login fix/login"]);
     repo.perform(&add).unwrap();
@@ -74,6 +218,7 @@ fn a_new_branch_is_made_where_asked() {
         branch: "spike/cache".into(),
         create: true,
         start: Some("fix/login".into()),
+        copy: None,
     };
     assert_eq!(
         shown(&repo, &add),
@@ -96,6 +241,7 @@ fn the_other_folder_opens_as_a_repository_of_its_own() {
         branch: "fix/login".into(),
         create: false,
         start: None,
+        copy: None,
     })
     .unwrap();
 
@@ -117,6 +263,7 @@ fn a_status_that_fails_is_not_counted_as_no_changes() {
         branch: "broken".into(),
         create: true,
         start: None,
+        copy: None,
     })
     .unwrap();
     // A damaged index: the folder is there, but `git status` can't read it.
@@ -142,6 +289,7 @@ fn removing_a_worktree_with_changes_forces_or_stashes_them() {
             branch: name.into(),
             create: true,
             start: None,
+            copy: None,
         })
         .unwrap();
         let folder = std::path::Path::new(&sibling(&fx, name)).to_path_buf();
@@ -203,6 +351,7 @@ fn locked_missing_and_moved_worktrees() {
         branch: "fix/login".into(),
         create: false,
         start: None,
+        copy: None,
     })
     .unwrap();
 
@@ -269,6 +418,7 @@ fn with_worktree() -> (Fixture, Repo, String) {
         branch: "fix/login".into(),
         create: false,
         start: None,
+        copy: None,
     })
     .unwrap();
     (fx, repo, path)

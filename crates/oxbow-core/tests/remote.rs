@@ -7,6 +7,67 @@ use oxbow_core::{Action, ActionEvent, FailureKind, PullMode, Repo};
 use support::Fixture;
 
 #[test]
+fn timer_auth_failure_is_attributed_only_to_a_single_failed_remote() {
+    let address = support::server(vec![
+        ("/private/", "401 credentials required"),
+        ("/forbidden/", "403 forbidden"),
+    ]);
+    let mut source = Fixture::new();
+    source.commit("a.txt", "one", "Init");
+    let mut local = Fixture::new();
+    local.git(&["config", "credential.helper", ""]);
+    local.git(&["remote", "add", "origin", &format!("{address}/private")]);
+    local.git(&["remote", "add", "my-origin", source.path().to_str().unwrap()]);
+    let repo = Repo::open(local.path()).unwrap();
+    let plan = repo.auto_fetch().unwrap();
+    let error = repo.run(&plan.command).unwrap_err();
+    assert_eq!(
+        plan.credential_failure(&error).map(|target| target.name()),
+        Some("origin"),
+        "{error}"
+    );
+    assert_eq!(
+        oxbow_core::remote::successful_fetch_targets(&plan.targets, Some(&error))
+            .iter()
+            .map(|target| target.name())
+            .collect::<Vec<_>>(),
+        ["my-origin"]
+    );
+
+    let filtered = repo.auto_fetch_matching(|target| target.name() != "origin").unwrap();
+    assert!(filtered.command.args.ends_with(&["--".into(), "my-origin".into()]));
+    assert_eq!(filtered.targets.len(), 1);
+    repo.run(&filtered.command).unwrap();
+    assert!(local.git(&["rev-parse", "refs/remotes/my-origin/main"]).len() == 40);
+
+    local.git(&["remote", "add", "other", &format!("{address}/missing")]);
+    let repo = repo.reopen().unwrap();
+    let plan = repo.auto_fetch().unwrap();
+    let error = repo.run(&plan.command).unwrap_err();
+    assert!(plan.credential_failure(&error).is_none(), "{error}");
+
+    local.git(&["remote", "set-url", "origin", &format!("{address}/forbidden")]);
+    let repo = repo.reopen().unwrap();
+    let plan = repo.auto_fetch_matching(|target| target.name() == "origin").unwrap();
+    let error = repo.run(&plan.command).unwrap_err();
+    assert!(plan.credential_failure(&error).is_none(), "{error}");
+    for output in [
+        "Host key verification failed.",
+        "Connection timed out",
+        "Oxbow stopped it: timed out.",
+    ] {
+        assert!(
+            plan.credential_failure(&oxbow_core::Error::Command {
+                command: plan.command.display(),
+                code: Some(128),
+                output: output.into(),
+            })
+            .is_none()
+        );
+    }
+}
+
+#[test]
 fn timer_fetch_uses_the_selected_remotes_even_if_more_are_added_before_git_runs() {
     let mut source = Fixture::new();
     source.commit("a.txt", "one", "Init");
@@ -79,6 +140,21 @@ fn fetch_targets_follow_the_worktrees_remote_configuration() {
     ]);
     assert_eq!(origin_url(), "https://example.invalid/two");
     assert!(all != origin_targets());
+    let main_id = all[0].pause_id();
+    let linked_id = origin_targets()[0].pause_id();
+    assert_ne!(linked_id, main_id);
+    git(&[
+        "config",
+        "--worktree",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/topic:refs/remotes/origin/special",
+    ]);
+    assert_ne!(origin_targets()[0].pause_id(), linked_id);
+    assert_eq!(
+        repo.reopen().unwrap().fetch_targets(Some("origin"))[0].pause_id(),
+        main_id
+    );
 }
 
 /// A bare repository standing in for GitHub, and two clones of it: ours and a teammate's.

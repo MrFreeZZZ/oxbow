@@ -161,6 +161,20 @@ pub struct Snapshot {
     trees: Trees,
 }
 
+impl Snapshot {
+    pub(crate) fn tag_is(&self, name: &str, id: &str) -> bool {
+        self.refs
+            .get(&format!("refs/tags/{name}"))
+            .is_some_and(|known| known == id)
+    }
+
+    pub(crate) fn with_tag(&self, name: &str, id: &str) -> Self {
+        let mut after = self.clone();
+        after.refs.insert(format!("refs/tags/{name}"), id.to_owned());
+        after
+    }
+}
+
 /// A session's private working index. The Operation Log keeps trees independently of it.
 #[derive(Default)]
 pub(crate) enum WorktreeIndex {
@@ -1667,6 +1681,7 @@ impl Repo {
             Action::PushTags { remote, .. } => ("tag", format!("Push tags to {remote}")),
             Action::DeleteTag { name, .. } => ("tag", format!("Delete tag {name}")),
             Action::FetchTags { remote } => ("fetch", format!("Fetch tags from {remote}")),
+            Action::UseRemoteTag { name, remote, .. } => ("tag", format!("Use {remote} tag {name}")),
             Action::Unshallow { remote } => ("fetch", format!("Fetch the full history from {remote}")),
             Action::Restore { id, after } => {
                 let title = self

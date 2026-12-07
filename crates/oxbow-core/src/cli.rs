@@ -170,6 +170,10 @@ impl GitCommand {
         self
     }
 
+    pub(crate) fn subcommand(&self) -> Option<&str> {
+        git_subcommand(&self.args).map(|(command, _)| command)
+    }
+
     /// Stop it once it prints nothing for `limit`, sooner than [`QUIET_LIMIT`].
     pub fn quiet_limit(mut self, limit: Duration) -> Self {
         self.quiet_limit = Some(limit);
@@ -493,26 +497,28 @@ fn kill_tree(child: &mut Child) {
 
 /// The arguments after the subcommand of a git command that may need a password, one that
 /// fetches from or pushes to a remote; `None` for any other command.
-fn remote_args(args: &[String]) -> Option<&[String]> {
+fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
     let mut i = 0;
     while let Some(arg) = args.get(i) {
         match arg.as_str() {
             // Options of git itself that take a value.
             "-c" | "-C" => i += 2,
             option if option.starts_with('-') => i += 1,
-            command => {
-                let remote = matches!(
-                    command,
-                    "push" | "pull" | "fetch" | "clone" | "ls-remote" | "remote" | "submodule" | "lfs"
-                );
-                let rest = &args[i + 1..];
-                // `git lfs version` only asks git-lfs which version it is.
-                let probe = command == "lfs" && rest.first().is_some_and(|a| a == "version");
-                return (remote && !probe).then_some(rest);
-            }
+            command => return Some((command, &args[i + 1..])),
         }
     }
     None
+}
+
+fn remote_args(args: &[String]) -> Option<&[String]> {
+    let (command, rest) = git_subcommand(args)?;
+    let remote = matches!(
+        command,
+        "push" | "pull" | "fetch" | "clone" | "ls-remote" | "remote" | "submodule" | "lfs"
+    );
+    // `git lfs version` only asks git-lfs which version it is.
+    let probe = command == "lfs" && rest.first().is_some_and(|a| a == "version");
+    (remote && !probe).then_some(rest)
 }
 
 /// Run `command` in `dir`, which need not be a repository (`clone`, `init`), and wait for it.

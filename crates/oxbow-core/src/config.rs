@@ -414,6 +414,11 @@ impl Repo {
 
     /// Set a value in the repository's `.git/config`, or remove it.
     pub fn set_local_config(&self, key: &str, value: Option<&str>) -> Result<()> {
+        if key.eq_ignore_ascii_case(crate::worktrees::WORKTREE_FILES_CONFIG)
+            && let Some(value) = value
+        {
+            crate::worktrees::validate_worktree_files(value)?;
+        }
         match self.run(&config_command(ConfigScope::Local, key, value)) {
             Err(Error::Command { code: Some(5), .. }) if value.is_none() => Ok(()),
             other => other.map(|_| ()),

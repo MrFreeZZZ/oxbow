@@ -54,6 +54,8 @@ pub enum Error {
     /// again without Undo once that is chosen.
     #[error("Oxbow couldn't save the state for Undo, so nothing ran: {0}")]
     NoUndo(String),
+    #[error("Git needs a name and email to commit in this repository.")]
+    CommitIdentity,
     /// An action that goes over several things one at a time, e.g. Update All over the
     /// submodules, ran each of the `of`, but these failed; the others are done.
     #[error("{} of {of} failed: {}", failed.len(), failed.iter().map(|f| f.to_string()).collect::<Vec<_>>().join("; "))]

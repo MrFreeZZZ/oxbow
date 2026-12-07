@@ -18,7 +18,7 @@ test("Review worktrees use the fetched head unless they can use a local or track
     if (fetchError) throw fetchError;
     return { tips, stale: null };
   };
-  const scope = { api: { pullFetch: fetch("GitHub"), gitlabFetch: fetch("GitLab") } };
+  const scope = { api: { pullFetch: fetch("GitHub"), gitlabFetch: fetch("GitLab"), worktreeCopyFiles: async () => [".env.local"] } };
   const worktree = setup(
     (_scope, _ctx, _path, branch) => ({ branch, create: false }),
     (_scope, _ctx, _path, _shown, _free, state) => state,
@@ -36,6 +36,8 @@ test("Review worktrees use the fetched head unless they can use a local or track
     const state = await make([local, remote], true, gitlab);
     assert.equal(state.branch, branch);
     assert.equal(state.from, sha);
+    assert.deepEqual(state.files, [".env.local"]);
+    assert.equal(state.copy, undefined);
   }
   assert.deepEqual(fetches, [["GitHub", 7, "main"], ["GitHub", 7, "main"], ["GitHub", 7, "main"], ["GitLab", 7, "main"]]);
 

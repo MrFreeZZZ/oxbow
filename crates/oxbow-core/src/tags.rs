@@ -4,11 +4,16 @@
 //! the remote's tags either, so Oxbow asks the remote (`git ls-remote --tags`) after fetching and
 //! keeps the answer in `.git/OXBOW_REMOTE_TAGS`; tags missing from it are drawn as local.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::action::Action;
+use serde::{Deserialize, Serialize};
+
+use crate::action::{Action, ActionEvent};
 use crate::cli::GitCommand;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::repo::{RefInfo, RefKind, Repo};
 
 const REMOTE_TAGS: &str = "OXBOW_REMOTE_TAGS";
@@ -75,82 +80,357 @@ pub(crate) fn plan_fetch(remote: &str) -> Vec<GitCommand> {
     ]
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagDifference {
+    pub name: String,
+    pub local_id: String,
+    pub remote_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagComparison {
+    pub remote: String,
+    pub target: Option<String>,
+    pub checked_at: Option<u64>,
+    pub stale: bool,
+    pub differences: Vec<TagDifference>,
+    pub unknown: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RemoteTags {
+    version: u8,
+    remote: String,
+    target: Option<String>,
+    checked_at: Option<u64>,
+    stale: bool,
+    tags: BTreeMap<String, Option<String>>,
+}
+
 impl Repo {
-    /// Ask `remote` which tags it has and remember the answer. True when it changed.
+    fn tag_target(&self, remote: &str) -> Option<String> {
+        self.fetch_targets(Some(remote)).first()?.tag_target(self.workdir())
+    }
+
+    /// Ask `remote` which tag objects it has. A failed refresh keeps the last comparison.
     pub fn refresh_remote_tags(&self, remote: &str) -> Result<bool> {
-        let out = self.run(&GitCommand::new(["ls-remote", "--tags", "--refs", remote]))?;
-        let names = parse_ls_remote(&out.stdout);
-        if self.saved_remote_tags(remote).as_ref() == Some(&names) {
+        let fresh = self.reopen()?;
+        let target = fresh.tag_target(remote);
+        let mut previous = fresh.saved_remote_tags(remote, target.as_deref());
+        let command = crate::ssh::noninteractive(GitCommand::new(["ls-remote", "--tags", "--refs", "--", remote]));
+        let result = fresh.run(&command);
+        if fresh.reopen()?.tag_target(remote) != target || target.is_none() {
             return Ok(false);
         }
-        self.save_remote_tags(remote, &names);
-        Ok(true)
-    }
-
-    /// The tags `remote` had when it was last asked; `None` before it was ever asked.
-    fn saved_remote_tags(&self, remote: &str) -> Option<BTreeSet<String>> {
-        let text = std::fs::read_to_string(self.local().git_dir().join(REMOTE_TAGS)).ok()?;
-        let mut lines = text.lines();
-        (lines.next()? == remote).then(|| lines.map(str::to_owned).collect())
-    }
-
-    fn save_remote_tags(&self, remote: &str, names: &BTreeSet<String>) {
-        let mut text = format!("{remote}\n");
-        for name in names {
-            text.push_str(name);
-            text.push('\n');
-        }
-        let _ = std::fs::write(self.local().git_dir().join(REMOTE_TAGS), text);
-    }
-
-    /// Tags among `refs` the default remote does not have, as far as Oxbow knows. Empty when it
-    /// was never asked.
-    pub(crate) fn local_tags(&self, refs: &[RefInfo]) -> Vec<String> {
-        let Some(known) = self.default_remote().and_then(|remote| self.saved_remote_tags(&remote)) else {
-            return Vec::new();
+        let out = match result {
+            Ok(out) => out,
+            Err(err) => {
+                if let Some(previous) = &mut previous
+                    && !previous.stale
+                {
+                    previous.stale = true;
+                    fresh.save_remote_tags(previous)?;
+                }
+                return Err(err);
+            }
         };
-        refs.iter()
-            .filter(|r| r.kind == RefKind::Tag && !known.contains(&r.name))
-            .map(|r| r.name.clone())
-            .collect()
+        let tags = parse_ls_remote(&out.stdout);
+        let changed = previous
+            .as_ref()
+            .is_none_or(|old| old.target != target || old.stale || old.tags != tags);
+        fresh.save_remote_tags(&RemoteTags {
+            version: 2,
+            remote: remote.to_owned(),
+            target,
+            checked_at: SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()),
+            stale: false,
+            tags,
+        })?;
+        Ok(changed)
     }
 
-    /// Keep the remembered remote tags right after an action that changed them went through.
-    pub(crate) fn after_tags(&self, action: &Action) {
-        match action {
+    fn saved_remote_tags(&self, remote: &str, target: Option<&str>) -> Option<RemoteTags> {
+        let text = std::fs::read_to_string(self.local().git_dir().join(REMOTE_TAGS)).ok()?;
+        if let Ok(cache) = serde_json::from_str::<RemoteTags>(&text) {
+            let legacy = cache.version == 1 && cache.target.is_none();
+            return (cache.remote == remote
+                && (legacy || (cache.version == 2 && target.is_some() && cache.target.as_deref() == target)))
+                .then_some(cache);
+        }
+        let mut lines = text.lines();
+        (lines.next()? == remote).then(|| RemoteTags {
+            version: 1,
+            remote: remote.to_owned(),
+            target: None,
+            checked_at: None,
+            stale: false,
+            tags: lines.map(|name| (name.to_owned(), None)).collect(),
+        })
+    }
+
+    fn save_remote_tags(&self, tags: &RemoteTags) -> Result<()> {
+        let repo = self.local();
+        let dir = repo.git_dir();
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(Error::git)?;
+        serde_json::to_writer(&mut file, tags).map_err(Error::git)?;
+        file.flush().map_err(Error::git)?;
+        file.persist(dir.join(REMOTE_TAGS)).map_err(Error::git)?;
+        Ok(())
+    }
+
+    fn tag_ref_id(&self, reference: &str) -> Option<String> {
+        let repo = self.local();
+        let reference = repo.try_find_reference(reference).ok()??;
+        match reference.target() {
+            gix::refs::TargetRef::Object(id) => Some(id.to_string()),
+            gix::refs::TargetRef::Symbolic(_) => None,
+        }
+    }
+
+    pub(crate) fn compare_tags(&self, refs: &[RefInfo], remote: Option<&str>) -> (Vec<String>, Option<TagComparison>) {
+        let Some(remote) = remote else {
+            return (Vec::new(), None);
+        };
+        let target = self.tag_target(remote);
+        let cache = self.saved_remote_tags(remote, target.as_deref());
+        let mut comparison = TagComparison {
+            remote: remote.to_owned(),
+            target,
+            checked_at: cache.as_ref().and_then(|cache| cache.checked_at),
+            stale: cache.as_ref().is_some_and(|cache| cache.stale),
+            differences: Vec::new(),
+            unknown: Vec::new(),
+        };
+        let mut local = Vec::new();
+        for tag in refs.iter().filter(|reference| reference.kind == RefKind::Tag) {
+            let known = cache.as_ref().map(|cache| cache.tags.get(&tag.name));
+            match known {
+                Some(None) => local.push(tag.name.clone()),
+                Some(Some(Some(remote_id))) => {
+                    let reference = format!("refs/tags/{}", tag.name);
+                    if let Some(local_id) = self.tag_ref_id(&reference) {
+                        if local_id != *remote_id {
+                            comparison.differences.push(TagDifference {
+                                name: tag.name.clone(),
+                                local_id,
+                                remote_id: remote_id.clone(),
+                            });
+                        }
+                    } else {
+                        comparison.unknown.push(tag.name.clone());
+                    }
+                }
+                _ => comparison.unknown.push(tag.name.clone()),
+            }
+        }
+        (local, Some(comparison))
+    }
+
+    pub(crate) fn plan_remote_tag(&self, action: &Action) -> Result<Vec<GitCommand>> {
+        let Action::UseRemoteTag {
+            name,
+            remote,
+            local_id,
+            remote_id,
+            temporary,
+            ..
+        } = action
+        else {
+            unreachable!("only a remote tag replacement has this plan");
+        };
+        let reference = format!("refs/tags/{name}");
+        if name.is_empty()
+            || gix::validate::reference::name(reference.as_str().into()).is_err()
+            || !is_tag_id(local_id)
+            || !is_tag_id(remote_id)
+            || local_id == remote_id
+            || temporary.len() != 36
+            || !temporary.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        {
+            return Err(Error::Git("Invalid tag comparison.".into()));
+        }
+        let temporary = temporary_tag(temporary);
+        Ok(vec![
+            GitCommand::new([
+                "fetch",
+                "--no-tags",
+                "--no-prune",
+                "--no-prune-tags",
+                "--no-write-fetch-head",
+                "--no-recurse-submodules",
+                "--no-auto-maintenance",
+                "--refmap=",
+                "--",
+                remote,
+                &format!("{reference}:{temporary}"),
+            ])
+            .with_progress()
+            .comment("download only the checked tag into a temporary ref"),
+            GitCommand::new(["update-ref", "--no-deref", &reference, remote_id, local_id])
+                .comment("replace the tag only while the local object ID still matches"),
+            GitCommand::new(["update-ref", "--no-deref", "-d", &temporary]).comment("remove the temporary ref"),
+        ])
+    }
+
+    pub(crate) fn use_remote_tag(
+        &self,
+        action: &Action,
+        on_event: &mut dyn FnMut(ActionEvent),
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        let Action::UseRemoteTag {
+            name,
+            remote,
+            target,
+            local_id,
+            remote_id,
+            temporary,
+        } = action
+        else {
+            unreachable!("only a remote tag replacement runs here");
+        };
+        let commands = self.plan_remote_tag(action)?;
+        let reference = format!("refs/tags/{name}");
+        let temporary = temporary_tag(temporary);
+        let check_target = |repo: &Repo| {
+            repo.default_remote().as_deref() == Some(remote)
+                && repo.tag_target(remote).as_ref() == Some(target)
+                && repo.tag_ref_id(&reference).as_ref() == Some(local_id)
+        };
+        let fresh = self.reopen()?;
+        if !check_target(&fresh)
+            || !fresh
+                .saved_remote_tags(remote, Some(target))
+                .is_some_and(|cache| !cache.stale && cache.tags.get(name).and_then(Option::as_ref) == Some(remote_id))
+        {
+            return Err(tag_changed());
+        }
+        if self
+            .local()
+            .try_find_reference(temporary.as_str())
+            .map_err(Error::git)?
+            .is_some()
+        {
+            return Err(Error::Git("That temporary tag ref is already in use.".into()));
+        }
+        let result = (|| {
+            let fetch = crate::ssh::interactive(commands[0].clone()).env("LC_ALL", "C");
+            on_event(ActionEvent::Command {
+                display: fetch.display(),
+            });
+            let fetched = crate::console::main(|| {
+                self.run_streaming(&fetch, &mut |line| on_event(ActionEvent::Line(line)), cancel)
+            });
+            if let Err(Error::Command { output, .. }) = &fetched
+                && output.contains("couldn't find remote ref")
+            {
+                return Err(tag_changed());
+            }
+            fetched?;
+            if !check_target(&self.reopen()?) || self.tag_ref_id(&temporary).as_ref() != Some(remote_id) {
+                return Err(tag_changed());
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let update = &commands[1];
+            on_event(ActionEvent::Command {
+                display: update.display(),
+            });
+            // Once the CAS starts, finish it and record Undo even if Stop arrives.
+            crate::cli::unstoppable(|| self.run(update)).map_err(|err| {
+                if self.tag_ref_id(&reference).as_ref() != Some(local_id) {
+                    tag_changed()
+                } else {
+                    err
+                }
+            })?;
+            Ok(format!("Updated {name} from {remote}."))
+        })();
+        let cleanup = &commands[2];
+        on_event(ActionEvent::Command {
+            display: cleanup.display(),
+        });
+        let cleaned = crate::cli::unstoppable(|| self.run(cleanup));
+        if let Err(err) = cleaned {
+            crate::console::note(format!("Couldn’t remove the temporary tag ref: {err}"));
+        }
+        result
+    }
+
+    pub(crate) fn tag_mutation_target(&self, action: &Action) -> Option<String> {
+        let remote = match action {
+            Action::CreateTag { push: Some(remote), .. }
+            | Action::PushTags { remote, .. }
+            | Action::DeleteTag {
+                remote: Some(remote), ..
+            } => remote,
+            _ => return None,
+        };
+        let fresh = self.reopen().ok()?;
+        let repo = fresh.local();
+        let found = repo.find_remote(remote.as_str()).ok()?;
+        if found.url(gix::remote::Direction::Fetch) != found.url(gix::remote::Direction::Push) {
+            return None;
+        }
+        fresh.tag_target(remote)
+    }
+
+    /// A push confirms only the names at the fetch endpoint. The next refresh reads their IDs.
+    pub(crate) fn after_tags(&self, action: &Action, before: Option<&str>) {
+        let Some(before) = before else { return };
+        if self.tag_mutation_target(action).as_deref() != Some(before) {
+            return;
+        }
+        let (remote, added, removed) = match action {
             Action::CreateTag {
                 name,
                 push: Some(remote),
                 ..
-            } => self.note_remote_tags(remote, std::slice::from_ref(name), &[]),
-            Action::PushTags { remote, names } => self.note_remote_tags(remote, names, &[]),
+            } => (remote, std::slice::from_ref(name), &[][..]),
+            Action::PushTags { remote, names } => (remote, names.as_slice(), &[][..]),
             Action::DeleteTag {
                 name,
                 remote: Some(remote),
-            } => self.note_remote_tags(remote, &[], std::slice::from_ref(name)),
-            _ => {}
-        }
-    }
-
-    /// The remote's tags changed in a known way.
-    fn note_remote_tags(&self, remote: &str, added: &[String], removed: &[String]) {
-        let Some(mut known) = self.saved_remote_tags(remote) else {
+            } => (remote, &[][..], std::slice::from_ref(name)),
+            _ => return,
+        };
+        let Some(mut known) = self.saved_remote_tags(remote, Some(before)) else {
             return;
         };
-        known.extend(added.iter().cloned());
-        for name in removed {
-            known.remove(name);
+        for name in added {
+            known.tags.insert(name.clone(), None);
         }
-        self.save_remote_tags(remote, &known);
+        for name in removed {
+            known.tags.remove(name);
+        }
+        if let Err(err) = self.save_remote_tags(&known) {
+            crate::console::note(format!("Couldn’t save the remote tag comparison: {err}"));
+        }
     }
 }
 
-/// Tag names from `git ls-remote --tags --refs`: `<sha>\trefs/tags/<name>` lines.
-fn parse_ls_remote(out: &str) -> BTreeSet<String> {
+pub(crate) fn tag_changed() -> Error {
+    Error::Changed("The tag or its remote changed since you previewed it.".into())
+}
+
+fn temporary_tag(id: &str) -> String {
+    format!("refs/oxbow/tag-fetch/{id}")
+}
+
+fn is_tag_id(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn parse_ls_remote(out: &str) -> BTreeMap<String, Option<String>> {
     out.lines()
         .filter_map(|line| line.split_once('\t'))
-        .filter_map(|(_, name)| name.strip_prefix("refs/tags/"))
-        .map(str::to_owned)
+        .filter_map(|(id, name)| {
+            let name = name.strip_prefix("refs/tags/")?;
+            is_tag_id(id).then(|| (name.to_owned(), Some(id.to_owned())))
+        })
         .collect()
 }
 
@@ -160,8 +440,12 @@ mod tests {
 
     #[test]
     fn ls_remote_names() {
-        let out = "1a2b\trefs/tags/v1.0.0\n3c4d\trefs/tags/release/2\n";
-        let names: Vec<_> = parse_ls_remote(out).into_iter().collect();
+        let out = format!(
+            "{}\trefs/tags/v1.0.0\n{}\trefs/tags/release/2\n",
+            "a".repeat(40),
+            "b".repeat(40)
+        );
+        let names: Vec<_> = parse_ls_remote(&out).into_keys().collect();
         assert_eq!(names, ["release/2", "v1.0.0"]);
     }
 

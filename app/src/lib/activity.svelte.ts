@@ -23,6 +23,10 @@ export interface ActivityItem {
   auto?: boolean;
   /** The remote it fetched, null for every remote. */
   remote?: string | null;
+  /** A timer failure paused this target until it is fetched manually. */
+  pausedRemote?: string;
+  pausedTarget?: string;
+  pauseInactive?: true;
   failure?: Failure;
   /** What git printed, for the Fix… sheet. */
   lines?: TermLine[];
@@ -79,6 +83,11 @@ export function phaseOf(text: string): { phase: string; percent: number | null }
 
 type FetchNotice = { fetch: number | null; remote: string | null; event: ActionEvent };
 
+const pausedWords = (remote: string) => ({
+  title: `Auto Fetch paused for ${remote}`,
+  sub: `Git could not authenticate. Fetch manually to resume Auto Fetch for ${remote}.`,
+});
+
 export class Activity {
   running = $state<ActivityItem | null>(null);
   /** Percent of the step git is on, or null before git says. */
@@ -114,8 +123,16 @@ export class Activity {
   }
 
   onFetch(payload: FetchNotice) {
+    if (payload.event.kind === "autoFetchResumed") {
+      this.#resume(payload.event.targets);
+      return;
+    }
     const fetch = this.#fetch;
     if (!fetch || payload.fetch !== fetch.id) return;
+    if (payload.event.kind === "fetchTargets") {
+      this.reconcileFetchPauses(payload.event.targets);
+      return;
+    }
     if (!this.running && (payload.event.kind === "waiting" || payload.event.kind === "command")) {
       const remote = payload.remote;
       this.#showFetch({ ...fetch, remote, title: `Fetching ${remote ?? "all remotes"}` });
@@ -143,7 +160,7 @@ export class Activity {
   }
 
   /** The timer's fetch remains invisible until the backend takes it or says what it waits for. */
-  async fetch(remote: string | null, auto: boolean): Promise<boolean | { retryAfterMs: number | null }> {
+  async fetch(remote: string | null, auto: boolean, expectedTarget?: string): Promise<boolean | { retryAfterMs: number | null }> {
     if (this.#fetch && (auto || !this.#fetch.auto)) return false;
     const id = this.#next++;
     let label = remote ?? "all remotes";
@@ -153,7 +170,7 @@ export class Activity {
     const current = () => this.#fetch?.id === id;
     let ok = false;
     try {
-      const result = await this.api.fetchInBackground(remote, id, auto);
+      const result = await this.api.fetchInBackground(remote, id, auto, expectedTarget);
       if (!current()) return false;
       if ("retryAfterMs" in result) return result;
       const { updated, gaveWay } = result;
@@ -183,15 +200,19 @@ export class Activity {
       } else {
         const item = this.#finished({
           kind: "fetch",
-          title: auto ? "Auto-fetch failed" : `Fetching ${label} failed`,
-          sub: failureReason(failure),
+          ...(failure.pausedRemote ? pausedWords(failure.pausedRemote) : {
+            title: auto ? "Auto-fetch failed" : `Fetching ${label} failed`,
+            sub: failureReason(failure),
+          }),
           state: "failed",
           auto,
           remote,
+          pausedRemote: failure.pausedRemote,
+          pausedTarget: failure.pausedTarget,
           failure,
           lines: this.running ? this.lines.filter((line) => !line.progress) : [],
         });
-        if (this.problem) this.recent = this.recent.filter((i) => i.id !== this.problem!.id);
+        if (this.problem && !this.problem.pausedRemote) this.recent = this.recent.filter((i) => i.id !== this.problem!.id);
         this.problem = item;
         // A fetch someone asked for says what went wrong; one of the timer's only shows the dot.
         if (!auto) this.open = true;
@@ -267,13 +288,47 @@ export class Activity {
     this.#finished({ kind: "fetch", title: `Fetched ${label}`, sub: "After the fix", state: "done" });
   }
 
+  reconcileFetchPauses(targets: readonly string[]) {
+    let changed = false;
+    const items = this.recent.map((item): ActivityItem => {
+      if (!item.pausedTarget || !item.pausedRemote || item.fixed) return item;
+      const inactive = !targets.includes(item.pausedTarget);
+      if (inactive === !!item.pauseInactive) return item;
+      changed = true;
+      return inactive
+        ? { ...item, pauseInactive: true, title: `Auto Fetch was paused for ${item.pausedRemote}`, sub: "The fetch target has changed." }
+        : { ...item, pauseInactive: undefined, ...pausedWords(item.pausedRemote) };
+    });
+    if (!changed) return;
+    this.recent = items;
+    this.#selectProblem();
+  }
+
+  #selectProblem() {
+    const current = this.recent.find((item) => item.id === this.problem?.id);
+    this.problem = current && !current.fixed && !current.pauseInactive
+      ? current
+      : this.recent.find((item) => item.pausedTarget && !item.fixed && !item.pauseInactive) ?? null;
+  }
+
   #fixProblem() {
     const problem = this.problem;
-    if (!problem) return;
-    this.problem = null;
+    if (!problem || problem.pausedRemote) return;
     this.recent = this.recent.map((item) =>
       item.id === problem.id ? { ...item, title: item.auto ? "Auto-fetch failed" : "Fetch failed", sub: `${item.sub} · fixed`, fixed: true } : item,
     );
+    this.#selectProblem();
+  }
+
+  #resume(targets: string[]) {
+    this.recent = this.recent.map((item) =>
+      item.pausedTarget && targets.includes(item.pausedTarget)
+        ? item.pauseInactive
+          ? { ...item, fixed: true }
+          : { ...item, title: `Auto Fetch resumed for ${item.pausedRemote}`, sub: "", state: "done", fixed: true }
+        : item,
+    );
+    this.#selectProblem();
   }
 
   #finished(item: Omit<ActivityItem, "id" | "time">): ActivityItem {
@@ -282,7 +337,9 @@ export class Activity {
     // The timer fetches every few minutes: "Nothing new" again just moves the time on.
     // So does Reload pressed again with nothing new.
     const same = last && last.state === "done" && full.state === "done" && last.kind === full.kind && (full.kind === "fetch" || full.kind === "reload") && last.title === full.title && last.sub === full.sub;
-    this.recent = [full, ...(same ? this.recent.slice(1) : this.recent)].slice(0, KEEP);
+    this.recent = [full, ...(same ? this.recent.slice(1) : this.recent)].filter(
+      (item, index) => index < KEEP || (item.pausedTarget && !item.fixed),
+    );
     return full;
   }
 
@@ -295,7 +352,7 @@ export class Activity {
     }
     // A fetch moves branches on remotes, which Undo leaves alone: its log step isn't missed.
     // It goes over no parts either.
-    if (event.kind === "notLogged" || event.kind === "parts" || event.kind === "part" || event.kind === "partProgress") return;
+    if (event.kind === "notLogged" || event.kind === "parts" || event.kind === "part" || event.kind === "partProgress" || event.kind === "autoFetchResumed" || event.kind === "fetchTargets") return;
     if (event.kind === "waiting") {
       this.running = { ...running, sub: waitingWords(event) };
       return;
@@ -313,7 +370,7 @@ export class Activity {
   }
 }
 
-type FetchFailure = Failure & { remote?: string | null };
+type FetchFailure = Failure & { remote?: string | null; pausedRemote?: string; pausedTarget?: string };
 
 function toFailure(err: unknown): FetchFailure {
   if (err && typeof err === "object" && "kind" in err) return err as FetchFailure;

@@ -127,6 +127,43 @@ test("a skipped timer tick leaves Activity and remote tags alone", async () => {
   assert.deepEqual(calls.slice(3), ["manual", "ls-remote", "refresh", "notice"]);
 });
 
+test("a successful fetch only clears the target confirmed by Git", async () => {
+  let failure: object | null = {
+    kind: "auth", remote: null, pausedRemote: "origin", pausedTarget: "first", output: "",
+  };
+  const { activity, backgroundFetch, calls, event } = setup(async () => {
+    if (failure) throw failure;
+    return { updated: 0, gaveWay: false, remote: "mirror" };
+  });
+  await backgroundFetch(true);
+  assert.equal(activity.problem?.title, "Auto Fetch paused for origin");
+  assert.deepEqual(calls, ["auto"]);
+
+  failure = null;
+  await backgroundFetch(true);
+  event(0, null, { kind: "autoFetchResumed", targets: ["another-origin"] });
+  assert.equal(activity.problem?.pausedRemote, "origin");
+  event(0, null, { kind: "autoFetchResumed", targets: ["first"] });
+  assert.equal(activity.problem, null);
+  assert.ok(activity.recent.some((item: { title: string }) => item.title === "Auto Fetch resumed for origin"));
+});
+
+test("a new URL or refspec retires only that worktree's previous pause", async () => {
+  const failure = { kind: "auth", remote: null, pausedRemote: "origin", pausedTarget: "old", output: "" };
+  const first = setup(async () => { throw failure; });
+  const linked = setup(async () => { throw failure; });
+  await first.backgroundFetch(true);
+  await linked.backgroundFetch(true);
+  first.activity.reconcileFetchPauses(["changed"]);
+  linked.activity.reconcileFetchPauses(["old"]);
+  assert.equal(first.activity.problem, null);
+  assert.equal(first.activity.recent[0].pauseInactive, true);
+  assert.equal(linked.activity.problem?.pausedTarget, "old");
+  assert.equal(linked.activity.recent[0].pauseInactive, undefined);
+  first.activity.reconcileFetchPauses(["old"]);
+  assert.equal(first.activity.problem?.pausedTarget, "old");
+});
+
 test("manual Fetch can start during an invisible timer tick and survives its late reply", async () => {
   const auto = Promise.withResolvers<FetchReply>();
   const manual = Promise.withResolvers<FetchReply>();

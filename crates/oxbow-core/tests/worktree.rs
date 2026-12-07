@@ -225,7 +225,7 @@ fn files_are_staged_discarded_and_committed() {
     };
     assert_eq!(
         repo.plan(&commit).unwrap().commands[0].display(),
-        "git commit -m 'Add new.txt' -m 'With a body.'"
+        "git -c user.useConfigOnly=true commit -m 'Add new.txt' -m 'With a body.'"
     );
     repo.perform(&commit).unwrap();
     assert!(repo.working_tree().unwrap().is_empty());
@@ -491,7 +491,7 @@ fn a_commit_with_sign_off_ends_with_the_committers_line() {
     };
     let shown = repo.plan(&action).unwrap().commands[0].display();
     assert!(
-        shown.starts_with("git commit") && shown.contains(" --signoff -m 'Change a'"),
+        shown.starts_with("git -c user.useConfigOnly=true commit") && shown.contains(" --signoff -m 'Change a'"),
         "{shown}"
     );
     repo.perform(&action).unwrap();

@@ -16,6 +16,8 @@ import { tokenExpiry } from "./gitlab";
 import { settingsTag } from "./trust";
 import { checkCommands, checkProblem, checkSub, movedCheck, withCheck } from "./commitChecks";
 import { matching, PROTECTED_KEY, protectedProblem, protectedValue } from "./protect";
+import { REPOSITORY_IDENTITY_GROUP } from "./settingsNavigation";
+import { worktreeFilesGroup } from "./settingsWorktrees";
 import type { CommitCheck, GitLabAccount, RemoteInfo } from "./types";
 
 // GitHub: who is signed in, and the sign-in sheet.
@@ -669,6 +671,7 @@ export const repoSection: Section = {
     return [
       {
         title: "Identity",
+        id: REPOSITORY_IDENTITY_GROUP,
         rows: [
           {
             id: "git:local:identity",
@@ -704,6 +707,7 @@ export const repoSection: Section = {
           { ...gitEdit("local", "user.email", "Email", { shown: () => config("local", "user.email") ?? "", placeholder: "you@work.example" }), off: () => !ownIdentity() },
         ],
       },
+      worktreeFilesGroup(r),
       {
         title: "Remotes",
         rows: [

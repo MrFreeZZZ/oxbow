@@ -25,6 +25,7 @@ pub(crate) const UNDO_SNAPSHOT: &str = "snapshot for Undo";
 
 /// A `.gitignore` bigger than this isn't added to: it is read whole and written back.
 pub(crate) const MAX_GITIGNORE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const COMMIT_IDENTITY_CONFIG: &str = "user.useConfigOnly=true";
 
 impl Repo {
     /// Run `action`. Returns what the last command printed.
@@ -91,6 +92,12 @@ impl Repo {
         if matches!(action, Action::Commit { empty: true, .. }) {
             self.check_empty_commit_state(&self.plan(action)?.commands[0])?;
         }
+        if let Action::Commit { amend, .. } = action {
+            if !amend {
+                self.check_commit_identity("GIT_AUTHOR_IDENT", cancel)?;
+            }
+            self.check_commit_identity("GIT_COMMITTER_IDENT", cancel)?;
+        }
         // A commit the secrets check stops never starts: nothing runs, nothing to undo.
         if let Action::Commit {
             allow_secrets: false,
@@ -118,6 +125,16 @@ impl Repo {
         // Then the checks before commit; one that fails stops it the same way.
         if let Action::Commit { skip_checks: false, .. } | Action::AddToCommit { skip_checks: false, .. } = action {
             self.run_commit_checks(on_event, cancel)?;
+        }
+        if let Action::WorktreeAdd {
+            path,
+            branch,
+            copy: Some(copy),
+            ..
+        } = action
+        {
+            let added = self.perform_unlogged(action, on_event, cancel);
+            return self.copy_to_new_worktree(path, branch, copy, added, on_event, cancel);
         }
         // Loading a key or saving patches changes nothing in the repository. A worktree is a folder: undoing the
         // branch a new one made would pull it from under that folder, and a removed one's files
@@ -163,7 +180,8 @@ impl Repo {
         // Stop while it is saved ends the step here: nothing has been written yet. Always read
         // whole, staging too: the watch hears of a file saved a moment ago only later, so no
         // count of what it heard says the files are still as a step before had them.
-        let required = !without_undo && !matches!(action, Action::Fetch { .. });
+        let required =
+            matches!(action, Action::UseRemoteTag { .. }) || (!without_undo && !matches!(action, Action::Fetch { .. }));
         let before = match crate::console::role(UNDO_SNAPSHOT, || crate::cli::stoppable(cancel, || self.snapshot())) {
             Ok(before) => Some(before),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -172,6 +190,28 @@ impl Repo {
         };
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
+        }
+        if let Action::UseRemoteTag {
+            name,
+            local_id,
+            remote_id,
+            ..
+        } = action
+        {
+            let before = before.expect("a tag replacement requires an Undo snapshot");
+            if !before.tag_is(name, local_id) {
+                return Err(crate::tags::tag_changed());
+            }
+            let output = self.use_remote_tag(action, on_event, cancel)?;
+            let recorded = crate::console::role(UNDO_SNAPSHOT, || {
+                crate::cli::unstoppable(|| self.record(action, &before, &before.with_tag(name, remote_id), false))
+            });
+            if let Err(err) = recorded {
+                on_event(ActionEvent::NotLogged {
+                    reason: err.to_string(),
+                });
+            }
+            return Ok(output);
         }
         if let Action::Restore { id, .. } = action {
             self.prepare_restore(id)?;
@@ -361,6 +401,7 @@ impl Repo {
                     Action::Continue { .. } | Action::Skip if self.has_fix_rest() => Some(None),
                     _ => None,
                 };
+                let tag_target_before = self.tag_mutation_target(action);
                 let commands = self.plan(action)?.commands;
                 for (at, command) in commands.iter().enumerate() {
                     if let Some((ancestor, of)) = &command.only_if_ancestor
@@ -498,7 +539,7 @@ impl Repo {
                 if pending {
                     self.forget_apply();
                 }
-                self.after_tags(action);
+                self.after_tags(action, tag_target_before.as_deref());
                 return Ok(last);
             }
         };
@@ -511,6 +552,35 @@ impl Repo {
         });
         let out = crate::console::main(|| self.run_with_input(&command, Some(patch.as_bytes())))?;
         Ok(out.stdout)
+    }
+
+    fn check_commit_identity(&self, identity: &str, cancel: &AtomicBool) -> Result<()> {
+        let command = GitCommand::new(["-c", COMMIT_IDENTITY_CONFIG, "var", identity]).env("LC_ALL", "C");
+        let output = crate::console::role("check Git identity", || {
+            crate::console::without_output(|| self.run_cancellable(&command, cancel))
+        });
+        match output {
+            Ok(out) => {
+                let identity = out
+                    .stdout
+                    .rsplit_once(" <")
+                    .and_then(|(name, rest)| rest.split_once('>').map(|(email, _)| (name.trim(), email.trim())));
+                if identity.is_some_and(|(name, email)| !name.is_empty() && !email.is_empty()) {
+                    Ok(())
+                } else {
+                    Err(Error::CommitIdentity)
+                }
+            }
+            Err(Error::Command { ref output, .. })
+                if output.contains("identity unknown")
+                    || output.contains("auto-detection is disabled")
+                    || output.contains("empty ident name") =>
+            {
+                Err(Error::CommitIdentity)
+            }
+            Err(err @ Error::Command { .. }) => Err(Error::git(err)),
+            Err(err) => Err(err),
+        }
     }
 
     fn check_empty_commit_state(&self, command: &GitCommand) -> Result<()> {

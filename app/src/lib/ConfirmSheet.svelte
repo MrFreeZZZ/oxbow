@@ -494,7 +494,7 @@
             {/if}
             <div class="part">
               <span class="part-words"><span class="part-name" class:mono={!item.words} title={item.name}>{item.name}</span></span>
-              <span class="part-state">{item.meta}</span>
+              <span class="part-state" class:code={item.code}>{item.meta}</span>
             </div>
           {/each}
         </div>
@@ -613,7 +613,7 @@
 
       <!-- With "Show the git command" off, the commands stay out of the question; git's output
            still shows once it runs. -->
-      {#if (confirm.phase !== "ask" || (confirm.commands.length > 0 && prefs.get("oxbow.confirm.showCommand"))) && !(request.local && !request.local.commands.length)}
+      {#if confirm.failure?.kind !== "commitIdentity" && (confirm.phase !== "ask" || (confirm.commands.length > 0 && prefs.get("oxbow.confirm.showCommand"))) && !(request.local && !request.local.commands.length)}
       <div class="term" aria-label="Git command">
         <div class="bar">
           <span class="light"></span><span class="light"></span><span class="light"></span>
@@ -1062,6 +1062,13 @@
   .part + .part,
   .part + .part-group {
     border-top: 0.5px solid var(--sep);
+  }
+  .part-state.code {
+    font-family: var(--mono);
+    color: var(--text);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
   /* "3 commits", then "4 files": a heading over each group of the list. */
   .part-group {

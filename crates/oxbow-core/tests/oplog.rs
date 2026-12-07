@@ -632,6 +632,118 @@ fn a_reused_snapshot_index_checks_external_file_and_index_changes() {
 }
 
 #[test]
+fn commit_requires_git_identity_before_saving_undo() {
+    const CHILD: &str = "OXBOW_TEST_COMMIT_IDENTITY";
+    let mode = std::env::var(CHILD);
+    if mode.is_err() {
+        let config = tempfile::tempdir().unwrap();
+        for mode in ["defaults", "environment"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "commit_requires_git_identity_before_saving_undo"])
+                .env(CHILD, mode)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", config.path().join(mode))
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_AUTHOR_NAME")
+                .env_remove("GIT_AUTHOR_EMAIL")
+                .env_remove("GIT_COMMITTER_NAME")
+                .env_remove("GIT_COMMITTER_EMAIL")
+                .env("EMAIL", "inferred@example.com");
+            if mode == "environment" {
+                child
+                    .env("GIT_AUTHOR_NAME", "Environment Author")
+                    .env("GIT_AUTHOR_EMAIL", "author@example.com")
+                    .env("GIT_COMMITTER_NAME", "Environment Committer")
+                    .env("GIT_COMMITTER_EMAIL", "committer@example.com");
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        }
+        return;
+    }
+
+    let mut fx = Fixture::new();
+    fx.git(&["config", "--unset", "user.name"]);
+    fx.git(&["config", "--unset", "user.email"]);
+    fx.write("a.txt", "a\n");
+    fx.git(&["add", "a.txt"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::Commit {
+        message: "First commit".into(),
+        amend: false,
+        empty: false,
+        no_verify: false,
+        allow_secrets: false,
+        skip_checks: false,
+        sign_off: false,
+        changelist: None,
+    };
+    if mode.as_deref() == Ok("environment") {
+        repo.perform(&action).unwrap();
+        assert_eq!(
+            fx.git(&["show", "-s", "--format=%an <%ae> %cn <%ce>"]),
+            "Environment Author <author@example.com> Environment Committer <committer@example.com>"
+        );
+        return;
+    }
+    let error = repo.perform(&action).unwrap_err();
+    let failure = serde_json::to_value(repo.explain_failure(&action, &error)).unwrap();
+    assert_eq!(failure["kind"], "commitIdentity");
+    assert!(repo.head().unwrap().commit.is_none());
+    assert!(repo.operation_log().unwrap().is_empty());
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "a.txt");
+
+    fx.git(&["config", "user.name", "Local Author"]);
+    fx.git(&["config", "user.email", "local@example.com"]);
+    repo.perform(&action).unwrap();
+    let first_author = fx.git(&["show", "-s", "--format=%an <%ae>"]);
+    assert_eq!(first_author, "Local Author <local@example.com>");
+
+    fx.git(&["config", "--unset", "user.name"]);
+    fx.git(&["config", "--unset", "user.email"]);
+    fx.git(&["config", "committer.name", "Local Committer"]);
+    fx.git(&["config", "committer.email", "committer@example.com"]);
+    let mut amendment = action.clone();
+    if let Action::Commit { amend, .. } = &mut amendment {
+        *amend = true;
+    }
+    repo.perform(&amendment).unwrap();
+    assert_eq!(fx.git(&["show", "-s", "--format=%an <%ae>"]), first_author);
+    assert_eq!(
+        fx.git(&["show", "-s", "--format=%cn <%ce>"]),
+        "Local Committer <committer@example.com>"
+    );
+
+    fx.git(&["config", "--unset", "committer.name"]);
+    fx.git(&["config", "--unset", "committer.email"]);
+    let global = std::path::PathBuf::from(std::env::var_os("GIT_CONFIG_GLOBAL").unwrap());
+    std::fs::write(&global, "[user]\nname = Global User\nemail = global@example.com\n").unwrap();
+    fx.write("a.txt", "global\n");
+    fx.git(&["add", "a.txt"]);
+    repo.perform(&action).unwrap();
+    assert_eq!(
+        fx.git(&["show", "-s", "--format=%an <%ae>"]),
+        "Global User <global@example.com>"
+    );
+
+    std::fs::write(&global, "[includeIf \"onbranch:main\"]\npath = identity\n").unwrap();
+    std::fs::write(
+        global.with_file_name("identity"),
+        "[user]\nname = Included User\nemail = included@example.com\n",
+    )
+    .unwrap();
+    fx.write("a.txt", "conditional\n");
+    fx.git(&["add", "a.txt"]);
+    repo.perform(&action).unwrap();
+    assert_eq!(
+        fx.git(&["show", "-s", "--format=%an <%ae>"]),
+        "Included User <included@example.com>"
+    );
+}
+
+#[test]
 fn a_commit_and_a_hard_reset_are_undone_and_redone() {
     let mut fx = Fixture::new();
     fx.commit("a.txt", "a\n", "Root");

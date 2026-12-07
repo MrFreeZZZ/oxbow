@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindowBuilder};
 
-use crate::session::Session;
+use crate::session::{RepoRequest, Session};
 use crate::turns::{DEFAULT_FETCH_INTERVAL, MAX_FETCH_INTERVAL};
 use crate::{CommandResult, open_in, settings, tab_settings};
 
@@ -504,7 +504,29 @@ pub(crate) fn appearance(settings: &serde_json::Map<String, Value>) -> Option<Th
 /// Open the Settings window. Async, because making a window in a synchronous command
 /// deadlocks on Windows.
 #[tauri::command]
-pub(crate) async fn open_settings(app: AppHandle, section: Option<String>) -> CommandResult<()> {
+pub(crate) async fn open_settings(
+    app: AppHandle,
+    window: RepoRequest,
+    session: State<'_, Session>,
+    section: Option<String>,
+) -> CommandResult<()> {
+    if section.as_deref() == Some("repository-identity") {
+        let address = window.address.as_ref().ok_or("No repository is open.")?;
+        let active = session
+            .repositories
+            .lock()
+            .expect("session lock")
+            .active(window.label());
+        if active.as_ref() != Some(address) {
+            return Err("Select the repository again to open its Git Settings.".into());
+        }
+        let mut focused = session.focused.lock().expect("session lock");
+        let changed = focused.replace(address.window.clone()).as_deref() != Some(&address.window);
+        drop(focused);
+        if changed {
+            crate::repos::changed(&app);
+        }
+    }
     show_settings_at(&app, section.as_deref())?;
     Ok(())
 }
@@ -517,7 +539,12 @@ pub(crate) fn show_settings(app: &AppHandle) -> CommandResult<()> {
 pub(crate) fn show_settings_at(app: &AppHandle, section: Option<&str>) -> CommandResult<()> {
     const WIDTH: f64 = 940.0;
     const MIN_HEIGHT: f64 = 520.0;
-    let section = section.filter(|section| matches!(*section, "commands" | "updates" | "repository-tab-tags"));
+    let section = section.filter(|section| {
+        matches!(
+            *section,
+            "commands" | "updates" | "repository-tab-tags" | "repository-identity"
+        )
+    });
     if let Some(window) = app.get_webview_window("settings") {
         if let Some(section) = section {
             let _ = window.emit("settings-section", section);

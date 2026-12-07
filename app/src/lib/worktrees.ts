@@ -63,6 +63,8 @@ interface NewWorktree {
   /** The folder was typed or chosen, so it stops following the branch. */
   edited: boolean;
   open: boolean;
+  copy?: boolean;
+  files?: string[];
   /** What is typed in the search box Other… opens; null while it is closed. */
   search: string | null;
 }
@@ -105,7 +107,9 @@ export async function newWorktreeRequest(scope: RepoScope, ctx: BranchContext, r
   const state: NewWorktree = first
     ? { branch: first, create: false, from: null, folder: "", edited: false, open: true, search: null }
     : { branch: firstName(prefixesFor(ctx.history)), create: true, from: null, folder: "", edited: false, open: true, search: null };
-  state.folder = tilde(await freeFolder(scope, ctx.history, repoPath, state.branch || "new"));
+  const [folder, files] = await newWorktreeInputs(scope, ctx.history, repoPath, state.branch || "new");
+  state.folder = tilde(folder);
+  state.files = files;
   const shown = [...new Set([first, ...free].filter((b): b is string => !!b))].slice(0, 3);
   return newWorktreeSheet(scope, ctx, repoPath, shown, free, state);
 }
@@ -122,17 +126,23 @@ export async function pullWorktreeRequest(scope: RepoScope, ctx: BranchContext, 
   const follows = !fork && history.refs.some((r) => r.kind === "remote" && r.name === tracked);
   const name = fork || local ? `${gitlab ? "mr" : "pr"}/${pull.number}` : pull.head;
   const free = freeBranches(history);
+  const [folder, files] = await newWorktreeInputs(scope, history, repoPath, name);
   const state: NewWorktree = {
     branch: name,
     create: true,
     from: follows ? `refs/remotes/${tracked}` : tips.head,
     fromLabel: follows ? tracked : gitlab ? `merge request !${pull.number}` : `pull request #${pull.number}`,
-    folder: tilde(await freeFolder(scope, history, repoPath, name)),
+    folder: tilde(folder),
+    files,
     edited: false,
     open: true,
     search: null,
   };
   return newWorktreeSheet(scope, ctx, repoPath, free.slice(0, 3), free, state);
+}
+
+function newWorktreeInputs(scope: RepoScope, history: History, repoPath: string, branch: string) {
+  return Promise.all([freeFolder(scope, history, repoPath, branch), scope.api.worktreeCopyFiles().catch(() => [])]);
 }
 
 /** Branch chips shown while searching. */
@@ -156,6 +166,8 @@ function newWorktreeSheet(scope: RepoScope, ctx: BranchContext, repoPath: string
   const startBranch = history.refs.find((r) => r.kind === "local" && r.name === state.from)
     ?? history.refs.find((r) => r.kind === "remote" && r.name === state.from);
   const start = startBranch ? `refs/${startBranch.kind === "remote" ? "remotes" : "heads"}/${startBranch.name}` : state.from;
+  const files = state.files ?? [];
+  const copy = state.copy && files.length ? { source: repoPath, paths: files } : undefined;
 
   let invalid: string | null = null;
   let nameError: string | undefined;
@@ -243,13 +255,22 @@ function newWorktreeSheet(scope: RepoScope, ctx: BranchContext, repoPath: string
     icon: "worktree",
     button: "Create Worktree",
     fields,
-    options: [{ label: "Open in a new window", sub: "Each worktree gets its own Oxbow window", on: state.open, toggle: () => again({ open: !state.open }) }],
+    options: [
+      ...(files.length ? [{
+        label: "Copy ignored files from this worktree",
+        sub: files.join(" · "),
+        on: !!copy,
+        toggle: () => again({ copy: !copy }),
+      }] : []),
+      { label: "Open in a new window", sub: "Each worktree gets its own Oxbow window", on: state.open, toggle: () => again({ open: !state.open }) },
+    ],
     invalid,
     note: "Remove it any time: the branch and its commits stay.",
     status: `Creating ${folderName}…`,
     done: state.open ? `Created ${folderName}. It opens in a new window.` : `Created ${folderName}, with ${name} checked out.`,
+    said: copy ? (output) => output : undefined,
     after: state.open ? () => void scope.api.openWindow(path).catch((err) => console.error(err)) : undefined,
-    action: { kind: "worktreeAdd", path, branch: name, create: state.create, start: state.create ? start : null },
+    action: { kind: "worktreeAdd", path, branch: name, create: state.create, start: state.create ? start : null, ...(copy ? { copy } : {}) },
   };
 }
 

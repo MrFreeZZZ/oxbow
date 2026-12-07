@@ -8,13 +8,14 @@
 //! back. A fetch of the timer gives way instead of making an action wait: the action stops it,
 //! and the next one fetches again. Review fetches have their own turn for their shared refs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oxbow_core::remote::FetchTarget;
+use oxbow_core::Repo;
+use oxbow_core::remote::{AutoFetchPlan, FetchTarget};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Scope {
@@ -36,6 +37,7 @@ pub struct Turns {
     paused: AtomicBool,
     // None is a reserved fetch, including while it waits for its repository turn.
     auto_fetches: Mutex<HashMap<AutoFetchKey, Option<Instant>>>,
+    fetch_pauses: Mutex<HashSet<(PathBuf, FetchTarget)>>,
     fetch_interval: AtomicU64,
 }
 
@@ -134,6 +136,52 @@ pub fn canonical(common: &Path) -> PathBuf {
 impl Turns {
     pub(crate) fn set_fetch_interval(&self, minutes: u64) {
         self.fetch_interval.store(minutes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn auto_fetch_plan(&self, common: &Path, repo: &Repo) -> Option<AutoFetchPlan> {
+        let common = canonical(common);
+        let pauses = self.fetch_pauses.lock().expect("fetch pauses lock");
+        repo.auto_fetch_matching(|target| !pauses.contains(&(common.clone(), target.clone())))
+    }
+
+    pub(crate) fn fetch_paused(&self, common: &Path, target: &FetchTarget) -> bool {
+        self.fetch_pauses
+            .lock()
+            .expect("fetch pauses lock")
+            .contains(&(canonical(common), target.clone()))
+    }
+
+    pub(crate) fn pause_fetch(
+        &self,
+        common: &Path,
+        target: &FetchTarget,
+        plan: &AutoFetchPlan,
+        started: Instant,
+    ) -> bool {
+        let common = canonical(common);
+        let mut pauses = self.fetch_pauses.lock().expect("fetch pauses lock");
+        if !pauses.insert((common.clone(), target.clone())) {
+            return false;
+        }
+        let remaining: Vec<_> = plan.targets.iter().filter(|other| *other != target).cloned().collect();
+        if !remaining.is_empty() {
+            self.auto_fetches
+                .lock()
+                .expect("auto fetch lock")
+                .entry((common, remaining))
+                .or_insert(Some(started));
+        }
+        true
+    }
+
+    pub(crate) fn resume_fetches(&self, common: &Path, targets: Vec<&FetchTarget>) -> Vec<(String, String)> {
+        let common = canonical(common);
+        let mut pauses = self.fetch_pauses.lock().expect("fetch pauses lock");
+        targets
+            .into_iter()
+            .filter(|target| pauses.remove(&(common.clone(), (*target).clone())))
+            .map(|target| (target.name().to_owned(), target.pause_id()))
+            .collect()
     }
 
     /// Claim the timer's fetch before it reaches the repository queue. A skipped tick can only
@@ -364,6 +412,35 @@ mod tests {
         assert!(matches!(reserve(next), Err(Some(delay)) if delay == Duration::from_secs(119)));
         assert!(manual().is_some(), "manual fetch had to wait for the cooldown");
         assert!(reserve(now + Duration::from_secs(120)).is_ok());
+
+        let origin = linked_plan
+            .targets
+            .iter()
+            .find(|target| target.name() == "origin")
+            .unwrap();
+        let mirror = linked_plan
+            .targets
+            .iter()
+            .find(|target| target.name() == "mirror")
+            .unwrap();
+        assert!(turns.pause_fetch(&common, origin, &linked_plan, now));
+        assert!(turns.fetch_paused(&alternative, origin));
+        assert!(!turns.fetch_paused(&alternative, mirror));
+        let filtered = turns.auto_fetch_plan(&alternative, &linked).unwrap();
+        assert_eq!(filtered.targets.len(), 1);
+        assert_eq!(filtered.targets[0].name(), "mirror");
+        assert!(filtered.command.args.ends_with(&["--".into(), "mirror".into()]));
+        assert!(matches!(
+            turns.reserve_auto_fetch(&alternative, filtered.targets, next),
+            Err(Some(delay)) if delay == Duration::from_secs(119)
+        ));
+        assert!(turns.resume_fetches(&common, vec![mirror]).is_empty());
+        assert!(!turns.fetch_paused(&dir.join("other"), origin));
+        assert_eq!(
+            turns.resume_fetches(&alternative, vec![origin]),
+            [("origin".into(), origin.pause_id())]
+        );
+        assert!(!turns.fetch_paused(&common, origin));
         turns.set_fetch_interval(1);
         assert!(reserve(now + Duration::from_secs(60)).is_ok());
     }

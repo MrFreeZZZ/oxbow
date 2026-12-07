@@ -40,7 +40,7 @@
     compact: boolean;
     onSync: (kind: "fetch" | "pull" | "push") => void;
     onFixFetch: (item: ActivityItem) => void;
-    onRetryFetch: () => void;
+    onRetryFetch: (item: ActivityItem) => void;
     onReload: () => void;
     /** The way out a reason offers, e.g. Publish… when the branch has no upstream to pull from. */
     onFix: (fix: SyncFix) => void;

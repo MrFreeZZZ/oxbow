@@ -222,7 +222,7 @@ impl Repo {
                 if *empty && (*amend || changelist.is_some()) {
                     return Err(Error::Git("a commit without changes can't amend or take a changelist".into()));
                 }
-                let mut args = vec!["commit".to_owned()];
+                let mut args = ["-c", crate::perform::COMMIT_IDENTITY_CONFIG, "commit"].map(str::to_owned).to_vec();
                 if *empty {
                     args.extend(["--allow-empty".to_owned(), "--only".to_owned()]);
                 }
@@ -723,6 +723,7 @@ impl Repo {
             Action::PushTags { remote, names } => vec![tags::push_command(remote, names)],
             Action::DeleteTag { name, remote } => tags::plan_delete(name, remote.as_deref()),
             Action::FetchTags { remote } => tags::plan_fetch(remote),
+            Action::UseRemoteTag { .. } => self.plan_remote_tag(action)?,
             Action::Unshallow { remote } => vec![
                 GitCommand::new(["fetch", "--unshallow", remote.as_str()])
                     .comment("--unshallow: fetch the commits a shallow clone left out")
@@ -777,6 +778,7 @@ impl Repo {
                 branch,
                 create,
                 start,
+                ..
             } => self.plan_worktree_add(path, branch, *create, start.as_deref()),
             Action::WorktreeRemove { path, force, stash } => self.plan_worktree_remove(path, *force, *stash)?,
             Action::WorktreeLock { path, reason } => self.plan_worktree_lock(path, reason.as_deref()),
