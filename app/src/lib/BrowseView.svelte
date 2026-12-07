@@ -1,6 +1,13 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
+  import BrowseCode from "./BrowseCode.svelte";
+  import CollapseFilesButton from "./CollapseFilesButton.svelte";
   import FileFilter from "./FileFilter.svelte";
+  import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
+  import FileTreeRow from "./FileTreeRow.svelte";
+  import HistoryIcon from "./HistoryIcon.svelte";
+  import PathName from "./PathName.svelte";
+  import { HISTORY_FILE_ROW } from "./historyFiles";
   // Browse Files at This Commit: the repository as one commit has it, its folders on the left,
   // read one at a time, and the picked file on the right as text or a picture. A file is saved
   // elsewhere as it is there, followed back through File History from that commit, compared
@@ -10,9 +17,7 @@
   import { save } from "@tauri-apps/plugin-dialog";
   import type { FileAt, HistoryRow, TreeItem } from "./types";
   import { shortId, splitPath } from "./format";
-  import { languageOf, paint } from "./syntax";
   import { bytes, imageType } from "./unusual";
-  import Lazy, { BLOCK } from "./Lazy.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { foldersOf, leftOf, linesOf, stepRow, treeRows } from "./browseTree";
   import { NEWEST_SAVED } from "./localHistory";
@@ -29,6 +34,9 @@
     lookup,
     copy,
     onPath,
+    panelWidth,
+    panelMaxWidth,
+    onGrip,
     version = 0,
     snapshot = false,
   }: {
@@ -42,6 +50,9 @@
     copy: (text: string, done: string) => void;
     /** Another file was picked: Back comes back to it. */
     onPath: (path: string | null) => void;
+    panelWidth: number;
+    panelMaxWidth: string;
+    onGrip: (event: PointerEvent) => void;
     /** Goes up on every reload, so Compare with Working Copy follows the file on disk. */
     version?: number;
     /** A recovery copy, without commit history or actions that replace working files. */
@@ -113,10 +124,8 @@
     if (picture) URL.revokeObjectURL(picture);
     picture = null;
     fileError = null;
-    if (!wanted) {
-      file = null;
-      return;
-    }
+    file = null;
+    if (!wanted) return;
     try {
       const read = await api.fileAt(at, wanted);
       if (rev !== at || path !== wanted) return;
@@ -143,9 +152,11 @@
     const at = rev;
     const up = foldersOf(target);
     open = new Set([...open, ...up]);
-    for (const dir of up) await readFolder(at, dir);
     cursor = target;
-    requestAnimationFrame(() => list?.querySelector(`[data-path="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" }));
+    for (const dir of up) await readFolder(at, dir);
+    requestAnimationFrame(() => {
+      if (rev === at && cursor === target) list?.querySelector(`[data-path="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
+    });
   }
 
   function toggle(dir: string, on = !open.has(dir)) {
@@ -154,6 +165,12 @@
     else next.delete(dir);
     open = next;
     if (on) readFolder(rev, dir);
+  }
+
+  function collapseFolders() {
+    open = new Set();
+    if (cursor && !query.trim()) cursor = cursor.split("/")[0];
+    list?.focus({ preventScroll: true });
   }
 
   function pick(item: TreeItem) {
@@ -265,44 +282,34 @@
     menu = { x: e.clientX, y: e.clientY, label: `Menu of ${item.name}`, entries };
   }
 
-  const language = $derived(path ? languageOf(path) : null);
-  const lines = $derived(file?.text != null ? linesOf(file.text) : []);
-  const digits = $derived(String(lines.length).length);
-  const blocks = $derived(Array.from({ length: Math.ceil(lines.length / BLOCK) }, (_, i) => i * BLOCK));
-  const kindIcon: Record<TreeItem["kind"], string> = {
-    folder: "M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z",
-    file: "M4.5 2.5h5l3 3v8h-8zM9.5 2.5v3h3",
-    executable: "M4.5 2.5h5l3 3v8h-8zM9.5 2.5v3h3M6.5 9l1.5 1.5L6.5 12",
-    link: "M7 9.5a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5l-.75.75M9 6.5a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 7 12l.75-.75",
-    submodule: "M3 3.5h10v9H3zM3 6.5h10",
-  };
+  const lines = $derived(file?.text != null ? linesOf(file.text) : null);
 </script>
 
-{#snippet entry(item: TreeItem, depth: number, flat: boolean)}
+{#snippet entry(item: TreeItem, depth: number, flat = false)}
+  {@const folder = item.kind === "folder"}
   <button
-    class="entry"
-    class:on={item.path === path}
+    type="button"
+    class="entry diff-list-row diff-list-file"
+    class:tree-folder-label={folder}
     class:cursor={item.path === cursor}
     class:dim={item.kind === "submodule"}
     data-path={item.path}
-    style:padding-left="{8 + depth * 16}px"
+    role="treeitem"
+    aria-level={depth + 1}
+    aria-expanded={folder ? open.has(item.path) : undefined}
+    aria-selected={item.path === path}
+    aria-current={item.path === path ? "true" : undefined}
     tabindex="-1"
     onclick={() => pick(item)}
     oncontextmenu={(e) => rowMenu(e, item)}
     title={item.kind === "submodule" ? `${item.path}: a submodule, another repository's commit` : item.path}
   >
-    {#if item.kind === "folder"}
-      <svg class="chevron" class:open={open.has(item.path)} viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" /></svg>
-    {:else if !flat}
-      <span class="chevron"></span>
-    {/if}
-    <svg class="icon" class:folder={item.kind === "folder"} viewBox="0 0 16 16"><path d={kindIcon[item.kind]} /></svg>
-    {#if flat}
-      {@const where = splitPath(item.path)}
-      <span class="name"><span class="dir">{where.dir}</span>{where.name}</span>
+    {#if folder}
+      <FileTreeFolderIcon path={item.path} open={open.has(item.path)} />
     {:else}
-      <span class="name">{item.name}</span>
+      <HistoryIcon path={item.path} />
     {/if}
+    <PathName path={item.path} folders={flat} nameFirst />
     {#if item.size}<span class="size">{bytes(item.size)}</span>{/if}
   </button>
 {/snippet}
@@ -311,12 +318,16 @@
   <section class="side" aria-label="Files at {shortId(rev)}">
     <div class="top">
       <span class="sha mono">{shortId(rev)}</span>
-      {#if label}<span class="label">{label}</span>{/if}
+      {#if label}<span class="label" title={label}>{label}</span>{/if}
       <span class="summary" title={row?.summary}>{row?.summary ?? ""}</span>
     </div>
-    <div class="find"><FileFilter bind:value={query} onkeydown={keydown} color={row?.graph.color} /></div>
+    <div class="find">
+      <div class="filter"><FileFilter bind:value={query} onkeydown={keydown} color={row?.graph.color} /></div>
+      <CollapseFilesButton label="Collapse All Folders" disabled={!open.size} onclick={collapseFolders} />
+    </div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="list" bind:this={list} role="tree" aria-label="Folders and files" tabindex="0" onkeydown={keydown}>
+    <div class="list file-tree history-file-list" bind:this={list} role="tree" aria-label="Folders and files" tabindex="0" onkeydown={keydown}
+      style:--history-file-row-height={`${HISTORY_FILE_ROW}px`}>
       {#if error}
         <p class="error" role="alert">{error}</p>
       {:else if query.trim()}
@@ -335,20 +346,24 @@
         <p class="hint">This commit has no files.</p>
       {:else}
         {#each rows as r (r.item.path)}
-          {@render entry(r.item, r.depth, false)}
+          <FileTreeRow depth={r.depth} folderOpen={r.item.kind === "folder" ? open.has(r.item.path) : undefined}>
+            {@render entry(r.item, r.depth)}
+          </FileTreeRow>
         {/each}
       {/if}
     </div>
   </section>
 
-  <section class="main" aria-label={comparing ? "Compare with Working Copy" : (path ?? "File")}>
+  <section class="main" style:width={`${panelWidth}px`} style:max-width={panelMaxWidth}
+    aria-label={comparing ? "Compare with Working Copy" : (path ?? "File")}>
+    <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize file tree"></button>
     {#if path && comparing}
       <WorkingCopyPanel commit={rev} summary={row?.summary ?? null} file={asFile(path)} color={row?.graph.color ?? 0} {version} onClose={() => (comparing = false)} />
     {:else if path}
       {@const where = splitPath(path)}
       <div class="head">
         <span class="path" title={path}><span class="dir">{where.dir}</span><b>{where.name}</b></span>
-        {#if file}<span class="muted">{bytes(file.size)}{file.text != null ? ` · ${lines.length.toLocaleString()} ${lines.length === 1 ? "line" : "lines"}` : ""}</span>{/if}
+        {#if file}<span class="muted">{bytes(file.size)}{lines ? ` · ${lines.length.toLocaleString()} ${lines.length === 1 ? "line" : "lines"}` : ""}</span>{/if}
         <span class="spacer"></span>
         {#if !snapshot}<button class="button" onclick={() => fileHistory(path)} title="The commits that changed it, from {shortId(rev)} back">
           <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3l2 1.5" /></svg>File History
@@ -369,19 +384,9 @@
             <span>{bytes(file.size)}. Save As writes it where another app can open it.</span>
             <button class="button" onclick={() => saveAs(path)}>Save As…</button>
           </div>
-        {:else}
-          <div class="code selectable" style:--digits={digits}>
-            {#each blocks as start (start)}
-              {@const part = lines.slice(start, start + BLOCK)}
-              <Lazy lines={part.length} of={file} name={`${start}`}>
-                {#each part as text, j (j)}
-                  <div class="row"><span class="no">{start + j + 1}</span><span class="text">{#each paint(text || " ", null, language) as piece, k (k)}<span class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{/each}</span></div>
-                {/each}
-              </Lazy>
-            {/each}
-          </div>
         {/if}
       {/if}
+      <BrowseCode {path} lines={picture ? null : lines} />
     {:else}
       <p class="hint pad">Pick a file on the left to read it as it is in {shortId(rev)}.</p>
     {/if}
@@ -396,16 +401,16 @@
   .screen {
     flex-grow: 1;
     display: flex;
+    min-width: 0;
     min-height: 0;
     border-top: 1px solid var(--sep);
   }
   .side {
-    width: 320px;
-    flex-shrink: 0;
+    flex-grow: 1;
     display: flex;
     flex-direction: column;
+    min-width: 0;
     min-height: 0;
-    border-right: 1px solid var(--sep);
     background: var(--surface-graph);
   }
   .top {
@@ -417,15 +422,20 @@
     min-width: 0;
   }
   .sha {
+    flex-shrink: 0;
     font-weight: 600;
   }
   .label {
+    flex: 0 0 auto;
+    max-width: 60%;
     padding: 1px 7px;
     border-radius: var(--radius-pill);
     background: var(--field);
     font-size: var(--text-caption);
     font-weight: 600;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .summary {
     min-width: 0;
@@ -435,66 +445,29 @@
     text-overflow: ellipsis;
   }
   .find {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
     margin: 4px 8px 6px;
     flex-shrink: 0;
     min-width: 0;
   }
+  .filter {
+    flex: 1;
+    min-width: 0;
+  }
   .list {
+    --diff-header-height: var(--history-file-row-height);
     flex-grow: 1;
     overflow-y: auto;
-    padding: 0 8px 8px;
+    padding: 0 var(--space-2) var(--space-2) 0;
     outline: none;
-  }
-  .entry {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    height: 26px;
-    padding-right: 8px;
-    border-radius: var(--radius-s);
-    font-size: var(--text-small);
-    text-align: left;
-    color: var(--text);
-  }
-  .entry:hover {
-    background: var(--field);
-  }
-  .entry.on {
-    background: var(--side-sel);
-    font-weight: 600;
   }
   .list:focus-visible .entry.cursor {
     box-shadow: inset 0 0 0 1.5px var(--accent);
   }
   .entry.dim {
     color: var(--text2);
-  }
-  .chevron {
-    width: 12px;
-    height: 12px;
-    flex-shrink: 0;
-    color: var(--text2);
-    transition: transform 0.12s;
-  }
-  .chevron.open {
-    transform: rotate(90deg);
-  }
-  .entry .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
-    color: var(--icon);
-  }
-  .entry .icon.folder {
-    color: var(--accent);
-  }
-  .name {
-    flex-grow: 1;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .dir,
   .size,
@@ -507,11 +480,13 @@
     flex-shrink: 0;
   }
   .main {
-    flex-grow: 1;
+    position: relative;
+    flex-shrink: 0;
     min-width: 0;
     display: flex;
     flex-direction: column;
     min-height: 0;
+    border-left: 1px solid var(--sep);
   }
   .head {
     display: flex;
@@ -538,36 +513,6 @@
   .button .icon {
     width: 13px;
     height: 13px;
-  }
-  .code {
-    flex-grow: 1;
-    overflow: auto;
-    min-height: 0;
-    margin: 12px;
-    padding: 6px 0;
-    font-family: var(--code-font);
-    font-size: var(--code-size);
-    line-height: var(--code-line);
-    tab-size: var(--tab);
-    color: var(--code-fg, var(--code));
-    background: var(--surface-code);
-    border-radius: var(--radius-l);
-  }
-  .row {
-    display: grid;
-    grid-template-columns: max(44px, calc(var(--digits, 4) * 1ch + 20px)) 1fr;
-    min-width: max-content;
-  }
-  .no {
-    color: var(--code-ln, color-mix(in srgb, var(--code-dim, var(--text2)) 70%, transparent));
-    text-align: right;
-    padding-right: 12px;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  .text {
-    white-space: pre;
-    padding-right: 16px;
   }
   .picture {
     flex-grow: 1;

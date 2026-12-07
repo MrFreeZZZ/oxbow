@@ -7,6 +7,7 @@
   import Sidebar from "./lib/Sidebar.svelte";
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
+  import CollapseFilesButton from "./lib/CollapseFilesButton.svelte";
   import { shouldCloseHistoryFiles, type HistoryFilesViewport } from "./lib/historyFiles";
   import GraphLegend from "./lib/GraphLegend.svelte";
   import { GRAPH_FIRST_LANE_X, focusedView } from "./lib/graph";
@@ -124,7 +125,7 @@
   import { keyFocus, stepperOf } from "./lib/tabs";
   import { Lazy } from "./lib/lazyScreen.svelte";
   import TrustSheet from "./lib/TrustSheet.svelte";
-  import { commitMenu as commitMenuOfInRepo } from "./lib/commitMenu";
+  import { browseCommitLabel, commitMenu as commitMenuOfInRepo } from "./lib/commitMenu";
   import { splitRequest as splitRequestInRepo } from "./lib/stack";
   import RestrictedBadge from "./lib/RestrictedBadge.svelte";
   import WindowTitle from "./lib/WindowTitle.svelte";
@@ -392,6 +393,7 @@
   /** The details panel can take any width that leaves the graph 360 px. */
   const GRAPH_MIN = 360;
   const PANEL_MIN = DETAILS_PANEL_MIN;
+  const panelMaxWidth = `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`;
   const SIDEBAR = 280;
   const SETTINGS_ICON =
     "M12.78 6.52L14.44 6.56L14.44 9.44L12.78 9.48L12.42 10.33L13.57 11.54L11.54 13.57L10.33 12.42L9.48 12.78L9.44 14.44L6.56 14.44L6.52 12.78L5.67 12.42L4.46 13.57L2.43 11.54L3.58 10.33L3.22 9.48L1.56 9.44L1.56 6.56L3.22 6.52L3.58 5.67L2.43 4.46L4.46 2.43L5.67 3.58L6.52 3.22L6.56 1.56L9.44 1.56L9.48 3.22L10.33 3.58L11.54 2.43L13.57 4.46L12.42 5.67zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4";
@@ -1371,7 +1373,7 @@
     if (h.stashes.length) add("goToStash", () => openObjects("stashes"));
     // The commit picked in History, or the one HEAD is on.
     const browseRow = selectedRow && !selectedRow.worktree ? selectedRow : headRow;
-    if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseRow.labels.find((l) => l.kind === "local" || l.kind === "tag")?.name ?? null));
+    if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseCommitLabel(browseRow)));
     if (h.worktrees.length > 1) add("openWorktree", () => openObjects("worktrees"));
     if (h.submodules.length) add("openSubmodule", () => openObjects("submodules"));
     add("find", () => findInHistory());
@@ -2673,6 +2675,9 @@
             copy={copyText}
             onPath={(path) => browsing && (browsing = { ...browsing, path })}
             {version}
+            panelWidth={shownPanelWidth}
+            {panelMaxWidth}
+            onGrip={startResize}
           />
         {/key}
       {:else if view === "compare"}
@@ -2783,10 +2788,7 @@
                 <div class="graph-tools">
                   {#if !found?.only}<GraphLegend {history} shown={graphHistory!} onShow={jump} />{/if}
                   {#if showInlineFiles}
-                    <button class="bar-button" aria-label="Collapse All File Lists" title="Collapse All File Lists"
-                      disabled={!list?.hasOpenFiles()} onclick={() => openFiles.clear()}>
-                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3" /></svg>
-                    </button>
+                    <CollapseFilesButton label="Collapse All File Lists" disabled={!list?.hasOpenFiles()} onclick={() => openFiles.clear()} />
                     <FileListMode />
                   {/if}
                 </div>
@@ -2831,7 +2833,7 @@
         {#if !detailsChrome.detailsHidden || showInlineFiles}
         <aside class="panel" class:details-hidden={detailsChrome.detailsHidden}
           style:width={expanded ? null : `${shownPanelWidth}px`}
-          style:max-width={expanded ? null : `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`}
+          style:max-width={expanded ? null : panelMaxWidth}
           aria-label="Commit details">
           {#if !expanded}
             <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
@@ -3559,28 +3561,6 @@
     align-items: center;
     flex-shrink: 0;
     gap: 2px;
-  }
-  .bar-button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-s);
-    color: var(--text2);
-  }
-  .bar-button:hover:not(:disabled) {
-    background: var(--field);
-    color: var(--text);
-  }
-  .bar-button:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-  .bar-button .icon {
-    width: 15px;
-    height: 15px;
   }
   .bar-button .pane-fill {
     fill: currentColor;

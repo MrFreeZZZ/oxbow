@@ -34,7 +34,7 @@ export interface CommitMenuApp {
   openSplit: (row: HistoryRow) => void;
   openFixes: (commit: string) => void;
   openCompare: (base: string, target: string) => void;
-  /** Browse Files at This Commit; `label` the branch or tag that ends there. */
+  /** Browse Files at This Commit; `label` is the branch or tag naming the commit. */
   openBrowse: (rev: string, label: string | null) => void;
   /** The commits Save as Patches writes for a row. */
   patchTarget: (row: HistoryRow) => PatchTarget;
@@ -266,8 +266,14 @@ function compareEntries(row: HistoryRow, app: CommitMenuApp, against: string[], 
   return entries;
 }
 
-/** Browse Files at This Commit, named by the branch or tag that ends there. */
+/** Keep the graph's branch name on historical commits, including commits with release tags. */
+export function browseCommitLabel(row: HistoryRow): string | null {
+  return row.labels.find((l) => l.kind === "local")?.name
+    ?? row.graph.branch
+    ?? row.labels.find((l) => l.kind === "tag")?.name
+    ?? null;
+}
+
 function browseItem(row: HistoryRow, item: (label: string, icon: string, act: () => void) => MenuEntry, app: CommitMenuApp): MenuEntry {
-  const label = row.labels.find((l) => l.kind === "local" || l.kind === "tag")?.name ?? null;
-  return item("Browse Files at This Commit", menuIcons.folder, () => app.openBrowse(row.id, label));
+  return item("Browse Files at This Commit", menuIcons.folder, () => app.openBrowse(row.id, browseCommitLabel(row)));
 }

@@ -63,7 +63,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 ## CodeMirror
 
-The editors of the Conflicts and Settings JSON screens use CodeMirror 6:
+The Conflicts and Settings JSON editors and the Browse Files viewer use CodeMirror 6:
 `@codemirror/state`, `@codemirror/view`, `@codemirror/commands`, `@codemirror/lang-json` and the packages they use
 (`@codemirror/language`, `@codemirror/streamparser`, `@lezer/common`, `@lezer/highlight`,
 `@lezer/json`, `@lezer/lr`, `@marijn/find-cluster-break`,
@@ -74,6 +74,54 @@ MIT License
 Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 Copyright (C) 2020 by Marijn Haverbeke <marijn@haverbeke.berlin>, Arun Srinivasan <rulfzid@gmail.com>, and others
 Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Shiki and TextMate grammars
+
+Browse Files uses the Shiki tokenizer, its JavaScript regex engine, and its TextMate
+grammars. https://github.com/shikijs/shiki
+
+Copyright (c) 2021 Pine Wu (Shiki)
+Copyright (c) 2023 Anthony Fu (tm-grammars)
+Copyright (c) Microsoft Corporation (vscode-textmate)
+Copyright (c) 2024-2026 Steven Levithan (oniguruma-to-es)
+Copyright (c) 2025-2026 Steven Levithan (oniguruma-parser)
+Copyright (c) 2025 Steven Levithan (regex, regex-recursion)
+Copyright (c) 2024 Steven Levithan (regex-utilities)
+
+The bundled MIT-licensed grammars include the following copyright notices:
+
+Copyright (c) 2015 - present Microsoft Corporation (Visual Studio Code grammars)
+Copyright (c) 2018 Prisma Data Services <support@prisma.io> (GraphQL)
+Copyright (c) 2016 George Fraser and Copyright (c) 2018 fwcd (Kotlin)
+Copyright (c) 2021-present Johnson Chu (Vue)
+Copyright (c) 2017 Pine Wu (PostCSS)
+Copyright (c) 2015-present MagicStack Inc. (regular expressions)
+Copyright (c) 2020-Present the Svelte Language Tools contributors (Svelte)
+https://github.com/sveltejs/language-tools/graphs/contributors
+Copyright 2023 Jacob Bandes-Storch (Swift)
+
+Haml grammar source: https://github.com/karuna/haml-vscode
+TOML grammar source and TextMate bundle license: https://github.com/textmate/toml.tmbundle#license
+YAML grammar source: https://github.com/textmate/yaml.tmbundle
+The upstream grammar notices are collected at:
+https://github.com/shikijs/textmate-grammars-themes/blob/main/packages/tm-grammars/NOTICE
+
+MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software
 and associated documentation files (the "Software"), to deal in the Software without

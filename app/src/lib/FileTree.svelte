@@ -2,9 +2,10 @@
   import { tick, type Snippet } from "svelte";
   import { openMenuWithKey } from "./changesMenu";
   import type { FileTreeFolder, FileTreeRow } from "./fileTree";
+  import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
+  import TreeRow from "./FileTreeRow.svelte";
   import { registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
   import HistoryFileRows from "./HistoryFileRows.svelte";
-  import HistoryIcon from "./HistoryIcon.svelte";
   import { keyFocus } from "./tabs";
   import type { FileChange } from "./types";
 
@@ -58,32 +59,25 @@
 </script>
 
 {#snippet treeRow(entry: FileTreeRow<FileChange>)}
-  {@const branch = entry.kind === "folder" && entry.open}
-  <div class="tree-row" class:leaf={entry.kind === "file"} data-file-tree-key={entry.key} style:--tree-depth={entry.depth}>
+  <TreeRow depth={entry.depth} fileKey={entry.key} folderOpen={entry.kind === "folder" ? entry.open : undefined}>
     {#if entry.kind === "file"}
       {@render row(entry.file)}
     {:else}
       <div class="folder-row diff-list-row diff-list-file">
         {@render controls?.(entry)}
-        <button type="button" class="folder-name diff-list-row-control"
+        <button type="button" class="folder-name tree-folder-label diff-list-row-control"
           aria-expanded={entry.open} aria-label={`${entry.name}, ${entry.files.length} changed ${entry.files.length === 1 ? "file" : "files"}`} title={entry.path}
           onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onToggle(entry.key); }}
           onkeydown={(event) => folderKey(event, entry)}
           oncontextmenu={onMenu && ((event) => onMenu?.(event, entry))}
         >
-          <svg class="icon chevron" class:closed={!entry.open} viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6 8 9.5 11.5 6" /></svg>
-          <HistoryIcon path={entry.path} folderOpen={entry.open} />
+          <FileTreeFolderIcon path={entry.path} open={entry.open} />
           <span>{entry.name}</span>
           <i class="folder-dot" aria-hidden="true"></i>
         </button>
       </div>
     {/if}
-    <span class="guides" class:branch aria-hidden="true">
-      {#each Array(entry.depth + Number(branch)) as _, depth (depth)}
-        <span class="guide" style:--tree-depth={depth}></span>
-      {/each}
-    </span>
-  </div>
+  </TreeRow>
 {/snippet}
 
 <div class="file-tree" role="group" aria-label="File tree" bind:this={root} use:registerHistoryFiles={view} onkeydowncapture={onKey}>
@@ -95,38 +89,16 @@
 </div>
 
 <style>
-  .file-tree { --tree-indent: 8px; --tree-twistie: 14px; }
-  .tree-row { position: relative; }
-  .tree-row, .guide {
-    --tree-pad: min(calc(var(--tree-depth) * var(--tree-indent) + var(--tree-twistie) + var(--tree-file-inset, 0px)), 40%);
-  }
-  .tree-row.leaf { --tree-file-inset: 5px; }
-  :global(.history-file-list) .tree-row.leaf > :global(.diff-list-file),
-  :global(.history-file-list) .tree-row.leaf :global(.diff-list-file > button.name) {
-    column-gap: 7px;
-  }
-  :global(.history-file-list) .tree-row, :global(.history-file-list) .tree-row > :global(.diff-list-file) {
-    height: var(--history-file-row-height);
-  }
   .folder-row { position: relative; }
   .folder-name {
     display: flex;
     align-items: center;
-    gap: 5px;
     text-align: left;
     width: 100%;
     height: 100%;
     min-width: 0;
   }
   .folder-name span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .chevron {
-    flex: none;
-    width: var(--tree-twistie);
-    height: var(--tree-twistie);
-    color: var(--text2);
-    margin-inline-start: calc(-1 * var(--tree-twistie));
-  }
-  .chevron.closed { transform: rotate(-90deg); }
   .folder-dot {
     flex-shrink: 0;
     margin-inline: auto 5px;
@@ -136,22 +108,4 @@
     background: var(--text2);
     opacity: 0.5;
   }
-  .guides {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 100ms linear;
-  }
-  .guide {
-    --tree-file-inset: 0px;
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: calc(var(--history-file-indent, 22px) + var(--tree-pad) - (var(--tree-twistie) + 1px) / 2);
-    width: 1px;
-    background: var(--sep);
-  }
-  .guides.branch > .guide:last-child { inset-block-start: calc(50% + 4px); }
-  .file-tree:is(:hover, :focus-within) .guides { opacity: 1; }
-  @media (prefers-reduced-motion: reduce) { .guides { transition: none; } }
 </style>

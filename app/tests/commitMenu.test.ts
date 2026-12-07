@@ -53,6 +53,25 @@ function apply(graph = row.graph, h = history) {
   return patches(entries(graph, h))[1];
 }
 
+test("Browse Files uses the graph branch before a tag on a historical commit", () => {
+  const tag = { name: "preview-759aa54", kind: "tag", color: 0, head: false } as const;
+  const local = { name: "topic", kind: "local", color: 1, head: false } as const;
+  const openBrowse = mock.fn<CommitMenuApp["openBrowse"]>();
+  const older = { ...row, id: "759aa54" };
+  for (const [branch, refs, expected] of [
+    ["preview", [tag], "preview"],
+    [null, [tag], tag.name],
+    ["preview", [tag, local], local.name],
+    [null, [], null],
+  ] as const) {
+    const items = entries({ ...row.graph, branch }, history, { openBrowse }, { ...older, labels: [...refs] });
+    const browse = items.find((item) => item.kind === "item" && item.label === "Browse Files at This Commit");
+    assert.ok(browse?.kind === "item");
+    browse.run();
+    assert.deepEqual(openBrowse.mock.calls.at(-1)?.arguments, [older.id, expected]);
+  }
+});
+
 test("the ordinary branch tip has four groups with Drop last in the first group", () => {
   const tip = {
     ...row, parents: ["parent"], labels: [{ name: "topic", kind: "local", color: 1, head: true }],

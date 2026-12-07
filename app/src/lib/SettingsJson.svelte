@@ -6,6 +6,7 @@
   import { EditorState, StateField, Transaction } from "@codemirror/state";
   import { Decoration, EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
   import { useRepoScope } from "./repoScope";
+  import { codeEditorTheme } from "./codeEditorTheme";
   import { check, lineOf, segments } from "./jsonCheck";
   import { keys } from "./keys";
   import { knownSetting, prefs, problemOf } from "./prefs.svelte";
@@ -45,20 +46,9 @@
   });
 
   const theme = EditorView.theme({
-    "&": { height: "100%", color: "var(--code-fg, var(--code))", fontSize: "var(--code-size)" },
-    "&.cm-focused": { outline: "none" },
-    ".cm-scroller": { overflow: "auto", fontFamily: "var(--code-font)", lineHeight: "var(--code-line)" },
-    ".cm-content": { padding: "10px 0", caretColor: "var(--code-fg, var(--code))" },
-    ".cm-line": { padding: "0 12px 0 8px" },
-    ".cm-gutters": { backgroundColor: "var(--code-bg, var(--win))", border: "none", color: "var(--text2)" },
-    ".cm-lineNumbers .cm-gutterElement": { minWidth: "32px", padding: "0 4px 0 8px" },
     ".cm-foldGutter .cm-gutterElement": { padding: "0 3px", cursor: "pointer" },
     ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "transparent" },
     "&.cm-focused .cm-activeLine, &.cm-focused .cm-activeLineGutter": { backgroundColor: "var(--hover-wash)", color: "var(--text)" },
-    ".cm-cursor": { borderLeftColor: "var(--code-fg, var(--code))" },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-      backgroundColor: "color-mix(in srgb, var(--accent) 28%, transparent)",
-    },
     ".cm-foldPlaceholder": { backgroundColor: "var(--field)", border: "none", color: "var(--text2)" },
     ".t-key": { color: "var(--syn-type, var(--code-fg))" },
     ".t-str": { color: "var(--syn-str, var(--code-fg))" },
@@ -120,6 +110,7 @@
           error = null;
         }),
         analysis,
+        codeEditorTheme,
         theme,
       ],
     });

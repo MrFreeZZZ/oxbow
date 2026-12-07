@@ -102,6 +102,10 @@
   font-weight: 400;
 }
 
+.file-tree .tree-folder-label {
+  column-gap: 5px;
+}
+
 .history-file-list .diff-list-row[aria-current="true"],
 .history-file-list .diff-list-row:has(> [aria-current="true"]) {
   background: var(--sel-idle);
