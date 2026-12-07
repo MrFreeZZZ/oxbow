@@ -6,7 +6,7 @@ import { commandsProblem, type UserCommand } from "./userCommands";
 
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { BRANCH_PALETTES, branchPaletteById, branchVariables, type BranchPaletteId } from "./branchPalettes";
+import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchPaletteById, branchVariables } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
 import { NO_BRANCH_COLOR } from "./format";
 import {
@@ -120,7 +120,7 @@ export const defaults = {
   "oxbow.theme.variant": "auto" as "auto" | "light" | "dark",
   "oxbow.theme.textContrast": TEXT_CONTRAST.min,
   /** Colors of branches everywhere: graph, sidebar, capsules, stacks. */
-  "oxbow.branchPalette": "mineral" as BranchPaletteId,
+  "oxbow.branchPalette": DEFAULT_BRANCH_PALETTE.id,
   /** New branch names: spaces become dashes and what git refuses goes, as they are typed. */
   "oxbow.branch.cleanNames": true,
   "oxbow.branch.lowercase": true,
@@ -560,6 +560,8 @@ export function followLook() {
       opacity: windowPhoto.opacity,
       windowColor: style.getPropertyValue("--win").trim(),
       brightness: Number(style.getPropertyValue("--window-background-brightness")),
+      labelTint: Number.parseFloat(style.getPropertyValue("--tint-label")) / 100,
+      selectionTint: Number.parseFloat(style.getPropertyValue("--tint-head")) / 100,
     } : undefined;
     const palette = branchPaletteById(pick("oxbow.branchPalette"));
     for (const [name, value] of Object.entries(branchVariables(palette, look, detachedColor, photo))) {

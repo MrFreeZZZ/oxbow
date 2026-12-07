@@ -5,7 +5,7 @@ import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { check } from "../src/lib/jsonCheck.ts";
-import { BRANCH_PALETTES } from "../src/lib/branchPalettes.ts";
+import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE } from "../src/lib/branchPalettes.ts";
 import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES } from "../src/lib/notifications.ts";
 import { isNewer, loadedOver, SaveQueue } from "../src/lib/settingSaves.ts";
@@ -14,9 +14,9 @@ import { TEXT_CONTRAST, THEMES } from "../src/lib/themes.ts";
 
 const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
-const defaults = Function("BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "TEXT_CONTRAST",
+const defaults = Function("DEFAULT_BRANCH_PALETTE", "BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "TEXT_CONTRAST",
   ts.transpile(source.slice(source.indexOf("export const defaults"), source.indexOf("export type PrefKey")).replace("export const", "const")) + "return defaults;",
-)(BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, TEXT_CONTRAST) as Record<string, unknown>;
+)(DEFAULT_BRANCH_PALETTE, BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, TEXT_CONTRAST) as Record<string, unknown>;
 const isDefault = Function("defaults", ts.transpile(source.slice(source.indexOf("function isDefault"), source.indexOf("/** Read inside an effect that loads diffs"))) + "return isDefault;")(defaults);
 const cls = source.slice(source.indexOf("const tabTagSaveKey"), source.indexOf("export const prefs"));
 const compiled = compileModule(ts.transpile(cls, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "prefs.svelte.js", generate: "client" }).js.code
@@ -64,15 +64,16 @@ const api = {
     return { key, value: entries, revision: ++revision };
   },
 };
-const Prefs = Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer", "loadedOver", "problemOf", "isDefault", "REPOSITORY_TAB_TAGS", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "tabTagEntryProblem", `${compiled}; return Prefs;`)(
+const prefsClass = (validate: (key: string, value: unknown) => string | null) => Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer", "loadedOver", "problemOf", "isDefault", "REPOSITORY_TAB_TAGS", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "tabTagEntryProblem", `${compiled}; return Prefs;`)(
   runtime, api, (name: string, callback: (event: { payload: SettingChange | GroupReset }) => void) => {
     listeners.set(name, [...listeners.get(name) ?? [], callback]);
     return Promise.resolve(() => {});
   }, defaults,
-  SaveQueue, isNewer, loadedOver, (key: keyof typeof defaults, value: unknown) => typeof defaults[key] === typeof value ? null : "Wrong type",
+  SaveQueue, isNewer, loadedOver, validate,
   isDefault,
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem,
 );
+const Prefs = prefsClass((key, value) => typeof defaults[key] === typeof value ? null : "Wrong type");
 const prefs = new Prefs();
 await prefs.reload();
 
@@ -492,6 +493,20 @@ assert.match(realProblemOf("oxbow.notifications.style", null) ?? "", /Expected a
 
 assert.equal(realProblemOf("oxbow.diff.boldFileNames", false), null);
 assert.match(realProblemOf("oxbow.diff.boldFileNames", "yes") ?? "", /Expected true or false/);
+
+const branchPalette = "oxbow.branchPalette";
+const PalettePrefs = prefsClass(realProblemOf);
+const palettePrefs = new PalettePrefs();
+for (const removed of ["oxbow", "missing-palette"]) {
+  stored[branchPalette] = removed;
+  await palettePrefs.reload();
+  assert.equal(palettePrefs.get(branchPalette), "mineral");
+  assert.equal(stored[branchPalette], removed);
+}
+stored[branchPalette] = "winter";
+await palettePrefs.reload();
+assert.equal(palettePrefs.get(branchPalette), "winter");
+delete stored[branchPalette];
 
 const textContrast = "oxbow.theme.textContrast";
 assert.equal(prefs.get(textContrast), 100);

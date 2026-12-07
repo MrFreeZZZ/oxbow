@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
+import { BRANCH_PALETTES, branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
 
 const luminance = (hex: string) => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
   .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
@@ -9,27 +9,91 @@ const ratio = (a: string, b: string) => {
   const [ink, paper] = [luminance(a), luminance(b)];
   return (Math.max(ink, paper) + 0.05) / (Math.min(ink, paper) + 0.05);
 };
+const mix = (base: string, tint: string, opacity: number) => "#" + [1, 3, 5].map(i => {
+  const channel = Math.round(Number.parseInt(base.slice(i, i + 2), 16) * (1 - opacity)
+    + Number.parseInt(tint.slice(i, i + 2), 16) * opacity);
+  return channel.toString(16).padStart(2, "0");
+}).join("");
 
-test("only branch colors with low contrast change on an opaque graph", () => {
-  const signal = branchVariables(branchPaletteById("signal"), "light", "#8a8f98");
-  const trunk = signal["--lane-0"];
-  assert.ok(trunk && ratio(trunk, "#f3f6f7") >= 4.5);
-  assert.equal(signal["--lane-1"], "#8552C2");
-  assert.equal(signal["--plate-0"], "#0F6C7B");
-  const oxbow = branchVariables(branchPaletteById("oxbow"), "light", "#8a8f98");
-  assert.equal(oxbow["--lane-0"], null);
-  assert.ok(oxbow["--lane-2"] && ratio(oxbow["--lane-2"], "#f7f6f2") >= 4.5);
-  assert.ok(oxbow["--lane-11"] && ratio(oxbow["--lane-11"], "#f7f6f2") >= 4.5);
+test("Winter keeps its saved ID as Oxbow and removed palettes fall back to Mineral", () => {
+  const renamed = branchPaletteById("winter");
+  assert.equal(renamed.id, "winter");
+  assert.equal(renamed.name, "Oxbow");
+  assert.equal(renamed.light.lines[0], "#18315E");
+  const mineral = branchPaletteById("mineral");
+  assert.equal(branchPaletteById("oxbow"), mineral);
+  assert.equal(branchPaletteById("missing-palette"), mineral);
+});
+
+test("Mineral generates the approved light and dark graph colors from its trunk", () => {
+  const mineral = branchPaletteById("mineral");
+  const light = branchVariables(mineral, "light", "#8a8f98");
+  const dark = branchVariables(mineral, "dark", "#9ea3ab");
+  assert.equal(light["--graph-bg"], "#F2F6F9");
+  assert.equal(dark["--graph-bg"], "#1F2731");
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => light[`--lane-${i}`]),
+    ["#286499", "#715995", "#207A73", "#863F1F", "#42474D", "#587584", "#39448F", "#8B633F"]);
+  assert.deepEqual(Array.from({ length: 8 }, (_, i) => dark[`--lane-${i}`]),
+    ["#77B4EE", "#C5ACEF", "#70C2BA", "#CC7F5E", "#C9CED6", "#87A7B7", "#8395E7", "#DDB18B"]);
+});
+
+test("every preset supplies eight distinct readable colors on its generated background", () => {
+  for (const palette of BRANCH_PALETTES) {
+    for (const look of ["light", "dark"] as const) {
+      const label = `${palette.name}, ${look}`;
+      const detached = look === "light" ? "#8a8f98" : "#9ea3ab";
+      const vars = branchVariables(palette, look, detached);
+      const background = vars["--graph-bg"];
+      assert.ok(background && /^#[\da-f]{6}$/i.test(background), label);
+      const colors = new Set<string>();
+      for (let i = 0; i < 8; i++) {
+        const lane = vars[`--lane-${i}`];
+        const plate = vars[`--plate-${i}`];
+        assert.ok(lane && ratio(lane, background) >= 4.5, `${label}, lane ${i}`);
+        assert.ok(plate && ratio(plate, background) >= 4.5, `${label}, label ${i}`);
+        colors.add(lane);
+      }
+      assert.equal(colors.size, 8, label);
+      assert.ok(ratio(vars["--lane-11"] ?? detached, background) >= 4.5, label);
+    }
+  }
 });
 
 test("photo intensity adjusts the shared marker color against the least contrasting photo", () => {
   const palette = branchPaletteById("mineral");
-  const light = branchVariables(palette, "light", "#8a8f98", { opacity: 0.35, windowColor: "#ffffff", brightness: 1 });
-  const minified = branchVariables(palette, "light", "#8a8f98", { opacity: 0.35, windowColor: "#fff", brightness: 1 });
-  const dark = branchVariables(palette, "dark", "#9ea3ab", { opacity: 0.5, windowColor: "#1e1e21", brightness: 0.55 });
+  const photo = { opacity: 0.35, windowColor: "#ffffff", brightness: 1, labelTint: 0.12, selectionTint: 0.10 };
+  const light = branchVariables(palette, "light", "#8a8f98", photo);
+  const minified = branchVariables(palette, "light", "#8a8f98", { ...photo, windowColor: "#fff" });
+  const dark = branchVariables(palette, "dark", "#9ea3ab", {
+    opacity: 0.5, windowColor: "#1e1e21", brightness: 0.55, labelTint: 0.10, selectionTint: 0.11,
+  });
   assert.deepEqual(minified, light);
   assert.ok(light["--lane-0"] && ratio(light["--lane-0"], "#a5a5a5") >= 4.5);
   assert.ok(dark["--lane-5"] && ratio(dark["--lane-5"], "#565657") >= 4.5);
   assert.equal(branchVariables(palette, "light", "#8a8f98")["--lane-0"], "#286499");
   assert.equal(branchVariables(palette, "dark", "#9ea3ab")["--lane-11"], null);
+});
+
+test("branch label contrast uses the photo through the capsule and selection tints", () => {
+  const light = {
+    opacity: 0.35, windowColor: "#ffffff", brightness: 1, labelTint: 0.12, selectionTint: 0.10,
+  };
+  const paper = branchVariables(branchPaletteById("paper"), "light", "#8a8f98", light);
+  const photo = "#a6a6a6";
+  const search = paper["--lane-7"];
+  const label = paper["--plate-7"];
+  assert.equal(search, "#443A2E");
+  assert.ok(label && ratio(label, mix(photo, search, light.labelTint)) >= 4.5,
+    "Paper must keep the search label readable over a black photo");
+
+  const dark = {
+    opacity: 0.50, windowColor: "#1e1e21", brightness: 0.55, labelTint: 0.10, selectionTint: 0.11,
+  };
+  const amber = branchVariables(branchPaletteById("blue-amber"), "dark", "#9ea3ab", dark);
+  const lane = amber["--lane-4"];
+  const caption = amber["--plate-4"];
+  assert.ok(lane && caption);
+  const selection = mix("#555557", lane, dark.selectionTint);
+  assert.ok(ratio(caption, mix(selection, lane, dark.labelTint)) >= 4.5,
+    "Blue & Amber must keep selected branch labels readable over a white photo");
 });

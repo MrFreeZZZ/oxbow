@@ -284,7 +284,9 @@ export const themeSection = (textContrast: Extract<Control, { type: "range" }>):
           prefRow("oxbow.branchPalette", "Branch palette", "popup", {
             stepPopupWithArrows: true,
             sub: () => branchPaletteById(prefs.get("oxbow.branchPalette")).note,
-            options: () => BRANCH_PALETTES.map((palette) => ({ value: palette.id, label: palette.name })),
+            options: () => BRANCH_PALETTES
+              .map((palette) => ({ value: palette.id, label: palette.name }))
+              .sort((a, b) => a.label.localeCompare(b.label, "en")),
           }),
         ],
       },
