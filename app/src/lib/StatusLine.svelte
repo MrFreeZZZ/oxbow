@@ -16,6 +16,7 @@
   let {
     history,
     compact,
+    showFileCount,
     changesPhase,
     counts = null,
     reads,
@@ -31,6 +32,7 @@
   }: {
     history: History;
     compact: boolean;
+    showFileCount: boolean;
     changesPhase: ReadPhase;
     /** The detailed breakdown, including changelists, when read by the Changes panel. */
     counts?: WorktreeCounts | null;
@@ -156,7 +158,7 @@
     {:else if iconOnly}
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.patch} /></svg>
     {/if}
-    {#if !iconOnly}{label}{:else if !reading && !unknown && changes?.files}{changes.files}{/if}
+    {#if !iconOnly}{label}{:else if showFileCount && !reading && !unknown && changes?.files}{changes.files}{/if}
     <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
   </button>
 

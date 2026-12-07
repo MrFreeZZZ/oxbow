@@ -120,7 +120,7 @@
     onWelcome: () => void;
     /** Select a commit in History, loading older commits down to it; `missing` says why it
      *  can't be shown when no branch or tag reaches it. */
-    onPick: (commit: string, missing?: string, keepSidebarOpen?: boolean) => void;
+    onPick: (commit: string, missing?: string, options?: { keepSidebarOpen?: boolean; openFileList?: boolean }) => void;
     /** Confirm and run a change to the repository. */
     run: (request: Request | Promise<Request>) => void;
     /** The screen shown next to the sidebar. */
@@ -701,10 +701,14 @@
     open(event, "Submodules menu", "submodules-heading", entries);
   }
 
-  /** Select the branch's or tag's latest commit, as if it were clicked in the graph. */
+  /** Select the ref's latest commit. A click on another local branch may start a double-click. */
   function focus(r: RefInfo) {
     clicked = r;
-    onPick(r.target, undefined, r.kind === "local");
+    const local = r.kind === "local";
+    onPick(r.target, undefined, {
+      keepSidebarOpen: local,
+      openFileList: !local || r.name === history.head.branch,
+    });
   }
 
   function shown<T extends { ref: RefInfo }>(key: string, items: T[]): T[] {
@@ -868,7 +872,7 @@
             mergeNumber: github.openMergeRequestOf(b.ref.name)?.number,
             operation: busy?.branch === b.ref.name ? busy.word : null,
           })}
-          onclick={() => focus(b.ref)}
+          onclick={(event) => { if (event.detail <= 1) focus(b.ref); }}
           ondblclick={() => b.ref.name !== history.head.branch && run(switchRequest(ctx, b.ref.name))}
           oncontextmenu={(e) => branchMenu(e, b.ref)}
         >
@@ -886,7 +890,7 @@
           {#if github.openMergeRequestOf(b.ref.name)}<span class="meta" title="Merge request !{github.openMergeRequestOf(b.ref.name)?.number}">!{github.openMergeRequestOf(b.ref.name)?.number}</span>{/if}
           {#if busy?.branch === b.ref.name}<span class="head busy">{busy.word}</span>{/if}
           {#if tracking.ahead || tracking.behind}
-            <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} /></span>
+            <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} arrowAfterCount /></span>
           {/if}
         </button>
       {/each}
@@ -1015,7 +1019,9 @@
             {#if note || (tracking && (tracking.ahead || tracking.behind))}
               <span class="count-stack">
                 {#if tracking && (tracking.ahead || tracking.behind)}
-                  <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} label={tracking.label.join(", ")} /></span>
+                  <span class="sidebar-count">
+                    <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} label={tracking.label.join(", ")} arrowAfterCount />
+                  </span>
                 {/if}
                 {#if note}<span class={note.count ? "sidebar-count" : "meta nowrap"} class:accent={note.tone === "accent"} class:warn={note.tone === "warn"}>{note.text}</span>{/if}
               </span>

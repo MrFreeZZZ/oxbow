@@ -401,6 +401,10 @@
     const entries: MenuEntry[] = [];
     if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: SETTINGS_ICON, run: openUpdates });
     if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: NEW_BRANCH_ICON, run: newBranch });
+    if (compactHistoryToolbar && history?.head.branch && history.head.commit && !history.remotes.length) {
+      entries.push({ kind: "item", label: "Publish to GitHub…", icon: menuIcons.push, run: publishToGitHub });
+      if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: menuIcons.push, run: publishToGitLab });
+    }
     entries.push({ kind: "item", label: "Custom Commands…", icon: CONSOLE_ICON, run: manageCommands });
     for (const command of commandsFor(prefs.get("oxbow.commands"), repo?.path ?? "")) {
       entries.push({ kind: "item", label: command.name, icon: CONSOLE_ICON, run: () => void runCustom(command) });
@@ -462,6 +466,7 @@
   );
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
+  const compactHistoryToolbar = $derived(narrow && !tabStrip && view === "history" && !showConflicts);
   const showBranchPicker = $derived((view !== "file" && view !== "browse") || showConflicts);
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
   let stackBranch = $state<string | null>(null);
@@ -877,7 +882,11 @@
   // Searching the history: the search runs again when the query, its filters or the commits change.
   const searching = $derived(!!history && view === "history" && !showConflicts && search.active);
   const changesPhase = $derived(loader.changesPhase);
-  const showCleanWorktree = $derived(view === "history" && changesPhase === "ready" && !!history && confirmedClean(history, reads));
+  const checkouts = new SvelteSet<{ repo: RepoSummary }>();
+  // Keep the clean status in the layout while refreshing so a wrapped header doesn't move the graph.
+  const cleanWorktree = $derived(view === "history" && changesPhase !== "failed" && !!history && confirmedClean(history, reads));
+  const showCleanWorktree = $derived(changesPhase === "ready" || loader.checkingOutsideChanges ||
+    [...checkouts].some((checkout) => checkout.repo === repo));
   const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
   /** Matching commits further down than the loaded history, newest first. */
@@ -983,9 +992,18 @@
     const before = history?.head;
     const opBefore = history?.operation ?? null;
     if (!alive) return false;
-    const ok = await confirm.run(request);
-    if (!alive) return ok;
-    await refresh();
+    const kind = request.action?.kind;
+    const checkout = repo && (kind === "switch" || kind === "track" || kind === "detach") ? { repo } : null;
+    if (checkout) checkouts.add(checkout);
+    let ok: boolean;
+    try {
+      ok = await confirm.run(request);
+      if (!alive) return ok;
+      // The confirmed status stays until checkout's refresh, even if it is waiting for a page.
+      await (checkout ? loader.refreshForSync() : refresh());
+    } finally {
+      if (checkout) checkouts.delete(checkout);
+    }
     if (!alive) return ok;
     if (ok && request.action?.kind === "fetchTags") checkRemoteTags();
     // A stash made or put back is the newest, and the Stashes screen shows it.
@@ -1048,7 +1066,45 @@
   let sidebar = $state<Sidebar>();
   let branchPicker = $state<BranchPicker>();
   let toolbarEl = $state<HTMLElement>();
+  let toolbarLeadEl = $state<HTMLDivElement>();
   let toolbarCenterEl = $state<HTMLDivElement>();
+  let toolbarTrailEl = $state<HTMLDivElement>();
+  let editorButton = $state<HTMLButtonElement>();
+  let fetchButton = $state<HTMLButtonElement>();
+  let searchBalance = $state(0);
+
+  $effect(() => {
+    const lead = toolbarLeadEl;
+    const trail = toolbarTrailEl;
+    if (view !== "history" || showConflicts || !lead || !trail) return;
+    const editor = editorButton;
+    const fetch = fetchButton;
+    // The compact layout can change the gap without changing the controls.
+    void compactHistoryToolbar;
+    const measure = () => {
+      const left = editor?.getBoundingClientRect();
+      const right = fetch?.getBoundingClientRect();
+      // Only the distance from each group's start to its anchor affects the balance.
+      const leftInset = left ? left.left + left.width / 2 - lead.getBoundingClientRect().left : 0;
+      const rightInset = right ? right.left + right.width / 2 - trail.getBoundingClientRect().left : 0;
+      searchBalance = leftInset + rightInset;
+    };
+    const resized = new ResizeObserver(measure);
+    const observeControls = () => {
+      resized.disconnect();
+      for (const element of [lead, ...lead.children, trail, ...trail.children]) resized.observe(element);
+      measure();
+    };
+    const changed = new MutationObserver(observeControls);
+    changed.observe(lead, { childList: true });
+    changed.observe(trail, { childList: true });
+    observeControls();
+    return () => {
+      changed.disconnect();
+      resized.disconnect();
+    };
+  });
+
   /** Your own keys come with Settings › Keyboard Shortcuts, through prefs. */
   const keymap = new Keymap();
   /** The toast saying a chord waits for its second key. */
@@ -2021,14 +2077,14 @@
 
   /** Picking a commit from the sidebar goes back to History, which mounts the graph again.
    *  `missing` says why History can't show it, when no branch or tag reaches it. */
-  function pick(id: string, missing?: string) {
+  function pick(id: string, missing?: string, openFileList = true) {
     const before = selected;
     if (id !== WORKTREE_ID) commitOnClean = false;
     const clean = id === WORKTREE_ID && commitOnClean;
     if (!clean && id !== selected && view === "history" && !showConflicts) navigation.jumping = list?.position() ?? navigation.scroll;
     if (!clean) unhide(id);
     if (id !== selected) historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
-    if (!clean) openFiles.add(id);
+    if (!clean && openFileList) openFiles.add(id);
     selected = id;
     second = null;
     submoduleSel = null;
@@ -2326,9 +2382,9 @@
       <div class="side-catcher" onclick={() => (sideShown = false)}></div>
     {/if}
     <Sidebar bind:this={sidebar} {repo} {history} {reads} {changesPhase} onRetry={retryRead} {selectedRow} showingChanges={onChanges} ctx={branchCtx!} onOpen={chooseRepo} onOpenPath={load} onWelcome={showRepositories}
-      onPick={(id, missing, keepSidebarOpen) => {
+      onPick={(id, missing, { keepSidebarOpen, openFileList } = {}) => {
         if (!keepSidebarOpen) sideShown = false;
-        pick(id, missing);
+        pick(id, missing, openFileList);
         if (!expanded && (!narrow || !keepSidebarOpen)) requestAnimationFrame(() => list?.focus());
       }}
       {run}
@@ -2370,8 +2426,9 @@
     {/if}
     <div class="main">
       <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file") && !showConflicts}
+        class:history-search={view === "history" && !showConflicts} style:--search-balance={`${searchBalance}px`}
         class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
-        <div class="lead" data-tauri-drag-region>
+        <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
           {#if view !== "history" || showConflicts}
             <WindowTitle title={titleOf(repo, history)} steps={trailPath} onStep={goTo} />
           {/if}
@@ -2387,9 +2444,9 @@
           {/if}
           <!-- File History and Browse Files hide the branch picker. The editor shortcut still opens the checkout. -->
           {#if showBranchPicker || showEditorButton}
-            <div class="joined branch" role="group" aria-label={showEditorButton ? "Repository tools" : "Branch"}>
+            <div class="joined branch" role="group" aria-label={showEditorButton ? "Repository tools" : "Branch"} data-tauri-drag-region>
               {#if showEditorButton}
-                <button class="toolbar-control open-editor"
+                <button class="toolbar-control open-editor" bind:this={editorButton}
                   onclick={() => !editorButtonOff && api.openRepositoryInEditor().catch((err) => confirm.fail(err))}
                   aria-disabled={editorButtonOff}
                   aria-label="Open Repository in Editor"
@@ -2429,12 +2486,13 @@
             <SearchField bind:this={searchField} onLeave={() => list?.focus()} rows={history.rows} {matches} {selected} onGo={jump} />
           {/if}
         </div>
-        <div class="trail" data-tauri-drag-region>
+        <div class="trail" bind:this={toolbarTrailEl} data-tauri-drag-region>
           {#if error && !updateInMore}<span class="error" role="alert">{error}</span>{/if}
           {#if showStatusLine}
             <StatusLine
               {history}
               compact={narrow || (!tabStrip && !!updates.actionLabel)}
+              showFileCount={!compactHistoryToolbar}
               {changesPhase}
               counts={worktreeCounts?.reading === history.snapshot ? worktreeCounts.counts : null}
               {reads}
@@ -2452,6 +2510,8 @@
           {#if history.remotes.length && remoteCtx}
             <SyncButtons
               {history}
+              bind:fetchButton
+              compact={compactHistoryToolbar}
               color={headColor}
               remote={remoteCtx}
               {pullBlock}
@@ -2463,7 +2523,7 @@
               onReload={reload}
               onFix={fixSync}
             />
-          {:else if history.head.branch && history.head.commit}
+          {:else if history.head.branch && history.head.commit && !compactHistoryToolbar}
             <button class="toolbar-control" onclick={publishToGitHub} title="Make a repository on GitHub and push {history.head.branch} there">
               <svg class="icon" viewBox="0 0 16 16"><path d="M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10" /></svg>
               Publish to GitHub
@@ -2486,7 +2546,7 @@
               Open on {lab ? "GitLab" : "GitHub"}
             </button>
           {/if}
-          {#if (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit) || (view === "pull" && shownPull && !showConflicts)}
+          {#if (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit && !compactHistoryToolbar) || (view === "pull" && shownPull && !showConflicts)}
             <span class="divider"></span>
           {/if}
           <!-- Undo and Fix a Mistake: the two ways back, side by side. -->
@@ -2692,8 +2752,9 @@
           {/snippet}
           <div class="graph-header" style:--graph-left={`${GRAPH_FIRST_LANE_X}px`}>
             <div class="graph-top">
-              {#if showCleanWorktree}
-                <div class="history-clean" style:color={lane(headColor)}>
+              {#if cleanWorktree}
+                <div class="history-clean" style:color={lane(headColor)} style:visibility={showCleanWorktree ? undefined : "hidden"}
+                  aria-busy={changesPhase === "loading"}>
                   <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
                   <span>No uncommitted changes</span>
                 </div>
@@ -2726,7 +2787,7 @@
                 {#if detailsChrome.detailsHidden}{@render panelActions()}{/if}
               </div>
             </div>
-            {#if showCleanWorktree}{@render graphContext()}{/if}
+            {#if cleanWorktree}{@render graphContext()}{/if}
             {#if history.truncated && !found?.only}<span class="graph-note" title="Latest {history.loaded.toLocaleString()} commits · older ones load as you scroll">Latest {history.loaded.toLocaleString()} commits · scroll for older</span>{/if}
           </div>
           {#snippet inlineFiles(row: HistoryRow, viewport: HistoryFilesViewport)}
@@ -3081,8 +3142,7 @@
     inset: 0;
     z-index: 19;
   }
-  /* A narrow window gives up centering the search: the search gives way first, down to 200 px,
-     then the title and the branch picker, and the buttons on the right keep their size. */
+  /* The search gives way down to 200 px, and the buttons on the right keep their size. */
   .window.narrow .lead {
     flex: 0 1 auto;
   }
@@ -3222,7 +3282,7 @@
     align-items: center;
     align-self: stretch;
   }
-  /* Center search in the space between the actual controls, also as either group changes size. */
+  /* File History centers its search between the available groups of controls. */
   header.has-search .lead {
     flex: 0 1 auto;
   }
@@ -3233,6 +3293,50 @@
   }
   header.has-search .trail {
     flex: 0 0 auto;
+  }
+  header.history-search {
+    column-gap: 0;
+  }
+  .window header.history-search .lead {
+    flex: 1 1 var(--search-balance);
+  }
+  header.history-search .joined.branch {
+    flex: 1 1 0;
+  }
+  .window header.history-search .center {
+    flex: 0 1 300px;
+    margin-inline: 10px;
+  }
+  /* Share the free space; the leading basis shifts the midpoint to the editor and Fetch. */
+  header.history-search::after {
+    content: "";
+    flex: 1 1 0;
+  }
+  header.history-search .trail {
+    order: 1;
+  }
+  /* Without tabs, the window controls and repository picker share the narrow toolbar. */
+  .window.narrow:not(.with-repo-tabs) header.history-search .lead {
+    min-width: min-content;
+    gap: var(--space-1);
+  }
+  .window.narrow:not(.with-repo-tabs) header.history-search .center {
+    margin-inline: var(--space-1);
+  }
+  .window.narrow:not(.with-repo-tabs) header.history-search .repo-picker {
+    min-width: 56px;
+  }
+  .window.narrow:not(.with-repo-tabs) header.history-search .joined.branch {
+    min-width: min-content;
+  }
+  .window.narrow:not(.with-repo-tabs) header.history-search .branch :global(.picker) {
+    /* Reserve the icon and chevron without letting the branch name set the minimum. */
+    flex: 1 1 0;
+    min-width: 58px;
+    contain: inline-size;
+  }
+  .window.narrow:not(.with-repo-tabs) header.history-search .branch :global(.toolbar-picker .icon) {
+    flex-shrink: 0;
   }
   .joined.steps > button {
     min-width: 32px;

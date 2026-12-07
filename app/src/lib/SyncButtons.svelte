@@ -20,6 +20,8 @@
     pullBlock,
     pushBlock,
     why = $bindable(),
+    fetchButton = $bindable(),
+    compact,
     onSync,
     onFixFetch,
     onRetryFetch,
@@ -34,6 +36,8 @@
     pushBlock: SyncBlock | null;
     /** The grey Pull or Push button clicked last: its reason shows under it. */
     why: "pull" | "push" | null;
+    fetchButton?: HTMLButtonElement;
+    compact: boolean;
     onSync: (kind: "fetch" | "pull" | "push") => void;
     onFixFetch: (item: ActivityItem) => void;
     onRetryFetch: () => void;
@@ -54,6 +58,7 @@
   <div class="group" role="group" aria-label="Sync with remote">
     <button
       class="toolbar-control fetch"
+      bind:this={fetchButton}
       onclick={() => onSync("fetch")}
       oncontextmenu={(event) => {
         event.preventDefault();
@@ -91,7 +96,7 @@
     >
       <svg class="icon" viewBox="0 0 16 16"><path d="M8 2v9M4.5 7.5 8 11l3.5-3.5M3 14h10" /></svg>
       <!-- Old versions of commits rewritten here are nothing to pull. -->
-      {#if t?.behind && !t.rewritten}<span class="count" style:color={lane(color)}>{t.behind}</span>{/if}
+      {#if !compact && t?.behind && !t.rewritten}<span class="count" style:color={lane(color)}>{t.behind}</span>{/if}
     </button>
     <button
       class="toolbar-control"
@@ -104,7 +109,7 @@
       title={why === "push" ? undefined : pushBlock ? `${pushBlock.title} · click for more` : t?.rewritten ? `Force push to ${t.remote}/${t.branch}: it has the old versions of commits you rewrote` : t && !t.gone ? `Push to ${t.remote}/${t.branch}` : `Publish ${history.head.branch} to ${remote.remote}`}
     >
       <svg class="icon" viewBox="0 0 16 16"><path d="M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10" /></svg>
-      {#if t?.ahead}<span class="count" style:color={lane(color)}>{t.ahead}</span>{:else if !t && history.head.branch && !remote.unread}<span class="count">Publish</span>{/if}
+      {#if !compact && t?.ahead}<span class="count" style:color={lane(color)}>{t.ahead}</span>{:else if !compact && !t && history.head.branch && !remote.unread}<span class="count">Publish</span>{/if}
     </button>
   </div>
   <ActivityPopover fix={onFixFetch} retry={onRetryFetch} settings={() => ((activity.open = false), api.openSettings())} reload={onReload} />

@@ -703,7 +703,16 @@
             {@render files(row, fileView(row.id))}
             {#if scrollTop >= top && scrollTop < top + blockHeight(row.id) - gap}
               <div class="file-list-keep-title">
-                <div class="file-list-title" aria-hidden="true">{row.summary}</div>
+                <button
+                  type="button"
+                  class="file-list-title"
+                  aria-label={`Scroll to start of files in ${row.summary}`}
+                  onclick={() => {
+                    cancelRestore();
+                    focus();
+                    fileView(row.id).scrollTo(rowTop(index));
+                  }}
+                >{row.summary}</button>
               </div>
             {/if}
           </div>
@@ -831,6 +840,10 @@
 <style>
   .inline-files {
     --file-guide-inset: 5px;
+    --file-guide-shadow: light-dark(
+      color-mix(in srgb, var(--file-list-lane) 12%, transparent),
+      color-mix(in srgb, var(--file-list-lane) 28%, transparent)
+    );
     position: absolute;
     inset-inline: 8px;
     padding-left: var(--file-list-inset);
@@ -850,10 +863,7 @@
   .inline-files::before {
     width: 24px;
     border-bottom-left-radius: var(--radius-s);
-    background: linear-gradient(to right, light-dark(
-      color-mix(in srgb, var(--file-list-lane) 12%, transparent),
-      color-mix(in srgb, var(--file-list-lane) 28%, transparent)
-    ), transparent);
+    background: linear-gradient(to right, var(--file-guide-shadow), transparent);
   }
   .inline-files::after {
     width: 8px;
@@ -870,15 +880,18 @@
   .file-list-title {
     position: sticky;
     top: 0;
+    display: block;
+    width: 100%;
     height: var(--history-file-row-height);
     line-height: var(--history-file-row-height);
     padding-inline: var(--space-2);
-    background: var(--graph-bg);
+    background: linear-gradient(to top, var(--file-guide-shadow), transparent) var(--graph-bg);
     box-shadow: inset 0 -1px var(--sep);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 600;
+    cursor: pointer;
     pointer-events: auto;
   }
   .upper { clip-path: inset(0 0 50%); }

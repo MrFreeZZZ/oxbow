@@ -5,14 +5,15 @@
   let { rows, view, row }: { rows: readonly Row[]; view: HistoryFilesViewport; row: Snippet<[Row]> } = $props();
   let block = $state<HTMLDivElement>();
   let focused = $state<string | null>(null);
+  let start = $state(0);
   const overscan = 8;
 
-  const start = $derived.by(() => {
-    // Sections above this one can resize on a fold, on a filter or while Git is reading.
+  $effect(() => {
+    // Measure after History has moved this list in response to a layout change.
     view.layout;
     view.top;
     rows.length;
-    return block ? historyListTop(view, block) : 0;
+    start = block ? historyListTop(view, block) : 0;
   });
   const first = $derived(Math.min(rows.length, Math.max(0, Math.floor((view.top - start) / HISTORY_FILE_ROW) - overscan)));
   const last = $derived(Math.max(first, Math.min(rows.length, Math.ceil((view.top + view.height - start) / HISTORY_FILE_ROW) + overscan)));
