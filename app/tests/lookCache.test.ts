@@ -3,10 +3,12 @@ import { LOOK_CACHE_KEY, LOOK_KEYS, readLookCache, writeLookCache, type LookKey 
 
 class MemoryStorage {
   data = new Map<string, string>();
+  writes = 0;
   getItem(key: string): string | null {
     return this.data.get(key) ?? null;
   }
   setItem(key: string, value: string): void {
+    this.writes++;
     this.data.set(key, value);
   }
 }
@@ -33,6 +35,8 @@ assert.deepEqual(roundTrip, {
   "oxbow.appearance": "light",
   "oxbow.text.fontSize": 16,
 });
+writeLookCache(roundTrip, storage);
+assert.equal(storage.writes, 1, "another window with the same snapshot needn't write it again");
 
 // Reject invalid entries selectively while keeping valid ones.
 storage.setItem(LOOK_CACHE_KEY, JSON.stringify({

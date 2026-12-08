@@ -151,6 +151,7 @@ fn main() {
                 .lock()
                 .expect("session lock")
                 .set_tabs_disabled(!tab_settings::enabled(&settings));
+            preferences::initialize_look(&session, &settings);
             apply_settings(handle, &session, &settings, true);
             accounts::lend_to_git(handle);
             gitlab_accounts::lend_to_git(handle);
@@ -278,6 +279,7 @@ fn main() {
             preferences::set_setting,
             preferences::edit_tab_tag,
             preferences::reset_settings_group,
+            preferences::set_code_theme,
             preferences::open_settings,
             preferences::set_settings_key,
             menu::set_menu,

@@ -1,4 +1,4 @@
-import { isNewer, loadedOver, SaveQueue } from "../src/lib/settingSaves.ts";
+import { isNewer, SaveQueue } from "../src/lib/settingSaves.ts";
 import assert from "node:assert/strict";
 
 // A change is taken only when it is newer than what the window has for that key.
@@ -14,16 +14,32 @@ import assert from "node:assert/strict";
   assert.equal(isNewer({}, -1, "oxbow.text.fontSize", 0), true);
 }
 
-// Loading settings.json keeps keys that changed after it was read, and drops keys it doesn't
-// hold that didn't.
-{
-  const now = { "oxbow.diff.wrap": false, "oxbow.theme": "dracula", "oxbow.text.fontSize": 14 };
-  const revisions = { "oxbow.diff.wrap": 5, "oxbow.theme": 2 };
-  const out = loadedOver(now, revisions, 4, { "oxbow.diff.wrap": true, "oxbow.appearance": "dark" });
-  assert.deepEqual(out, { "oxbow.diff.wrap": false, "oxbow.appearance": "dark" });
-}
-
 const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+
+// Theme choices wait for earlier Appearance writes, while reset waits for Theme and Text contrast.
+{
+  const queue = new SaveQueue();
+  const ran: string[] = [];
+  const appearance = Promise.withResolvers<void>();
+  const contrast = Promise.withResolvers<void>();
+  const themeKey = "oxbow.theme";
+  const appearanceKey = "oxbow.appearance";
+  const contrastKey = "oxbow.theme.textContrast";
+  void queue.run(appearanceKey, async () => { await appearance.promise; }, undefined);
+  void queue.run(contrastKey, async () => { await contrast.promise; }, undefined);
+  const choices = ["first", "second"].map((id) =>
+    queue.after([themeKey, appearanceKey], async () => { ran.push(id); }));
+  const reset = queue.after([themeKey, contrastKey], async () => { ran.push("reset"); });
+  const laterAppearance = queue.run(appearanceKey, async () => { ran.push("appearance"); }, undefined);
+  await Promise.resolve();
+  assert.deepEqual(ran, []);
+  appearance.resolve();
+  await Promise.all([...choices, laterAppearance]);
+  assert.deepEqual(ran, ["first", "second", "appearance"]);
+  contrast.resolve();
+  await reset;
+  assert.deepEqual(ran, ["first", "second", "appearance", "reset"]);
+}
 
 // Saves made before any could start: only the last one runs.
 {

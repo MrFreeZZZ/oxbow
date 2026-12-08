@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
-import { BRANCH_PALETTES, branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
+import { BRANCH_PALETTES, branchBackdrop, branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
 
 const luminance = (hex: string) => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
   .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
@@ -14,6 +15,23 @@ const mix = (base: string, tint: string, opacity: number) => "#" + [1, 3, 5].map
     + Number.parseInt(tint.slice(i, i + 2), 16) * opacity);
   return channel.toString(16).padStart(2, "0");
 }).join("");
+
+test("branch contrast uses the same surface and tints as the window CSS", () => {
+  const css = fs.readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  const light = css.match(/:root\s*\{([^}]+)/)![1];
+  const dark = css.match(/:root\[data-theme="dark"\]\s*\{([^}]+)/)![1];
+  const darkPhoto = css.match(/:root\[data-theme="dark"\]\[data-background="on"\][^\{]*\{([^}]+)/)![1];
+  const token = (body: string, name: string) => body.match(new RegExp(`--${name}:\\s*([^;]+);`))![1];
+  for (const [look, root, photo] of [["light", light, light], ["dark", dark, darkPhoto]] as const) {
+    assert.deepEqual(branchBackdrop[look], {
+      detached: token(root, "lane-11-base"),
+      windowColor: token(root, "win"),
+      brightness: Number(token(root, "window-background-brightness")),
+      labelTint: parseFloat(token(photo, "tint-label")) / 100,
+      selectionTint: parseFloat(token(root, "tint-head")) / 100,
+    });
+  }
+});
 
 test("Winter keeps its saved ID as Oxbow and removed palettes fall back to Mineral", () => {
   const renamed = branchPaletteById("winter");

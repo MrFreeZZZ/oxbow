@@ -48,7 +48,7 @@ export function readLookCache(
 /** Persist the current look settings for instant application on the next window launch. */
 export function writeLookCache(
   values: Partial<Record<LookKey, unknown>>,
-  storage: Pick<Storage, "setItem"> | null = typeof localStorage !== "undefined" ? localStorage : null,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = typeof localStorage !== "undefined" ? localStorage : null,
 ): void {
   if (!storage) return;
   const out: Partial<Record<LookKey, unknown>> = {};
@@ -58,7 +58,8 @@ export function writeLookCache(
     }
   }
   try {
-    storage.setItem(LOOK_CACHE_KEY, JSON.stringify(out));
+    const snapshot = JSON.stringify(out);
+    if (storage.getItem(LOOK_CACHE_KEY) !== snapshot) storage.setItem(LOOK_CACHE_KEY, snapshot);
   } catch {
     // Ignore storage errors (private mode, quota); settings.json remains the source of truth.
   }

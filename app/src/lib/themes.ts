@@ -116,7 +116,12 @@ export const THEMES: Theme[] = [
 // scopes keyword, string, entity.name.type, entity.name.function, constant.numeric and comment.
 // Take add/del as a pair from gitDecoration added/deleted foregrounds, editorGutter added/deleted
 // backgrounds or markup.inserted/deleted foregrounds, in that order. Oxbow tints their RGB here.
-export const THEME_PAIRS: ThemePair[] = [
+export const PAIRED_THEME_IDS = [
+  "oxbow", "estuary", "github", "material", "ayu", "winter-is-coming", "nightowl",
+  "tokyo", "catppuccin", "atom-one", "noctis", "gruvbox",
+] as const;
+
+export const THEME_PAIRS: ThemePair[] = /* @__PURE__ */ (() => [
   { ...oxbow, lightName: "Oxbow Light", darkName: "Oxbow Dark" },
   { ...estuary, lightName: "Estuary Light", darkName: "Estuary Dark" },
   {
@@ -190,7 +195,7 @@ export const THEME_PAIRS: ThemePair[] = [
     darkName: "Gruvbox Dark Medium",
     dark: p("#282828", "#EBDBB2", "#FB4934", "#B8BB26", "#FABD2F", "#8EC07C", "#D3869B", "#928374", "#98971A", "#CC241D"),
   },
-];
+])();
 
 export function themeById(id: string): Theme {
   return THEMES.find((t) => t.id === id) ?? THEMES[0];

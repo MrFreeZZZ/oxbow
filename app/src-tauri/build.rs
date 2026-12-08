@@ -3,6 +3,7 @@
 
 mod build_identity;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -37,7 +38,37 @@ fn built_at(secs: i64) -> String {
     )
 }
 
+fn generate_code_theme_ids() {
+    let path = "../code-theme-sources.json";
+    println!("cargo:rerun-if-changed={path}");
+    let sources: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(path).expect("read code theme sources"))
+            .expect("parse code theme sources");
+    let mut variants = BTreeSet::new();
+    let mut ids = BTreeSet::from(["oxbow"]);
+    for source in &sources {
+        let id = source["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .expect("code theme ID");
+        let look = source["look"]
+            .as_str()
+            .filter(|look| matches!(*look, "light" | "dark"))
+            .expect("code theme look");
+        assert!(variants.insert((id, look)), "duplicate code theme source {id}/{look}");
+        ids.insert(id);
+    }
+    let ids = ids.into_iter().collect::<Vec<_>>();
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
+    std::fs::write(
+        out.join("code_theme_ids.rs"),
+        format!("const CODE_THEME_IDS: &[&str] = &{ids:?};\n"),
+    )
+    .expect("write code theme IDs");
+}
+
 fn main() {
+    generate_code_theme_ids();
     // Again when the checked-out commit changes, not on every build.
     if let Some(dir) = git(&["rev-parse", "--git-dir"]) {
         let dir = Path::new(&dir);

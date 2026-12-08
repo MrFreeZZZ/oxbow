@@ -13,6 +13,37 @@ use crate::session::{RepoRequest, Session};
 use crate::turns::{DEFAULT_FETCH_INTERVAL, MAX_FETCH_INTERVAL};
 use crate::{CommandResult, open_in, settings, tab_settings};
 
+const THEME_KEY: &str = "oxbow.theme";
+const APPEARANCE_KEY: &str = "oxbow.appearance";
+
+/// The last look shared with the windows, which can differ from an external edit on disk.
+#[derive(Default)]
+pub(crate) struct SettingsVersion {
+    revision: u64,
+    theme: Option<String>,
+    appearance: Option<Theme>,
+    refresh_look: bool,
+    refresh_appearance: bool,
+}
+
+impl SettingsVersion {
+    fn record(&mut self, key: &str, value: &Value) {
+        match key {
+            THEME_KEY if self.theme.as_deref() != value.as_str() => {
+                self.theme = value.as_str().map(str::to_owned);
+            }
+            APPEARANCE_KEY => self.appearance = parse_appearance(Some(value)),
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn initialize_look(session: &Session, settings: &settings::Settings) {
+    let mut live = session.settings.lock().expect("session lock");
+    live.record(THEME_KEY, settings.get(THEME_KEY).unwrap_or(&Value::Null));
+    live.appearance = appearance(settings);
+}
+
 /// User settings live in `settings.json` in the app's config folder, as flat `oxbow.*` keys,
 /// holding only values that differ from the defaults.
 fn settings_file(app: &AppHandle) -> CommandResult<PathBuf> {
@@ -48,16 +79,32 @@ pub(crate) struct AllSettings {
 #[tauri::command]
 pub(crate) async fn all_settings(app: AppHandle, session: State<'_, Session>) -> CommandResult<AllSettings> {
     let _writes = session.settings_writes.lock().await;
-    let revision = session.settings.lock().expect("session lock");
-    let (values, problem) = match settings_file(&app).and_then(|file| settings::read(&file)) {
+    Ok(settings_snapshot(
+        &session,
+        settings_file(&app).and_then(|file| settings::read(&file)),
+    ))
+}
+
+fn settings_snapshot(session: &Session, loaded: CommandResult<settings::Settings>) -> AllSettings {
+    let (values, problem) = match loaded {
         Ok(values) => (values, None),
         Err(problem) => (serde_json::Map::new(), Some(problem)),
     };
-    Ok(AllSettings {
-        revision: *revision,
+    let mut live = session.settings.lock().expect("session lock");
+    // A window can adopt a disk snapshot without any settings event being published.
+    if problem.is_some() {
+        live.refresh_look = true;
+    } else {
+        let appearance_changed = live.appearance != appearance(&values);
+        live.refresh_appearance |= appearance_changed;
+        live.refresh_look |=
+            appearance_changed || live.theme.as_deref() != values.get(THEME_KEY).and_then(Value::as_str);
+    }
+    AllSettings {
+        revision: live.revision,
         values,
         problem,
-    })
+    }
 }
 
 /// The system's Accessibility › Display switches the page can't read itself: WebKit has no media
@@ -98,6 +145,19 @@ fn read_for_write(file: &Path) -> CommandResult<settings::Settings> {
         .map_err(|problem| format!("{problem} Oxbow doesn’t write over it until it is fixed in Edit in settings.json."))
 }
 
+fn record_settings_changes<'a>(
+    session: &Session,
+    changes: impl IntoIterator<Item = (&'a str, &'a Value)>,
+) -> (u64, bool) {
+    let mut live = session.settings.lock().expect("session lock");
+    let previous_appearance = live.appearance;
+    for (key, value) in changes {
+        live.record(key, value);
+    }
+    live.revision += 1;
+    (live.revision, previous_appearance != live.appearance)
+}
+
 /// Save a setting (`null` puts it back to its default) and tell every window. Returns the
 /// number of the change. Nothing is written when settings.json can't be read, so the other
 /// settings in it stay.
@@ -121,7 +181,6 @@ async fn write_setting(
     let _writes = session.settings_writes.lock().await;
     let file = settings_file(app)?;
     let mut settings = read_for_write(&file)?;
-    let previous_appearance = appearance(&settings);
     let value = edit(settings.get(&key))?;
     let previous_channel = crate::updates::Channel::configured(&settings, crate::updates::Channel::built());
     if value.is_null() {
@@ -138,16 +197,117 @@ async fn write_setting(
         previous_channel,
         crate::updates::Channel::configured(&settings, crate::updates::Channel::built()),
     );
-    let mut revision = session.settings.lock().expect("session lock");
-    *revision += 1;
-    apply_settings(app, session, &settings, previous_appearance != appearance(&settings));
-    let change = SettingChanged {
-        key,
-        value,
-        revision: *revision,
-    };
+    let (revision, appearance_changed) = record_settings_changes(session, [(key.as_str(), &value)]);
+    apply_settings(app, session, &settings, appearance_changed);
+    let change = SettingChanged { key, value, revision };
     // A window that misses this keeps showing the old value until it reloads; not an error.
     let _ = app.emit("settings-changed", &change);
+    Ok(change)
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct SettingsBatchChanged {
+    revision: u64,
+    changes: CodeThemeChanges,
+}
+
+#[derive(Clone, Serialize)]
+struct CodeThemeChanges {
+    #[serde(rename = "oxbow.theme")]
+    theme: Value,
+    #[serde(rename = "oxbow.appearance")]
+    appearance: Value,
+}
+
+include!(concat!(env!("OUT_DIR"), "/code_theme_ids.rs"));
+
+#[tauri::command]
+pub(crate) async fn set_code_theme(
+    app: AppHandle,
+    session: State<'_, Session>,
+    theme_id: String,
+    appearance: String,
+) -> CommandResult<SettingsBatchChanged> {
+    write_code_theme(
+        &settings_file(&app)?,
+        &session,
+        theme_id,
+        appearance,
+        |change, native_appearance| {
+            if let Some(theme) = native_appearance {
+                apply_appearance(&app, Some(theme));
+            }
+            let _ = app.emit("settings-batch-changed", change);
+        },
+    )
+    .await
+}
+
+async fn write_code_theme(
+    file: &Path,
+    session: &Session,
+    theme_id: String,
+    look: String,
+    publish: impl FnOnce(&SettingsBatchChanged, Option<Theme>),
+) -> CommandResult<SettingsBatchChanged> {
+    if CODE_THEME_IDS.binary_search(&theme_id.as_str()).is_err() {
+        return Err("Unknown code theme.".into());
+    }
+    let theme = match look.as_str() {
+        "light" => Theme::Light,
+        "dark" => Theme::Dark,
+        _ => return Err("Choose Light or Dark for the code theme.".into()),
+    };
+
+    let _writes = session.settings_writes.lock().await;
+    let file = file.to_owned();
+    let (changes, written) = tokio::task::spawn_blocking(move || {
+        let mut settings = read_for_write(&file)?;
+        let previous_appearance = appearance(&settings);
+        let old_id = settings.get(THEME_KEY);
+        let default_theme = theme_id == "oxbow";
+        let same_theme = if default_theme {
+            old_id.is_none()
+        } else {
+            old_id.and_then(Value::as_str) == Some(theme_id.as_str())
+        };
+        let written = !same_theme || previous_appearance != Some(theme);
+        if written {
+            if default_theme {
+                settings.remove(THEME_KEY);
+            } else {
+                settings.insert(THEME_KEY.into(), Value::String(theme_id));
+            }
+            settings.insert(APPEARANCE_KEY.into(), Value::String(look));
+            settings::write(&file, &settings)?;
+        }
+        let changes = CodeThemeChanges {
+            theme: settings.remove(THEME_KEY).unwrap_or(Value::Null),
+            appearance: settings.remove(APPEARANCE_KEY).expect("explicit Appearance"),
+        };
+        Ok::<_, String>((changes, written))
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+
+    let (revision, notify, native) = {
+        let mut live = session.settings.lock().expect("session lock");
+        let native = (live.appearance != Some(theme) || live.refresh_appearance).then_some(theme);
+        let notify =
+            written || native.is_some() || live.theme.as_deref() != changes.theme.as_str() || live.refresh_look;
+        if notify {
+            live.revision += 1;
+            live.record(THEME_KEY, &changes.theme);
+            live.appearance = Some(theme);
+            live.refresh_look = false;
+            live.refresh_appearance = false;
+        }
+        (live.revision, notify, native)
+    };
+    let change = SettingsBatchChanged { revision, changes };
+    if notify {
+        publish(&change, native);
+    }
     Ok(change)
 }
 
@@ -191,17 +351,10 @@ pub(crate) async fn reset_settings_group(
         settings::write(&file, &settings)
     })
     .await?;
-    let mut revision = session.settings.lock().expect("session lock");
-    *revision += 1;
+    let (revision, _) = record_settings_changes(&session, keys.iter().map(|key| (key.as_str(), &Value::Null)));
     apply_settings(&app, &session, &settings, false);
-    let _ = app.emit(
-        "settings-group-reset",
-        SettingsGroupReset {
-            keys,
-            revision: *revision,
-        },
-    );
-    Ok(*revision)
+    let _ = app.emit("settings-group-reset", SettingsGroupReset { keys, revision });
+    Ok(revision)
 }
 
 #[cfg(test)]
@@ -252,6 +405,230 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     assert!(read_reset_group(&file, &keys).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn code_theme_publishes_an_external_pair_without_rewriting_it() {
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-external-theme-").unwrap();
+    let file = dir.path().join("settings.json");
+    let session = Session::default();
+    tauri::async_runtime::block_on(async {
+        write_code_theme(&file, &session, "github".into(), "dark".into(), |_, _| {})
+            .await
+            .unwrap();
+        let external = r#"{ "oxbow.theme": "catppuccin", "oxbow.appearance": "light", "other": true }"#;
+        std::fs::write(&file, external).unwrap();
+        std::fs::create_dir(dir.path().join("settings.json.new")).unwrap();
+        let mut published = false;
+        let refreshed = write_code_theme(
+            &file,
+            &session,
+            "catppuccin".into(),
+            "light".into(),
+            |change, native| {
+                published = true;
+                assert_eq!(native, Some(Theme::Light));
+                assert_eq!(change.revision, 2);
+            },
+        )
+        .await
+        .unwrap();
+        assert!(published);
+        assert_eq!(refreshed.revision, 2);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+
+        std::fs::write(&file, "{broken").unwrap();
+        let broken = settings_snapshot(&session, settings::read(&file));
+        assert!(broken.problem.is_some());
+        std::fs::write(&file, external).unwrap();
+        assert!(settings_snapshot(&session, settings::read(&file)).problem.is_none());
+        let mut published = false;
+        write_code_theme(
+            &file,
+            &session,
+            "catppuccin".into(),
+            "light".into(),
+            |change, native| {
+                published = true;
+                assert_eq!(native, None);
+                assert_eq!(change.revision, 3);
+            },
+        )
+        .await
+        .unwrap();
+        assert!(published);
+        let repeated = write_code_theme(
+            &file,
+            &session,
+            "catppuccin".into(),
+            "light".into(),
+            |_, _| unreachable!(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(repeated.revision, 3);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+
+        // A window can load an external look even while the last broadcast is unchanged.
+        std::fs::write(&file, r#"{ "oxbow.theme": "github", "oxbow.appearance": "dark" }"#).unwrap();
+        let divergent = settings_snapshot(&session, settings::read(&file));
+        assert_eq!(divergent.revision, 3);
+        assert_eq!(divergent.values[THEME_KEY], "github");
+        std::fs::write(&file, external).unwrap();
+        let mut published = false;
+        let reverted = write_code_theme(&file, &session, "catppuccin".into(), "light".into(), |_, native| {
+            published = true;
+            assert_eq!(native, Some(Theme::Light));
+        })
+        .await
+        .unwrap();
+        assert!(published);
+        assert_eq!(reverted.revision, 4);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn code_theme_writes_the_latest_file_and_publishes_only_committed_pairs() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    use serde_json::json;
+
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-code-theme-").unwrap();
+    let file = dir.path().join("settings.json");
+    let session = Session::default();
+    let mut original = settings::Settings::from_iter([
+        ("oxbow.theme".into(), json!("github")),
+        ("oxbow.appearance".into(), json!("light")),
+        ("oxbow.theme.variant".into(), json!("auto")),
+    ]);
+    settings::write(&file, &original).unwrap();
+    tauri::async_runtime::block_on(async {
+        let writes = session.settings_writes.lock().await;
+        let mut published = Vec::new();
+        let change = {
+            let mut save = std::pin::pin!(write_code_theme(
+                &file,
+                &session,
+                "catppuccin".into(),
+                "dark".into(),
+                |change, native| {
+                    assert_eq!(session.settings.try_lock().unwrap().revision, 1);
+                    assert_eq!(native, Some(Theme::Dark));
+                    assert_eq!(settings::read(&file).unwrap()["oxbow.appearance"], "dark");
+                    published.push(serde_json::to_value(change).unwrap());
+                }
+            ));
+            assert!(save.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            original.insert("unknown".into(), json!({ "keep": true }));
+            settings::write(&file, &original).unwrap();
+            drop(writes);
+            save.await.unwrap()
+        };
+        assert_eq!(
+            published,
+            [json!({
+                "revision": 1,
+                "changes": { "oxbow.theme": "catppuccin", "oxbow.appearance": "dark" }
+            })]
+        );
+        assert_eq!(serde_json::to_value(change).unwrap(), published[0]);
+        original.insert("oxbow.theme".into(), json!("catppuccin"));
+        original.insert("oxbow.appearance".into(), json!("dark"));
+        let saved = std::fs::read(&file).unwrap();
+        assert_eq!(settings::read(&file).unwrap(), original);
+
+        for (id, look) in [("missing", "light"), ("dracula", "dark"), ("github", "system")] {
+            assert!(
+                write_code_theme(&file, &session, id.into(), look.into(), |_, _| unreachable!())
+                    .await
+                    .is_err()
+            );
+        }
+        let next = dir.path().join("settings.json.new");
+        std::fs::create_dir(&next).unwrap();
+        let repeated = write_code_theme(
+            &file,
+            &session,
+            "catppuccin".into(),
+            "dark".into(),
+            |_, _| unreachable!(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(serde_json::to_value(repeated).unwrap(), published[0]);
+        assert!(
+            write_code_theme(&file, &session, "github".into(), "light".into(), |_, _| unreachable!())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+        assert_eq!(session.settings.lock().unwrap().revision, 1);
+        std::fs::remove_dir(next).unwrap();
+
+        let change = write_code_theme(&file, &session, "github".into(), "dark".into(), |_, native| {
+            assert_eq!(native, None);
+        })
+        .await
+        .unwrap();
+        assert_eq!(change.revision, 2);
+
+        let change = write_code_theme(&file, &session, "oxbow".into(), "light".into(), |_, native| {
+            assert_eq!(native, Some(Theme::Light));
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(change).unwrap(),
+            json!({
+                "revision": 3,
+                "changes": { "oxbow.theme": null, "oxbow.appearance": "light" }
+            })
+        );
+        original.remove("oxbow.theme");
+        original.insert("oxbow.appearance".into(), json!("light"));
+        assert_eq!(settings::read(&file).unwrap(), original);
+
+        assert_eq!(
+            write_code_theme(&file, &session, "oxbow".into(), "light".into(), |_, _| unreachable!())
+                .await
+                .unwrap()
+                .revision,
+            3
+        );
+        original.insert("oxbow.theme".into(), json!("oxbow"));
+        settings::write(&file, &original).unwrap();
+        let change = write_code_theme(&file, &session, "oxbow".into(), "light".into(), |_, native| {
+            assert_eq!(native, None);
+        })
+        .await
+        .unwrap();
+        assert_eq!(change.revision, 4);
+        assert!(!settings::read(&file).unwrap().contains_key("oxbow.theme"));
+
+        original.remove("oxbow.theme");
+        original.remove("oxbow.appearance");
+        settings::write(&file, &original).unwrap();
+        let change = write_code_theme(&file, &session, "oxbow".into(), "light".into(), |_, native| {
+            assert_eq!(native, None);
+        })
+        .await
+        .unwrap();
+        assert_eq!(change.revision, 5);
+        assert_eq!(settings::read(&file).unwrap()["oxbow.appearance"], "light");
+
+        std::fs::write(&file, "{broken").unwrap();
+        assert!(
+            write_code_theme(&file, &session, "github".into(), "light".into(), |_, _| unreachable!())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
+        assert_eq!(session.settings.lock().unwrap().revision, 5);
+    });
 }
 
 #[derive(Deserialize)]
@@ -461,10 +838,13 @@ pub(crate) fn apply_settings(
             .map_or(oxbow_core::localhistory::DEFAULT_DAYS, |days| days.min(30) as u32),
     );
     if appearance_changed {
-        let theme = appearance(settings);
-        for window in app.webview_windows().values() {
-            let _ = window.set_theme(theme);
-        }
+        apply_appearance(app, appearance(settings));
+    }
+}
+
+fn apply_appearance(app: &AppHandle, theme: Option<Theme>) {
+    for window in app.webview_windows().values() {
+        let _ = window.set_theme(theme);
     }
 }
 
@@ -494,7 +874,11 @@ fn fetch_interval_matches_the_preference_range_and_default() {
 
 /// `oxbow.appearance`: light, dark, or `None` to follow the system.
 pub(crate) fn appearance(settings: &serde_json::Map<String, Value>) -> Option<Theme> {
-    match settings.get("oxbow.appearance").and_then(Value::as_str) {
+    parse_appearance(settings.get(APPEARANCE_KEY))
+}
+
+fn parse_appearance(value: Option<&Value>) -> Option<Theme> {
+    match value.and_then(Value::as_str) {
         Some("light") => Some(Theme::Light),
         Some("dark") => Some(Theme::Dark),
         _ => None,
@@ -679,17 +1063,14 @@ pub(crate) async fn save_settings_text(
         settings::write_edited_text(&file, base.as_deref(), &mut text)
     })
     .await?;
-    let mut revision = session.settings.lock().expect("session lock");
-    settings_replaced(&app, &session, &mut revision, &before, &settings);
+    settings_replaced(&app, &session, &before, &settings);
     Ok(text)
 }
 
 /// Follow settings that replaced `before` all at once, and tell every window which keys changed.
-/// `revision` is the held number of the last change.
 fn settings_replaced(
     app: &AppHandle,
     session: &Session,
-    revision: &mut u64,
     before: &serde_json::Map<String, Value>,
     after: &serde_json::Map<String, Value>,
 ) {
@@ -698,20 +1079,23 @@ fn settings_replaced(
         crate::updates::Channel::configured(before, crate::updates::Channel::built()),
         crate::updates::Channel::configured(after, crate::updates::Channel::built()),
     );
-    *revision += 1;
-    apply_settings(app, session, after, appearance(before) != appearance(after));
     let removed = before.keys().filter(|key| !after.contains_key(*key));
-    for key in after.keys().chain(removed) {
-        if before.get(key) != after.get(key) {
-            let _ = app.emit(
-                "settings-changed",
-                SettingChanged {
-                    key: key.clone(),
-                    value: after.get(key).cloned().unwrap_or(Value::Null),
-                    revision: *revision,
-                },
-            );
-        }
+    let changes = after
+        .keys()
+        .chain(removed)
+        .filter(|key| before.get(*key) != after.get(*key))
+        .map(|key| (key.as_str(), after.get(key).unwrap_or(&Value::Null)));
+    let (revision, appearance_changed) = record_settings_changes(session, changes.clone());
+    apply_settings(app, session, after, appearance_changed);
+    for (key, value) in changes {
+        let _ = app.emit(
+            "settings-changed",
+            SettingChanged {
+                key: key.into(),
+                value: value.clone(),
+                revision,
+            },
+        );
     }
 }
 
@@ -763,8 +1147,7 @@ pub(crate) async fn restore_default_settings(app: AppHandle, session: State<'_, 
         Ok(())
     })
     .await?;
-    let mut revision = session.settings.lock().expect("session lock");
-    settings_replaced(&app, &session, &mut revision, &before, &serde_json::Map::new());
+    settings_replaced(&app, &session, &before, &serde_json::Map::new());
     Ok(())
 }
 
@@ -781,8 +1164,7 @@ pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, S
         move_file(&backup, &file)
     })
     .await?;
-    let mut revision = session.settings.lock().expect("session lock");
-    settings_replaced(&app, &session, &mut revision, &before, &after);
+    settings_replaced(&app, &session, &before, &after);
     Ok(())
 }
 

@@ -154,6 +154,12 @@ interface PhotoBackdrop {
   selectionTint: number;
 }
 
+// Keep these in step with the root tokens in app.css so photo contrast needs no style read.
+export const branchBackdrop = {
+  light: { detached: "#8a8f98", windowColor: "#ffffff", brightness: 1, labelTint: .12, selectionTint: .10 },
+  dark: { detached: "#9ea3ab", windowColor: "#1e1e21", brightness: .55, labelTint: .10, selectionTint: .11 },
+} as const;
+
 /** Use one lane color for markers and the clean status in History. */
 export function branchVariables(palette: BranchPalette, look: "light" | "dark", detachedColor: string, photo?: PhotoBackdrop): Record<string, string | null> {
   const { bg, lines, plates } = palette[look];

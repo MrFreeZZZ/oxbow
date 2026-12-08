@@ -5,17 +5,17 @@ import { commandsProblem, type UserCommand } from "./userCommands";
 // it, it goes back and `failure` says why, so nothing looks saved that isn't.
 
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./api";
-import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchPaletteById, branchVariables } from "./branchPalettes";
+import { SvelteMap } from "svelte/reactivity";
+import { api, type SettingsBatchChanged } from "./api";
+import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchBackdrop, branchPaletteById, branchVariables } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
-import { NO_BRANCH_COLOR } from "./format";
 import {
   REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagSettingProblem,
   type RepositoryTabTagId, type TabTagKey, type TabTagStyle,
 } from "./repositoryTabTags";
-import { isNewer, loadedOver, SaveQueue } from "./settingSaves";
+import { isNewer, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { paletteOf, TEXT_CONTRAST, THEMES, themeById, themeVariables } from "./themes";
+import { paletteOf, PAIRED_THEME_IDS, TEXT_CONTRAST, THEMES, themeById, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
 
@@ -174,7 +174,7 @@ export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.console.lineHeight": { min: 1, max: 3 },
   "oxbow.fetch.interval": { min: 1, max: 1440, whole: true },
   "oxbow.commit.subjectGuide": { min: 0, max: 500, whole: true },
-  "oxbow.theme": { oneOf: THEMES.map((theme) => theme.id) },
+  "oxbow.theme": { oneOf: [...new Set([...THEMES.map(({ id }) => id), ...PAIRED_THEME_IDS])] },
   "oxbow.theme.variant": { oneOf: ["auto", "light", "dark"] },
   "oxbow.theme.textContrast": { ...TEXT_CONTRAST, whole: true },
   "oxbow.branchPalette": { oneOf: BRANCH_PALETTES.map((palette) => palette.id) },
@@ -229,25 +229,39 @@ export interface SaveFailure {
 }
 
 const tabTagSaveKey = (key: TabTagKey, entry: string) => JSON.stringify([key, entry]);
+const themeKey = "oxbow.theme";
+const appearanceKey = "oxbow.appearance";
+
+class PrefSlot {
+  /** undefined means absent. A null written by hand still counts as stored. */
+  stored = $state.raw<unknown>(undefined);
+  unsaved = $state.raw<unknown>(undefined);
+  latest = $derived(this.unsaved === undefined ? this.stored : this.unsaved);
+  // Publish these settings only once the backend can serve the new diff or tab mode.
+  #visible = $derived.by(() => this.key === "oxbow.diff.ignoreWhitespace" || this.key === "oxbow.windows.repositoryTabs"
+    ? this.stored : this.latest);
+  value = $derived.by(() => {
+    const value = this.#visible;
+    return value !== undefined && value !== null && !problemOf(this.key, value)
+      ? value : defaults[this.key as PrefKey];
+  });
+
+  constructor(readonly key: string) {}
+}
 
 class Prefs {
-  /** settings.json as the backend last told of it. */
-  #values = $state<Record<string, unknown>>({});
-  /** Values saved here and not written yet, the newest of each key (null: its default). They are
-   *  shown meanwhile and go back if the save fails. */
-  #unsaved = $state<Record<string, unknown>>({});
+  #slots = new SvelteMap(Object.keys(defaults).map((key) => [key, new PrefSlot(key)] as const));
   #tabTagEdits = $state<{
     [TAB_TAG_ASSIGNMENT_KEY]?: Partial<Record<string, RepositoryTabTagId | null>>;
     [TAB_TAG_STYLE_KEY]?: Partial<Record<string, TabTagStyle | null>>;
   }>({});
   /** The number of the change behind each key's value, so an older word can't undo a newer one. */
-  #revisions: Record<string, number> = {};
+  #revisions: Record<string, number> = Object.create(null);
   /** The number of the change settings.json was loaded at. */
   #loadedAt = -1;
   #saves = new SaveQueue();
-  #resetting = $state(0);
-  /** Consumers follow the value of their key, rather than every replacement of the maps. */
-  #readers = new Map<PrefKey, () => unknown>();
+  #batchSaves = $state(0);
+  #queuedCodeTheme?: { replaced: boolean };
   /** True once settings.json has been read. */
   loaded = $state(false);
   /** Why settings.json can't be read, so the defaults are in use; null when it can. */
@@ -256,31 +270,36 @@ class Prefs {
   failure = $state<SaveFailure | null>(null);
 
   constructor() {
-    $effect.root(() => {
-      for (const key of Object.keys(defaults) as PrefKey[]) {
-        const value = $derived.by(() => this.#read(key));
-        this.#readers.set(key, () => value);
-      }
-    });
     void Promise.allSettled([
       listen<{ key: string; value: unknown; revision: number }>("settings-changed", ({ payload: { key, value, revision } }) => {
-        this.#take(revision, [[key, value]]);
         // A full-file edit can also send null for a key it kept.
-        if (value === null) void this.reload();
+        this.#take(revision, { [key]: value }, value === null);
       }),
       listen<{ keys: PrefKey[]; revision: number }>("settings-group-reset", ({ payload: { keys, revision } }) => {
         this.#takeReset(keys, revision);
+      }),
+      listen<SettingsBatchChanged>("settings-batch-changed", ({ payload: { revision, changes } }) => {
+        this.#take(revision, changes);
       }),
     ]).then(() => this.reload());
   }
 
   /** Read settings.json again, e.g. after it was fixed by hand. */
-  async reload() {
+  async reload(): Promise<void> {
     try {
       const all = await api.allSettings();
       if (all.revision < this.#loadedAt) return;
-      this.#values = loadedOver(this.#values, this.#revisions, all.revision, all.values);
-      this.#loadedAt = Math.max(this.#loadedAt, all.revision);
+      // A newer change already confirmed the file was readable.
+      if (all.problem && Object.values(this.#revisions).some((revision) => revision > all.revision)) return this.reload();
+      for (const [key, slot] of this.#slots) {
+        if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) {
+          this.#putStored(key, undefined, slot);
+        }
+      }
+      for (const [key, value] of Object.entries(all.values)) {
+        if ((this.#revisions[key] ?? -1) <= all.revision) this.#putStored(key, value);
+      }
+      this.#loadedAt = all.revision;
       this.unreadable = all.problem;
     } catch (err) {
       this.unreadable = String(err);
@@ -289,26 +308,33 @@ class Prefs {
   }
 
   /** A change the backend wrote, `null` for a key put back to its default. */
-  #take(revision: number, changes: readonly (readonly [string, unknown])[]) {
-    const newer = changes.filter(([key]) => isNewer(this.#revisions, this.#loadedAt, key, revision));
-    if (!newer.length) return;
-    const values = { ...this.#values };
-    for (const [key, value] of newer) {
+  #take(revision: number, changes: Record<string, unknown>, reloadSnapshot = false) {
+    for (const key in changes) {
+      if (!Object.hasOwn(changes, key) || !isNewer(this.#revisions, this.#loadedAt, key, revision)) continue;
       this.#revisions[key] = revision;
-      if (value === null) delete values[key];
-      else values[key] = value;
+      this.#putStored(key, changes[key] === null ? undefined : changes[key]);
+      reloadSnapshot ||= this.unreadable !== null;
     }
-    this.#values = values;
-    // Written, so settings.json can be read again.
-    this.unreadable = null;
+    // A successful write can recover a broken file, but only a full read restores the other keys.
+    if (reloadSnapshot) void this.reload();
+  }
+
+  #putStored(key: string, value: unknown, slot = this.#slots.get(key)) {
+    if (value === undefined && !Object.hasOwn(defaults, key)) this.#slots.delete(key);
+    else if (slot) slot.stored = value;
+    else if (value !== undefined) {
+      const added = new PrefSlot(key);
+      added.stored = value;
+      this.#slots.set(key, added);
+    }
   }
 
   #takeReset(keys: readonly PrefKey[], revision: number) {
-    this.#take(revision, keys.map((key) => [key, null] as const));
+    this.#take(revision, Object.fromEntries(keys.map((key) => [key, null])));
   }
 
   get<K extends PrefKey>(key: K): PrefValue<K> {
-    return this.#readers.get(key)!() as PrefValue<K>;
+    return this.#slots.get(key)!.value as PrefValue<K>;
   }
 
   repositoryTabTag(canonicalPath: string): RepositoryTabTagId | null {
@@ -344,7 +370,7 @@ class Prefs {
     await this.#saves.run(tabTagSaveKey(key, entry), async (newest) => {
       try {
         const change = await api.editTabTag(key === TAB_TAG_STYLE_KEY ? "styles" : "assignments", entry, value);
-        this.#take(change.revision, [[change.key, change.value]]);
+        this.#take(change.revision, { [change.key]: change.value });
       } catch (err) {
         if (newest()) throw err;
       } finally {
@@ -357,19 +383,13 @@ class Prefs {
     }, undefined);
   }
 
-  #read<K extends PrefKey>(key: K): PrefValue<K> {
-    // Publish the whitespace mode once the backend can serve diffs for it.
-    const value = key !== "oxbow.diff.ignoreWhitespace" && key !== "oxbow.windows.repositoryTabs" && key in this.#unsaved ? this.#unsaved[key] : this.#values[key];
-    // A value settings.json can't hold, e.g. typed in by hand, counts as the default.
-    return (value !== undefined && value !== null && !problemOf(key, value) ? value : defaults[key]) as PrefValue<K>;
-  }
-
-  /** Whether settings.json holds anything, so Restore Defaults has something to do. */
   get saving(): boolean {
-    return this.#resetting > 0 || Object.keys(this.#unsaved).length > 0 || Object.values(this.#tabTagEdits).some((entries) => Object.keys(entries).length > 0);
+    if (this.#batchSaves > 0 || Object.values(this.#tabTagEdits).some((entries) => Object.keys(entries).length > 0)) return true;
+    for (const slot of this.#slots.values()) if (slot.unsaved !== undefined) return true;
+    return false;
   }
 
-  pending(key: PrefKey): boolean { return key in this.#unsaved; }
+  pending(key: PrefKey): boolean { return this.#slots.get(key)!.unsaved !== undefined; }
 
   settleWrites(): Promise<void> {
     return this.#saves.settle();
@@ -377,11 +397,13 @@ class Prefs {
 
   /** Whether the file holds the key, even if its value falls back to the default. */
   hasStored(key: PrefKey): boolean {
-    return Object.hasOwn(this.#values, key);
+    return this.#slots.get(key)?.stored !== undefined;
   }
 
+  /** Whether settings.json holds anything, so Restore Defaults has something to do. */
   get customized(): boolean {
-    return Object.values({ ...this.#values, ...this.#unsaved }).some((value) => value !== null);
+    for (const slot of this.#slots.values()) if (slot.latest !== undefined && slot.latest !== null) return true;
+    return false;
   }
 
   /** Whether the setting differs from its default. */
@@ -408,6 +430,29 @@ class Prefs {
     const image = this.set("oxbow.background.image", path);
     // Register both saves now so a group reset can't run between them.
     return this.#set("oxbow.background.source", "custom", image);
+  }
+
+  /** Show the pair once both values are on disk. */
+  setCodeTheme(themeId: string, appearance: "light" | "dark"): Promise<boolean> {
+    if (this.#queuedCodeTheme) this.#queuedCodeTheme.replaced = true;
+    const queued = { replaced: false };
+    this.#queuedCodeTheme = queued;
+    this.#batchSaves++;
+    return this.#saves.after([themeKey, appearanceKey], async () => {
+      try {
+        if (queued.replaced) return true;
+        if (this.#queuedCodeTheme === queued) this.#queuedCodeTheme = undefined;
+        const { revision, changes } = await api.setCodeTheme(themeId, appearance);
+        this.#take(revision, changes);
+        if (this.failure?.key === themeKey || this.failure?.key === appearanceKey) this.failure = null;
+        return true;
+      } catch (err) {
+        this.failure = { key: themeKey, error: String(err), retry: () => this.setCodeTheme(themeId, appearance) };
+        return false;
+      } finally {
+        this.#batchSaves--;
+      }
+    });
   }
 
   /** Save a setting for a step that reports its own result: rejects with why it wasn't saved,
@@ -440,16 +485,17 @@ class Prefs {
       if (this.failure?.key === keys[0]) this.failure = null;
       return;
     }
+    if (keys.includes(themeKey) || keys.includes(appearanceKey)) this.#queuedCodeTheme = undefined;
     const lanes: readonly string[] = keys.includes(TAB_TAG_STYLE_KEY)
       ? [...keys, ...REPOSITORY_TAB_TAGS.map(({ id }) => tabTagSaveKey(TAB_TAG_STYLE_KEY, id))]
       : keys;
-    this.#resetting++;
+    this.#batchSaves++;
     return this.#saves.after(lanes, async () => {
       try {
         this.#takeReset(keys, await api.resetSettingsGroup(keys));
         if (this.failure && keys.includes(this.failure.key)) this.failure = null;
       } finally {
-        this.#resetting--;
+        this.#batchSaves--;
       }
     });
   }
@@ -461,26 +507,25 @@ class Prefs {
 
   /** null once saved; why not, when it failed and no newer save of the key replaced it; "" when one did. */
   #save(key: PrefKey, value: unknown, after?: Promise<boolean>): Promise<string | null> {
+    // Keep a full pair on either side of an operation that replaces only part of it.
+    if (key === themeKey || key === appearanceKey) this.#queuedCodeTheme = undefined;
+    const slot = this.#slots.get(key)!;
     const stored = isDefault(key, value) ? null : value;
-    if (!after) this.#unsaved = { ...this.#unsaved, [key]: stored };
+    if (!after) slot.unsaved = stored;
     return this.#saves.run(
       key,
       async (newest) => {
         try {
           if (after) {
             if (!(await after) || !newest()) return "";
-            this.#unsaved = { ...this.#unsaved, [key]: stored };
+            slot.unsaved = stored;
           }
-          this.#take(await api.setSetting(key, stored), [[key, stored]]);
+          this.#take(await api.setSetting(key, stored), { [key]: stored });
           return null;
         } catch (err) {
           return newest() ? String(err) : "";
         } finally {
-          if (newest()) {
-            const unsaved = { ...this.#unsaved };
-            delete unsaved[key];
-            this.#unsaved = unsaved;
-          }
+          if (newest()) slot.unsaved = undefined;
         }
       },
       null,
@@ -554,17 +599,13 @@ export function followLook() {
   };
   const applyBranchPalette = () => {
     const look = currentLook();
-    const style = getComputedStyle(root);
-    const detachedColor = style.getPropertyValue(`--lane-${NO_BRANCH_COLOR}-base`).trim();
+    const backdrop = branchBackdrop[look];
     const photo = !windowPhoto.hidden && windowPhoto.opacity > 0 ? {
+      ...backdrop,
       opacity: windowPhoto.opacity,
-      windowColor: style.getPropertyValue("--win").trim(),
-      brightness: Number(style.getPropertyValue("--window-background-brightness")),
-      labelTint: Number.parseFloat(style.getPropertyValue("--tint-label")) / 100,
-      selectionTint: Number.parseFloat(style.getPropertyValue("--tint-head")) / 100,
     } : undefined;
     const palette = branchPaletteById(pick("oxbow.branchPalette"));
-    for (const [name, value] of Object.entries(branchVariables(palette, look, detachedColor, photo))) {
+    for (const [name, value] of Object.entries(branchVariables(palette, look, backdrop.detached, photo))) {
       if (value) root.style.setProperty(name, value);
       else root.style.removeProperty(name);
     }

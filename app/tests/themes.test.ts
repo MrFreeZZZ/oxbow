@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { blendHex, paletteOf, THEME_PAIRS, THEMES, themeById, themeVariables } from "../src/lib/themes.ts";
+import { blendHex, paletteOf, PAIRED_THEME_IDS, THEME_PAIRS, THEMES, themeById, themeVariables } from "../src/lib/themes.ts";
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
@@ -19,6 +19,7 @@ const expectedPairs = [
   ["gruvbox", "Gruvbox Light Medium", "Gruvbox Dark Medium"],
 ];
 assert.deepEqual(THEME_PAIRS.map(({ id, lightName, darkName }) => [id, lightName, darkName]), expectedPairs);
+assert.deepEqual(PAIRED_THEME_IDS, THEME_PAIRS.map(({ id }) => id));
 assert.deepEqual(THEMES.map(({ id }) => id), [
   "oxbow", "estuary", "github", "onedark", "dracula", "ayu", "monokai", "nightowl",
   "onemonokai", "tokyo", "purple", "andromeda",

@@ -27,6 +27,7 @@ pub(crate) struct Session {
     pub(crate) restored_startup_argument: AtomicBool,
     pub(crate) opening: tokio::sync::Mutex<()>,
     pub(crate) repo_topology: tokio::sync::RwLock<()>,
+    /// Serializes edits to settings.json and the publication of their revisions.
     pub(crate) settings_writes: tokio::sync::Mutex<()>,
     /// Diff settings, given to the repository on every call.
     pub(crate) diff: Mutex<DiffOptions>,
@@ -36,10 +37,8 @@ pub(crate) struct Session {
     pub(crate) next: AtomicUsize,
     /// Number of the last reading of the working tree handed out with a history.
     pub(crate) snapshots: AtomicU64,
-    /// Number of the last change to settings.json. Held while settings.json is read and written,
-    /// so two saves at once can't lose each other's key, and sent with every change, so each
-    /// window takes the changes in the order they were saved.
-    pub(crate) settings: Mutex<u64>,
+    /// Revision and last look shared with the windows.
+    pub(crate) settings: Mutex<crate::preferences::SettingsVersion>,
     /// Changes running in each repository, one at a time.
     pub(crate) turns: Arc<turns::Turns>,
     /// The Stop of each run going now.
