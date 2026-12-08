@@ -1,0 +1,212 @@
+import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges, type SyntaxCheckpoint } from "./browseCodeSyntax.ts";
+import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
+
+const CACHED_BLOCKS = 32;
+const READ_BLOCKS = 4;
+const READ_BUDGET_MS = 750;
+const EMPTY_BLOCK = new Uint32Array();
+
+export const syntaxBlockOf = (line: number) => Math.floor((line - 1) / SYNTAX_BLOCK_LINES);
+
+type Source = { lines: number; prefix: (lines: number) => string };
+type IndexedSource = Source & { text: string; offsets: readonly number[] };
+
+export function indexedSyntaxText(text: string): IndexedSource | undefined {
+  if (text.length > MAX_CODE_BYTES) return;
+  const offsets = [0];
+  for (let from = 0; from < text.length; ) {
+    if (offsets.length > MAX_CODE_LINES) return;
+    const newline = text.indexOf("\n", from);
+    from = newline === -1 ? text.length + 1 : newline + 1;
+    offsets.push(from);
+  }
+  return { text, offsets, lines: offsets.length - 1, prefix: (count) => text.slice(0, offsets[count]) };
+}
+
+/** Result lines already live in chunks. Assemble just the prefix the worker requests. */
+export function indexedSyntaxLines(parts: readonly (readonly string[])[]): IndexedSource | undefined {
+  const lines = parts.reduce((count, part) => count + part.length, 0);
+  if (lines > MAX_CODE_LINES) return;
+  const offsets = [0];
+  let text = "";
+  let part = 0;
+  let within = 0;
+  let oversized = false;
+  function prefix(count: number) {
+    if (count < offsets.length) return text.slice(0, offsets[count]);
+    if (oversized) return "";
+    const added = [];
+    while (offsets.length <= count) {
+      if (within === parts[part].length) {
+        part++;
+        within = 0;
+        continue;
+      }
+      const line = parts[part][within++];
+      const end = offsets[offsets.length - 1] + line.length + 1;
+      if (end > MAX_CODE_BYTES) {
+        oversized = true;
+        break;
+      }
+      added.push(line);
+      offsets.push(end);
+    }
+    if (added.length) text += added.join("\n") + "\n";
+    return oversized ? "" : text;
+  }
+  return { get text() { return text; }, offsets, lines, prefix };
+}
+
+export function lineSyntaxRanges(
+  source: IndexedSource, ranges: Uint32Array, line: number, shown: string, dedented = false,
+) {
+  if (!shown || line < 1 || line >= source.offsets.length) return EMPTY_RANGES;
+  const start = source.offsets[line - 1];
+  const end = source.offsets[line] - 1;
+  const hidden = end - start - shown.length;
+  if (hidden < 0 || (!dedented && hidden) || source.text.slice(start + hidden, end) !== shown
+    || (hidden && source.text.slice(start, start + hidden).trim())) return EMPTY_RANGES;
+  return syntaxRanges(ranges, start + hidden, end);
+}
+
+/** Multiple views can share one worker without keeping a file's offscreen token buffers. */
+export function syntaxViewport(
+  path: string, source: Source, changed: () => void,
+  { read = codeSyntaxWorker.read, delay = 0, inherit, onSettled }: {
+    read?: typeof codeSyntaxWorker.read; delay?: number; inherit?: SyntaxCheckpoint; onSettled?: () => void;
+  } = {},
+) {
+  const resume = nextSyntaxRun();
+  const cached = new Map<number, Uint32Array>();
+  const drawn = new Map<number, number>();
+  const progressByBlock = new Map<number, number>();
+  const failed = new Set<number>();
+  const limit = Math.ceil(source.lines / SYNTAX_BLOCK_LINES);
+  let wanted = new Set<number>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let active: { first: number; last: number; request: AbortController } | undefined;
+  let hasCheckpoint = false;
+  let stopped = false;
+
+  const missing = (block: number) => wanted.has(block) && !cached.has(block) && !failed.has(block);
+  const settled = () => ![...wanted].some(missing);
+  function prune() {
+    for (const block of cached.keys()) {
+      if (cached.size <= CACHED_BLOCKS) break;
+      if (!wanted.has(block)) cached.delete(block);
+    }
+  }
+
+  function schedule() {
+    if (stopped || active || timer !== undefined) return;
+    if (settled()) {
+      onSettled?.();
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = undefined;
+      delay = 0;
+      void load();
+    }, delay);
+  }
+
+  async function load() {
+    const first = [...wanted].filter(missing).sort((a, b) => a - b)[0];
+    if (first === undefined) {
+      onSettled?.();
+      return;
+    }
+    let last = first;
+    while (last < first + READ_BLOCKS - 1 && missing(last + 1)) last++;
+    const maxLine = Math.min(source.lines, (last + 1) * SYNTAX_BLOCK_LINES);
+    const text = source.prefix(maxLine);
+    if (!text || text.length > MAX_CODE_BYTES) {
+      for (let block = first; block <= last; block++) failed.add(block);
+      changed();
+      schedule();
+      return;
+    }
+    const request = new AbortController();
+    const { signal } = request;
+    active = { first, last, request };
+    let progress = -1;
+    const done = await read(path, text, ({ block, ranges }) => {
+      if (signal.aborted) return;
+      hasCheckpoint = true;
+      progress = Math.max(progress, block);
+      if (block < first || block > last) return;
+      cached.set(block, ranges);
+      changed();
+    }, { signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume, inherit });
+    active = undefined;
+    if (!signal.aborted && missing(first)) {
+      const previous = progressByBlock.get(first);
+      if (done || (previous !== undefined && progress <= previous)) {
+        failed.add(first);
+        changed();
+      } else {
+        progressByBlock.set(first, progress);
+      }
+    } else {
+      progressByBlock.delete(first);
+    }
+    prune();
+    schedule();
+  }
+
+  function show(blocks: Iterable<number>) {
+    if (stopped) return;
+    wanted = new Set([...blocks].filter((block) => block >= 0 && block < limit));
+    for (const block of progressByBlock.keys()) if (!wanted.has(block)) progressByBlock.delete(block);
+    for (const block of failed) if (!wanted.has(block)) failed.delete(block);
+    for (const block of wanted) {
+      const ranges = cached.get(block);
+      if (ranges) {
+        cached.delete(block);
+        cached.set(block, ranges);
+      }
+    }
+    if (active && ![...wanted].some((block) => block >= active!.first && block <= active!.last)) active.request.abort();
+    prune();
+    schedule();
+  }
+
+  return {
+    show,
+    settled,
+    draw(blocks: readonly number[]) {
+      if (stopped) return;
+      for (const block of blocks) drawn.set(block, (drawn.get(block) ?? 0) + 1);
+      show(drawn.keys());
+      return () => {
+        for (const block of blocks) {
+          const count = drawn.get(block);
+          if (count && count > 1) drawn.set(block, count - 1);
+          else drawn.delete(block);
+        }
+        show(drawn.keys());
+      };
+    },
+    // A block that finished without tokens replaces any old decorations with plain text.
+    ranges: (block: number) => failed.has(block) ? EMPTY_BLOCK : cached.get(block),
+    snapshot() {
+      if (cached.size === 0) return;
+      const blocks = new Map(cached);
+      return (block: number) => blocks.get(block);
+    },
+    checkpoint(through: number): SyntaxCheckpoint | undefined {
+      if (hasCheckpoint) return { id: resume, through };
+      if (inherit) return { id: inherit.id, through: Math.min(through, inherit.through) };
+    },
+    dispose() {
+      stopped = true;
+      clearTimeout(timer);
+      active?.request.abort();
+      wanted.clear();
+      drawn.clear();
+      progressByBlock.clear();
+      failed.clear();
+      cached.clear();
+    },
+  };
+}

@@ -1,5 +1,7 @@
 // Custom commands use the same rows, menus and edit sheet as Branches › Prefixes.
 import { confirm, type Request } from "./confirm.svelte";
+import { api } from "./api";
+import { shellSyntaxPath } from "./browseCodeSyntax";
 import { menuIcons, type MenuEntry } from "./Menu.svelte";
 import { prefs } from "./prefs.svelte";
 import type { Row, Section } from "./settingsRows";
@@ -7,9 +9,15 @@ import { commandsProblem, type UserCommand } from "./userCommands";
 
 const commands = () => prefs.get("oxbow.commands");
 const saved = (list: UserCommand[]) => prefs.set("oxbow.commands", list.map((c) => ({ ...c })));
+let commandSyntax: Promise<string> | undefined;
 
-function commandRequest(draft: UserCommand, adding: boolean): Request {
-  const again = (change: Partial<UserCommand>) => commandRequest({ ...draft, ...change }, adding);
+async function openCommand(draft: UserCommand, adding: boolean) {
+  commandSyntax ??= api.userCommandShell().then(shellSyntaxPath, () => "");
+  return confirm.run(commandRequest(draft, adding, await commandSyntax));
+}
+
+function commandRequest(draft: UserCommand, adding: boolean, codePath: string): Request {
+  const again = (change: Partial<UserCommand>) => commandRequest({ ...draft, ...change }, adding, codePath);
   const item = { ...draft, name: draft.name.trim(), repository: draft.repository.trim() };
   const invalid = !item.name ? "Type a name" : !item.script.trim() ? "Type a script" : commandsProblem([item]);
   return {
@@ -21,7 +29,7 @@ function commandRequest(draft: UserCommand, adding: boolean): Request {
     invalid,
     fields: [
       { label: "Name", text: { value: draft.name, placeholder: "Run tests", focus: true, edit: (name) => again({ name }) } },
-      { label: "Script", text: { value: draft.script, placeholder: "cargo test", multiline: true, edit: (script) => again({ script }) }, note: 'Quote context variables: "$OXBOW_REPOSITORY", "$OXBOW_BRANCH", "$OXBOW_COMMIT".' },
+      { label: "Script", text: { value: draft.script, placeholder: "cargo test", multiline: true, codePath, edit: (script) => again({ script }) }, note: 'Quote context variables: "$OXBOW_REPOSITORY", "$OXBOW_BRANCH", "$OXBOW_COMMIT".' },
       { label: "Repository", text: { value: draft.repository, placeholder: "All repositories", edit: (repository) => again({ repository }) }, note: "Leave empty for all repositories, or enter the exact repository root path." },
     ],
     note: "Runs in the repository root without checkout. Restricted mode blocks commands. Script changes have no Oxbow Undo.",
@@ -55,7 +63,7 @@ function commandRows(): Row[] {
       id: `command:${c.id}`,
       label: c.name,
       sub: [c.script.replace(/\s+/g, " "), c.repository || "All repositories"].join(" · "),
-      control: { type: "button", label: "Edit…", run: () => confirm.run(commandRequest({ ...c }, false)) },
+      control: { type: "button", label: "Edit…", run: () => openCommand({ ...c }, false) },
       more: () => {
         const entries: MenuEntry[] = [];
         if (i > 0) entries.push({ kind: "item", label: "Move Up", icon: menuIcons.up, run: () => saved(moved(commands(), i, -1)) });
@@ -69,7 +77,7 @@ function commandRows(): Row[] {
       id: "command:add",
       label: list.length ? "Add a command" : "No commands",
       sub: list.length ? undefined : "Keep your own test, build and other scripts here",
-      control: { type: "button", label: "Add…", run: () => confirm.run(commandRequest({ id: crypto.randomUUID(), name: "", script: "", repository: "" }, true)) },
+      control: { type: "button", label: "Add…", run: () => openCommand({ id: crypto.randomUUID(), name: "", script: "", repository: "" }, true) },
     },
   ];
 }

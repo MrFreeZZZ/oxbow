@@ -86,8 +86,8 @@ pub use lfs::{LfsChange, LfsPattern, LfsPointer, LfsStatus};
 pub use localhistory::{LocalHistory, LocalHistoryProblem, LocalVersion};
 pub use notkept::{NotKept, PushedCommit, SizedFile};
 pub use operation::{
-    Chunk, ConflictFile, ConflictSide, MergeMethod, MergePreview, MergeTool, Operation, OperationKind, Pick, Renamed,
-    Resolution,
+    Chunk, ConflictFile, ConflictSide, ConflictSource, MergeMethod, MergePreview, MergeTool, Operation, OperationKind,
+    Pick, Renamed, Resolution,
 };
 pub use oplog::{HeadState, OpEntry, RefMove, SnapshotComparison, StashMove, StashRecord, Trees};
 pub use patches::{PatchFile, PatchPreview};

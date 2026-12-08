@@ -6,8 +6,8 @@
   import { EditorState, StateField, Transaction } from "@codemirror/state";
   import { Decoration, EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
   import { useRepoScope } from "./repoScope";
-  import { codeEditorTheme } from "./codeEditorTheme";
-  import { check, lineOf, segments } from "./jsonCheck";
+  import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
+  import { check, lineOf } from "./jsonCheck";
   import { keys } from "./keys";
   import { knownSetting, prefs, problemOf } from "./prefs.svelte";
   import { load } from "./settingsModel.svelte";
@@ -19,6 +19,7 @@
   let saving = $state(false);
   let host: HTMLDivElement;
   let view: EditorView | undefined;
+  let synced = "";
   let caret = $state(0);
   let checked = $state.raw(check(untrack(() => text), knownSetting, problemOf));
   const dirty = $derived(text !== baseline.text);
@@ -26,17 +27,11 @@
   const described = $derived(checked.problems.find((p) => p.from <= caret && caret <= p.to) ?? errors[0] ?? checked.problems[0] ?? null);
 
   function analyze(state: EditorState) {
-    const source = state.doc.toString();
-    const result = check(source, knownSetting, problemOf);
-    let offset = 0;
-    const marks = segments(source, result).flatMap((piece) => {
-      const from = offset;
-      offset += piece.text.length;
-      const level = piece.problem === null ? "" : result.problems[piece.problem].level;
-      if (!level && piece.kind === "space") return [];
-      return [Decoration.mark({ class: `t-${piece.kind} ${level}` }).range(from, offset)];
-    });
-    return { result, marks: Decoration.set(marks) };
+    const text = state.doc.toString();
+    const result = check(text, knownSetting, problemOf);
+    const marks = result.problems.filter(({ from, to }) => from < to)
+      .map(({ from, to, level }) => Decoration.mark({ class: level }).range(from, to));
+    return { text, result, marks: Decoration.set(marks, true) };
   }
 
   const analysis = StateField.define({
@@ -50,12 +45,6 @@
     ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "transparent" },
     "&.cm-focused .cm-activeLine, &.cm-focused .cm-activeLineGutter": { backgroundColor: "var(--hover-wash)", color: "var(--text)" },
     ".cm-foldPlaceholder": { backgroundColor: "var(--field)", border: "none", color: "var(--text2)" },
-    ".t-key": { color: "var(--syn-type, var(--code-fg))" },
-    ".t-str": { color: "var(--syn-str, var(--code-fg))" },
-    ".t-num": { color: "var(--syn-num, var(--code-fg))" },
-    ".t-lit": { color: "var(--syn-kw, var(--code-fg))" },
-    ".t-com": { color: "var(--syn-com, var(--code-fg))" },
-    ".t-punct": { opacity: "0.75" },
     ".error, .warn": { textDecoration: "underline wavy", textDecorationThickness: "1px", textUnderlineOffset: "3px", textDecorationSkipInk: "none" },
     ".error": { textDecorationColor: "var(--danger)" },
     ".warn": { textDecorationColor: "var(--orange)" },
@@ -70,6 +59,7 @@
   });
 
   onMount(() => {
+    synced = text;
     const editor = new EditorView({
       parent: host,
       doc: text,
@@ -105,12 +95,14 @@
         EditorView.updateListener.of((update) => {
           caret = update.state.selection.main.head;
           if (!update.docChanged) return;
-          checked = update.state.field(analysis).result;
-          text = update.state.doc.toString();
+          const analyzed = update.state.field(analysis);
+          checked = analyzed.result;
+          text = synced = analyzed.text;
           error = null;
         }),
         analysis,
         codeEditorTheme,
+        codeEditorSyntax("settings.json"),
         theme,
       ],
     });
@@ -120,10 +112,14 @@
 
   $effect(() => {
     const next = text;
+    if (next === synced) return;
     untrack(() => {
-      if (!view || next === view.state.doc.toString()) return;
+      if (!view) return;
+      synced = next;
+      const doc = view.state.toText(next);
+      if (doc.eq(view.state.doc)) return;
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: next },
+        changes: { from: 0, to: view.state.doc.length, insert: doc },
         annotations: Transaction.addToHistory.of(false),
       });
     });

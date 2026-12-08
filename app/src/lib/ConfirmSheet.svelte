@@ -9,6 +9,7 @@
   import MergePreview from "./MergePreview.svelte";
   import WhyNote from "./WhyNote.svelte";
   import PrefixField from "./PrefixField.svelte";
+  import ScriptEditor from "./ScriptEditor.svelte";
   import { splitPrefix, type BranchPrefix } from "./branchPrefixes";
   import { clampToastCenter } from "./notifications";
   import { prefs } from "./prefs.svelte";
@@ -300,7 +301,9 @@
       !(event.target instanceof HTMLButtonElement) &&
       !colorInput &&
       // Return makes a new line in a message; ⌘Return runs the action.
-      !(event.target instanceof HTMLTextAreaElement && !event.metaKey && !event.ctrlKey)
+      !(!event.metaKey && !event.ctrlKey && (
+        event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.closest(".script-editor"))
+      ))
     ) {
       event.preventDefault();
       confirm.go();
@@ -418,6 +421,9 @@
                       oninput={(event) => confirm.change(color.edit(event.currentTarget.value))}
                     />
                   </div>
+                {:else if field.text && field.text.codePath !== undefined}
+                  {@const text = field.text}
+                  <ScriptEditor path={field.text.codePath} value={text.value} label={field.label} placeholder={text.placeholder} onedit={(value) => confirm.edit(text.edit(value))} />
                 {:else if field.text?.multiline}
                   {@const text = field.text}
                   <textarea

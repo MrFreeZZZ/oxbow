@@ -564,11 +564,7 @@ impl Repo {
                 "stage the reviewed result of {path}; unchanged working text is not rewritten"
             ))],
             Action::ResolveWorking { path, stages } => {
-                let file = self.conflict_file(path)?;
-                if file.stages != *stages {
-                    return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
-                }
-                if file.link {
+                if self.verify_conflict(path, Some(stages))? {
                     return Err(Error::Git("resolve symbolic links and submodules by taking a side".into()));
                 }
                 vec![GitCommand::new(["add", "--", &literal(path)]).comment("stage the reviewed working file or its deletion without rewriting it")]

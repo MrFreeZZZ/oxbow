@@ -9,6 +9,13 @@ use oxbow_core::{Error, console, user_commands::UserCommand};
 use tauri::{AppHandle, State};
 
 #[tauri::command]
+pub(crate) fn user_command_shell() -> String {
+    std::path::Path::new(&oxbow_core::checks::command_shell())
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().to_lowercase())
+}
+
+#[tauri::command]
 pub(crate) async fn run_user_command(
     app: AppHandle,
     window: RepoRequest,

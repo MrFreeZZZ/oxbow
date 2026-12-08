@@ -84,10 +84,7 @@ impl Repo {
             self.plan(action)?;
         }
         if let Action::Resolve { path, stages, .. } = action {
-            let file = self.conflict_file(path)?;
-            if stages.as_ref().is_some_and(|expected| expected != &file.stages) {
-                return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
-            }
+            self.verify_conflict(path, stages.as_deref())?;
         }
         if matches!(action, Action::Commit { empty: true, .. }) {
             self.check_empty_commit_state(&self.plan(action)?.commands[0])?;

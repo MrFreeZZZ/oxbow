@@ -41,6 +41,7 @@ import type {
   RemoteInfo,
   CommitCheck,
   ConflictFile,
+  ConflictSource,
   MergeTool,
   DeletionCheck,
   FileAt,
@@ -331,6 +332,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
    *  have, or the newest `count` up to `to`. */
   patchRange: (to: string, since: string | null, count: number) => invoke<CommitBrief[]>("patch_range", { to, since, count }),
   conflictFile: (path: string) => invoke<ConflictFile>("conflict_file", { path }),
+  conflictSyntax: (path: string, stages: string, wanted: [boolean, boolean, boolean]) =>
+    invoke<(ConflictSource | null)[]>("conflict_syntax", { path, stages, wanted }),
   mergeTool: () => invoke<MergeTool | null>("merge_tool"),
   /** Waits until the tool quits; true when git staged the file. */
   openMergeTool: (path: string, stages: string) => invoke<boolean>("open_merge_tool", { path, stages }),
@@ -374,6 +377,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   stopAction: () => invoke<void>("stop_action"),
   getSetting: <T>(key: string) => invoke<T | null>("get_setting", { key }),
   allSettings: () => invoke<AllSettings>("all_settings"),
+  userCommandShell: () => invoke<string>("user_command_shell"),
   openSettings: (section?: SettingsTarget) => invoke<void>("open_settings", { section }),
   /** The key of the app menu's Settings…, "CmdOrCtrl+,", or null for none (macOS). */
   setSettingsKey: (accelerator: string | null) => invoke<void>("set_settings_key", { accelerator }),

@@ -900,6 +900,27 @@ fn choices_made_for_other_versions_are_refused() {
 }
 
 #[test]
+fn conflict_syntax_loads_only_requested_stages_and_rejects_stale_requests() {
+    let fx = diverged();
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
+    let file = repo.conflict_file("a.txt").unwrap();
+    let [base, ours, theirs] = repo
+        .conflict_syntax("a.txt", &file.stages, [false, true, true])
+        .unwrap();
+    assert!(base.is_none());
+    assert_eq!(ours.unwrap().lines, [1, 2, 3]);
+    assert_eq!(theirs.unwrap().text, "one\nTWO on feature\nthree\n");
+    let [base, ours, theirs] = repo
+        .conflict_syntax("a.txt", &file.stages, [true, false, false])
+        .unwrap();
+    assert_eq!(base.unwrap().text, "one\ntwo\nthree\n");
+    assert!(ours.is_none() && theirs.is_none());
+    fx.write("a.txt", "external edit\n");
+    assert!(repo.conflict_syntax("a.txt", &file.stages, [true; 3]).is_err());
+}
+
+#[test]
 fn decisions_and_drafts_go_stale_when_only_the_working_file_changes() {
     for text in [None, Some("Oxbow draft\n".to_owned())] {
         let fx = diverged();

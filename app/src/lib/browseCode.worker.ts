@@ -4,11 +4,14 @@ import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
 import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxRequest } from "./browseCodeSyntax.ts";
 
 const grammars = {
+  bat: () => import("@shikijs/langs/bat"),
   c: () => import("@shikijs/langs/c"),
+  codeowners: () => import("@shikijs/langs/codeowners"),
   cpp: () => import("@shikijs/langs/cpp"),
   csharp: () => import("@shikijs/langs/csharp"),
   css: () => import("@shikijs/langs/css"),
   dockerfile: () => import("@shikijs/langs/dockerfile"),
+  fish: () => import("@shikijs/langs/fish"),
   go: () => import("@shikijs/langs/go"),
   html: () => import("@shikijs/langs/html"),
   ini: () => import("@shikijs/langs/ini"),
@@ -21,6 +24,7 @@ const grammars = {
   less: () => import("@shikijs/langs/less"),
   makefile: () => import("@shikijs/langs/makefile"),
   markdown: () => import("@shikijs/langs/markdown"),
+  nushell: () => import("@shikijs/langs/nushell"),
   objectivec: () => import("@shikijs/langs/objective-c"),
   objectivecpp: () => import("@shikijs/langs/objective-cpp"),
   php: () => import("@shikijs/langs/php"),
@@ -119,7 +123,7 @@ async function drain() {
   releasePositionsLater();
 }
 
-async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume }: SyntaxJob, language: Language) {
+async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume, inherit }: SyntaxJob, language: Language) {
   const { shiki, roles } = await engine;
   if (id !== latest || !text) return;
   let grammar = loaded.get(language);
@@ -132,7 +136,9 @@ async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume }
     loaded.set(language, grammar);
   }
 
-  const saved = resume === undefined ? [] : positions.get(resume) ?? [];
+  const saved = resume === undefined ? [] : positions.get(resume)
+    ?? (inherit ? positions.get(inherit.id)?.filter((entry) => entry.block <= inherit.through) : undefined)
+    ?? [];
   let position: Position | undefined;
   for (const boundary of saved) {
     if (boundary.block > fromBlock || boundary.line > maxLine) break;
@@ -172,15 +178,14 @@ async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume }
       offset = end + 1;
       line++;
     }
-    // Keep only recent block boundaries. After worker eviction a read rebuilds its grammar state.
+    // Keep recent boundaries across the viewport, including the start of most edits there.
     if (resume !== undefined && line % SYNTAX_BLOCK_LINES === 0) {
       const boundary = { block: block + 1, line, offset, state };
       if (!saved.some((entry) => entry.block === boundary.block)) {
-        // Keep the latest two checkpoints in the current pass, including skipped blocks.
         const ahead = saved.findIndex((entry) => entry.block > boundary.block);
         if (ahead !== -1) saved.splice(ahead);
         saved.push(boundary);
-        if (saved.length > 2) saved.shift();
+        if (saved.length > 8) saved.shift();
       }
     }
     const now = performance.now();

@@ -1,9 +1,8 @@
-import { EMPTY_RANGES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges, type CodeRange } from "./browseCodeSyntax.ts";
+import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges, type CodeRange } from "./browseCodeSyntax.ts";
 import { lineText } from "./diffRows.ts";
 import type { DiffLine, FileDiff } from "./types.ts";
 
-export const MAX_CODE_BYTES = 8 * 1024 * 1024;
-export { EMPTY_RANGES, MAX_CODE_LINES } from "./browseCodeSyntax.ts";
+export { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES } from "./browseCodeSyntax.ts";
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export type CodeSide = "left" | "right";

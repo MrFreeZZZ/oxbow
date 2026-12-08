@@ -69,22 +69,30 @@ pub(crate) fn runs(value: &str) -> bool {
     parse_value(value).is_some_and(|check| check.on)
 }
 
-/// The command that runs `command` the way a terminal would: in the user's login shell, so
-/// tools that shell finds (npm, ruff, cargo) are found here too, though an app started from the
-/// Dock gets a short `PATH`.
-pub(crate) fn shell_command(command: &str) -> GitCommand {
+/// The same shell for execution and for choosing how to highlight a custom script.
+pub fn command_shell() -> String {
     #[cfg(windows)]
-    let run = GitCommand::new(["/C", command]).program("cmd");
+    {
+        "cmd".to_owned()
+    }
     #[cfg(not(windows))]
-    let run = {
-        let shell = std::env::var("SHELL")
+    {
+        std::env::var("SHELL")
             .ok()
             .filter(|s| std::path::Path::new(s).is_absolute() && std::path::Path::new(s).is_file())
-            .unwrap_or_else(|| "/bin/sh".to_owned());
-        GitCommand::new(["-l", "-c", command]).program(shell)
+            .unwrap_or_else(|| "/bin/sh".to_owned())
+    }
+}
+
+/// Run in the login shell so tools on its PATH are available when the app started from the Dock.
+pub(crate) fn shell_command(command: &str) -> GitCommand {
+    let args = if cfg!(windows) {
+        vec!["/C", command]
+    } else {
+        vec!["-l", "-c", command]
     };
     // A test run can be quiet for a long while; Stop ends it.
-    run.waits_for_user()
+    GitCommand::new(args).program(command_shell()).waits_for_user()
 }
 
 impl Repo {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { linesOf } from "../src/lib/browseTree.ts";
-import { SYNTAX_BLOCK_LINES, syntaxRoles, type SyntaxBlock, type SyntaxMessage, type SyntaxRequest } from "../src/lib/browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, syntaxRoles, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun } from "../src/lib/diffSyntax.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 
@@ -33,11 +33,11 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     },
   };
   const global = Object.assign(globalThis, { self: worker });
-  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number) => {
+  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number, inherit?: SyntaxCheckpoint) => {
     const received: SyntaxBlock[] = [];
     blocks.set(id, received);
     const complete = new Promise<void>((resolve) => done.set(id, resolve));
-    worker.onmessage({ data: { id, path, text, maxLine, fromBlock, resume } });
+    worker.onmessage({ data: { id, path, text, maxLine, fromBlock, resume, inherit } });
     return { received, complete };
   };
 
@@ -89,12 +89,21 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
       [1, [first.length + 1, first.length + 1 + lastLine.length, comment]],
     ]);
     assert.equal(turns, beforeResume);
+    const changed = start(11, "example.ts", first + '\nnew comment\n', SYNTAX_BLOCK_LINES + 1, 1, 101, { id: 100, through: 1 });
+    await changed.complete;
+    assert.deepEqual([...changed.received[0].ranges], [first.length + 1, first.length + 12, comment]);
+    assert.equal(turns, beforeResume);
+    const outside = start(12, "example.ts", first.replace("/*", "//") + '\nconst n = 1;\n', SYNTAX_BLOCK_LINES + 1, 1, 102, { id: 101, through: 0 });
+    await outside.complete;
+    assert.equal(outside.received.at(-1)?.ranges[2], syntaxRoles.indexOf("kw"));
+    assert.ok(turns > beforeResume);
+    const beforeIdle = turns;
     assert.equal(idleTasks.size, 1);
     idleTasks.get(idleId)!();
     const afterIdle = start(18, "example.ts", lines.join("\n"), SYNTAX_BLOCK_LINES + 1, 1, 100);
     await afterIdle.complete;
     assert.deepEqual(afterIdle.received.map(({ ranges }) => [...ranges]), [[first.length + 1, first.length + 1 + lastLine.length, comment]]);
-    assert.equal(turns, beforeResume + 1);
+    assert.equal(turns, beforeIdle + 1);
     const plainBlock = start(11, "example.ts", " ".repeat(2000));
     await plainBlock.complete;
     assert.deepEqual([...plainBlock.received[0].ranges], []);

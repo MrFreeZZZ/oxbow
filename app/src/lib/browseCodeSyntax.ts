@@ -1,8 +1,10 @@
 export const SYNTAX_BLOCK_LINES = 256;
 export const MAX_CODE_LINES = 100_000;
+export const MAX_CODE_BYTES = 8 * 1024 * 1024;
 export const syntaxRoles = ["kw", "str", "type", "fn", "num", "com"] as const;
 
-export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number };
+export type SyntaxCheckpoint = { id: number; through: number };
+export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint };
 export type SyntaxRequest = SyntaxJob | { id: number; cancel: true };
 /** Absolute from, to and role index for each colored run in the block. */
 export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array };
@@ -12,7 +14,7 @@ export type SyntaxRole = typeof syntaxRoles[number];
 export type CodeRange = { from: number; to: number; role: SyntaxRole };
 
 const extensions = {
-  sh: "shellscript", bash: "shellscript", zsh: "shellscript",
+  sh: "shellscript", bash: "shellscript", zsh: "shellscript", bat: "bat", cmd: "bat", fish: "fish", nu: "nushell",
   c: "c", h: "c", cc: "cpp", cpp: "cpp", cxx: "cpp", hpp: "cpp", hh: "cpp", cs: "csharp",
   css: "css", scss: "scss", less: "less", go: "go", toml: "toml", ini: "ini", cfg: "ini", conf: "ini",
   java: "java", kt: "kotlin", kts: "kotlin",
@@ -25,6 +27,7 @@ const extensions = {
 } as const;
 const filenames = {
   dockerfile: "dockerfile", makefile: "makefile", gnumakefile: "makefile", gemfile: "ruby", rakefile: "ruby",
+  codeowners: "codeowners", ".editorconfig": "ini", ".gitmodules": "ini", ".lfsconfig": "ini",
 } as const;
 
 type Language = typeof extensions[keyof typeof extensions] | typeof filenames[keyof typeof filenames];
@@ -37,11 +40,21 @@ export function syntaxLanguage(path: string): Language | undefined {
   if (dot > 0 && Object.hasOwn(extensions, ext)) return extensions[ext as keyof typeof extensions];
 }
 
+export function shellSyntaxPath(shell: string): string {
+  switch (shell) {
+    case "sh": case "bash": case "zsh": case "dash": case "ash": case "ksh": return "script.sh";
+    case "cmd": case "cmd.exe": return "script.bat";
+    case "fish": return "script.fish";
+    case "nu": return "script.nu";
+    default: return "";
+  }
+}
+
 export const EMPTY_RANGES: readonly CodeRange[] = [];
 let lastRun = 0;
 export const nextSyntaxRun = () => ++lastRun;
 
-export function syntaxRanges(ranges: Uint32Array, start: number, end: number): readonly CodeRange[] {
+export function firstSyntaxRange(ranges: Uint32Array, start: number): number {
   let left = 0;
   let right = ranges.length / 3;
   while (left < right) {
@@ -49,8 +62,12 @@ export function syntaxRanges(ranges: Uint32Array, start: number, end: number): r
     if (ranges[mid * 3 + 1] <= start) left = mid + 1;
     else right = mid;
   }
+  return left * 3;
+}
+
+export function syntaxRanges(ranges: Uint32Array, start: number, end: number): readonly CodeRange[] {
   const out: CodeRange[] = [];
-  for (let i = left * 3; i < ranges.length && ranges[i] < end; i += 3) {
+  for (let i = firstSyntaxRange(ranges, start); i < ranges.length && ranges[i] < end; i += 3) {
     out.push({ from: Math.max(start, ranges[i]) - start, to: Math.min(end, ranges[i + 1]) - start, role: syntaxRoles[ranges[i + 2]] });
   }
   return out.length ? out : EMPTY_RANGES;

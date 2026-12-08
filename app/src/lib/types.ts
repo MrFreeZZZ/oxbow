@@ -1043,6 +1043,11 @@ export interface ConflictFile {
   worktree?: string | null;
 }
 
+export interface ConflictSource {
+  text: string;
+  lines: number[];
+}
+
 /** The merge tool git opens, from merge.guitool or merge.tool. */
 export interface MergeTool {
   name: string;

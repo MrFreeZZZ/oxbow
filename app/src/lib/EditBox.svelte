@@ -5,10 +5,13 @@
 
   import { onMount, untrack } from "svelte";
   import { Compartment, EditorState, RangeSetBuilder, StateEffect } from "@codemirror/state";
-  import { Decoration, EditorView, ViewPlugin, keymap, lineNumbers, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+  import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, lineNumbers, type DecorationSet, type ViewUpdate } from "@codemirror/view";
   import { defaultKeymap, history, historyKeymap, insertTab } from "@codemirror/commands";
+  import { codeEditorSyntax, codeEditorTheme, type SyntaxText } from "./codeEditorTheme";
 
   let {
+    path,
+    syntaxText,
     value,
     first = 1,
     tintOf = () => undefined,
@@ -16,6 +19,8 @@
     focus = false,
     onedit,
   }: {
+    path: string;
+    syntaxText?: SyntaxText;
     /** The starting text; what is typed then goes to `onedit`. */
     value: string;
     /** The number of the first line. */
@@ -85,17 +90,12 @@
   );
 
   const theme = EditorView.theme({
-    "&": { backgroundColor: "transparent", color: "var(--code)", fontSize: "inherit" },
-    "&.cm-focused": { outline: "none" },
-    ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflow: "visible" },
-    ".cm-content": { padding: "0", caretColor: "var(--text)", fontFamily: "inherit" },
+    "&": { height: "auto" },
+    ".cm-scroller": { overflow: "visible" },
+    ".cm-content": { padding: "0" },
     ".cm-line": { padding: "0 8px 0 0" },
-    ".cm-cursor": { borderLeftColor: "var(--text)" },
-    ".cm-gutters": { backgroundColor: "transparent", border: "none", color: "var(--text2)" },
+    ".cm-gutters": { backgroundColor: "transparent" },
     ".cm-lineNumbers .cm-gutterElement": { minWidth: "var(--gutter, 36px)", padding: "0 10px 0 0", boxSizing: "border-box", textAlign: "right", opacity: "0.7" },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-      backgroundColor: "color-mix(in srgb, var(--accent) 24%, transparent)",
-    },
   });
 
   onMount(() => {
@@ -105,8 +105,11 @@
       state: EditorState.create({
         doc: value,
         extensions: [
+          codeEditorTheme,
+          codeEditorSyntax(path, syntaxText),
           numbers.of(numbered(untrack(() => first))),
           history(),
+          drawSelection(),
           EditorState.tabSize.of(tab),
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),

@@ -1,9 +1,9 @@
-import { syntaxLanguage, type SyntaxBlock, type SyntaxMessage, type SyntaxRequest } from "./browseCodeSyntax.ts";
+import { syntaxLanguage, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "./browseCodeSyntax.ts";
 
 const WATCHDOG_MS = 3_000;
 const MAX_LANGUAGES = 8;
 
-type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; fromBlock?: number; resume?: number };
+type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint };
 type ActiveRead = { id: number; finish: (done: boolean) => void; accept: (block: SyntaxBlock) => void };
 
 export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
@@ -70,7 +70,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
 
   return {
     read(path: string, text: string, onBlock: (block: SyntaxBlock) => boolean | void, options: ReadOptions) {
-      const { signal, budgetMs, maxLine, fromBlock, resume } = options;
+      const { signal, budgetMs, maxLine, fromBlock, resume, inherit } = options;
       const language = syntaxLanguage(path);
       if (signal.aborted || !text || !language) return Promise.resolve(false);
       return new Promise<boolean>((resolve) => {
@@ -119,7 +119,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
             languages.add(language);
             if (budgetMs !== undefined) deadline = setTimeout(stop, budgetMs);
             watchProgress();
-            worker.postMessage({ id, path, text, maxLine, fromBlock, resume } satisfies SyntaxRequest);
+            worker.postMessage({ id, path, text, maxLine, fromBlock, resume, inherit } satisfies SyntaxRequest);
           } catch {
             failed();
           }

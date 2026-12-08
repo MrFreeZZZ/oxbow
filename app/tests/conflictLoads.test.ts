@@ -20,7 +20,7 @@ function loader(state = takeDraft(null, "merge", ["a.txt"])) {
     let {choices, texts, stages, results, old} = state;
     let openTicket = 0, current = null, file = null, error = null;
     let at = -1, reach = null, leaving = false, fresh = null, comparing = false, draftAt = 1000;
-    const textBox = null, writeResult = () => {};
+    const flushEditors = () => {}, writeResult = () => {}, inlineBoxes = [];
     ${js}
     return { open, get current() { return current; }, get file() { return file; }, get error() { return error; },
       get state() { return {...state, choices, texts, stages, results, old}; } };

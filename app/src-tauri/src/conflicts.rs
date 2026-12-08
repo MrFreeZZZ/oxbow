@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use oxbow_core::console;
-use oxbow_core::{ConflictFile, MergeTool, Repo};
+use oxbow_core::{ConflictFile, ConflictSource, MergeTool, Repo};
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
@@ -21,6 +21,21 @@ pub(crate) async fn conflict_file(
 ) -> CommandResult<ConflictFile> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Read a conflict", move || repo.conflict_file(&path)).await
+}
+
+#[tauri::command]
+pub(crate) async fn conflict_syntax(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    path: String,
+    stages: String,
+    wanted: [bool; 3],
+) -> CommandResult<[Option<ConflictSource>; 3]> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Read conflict syntax sources", move || {
+        repo.conflict_syntax(&path, &stages, wanted)
+    })
+    .await
 }
 
 /// The merge tool git is set to open, for the Conflicts screen's button.
