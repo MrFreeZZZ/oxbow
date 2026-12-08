@@ -8,18 +8,21 @@
   import { seriesHighlight } from "./seriesHighlight";
   import { observeNear, scrollerOf } from "./Lazy.svelte";
   import { splitPath } from "./format";
-  import { diffColors, diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { diffColors } from "./diffColors.svelte";
   import { syntaxThemeKey } from "./diffSyntaxThemes";
   import { diffInk, diffInkRow } from "./diffInk.svelte";
-  import type { DiffTone } from "./diffAppearance";
+  import { wholeDiffTone, type DiffTone } from "./diffAppearance";
+  import { wholeChangeLines } from "./diffRows";
   import { useRepoScope } from "./repoScope";
-  import { paintWithSyntax, type Piece } from "./syntax";
+  import { paintWithSyntax, wordRuns, type Piece } from "./syntax";
   import { reactiveSlot } from "./syntaxSlot.svelte";
   import type { InterLine, InterSection } from "./types";
 
   const scope = useRepoScope();
   const inkTable = diffInk(diffColors, diffSyntaxTheme);
   const selectedTheme = $derived(syntaxThemeKey(diffSyntaxTheme()));
+  const wordHighlight = $derived(prefs.get("oxbow.diff.wordHighlight"));
   type SeriesRanges = ReturnType<typeof seriesHighlight>["ranges"];
 
   let {
@@ -39,7 +42,11 @@
     const paths = seriesSyntaxPaths(section);
     const old = section.kind === "file" && hasSyntax(paths.old);
     const next = section.kind === "file" && hasSyntax(paths.new);
-    return { section, paths, old, new: next, theme: selectedTheme, syntax: old || next ? reactiveSlot<SeriesRanges>() : undefined };
+    const whole = section.kind === "file" ? {
+      old: wholeChangeLines(section.lines.filter(line => line.outer !== "new"), line => line.inner),
+      new: wholeChangeLines(section.lines.filter(line => line.outer !== "old"), line => line.inner),
+    } : undefined;
+    return { section, paths, whole, old, new: next, theme: selectedTheme, syntax: old || next ? reactiveSlot<SeriesRanges>() : undefined };
   }));
   const same = $derived(sameFiles(sections));
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
@@ -48,16 +55,6 @@
     if (!left || !right || left === right || left.outer === "both") return [null, null];
     const [old, next] = wordDiff(left.text, right.text);
     return [old.some((w) => w.changed) ? old : null, next.some((w) => w.changed) ? next : null];
-  }
-
-  function groups(pieces: Piece[]) {
-    const runs: { word: boolean; parts: Piece[] }[] = [];
-    for (const piece of pieces) {
-      const current = runs.at(-1);
-      if (current?.word === piece.changed) current.parts.push(piece);
-      else runs.push({ word: piece.changed, parts: [piece] });
-    }
-    return runs;
   }
 
   const title = (s: InterSection) => (s.kind === "message" ? "Message" : s.kind === "metadata" ? "Author" : s.title);
@@ -114,13 +111,14 @@
 {/snippet}
 
 {#snippet half(line: InterLine | null, words: WordPiece[] | null, prose: boolean, card: Card, side: "old" | "new")}
-  {@const tone = line?.inner === "added" || line?.inner === "removed" ? line.inner : line?.outer !== "both" ? "series" : "context"}
+  {@const tone = line?.inner === "added" || line?.inner === "removed"
+    ? wholeDiffTone(line.inner, wordHighlight && (card.whole?.[side].has(line) ?? false)) : line?.outer !== "both" ? "series" : "context"}
   {@const code = !!line && !prose && line.inner !== "hunk" && line.inner !== "text"}
-  <div class="half {line ? `k-${line.inner}` : 'empty'}" class:differs={line && line.outer !== "both"} class:prose>
+  <div class="half {line ? `k-${line.inner}` : 'empty'} {code ? diffInkRow(tone) : ''}" class:differs={line && line.outer !== "both"} class:prose>
     {#if line}
       {@const ranges = card.theme === selectedTheme && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
         ? card.syntax?.value?.(line, side) ?? EMPTY_RANGES : EMPTY_RANGES}
-      <span class="text {code ? diffInkRow(tone) : ''}" class:diff-ink={code}>{#if words}{#each groups(paintWithSyntax(line.text, words, ranges, null, false)) as group, i (i)}{#if group.word}<span class="word">{@render ink(group.parts, tone, prose)}</span>{:else}{@render ink(group.parts, tone, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), tone, prose)}{:else}{line.text || " "}{/if}</span>
+      <span class="text" class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, tone, prose)}</span>{:else}{@render ink(run.parts, tone, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), tone, prose)}{:else}{line.text || " "}{/if}</span>
     {/if}
   </div>
 {/snippet}
@@ -267,6 +265,7 @@
     column-gap: 4px;
   }
   .half {
+    --diff-band: color-mix(in srgb, var(--accent) 22%, transparent);
     position: relative;
     padding: 0 10px 0 12px;
     min-width: 0;
@@ -277,10 +276,12 @@
     overflow-wrap: anywhere;
   }
   .half.k-added {
-    background: var(--diff-add, var(--add));
+    --diff-band: var(--diff-add-word, var(--add-word));
+    background: var(--whole-diff-layer, none) var(--diff-add, var(--add));
   }
   .half.k-removed {
-    background: var(--diff-del, var(--del));
+    --diff-band: var(--diff-del-word, var(--del-word));
+    background: var(--whole-diff-layer, none) var(--diff-del, var(--del));
   }
   .half.k-hunk,
   .half.k-text:not(.prose) {
@@ -308,13 +309,7 @@
   .word {
     border-radius: var(--radius-s);
     padding: 1px 0;
-    background: color-mix(in srgb, var(--accent) 22%, transparent);
-  }
-  .half.k-added .word {
-    background: var(--diff-add-word, var(--add-word));
-  }
-  .half.k-removed .word {
-    background: var(--diff-del-word, var(--del-word));
+    background: var(--diff-band);
   }
   .across {
     margin: 4px 0;

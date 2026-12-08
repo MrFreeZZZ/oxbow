@@ -6,19 +6,19 @@ import { compileModule } from "svelte/compiler";
 import { SvelteMap } from "svelte/reactivity";
 import * as runtime from "svelte/internal/client";
 import { check } from "../src/lib/jsonCheck.ts";
-import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE } from "../src/lib/branchPalettes.ts";
+import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchBackdrop, branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
 import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES } from "../src/lib/notifications.ts";
 import { isNewer, SaveQueue } from "../src/lib/settingSaves.ts";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagLabelProblem, tabTagSettingProblem, type TabTagStyle } from "../src/lib/repositoryTabTags.ts";
-import { PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRAST, THEME_PAIRS, themeById, themeVariables } from "../src/lib/themes.ts";
+import { DEFAULT_CODE_THEME_ID, PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRAST, sortedCodeThemes, themeById, themeVariables } from "../src/lib/themes.ts";
 import { LOOK_KEYS } from "../src/lib/lookCache.ts";
 
 const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
-const defaults = Function("DEFAULT_BRANCH_PALETTE", "BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "TEXT_CONTRAST",
+const defaults = Function("DEFAULT_BRANCH_PALETTE", "BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "TEXT_CONTRAST", "DEFAULT_CODE_THEME_ID",
   ts.transpile(source.slice(source.indexOf("export const defaults"), source.indexOf("export type PrefKey")).replace("export const", "const")) + "return defaults;",
-)(DEFAULT_BRANCH_PALETTE, BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, TEXT_CONTRAST) as Record<string, unknown>;
+)(DEFAULT_BRANCH_PALETTE, BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, TEXT_CONTRAST, DEFAULT_CODE_THEME_ID) as Record<string, unknown>;
 const isDefault = Function("defaults", ts.transpile(source.slice(source.indexOf("function isDefault"), source.indexOf("/** Read inside an effect that loads diffs"))) + "return isDefault;")(defaults);
 const cls = source.slice(source.indexOf("const tabTagSaveKey"), source.indexOf("export const prefs"));
 const compiled = compileModule(ts.transpile(cls, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "prefs.svelte.js", generate: "client" }).js.code
@@ -59,7 +59,7 @@ const api = {
   setCodeTheme: async (id: string, look: "light" | "dark") => {
     await saving;
     if (fail) throw new Error("Disk full");
-    const changes = { [themeKey]: id === "oxbow" ? null : id, [appearanceKey]: look };
+    const changes = { [themeKey]: id === DEFAULT_CODE_THEME_ID ? null : id, [appearanceKey]: look };
     if (changes[themeKey] === null) delete stored[themeKey]; else stored[themeKey] = id;
     stored[appearanceKey] = look;
     const batch = { changes, revision: ++revision };
@@ -86,14 +86,14 @@ const api = {
     return { key, value: entries, revision: ++revision };
   },
 };
-const prefsClass = (validate: (key: string, value: unknown) => string | null) => Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer", "SvelteMap", "problemOf", "isDefault", "REPOSITORY_TAB_TAGS", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "tabTagEntryProblem", "THEME_PAIRS", `${compiled}; return Prefs;`)(
+const prefsClass = (validate: (key: string, value: unknown) => string | null) => Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer", "SvelteMap", "problemOf", "isDefault", "REPOSITORY_TAB_TAGS", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "tabTagEntryProblem", "sortedCodeThemes", `${compiled}; return Prefs;`)(
   runtime, api, (name: string, callback: (event: { payload: SettingChange | GroupReset | BatchChange }) => void) => {
     listeners.set(name, [...listeners.get(name) ?? [], callback]);
     return Promise.resolve(() => {});
   }, defaults,
   SaveQueue, isNewer, SvelteMap, validate,
   isDefault,
-  REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, THEME_PAIRS,
+  REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, sortedCodeThemes,
 );
 const Prefs = prefsClass((key, value) => typeof defaults[key] === typeof value ? null : "Wrong type");
 const prefs = new Prefs();
@@ -526,7 +526,14 @@ assert.match(realProblemOf("oxbow.diff.boldFileNames", "yes") ?? "", /Expected t
 
 const retiredVariant = "oxbow.theme.variant";
 assert.equal(Object.hasOwn(defaults, retiredVariant), false);
-assert.equal(realProblemOf(themeKey, "dracula"), null);
+for (const id of ["oxbow", "catppuccin", "dracula"]) {
+  assert.equal(realProblemOf(themeKey, id), null);
+  const oldSettings = check(JSON.stringify({ [themeKey]: id, [appearanceKey]: "dark" }), knownSetting, realProblemOf);
+  assert.deepEqual(oldSettings.problems, []);
+  assert.equal(themeById(id).id, DEFAULT_CODE_THEME_ID);
+}
+assert.equal(defaults[themeKey], DEFAULT_CODE_THEME_ID);
+assert.equal(defaults[appearanceKey], "system");
 assert.match(realProblemOf(themeKey, "typo") ?? "", /"github"/);
 assert.doesNotMatch(realProblemOf(themeKey, "typo") ?? "", /"dracula"|"monokai"/);
 const legacySettings = check(JSON.stringify({ [themeKey]: "dracula", [retiredVariant]: "dark", "oxbow.text.fontSize": 15 }),
@@ -600,13 +607,13 @@ assert.equal(await settingsWindow.setCodeTheme("github", "light"), true);
 assert.equal(settingsWindow.failure, null);
 runtime.flush();
 assert.deepEqual(lookOf(settingsWindow), ["github", "light"]);
-assert.deepEqual(lookOf(mainWindow), ["oxbow", "system"]);
+assert.deepEqual(lookOf(mainWindow), [DEFAULT_CODE_THEME_ID, "system"]);
 emit("settings-batch-changed", themeBatches[0]);
 runtime.flush();
-for (const observed of seen) assert.deepEqual(observed, [["oxbow", "system"], ["github", "light"]]);
+for (const observed of seen) assert.deepEqual(observed, [[DEFAULT_CODE_THEME_ID, "system"], ["github", "light"]]);
 
 fail = true;
-assert.equal(await settingsWindow.setCodeTheme("catppuccin", "dark"), false);
+assert.equal(await settingsWindow.setCodeTheme("nightowl", "dark"), false);
 runtime.flush();
 assert.equal(themeBatches.length, 1);
 assert.match(settingsWindow.failure.error, /Disk full/);
@@ -616,7 +623,7 @@ assert.equal(await settingsWindow.retry(), true);
 emit("settings-batch-changed", themeBatches[1]);
 emit("settings-batch-changed", themeBatches[0]);
 runtime.flush();
-for (const observed of seen) assert.deepEqual(observed.at(-1), ["catppuccin", "dark"]);
+for (const observed of seen) assert.deepEqual(observed.at(-1), ["nightowl", "dark"]);
 assert.equal(settingsWindow.failure, null);
 stopWatching();
 
@@ -628,7 +635,7 @@ const picks = [settingsWindow.setCodeTheme("github", "light"), settingsWindow.se
 const separateLook = settingsWindow.set(appearanceKey, "light");
 await drain();
 assert.equal(settingsWindow.saving, true);
-assert.deepEqual(lookOf(mainWindow), ["catppuccin", "dark"]);
+assert.deepEqual(lookOf(mainWindow), ["nightowl", "dark"]);
 assert.equal(themeBatches.length, 2);
 themeGate.resolve();
 assert.deepEqual(await Promise.all([contrastBefore, earlierLook, ...picks, separateLook]), [true, true, true, true, true]);
@@ -654,7 +661,7 @@ saving = undefined;
 // This batch can arrive after reset. Only its Appearance change still applies.
 emit("settings-batch-changed", themeBatches[3]);
 for (const window of windows) {
-  assert.deepEqual(lookOf(window), ["oxbow", "dark"]);
+  assert.deepEqual(lookOf(window), [DEFAULT_CODE_THEME_ID, "dark"]);
   assert.equal(window.get(textContrast), 100);
 }
 assert.equal(Object.hasOwn(stored, themeKey), false);
@@ -663,7 +670,7 @@ assert.equal(stored[appearanceKey], "dark");
 
 // A one-key action separates choices. If the second choice fails, the first theme survives.
 const callsBeforeBarrier = themeBatches.length;
-const firstPair = settingsWindow.setCodeTheme("catppuccin", "dark");
+const firstPair = settingsWindow.setCodeTheme("nightowl", "dark");
 const appearanceBetween = settingsWindow.set(appearanceKey, "light");
 const failedPair = settingsWindow.setCodeTheme("github", "dark");
 await firstPair;
@@ -672,7 +679,7 @@ fail = true;
 assert.equal(await failedPair, false);
 fail = false;
 assert.equal(themeBatches.length, callsBeforeBarrier + 1);
-assert.deepEqual(lookOf(settingsWindow), ["catppuccin", "light"]);
+assert.deepEqual(lookOf(settingsWindow), ["nightowl", "light"]);
 
 // An acknowledged pair and its duplicate event never revalidate unrelated cached preferences.
 const commandsKey = "oxbow.commands";
@@ -718,13 +725,13 @@ readProblem = "Invalid settings JSON";
 await Promise.all([settingsWindow.reload(), mainWindow.reload()]);
 assert.equal(mainWindow.unreadable, readProblem);
 readProblem = null;
-Object.assign(stored, { [themeKey]: "catppuccin", [appearanceKey]: "dark", [textContrast]: 175 });
-assert.equal(await settingsWindow.setCodeTheme("catppuccin", "dark"), true);
+Object.assign(stored, { [themeKey]: "nightowl", [appearanceKey]: "dark", [textContrast]: 175 });
+assert.equal(await settingsWindow.setCodeTheme("nightowl", "dark"), true);
 emit("settings-batch-changed", themeBatches.at(-1)!);
 await drain();
 for (const window of [settingsWindow, mainWindow]) {
   assert.equal(window.unreadable, null);
-  assert.deepEqual(lookOf(window), ["catppuccin", "dark"]);
+  assert.deepEqual(lookOf(window), ["nightowl", "dark"]);
   assert.equal(window.get(textContrast), 175);
 }
 
@@ -771,22 +778,25 @@ stepGate.resolve();
 await Promise.all([firstStep, nextStep]);
 saving = undefined;
 assert.deepEqual(themeBatches.slice(beforeSteps).map(({ changes }) => changes), [
-  { [themeKey]: "material", [appearanceKey]: "light" },
-  { [themeKey]: "ayu", [appearanceKey]: "light" },
+  { [themeKey]: "gruvbox", [appearanceKey]: "light" },
+  { [themeKey]: null, [appearanceKey]: "light" },
 ]);
-assert.deepEqual(lookOf(settingsWindow), ["ayu", "light"]);
+assert.deepEqual(lookOf(settingsWindow), [DEFAULT_CODE_THEME_ID, "light"]);
 
 const beforeBounds = themeBatches.length;
-await settingsWindow.stepCodeTheme("oxbow", "dark", -1);
-await settingsWindow.stepCodeTheme("gruvbox", "light", 1);
+assert.equal(settingsWindow.stepCodeTheme("unknown", "light", 1), undefined);
+await settingsWindow.stepCodeTheme("atom-one", "dark", -1);
+await settingsWindow.stepCodeTheme("winter-is-coming", "light", 1);
 assert.equal(themeBatches.length, beforeBounds);
 
 fail = true;
-assert.equal(await settingsWindow.stepCodeTheme("ayu", "light", -1), false);
-assert.deepEqual(lookOf(settingsWindow), ["ayu", "light"]);
+assert.equal(await settingsWindow.stepCodeTheme(DEFAULT_CODE_THEME_ID, "light", -1), false);
+assert.deepEqual(lookOf(settingsWindow), [DEFAULT_CODE_THEME_ID, "light"]);
 fail = false;
-assert.equal(await settingsWindow.stepCodeTheme("ayu", "light", -1), true);
-assert.deepEqual(lookOf(settingsWindow), ["material", "light"]);
+assert.equal(await settingsWindow.stepCodeTheme(DEFAULT_CODE_THEME_ID, "light", -1), true);
+assert.deepEqual(lookOf(settingsWindow), ["gruvbox", "light"]);
+assert.equal(await settingsWindow.stepCodeTheme("ayu", "dark", 1), true);
+assert.deepEqual(lookOf(settingsWindow), [DEFAULT_CODE_THEME_ID, "dark"]);
 
 // Non-UI keys keep presence and Restore defaults semantics without full PrefSlots.
 stored = { [retiredVariant]: null };
@@ -822,16 +832,21 @@ const root = { dataset: {} as Record<string, string>, style: {
   removeProperty: (key: string) => { mutations.push(key); styles.delete(key); },
 } };
 const preview = { get value() { return null; } };
+const frames = new Map<number, () => void>();
+let nextFrame = 0;
 const view = Function("$", "prefs", "defaults", "document", "matchMedia", "themeById", "themeVariables", "branchBackdrop",
   "branchPaletteById", "branchVariables", "fontStack", "LOOK_KEYS", "TEXT_CONTRAST", "readLookCache", "writeLookCache", "problemOf", "createSettingSlider",
-  `${compiledLook}; return { effectiveLook, effectiveCodeTheme, followLook };`)(
+  "requestAnimationFrame", "cancelAnimationFrame",
+  `${compiledLook}; return { effectiveLook, effectiveCodeTheme, followLook, windowPhoto };`)(
   runtime, lookWindow, defaults, { documentElement: root }, () => ({ matches: true, addEventListener: (_: string, callback: typeof changeSystem) => { changeSystem = callback; } }),
   themeById, (...args: Parameters<typeof themeVariables>) => { paletteCalculations++; return themeVariables(...args); },
-  { light: {}, dark: {} }, () => ({}), () => { branchCalculations++; return { "--lane-test": "#aaa" }; }, (value: string) => value, LOOK_KEYS, TEXT_CONTRAST,
+  branchBackdrop, branchPaletteById, (...args: Parameters<typeof branchVariables>) => { branchCalculations++; return branchVariables(...args); },
+  (value: string) => value, LOOK_KEYS, TEXT_CONTRAST,
   () => ({ [themeKey]: "github" }), () => {}, realProblemOf, () => preview,
+  (callback: () => void) => { frames.set(++nextFrame, callback); return nextFrame; }, (id: number) => frames.delete(id),
 );
 assert.equal(view.effectiveLook(), "dark", "System can resolve before followLook initializes the page");
-view.followLook();
+view.followLook(true);
 assert.equal(root.dataset.theme, "dark");
 assert.equal(view.effectiveCodeTheme(), themeById("github"));
 runtime.flush();
@@ -857,3 +872,63 @@ await lookWindow.set(textContrast, 165);
 runtime.flush();
 assert.deepEqual(mutations.slice(lightWrites), ["--code-contrast"]);
 assert.deepEqual([paletteCalculations, branchCalculations], [2, 2]);
+
+const originalGraph = styles.get("--graph-bg");
+assert.equal(originalGraph, styles.get("--theme-sidebar"));
+await lookWindow.set(themeKey, "gruvbox");
+runtime.flush();
+const themedGraph = styles.get("--graph-bg");
+assert.notEqual(themedGraph, originalGraph);
+assert.equal(themedGraph, styles.get("--theme-sidebar"));
+const previousLane = styles.get("--lane-0");
+await lookWindow.set(branchPalette, "paper");
+runtime.flush();
+assert.equal(styles.get("--graph-bg"), themedGraph);
+assert.notEqual(styles.get("--lane-0"), previousLane);
+
+const beforeFrames = branchCalculations;
+view.windowPhoto.opacity = 0.1;
+runtime.flush();
+assert.equal(branchCalculations, beforeFrames + 1, "enabling the photo applies graph colors synchronously");
+assert.equal(frames.size, 0);
+view.windowPhoto.opacity = 0.15;
+runtime.flush();
+view.windowPhoto.opacity = 0.2;
+runtime.flush();
+assert.equal(frames.size, 1, "photo drags coalesce into the next animation frame");
+assert.equal(branchCalculations, beforeFrames + 1);
+const [renderFrame] = frames.values();
+frames.clear();
+renderFrame();
+assert.equal(branchCalculations, beforeFrames + 2);
+
+view.windowPhoto.opacity = 0.25;
+runtime.flush();
+assert.equal(frames.size, 1);
+await lookWindow.set(themeKey, "winter-is-coming");
+runtime.flush();
+assert.equal(frames.size, 0, "a theme switch cancels the queued intensity update");
+assert.equal(branchCalculations, beforeFrames + 3);
+assert.equal(styles.get("--graph-bg"), styles.get("--theme-sidebar"));
+
+await lookWindow.set(appearanceKey, "dark");
+runtime.flush();
+assert.equal(frames.size, 0);
+assert.equal(branchCalculations, beforeFrames + 4, "Appearance updates the graph in the same frame");
+assert.equal(root.dataset.theme, "dark");
+assert.equal(styles.get("--graph-bg"), styles.get("--theme-sidebar"));
+
+await lookWindow.set(branchPalette, "mineral");
+runtime.flush();
+assert.equal(frames.size, 0);
+assert.equal(branchCalculations, beforeFrames + 5, "a branch palette change updates immediately");
+
+view.windowPhoto.opacity = 0;
+runtime.flush();
+assert.equal(branchCalculations, beforeFrames + 6, "removing the photo restores the solid graph synchronously");
+
+styles.clear();
+view.followLook();
+runtime.flush();
+assert.equal(styles.has("--graph-bg"), false, "windows without a graph apply no branch variables");
+assert.equal(branchCalculations, beforeFrames + 6);

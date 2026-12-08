@@ -6,6 +6,7 @@ export const syntaxRoles = ["kw", "str", "type", "fn", "num", "com"] as const;
 export type SyntaxCheckpoint = { id: number; through: number };
 export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean };
 export type SyntaxRequest = SyntaxJob | { id: number; cancel: true };
+export type SyntaxWorkerInput = SyntaxRequest | { ink: readonly string[] };
 /** Absolute from, to and role index for each colored run in the block. */
 export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array };
 

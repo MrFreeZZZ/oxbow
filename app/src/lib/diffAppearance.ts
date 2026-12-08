@@ -3,11 +3,11 @@ import diffSyntaxColors from "./diffSyntaxColors.json" with { type: "json" };
 import { themeVariables, type ThemePair } from "./themes.ts";
 
 type Look = "light" | "dark";
-export type DiffTone = "context" | "added" | "removed" | "series";
+export const diffToneIndex = { context: 0, added: 1, removed: 2, series: 3, "added-whole": 4, "removed-whole": 5 } as const;
+export type DiffTone = keyof typeof diffToneIndex;
 type Ink = { role?: SyntaxRole | null; style?: number; changed?: boolean; found?: boolean };
 
 export const PLAIN: Readonly<Ink> = Object.freeze({});
-const toneIndex: Record<DiffTone, number> = { context: 0, added: 1, removed: 2, series: 3 };
 const BLACK = 0x000000;
 const WHITE = 0xFFFFFF;
 const textMinimum = 4.5;
@@ -19,19 +19,15 @@ const linear = Float64Array.from({ length: 256 }, (_, value) => {
   return component <= .04045 ? component / 12.92 : ((component + .055) / 1.055) ** 2.4;
 });
 
-export const fontSuffix: readonly string[] = Array.from({ length: 16 }, (_, flags) => {
-  const decorations = [flags & 4 ? "underline" : "", flags & 8 ? "line-through" : ""].filter(Boolean).join(" ");
-  return (flags & 1 ? ";font-style:italic" : "")
-    + (flags & 2 ? ";font-weight:bold" : "")
-    + (decorations ? ";text-decoration-line:" + decorations : "");
-});
-
 const rgb = (color: string) => Number.parseInt(color.slice(1, 7), 16);
 const hex = (color: number) => "#" + color.toString(16).padStart(6, "0").toUpperCase();
-const layer = (value: string) => ({
-  color: rgb(value),
-  opacity: value.length === 9 ? Number.parseInt(value.slice(7), 16) / 255 : 1,
-});
+function layer(value: string) {
+  if (value.startsWith("rgba(")) {
+    const [red, green, blue, opacity] = value.slice(5, -1).split(",").map(Number);
+    return { color: (red << 16) | (green << 8) | blue, opacity };
+  }
+  return { color: rgb(value), opacity: value.length === 9 ? Number.parseInt(value.slice(7), 16) / 255 : 1 };
+}
 
 const red = (x: number) => (x >>> 16) & 255;
 const green = (x: number) => (x >>> 8) & 255;
@@ -71,17 +67,26 @@ function readable(ink: number, low: number, high: number, minimum: number) {
 
 const colorIndex = (style: number) => Math.floor((style & ~themedTextFlag) / themedSyntaxStyle) - 1;
 export const themeInk = (style: number) => diffSyntaxColors[colorIndex(style)];
-const tokenColors = diffSyntaxColors.map(layer);
-
-function surfaceKey(tone: DiffTone, ink: Ink, lit: boolean, solid: boolean) {
-  return toneIndex[tone] * 16 + (ink.changed ? 1 : 0) + (ink.found ? 2 : 0) + (lit ? 4 : 0) + (solid ? 8 : 0);
+const tokenColors: ReturnType<typeof layer>[] = [];
+function tokenLayer(style: number, fallback: ReturnType<typeof layer>) {
+  const index = colorIndex(style);
+  const color = diffSyntaxColors[index];
+  return color === undefined ? fallback : tokenColors[index] ??= layer(color);
 }
 
-export function diffAppearance(theme: ThemePair, look: Look, contrast: number, photoOpacity: number) {
-  const palette = theme[look];
+function surfaceKey(tone: DiffTone, ink: Ink, lit: boolean, solid: boolean) {
+  return diffToneIndex[tone] * 16 + (ink.changed ? 1 : 0) + (ink.found ? 2 : 0) + (lit ? 4 : 0) + (solid ? 8 : 0);
+}
+
+export const wholeDiffTone = (tone: DiffTone, whole: boolean): DiffTone =>
+  !whole ? tone : tone === "added" ? "added-whole" : tone === "removed" ? "removed-whole" : tone;
+
+type Surface = { bounds: [number, number]; neutral: number; low: number; high: number };
+const surfaceByTheme = new WeakMap<ThemePair, Partial<Record<Look, { opacity: number; resolve: ReturnType<typeof makeSurface> }>>>();
+
+function makeSurface(theme: ThemePair, look: Look, photoOpacity: number) {
   const layers = themeVariables(theme, look);
   const dark = look === "dark";
-  const pole = dark ? WHITE : BLACK;
   const window = dark ? 0x1E1E21 : WHITE;
   const accent = dark ? 0x94B2CC : 0x4A6680;
   const note = layer(dark ? "#94B2CC29" : "#4A668024");
@@ -90,8 +95,52 @@ export function diffAppearance(theme: ThemePair, look: Look, contrast: number, p
   const removed = layer(layers["--diff-del"]);
   const addedWord = layer(layers["--diff-add-word"]);
   const removedWord = layer(layers["--diff-del-word"]);
-  const numbers = layer(layers["--diff-number"]);
-  const bg = rgb(palette.bg);
+  const bg = rgb(theme[look].bg);
+  const surfaces = new Map<number, Surface>();
+  // WindowBackground limits a dark photo's brightness to 55%. Bound both ends instead of sampling the image.
+  const darkest = photoOpacity ? blend(blend(window, BLACK, photoOpacity), bg, .6) : bg;
+  const brightest = photoOpacity ? blend(blend(window, dark ? 0x8C8C8C : WHITE, photoOpacity), bg, .6) : bg;
+
+  function surface(key: number, tone: DiffTone, ink: Ink, lit: boolean, solid: boolean) {
+    const saved = surfaces.get(key);
+    if (saved) return saved;
+    const whole = tone === "added-whole" || tone === "removed-whole";
+    const add = tone === "added" || tone === "added-whole";
+    const remove = tone === "removed" || tone === "removed-whole";
+    const fill = lit ? note : add ? added : remove ? removed : undefined;
+    const word = add ? addedWord : remove ? removedWord : undefined;
+    const paint = (base: number) => {
+      let row = tone === "series" ? blend(base, accent, .08) : fill ? composite(base, fill) : base;
+      if (whole && word && !lit) row = composite(row, word);
+      if (ink.changed && tone === "series") return blend(row, accent, .22);
+      return ink.changed && word ? composite(row, word) : ink.found && (!whole || lit) ? composite(row, match) : row;
+    };
+    const neutral = paint(bg);
+    const low = solid || !photoOpacity ? neutral : paint(darkest);
+    const high = solid || !photoOpacity ? neutral : paint(brightest);
+    const result = { bounds: [luminance(low), luminance(high)] as Surface["bounds"], neutral, low, high };
+    surfaces.set(key, result);
+    return result;
+  }
+
+  return surface;
+}
+
+function surfaceFor(theme: ThemePair, look: Look, photoOpacity: number) {
+  let views = surfaceByTheme.get(theme);
+  if (!views) surfaceByTheme.set(theme, views = {});
+  const current = views[look];
+  if (current?.opacity === photoOpacity) return current.resolve;
+  const resolve = makeSurface(theme, look, photoOpacity);
+  views[look] = { opacity: photoOpacity, resolve };
+  return resolve;
+}
+
+export function diffAppearance(theme: ThemePair, look: Look, contrast: number, photoOpacity: number) {
+  const palette = theme[look];
+  const pole = look === "dark" ? WHITE : BLACK;
+  const surface = surfaceFor(theme, look, photoOpacity);
+  const numbers = layer(themeVariables(theme, look)["--diff-number"]);
   const fg = layer(palette.fg);
   const roles = {
     kw: layer(palette.kw), str: layer(palette.str), type: layer(palette.type),
@@ -101,34 +150,10 @@ export function diffAppearance(theme: ThemePair, look: Look, contrast: number, p
   const strength = amount / (1 + amount * .01);
   const textLift = strength * .015;
   const syntaxLift = strength * .0096;
-  const surfaces = new Map<number, { bounds: [number, number]; neutral: number; low: number; high: number }>();
   const colors = new Map<number, Map<string | number, string>>();
-  const styles = new Map<number, Map<string | number, string>>();
-
-  // WindowBackground limits a dark photo's brightness to 55%. Bound both ends instead of sampling the image.
-  const darkest = photoOpacity ? blend(blend(window, BLACK, photoOpacity), bg, .6) : bg;
-  const brightest = photoOpacity ? blend(blend(window, dark ? 0x8C8C8C : WHITE, photoOpacity), bg, .6) : bg;
-
-  function surface(key: number, tone: DiffTone, ink: Ink, lit: boolean, solid: boolean) {
-    const saved = surfaces.get(key);
-    if (saved) return saved;
-    const fill = lit ? note : tone === "added" ? added : tone === "removed" ? removed : undefined;
-    const word = ink.changed && (tone === "added" ? addedWord : tone === "removed" ? removedWord : undefined);
-    const paint = (base: number) => {
-      const row = tone === "series" ? blend(base, accent, .08) : fill ? composite(base, fill) : base;
-      if (ink.changed && tone === "series") return blend(row, accent, .22);
-      return word ? composite(row, word) : ink.found ? composite(row, match) : row;
-    };
-    const neutral = paint(bg);
-    const low = solid || !photoOpacity ? neutral : paint(darkest);
-    const high = solid || !photoOpacity ? neutral : paint(brightest);
-    const result = { bounds: [luminance(low), luminance(high)] as [number, number], neutral, low, high };
-    surfaces.set(key, result);
-    return result;
-  }
 
   function colorAt(tone: DiffTone, ink: Ink, key: number, lit: boolean, solid: boolean, gutter: boolean, faded: boolean) {
-    const cacheKey = key + (gutter ? 64 : 0) + (faded ? 128 : 0);
+    const cacheKey = key * 4 + (gutter ? 1 : 0) + (faded ? 2 : 0);
     let values = colors.get(cacheKey);
     if (!values) {
       values = new Map();
@@ -138,7 +163,7 @@ export function diffAppearance(theme: ThemePair, look: Look, contrast: number, p
     const saved = values.get(token);
     if (saved !== undefined) return saved;
     const { bounds, neutral } = surface(key, tone, ink, lit, solid);
-    const raw = gutter ? numbers : typeof token === "number" ? tokenColors[colorIndex(token)] ?? fg : token ? roles[token] : fg;
+    const raw = gutter ? numbers : typeof token === "number" ? tokenLayer(token, fg) : token ? roles[token] : fg;
     const plain = typeof token === "number" ? !!(token & themedTextFlag) || raw.color === fg.color && raw.opacity === 1
       : token === "com" || !token;
     const lift = gutter ? 0 : plain ? textLift : syntaxLift;
@@ -160,20 +185,5 @@ export function diffAppearance(theme: ThemePair, look: Look, contrast: number, p
     },
     color,
     number: (tone: DiffTone, lit = false, solid = false, faded = false) => color(tone, PLAIN, lit, solid, true, faded),
-    style(tone: DiffTone, ink: Ink, lit = false, solid = false, faded = false) {
-      const key = surfaceKey(tone, ink, lit, solid);
-      const cacheKey = key + (faded ? 64 : 0);
-      let values = styles.get(cacheKey);
-      if (!values) {
-        values = new Map();
-        styles.set(cacheKey, values);
-      }
-      const token = ink.style ?? ink.role ?? "";
-      const saved = values.get(token);
-      if (saved !== undefined) return saved;
-      const result = "color:" + colorAt(tone, ink, key, lit, solid, false, faded) + fontSuffix[(ink.style ?? 0) & fontMask];
-      values.set(token, result);
-      return result;
-    },
   };
 }

@@ -5,7 +5,15 @@ export type DiffSyntaxTheme = {
   brackets: (string | null)[];
 };
 
+export const defaultBracketInk = {
+  light: ["#0431FA", "#319331", "#7B3814"],
+  dark: ["#FFD700", "#DA70D6", "#179FFF"],
+};
+export const unexpectedBracketInk = "#FF1212CC";
+
 const importedSyntaxThemes = new Set([
+  "vscode-2026/light",
+  "vscode-2026/dark",
   "estuary/dark",
   "github/light",
   "github/dark",
@@ -19,8 +27,6 @@ const importedSyntaxThemes = new Set([
   "nightowl/dark",
   "tokyo/light",
   "tokyo/dark",
-  "catppuccin/light",
-  "catppuccin/dark",
   "atom-one/light",
   "atom-one/dark",
   "noctis/light",

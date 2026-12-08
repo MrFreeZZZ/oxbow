@@ -183,7 +183,7 @@
   }
   .discard:focus-visible {
     opacity: 1;
-    background: var(--win);
+    background: var(--changes-action-bg, var(--win));
   }
   .discard:hover {
     color: var(--red);
@@ -196,7 +196,7 @@
   }
   .discard.held:hover,
   .discard.held:focus-visible {
-    background: var(--win);
+    background: var(--changes-action-bg, var(--win));
   }
   @container (max-width: 300px) {
     .ghead .word {

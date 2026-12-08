@@ -1,4 +1,5 @@
-import { syntaxLanguage, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "./browseCodeSyntax.ts";
+import { syntaxLanguage, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
+import diffSyntaxColors from "./diffSyntaxColors.json" with { type: "json" };
 import { isImportedSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const WATCHDOG_MS = 3_000;
@@ -121,6 +122,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
               worker.onmessage = receive;
               worker.onerror = failed;
               worker.onmessageerror = failed;
+              worker.postMessage({ ink: diffSyntaxColors } satisfies SyntaxWorkerInput);
             }
             languages.add(language);
             if (isImportedSyntaxTheme(theme)) themes.add(theme);

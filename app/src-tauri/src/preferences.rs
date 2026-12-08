@@ -267,7 +267,7 @@ async fn write_code_theme(
         let mut settings = read_for_write(&file)?;
         let previous_appearance = appearance(&settings);
         let old_id = settings.get(THEME_KEY);
-        let default_theme = theme_id == "oxbow";
+        let default_theme = theme_id == DEFAULT_CODE_THEME_ID;
         let same_theme = if default_theme {
             old_id.is_none()
         } else {
@@ -432,21 +432,15 @@ fn code_theme_publishes_an_external_pair_without_rewriting_it() {
         write_code_theme(&file, &session, "github".into(), "dark".into(), |_, _| {})
             .await
             .unwrap();
-        let external = r#"{ "oxbow.theme": "catppuccin", "oxbow.appearance": "light", "other": true }"#;
+        let external = r#"{ "oxbow.theme": "nightowl", "oxbow.appearance": "light", "other": true }"#;
         std::fs::write(&file, external).unwrap();
         std::fs::create_dir(dir.path().join("settings.json.new")).unwrap();
         let mut published = false;
-        let refreshed = write_code_theme(
-            &file,
-            &session,
-            "catppuccin".into(),
-            "light".into(),
-            |change, native| {
-                published = true;
-                assert_eq!(native, Some(Theme::Light));
-                assert_eq!(change.revision, 2);
-            },
-        )
+        let refreshed = write_code_theme(&file, &session, "nightowl".into(), "light".into(), |change, native| {
+            published = true;
+            assert_eq!(native, Some(Theme::Light));
+            assert_eq!(change.revision, 2);
+        })
         .await
         .unwrap();
         assert!(published);
@@ -459,24 +453,18 @@ fn code_theme_publishes_an_external_pair_without_rewriting_it() {
         std::fs::write(&file, external).unwrap();
         assert!(settings_snapshot(&session, settings::read(&file)).problem.is_none());
         let mut published = false;
-        write_code_theme(
-            &file,
-            &session,
-            "catppuccin".into(),
-            "light".into(),
-            |change, native| {
-                published = true;
-                assert_eq!(native, None);
-                assert_eq!(change.revision, 3);
-            },
-        )
+        write_code_theme(&file, &session, "nightowl".into(), "light".into(), |change, native| {
+            published = true;
+            assert_eq!(native, None);
+            assert_eq!(change.revision, 3);
+        })
         .await
         .unwrap();
         assert!(published);
         let repeated = write_code_theme(
             &file,
             &session,
-            "catppuccin".into(),
+            "nightowl".into(),
             "light".into(),
             |_, _| unreachable!(),
         )
@@ -492,7 +480,7 @@ fn code_theme_publishes_an_external_pair_without_rewriting_it() {
         assert_eq!(divergent.values[THEME_KEY], "github");
         std::fs::write(&file, external).unwrap();
         let mut published = false;
-        let reverted = write_code_theme(&file, &session, "catppuccin".into(), "light".into(), |_, native| {
+        let reverted = write_code_theme(&file, &session, "nightowl".into(), "light".into(), |_, native| {
             published = true;
             assert_eq!(native, Some(Theme::Light));
         })
@@ -528,7 +516,7 @@ fn code_theme_writes_the_latest_file_and_publishes_only_committed_pairs() {
             let mut save = std::pin::pin!(write_code_theme(
                 &file,
                 &session,
-                "catppuccin".into(),
+                "nightowl".into(),
                 "dark".into(),
                 |change, native| {
                     assert_eq!(session.settings.try_lock().unwrap().revision, 1);
@@ -547,16 +535,22 @@ fn code_theme_writes_the_latest_file_and_publishes_only_committed_pairs() {
             published,
             [json!({
                 "revision": 1,
-                "changes": { "oxbow.theme": "catppuccin", "oxbow.appearance": "dark" }
+                "changes": { "oxbow.theme": "nightowl", "oxbow.appearance": "dark" }
             })]
         );
         assert_eq!(serde_json::to_value(change).unwrap(), published[0]);
-        original.insert("oxbow.theme".into(), json!("catppuccin"));
+        original.insert("oxbow.theme".into(), json!("nightowl"));
         original.insert("oxbow.appearance".into(), json!("dark"));
         let saved = std::fs::read(&file).unwrap();
         assert_eq!(settings::read(&file).unwrap(), original);
 
-        for (id, look) in [("missing", "light"), ("dracula", "dark"), ("github", "system")] {
+        for (id, look) in [
+            ("missing", "light"),
+            ("dracula", "dark"),
+            ("catppuccin", "dark"),
+            ("oxbow", "light"),
+            ("github", "system"),
+        ] {
             assert!(
                 write_code_theme(&file, &session, id.into(), look.into(), |_, _| unreachable!())
                     .await
@@ -565,15 +559,9 @@ fn code_theme_writes_the_latest_file_and_publishes_only_committed_pairs() {
         }
         let next = dir.path().join("settings.json.new");
         std::fs::create_dir(&next).unwrap();
-        let repeated = write_code_theme(
-            &file,
-            &session,
-            "catppuccin".into(),
-            "dark".into(),
-            |_, _| unreachable!(),
-        )
-        .await
-        .unwrap();
+        let repeated = write_code_theme(&file, &session, "nightowl".into(), "dark".into(), |_, _| unreachable!())
+            .await
+            .unwrap();
         assert_eq!(serde_json::to_value(repeated).unwrap(), published[0]);
         assert!(
             write_code_theme(&file, &session, "github".into(), "light".into(), |_, _| unreachable!())
@@ -591,7 +579,7 @@ fn code_theme_writes_the_latest_file_and_publishes_only_committed_pairs() {
         .unwrap();
         assert_eq!(change.revision, 2);
 
-        let change = write_code_theme(&file, &session, "oxbow".into(), "light".into(), |_, native| {
+        let change = write_code_theme(&file, &session, "vscode-2026".into(), "light".into(), |_, native| {
             assert_eq!(native, Some(Theme::Light));
         })
         .await
@@ -608,15 +596,21 @@ fn code_theme_writes_the_latest_file_and_publishes_only_committed_pairs() {
         assert_eq!(settings::read(&file).unwrap(), original);
 
         assert_eq!(
-            write_code_theme(&file, &session, "oxbow".into(), "light".into(), |_, _| unreachable!())
-                .await
-                .unwrap()
-                .revision,
+            write_code_theme(
+                &file,
+                &session,
+                "vscode-2026".into(),
+                "light".into(),
+                |_, _| unreachable!()
+            )
+            .await
+            .unwrap()
+            .revision,
             3
         );
         original.insert("oxbow.theme".into(), json!("oxbow"));
         settings::write(&file, &original).unwrap();
-        let change = write_code_theme(&file, &session, "oxbow".into(), "light".into(), |_, native| {
+        let change = write_code_theme(&file, &session, "vscode-2026".into(), "light".into(), |_, native| {
             assert_eq!(native, None);
         })
         .await
@@ -627,7 +621,7 @@ fn code_theme_writes_the_latest_file_and_publishes_only_committed_pairs() {
         original.remove("oxbow.theme");
         original.remove("oxbow.appearance");
         settings::write(&file, &original).unwrap();
-        let change = write_code_theme(&file, &session, "oxbow".into(), "light".into(), |_, native| {
+        let change = write_code_theme(&file, &session, "vscode-2026".into(), "light".into(), |_, native| {
             assert_eq!(native, None);
         })
         .await

@@ -1,6 +1,7 @@
 // Code palettes follow the window's appearance. See app/code-theme-sources.json for sources.
 
 import type { MenuEntry } from "./Menu.svelte";
+import defaultCodeThemeId from "../../code-theme-default.json" with { type: "json" };
 import diffThemeOverrides from "./diffThemeOverrides.json" with { type: "json" };
 
 /** Background, text, keyword, string, type, function, number, comment, added, removed. */
@@ -42,13 +43,14 @@ export interface ThemePair {
 }
 
 export const TEXT_CONTRAST = { min: 100, max: 200 };
+export const DEFAULT_CODE_THEME_ID = defaultCodeThemeId;
 
 const p = (bg: string, fg: string, kw: string, str: string, type: string, fn: string, num: string, com: string, add: string, del: string): Palette => ({
   bg, fg, kw, str, type, fn, num, com, add, del,
 });
 
 /** IDs still accepted in settings.json after their palettes were retired. */
-export const RETIRED_THEME_IDS = ["onedark", "dracula", "monokai", "onemonokai", "purple", "andromeda"] as const;
+export const RETIRED_THEME_IDS = ["oxbow", "catppuccin", "onedark", "dracula", "monokai", "onemonokai", "purple", "andromeda"] as const;
 
 // See app/code-theme-sources.json for the pinned files, dependencies and role overrides.
 // Use editor.background and editor.foreground (composite translucent text over the background).
@@ -57,17 +59,17 @@ export const RETIRED_THEME_IDS = ["onedark", "dracula", "monokai", "onemonokai",
 // Take add/del as a pair from gitDecoration added/deleted foregrounds, editorGutter added/deleted
 // backgrounds or markup.inserted/deleted foregrounds, in that order. Oxbow tints their RGB here.
 export const PAIRED_THEME_IDS = [
-  "oxbow", "estuary", "github", "material", "ayu", "winter-is-coming", "nightowl",
-  "tokyo", "catppuccin", "atom-one", "noctis", "gruvbox",
+  DEFAULT_CODE_THEME_ID, "estuary", "github", "material", "ayu", "winter-is-coming", "nightowl",
+  "tokyo", "atom-one", "noctis", "gruvbox",
 ] as const;
 
 export const THEME_PAIRS: ThemePair[] = /* @__PURE__ */ (() => [
   {
-    id: "oxbow",
-    lightName: "Oxbow Light",
-    light: p("#FFFFFF", "#24292F", "#8A5DB0", "#4F8A5E", "#A0663A", "#3E6A9E", "#B0587A", "#8C8C92", "#2E9E4F", "#D73A3A"),
-    darkName: "Oxbow Dark",
-    dark: p("#1E1E21", "#E6EDF3", "#C4A0DE", "#8FCB9F", "#E0B184", "#94B8E0", "#E69AB8", "#8B8B92", "#3FB950", "#F85149"),
+    id: DEFAULT_CODE_THEME_ID,
+    lightName: "Light 2026",
+    light: p("#FFFFFF", "#202020", "#0550AE", "#0A3069", "#267F99", "#8250DF", "#098658", "#6E7781", "#587C0C", "#AD0707"),
+    darkName: "Dark 2026",
+    dark: p("#121314", "#BBBEBF", "#569CD6", "#A5D6FF", "#4EC9B0", "#D2A8FF", "#B5CEA8", "#8B949E", "#72C892", "#F28772"),
   },
   // Estuary: Light was picked by eye from screenshots of a diff tool we like; Dark is the
   // Oceanic Next palette by Dmitri Voronianski (MIT, credited in THIRD-PARTY-NOTICES.txt).
@@ -129,13 +131,6 @@ export const THEME_PAIRS: ThemePair[] = /* @__PURE__ */ (() => [
     dark: p("#1A1B26", "#A9B1D6", "#BB9AF7", "#9ECE6A", "#0DB9D7", "#7AA2F7", "#FF9E64", "#51597D", "#449DAB", "#914C54"),
   },
   {
-    id: "catppuccin",
-    lightName: "Catppuccin Latte",
-    light: p("#EFF1F5", "#4C4F69", "#8839EF", "#40A02B", "#DF8E1D", "#1E66F5", "#FE640B", "#7C7F93", "#40A02B", "#D20F39"),
-    darkName: "Catppuccin Mocha",
-    dark: p("#1E1E2E", "#CDD6F4", "#CBA6F7", "#A6E3A1", "#F9E2AF", "#89B4FA", "#FAB387", "#9399B2", "#A6E3A1", "#F38BA8"),
-  },
-  {
     id: "atom-one",
     lightName: "Atom One Light",
     light: p("#FAFAFA", "#383A42", "#A626A4", "#50A14F", "#C18401", "#4078F2", "#986801", "#A0A1A7", "#50A14F", "#E45649"),
@@ -160,9 +155,14 @@ export const THEME_PAIRS: ThemePair[] = /* @__PURE__ */ (() => [
 
 const PAIRS_BY_ID = new Map(THEME_PAIRS.map((theme) => [theme.id, theme]));
 const LOOKS = ["light", "dark"] as const;
+export const compareThemeNames = new Intl.Collator("en").compare;
+export const sortedCodeThemes = {
+  light: [...THEME_PAIRS].sort((a, b) => compareThemeNames(a.lightName, b.lightName)),
+  dark: [...THEME_PAIRS].sort((a, b) => compareThemeNames(a.darkName, b.darkName)),
+};
 
 export function themeById(id: string): ThemePair {
-  return PAIRS_BY_ID.get(id) ?? THEME_PAIRS[0];
+  return PAIRS_BY_ID.get(id) ?? PAIRS_BY_ID.get(DEFAULT_CODE_THEME_ID)!;
 }
 
 export function codeThemeEntries(current: ThemePair, look: Look, select: (id: string, look: Look) => void): MenuEntry[] {
@@ -170,7 +170,7 @@ export function codeThemeEntries(current: ThemePair, look: Look, select: (id: st
   for (const mode of LOOKS) {
     const light = mode === "light";
     entries.push({ kind: "header", label: light ? "Light themes" : "Dark themes" });
-    for (const theme of THEME_PAIRS) {
+    for (const theme of sortedCodeThemes[mode]) {
       entries.push({
         kind: "item",
         label: light ? theme.lightName : theme.darkName,
@@ -211,44 +211,60 @@ const paletteVariables = {
 };
 const diffSources: Readonly<Record<string, Partial<Pick<DiffColors, "addLine" | "delLine" | "addWord" | "delWord">> & { lineNumber?: string }>> = diffThemeOverrides;
 
-/** Oxbow uses the window's background and diff tints. Other themes bring their own. */
+function vscodeDiffLayer(value: string): string {
+  if (value.length !== 9) return value;
+  const [red, green, blue, alpha] = [1, 3, 5, 7].map(at => Number.parseInt(value.slice(at, at + 2), 16));
+  // VS Code rounds its RGBA model to three decimals, then emits CSS with two.
+  const opacity = Number((alpha / 255).toFixed(3));
+  return `rgba(${red}, ${green}, ${blue}, ${+opacity.toFixed(2)})`;
+}
+
+const shellSurfaces = {
+  light: { window: "#FDFDFF", sidebar: "#FAFAFD", raised: "#FFFFFF" },
+  dark: { window: "#171819", sidebar: "#191A1B", raised: "#202122" },
+};
+
 export function themeVariables(theme: ThemePair, look: Look): PaletteVariables {
   const cached = paletteVariables[look].get(theme);
   if (cached) return cached;
 
   const palette = paletteOf(theme, look);
   const dark = look === "dark";
-  const own = theme.id === "oxbow";
-  const diff = own ? undefined : palette.diff;
+  const surfaces = shellSurfaces[look];
+  const shellColor = (base: string) => theme.id === DEFAULT_CODE_THEME_ID ? base : blendHex(base, palette.bg, dark ? 0.65 : 0.4);
+  const diff = palette.diff;
   const lineAlpha = dark ? 0.17 : 0.13;
   const wordAlpha = dark ? 0.38 : 0.30;
-  const addLine = own ? "" : diff?.addLine ?? blendHex(palette.bg, palette.add, lineAlpha);
-  const delLine = own ? "" : diff?.delLine ?? blendHex(palette.bg, palette.del, lineAlpha);
+  const addLine = diff?.addLine ?? blendHex(palette.bg, palette.add, lineAlpha);
+  const delLine = diff?.delLine ?? blendHex(palette.bg, palette.del, lineAlpha);
   const layers = diffSources[`${theme.id}/${look}`];
   const vars = {
     "--code-contrast-pole": dark ? "1" : "0",
-    "--theme-fg": own ? "" : palette.fg,
+    "--theme-window": shellColor(surfaces.window),
+    "--theme-sidebar": shellColor(surfaces.sidebar),
+    "--theme-raised": shellColor(surfaces.raised),
+    "--theme-fg": palette.fg,
     "--theme-kw": palette.kw,
     "--theme-str": palette.str,
     "--theme-type": palette.type,
     "--theme-fn": palette.fn,
     "--theme-num": palette.num,
     "--palette-com": palette.com,
-    "--code-bg": own ? "" : palette.bg,
-    "--palette-dim": own ? "" : palette.com,
+    "--code-bg": palette.bg,
+    "--palette-dim": palette.com,
     "--code-ln": diff?.ln ?? "",
     "--code-filler": diff?.filler ?? "",
     "--add": addLine,
     "--del": delLine,
-    "--add-word": own ? "" : diff?.addWord ?? blendHex(addLine, palette.add, wordAlpha),
-    "--del-word": own ? "" : diff?.delWord ?? blendHex(delLine, palette.del, wordAlpha),
+    "--add-word": diff?.addWord ?? blendHex(addLine, palette.add, wordAlpha),
+    "--del-word": diff?.delWord ?? blendHex(delLine, palette.del, wordAlpha),
     // VS Code draws the word layer over the line layer. Keep each alpha until rendering.
-    "--diff-add": layers?.addLine ?? "#9BB95533",
-    "--diff-del": layers?.delLine ?? "#FF000033",
-    "--diff-add-word": layers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40"),
-    "--diff-del-word": layers?.delWord ?? "#FF000033",
+    "--diff-add": vscodeDiffLayer(layers?.addLine ?? "#9BB95533"),
+    "--diff-del": vscodeDiffLayer(layers?.delLine ?? "#FF000033"),
+    "--diff-add-word": vscodeDiffLayer(layers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40")),
+    "--diff-del-word": vscodeDiffLayer(layers?.delWord ?? "#FF000033"),
     "--diff-number": layers?.lineNumber ?? diff?.ln ?? palette.com,
-    "--fold-bg": own ? "" : diff?.hunk ?? blendHex(palette.bg, palette.fg, 0.08),
+    "--fold-bg": diff?.hunk ?? blendHex(palette.bg, palette.fg, 0.08),
   };
   paletteVariables[look].set(theme, vars);
   return vars;

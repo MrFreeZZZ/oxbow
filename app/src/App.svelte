@@ -3226,6 +3226,7 @@
      the search give way, rather than anything covering a button. */
   header {
     position: relative;
+    background: var(--surface-main);
     height: 56px;
     display: flex;
     align-items: center;
@@ -3407,6 +3408,7 @@
   }
   /* The graph, the details and the status line have no frames of their own: hairlines part them. */
   .history {
+    --changes-action-bg: transparent;
     flex-grow: 1;
     min-width: 0;
     border-top: 1px solid var(--sep);

@@ -1,9 +1,8 @@
 import { createShikiPrimitiveAsync } from "@shikijs/primitive";
 import { EncodedTokenMetadata, INITIAL } from "@shikijs/primitive/textmate";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
-import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles, themedSyntaxStyle, themedTextFlag, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxRequest } from "./browseCodeSyntax.ts";
-import diffSyntaxColors from "./diffSyntaxColors.json" with { type: "json" };
-import { isImportedSyntaxTheme, syntaxThemeKey, type DiffSyntaxTheme } from "./diffSyntaxThemes.ts";
+import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles, themedSyntaxStyle, themedTextFlag, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
+import { defaultBracketInk, isImportedSyntaxTheme, syntaxThemeKey, unexpectedBracketInk, type DiffSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const grammars = {
   bat: () => import("@shikijs/langs/bat"),
@@ -70,11 +69,11 @@ const highlighter = createShikiPrimitiveAsync({
 });
 
 const roleCodes = highlighter.then((shiki) => Int16Array.from(shiki.setTheme(theme).colorMap, (color) => colors.get(color) ?? -1));
-const inkCodes = new Map(diffSyntaxColors.map((color, index) => [color, (index + 1) * themedSyntaxStyle]));
+const inkCodes = new Map<string, number>();
 type ThemeColors = { name: string; styles: Int16Array; plain?: number; bracketColors: number[] };
 const themeColors = new Map<string | undefined, ThemeColors>();
 const bracketLanguages = new Set(["c", "cpp", "csharp", "css", "go", "java", "javascript", "json", "jsonc", "jsx", "kotlin", "less", "php", "python", "ruby", "rust", "scss", "swift", "tsx", "typescript"]);
-const unexpectedBracket = inkCodes.get("#FF1212CC")!;
+let unexpectedBracket = -1;
 const commentToken = 1;
 const otherToken = 0;
 
@@ -92,7 +91,7 @@ async function colorsFor(themeKey: string | undefined) {
   const name = imported ? themeKey! : theme;
   if (imported) shiki.loadThemeSync({ name, fg: imported.fg, bg: imported.bg, settings: imported.settings });
   const styles = imported ? Int16Array.from(shiki.setTheme(name).colorMap, (color) => inkCodes.get(color) ?? -1) : roles;
-  const defaults = themeKey?.endsWith("/light") ? ["#0431FA", "#319331", "#7B3814"] : ["#FFD700", "#DA70D6", "#179FFF"];
+  const defaults = defaultBracketInk[themeKey?.endsWith("/light") ? "light" : "dark"];
   const bracketColors: number[] = [];
   if (themeKey) {
     for (let index = 0; index < 6; index++) {
@@ -158,7 +157,13 @@ function releasePositionsLater() {
 let latest = 0;
 let pending: SyntaxJob | undefined;
 let running = false;
-self.onmessage = ({ data }: MessageEvent<SyntaxRequest>) => {
+self.onmessage = ({ data }: MessageEvent<SyntaxWorkerInput>) => {
+  if ("ink" in data) {
+    // Both sides use the same style IDs without bundling the palette in the worker.
+    data.ink.forEach((color, index) => inkCodes.set(color, (index + 1) * themedSyntaxStyle));
+    unexpectedBracket = inkCodes.get(unexpectedBracketInk) ?? -1;
+    return;
+  }
   self.clearTimeout?.(idle);
   latest = data.id;
   if ("cancel" in data) {

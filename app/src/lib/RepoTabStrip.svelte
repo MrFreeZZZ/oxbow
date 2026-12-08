@@ -414,7 +414,7 @@
 <style>
   /* Chrome shows 6 px of track above the 34 px visible tab. */
   .strip {
-    --track: color-mix(in srgb, var(--accent) 15%, var(--win));
+    --track: var(--theme-sidebar, color-mix(in srgb, var(--accent) 15%, var(--win)));
     --tab-box: 256px;
     --tab-overlap: 18px;
     --tab-top: 10px;
@@ -564,7 +564,7 @@
     position: absolute;
     inset: 0 var(--tab-foot);
     border-radius: var(--tab-top) var(--tab-top) 0 0;
-    background: var(--win);
+    background: var(--surface-toolbar);
     pointer-events: none;
   }
   .item.selected::after {
@@ -573,8 +573,8 @@
     inset: auto 0 0;
     height: var(--tab-foot);
     background:
-      radial-gradient(circle at 0 0, transparent calc(var(--tab-foot) - .5px), var(--win) var(--tab-foot)) left / var(--tab-foot) 100% no-repeat,
-      radial-gradient(circle at 100% 0, transparent calc(var(--tab-foot) - .5px), var(--win) var(--tab-foot)) right / var(--tab-foot) 100% no-repeat;
+      radial-gradient(circle at 0 0, transparent calc(var(--tab-foot) - .5px), var(--surface-toolbar) var(--tab-foot)) left / var(--tab-foot) 100% no-repeat,
+      radial-gradient(circle at 100% 0, transparent calc(var(--tab-foot) - .5px), var(--surface-toolbar) var(--tab-foot)) right / var(--tab-foot) 100% no-repeat;
     pointer-events: none;
   }
   .item.dragging[data-strip-project]::before {

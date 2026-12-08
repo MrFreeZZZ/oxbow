@@ -1,33 +1,48 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { THEME_PAIRS, themeById, themeVariables } from "../src/lib/themes.ts";
+import { DEFAULT_CODE_THEME_ID, THEME_PAIRS, themeById, themeVariables } from "../src/lib/themes.ts";
 import { themedSyntaxStyle, themedTextFlag } from "../src/lib/browseCodeSyntax.ts";
 import syntaxColors from "../src/lib/diffSyntaxColors.json" with { type: "json" };
 import { diffAppearance, contrastRatio } from "../src/lib/diffAppearance.ts";
 
 test("text diff keeps the four VS Code layers and independent theme overrides", () => {
-  const light = themeVariables(themeById("oxbow"), "light");
+  const light = themeVariables(themeById(DEFAULT_CODE_THEME_ID), "light");
   assert.deepEqual(
     [light["--diff-add"], light["--diff-del"], light["--diff-add-word"], light["--diff-del-word"]],
-    ["#9BB95533", "#FF000033", "#9CCC2C40", "#FF000033"],
+    ["rgba(155, 185, 85, 0.2)", "rgba(255, 0, 0, 0.2)", "rgba(88, 124, 12, 0.15)", "rgba(173, 7, 7, 0.15)"],
   );
   const atom = themeVariables(themeById("atom-one"), "dark");
   assert.deepEqual(
     [atom["--diff-add"], atom["--diff-del"], atom["--diff-add-word"], atom["--diff-del-word"]],
-    ["#9BB95533", "#FF000033", "#00809B33", "#FF000033"],
+    ["rgba(155, 185, 85, 0.2)", "rgba(255, 0, 0, 0.2)", "rgba(0, 128, 155, 0.2)", "rgba(255, 0, 0, 0.2)"],
   );
   assert.equal(atom["--diff-number"], "#636D83");
   assert.equal(diffAppearance(themeById("winter-is-coming"), "dark", 100, 0).number("context"), "#219FD5");
 });
 
-test("the removed Oxbow Light fragment keeps colored syntax readable after both overlays", () => {
-  const appearance = diffAppearance(themeById("oxbow"), "light", 100, 0);
+test("the removed Light 2026 fragment keeps colored syntax readable after both overlays", () => {
+  const appearance = diffAppearance(themeById(DEFAULT_CODE_THEME_ID), "light", 100, 0);
   const word = appearance.surface("removed", true);
-  assert.equal(word, "#FFA3A3");
+  assert.equal(word, "#F3AEAE");
   const color = appearance.color("removed", { role: "fn", changed: true });
   assert.ok(contrastRatio(color, word) >= 4.5, color);
-  assert.equal(appearance.color("context", {}), "#24292F");
+  assert.equal(appearance.color("context", {}), "#202020");
+});
+
+test("whole insertions and deletions use the fragment layer across the line in every theme", () => {
+  for (const theme of THEME_PAIRS) {
+    for (const look of ["light", "dark"] as const) {
+      const colors = diffAppearance(theme, look, 100, 0);
+      for (const [part, whole] of [["added", "added-whole"], ["removed", "removed-whole"]] as const) {
+        assert.equal(colors.surface(whole), colors.surface(part, true), `${theme.id}/${look}`);
+        assert.equal(colors.surface(whole, false, true), colors.surface(whole));
+        assert.ok(contrastRatio(colors.number(whole), colors.surface(whole)) >= 3);
+        assert.ok(contrastRatio(colors.color(whole), colors.surface(whole)) >= 4.5);
+        assert.equal(colors.surface(whole, false, false, true), colors.surface(part, false, false, true));
+      }
+    }
+  }
 });
 
 test("all built-in diff themes keep code and line numbers readable at each sampled contrast level", () => {
@@ -35,7 +50,7 @@ test("all built-in diff themes keep code and line numbers readable at each sampl
     for (const look of ["light", "dark"] as const) {
       for (const level of [100, 150, 200]) {
         const appearance = diffAppearance(theme, look, level, 0);
-        for (const tone of ["context", "added", "removed", "series"] as const) {
+        for (const tone of ["context", "added", "removed", "added-whole", "removed-whole", "series"] as const) {
           const label = `${theme.id}/${look} at ${level}, ${tone}`;
           const base = appearance.surface(tone);
           assert.ok(contrastRatio(appearance.number(tone), base) >= 3, label);
@@ -67,7 +82,7 @@ test("the text diff uses the code palette surface even over tinted panels", () =
 });
 
 test("photo contrast composites translucent ink against the theme-neutral surface", () => {
-  const appearance = diffAppearance(themeById("oxbow"), "light", 150, .2);
+  const appearance = diffAppearance(themeById(DEFAULT_CODE_THEME_ID), "light", 150, .2);
   const number = syntaxColors.indexOf("#020A1272");
   const ink = { style: (number + 1) * themedSyntaxStyle };
   assert.ok(number >= 0);
@@ -97,7 +112,7 @@ test("every token color remains readable with photos, comments, words and faded 
       for (const opacity of [0.2, 0.5]) {
         for (const level of [100, 150, 200]) {
           const appearance = diffAppearance(theme, look, level, opacity);
-          for (const tone of ["context", "added", "removed", "series"] as const) {
+          for (const tone of ["context", "added", "removed", "added-whole", "removed-whole", "series"] as const) {
             for (const [changed, found, lit, faded, solid] of [
               [false, false, false, false, false],
               [true, false, true, true, false],
@@ -123,21 +138,5 @@ test("every token color remains readable with photos, comments, words and faded 
         }
       }
     }
-  }
-});
-
-test("each TextMate font flag changes style without changing token color", () => {
-  const appearance = diffAppearance(themeById("atom-one"), "dark", 150, .2);
-  const index = syntaxColors.indexOf("#FF1212CC");
-  const style = (index + 1) * themedSyntaxStyle;
-  assert.ok(index >= 0);
-  const color = appearance.color("added", { style, changed: true });
-  for (let flags = 0; flags < 16; flags++) {
-    const css = appearance.style("added", { style: style | flags, changed: true });
-    assert.equal(css.split(";")[0], "color:" + color);
-    assert.equal(css.includes("font-style:italic"), !!(flags & 1));
-    assert.equal(css.includes("font-weight:bold"), !!(flags & 2));
-    assert.equal(css.includes("underline"), !!(flags & 4));
-    assert.equal(css.includes("line-through"), !!(flags & 8));
   }
 });

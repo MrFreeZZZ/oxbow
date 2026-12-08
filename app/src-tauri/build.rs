@@ -40,12 +40,16 @@ fn built_at(secs: i64) -> String {
 
 fn generate_code_theme_ids() {
     let path = "../code-theme-sources.json";
+    let default_path = "../code-theme-default.json";
     println!("cargo:rerun-if-changed={path}");
+    println!("cargo:rerun-if-changed={default_path}");
+    let default_id: String = serde_json::from_slice(&std::fs::read(default_path).expect("read default code theme"))
+        .expect("parse default code theme");
     let sources: Vec<serde_json::Value> =
         serde_json::from_slice(&std::fs::read(path).expect("read code theme sources"))
             .expect("parse code theme sources");
     let mut variants = BTreeSet::new();
-    let mut ids = BTreeSet::from(["oxbow"]);
+    let mut ids = BTreeSet::new();
     for source in &sources {
         let id = source["id"]
             .as_str()
@@ -58,11 +62,17 @@ fn generate_code_theme_ids() {
         assert!(variants.insert((id, look)), "duplicate code theme source {id}/{look}");
         ids.insert(id);
     }
+    for look in ["light", "dark"] {
+        assert!(
+            variants.contains(&(default_id.as_str(), look)),
+            "missing default code theme {default_id}/{look}"
+        );
+    }
     let ids = ids.into_iter().collect::<Vec<_>>();
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
     std::fs::write(
         out.join("code_theme_ids.rs"),
-        format!("const CODE_THEME_IDS: &[&str] = &{ids:?};\n"),
+        format!("const CODE_THEME_IDS: &[&str] = &{ids:?};\nconst DEFAULT_CODE_THEME_ID: &str = {default_id:?};\n"),
     )
     .expect("write code theme IDs");
 }

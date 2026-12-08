@@ -1,5 +1,5 @@
-import { addKnown, blockText, changeStarts, changedRow, pairRows, pieces, sideKind, spans, splitFindLine, stepChange } from "../src/lib/diffRows.ts";
-import { occurrences, paintWithSyntax } from "../src/lib/syntax.ts";
+import { addKnown, blockText, changeStarts, changedRow, pairRows, pieces, sideKind, spans, splitFindLine, stepChange, wholeChangeLines, wholeDiffLines } from "../src/lib/diffRows.ts";
+import { occurrences, paintWithSyntax, wordRuns } from "../src/lib/syntax.ts";
 import type { DiffLine, Hunk } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
@@ -7,6 +7,31 @@ const line = (kind: DiffLine["kind"], text = ""): DiffLine => ({ kind, oldLine: 
 const c = line("context");
 const r = line("removed");
 const a = line("added");
+
+{
+  const text = "taxis_idin gap config.CURRENT_SERVER";
+  const pieces = paintWithSyntax(text, [
+    { text: "taxis_id", changed: true }, { text: "in", changed: true },
+    { text: " gap ", changed: false }, { text: "config.CURRENT_SERVER", changed: true },
+  ], [{ from: 8, to: 10, role: "kw" }, { from: 22, to: 36, role: "type" }], "id", true);
+  const runs = wordRuns(pieces);
+  assert.deepEqual(runs.map(({ word, parts }) => [word, parts.map(part => part.text).join("")]), [
+    [true, "taxis_idin"], [false, " gap "], [true, "config.CURRENT_SERVER"],
+  ]);
+  assert.deepEqual(runs.flatMap(run => run.parts), pieces, "syntax and Find pieces stay individually addressable");
+}
+
+// A change block can be one-sided even with context, and an unequal replacement still has two sides.
+{
+  const lines = [
+    line("added", "new"), line("added"), line("context"), line("removed", "before"),
+    line("added", "after"), line("added", "more"), line("context"), line("removed", "old"),
+  ];
+  assert.deepEqual([...wholeChangeLines(lines, row => row.kind)], [lines[0], lines[1], lines[7]]);
+  assert.deepEqual([...wholeDiffLines(lines)], [lines[0], lines[1], lines[7]]);
+  assert.equal(wholeDiffLines(lines), wholeDiffLines(lines), "repeated rendering reuses the set for this hunk");
+  assert.notEqual(wholeDiffLines(lines.slice()), wholeDiffLines(lines), "replacement hunks have their own set");
+}
 
 // Counted highlights follow the rows, left before right, with identical context counted once.
 {

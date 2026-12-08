@@ -6,10 +6,12 @@
 
 :root {
   color-scheme: light dark;
-  --win: #ffffff;
-  /* Structural surfaces can reveal the single window image; controls and sheets stay solid. */
+  --window-base: #ffffff;
+  --win: var(--theme-window, var(--window-base));
+  /* Structural surfaces can reveal the single window image. */
   --surface-main: var(--win);
   --surface-side: var(--side);
+  --surface-toolbar: var(--win);
   --surface-graph: var(--graph-bg);
   --surface-code: var(--code-bg, transparent);
   --text-diff-surface: var(--code-bg, var(--win));
@@ -21,12 +23,14 @@
   /* A list row under the pointer, such as a commit in the history. */
   --row-hover: rgba(0, 0, 0, 0.035);
   --press-wash: rgba(0, 0, 0, 0.1);
-  --side: rgba(243, 243, 246, 0.96);
+  --side-base: #f3f3f6;
+  --side: color-mix(in srgb, var(--theme-sidebar, var(--side-base)) var(--side-opacity, 96%), transparent);
   --side-border: rgba(0, 0, 0, 0.06);
   --panel-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
   /* The sidebar slid in over a narrow window. */
   --overlay-shadow: 8px 0 24px rgba(0, 0, 0, 0.12);
-  --glass: rgba(255, 255, 255, 0.92);
+  --glass-base: #ffffff;
+  --glass: color-mix(in srgb, var(--theme-raised, var(--glass-base)) var(--glass-opacity, 92%), transparent);
   --glass-border: rgba(0, 0, 0, 0.08);
   --glass-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 4px 14px rgba(0, 0, 0, 0.06);
   --text: #1d1d1f;
@@ -46,7 +50,7 @@
   --accent-ink: #3b5266;
   --accent-text: #0066cc;
   /* Floating "Top" jump buttons in History and Diff: quiet Steel, subdued at rest. */
-  --top-bg: color-mix(in srgb, var(--accent) 14%, var(--win));
+  --top-bg: color-mix(in srgb, var(--accent) 14%, var(--window-base));
   --top-border: color-mix(in srgb, var(--accent) 28%, transparent);
   --top-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(74, 102, 128, 0.12);
   --top-icon: var(--accent);
@@ -108,7 +112,8 @@
   --diff-sticky-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
 
   --dim: rgba(0, 0, 0, 0.16);
-  --sheet: rgba(252, 252, 253, 0.98);
+  --sheet-base: #fcfcfd;
+  --sheet: color-mix(in srgb, var(--theme-raised, var(--sheet-base)) var(--sheet-opacity, 98%), transparent);
   /* Terminal block of the confirmation sheet: a light terminal on the graph's warm paper. */
   --term: #f7f6f2;
   --term-bar: #efeee9;
@@ -230,15 +235,15 @@
   --window-background-brightness: 0.55;
   --window-background-filter: brightness(var(--window-background-brightness)) saturate(0.85);
   color-scheme: dark;
-  --win: #1e1e21;
+  --window-base: #1e1e21;
   --hover-wash: rgba(255, 255, 255, 0.08);
   --row-hover: rgba(255, 255, 255, 0.045);
   --press-wash: rgba(255, 255, 255, 0.14);
-  --side: rgba(44, 44, 48, 0.96);
+  --side-base: #2c2c30;
   --side-border: rgba(255, 255, 255, 0.07);
   --panel-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
   --overlay-shadow: 8px 0 28px rgba(0, 0, 0, 0.5);
-  --glass: rgba(56, 56, 60, 0.92);
+  --glass-base: #38383c;
   --glass-border: rgba(255, 255, 255, 0.1);
   --glass-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 4px 14px rgba(0, 0, 0, 0.3);
   --text: #f2f2f7;
@@ -253,7 +258,7 @@
   --accent-quiet: rgba(148, 178, 204, 0.16);
   --accent-ink: #a9c4dc;
   --accent-text: #5ab0ff;
-  --top-bg: color-mix(in srgb, #94b2cc 18%, var(--win));
+  --top-bg: color-mix(in srgb, #94b2cc 18%, var(--window-base));
   --top-border: color-mix(in srgb, #94b2cc 32%, transparent);
   --top-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.28);
   --top-icon: #94b2cc;
@@ -291,7 +296,7 @@
   --diff-sticky-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
 
   --dim: rgba(0, 0, 0, 0.35);
-  --sheet: rgba(44, 44, 48, 0.98);
+  --sheet-base: #2c2c30;
   --term: #141416;
   --term-bar: #1d1d20;
   --term-border: rgba(255, 255, 255, 0.07);
@@ -917,6 +922,22 @@ button.top.key-focus {
 .diff-font-decoration-2 { text-decoration-line: line-through; }
 .diff-font-decoration-3 { text-decoration-line: underline line-through; }
 
+.diff-fragment-probe {
+  position: fixed;
+  visibility: hidden;
+  pointer-events: none;
+  font: var(--code-size) / var(--code-line) var(--code-font);
+}
+.diff-fragment {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  border-radius: var(--radius-s);
+  padding-block: max(0px, var(--diff-band-top, 0px)) max(0px, var(--diff-band-bottom, 0px));
+  background: linear-gradient(var(--diff-band), var(--diff-band))
+    left max(0px, calc(-1 * var(--diff-band-top, 0px))) / 100% var(--code-line) no-repeat;
+  --diff-found-bg: transparent;
+}
+
 /* What the system asks for in Accessibility › Display. Reduce Motion stops movement but keeps
    spinners turning, so work still shows. */
 @media (prefers-reduced-motion: reduce) {
@@ -941,15 +962,10 @@ button.top.key-focus {
 /* Reduce Transparency (data-transparency, set in prefs.svelte.ts from the system): glass turns
    solid and nothing blurs what is behind it. */
 :root[data-transparency="reduce"] {
-  --glass: #ffffff;
-  --side: #f3f3f6;
-  --sheet: #fcfcfd;
+  --glass-opacity: 100%;
+  --side-opacity: 100%;
+  --sheet-opacity: 100%;
   --top-opacity: 1;
-}
-:root[data-transparency="reduce"][data-theme="dark"] {
-  --glass: #38383c;
-  --side: #2c2c30;
-  --sheet: #2c2c30;
 }
 :root[data-transparency="reduce"] * {
   -webkit-backdrop-filter: none !important;
@@ -1053,11 +1069,16 @@ button.top.key-focus {
   --surface-side: transparent;
   --surface-graph: transparent;
   --surface-sticky: transparent;
-  --text2: color-mix(in srgb, var(--text) 90%, var(--win));
-  --surface-code: color-mix(in srgb, var(--code-bg, var(--win)) 60%, transparent);
+  --text2: color-mix(in srgb, var(--text) 90%, var(--window-base));
+  --surface-code: color-mix(in srgb, var(--code-bg, var(--window-base)) 60%, transparent);
   --text-diff-surface: var(--surface-code);
   --code-dim: var(--text2);
   --theme-com: var(--text2);
+}
+/* The photo contrast bounds for the graph and diff use this neutral underlay. */
+:root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]),
+:root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) body {
+  background: var(--window-base);
 }
 :root[data-theme="dark"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) {
   /* Keep the capsule tint readable over the combined photo and selection tint. */
@@ -1069,7 +1090,7 @@ button.top.key-focus {
 /* Paint the same viewport-aligned photograph over the scrolling lines. Scroll handlers
    cannot keep a changing clip in sync with WebKit's asynchronous scrolling. */
 :root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .background-sticky {
-  background: var(--win);
+  background: var(--window-base);
   isolation: isolate;
 }
 :root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .background-sticky::before {

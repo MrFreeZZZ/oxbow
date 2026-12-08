@@ -11,7 +11,7 @@ import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelP
 import { model, prefRow } from "./settingsModel.svelte";
 import { REPOSITORY_TAB_TAGS_GROUP } from "./settingsNavigation";
 import { GEAR, opts, type Control, type Group, type Option, type Section } from "./settingsRows";
-import { codeThemeEntries } from "./themes";
+import { codeThemeEntries, compareThemeNames } from "./themes";
 import { tips, TIP_COUNT } from "./tips.svelte";
 import type { OpenApp } from "./types";
 import { channelDescription, installedVersion, updateChannels } from "./updates";
@@ -166,7 +166,7 @@ export const recoveryGroups = (): Group[] => [
 
 const branchPaletteOptions = BRANCH_PALETTES
   .map((palette) => ({ value: palette.id, label: palette.name }))
-  .sort((a, b) => a.label.localeCompare(b.label, "en"));
+  .sort((a, b) => compareThemeNames(a.label, b.label));
 
 function selectCodeTheme(id: string, look: "light" | "dark") {
   void prefs.setCodeTheme(id, look);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { BRANCH_PALETTES, branchBackdrop, branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
+import { THEME_PAIRS, themeVariables } from "../src/lib/themes.ts";
 
 const luminance = (hex: string) => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
   .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
@@ -25,9 +26,10 @@ test("branch contrast uses the same surface and tints as the window CSS", () => 
   for (const [look, root, photo] of [["light", light, light], ["dark", dark, darkPhoto]] as const) {
     assert.deepEqual(branchBackdrop[look], {
       detached: token(root, "lane-11-base"),
-      windowColor: token(root, "win"),
+      windowColor: token(root, "window-base"),
       brightness: Number(token(root, "window-background-brightness")),
-      labelTint: parseFloat(token(photo, "tint-label")) / 100,
+      labelTint: parseFloat(token(root, "tint-label")) / 100,
+      photoLabelTint: parseFloat(token(photo, "tint-label")) / 100,
       selectionTint: parseFloat(token(root, "tint-head")) / 100,
     });
   }
@@ -73,6 +75,29 @@ test("every preset supplies eight distinct readable colors on its generated back
       }
       assert.equal(colors.size, 8, label);
       assert.ok(ratio(vars["--lane-11"] ?? detached, background) >= 4.5, label);
+    }
+  }
+});
+
+test("the themed graph keeps markers and tinted branch labels readable on the sidebar color", () => {
+  for (const look of ["light", "dark"] as const) {
+    const dark = look === "dark";
+    const { detached, labelTint, selectionTint } = branchBackdrop[look];
+    for (const theme of THEME_PAIRS) {
+      const background = themeVariables(theme, look)["--theme-sidebar"];
+      const selected = mix(background, dark ? "#ffffff" : "#000000", selectionTint);
+      for (const palette of BRANCH_PALETTES) {
+        const colors = branchVariables(palette, look, detached, undefined, background);
+        const caption = `${theme.id}, ${look}, ${palette.id}`;
+        assert.equal(colors["--graph-bg"], background, caption);
+        for (let slot = 0; slot < 8; slot++) {
+          const lane = colors[`--lane-${slot}`]!;
+          const label = colors[`--plate-${slot}`]!;
+          assert.ok(ratio(lane, background) >= 4.5, `${caption}, marker ${slot}`);
+          assert.ok(ratio(label, mix(selected, lane, labelTint)) >= 4.5, `${caption}, label ${slot}`);
+        }
+        assert.ok(ratio(colors["--lane-11"] ?? detached, background) >= 4.5, `${caption}, detached`);
+      }
     }
   }
 });

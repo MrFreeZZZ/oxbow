@@ -4,11 +4,12 @@
 
   import { EMPTY_RANGES } from "./browseCodeSyntax";
   import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "./diffPreviewSample";
-  import { diffColors, diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { diffColors } from "./diffColors.svelte";
   import { diffInk, diffInkRow } from "./diffInk.svelte";
   import { syntaxThemeKey } from "./diffSyntaxThemes";
   import { readSyntaxLines, type SyntaxLineRanges } from "./syntaxViewport";
-  import { paintWithSyntax } from "./syntax";
+  import { paintWithSyntax, wordRuns, type Piece } from "./syntax";
 
   type Line = { kind: "ctx" | "add" | "del" | "fold"; old?: number; new?: number; before: string; word?: string; after?: string };
   const first = 19;
@@ -72,11 +73,15 @@
   }
 </script>
 
-{#snippet source(line: Line)}
-  <span class="src diff-ink">{#each pieces(line) as piece, i (i)}{#if piece.role || piece.style || piece.changed}<span class:word={piece.changed} class={inkTable.token(tone(line), piece)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
+{#snippet sourcePieces(parts: Piece[], line: Line)}
+  {#each parts as piece, i (i)}{#if piece.role || piece.style || piece.changed}<span class={inkTable.token(tone(line), piece)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
-<div class="preview {inkTable.scope}" class:words={wordsOn}>
+{#snippet source(line: Line)}
+  <span class="src diff-ink">{#each wordRuns(pieces(line)) as run, i (i)}{#if run.word}<span class="diff-fragment">{@render sourcePieces(run.parts, line)}</span>{:else}{@render sourcePieces(run.parts, line)}{/if}{/each}</span>
+{/snippet}
+
+<div class="preview {inkTable.scope}">
   {#if prefs.get("oxbow.diff.layout") === "split"}
     {#each previewRows as row, i (i)}
       {#if row.fold}
@@ -137,10 +142,12 @@
   }
 
   .line.add {
+    --diff-band: var(--diff-add-word, var(--add-word));
     background: var(--diff-add, var(--add));
   }
 
   .line.del {
+    --diff-band: var(--diff-del-word, var(--del-word));
     background: var(--diff-del, var(--del));
   }
 
@@ -221,16 +228,4 @@
     white-space: pre;
   }
 
-  .words .add .word {
-    background: var(--diff-add-word, var(--add-word));
-  }
-
-  .words .del .word {
-    background: var(--diff-del-word, var(--del-word));
-  }
-
-  .words .word {
-    border-radius: var(--radius-s);
-    padding: 0 2px;
-  }
 </style>

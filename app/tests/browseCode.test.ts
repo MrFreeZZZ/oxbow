@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { linesOf } from "../src/lib/browseTree.ts";
-import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedTextFlag, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "../src/lib/browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedTextFlag, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
@@ -28,7 +28,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
       port1: { onmessage?: () => void } = {};
       port2 = { postMessage: () => { turns++; queueMicrotask(() => this.port1.onmessage?.()); } };
     },
-    onmessage: (_event: { data: SyntaxRequest }) => {},
+    onmessage: (_event: { data: SyntaxWorkerInput }) => {},
     postMessage: (result: SyntaxMessage) => {
       if ("block" in result) {
         blocks.get(result.id)?.push(result);
@@ -50,6 +50,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
 
   try {
     await import("../src/lib/browseCode.worker.ts");
+    worker.onmessage({ data: { ink: diffSyntaxColors } });
     const first = ["/*", ...Array<string>(SYNTAX_BLOCK_LINES - 1).fill("a comment")].join("\n");
     const lastLine = "\tstill a comment 😀";
     const code = 'export const greeting = "after 🐱";';
@@ -98,6 +99,14 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     const doc = themedRanges.find(({ from, to }) => from <= rust.indexOf("{comment") && to > rust.indexOf("{comment"));
     assert.equal(doc!.style! & themedTextFlag, themedTextFlag, "the usable comment color survives its semantic flag");
     assert.equal(doc!.style! & 15, 1, "the font flags from Atom One Dark stay in the low nibble");
+
+    for (const [id, look, commentColor] of [[48, "light", "#6E7781"], [49, "dark", "#8B949E"]] as const) {
+      const request = start(id, "example.rs", rust, undefined, undefined, undefined, undefined, `vscode-2026/${look}`);
+      await request.complete;
+      const offset = rust.indexOf("{comment");
+      const range = syntaxRanges(request.received[0].ranges, 0, rust.length).find(({ from, to }) => from <= offset && to > offset);
+      assert.equal(themeInk(range!.style! & ~themedTextFlag), commentColor);
+    }
 
     const nesting = "(((((((7))))))))";
     const brackets = start(43, "example.rs", nesting, undefined, undefined, undefined, undefined, "atom-one/dark");
@@ -204,9 +213,16 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
     onmessage: ((event: { data: SyntaxMessage }) => void) | null = null;
     onerror: (() => void) | null = null;
     sent: SyntaxRequest[] = [];
+    ink?: readonly string[];
     stopped = false;
     constructor() { workers.push(this); }
-    postMessage(data: SyntaxRequest) { this.sent.push(data); }
+    postMessage(data: SyntaxWorkerInput) {
+      if ("ink" in data) this.ink = data.ink;
+      else {
+        assert.equal(this.ink, diffSyntaxColors);
+        this.sent.push(data);
+      }
+    }
     terminate() { this.stopped = true; }
   }
   t.after(() => { Reflect.deleteProperty(globalThis, "Worker"); });

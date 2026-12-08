@@ -65,11 +65,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 Oxbow adapts the following palettes to its code colors. Its text diffs also use
 TextMate foreground and font-style rules and diff fills from the pinned snapshots.
+Light 2026 and Dark 2026 also supply colors for Oxbow's window surfaces.
 Source files and revision pins are listed in app/code-theme-sources.json.
 The palettes below share the MIT license text.
 
 MIT License
 
+Copyright (c) 2015 - present Microsoft Corporation (Light 2026 and Dark 2026, https://github.com/microsoft/vscode)
 Copyright (c) 2020 Primer (GitHub VS Code Theme, https://github.com/primer/github-vscode-theme)
 Copyright (c) 2018 GitHub Inc. (Primer Primitives, https://github.com/primer/primitives)
 Copyright (c) 2016 Ike Kurghinyan (Ayu for VS Code, https://github.com/ayu-theme/vscode-ayu)
@@ -77,8 +79,6 @@ Copyright (c) Konstantin Pschera <me@kons.ch> (kons.ch) (Ayu Colors, https://git
 Copyright (c) 2015-2017 JohnPapa.net, LLC (Winter is Coming, https://github.com/johnpapa/vscode-winteriscoming)
 Copyright (c) 2018 Sarah Drasner (Night Owl, https://github.com/sdras/night-owl-vscode-theme)
 Copyright (c) 2018-present Enkia (Tokyo Night, https://github.com/tokyo-night/tokyo-night-vscode-theme)
-Copyright (c) 2021 Catppuccin (VS Code themes and palette, https://github.com/catppuccin/vscode
-and https://github.com/catppuccin/palette)
 Copyright (c) 2015 Mahmoud Ali (Atom One Light and Atom One Dark,
 https://github.com/akamud/vscode-theme-onelight and https://github.com/akamud/vscode-theme-onedark)
 Copyright (c) 2016 GitHub Inc. (original Atom One Light and One Dark syntax themes,

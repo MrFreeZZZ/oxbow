@@ -18,6 +18,17 @@ export interface Piece {
   hit?: number;
 }
 
+/** Keep syntax and Find spans separate inside one background for adjacent changed pieces. */
+export function wordRuns(pieces: Piece[]) {
+  const runs: { word: boolean; parts: Piece[] }[] = [];
+  for (const piece of pieces) {
+    const current = runs.at(-1);
+    if (current?.word === piece.changed) current.parts.push(piece);
+    else runs.push({ word: piece.changed, parts: [piece] });
+  }
+  return runs;
+}
+
 export function paintWithSyntax(text: string, words: WordPart[] | null, ranges: readonly CodeRange[], find: string | null, matchCase: boolean): Piece[] {
   if (!ranges.length && !words && !find) return [{ text, role: null, style: undefined, changed: false }];
 

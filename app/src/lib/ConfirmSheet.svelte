@@ -1630,7 +1630,7 @@
     font-size: var(--text-caption);
     font-weight: 700;
     background: color-mix(in srgb, var(--accent) 14%, transparent);
-    color: var(--plate-0);
+    color: var(--plate-0, var(--accent-ink));
   }
   .step-words {
     min-width: 0;

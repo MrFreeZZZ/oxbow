@@ -33,10 +33,12 @@
   import type { Snippet } from "svelte";
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
   import { lane, plate, splitPath } from "./format";
-  import { diffColors, diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { diffColors } from "./diffColors.svelte";
   import { diffInk, diffInkRow } from "./diffInk.svelte";
+  import { wholeDiffTone, type DiffTone } from "./diffAppearance";
   import { stopped } from "./api";
-  import { occurrences, paintWithSyntax } from "./syntax";
+  import { occurrences, paintWithSyntax, wordRuns, type Piece as SyntaxPiece } from "./syntax";
   import { diffHighlight } from "./diffHighlight.svelte";
   import { codeLimits, type CodeRanges, type CodeSide } from "./diffSyntax";
   import Lazy, { BLOCK, type FindHits } from "./Lazy.svelte";
@@ -46,7 +48,7 @@
   import { diffLineEndingLabel } from "./diffLineEndings";
   import { changeBadge } from "./changesList";
   import HistoryIcon from "./HistoryIcon.svelte";
-  import { addKnown, blockText, changedRow, changeStarts, pieces, rowsOf, scrollerOf, sideKind, splitFindLine, type Known, type Piece, type Row } from "./diffRows";
+  import { addKnown, blockText, changedRow, changeStarts, pieces, rowsOf, scrollerOf, sideKind, splitFindLine, wholeDiffLines, type Known, type Piece, type Row } from "./diffRows";
   import { mac, withKeys } from "./keys";
   import { combo } from "./shortcuts";
   import ImageDiff from "./ImageDiff.svelte";
@@ -889,12 +891,17 @@
 {/snippet}
 
 <!-- A line's code: syntax colors, changed words, and matches of Find. -->
-{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, side: CodeSide, counted: boolean, text = line.text, lit = false, faded = false)}
+{#snippet codePieces(parts: SyntaxPiece[], tone: DiffTone, counted: boolean, lit: boolean, faded: boolean)}
+  {#each parts as piece, w (w)}{#if piece.role || piece.style || piece.changed || piece.found}<span class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={inkTable.token(tone, piece, lit, faded)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+{/snippet}
+
+{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, tone: DiffTone, side: CodeSide, counted: boolean, text = line.text, lit = false, faded = false)}
   {@const shownText = text || " "}
-  {@const words = wordHighlight ? line.words : null}
+  {@const whole = tone === "added-whole" || tone === "removed-whole"}
+  {@const words = wordHighlight && !whole ? line.words : null}
   {@const ranges = rangesFor(line, side, text)}
   {@const search = split && !text ? null : find}
-  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{#each paintWithSyntax(shownText, words, ranges, search, matchCase) as piece, w (w)}{#if piece.role || piece.style || piece.changed || piece.found}<span class:word={piece.changed} class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={inkTable.token(line.kind, piece, lit, faded)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
+  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, tone, counted, lit, faded)}</span>{:else}{@render codePieces(run.parts, tone, counted, lit, faded)}{/if}{/each}{:else}{@render codePieces(parts, tone, counted, lit, faded)}{/if}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button
@@ -936,14 +943,15 @@
 {/snippet}
 
 <!-- One side of a Side by Side row: the old line on the left, the new one on the right. -->
-{#snippet half(rangesFor: CodeRanges, diff: FileDiff, hunk: Hunk, h: number | string, rows: Row[], r: number, side: CodeSide, picking: boolean, picked: number[])}
+{#snippet half(rangesFor: CodeRanges, diff: FileDiff, hunk: Hunk, h: number | string, rows: Row[], r: number, side: CodeSide, picking: boolean, picked: number[], whole: ReadonlySet<DiffLine> | undefined)}
   {@const at = side === "left" ? rows[r].left : rows[r].right}
   {@const line = at === null ? null : hunk.lines[at]}
+  {@const tone = line ? wholeDiffTone(line.kind, whole?.has(line) ?? false) : "context"}
   {@const on = at !== null && picked.includes(at)}
   {@const faded = picked.length > 0 && !!line && line.kind !== "context" && !on}
   {@const lit = !!line && !!notes?.lit(diff, line)}
   <div
-    class="half {line ? `${line.kind} ${diffInkRow(line.kind, lit, faded)}` : 'empty'}"
+    class="half {line ? `${line.kind} ${diffInkRow(tone, lit, faded)}` : 'empty'}"
     data-side={side}
     class:picking
     class:faded
@@ -958,7 +966,7 @@
     {#if side === "right" && line}{@render newNo(diff, line)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
-      {@render code(rangesFor, diff, line, side, counted, text, lit, faded)}
+      {@render code(rangesFor, diff, line, tone, side, counted, text, lit, faded)}
     {/if}
   </div>
 {/snippet}
@@ -966,6 +974,7 @@
 <!-- Diff reads replace the line objects. Keep each block's height while its line count is stable. -->
 {#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, picking: boolean, picked: number[])}
   {@const rangesFor = syntax.rangesFor(diff)}
+  {@const whole = wordHighlight ? wholeDiffLines(hunk.lines) : undefined}
   {#if split}
     {@const rows = rowsOf(hunk, count)}
     {#each blocks(rows.length) as start (start)}
@@ -980,8 +989,8 @@
       >
         {#each rows.slice(start, end) as _, j (j)}
           <div class="row">
-            {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, picked)}
-            {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, picked)}
+            {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, picked, whole)}
+            {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, picked, whole)}
           </div>
           {#if notes}
             {@const row = rows[start + j]}
@@ -1001,8 +1010,9 @@
           {@const on = picked.includes(i)}
           {@const faded = picked.length > 0 && line.kind !== "context" && !on}
           {@const lit = !!notes?.lit(diff, line)}
+          {@const tone = wholeDiffTone(line.kind, whole?.has(line) ?? false)}
           <div
-            class="line {line.kind} {diffInkRow(line.kind, lit, faded)}"
+            class="line {line.kind} {diffInkRow(tone, lit, faded)}"
             class:picking
             class:faded
             class:lit
@@ -1016,7 +1026,7 @@
             {/if}
             <span class="no">{line.oldLine ?? ""}</span>
             {@render newNo(diff, line)}
-            {@render code(rangesFor, diff, line, line.kind === "removed" ? "left" : "right", true, line.text, lit, faded)}
+            {@render code(rangesFor, diff, line, tone, line.kind === "removed" ? "left" : "right", true, line.text, lit, faded)}
           </div>
           {@render under(diff, line)}
         {/each}
@@ -1672,11 +1682,11 @@
   }
   .half.added,
   .line.added {
-    background: var(--diff-add, var(--add));
+    background: var(--whole-diff-layer, none) var(--diff-add, var(--add));
   }
   .half.removed,
   .line.removed {
-    background: var(--diff-del, var(--del));
+    background: var(--whole-diff-layer, none) var(--diff-del, var(--del));
   }
   /* No line on this side: soft hatching, as VS Code marks it, so the eye keeps the rows level. */
   .half.empty {
@@ -1801,26 +1811,23 @@
   .hbar > div {
     height: 1px;
   }
-  .added .word {
-    background: var(--diff-add-word, var(--add-word));
+  .added {
+    --diff-band: var(--diff-add-word, var(--add-word));
+  }
+  .removed {
+    --diff-band: var(--diff-del-word, var(--del-word));
+  }
+  .cr.word {
+    background: var(--diff-band);
     border-radius: var(--radius-s);
     padding: 1px 0;
   }
-  .removed .word {
-    background: var(--diff-del-word, var(--del-word));
-    border-radius: var(--radius-s);
-    padding: 1px 0;
-  }
-  /* Searched code: an outlined neutral capsule, since yellow is for tags. */
-  .found {
-    border-radius: var(--radius-xs);
-    box-shadow: 0 0 0 1.5px var(--found-ring);
-    background: var(--found-bg);
-  }
+  /* The outline marks a match without a third tint on fully changed lines. */
+  .found,
   .twin {
     border-radius: var(--radius-xs);
     box-shadow: 0 0 0 1.5px var(--found-ring);
-    background: var(--found-bg);
+    background: var(--diff-found-bg, var(--found-bg));
   }
   /* The match Find in file is on. */
   .found:global(.current) {

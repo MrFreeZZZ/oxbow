@@ -1,5 +1,49 @@
 [
   {
+    "id": "vscode-2026",
+    "look": "light",
+    "label": "Light 2026",
+    "repository": "https://github.com/microsoft/vscode",
+    "commit": "fd90a6deb021003d28f232fd2199a70348aa3d28",
+    "themePath": "extensions/theme-defaults/themes/2026-light.json",
+    "licensePath": "LICENSE.txt",
+    "sourcePaths": [
+      "extensions/theme-defaults/themes/2026-light.json",
+      "extensions/theme-defaults/themes/light_modern.json",
+      "extensions/theme-defaults/themes/light_plus.json",
+      "extensions/theme-defaults/themes/light_vs.json"
+    ],
+    "diffColors": {
+      "addWord": "#587C0C26",
+      "delWord": "#AD070726",
+      "lineNumber": "#606060"
+    },
+    "note": "TextMate rules include the inherited Light Modern, Light+, and Visual Studio Light rules. Line fills use the VS Code defaults."
+  },
+  {
+    "id": "vscode-2026",
+    "look": "dark",
+    "label": "Dark 2026",
+    "repository": "https://github.com/microsoft/vscode",
+    "commit": "fd90a6deb021003d28f232fd2199a70348aa3d28",
+    "themePath": "extensions/theme-defaults/themes/2026-dark.json",
+    "licensePath": "LICENSE.txt",
+    "sourcePaths": [
+      "extensions/theme-defaults/themes/2026-dark.json",
+      "extensions/theme-defaults/themes/dark_modern.json",
+      "extensions/theme-defaults/themes/dark_plus.json",
+      "extensions/theme-defaults/themes/dark_vs.json"
+    ],
+    "diffColors": {
+      "addLine": "#347D3926",
+      "delLine": "#C93C3726",
+      "addWord": "#57AB5A4D",
+      "delWord": "#F470674D",
+      "lineNumber": "#858889"
+    },
+    "note": "TextMate rules include the inherited Dark Modern, Dark+, and Visual Studio Dark rules. Oxbow adapts the sidebar and widget colors for its window surfaces."
+  },
+  {
     "id": "estuary",
     "look": "dark",
     "label": "Estuary Dark",
@@ -345,100 +389,6 @@
       "addWord": "#41A6B520",
       "delWord": "#DB4B4B22",
       "lineNumber": "#363B54"
-    }
-  },
-  {
-    "id": "catppuccin",
-    "look": "light",
-    "label": "Catppuccin Latte",
-    "repository": "https://github.com/catppuccin/vscode",
-    "commit": "befc9e6fc41980f4241408f7049755d47c06ff45",
-    "themePath": "packages/catppuccin-vsc/src/theme/index.ts",
-    "licensePath": "packages/catppuccin-vsc/LICENSE",
-    "dependencies": [
-      {
-        "package": "@catppuccin/palette",
-        "version": "1.7.1",
-        "commit": "92708db0a438b0ed16bc48c3be7e74e2e1620aac",
-        "paths": [
-          "esm/mod.js",
-          "esm/palette.js"
-        ],
-        "licensePath": "LICENSE",
-        "use": "Latte and Mocha color definitions"
-      },
-      {
-        "package": "tinycolor2",
-        "version": "1.6.0",
-        "commit": "a93228a6782bfe9a6154da14f5a7ece3ad9fb6c4",
-        "paths": [
-          "esm/tinycolor.js"
-        ],
-        "licensePath": "LICENSE",
-        "use": "Build-time color conversion"
-      }
-    ],
-    "sourcePaths": [
-      "packages/catppuccin-vsc/package.json",
-      "packages/catppuccin-vsc/src/hooks/generateThemes.ts",
-      "packages/catppuccin-vsc/src/theme/tokens/index.ts",
-      "packages/catppuccin-vsc/src/theme/ui/workbench.ts",
-      "pnpm-lock.yaml"
-    ],
-    "generatedPath": "packages/catppuccin-vsc/themes/latte.json",
-    "diffColors": {
-      "addLine": "#40A02B26",
-      "delLine": "#D20F3926",
-      "addWord": "#40A02B33",
-      "delWord": "#D20F3933",
-      "lineNumber": "#8C8FA1"
-    }
-  },
-  {
-    "id": "catppuccin",
-    "look": "dark",
-    "label": "Catppuccin Mocha",
-    "repository": "https://github.com/catppuccin/vscode",
-    "commit": "befc9e6fc41980f4241408f7049755d47c06ff45",
-    "themePath": "packages/catppuccin-vsc/src/theme/index.ts",
-    "licensePath": "packages/catppuccin-vsc/LICENSE",
-    "dependencies": [
-      {
-        "package": "@catppuccin/palette",
-        "version": "1.7.1",
-        "commit": "92708db0a438b0ed16bc48c3be7e74e2e1620aac",
-        "paths": [
-          "esm/mod.js",
-          "esm/palette.js"
-        ],
-        "licensePath": "LICENSE",
-        "use": "Latte and Mocha color definitions"
-      },
-      {
-        "package": "tinycolor2",
-        "version": "1.6.0",
-        "commit": "a93228a6782bfe9a6154da14f5a7ece3ad9fb6c4",
-        "paths": [
-          "esm/tinycolor.js"
-        ],
-        "licensePath": "LICENSE",
-        "use": "Build-time color conversion"
-      }
-    ],
-    "sourcePaths": [
-      "packages/catppuccin-vsc/package.json",
-      "packages/catppuccin-vsc/src/hooks/generateThemes.ts",
-      "packages/catppuccin-vsc/src/theme/tokens/index.ts",
-      "packages/catppuccin-vsc/src/theme/ui/workbench.ts",
-      "pnpm-lock.yaml"
-    ],
-    "generatedPath": "packages/catppuccin-vsc/themes/mocha.json",
-    "diffColors": {
-      "addLine": "#A6E3A126",
-      "delLine": "#F38BA826",
-      "addWord": "#A6E3A133",
-      "delWord": "#F38BA833",
-      "lineNumber": "#7F849C"
     }
   },
   {

@@ -63,6 +63,31 @@ export function splitFindLine(line: DiffLine, side: "left" | "right"): { text: s
 /** Context lines share an index even when their whitespace differs. */
 export const changedRow = (row: Row) => row.left !== row.right;
 
+/** VS Code paints the fragment layer across one-sided change blocks, including blank lines. */
+export function wholeChangeLines<T>(lines: readonly T[], kindOf: (line: T) => string): ReadonlySet<T> {
+  const whole = new Set<T>();
+  const changed = (kind: string) => kind === "added" || kind === "removed";
+  for (let i = 0; i < lines.length;) {
+    const kind = kindOf(lines[i]);
+    const start = i++;
+    if (!changed(kind)) continue;
+    let mixed = false;
+    while (i < lines.length && changed(kindOf(lines[i]))) {
+      if (kindOf(lines[i++]) !== kind) mixed = true;
+    }
+    if (!mixed) for (let at = start; at < i; at++) whole.add(lines[at]);
+  }
+  return whole;
+}
+
+const wholeByLines = new WeakMap<readonly DiffLine[], ReadonlySet<DiffLine>>();
+
+export function wholeDiffLines(lines: readonly DiffLine[]): ReadonlySet<DiffLine> {
+  let whole = wholeByLines.get(lines);
+  if (!whole) wholeByLines.set(lines, (whole = wholeChangeLines(lines, line => line.kind)));
+  return whole;
+}
+
 /** Where changes start among items `start` to `end`, counted from `start`: an item that changes
  *  right after one that doesn't, or first in its hunk. */
 export function changeStarts(changed: (i: number) => boolean, start: number, end: number): number[] {

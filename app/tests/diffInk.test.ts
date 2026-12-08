@@ -42,6 +42,19 @@ test("diff color variants stay on stable selectors as contrast changes", () => {
   assert.equal(colors.token("removed", ink, true, true), first);
 });
 
+test("the two whole-line paints stay separate from a word, a gutter and a review highlight", () => {
+  const colors = diffAppearance(themeById("vscode-2026"), "light", 100, 0);
+  const table = diffInkTable("test-diff");
+  const fragment = table.token("added", { role: "fn", changed: true });
+  const whole = table.token("added-whole", { role: "fn" });
+  assert.notEqual(fragment, whole);
+  const css = table.css(colors, true);
+  assert.match(css, /\.diff-row-added-whole\{[^}]*--whole-diff-layer:linear-gradient\(var\(--diff-add-word\),var\(--diff-add-word\)\)/);
+  assert.match(css, /\.diff-row-removed-whole-faded\{[^}]*--whole-diff-layer:linear-gradient\(var\(--diff-del-word\),var\(--diff-del-word\)\)/);
+  assert.doesNotMatch(css, /\.diff-row-added-whole-lit\{[^}]*--whole-diff-layer/);
+  assert.ok(css.includes(`--line-no:${colors.number("added-whole", false, true)};`));
+});
+
 test("equivalent themes reuse the registered token rules", () => {
   const colors = diffInkTable("test-diff");
   colors.useTheme("oxbow/light");

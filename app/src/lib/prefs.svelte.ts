@@ -15,8 +15,7 @@ import {
 } from "./repositoryTabTags";
 import { isNewer, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRAST, THEME_PAIRS, themeById, themeVariables } from "./themes";
-import { diffAppearance } from "./diffAppearance";
+import { DEFAULT_CODE_THEME_ID, PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRAST, sortedCodeThemes, themeById, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
 import { createSettingSlider } from "./settingSlider.svelte";
@@ -118,7 +117,7 @@ export const defaults = {
   "oxbow.openIn.terminal": "",
   /** The Client ID of a GitHub OAuth app for signing in with the browser; empty: Oxbow's own. */
   "oxbow.github.clientId": "",
-  "oxbow.theme": "oxbow",
+  "oxbow.theme": DEFAULT_CODE_THEME_ID,
   "oxbow.theme.textContrast": TEXT_CONTRAST.min,
   /** Colors of branches everywhere: graph, sidebar, capsules, stacks. */
   "oxbow.branchPalette": DEFAULT_BRANCH_PALETTE.id,
@@ -491,9 +490,12 @@ class Prefs {
   /** Count each keypress even while the preceding selection is still being saved. */
   stepCodeTheme(themeId: string, appearance: "light" | "dark", direction: -1 | 1) {
     const pending = this.#queuedCodeTheme;
-    const current = THEME_PAIRS.findIndex((theme) => theme.id === (pending?.themeId ?? themeId));
-    const next = THEME_PAIRS[current + direction];
-    if (next) return this.setCodeTheme(next.id, pending?.appearance ?? appearance);
+    const look = pending?.appearance ?? appearance;
+    const themes = sortedCodeThemes[look];
+    const current = themes.findIndex((theme) => theme.id === (pending?.themeId ?? themeId));
+    if (current < 0) return;
+    const next = themes[current + direction];
+    if (next) return this.setCodeTheme(next.id, look);
   }
 
   /** Save a setting for a step that reports its own result: rejects with why it wasn't saved,
@@ -625,21 +627,16 @@ export const effectiveLook = () => resolvedLook;
 export const effectiveCodeTheme = () => resolvedCodeTheme;
 export const diffSyntaxTheme = () => `${resolvedCodeTheme.id}/${resolvedLook}`;
 
-const textContrastKey = "oxbow.theme.textContrast";
+export const textContrastKey = "oxbow.theme.textContrast";
 export const textContrastSlider = createSettingSlider(
   "text-contrast-preview", TEXT_CONTRAST,
   (value) => prefs.set(textContrastKey, value), () => prefs.reload(),
 );
 export const windowPhoto = $state({ opacity: 0, hidden: false });
-const renderedDiff = $derived(diffAppearance(
-  effectiveCodeTheme(), effectiveLook(),
-  textContrastSlider.value ?? lookPref(textContrastKey),
-  windowPhoto.hidden ? 0 : windowPhoto.opacity,
-));
-export const diffColors = () => renderedDiff;
+export const textContrast = () => textContrastSlider.value ?? lookPref(textContrastKey);
 
 /** Keep the page's appearance in step with settings, including the frame before settings.json loads. */
-export function followLook() {
+export function followLook(graph = false) {
   const root = document.documentElement;
   if (!prefs.loaded) cachedLook = readLookCache((key, value) => value !== null && problemOf(key, value) === null);
   systemAppearance?.addEventListener("change", (event) => (systemDark = event.matches));
@@ -653,16 +650,22 @@ export function followLook() {
     for (const name in variables) setStyle(name, variables[name] ?? "");
   };
   const codeTokens = $derived(themeVariables(effectiveCodeTheme(), effectiveLook()));
-  const branchTokens = $derived.by(() => {
+  const branchInput = $derived.by(() => {
     const look = effectiveLook();
     const backdrop = branchBackdrop[look];
-    const photo = !windowPhoto.hidden && windowPhoto.opacity > 0 ? {
-      ...backdrop,
-      opacity: windowPhoto.opacity,
-    } : undefined;
-    return branchVariables(branchPaletteById(lookPref("oxbow.branchPalette")), look, backdrop.detached, photo);
+    const opacity = windowPhoto.hidden ? 0 : windowPhoto.opacity;
+    const photo = opacity > 0 ? { ...backdrop, labelTint: backdrop.photoLabelTint, opacity } : undefined;
+    return [
+      branchPaletteById(lookPref("oxbow.branchPalette")), look, backdrop.detached, photo, codeTokens,
+    ] as const;
   });
-  const contrast = $derived(textContrastSlider.value ?? lookPref(textContrastKey));
+  let applied: typeof branchInput | undefined;
+  let frame: number | undefined;
+  function applyBranch(input: typeof branchInput) {
+    const [palette, look, detached, photo, tokens] = input;
+    applyVariables(branchVariables(palette, look, detached, photo, tokens["--theme-sidebar"]));
+    applied = input;
+  }
   const apply = [
     () => {
       if (root.dataset.theme !== effectiveLook()) root.dataset.theme = effectiveLook();
@@ -672,8 +675,7 @@ export function followLook() {
       if (root.dataset.toastStyle !== style) root.dataset.toastStyle = style;
     },
     () => applyVariables(codeTokens),
-    () => setStyle("--code-contrast", String(contrast - TEXT_CONTRAST.min)),
-    () => applyVariables(branchTokens),
+    () => setStyle("--code-contrast", String(textContrast() - TEXT_CONTRAST.min)),
     () => {
       const size = lookPref("oxbow.text.fontSize");
       setStyle("--code-font", fontStack(lookPref("oxbow.text.font")));
@@ -689,8 +691,20 @@ export function followLook() {
   ];
 
   for (const render of apply) render();
+  if (graph) applyBranch(branchInput);
   $effect.root(() => {
     for (const render of apply) $effect(render);
+    if (graph) $effect(() => {
+      const input = branchInput;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      if (input === applied) return;
+      const intensityOnly = input[3] && applied?.[3] && input[3].opacity !== applied[3].opacity
+        && input[0] === applied[0] && input[1] === applied[1] && input[4] === applied[4];
+      if (intensityOnly && typeof requestAnimationFrame === "function") {
+        frame = requestAnimationFrame(() => { frame = undefined; applyBranch(input); });
+      } else applyBranch(input);
+    });
     $effect(() => {
       if (!prefs.loaded) return;
       cachedLook = null;
