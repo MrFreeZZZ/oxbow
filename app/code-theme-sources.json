@@ -1,0 +1,462 @@
+[
+  {
+    "id": "estuary",
+    "look": "dark",
+    "label": "Estuary Dark",
+    "repository": "https://github.com/voronianski/oceanic-next-color-scheme",
+    "commit": "44a1eca851f86d4cc82f5c41734c917c65fa5710",
+    "themePath": "Oceanic Next.tmTheme",
+    "licensePath": "README.md",
+    "sourcePaths": [
+      "Oceanic Next.YAML-tmTheme"
+    ],
+    "note": "The upstream README declares MIT. The existing Oxbow adaptation and its custom diff are preserved from Oxbow commit 2bc04c4a73fbf4ba6c020242ad0fb7286b8cb4f7. The upstream commit identifies the reviewed source snapshot."
+  },
+  {
+    "id": "github",
+    "look": "light",
+    "label": "GitHub Light Default",
+    "repository": "https://github.com/primer/github-vscode-theme",
+    "commit": "3f0b0bfc9bd5cf28e011a84373bb861ec0e0c3d4",
+    "themePath": "src/theme.js",
+    "licensePath": "LICENSE",
+    "dependencies": [
+      {
+        "package": "@primer/primitives",
+        "version": "11.10.1",
+        "commit": "e484b61007d251589f298829ab5a817707023072",
+        "paths": [
+          "dist/docs/functional/themes/light.json",
+          "dist/figma/scales/light.json"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Color tokens"
+      },
+      {
+        "package": "chroma-js",
+        "version": "2.6.0",
+        "commit": "ba0c0d7281ac81a4fa2eb61f92b349193c2b01f6",
+        "paths": [
+          "index.js"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Build-time color conversion"
+      }
+    ],
+    "sourcePaths": [
+      "src/index.js",
+      "src/colors.js",
+      "package.json",
+      "package-lock.json"
+    ],
+    "generatedPath": "themes/light-default.json",
+    "roleOverrides": {
+      "type": "entity.name",
+      "num": "constant"
+    }
+  },
+  {
+    "id": "github",
+    "look": "dark",
+    "label": "GitHub Dark Default",
+    "repository": "https://github.com/primer/github-vscode-theme",
+    "commit": "3f0b0bfc9bd5cf28e011a84373bb861ec0e0c3d4",
+    "themePath": "src/theme.js",
+    "licensePath": "LICENSE",
+    "dependencies": [
+      {
+        "package": "@primer/primitives",
+        "version": "11.10.1",
+        "commit": "e484b61007d251589f298829ab5a817707023072",
+        "paths": [
+          "dist/docs/functional/themes/dark.json",
+          "dist/figma/scales/dark.json"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Color tokens"
+      },
+      {
+        "package": "chroma-js",
+        "version": "2.6.0",
+        "commit": "ba0c0d7281ac81a4fa2eb61f92b349193c2b01f6",
+        "paths": [
+          "index.js"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Build-time color conversion"
+      }
+    ],
+    "sourcePaths": [
+      "src/index.js",
+      "src/colors.js",
+      "package.json",
+      "package-lock.json"
+    ],
+    "generatedPath": "themes/dark-default.json",
+    "roleOverrides": {
+      "type": "entity.name",
+      "num": "constant"
+    }
+  },
+  {
+    "id": "material",
+    "look": "light",
+    "label": "Material Theme Lighter 34.4.0",
+    "repository": "https://github.com/antfu/vsc-material-theme",
+    "commit": "2727b73ef0b927bf8193cad0535da277c265ed83",
+    "themePath": "scripts/generator/settings/specific/lighter.ts",
+    "licensePath": "LICENSE",
+    "dependencies": [
+      {
+        "package": "@moxer/vscode-theme-generator",
+        "version": "1.21.0",
+        "commit": "6f5f40a61282cbb6cc96cc5a0d324982342d5d3b",
+        "paths": [
+          "dist/vscodeThemeGenerator.js",
+          "dist/rules.js"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Build-time scope and workbench generation"
+      }
+    ],
+    "note": "Archived Material Theme 34.4.0 source. The pinned tree has no NOTICE file. Oxbow uses the base gutter RGB colors and applies its own diff opacity.",
+    "sourcePaths": [
+      "scripts/generator/color-set.ts",
+      "scripts/generator/index.ts",
+      "package.json",
+      "package-lock.json"
+    ],
+    "generatedPath": "build/themes/Material-Theme-Lighter.json"
+  },
+  {
+    "id": "material",
+    "look": "dark",
+    "label": "Material Theme 34.4.0",
+    "repository": "https://github.com/antfu/vsc-material-theme",
+    "commit": "2727b73ef0b927bf8193cad0535da277c265ed83",
+    "themePath": "scripts/generator/settings/specific/default.ts",
+    "licensePath": "LICENSE",
+    "dependencies": [
+      {
+        "package": "@moxer/vscode-theme-generator",
+        "version": "1.21.0",
+        "commit": "6f5f40a61282cbb6cc96cc5a0d324982342d5d3b",
+        "paths": [
+          "dist/vscodeThemeGenerator.js",
+          "dist/rules.js"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Build-time scope and workbench generation"
+      }
+    ],
+    "note": "Archived Material Theme 34.4.0 source. The pinned tree has no NOTICE file. Oxbow uses the base gutter RGB colors and applies its own diff opacity.",
+    "sourcePaths": [
+      "scripts/generator/color-set.ts",
+      "scripts/generator/index.ts",
+      "package.json",
+      "package-lock.json"
+    ],
+    "generatedPath": "build/themes/Material-Theme-Default.json"
+  },
+  {
+    "id": "ayu",
+    "look": "light",
+    "label": "Ayu Light",
+    "repository": "https://github.com/ayu-theme/vscode-ayu",
+    "commit": "605c9c8504682854d77adc0b630742182a86676b",
+    "themePath": "ayu-light.json",
+    "licensePath": "LICENSE",
+    "note": "Uses the committed JSON, with no external color references. The generator lock records a local ayu sibling at 9.1.0-beta.0 without a Git pin. Editor foreground alpha is composited over editor.background.",
+    "sourcePaths": [
+      "package.json",
+      "src/template.ts",
+      "package-lock.json"
+    ],
+    "roleOverrides": {
+      "type": "semanticTokenColors.type"
+    }
+  },
+  {
+    "id": "ayu",
+    "look": "dark",
+    "label": "Ayu Dark",
+    "repository": "https://github.com/ayu-theme/vscode-ayu",
+    "commit": "605c9c8504682854d77adc0b630742182a86676b",
+    "themePath": "ayu-dark.json",
+    "licensePath": "LICENSE",
+    "note": "Uses the committed JSON, with no external color references. The generator lock records a local ayu sibling at 9.1.0-beta.0 without a Git pin. Editor foreground alpha is composited over editor.background.",
+    "sourcePaths": [
+      "package.json",
+      "src/template.ts",
+      "package-lock.json"
+    ],
+    "roleOverrides": {
+      "type": "semanticTokenColors.type"
+    }
+  },
+  {
+    "id": "winter-is-coming",
+    "look": "light",
+    "label": "Winter is Coming (Light)",
+    "repository": "https://github.com/johnpapa/vscode-winteriscoming",
+    "commit": "260547834cb6ac37dd5b8bb5842cc1c8d3164946",
+    "themePath": "themes/WinterIsComing-light-color-theme.json",
+    "licensePath": "LICENSE.md",
+    "sourcePaths": [
+      "package.json"
+    ]
+  },
+  {
+    "id": "winter-is-coming",
+    "look": "dark",
+    "label": "Winter is Coming (Dark Blue)",
+    "repository": "https://github.com/johnpapa/vscode-winteriscoming",
+    "commit": "260547834cb6ac37dd5b8bb5842cc1c8d3164946",
+    "themePath": "themes/WinterIsComing-dark-blue-color-theme.json",
+    "licensePath": "LICENSE.md",
+    "sourcePaths": [
+      "package.json"
+    ]
+  },
+  {
+    "id": "nightowl",
+    "look": "light",
+    "label": "Light Owl",
+    "repository": "https://github.com/sdras/night-owl-vscode-theme",
+    "commit": "cc291eba7976b20d7c66bde6883c27b902196b07",
+    "themePath": "themes/Night Owl-Light-color-theme.json",
+    "licensePath": "LICENSE.md",
+    "note": "Published as Night Owl Light in the upstream extension manifest.",
+    "sourcePaths": [
+      "package.json"
+    ],
+    "roleOverrides": {
+      "str": "string.quoted",
+      "type": "entity.name.class"
+    }
+  },
+  {
+    "id": "nightowl",
+    "look": "dark",
+    "label": "Night Owl",
+    "repository": "https://github.com/sdras/night-owl-vscode-theme",
+    "commit": "cc291eba7976b20d7c66bde6883c27b902196b07",
+    "themePath": "themes/Night Owl-color-theme.json",
+    "licensePath": "LICENSE.md",
+    "sourcePaths": [
+      "package.json"
+    ],
+    "roleOverrides": {
+      "type": "entity.name.class"
+    }
+  },
+  {
+    "id": "tokyo",
+    "look": "light",
+    "label": "Tokyo Night Light",
+    "repository": "https://github.com/tokyo-night/tokyo-night-vscode-theme",
+    "commit": "7c0f11eaef322f293621ca7befe462214b7ea468",
+    "themePath": "themes/tokyo-night-light-color-theme.json",
+    "licensePath": "LICENSE.txt",
+    "note": "The extension manifest registers this variant as vs (light). The theme JSON has type dark.",
+    "sourcePaths": [
+      "package.json"
+    ],
+    "roleOverrides": {
+      "type": "support.type"
+    }
+  },
+  {
+    "id": "tokyo",
+    "look": "dark",
+    "label": "Tokyo Night",
+    "repository": "https://github.com/tokyo-night/tokyo-night-vscode-theme",
+    "commit": "7c0f11eaef322f293621ca7befe462214b7ea468",
+    "themePath": "themes/tokyo-night-color-theme.json",
+    "licensePath": "LICENSE.txt",
+    "sourcePaths": [
+      "package.json"
+    ],
+    "roleOverrides": {
+      "type": "support.type"
+    }
+  },
+  {
+    "id": "catppuccin",
+    "look": "light",
+    "label": "Catppuccin Latte",
+    "repository": "https://github.com/catppuccin/vscode",
+    "commit": "befc9e6fc41980f4241408f7049755d47c06ff45",
+    "themePath": "packages/catppuccin-vsc/src/theme/index.ts",
+    "licensePath": "packages/catppuccin-vsc/LICENSE",
+    "dependencies": [
+      {
+        "package": "@catppuccin/palette",
+        "version": "1.7.1",
+        "commit": "92708db0a438b0ed16bc48c3be7e74e2e1620aac",
+        "paths": [
+          "esm/mod.js",
+          "esm/palette.js"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Latte and Mocha color definitions"
+      },
+      {
+        "package": "tinycolor2",
+        "version": "1.6.0",
+        "commit": "a93228a6782bfe9a6154da14f5a7ece3ad9fb6c4",
+        "paths": [
+          "esm/tinycolor.js"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Build-time color conversion"
+      }
+    ],
+    "sourcePaths": [
+      "packages/catppuccin-vsc/package.json",
+      "packages/catppuccin-vsc/src/hooks/generateThemes.ts",
+      "packages/catppuccin-vsc/src/theme/tokens/index.ts",
+      "packages/catppuccin-vsc/src/theme/ui/workbench.ts",
+      "pnpm-lock.yaml"
+    ],
+    "generatedPath": "packages/catppuccin-vsc/themes/latte.json"
+  },
+  {
+    "id": "catppuccin",
+    "look": "dark",
+    "label": "Catppuccin Mocha",
+    "repository": "https://github.com/catppuccin/vscode",
+    "commit": "befc9e6fc41980f4241408f7049755d47c06ff45",
+    "themePath": "packages/catppuccin-vsc/src/theme/index.ts",
+    "licensePath": "packages/catppuccin-vsc/LICENSE",
+    "dependencies": [
+      {
+        "package": "@catppuccin/palette",
+        "version": "1.7.1",
+        "commit": "92708db0a438b0ed16bc48c3be7e74e2e1620aac",
+        "paths": [
+          "esm/mod.js",
+          "esm/palette.js"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Latte and Mocha color definitions"
+      },
+      {
+        "package": "tinycolor2",
+        "version": "1.6.0",
+        "commit": "a93228a6782bfe9a6154da14f5a7ece3ad9fb6c4",
+        "paths": [
+          "esm/tinycolor.js"
+        ],
+        "licensePath": "LICENSE",
+        "use": "Build-time color conversion"
+      }
+    ],
+    "sourcePaths": [
+      "packages/catppuccin-vsc/package.json",
+      "packages/catppuccin-vsc/src/hooks/generateThemes.ts",
+      "packages/catppuccin-vsc/src/theme/tokens/index.ts",
+      "packages/catppuccin-vsc/src/theme/ui/workbench.ts",
+      "pnpm-lock.yaml"
+    ],
+    "generatedPath": "packages/catppuccin-vsc/themes/mocha.json"
+  },
+  {
+    "id": "atom-one",
+    "look": "light",
+    "label": "Atom One Light",
+    "repository": "https://github.com/akamud/vscode-theme-onelight",
+    "commit": "5866e900db932d580e978a58db42f65cde07998b",
+    "themePath": "themes/OneLight.json",
+    "licensePath": "LICENSE",
+    "sourcePaths": [
+      "package.json"
+    ]
+  },
+  {
+    "id": "atom-one",
+    "look": "dark",
+    "label": "Atom One Dark",
+    "repository": "https://github.com/akamud/vscode-theme-onedark",
+    "commit": "a8be970644982221f9b61fb1c4b3da74b4beab79",
+    "themePath": "themes/OneDark.json",
+    "licensePath": "LICENSE",
+    "sourcePaths": [
+      "package.json"
+    ]
+  },
+  {
+    "id": "noctis",
+    "look": "light",
+    "label": "Noctis Lux",
+    "repository": "https://github.com/liviuschera/noctis",
+    "commit": "4a82370b2c064e36726c23e94f27ed3782bd6ecd",
+    "themePath": "themes/lux.json",
+    "licensePath": "LICENSE.md",
+    "sourcePaths": [
+      "package.json",
+      "src/colors.mjs",
+      "src/syntax.mjs",
+      "src/createSyntax.mjs",
+      "src/workbench/lux.mjs"
+    ]
+  },
+  {
+    "id": "noctis",
+    "look": "dark",
+    "label": "Noctis",
+    "repository": "https://github.com/liviuschera/noctis",
+    "commit": "4a82370b2c064e36726c23e94f27ed3782bd6ecd",
+    "themePath": "themes/noctis.json",
+    "licensePath": "LICENSE.md",
+    "sourcePaths": [
+      "package.json",
+      "src/colors.mjs",
+      "src/syntax.mjs",
+      "src/createSyntax.mjs",
+      "src/workbench/noctis.mjs"
+    ]
+  },
+  {
+    "id": "gruvbox",
+    "look": "light",
+    "label": "Gruvbox Light Medium",
+    "repository": "https://github.com/jdinhify/vscode-theme-gruvbox",
+    "commit": "5538f16b660b5ebf12450e5dfcf15e6f9f64960a",
+    "themePath": "src/main.ts",
+    "licensePath": "LICENSE",
+    "sourcePaths": [
+      "src/shared.ts",
+      "src/colors/base.ts",
+      "src/token-colors/base.ts",
+      "src/semantic-colors.ts",
+      "package.json"
+    ],
+    "generatedPath": "themes/gruvbox-light-medium.json",
+    "roleOverrides": {
+      "fn": "semanticTokenColors.function",
+      "num": "constant"
+    }
+  },
+  {
+    "id": "gruvbox",
+    "look": "dark",
+    "label": "Gruvbox Dark Medium",
+    "repository": "https://github.com/jdinhify/vscode-theme-gruvbox",
+    "commit": "5538f16b660b5ebf12450e5dfcf15e6f9f64960a",
+    "themePath": "src/main.ts",
+    "licensePath": "LICENSE",
+    "sourcePaths": [
+      "src/shared.ts",
+      "src/colors/base.ts",
+      "src/token-colors/base.ts",
+      "src/semantic-colors.ts",
+      "package.json"
+    ],
+    "generatedPath": "themes/gruvbox-dark-medium.json",
+    "roleOverrides": {
+      "fn": "semanticTokenColors.function",
+      "num": "constant"
+    }
+  }
+]
