@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { shellSyntaxPath, syntaxLanguage, SYNTAX_BLOCK_LINES, type SyntaxBlock } from "../src/lib/browseCodeSyntax.ts";
-import { indexedSyntaxText, indexedSyntaxLines, lineSyntaxRanges, syntaxViewport } from "../src/lib/syntaxViewport.ts";
+import { MAX_CODE_BYTES, MAX_CODE_LINES, shellSyntaxPath, syntaxLanguage, SYNTAX_BLOCK_LINES, type SyntaxBlock } from "../src/lib/browseCodeSyntax.ts";
+import { indexedSyntaxText, indexedSyntaxLines, lineSyntaxRanges, readSyntaxLines, syntaxViewport } from "../src/lib/syntaxViewport.ts";
 
 test("configuration files and the actual command shell select their own grammar", () => {
   assert.equal(syntaxLanguage("nested/.gitignore"), undefined);
@@ -27,6 +27,48 @@ test("the conflict pane clips tokens through dedent using exact UTF-16 coordinat
   assert.equal(parts.prefix(2), "a\n🐈\n");
   assert.equal(parts.prefix(3), "a\n🐈\ntail\n");
   assert.deepEqual(parts.offsets, [0, 2, 5, 10]);
+});
+
+test("one-shot syntax indexes block boundaries, empty rows and UTF-16 offsets", async () => {
+  const lines = ["🐈", ...Array<string>(SYNTAX_BLOCK_LINES).fill(""), "const"];
+  const signal = new AbortController().signal;
+  const received = [];
+  await readSyntaxLines("file.ts", lines, signal, 750, (block, ranges) => {
+    received.push([block, ranges(0), ranges(SYNTAX_BLOCK_LINES), ranges(SYNTAX_BLOCK_LINES + 1)]);
+  }, async (_path, text, accept, options) => {
+    assert.equal(text, "🐈" + "\n".repeat(SYNTAX_BLOCK_LINES + 1) + "const\n");
+    assert.equal(options.signal, signal);
+    for (const block of [-1, 0.5, 2]) {
+      accept({ id: 1, block, ranges: Uint32Array.of(0, 2, 1) });
+    }
+    accept({ id: 1, block: 0, ranges: Uint32Array.of(0, 2, 1) });
+    const tail = SYNTAX_BLOCK_LINES + 3;
+    accept({ id: 1, block: 1, ranges: Uint32Array.of(tail, tail + 5, 0) });
+    return true;
+  });
+  assert.deepEqual(received, [
+    [0, [{ from: 0, to: 2, role: "str" }], [], []],
+    [1, [], [], [{ from: 0, to: 5, role: "kw" }]],
+  ]);
+});
+
+test("one-shot syntax rejects unsupported, oversized and cancelled requests", async () => {
+  const request = new AbortController();
+  const noRead = async () => { throw Error("unexpected worker request"); };
+  const noBlock = () => { throw Error("unexpected token block"); };
+  for (const [path, lines] of [
+    ["file.ts", []], ["file.txt", ["const x = 1;"]],
+    ["file.ts", Array<string>(MAX_CODE_LINES + 1).fill("")],
+    ["file.ts", [" ".repeat(MAX_CODE_BYTES)]],
+  ] as const) {
+    assert.equal(await readSyntaxLines(path, lines, request.signal, 750, noBlock, noRead), false);
+  }
+  assert.equal(await readSyntaxLines("file.ts", ["x"], request.signal, 750, noBlock, async (_path, _text, accept) => {
+    request.abort();
+    assert.equal(accept({ id: 1, block: 0, ranges: Uint32Array.of(0, 1, 0) }), false);
+    return false;
+  }), false);
+  assert.equal(await readSyntaxLines("file.ts", ["x"], request.signal, 750, noBlock, noRead), false);
 });
 
 test("viewport reads are bounded, resume after a budget, and ignore abandoned revisions", async () => {

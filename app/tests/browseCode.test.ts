@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { linesOf } from "../src/lib/browseTree.ts";
-import { SYNTAX_BLOCK_LINES, syntaxRoles, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "../src/lib/browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun } from "../src/lib/diffSyntax.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
+import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
 
 test("the shared Shiki worker keeps document context and replaces obsolete requests", { timeout: 5000 }, async () => {
   const blocks = new Map<number, SyntaxBlock[]>();
@@ -111,6 +112,19 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
       const empty = start(id, path, "");
       await empty.complete;
       assert.deepEqual(empty.received, []);
+    }
+
+    // Rust is already loaded by the replacement request above.
+    for (const [id, word] of [[30, "10"], [31, "30"]] as const) {
+      const sample = [...previewAbove, previewChange.before + word + previewChange.after, ...previewBelow];
+      const file = start(id, "config.rs", sample.join("\n") + "\n");
+      await file.complete;
+      let offset = 0;
+      assert.deepEqual(sample.map((text) => {
+        const ranges = syntaxRanges(file.received[0].ranges, offset, offset + text.length);
+        offset += text.length + 1;
+        return ranges;
+      }), diffPreviewRanges);
     }
   } finally {
     Reflect.deleteProperty(global, "self");

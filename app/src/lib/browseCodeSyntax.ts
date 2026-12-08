@@ -65,9 +65,9 @@ export function firstSyntaxRange(ranges: Uint32Array, start: number): number {
   return left * 3;
 }
 
-export function syntaxRanges(ranges: Uint32Array, start: number, end: number): readonly CodeRange[] {
+export function syntaxRanges(ranges: Uint32Array, start: number, end: number, first = firstSyntaxRange(ranges, start)): readonly CodeRange[] {
   const out: CodeRange[] = [];
-  for (let i = firstSyntaxRange(ranges, start); i < ranges.length && ranges[i] < end; i += 3) {
+  for (let i = first; i < ranges.length && ranges[i] < end; i += 3) {
     out.push({ from: Math.max(start, ranges[i]) - start, to: Math.min(end, ranges[i + 1]) - start, role: syntaxRoles[ranges[i + 2]] });
   }
   return out.length ? out : EMPTY_RANGES;

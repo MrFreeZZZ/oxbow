@@ -2194,6 +2194,8 @@ export interface InterSection {
   kind: "metadata" | "message" | "file";
   /** The file's path, with git's note such as "(new)"; empty for the message and the author. */
   title: string;
+  /** The Before patch's file header if it differs from the After patch's header. */
+  beforeTitle?: string;
   changed: boolean;
   lines: InterLine[];
 }

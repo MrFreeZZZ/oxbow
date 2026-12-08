@@ -1,8 +1,12 @@
-import { baseLine, firstPick, interRows, pairLabel, stepQuery, tally, wordDiff } from "../src/lib/series.ts";
+import { baseLine, firstPick, interRows, pairLabel, seriesCodeRuns, seriesSyntaxPaths, stepQuery, tally, wordDiff } from "../src/lib/series.ts";
 import type { InterLine, OpEntry, Series, SeriesPair } from "../src/lib/types.ts";
+import { seriesHighlight } from "../src/lib/seriesHighlight.ts";
+import { SYNTAX_BLOCK_LINES } from "../src/lib/browseCodeSyntax.ts";
 import assert from "node:assert/strict";
+import { test } from "node:test";
 
 const l = (outer: InterLine["outer"], text: string, inner: InterLine["inner"] = "added"): InterLine => ({ outer, inner, text });
+const pathsOf = (title: string, beforeTitle?: string) => seriesSyntaxPaths({ title, beforeTitle });
 
 // Unchanged lines face themselves; an old run faces the new run after it.
 {
@@ -19,6 +23,163 @@ const l = (outer: InterLine["outer"], text: string, inner: InterLine["inner"] = 
     ["-|n", "o|-"],
   );
 }
+
+test("Compare Series isolates versions, patch images and discontinuities", () => {
+  const common = l("both", "  const π = 42;", "context");
+  const lines = [
+    l("both", "function prepare()", "hunk"),
+    l("old", "/* before", "added"),
+    l("new", "// after", "added"),
+    l("both", "const deleted = 10;", "removed"),
+    common,
+    l("old", "*/", "added"),
+    l("old", "another hunk", "hunk"),
+    l("both", "const next = true;"),
+    l("both", "/* comment closed in omitted lines"),
+    l("both", "", "gap"),
+    l("both", "const tail = false;"),
+    l("both", "No newline at end of file", "text"),
+    l("both", "const separate = null;"),
+  ];
+  const textRuns = (side: "old" | "new") => [...seriesCodeRuns(lines, side)].map((run) => ({
+    removed: run.removed, lines: run.lines.map((line) => line.text),
+  }));
+  assert.deepEqual(textRuns("old"), [
+    { removed: false, lines: ["/* before", common.text, "*/"] },
+    { removed: false, lines: ["const next = true;", "/* comment closed in omitted lines"] },
+    { removed: false, lines: ["const tail = false;"] },
+    { removed: false, lines: ["const separate = null;"] },
+    { removed: true, lines: ["const deleted = 10;"] },
+  ]);
+  assert.deepEqual(textRuns("new"), [
+    { removed: false, lines: ["// after", common.text, "const next = true;", "/* comment closed in omitted lines"] },
+    { removed: false, lines: ["const tail = false;"] },
+    { removed: false, lines: ["const separate = null;"] },
+    { removed: true, lines: ["const deleted = 10;"] },
+  ]);
+  assert.equal([...seriesCodeRuns(lines, "old")][0].lines[1], common);
+});
+
+test("Series paths expand Git rename headers and strip file status notes", () => {
+  for (const [title, old, next] of [
+    ["src/{old.rs => new.ts}", "src/old.rs", "src/new.ts"],
+    ["{a => b}/file.ts", "a/file.ts", "b/file.ts"],
+    ["{ => src}/foo.rs", "foo.rs", "src/foo.rs"],
+    ["{src => }/foo.rs", "src/foo.rs", "foo.rs"],
+    ["a/{sub => }/foo.rs", "a/sub/foo.rs", "a/foo.rs"],
+    ["a/{ => sub}/foo.rs", "a/foo.rs", "a/sub/foo.rs"],
+    ["Makefile => GNUmakefile", "Makefile", "GNUmakefile"],
+    ["file.rs (new)", "file.rs", "file.rs"],
+    ["a/b.ts", "a/b.ts", "a/b.ts"],
+  ]) assert.deepEqual(pathsOf(title).new, { parent: old, result: next });
+});
+
+test("Series marks complete common fragments and keeps only the context preceding removals", () => {
+  const context = l("both", "/* opening", "context");
+  const removed = l("both", "removed", "removed");
+  const tail = l("both", "*/", "context");
+  const newLine = l("new", "new only");
+  assert.deepEqual([...seriesCodeRuns([context, removed, tail, newLine], "old")], [
+    { lines: [context, tail], removed: false, shared: true },
+    { lines: [context, removed], removed: true, shared: true },
+  ]);
+  assert.deepEqual([...seriesCodeRuns([context, tail, newLine], "new")], [
+    { lines: [context, tail, newLine], removed: false, shared: false },
+  ]);
+});
+
+test("a rename inside both patches uses the source language only for removed lines", async () => {
+  const removed = l("both", "let old = 1;", "removed");
+  const before = l("old", "let before = /ab+c/i;");
+  const after = l("new", "let after = /ab+c/i;");
+  const requests: [string, string][] = [];
+  const color = seriesHighlight([removed, before, after], pathsOf("src/a.rs => src/a.ts"), undefined, {
+    read: async (path, [text]) => { requests.push([path, text]); return true; },
+  });
+  await color.load(new AbortController().signal);
+  assert.deepEqual(requests, [
+    ["src/a.ts", after.text], ["src/a.rs", removed.text], ["src/a.ts", before.text],
+  ]);
+});
+
+test("After and Before get separate budgets and reuse only identical fragments of the same language", async () => {
+  const common = l("both", "const common = 1;");
+  const old = l("old", "const before = 1;");
+  const next = l("new", "const after = 1;");
+  const lines = [common, l("both", "", "gap"), old, next];
+  const calls: [string, string, number][] = [];
+  let time = 0;
+  const color = seriesHighlight(lines, pathsOf("src/b.ts", "src/a.ts"), undefined, {
+    now: () => time,
+    read: async (path, [text], _signal, budget, accept) => {
+      calls.push([path, text, budget]);
+      if (text !== common.text) time += 1500;
+      accept(0, () => [{ from: 0, to: 5, role: "kw" }]);
+      return true;
+    },
+  });
+  assert.deepEqual(color.ranges(old, "old"), []);
+  await color.load(new AbortController().signal);
+  assert.deepEqual(calls, [
+    ["src/b.ts", common.text, 2000],
+    ["src/b.ts", next.text, 2000],
+    ["src/a.ts", old.text, 2000],
+  ]);
+  assert.deepEqual(color.ranges(common, "old"), color.ranges(common, "new"));
+  assert.ok(color.ranges(old, "old").length);
+
+  const paths: string[] = [];
+  const different = seriesHighlight([common], pathsOf("src/a.rs => src/b.ts", "src/a.rs => src/a.js"), undefined, {
+    read: async (path) => { paths.push(path); return true; },
+  });
+  await different.load(new AbortController().signal);
+  assert.deepEqual(paths, ["src/b.ts", "src/a.js"]);
+});
+
+test("Series abandons a cancelled side without publishing its late blocks", async () => {
+  const request = new AbortController();
+  const common = l("both", "const common = 1;");
+  let calls = 0;
+  const color = seriesHighlight([common], pathsOf("a.ts"), undefined, {
+    read: async (_path, _lines, _signal, _budget, accept) => {
+      calls++;
+      request.abort();
+      assert.equal(accept(0, () => [{ from: 0, to: 5, role: "kw" }]), false);
+      return false;
+    },
+  });
+  await color.load(request.signal);
+  assert.equal(calls, 1);
+  assert.deepEqual(color.ranges(common, "old"), []);
+  assert.deepEqual(color.ranges(common, "new"), []);
+});
+
+test("a Series worker block updates only its slot, including when both columns share it", async () => {
+  const lines = Array.from({ length: SYNTAX_BLOCK_LINES + 1 }, () => l("both", "let x"));
+  const written: number[] = [];
+  let slotCount = 0;
+  function slot<T>() {
+    const index = slotCount++;
+    let value: T | undefined;
+    return {
+      get value() { return value; },
+      set value(next: T | undefined) { value = next; written.push(index); },
+    };
+  }
+  const section = seriesHighlight(lines, pathsOf("a.ts"), slot, {
+    read: async (_path, _lines, _signal, _budget, accept) => {
+      accept(1, () => [{ from: 0, to: 3, role: "kw" }]);
+      return true;
+    },
+  });
+  const other = seriesHighlight([l("both", "let y")], pathsOf("b.ts"), slot);
+  await section.load(new AbortController().signal);
+  assert.deepEqual(written, [1]);
+  assert.equal(slotCount, 3);
+  assert.deepEqual(section.ranges(lines[0], "new"), []);
+  assert.deepEqual(section.ranges(lines.at(-1)!, "old"), [{ from: 0, to: 3, role: "kw" }]);
+  assert.deepEqual(other.ranges(lines[0], "new"), []);
+});
 
 // Changed words are marked on each side, and spaces between changed words join them.
 {

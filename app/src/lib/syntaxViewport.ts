@@ -1,4 +1,4 @@
-import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges, type SyntaxCheckpoint } from "./browseCodeSyntax.ts";
+import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxLanguage, syntaxRanges, type CodeRange, type SyntaxCheckpoint } from "./browseCodeSyntax.ts";
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
 
 const CACHED_BLOCKS = 32;
@@ -67,6 +67,42 @@ export function lineSyntaxRanges(
   if (hidden < 0 || (!dedented && hidden) || source.text.slice(start + hidden, end) !== shown
     || (hidden && source.text.slice(start, start + hidden).trim())) return EMPTY_RANGES;
   return syntaxRanges(ranges, start + hidden, end);
+}
+
+export type SyntaxLineRanges = (line: number) => readonly CodeRange[];
+
+/** Keep packed token blocks and index their lines once. Materialize only the requested rows. */
+export function readSyntaxLines(
+  path: string, lines: readonly string[], signal: AbortSignal, budgetMs: number,
+  accept: (block: number, ranges: SyntaxLineRanges) => boolean | void,
+  read = codeSyntaxWorker.read,
+) {
+  if (signal.aborted || !lines.length || lines.length > MAX_CODE_LINES || !syntaxLanguage(path)) return Promise.resolve(false);
+  const offsets = new Uint32Array(lines.length + 1);
+  for (let i = 0; i < lines.length; i++) {
+    const end = offsets[i] + lines[i].length + 1;
+    if (end > MAX_CODE_BYTES) return Promise.resolve(false);
+    offsets[i + 1] = end;
+  }
+  return read(path, lines.join("\n") + "\n", ({ block, ranges }) => {
+    if (signal.aborted) return false;
+    if (!ranges.length || !Number.isInteger(block) || block < 0) return;
+    const first = block * SYNTAX_BLOCK_LINES;
+    const end = Math.min(first + SYNTAX_BLOCK_LINES, offsets.length - 1);
+    if (first >= end) return;
+    const starts = new Uint32Array(end - first);
+    let token = 0;
+    for (let line = first; line < end; line++) {
+      while (token < ranges.length && ranges[token + 1] <= offsets[line]) token += 3;
+      starts[line - first] = token;
+    }
+    return accept(block, (line) => {
+      if (line < first || line >= end) return EMPTY_RANGES;
+      const start = offsets[line];
+      const stop = offsets[line + 1] - 1;
+      return start === stop ? EMPTY_RANGES : syntaxRanges(ranges, start, stop, starts[line - first]);
+    });
+  }, { signal, budgetMs });
 }
 
 /** Multiple views can share one worker without keeping a file's offscreen token buffers. */

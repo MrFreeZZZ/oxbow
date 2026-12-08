@@ -2,29 +2,30 @@
   // The Diff & Text preview: a small change drawn with the same code styles as the real diffs,
   // in the layout, context lines and word highlighting chosen above it.
 
+  import { EMPTY_RANGES } from "./browseCodeSyntax";
+  import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "./diffPreviewSample";
   import { prefs } from "./prefs.svelte";
+  import { paintWithSyntax } from "./syntax";
 
   type Line = { kind: "ctx" | "add" | "del" | "fold"; old?: number; new?: number; before: string; word?: string; after?: string };
+  const first = 19;
+  const change = first + previewAbove.length;
+  const above = previewAbove.map((text, i): [number, string] => [first + i, text]);
+  const below = previewBelow.map((text, i): [number, string] => [change + 1 + i, text]);
+  const deleted: Line = { kind: "del", old: change, word: "10", ...previewChange };
+  const added: Line = { kind: "add", new: change, word: "30", ...previewChange };
+  const lineText = (line: Line) => line.before + (line.word ?? "") + (line.after ?? "");
+
   const preview = $derived.by((): Line[] => {
     const full = prefs.get("oxbow.diff.view") === "full";
     const context = full ? 3 : Math.min(3, prefs.get("oxbow.diff.contextLines"));
-    const above: [number, string][] = [
-      [19, "\tfn default() -> Self {"],
-      [20, "\t\tSelf {"],
-      [21, "\t\t\trequest_timeout: Duration::from_secs(10),"],
-    ];
-    const below: [number, string][] = [
-      [23, "\t\t\tretries: 2,"],
-      [24, "\t\t}"],
-      [25, "\t}"],
-    ];
     const ctx = ([n, line]: [number, string]): Line => ({ kind: "ctx", old: n, new: n, before: line });
     const fold = (n: number): Line => ({ kind: "fold", before: `⋯  ${n} unchanged lines` });
     return [
       ...(full ? [] : [fold(18 + 3 - context)]),
       ...above.slice(3 - context).map(ctx),
-      { kind: "del", old: 22, before: "\t\t\tlogin_timeout: Duration::from_secs(", word: "10", after: ")," },
-      { kind: "add", new: 22, before: "\t\t\tlogin_timeout: Duration::from_secs(", word: "30", after: ")," },
+      deleted,
+      added,
       ...below.slice(0, context).map(ctx),
       ...(full ? [] : [fold(9 + 3 - context)]),
     ];
@@ -41,7 +42,21 @@
     }
     return rows;
   });
+
+  function pieces(line: Line) {
+    const words = line.word ? [
+      { text: line.before, changed: false },
+      { text: line.word, changed: true },
+      { text: line.after ?? "", changed: false },
+    ] : null;
+    const ranges = diffPreviewRanges[(line.old ?? line.new!) - first];
+    return paintWithSyntax(lineText(line), words, ranges ?? EMPTY_RANGES, null, false);
+  }
 </script>
+
+{#snippet source(line: Line)}
+  <span class="src">{#each pieces(line) as piece, i (i)}{#if piece.role || piece.changed}<span class:word={piece.changed} class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
+{/snippet}
 
 <div class="preview" class:words={prefs.get("oxbow.diff.wordHighlight")}>
   {#if prefs.get("oxbow.diff.layout") === "split"}
@@ -54,7 +69,7 @@
             {#if line}
               <div class="line half {line.kind}" class:first={line.kind !== "ctx"} class:last={line.kind !== "ctx"}>
                 <span class="n">{(s === 0 ? line.old : line.new) ?? ""}</span>
-                <span class="src">{line.before}{#if line.word}<span class="word">{line.word}</span>{line.after}{/if}</span>
+                {@render source(line)}
               </div>
             {:else}
               <div class="line half"></div>
@@ -71,7 +86,7 @@
       {:else}
         <span class="n">{line.old ?? ""}</span>
         <span class="n">{line.new ?? ""}</span>
-        <span class="src">{line.before}{#if line.word}<span class="word">{line.word}</span>{line.after}{/if}</span>
+        {@render source(line)}
       {/if}
     </div>
   {/each}
@@ -86,6 +101,7 @@
     padding: 6px 0 8px;
     font-family: var(--code-font);
     font-size: var(--code-size);
+    line-height: var(--code-line);
     tab-size: var(--tab);
     color: var(--code-fg, var(--code));
     overflow: hidden;

@@ -119,6 +119,56 @@ export function interRows(lines: InterLine[]): InterRow[] {
   return rows;
 }
 
+/** Git's rename notation names the parent and result of one patch. */
+function patchPaths(title: string): { parent: string; result: string } {
+  const path = title.replace(/\s\([^)]*\)$/, "");
+  const compact = /^(.*?)\{([^{}]*?) => ([^{}]*?)\}(.*)$/.exec(path);
+  if (compact) {
+    const [, prefix, old, next, suffix] = compact;
+    const join = (part: string) => prefix + (part ? part + suffix : suffix.replace(/^\//, ""));
+    return { parent: join(old), result: join(next) };
+  }
+  const arrow = path.indexOf(" => ");
+  return arrow === -1 ? { parent: path, result: path } : { parent: path.slice(0, arrow), result: path.slice(arrow + 4) };
+}
+
+export function seriesSyntaxPaths({ title, beforeTitle }: Pick<InterSection, "title" | "beforeTitle">) {
+  const after = patchPaths(title);
+  return { old: beforeTitle === undefined ? after : patchPaths(beforeTitle), new: after };
+}
+
+/** Without file coordinates, each version's patch is the source. Gaps and patch metadata
+ *  end a fragment. Context is painted from the postimage, like a unified diff. */
+export function* seriesCodeRuns(lines: readonly InterLine[], side: "old" | "new") {
+  let hasRemoval = false;
+  for (const removed of [false, true]) {
+    if (removed && !hasRemoval) break;
+    let run: InterLine[] = [];
+    let lastRemoval = 0;
+    function flush() {
+      if (removed) run.length = lastRemoval;
+      const fragment = { lines: run, removed, shared: run.every((line) => line.outer === "both") };
+      run = [];
+      lastRemoval = 0;
+      return fragment;
+    }
+    for (const line of lines) {
+      if (line.outer !== "both" && line.outer !== side) continue;
+      if (line.inner === "context" || line.inner === (removed ? "removed" : "added")) {
+        run.push(line);
+        if (line.inner === "removed") lastRemoval = run.length;
+      } else if (line.inner === "removed") {
+        hasRemoval = true;
+      } else if (line.inner !== "added") {
+        const fragment = flush();
+        if (fragment.lines.length) yield fragment;
+      }
+    }
+    const fragment = flush();
+    if (fragment.lines.length) yield fragment;
+  }
+}
+
 export interface WordPiece {
   text: string;
   changed: boolean;

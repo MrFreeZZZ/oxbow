@@ -3,10 +3,19 @@
   // version's change on the left, the new one's on the right. A line's tint is what the commit
   // does to it, as in any diff; the Steel bar marks the lines the two versions don't share.
 
-  import type { InterLine, InterSection } from "./types";
-  import { interRows, sameFiles, wordDiff, type WordPiece } from "./series";
+  import { EMPTY_RANGES, syntaxLanguage } from "./browseCodeSyntax";
+  import { interRows, sameFiles, seriesSyntaxPaths, wordDiff, type WordPiece } from "./series";
+  import { seriesHighlight } from "./seriesHighlight";
+  import { observeNear, scrollerOf } from "./Lazy.svelte";
   import { splitPath } from "./format";
   import { prefs } from "./prefs.svelte";
+  import { useRepoScope } from "./repoScope";
+  import { paintWithSyntax, type Piece } from "./syntax";
+  import { reactiveSlot } from "./syntaxSlot.svelte";
+  import type { InterLine, InterSection } from "./types";
+
+  const scope = useRepoScope();
+  type SeriesRanges = ReturnType<typeof seriesHighlight>["ranges"];
 
   let {
     sections,
@@ -19,26 +28,93 @@
     after: string;
   } = $props();
 
-  const shown = $derived(sections.filter((s) => s.changed || s.kind === "message"));
+  const hasSyntax = ({ parent, result }: ReturnType<typeof seriesSyntaxPaths>["old"]) =>
+    !!(syntaxLanguage(parent) || syntaxLanguage(result));
+  const shown = $derived(sections.filter((s) => s.changed || s.kind === "message").map((section) => {
+    const paths = seriesSyntaxPaths(section);
+    const old = section.kind === "file" && hasSyntax(paths.old);
+    const next = section.kind === "file" && hasSyntax(paths.new);
+    return { section, paths, old, new: next, syntax: old || next ? reactiveSlot<SeriesRanges>() : undefined };
+  }));
   const same = $derived(sameFiles(sections));
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
 
-  /** The words of each side of a row, the ones the other side lacks marked. */
-  function pieces(left: InterLine | null, right: InterLine | null): [WordPiece[], WordPiece[]] {
-    const whole = (line: InterLine | null): WordPiece[] => (line ? [{ text: line.text || " ", changed: false }] : []);
-    if (!left || !right || left === right || left.outer === "both") return [whole(left), whole(right)];
-    return wordDiff(left.text, right.text);
+  function pieces(left: InterLine | null, right: InterLine | null): [WordPiece[] | null, WordPiece[] | null] {
+    if (!left || !right || left === right || left.outer === "both") return [null, null];
+    const [old, next] = wordDiff(left.text, right.text);
+    return [old.some((w) => w.changed) ? old : null, next.some((w) => w.changed) ? next : null];
+  }
+
+  function groups(pieces: Piece[]) {
+    const runs: { word: boolean; parts: Piece[] }[] = [];
+    for (const piece of pieces) {
+      const current = runs.at(-1);
+      if (current?.word === piece.changed) current.parts.push(piece);
+      else runs.push({ word: piece.changed, parts: [piece] });
+    }
+    return runs;
   }
 
   const title = (s: InterSection) => (s.kind === "message" ? "Message" : s.kind === "metadata" ? "Author" : s.title);
   /** git's note on a file's section, e.g. "(new)", kept apart from its path. */
   const note = (s: InterSection) => /\s(\([^)]*\))$/.exec(s.title)?.[1] ?? "";
   const path = (s: InterSection) => s.title.replace(/\s\([^)]*\)$/, "");
+
+  type Card = typeof shown[number];
+  const pending = new Set<Card>();
+  let active: { card: Card; request: AbortController } | undefined;
+
+  function startNext() {
+    if (active) return;
+    const card = pending.values().next().value;
+    if (!card?.syntax) return;
+    pending.delete(card);
+    const request = new AbortController();
+    active = { card, request };
+    const coloring = seriesHighlight(card.section.lines, card.paths, reactiveSlot);
+    card.syntax.value = coloring.ranges;
+    void coloring.load(request.signal).finally(() => {
+      active = undefined;
+      startNext();
+    });
+  }
+
+  function watch(card: Card) {
+    return (el: Element) => {
+      if (!card.syntax || !scope.isActive()) return;
+      let isNear = false;
+      const clear = () => {
+        pending.delete(card);
+        if (active?.card === card) active.request.abort();
+        card.syntax!.value = undefined;
+      };
+      const stop = observeNear(el, scrollerOf(el), (near) => {
+        if (near === isNear) return;
+        isNear = near;
+        if (near) {
+          pending.add(card);
+          startNext();
+        } else clear();
+      });
+      return () => {
+        stop();
+        clear();
+      };
+    };
+  }
 </script>
 
-{#snippet half(line: InterLine | null, words: WordPiece[], prose: boolean)}
+{#snippet ink(parts: Piece[])}
+  {#each parts as piece, i (i)}{#if piece.role}<span class={`syn-${piece.role}`}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+{/snippet}
+
+{#snippet half(line: InterLine | null, words: WordPiece[] | null, prose: boolean, card: Card, side: "old" | "new")}
   <div class="half {line ? `k-${line.inner}` : 'empty'}" class:differs={line && line.outer !== "both"} class:prose>
-    {#if line}<span class="text">{#each words as w, i (i)}<span class:word={w.changed}>{w.text}</span>{/each}</span>{/if}
+    {#if line}
+      {@const ranges = card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
+        ? card.syntax?.value?.(line, side) ?? EMPTY_RANGES : EMPTY_RANGES}
+      <span class="text">{#if words}{#each groups(paintWithSyntax(line.text, words, ranges, null, false)) as group, i (i)}{#if group.word}<span class="word">{@render ink(group.parts)}</span>{:else}{@render ink(group.parts)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false))}{:else}{line.text || " "}{/if}</span>
+    {/if}
   </div>
 {/snippet}
 
@@ -47,9 +123,10 @@
     <span>Before <span class="mono">{before}</span></span>
     <span>After <span class="mono">{after}</span></span>
   </div>
-  {#each shown as s, i (i)}
+  {#each shown as card (card.section)}
+    {@const s = card.section}
     {@const prose = s.kind !== "file"}
-    <section class="card" aria-label={title(s)}>
+    <section class="card" aria-label={title(s)} {@attach watch(card)}>
       <div class="card-head">
         {#if s.kind === "file"}
           {@const parts = splitPath(path(s))}
@@ -72,8 +149,8 @@
           {:else}
             {@const [left, right] = pieces(row.left, row.right)}
             <div class="row">
-              {@render half(row.left, left, prose)}
-              {@render half(row.right, right, prose)}
+              {@render half(row.left, left, prose, card, "old")}
+              {@render half(row.right, right, prose, card, "new")}
             </div>
           {/if}
         {/each}
@@ -174,6 +251,7 @@
     font-family: var(--code-font);
     font-size: var(--code-size);
     line-height: var(--code-line);
+    tab-size: var(--tab);
     color: var(--code-fg, var(--code));
   }
   .row {
