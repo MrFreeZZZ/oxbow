@@ -14,13 +14,12 @@
   import { api } from "./api";
   import ConfirmSheet from "./ConfirmSheet.svelte";
   import { confirm } from "./confirm.svelte";
-  import BranchPreview from "./BranchPreview.svelte";
   import BackgroundChoices from "./BackgroundChoices.svelte";
   import DiffPreview from "./DiffPreview.svelte";
   import GitHubSignIn from "./GitHubSignIn.svelte";
   import GitLabSignIn from "./GitLabSignIn.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
-  import { prefs, type PrefKey } from "./prefs.svelte";
+  import { prefs, textContrastSlider, type PrefKey } from "./prefs.svelte";
   import { accountsSection, gitSection, repoSection, safetySection } from "./settingsGit";
   import { branchesSection } from "./settingsBranches";
   import SettingsJson from "./SettingsJson.svelte";
@@ -31,45 +30,33 @@
   import SettingGear from "./SettingGear.svelte";
   import SettingsRow from "./SettingsRow.svelte";
   import { confirmSettingReset } from "./settingsReset";
-  import { text, type Group, type PrefGroup, type Row, type Section } from "./settingsRows";
+  import { groupResetKeys, text, type Group, type PrefGroup, type Row, type Section } from "./settingsRows";
   import { diffSection, generalSection, integrationsSection, themeSection } from "./settingsSections";
   import ShortcutSearch from "./ShortcutSearch.svelte";
   import { shortcutEdit } from "./shortcutEdit.svelte";
   import { commandsSection } from "./settingsCommands";
-  import ThemeCards from "./ThemeCards.svelte";
-  import ThemeSample from "./ThemeSample.svelte";
   import { TEXT_CONTRAST } from "./themes";
   import UpdateStatusPanel from "./UpdateStatusPanel.svelte";
   import { settingsRoute, settingsSection } from "./settingsNavigation";
 
   const textContrastKey = "oxbow.theme.textContrast";
-  let textContrastDraft = $state<number | null>(null);
-  const textContrast = $derived(textContrastDraft ?? prefs.get(textContrastKey));
-
-  function saveTextContrast() {
-    const value = textContrastDraft;
-    textContrastDraft = null;
-    if (value !== null && value !== prefs.get(textContrastKey)) void prefs.set(textContrastKey, value);
-  }
+  const textContrast = $derived(textContrastSlider.value ?? prefs.get(textContrastKey));
+  const slidersSaving = () => backgroundIntensity.saving || textContrastSlider.saving;
+  const saveSliders = () => Promise.all([saveIntensity(), textContrastSlider.save()]);
 
   // A close can arrive before a slider's final change event.
   let closingSliders = false;
   const closing = getCurrentWindow().onCloseRequested(async (event) => {
-    saveTextContrast();
-    if (!backgroundIntensity.saving && !prefs.pending(textContrastKey)) return;
+    if (!slidersSaving()) return;
     event.preventDefault();
     if (closingSliders) return;
     closingSliders = true;
     try {
-      while (backgroundIntensity.saving || prefs.pending(textContrastKey) || textContrastDraft !== null) {
-        saveTextContrast();
-        await saveIntensity();
-        await prefs.settleWrites();
-      }
+      while (slidersSaving()) await saveSliders();
       if (!prefs.failure) await getCurrentWindow().destroy();
     } finally { closingSliders = false; }
   });
-  const flushSliders = () => { saveTextContrast(); void saveIntensity(); };
+  const flushSliders = () => { void saveSliders(); };
   window.addEventListener("blur", flushSliders);
   onDestroy(() => {
     window.removeEventListener("blur", flushSliders);
@@ -89,7 +76,7 @@
 
   const appearance = themeSection({
     type: "range", ...TEXT_CONTRAST, step: 1, suffix: "%",
-    get: () => textContrast, set: (value) => { textContrastDraft = value; }, commit: saveTextContrast,
+    get: () => textContrast, set: textContrastSlider.input, commit: textContrastSlider.save,
   });
   const sections: Section[] = [generalSection, commandsSection, appearance, accountsSection, gitSection, branchesSection, diffSection, safetySection, keysSection, integrationsSection, repoSection, repoFilesSection];
 
@@ -105,6 +92,7 @@
   let at = $state(0);
   const current = $derived(shownSections.find((s) => s.id === visited[at]) ?? shownSections[0]);
   let pendingGroup = $state(initial?.group);
+  let navigationRevision = $state(0);
   let scroll = $state<HTMLDivElement>();
 
   function go(id: string, keepFile = false) {
@@ -122,6 +110,7 @@
   listen<string>("settings-section", (event) => {
     const destination = settingsSection(event.payload);
     if (!destination) return;
+    navigationRevision++;
     go(destination.section);
     pendingGroup = destination.group;
     if (pendingGroup) menu = null;
@@ -182,9 +171,13 @@
 
   function resetGroupSetting(setting: PrefGroup, label: string) {
     const { keys, resetWarning } = setting;
-    if (resetWarning) return confirmSettingReset(keys, label, resetWarning);
-    if (keys.includes(textContrastKey)) textContrastDraft = null;
-    return prefs.resetGroup(keys, keys.includes("oxbow.background.intensity") ? discardIntensity : undefined);
+    const resetKeys = groupResetKeys(setting);
+    const beforeReset = () => {
+      if (keys.includes(textContrastKey)) textContrastSlider.discard();
+      if (keys.includes("oxbow.background.intensity")) discardIntensity();
+    };
+    if (resetWarning) return confirmSettingReset(resetKeys, label, resetWarning, beforeReset);
+    return prefs.resetGroup(resetKeys, beforeReset);
   }
 
   function menuEntries(row: Row): MenuEntry[] {
@@ -193,11 +186,12 @@
     if (setting?.kind === "pref" || setting?.kind === "prefGroup") {
       const keys: readonly PrefKey[] = setting.kind === "pref" ? [setting.key] : setting.keys;
       if (setting.kind === "prefGroup" || !setting.resetWithGroup) {
+        const storedKeys = setting.kind === "prefGroup" ? groupResetKeys(setting) : keys;
         entries.push({
           kind: "item",
           label: "Reset Setting",
           icon: menuIcons.reset,
-          off: !keys.some((key) => prefs.hasStored(key)),
+          off: !storedKeys.some((key) => prefs.hasStored(key)),
           run: () => setting.kind === "pref" ? prefs.reset(setting.key) : resetGroupSetting(setting, text(row.label)),
         }, { kind: "sep" });
       }
@@ -229,7 +223,7 @@
   let jsonText = $state("");
   let jsonBaseline = $state<{ raw: string | null; text: string }>({ raw: null, text: "" });
   onDestroy(beforeUpdateRestart(() => {
-    if (backgroundIntensity.saving || textContrastDraft !== null || prefs.pending(textContrastKey)) return "Finish saving your settings before restarting to install the update.";
+    if (slidersSaving() || prefs.pending(textContrastKey)) return "Finish saving your settings before restarting to install the update.";
     if (jsonText !== jsonBaseline.text || editing || Object.keys(repoFiles.drafts).length) return "Save or discard your edits in Settings before restarting to install the update.";
     return null;
   }));
@@ -279,8 +273,7 @@
   }
 
   async function readJson() {
-    saveTextContrast();
-    await saveIntensity();
+    await saveSliders();
     await prefs.settleWrites();
     const raw = await api.settingsText();
     // CodeMirror uses LF; keep the disk text for the Save comparison.
@@ -334,8 +327,9 @@
         commands: [`mv ${shellPath(where.file)} ${shellPath(where.backup)}`],
         comment: "Oxbow does this itself; no git command runs",
         run: async () => {
-          textContrastDraft = null;
-          if (prefs.pending(textContrastKey)) await prefs.settleWrites();
+          textContrastSlider.discard();
+          discardIntensity();
+          await prefs.settleWrites();
           await api.restoreDefaultSettings();
           await reopen();
           return "Settings are back to their defaults.";
@@ -512,23 +506,13 @@
                 <div class="settings-panel">
                   {#each group.rows as row (row.id)}
                     {#if needle || group.preview !== "background" || row.id === "oxbow.background.intensity"}
-                      <SettingsRow {row} menuOn={menu?.row.id === row.id} onMenu={(x, y) => openMenu(row, x, y)} bind:editing />
+                      <SettingsRow {row} {navigationRevision} menuOn={menu?.row.id === row.id} onMenu={(x, y, anchor) => openMenu(row, x, y, anchor)} bind:editing />
                     {/if}
                   {/each}
                   {#if group.detail === "updates"}<UpdateStatusPanel />{/if}
                 </div>
               {/if}
-              {#if group.preview === "theme"}
-                {#if !needle}
-                  <div class="theme-choices"><ThemeCards /></div>
-                  <p class="foot theme-note">Themes color code: diffs, conflicts and stashes. The window keeps its own look.</p>
-                {/if}
-                {#if group.rows.some((row) => row.id === textContrastKey)}
-                  <ThemeSample contrast={textContrast} />
-                {/if}
-              {:else if !needle && group.preview === "branches"}
-                <BranchPreview />
-              {:else if !needle && group.preview === "diff"}
+              {#if !needle && group.preview === "diff"}
                 <DiffPreview />
               {:else if !needle && group.preview === "console"}
                 <div class="term-preview" aria-label="Git commands">
@@ -862,10 +846,6 @@
     outline: none;
   }
 
-  .theme-choices {
-    padding: 8px 2px 2px;
-  }
-
   .background-choices {
     padding: 2px 2px var(--space-3);
   }
@@ -956,13 +936,6 @@
   .term-preview .git {
     color: var(--term-git);
     font-weight: 600;
-  }
-
-  @media (max-width: 900px), (max-height: 700px) {
-    .theme-choices,
-    .theme-note {
-      order: 1;
-    }
   }
 
   @media (max-width: 780px) {

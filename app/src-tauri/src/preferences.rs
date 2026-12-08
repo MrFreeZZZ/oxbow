@@ -79,10 +79,10 @@ pub(crate) struct AllSettings {
 #[tauri::command]
 pub(crate) async fn all_settings(app: AppHandle, session: State<'_, Session>) -> CommandResult<AllSettings> {
     let _writes = session.settings_writes.lock().await;
-    Ok(settings_snapshot(
-        &session,
-        settings_file(&app).and_then(|file| settings::read(&file)),
-    ))
+    let loaded = tokio::task::spawn_blocking(move || settings_file(&app).and_then(|file| settings::read(&file)))
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(settings_snapshot(&session, loaded))
 }
 
 fn settings_snapshot(session: &Session, loaded: CommandResult<settings::Settings>) -> AllSettings {
@@ -180,7 +180,9 @@ async fn write_setting(
 ) -> CommandResult<SettingChanged> {
     let _writes = session.settings_writes.lock().await;
     let file = settings_file(app)?;
-    let mut settings = read_for_write(&file)?;
+    let (file, mut settings) = tokio::task::spawn_blocking(move || read_for_write(&file).map(|values| (file, values)))
+        .await
+        .map_err(|err| err.to_string())??;
     let value = edit(settings.get(&key))?;
     let previous_channel = crate::updates::Channel::configured(&settings, crate::updates::Channel::built());
     if value.is_null() {
@@ -317,12 +319,15 @@ const RESET_GROUPS: &[&[&str]] = &[
         "oxbow.background.image",
         "oxbow.background.intensity",
     ],
-    &["oxbow.theme", "oxbow.theme.variant", "oxbow.theme.textContrast"],
+    &["oxbow.theme", "oxbow.theme.textContrast", "oxbow.theme.variant"],
     &["oxbow.repositoryTabTags.styles", "oxbow.repositoryTabTags.colors"],
 ];
 
 fn read_reset_group(file: &Path, keys: &[String]) -> CommandResult<settings::Settings> {
-    if !RESET_GROUPS.iter().any(|group| keys == *group) {
+    if !RESET_GROUPS
+        .iter()
+        .any(|group| keys.len() == group.len() && group.iter().all(|member| keys.iter().any(|key| key == member)))
+    {
         return Err("Unknown settings group.".into());
     }
     let mut settings = read_for_write(file)?;
@@ -346,7 +351,10 @@ pub(crate) async fn reset_settings_group(
 ) -> CommandResult<u64> {
     let _writes = session.settings_writes.lock().await;
     let file = settings_file(&app)?;
-    let settings = read_reset_group(&file, &keys)?;
+    let (file, keys, settings) =
+        tokio::task::spawn_blocking(move || read_reset_group(&file, &keys).map(|values| (file, keys, values)))
+            .await
+            .map_err(|err| err.to_string())??;
     tab_settings::persist(&app, &session, tab_settings::enabled(&settings), || {
         settings::write(&file, &settings)
     })
@@ -382,9 +390,10 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     assert_eq!(settings::read(&file).unwrap(), original);
     std::fs::remove_dir(next).unwrap();
 
-    original.insert("oxbow.theme".into(), json!("newer edit"));
+    original.insert("oxbow.appearance".into(), json!("light"));
+    original.insert("oxbow.theme".into(), json!("oxbow"));
     original.insert("oxbow.theme.variant".into(), json!("dark"));
-    original.insert("oxbow.theme.textContrast".into(), json!(140));
+    original.insert("oxbow.theme.textContrast".into(), json!(100));
     settings::write(&file, &original).unwrap();
     let reset = read_reset_group(&file, &keys).unwrap();
     for key in &keys {
@@ -394,12 +403,18 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     assert_eq!(settings::read(&file).unwrap(), original);
     assert_eq!(read_reset_group(&file, &keys).unwrap(), original);
 
-    let theme_keys = ["oxbow.theme", "oxbow.theme.variant", "oxbow.theme.textContrast"].map(str::to_owned);
+    let duplicate_keys = ["oxbow.theme", "oxbow.theme.textContrast", "oxbow.theme"].map(str::to_owned);
+    assert_eq!(
+        read_reset_group(&file, &duplicate_keys).unwrap_err(),
+        "Unknown settings group."
+    );
+    let theme_keys = ["oxbow.theme.variant", "oxbow.theme", "oxbow.theme.textContrast"].map(str::to_owned);
     let reset = read_reset_group(&file, &theme_keys).unwrap();
     for key in theme_keys {
         original.remove(&key);
     }
     assert_eq!(reset, original);
+    assert_eq!(reset.get("oxbow.appearance"), Some(&json!("light")));
 
     std::fs::write(&file, "{broken").unwrap();
     assert!(read_reset_group(&file, &keys).is_err());

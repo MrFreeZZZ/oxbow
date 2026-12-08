@@ -11,7 +11,8 @@ import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES } from "../src/lib/notifications.ts";
 import { isNewer, SaveQueue } from "../src/lib/settingSaves.ts";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagLabelProblem, tabTagSettingProblem, type TabTagStyle } from "../src/lib/repositoryTabTags.ts";
-import { PAIRED_THEME_IDS, TEXT_CONTRAST, THEMES } from "../src/lib/themes.ts";
+import { PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRAST, THEME_PAIRS, themeById, themeVariables } from "../src/lib/themes.ts";
+import { LOOK_KEYS } from "../src/lib/lookCache.ts";
 
 const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
@@ -85,14 +86,14 @@ const api = {
     return { key, value: entries, revision: ++revision };
   },
 };
-const prefsClass = (validate: (key: string, value: unknown) => string | null) => Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer", "SvelteMap", "problemOf", "isDefault", "REPOSITORY_TAB_TAGS", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "tabTagEntryProblem", `${compiled}; return Prefs;`)(
+const prefsClass = (validate: (key: string, value: unknown) => string | null) => Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer", "SvelteMap", "problemOf", "isDefault", "REPOSITORY_TAB_TAGS", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "tabTagEntryProblem", "THEME_PAIRS", `${compiled}; return Prefs;`)(
   runtime, api, (name: string, callback: (event: { payload: SettingChange | GroupReset | BatchChange }) => void) => {
     listeners.set(name, [...listeners.get(name) ?? [], callback]);
     return Promise.resolve(() => {});
   }, defaults,
   SaveQueue, isNewer, SvelteMap, validate,
   isDefault,
-  REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem,
+  REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, THEME_PAIRS,
 );
 const Prefs = prefsClass((key, value) => typeof defaults[key] === typeof value ? null : "Wrong type");
 const prefs = new Prefs();
@@ -394,22 +395,28 @@ assert.ok(backgroundKeys.every((key) => !Object.hasOwn(stored, key)));
 assert.ok(backgroundKeys.every((key) => !other.hasStored(key)));
 
 // Exercise the real debounce and preview code without depending on wall-clock timing.
-const sliderSource = fs.readFileSync(new URL("../src/lib/backgroundIntensity.svelte.ts", import.meta.url), "utf8");
-const slider = compileModule(ts.transpile(sliderSource.slice(sliderSource.indexOf("export const")).replaceAll("export ", ""),
+const sliderSource = fs.readFileSync(new URL("../src/lib/settingSlider.svelte.ts", import.meta.url), "utf8");
+const slider = compileModule(ts.transpile(sliderSource.slice(sliderSource.indexOf("export function")).replaceAll("export ", ""),
   { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "intensity.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 type Preview = { origin: string; sequence: number; value: number | null };
-const previews: ((event: { payload: Preview }) => Promise<void>)[] = [];
-function intensity(windowPrefs: typeof prefs) {
+const previews = new Map<string, ((event: { payload: Preview }) => Promise<void>)[]>();
+function sliderFor(windowPrefs: typeof prefs, key: string, min: number, max: number) {
   const timers = new Set<() => void>();
-  const controls = Function("$", "prefs", "emit", "listen", "setTimeout", "clearTimeout",
-    `${slider}; return { backgroundIntensity, previewIntensity, discardIntensity, saveIntensity };`)(
-    runtime, windowPrefs,
-    async (_name: string, payload: Preview) => { for (const preview of previews) void preview({ payload }); },
-    (_name: string, preview: typeof previews[number]) => { previews.push(preview); return Promise.resolve(); },
+  const create = Function("$", "emit", "listen", "setTimeout", "clearTimeout", `${slider}; return createSettingSlider;`)(
+    runtime,
+    async (name: string, payload: Preview) => { for (const preview of previews.get(name) ?? []) void preview({ payload }); },
+    (name: string, preview: (event: { payload: Preview }) => Promise<void>) => {
+      previews.set(name, [...previews.get(name) ?? [], preview]);
+      return Promise.resolve();
+    },
     (fn: () => void) => (timers.add(fn), fn), (fn: () => void) => timers.delete(fn),
   );
-  return { ...controls, timers };
+  return { slider: create(key, { min, max }, (value: number) => windowPrefs.set(key, value), () => windowPrefs.reload()), timers };
+}
+function intensity(windowPrefs: typeof prefs) {
+  const { slider, timers } = sliderFor(windowPrefs, backgroundKeys[2], 0, 100);
+  return { backgroundIntensity: slider, previewIntensity: slider.input, discardIntensity: slider.discard, saveIntensity: slider.save, timers };
 }
 const localSlider = intensity(prefs);
 const remoteSlider = intensity(other);
@@ -468,11 +475,11 @@ assert.equal(other.get(intensityKey), 20);
 const rulesSlice = source
   .slice(source.indexOf("export const rules"), source.indexOf("/** The font stack for code"))
   .replaceAll("export ", "");
-const realProblemOf = Function(
+const { problemOf: realProblemOf, knownSetting } = Function(
   "defaults",
   "NOTIFICATION_POSITIONS",
   "NOTIFICATION_STYLES",
-  "THEMES",
+  "RETIRED_THEME_IDS",
   "PAIRED_THEME_IDS",
   "TEXT_CONTRAST",
   "BRANCH_PALETTES",
@@ -484,12 +491,12 @@ const realProblemOf = Function(
   "prefixesProblem",
   "tabTagSettingProblem",
   "shortcutsProblem",
-  ts.transpile(rulesSlice, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }) + "\nreturn problemOf;",
+  ts.transpile(rulesSlice, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }) + "\nreturn { problemOf, knownSetting };",
 )(
   defaults,
   NOTIFICATION_POSITIONS,
   NOTIFICATION_STYLES,
-  THEMES,
+  RETIRED_THEME_IDS,
   PAIRED_THEME_IDS,
   TEXT_CONTRAST,
   BRANCH_PALETTES,
@@ -501,7 +508,7 @@ const realProblemOf = Function(
   () => null,
   tabTagSettingProblem,
   () => null,
-) as (key: string, value: unknown) => string | null;
+) as { problemOf: (key: string, value: unknown) => string | null; knownSetting: (key: string) => boolean };
 
 assert.equal(Object.hasOwn(defaults, "oxbow.diff.panes"), false);
 assert.equal(realProblemOf("oxbow.diff.panes", { fileListHidden: true, diffHidden: true }), null);
@@ -516,6 +523,16 @@ assert.match(realProblemOf("oxbow.notifications.style", null) ?? "", /Expected a
 
 assert.equal(realProblemOf("oxbow.diff.boldFileNames", false), null);
 assert.match(realProblemOf("oxbow.diff.boldFileNames", "yes") ?? "", /Expected true or false/);
+
+const retiredVariant = "oxbow.theme.variant";
+assert.equal(Object.hasOwn(defaults, retiredVariant), false);
+assert.equal(realProblemOf(themeKey, "dracula"), null);
+assert.match(realProblemOf(themeKey, "typo") ?? "", /"github"/);
+assert.doesNotMatch(realProblemOf(themeKey, "typo") ?? "", /"dracula"|"monokai"/);
+const legacySettings = check(JSON.stringify({ [themeKey]: "dracula", [retiredVariant]: "dark", "oxbow.text.fontSize": 15 }),
+  knownSetting, realProblemOf);
+assert.deepEqual(legacySettings.problems, []);
+assert.equal(realProblemOf(retiredVariant, "from an older version"), null);
 
 const branchPalette = "oxbow.branchPalette";
 const PalettePrefs = prefsClass(realProblemOf);
@@ -539,7 +556,29 @@ assert.equal(await prefs.set(textContrast, 200), true);
 assert.equal(stored[textContrast], 200);
 await otherWindow.reload();
 assert.equal(otherWindow.get(textContrast), 200);
-await prefs.resetGroup(["oxbow.theme", "oxbow.theme.variant", textContrast]);
+const localContrast = sliderFor(prefs, textContrast, 100, 200);
+const remoteContrast = sliderFor(otherWindow, textContrast, 100, 200);
+localContrast.slider.input(165);
+await drain();
+assert.equal(localContrast.slider.value, 165);
+assert.equal(remoteContrast.slider.value, 165);
+assert.equal(stored[textContrast], 200, "preview is visible before saving");
+await localContrast.slider.save();
+await drain();
+assert.equal(remoteContrast.slider.value, null);
+assert.equal(otherWindow.get(textContrast), 165);
+localContrast.slider.input(150);
+await drain();
+assert.equal(remoteContrast.slider.value, 150);
+stored[retiredVariant] = null;
+await prefs.reload();
+assert.equal(prefs.hasStored(retiredVariant), true);
+await prefs.resetGroup([themeKey, textContrast, retiredVariant], localContrast.slider.discard);
+await localContrast.slider.save();
+await drain();
+assert.equal(localContrast.timers.size, 0);
+assert.equal(remoteContrast.slider.value, null);
+assert.equal(prefs.hasStored(retiredVariant), false);
 assert.equal(otherWindow.get(textContrast), 100);
 assert.equal(Object.hasOwn(stored, textContrast), false);
 
@@ -606,7 +645,7 @@ const resetGate = Promise.withResolvers<void>();
 saving = resetGate.promise;
 const contrast = settingsWindow.set(textContrast, 165);
 const pickBeforeReset = settingsWindow.setCodeTheme("github", "dark");
-const resetTheme = settingsWindow.resetGroup([themeKey, "oxbow.theme.variant", textContrast]);
+const resetTheme = settingsWindow.resetGroup([themeKey, textContrast, retiredVariant]);
 await drain();
 assert.equal(settingsWindow.get(textContrast), 165);
 resetGate.resolve();
@@ -655,6 +694,10 @@ emit("settings-batch-changed", pair);
 runtime.flush();
 assert.deepEqual(lookOf(countingWindow), ["github", "dark"]);
 assert.equal(commandValidations, 1);
+stored[commandsKey] = structuredClone(stored[commandsKey]);
+await countingWindow.reload();
+runtime.flush();
+assert.equal(commandValidations, 1, "an identical JSON snapshot does not repeat command validation");
 stopCounting();
 
 // A snapshot captured before a notification cannot overwrite its newer per-key value.
@@ -714,4 +757,103 @@ for (const window of [settingsWindow, mainWindow]) {
   assert.equal(window.get(textContrast), 175);
 }
 
-assert.match(source, /if\s*\(!prefs\.loaded\s*\|\|\s*prefs\.unreadable\)\s*return;[\s\S]*?writeLookCache\(values\)/);
+
+assert.equal(typeof settingsWindow.stepCodeTheme, "function", "a closed Theme field can apply a neighboring palette");
+await settingsWindow.set(appearanceKey, "system");
+const beforeSteps = themeBatches.length;
+const stepGate = Promise.withResolvers<void>();
+saving = stepGate.promise;
+const firstStep = settingsWindow.stepCodeTheme("github", "light", 1);
+await drain();
+const nextStep = settingsWindow.stepCodeTheme("github", "light", 1);
+assert.deepEqual(lookOf(settingsWindow), ["github", "system"]);
+stepGate.resolve();
+await Promise.all([firstStep, nextStep]);
+saving = undefined;
+assert.deepEqual(themeBatches.slice(beforeSteps).map(({ changes }) => changes), [
+  { [themeKey]: "material", [appearanceKey]: "light" },
+  { [themeKey]: "ayu", [appearanceKey]: "light" },
+]);
+assert.deepEqual(lookOf(settingsWindow), ["ayu", "light"]);
+
+const beforeBounds = themeBatches.length;
+await settingsWindow.stepCodeTheme("oxbow", "dark", -1);
+await settingsWindow.stepCodeTheme("gruvbox", "light", 1);
+assert.equal(themeBatches.length, beforeBounds);
+
+fail = true;
+assert.equal(await settingsWindow.stepCodeTheme("ayu", "light", -1), false);
+assert.deepEqual(lookOf(settingsWindow), ["ayu", "light"]);
+fail = false;
+assert.equal(await settingsWindow.stepCodeTheme("ayu", "light", -1), true);
+assert.deepEqual(lookOf(settingsWindow), ["material", "light"]);
+
+// Non-UI keys keep presence and Restore defaults semantics without full PrefSlots.
+stored = { [retiredVariant]: null };
+const legacyWindow = new PalettePrefs();
+await legacyWindow.reload();
+assert.equal(legacyWindow.hasStored(retiredVariant), true);
+assert.equal(legacyWindow.customized, false);
+stored = { [retiredVariant]: "dark" };
+await legacyWindow.reload();
+assert.equal(legacyWindow.customized, true);
+await legacyWindow.resetGroup([themeKey, textContrast, retiredVariant]);
+assert.equal(legacyWindow.customized, false);
+assert.equal(legacyWindow.hasStored(retiredVariant), false);
+
+const lookSource = source.slice(source.indexOf("let cachedLook"), source.indexOf("/** A signature"));
+const compiledLook = compileModule(ts.transpile(lookSource.replace(/^export /gm, ""),
+  { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "look.svelte.js", generate: "client" }).js.code
+  .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+stored = { [themeKey]: "github" };
+const lookGate = Promise.withResolvers<void>();
+readReply = lookGate.promise;
+const lookWindow = new PalettePrefs();
+const lookReload = lookWindow.reload();
+readReply = undefined;
+let changeSystem!: (event: { matches: boolean }) => void;
+let paletteCalculations = 0;
+let branchCalculations = 0;
+const styles = new Map<string, string>();
+const mutations: string[] = [];
+const root = { dataset: {} as Record<string, string>, style: {
+  getPropertyValue: (key: string) => styles.get(key) ?? "",
+  setProperty: (key: string, value: string) => { mutations.push(key); styles.set(key, value); },
+  removeProperty: (key: string) => { mutations.push(key); styles.delete(key); },
+} };
+const preview = { get value() { return null; } };
+const view = Function("$", "prefs", "defaults", "document", "matchMedia", "themeById", "themeVariables", "branchBackdrop",
+  "branchPaletteById", "branchVariables", "fontStack", "LOOK_KEYS", "TEXT_CONTRAST", "readLookCache", "writeLookCache", "problemOf", "createSettingSlider",
+  `${compiledLook}; return { effectiveLook, effectiveCodeTheme, followLook };`)(
+  runtime, lookWindow, defaults, { documentElement: root }, () => ({ matches: true, addEventListener: (_: string, callback: typeof changeSystem) => { changeSystem = callback; } }),
+  themeById, (...args: Parameters<typeof themeVariables>) => { paletteCalculations++; return themeVariables(...args); },
+  { light: {}, dark: {} }, () => ({}), () => { branchCalculations++; return { "--lane-test": "#aaa" }; }, (value: string) => value, LOOK_KEYS, TEXT_CONTRAST,
+  () => ({ [themeKey]: "github" }), () => {}, realProblemOf, () => preview,
+);
+assert.equal(view.effectiveLook(), "dark", "System can resolve before followLook initializes the page");
+view.followLook();
+assert.equal(root.dataset.theme, "dark");
+assert.equal(view.effectiveCodeTheme(), themeById("github"));
+runtime.flush();
+const startupWrites = mutations.length;
+assert.equal(new Set(mutations).size, startupWrites, "initial effects do not rewrite the cached frame");
+assert.deepEqual([paletteCalculations, branchCalculations], [1, 1]);
+lookGate.resolve();
+await lookReload;
+await drain();
+runtime.flush();
+assert.equal(mutations.length, startupWrites, "the matching disk snapshot does not rewrite CSS");
+assert.deepEqual([paletteCalculations, branchCalculations], [1, 1]);
+changeSystem({ matches: false });
+runtime.flush();
+assert.equal(root.dataset.theme, "light");
+const lightWrites = mutations.length;
+await lookWindow.set(appearanceKey, "light");
+runtime.flush();
+assert.equal(root.dataset.theme, "light");
+assert.equal(mutations.length, lightWrites);
+assert.deepEqual([paletteCalculations, branchCalculations], [2, 2]);
+await lookWindow.set(textContrast, 165);
+runtime.flush();
+assert.deepEqual(mutations.slice(lightWrites), ["--code-contrast"]);
+assert.deepEqual([paletteCalculations, branchCalculations], [2, 2]);

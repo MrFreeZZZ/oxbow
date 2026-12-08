@@ -6,7 +6,7 @@ import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 
-const source = fs.readFileSync(new URL("../src/lib/backgroundIntensity.svelte.ts", import.meta.url), "utf8")
+const source = fs.readFileSync(new URL("../src/lib/settingSlider.svelte.ts", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 const compiled = compileModule(ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "backgroundIntensity.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
@@ -17,16 +17,17 @@ function fixture(reload: () => Promise<void> = async () => {}, delivery: () => P
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
   let receive!: (event: { payload: { origin: string; sequence: number; value: number | null } }) => void;
-  const prefs = { reload, set: (_key: string, value: number) => new Promise<boolean>((resolve) => writes.push({ value, resolve })) };
-  const module = Function("$", "prefs", "emit", "listen", "crypto", "setTimeout", "clearTimeout", `${compiled}; return { backgroundIntensity, previewIntensity, saveIntensity };`)(
-    runtime, prefs,
+  const create = Function("$", "emit", "listen", "crypto", "setTimeout", "clearTimeout", `${compiled}; return createSettingSlider;`)(
+    runtime,
     async (_name: string, payload: typeof events[number]) => { events.push(payload); await delivery(); },
     async (_name: string, callback: typeof receive) => { receive = callback; },
     { randomUUID: () => "settings" },
     (callback: () => void, delay: number) => { assert.equal(delay, 200); timers.set(++nextTimer, callback); return nextTimer; },
     (id: number) => timers.delete(id),
   );
-  return { ...module, writes, events, timers, receive,
+  const backgroundIntensity = create("background-intensity-preview", { min: 0, max: 100 },
+    (value: number) => new Promise<boolean>((resolve) => writes.push({ value, resolve })), reload);
+  return { backgroundIntensity, previewIntensity: backgroundIntensity.input, saveIntensity: backgroundIntensity.save, writes, events, timers, receive,
     pause() { const work = [...timers.values()]; timers.clear(); work.forEach((run) => run()); },
   };
 }

@@ -3,10 +3,11 @@
   // control (segments, popup, switch, a value with Edit, a button or a command's keys).
 
   import { mac } from "./keys";
+  import Menu from "./Menu.svelte";
   import { model } from "./settingsModel.svelte";
   import SettingGear from "./SettingGear.svelte";
   import ShortcutKeys from "./ShortcutKeys.svelte";
-  import { stepPopup, text, withCurrent, type Row } from "./settingsRows";
+  import { popupArrowStep, stepPopup, text, withCurrent, type Row } from "./settingsRows";
 
   const canDetectOpenSelect = CSS.supports("selector(select:open)");
 
@@ -14,12 +15,14 @@
     row,
     menuOn,
     onMenu,
+    navigationRevision = 0,
     editing = $bindable(),
   }: {
     row: Row;
     /** Its gear menu is open. */
     menuOn: boolean;
-    onMenu: (x: number, y: number) => void;
+    onMenu: (x: number, y: number, anchor?: HTMLButtonElement) => void;
+    navigationRevision?: number;
     /** The text value being edited, in any row. */
     editing: { id: string; value: string } | null;
   } = $props();
@@ -27,6 +30,18 @@
   const off = $derived(row.off?.() || (model.loading && row.setting?.kind === "git" && row.setting.scope === "local"));
   const control = $derived(row.control);
   const badge = $derived(row.badge?.());
+  let popup = $state.raw<{ anchor: HTMLButtonElement; revision: number } | null>(null);
+  const popupOpen = $derived(!!popup && !off && popup.revision === navigationRevision);
+
+  $effect(() => {
+    if (popup && (!popupOpen || control?.type !== "menu")) popup = null;
+  });
+
+  function closePopup() {
+    const anchor = popupOpen ? popup?.anchor : undefined;
+    popup = null;
+    if (document.hasFocus()) anchor?.focus({ preventScroll: true });
+  }
 
   function saveEdit() {
     if (!editing || row.control?.type !== "edit") return;
@@ -51,7 +66,7 @@
       on={menuOn}
       open={(button) => {
         const box = button.getBoundingClientRect();
-        onMenu(box.left, box.bottom + 4);
+        onMenu(box.left, box.bottom + 4, button);
       }}
     />
   {/if}
@@ -103,6 +118,18 @@
       </select>
       <svg class="icon" viewBox="0 0 16 16"><path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3" /></svg>
     </span>
+  {:else if control?.type === "menu"}
+    {@const value = control.value()}
+    <span class="popup menu-popup" class:off>
+      <button type="button" aria-label={`${text(row.label)}: ${value}`} aria-haspopup="menu" aria-expanded={popupOpen} disabled={off}
+        onclick={(event) => (popup = { anchor: event.currentTarget, revision: navigationRevision })}
+        onkeydown={(event) => {
+          if (popupOpen) return;
+          const step = popupArrowStep(event);
+          if (step) control.step(step);
+        }}><span>{value}</span></button>
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3" /></svg>
+    </span>
   {:else if control?.type === "switch"}
     <button class="switch" class:off role="switch" aria-checked={control.get()} aria-label={text(row.label)} disabled={off} onclick={() => control.set(!control.get())}>
       <span></span>
@@ -138,6 +165,10 @@
     <ShortcutKeys id={control.id} />
   {/if}
 </div>
+
+{#if popupOpen && popup && control?.type === "menu"}
+  <Menu anchor={popup.anchor} anchored label={text(row.label)} entries={control.entries()} onClose={closePopup} />
+{/if}
 
 <style>
   .range {
@@ -336,7 +367,7 @@
     align-items: center;
   }
 
-  .popup select {
+  .popup :is(select, button) {
     -webkit-appearance: none;
     appearance: none;
     height: 26px;
@@ -349,8 +380,28 @@
     outline: 0;
   }
 
-  .popup select:focus-visible {
+  .popup :is(select, button):focus-visible {
     box-shadow: var(--focus-ring);
+  }
+
+  .menu-popup {
+    max-width: 50%;
+  }
+
+  .menu-popup button {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .menu-popup button span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .popup button[aria-expanded="true"] {
+    background: var(--hover-wash);
   }
 
   .popup .icon {
@@ -453,6 +504,10 @@
       max-width: 100%;
       white-space: normal;
       overflow-wrap: anywhere;
+    }
+
+    .menu-popup {
+      max-width: 100%;
     }
 
     .segmented {

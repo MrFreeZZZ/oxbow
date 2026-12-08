@@ -41,6 +41,7 @@ assert.equal(storage.writes, 1, "another window with the same snapshot needn't w
 // Reject invalid entries selectively while keeping valid ones.
 storage.setItem(LOOK_CACHE_KEY, JSON.stringify({
   "oxbow.theme": "estuary",
+  "oxbow.theme.variant": "dark",
   "oxbow.text.fontSize": "not-a-number",
   "oxbow.unknown": 123,
   __proto__: { polluted: true },
@@ -51,6 +52,12 @@ const filtered = readLookCache(
 );
 assert.deepEqual(filtered, { "oxbow.theme": "estuary" });
 assert.equal(Object.hasOwn(filtered, "__proto__"), false);
+
+storage.setItem(LOOK_CACHE_KEY, JSON.stringify({ "oxbow.appearance": "light", "oxbow.theme": "dracula", "oxbow.theme.variant": "dark" }));
+const legacy = { "oxbow.appearance": "light", "oxbow.theme": "dracula" };
+assert.deepEqual(readLookCache(acceptAll, storage), legacy);
+writeLookCache(legacy, storage);
+assert.deepEqual(JSON.parse(storage.getItem(LOOK_CACHE_KEY)!), legacy);
 
 // Malformed and non-object payloads fail safely to {}.
 for (const bad of ["not-json", "[]", '"str"', "null", "42"]) {

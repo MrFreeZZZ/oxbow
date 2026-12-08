@@ -1,4 +1,4 @@
-import { opts, stepPopup, text, withCurrent } from "../src/lib/settingsRows.ts";
+import { groupResetKeys, opts, stepPopup, text, withCurrent } from "../src/lib/settingsRows.ts";
 import assert from "node:assert/strict";
 
 const values = (options: { value: unknown }[]) => options.map((o) => o.value);
@@ -31,3 +31,7 @@ assert.deepEqual(arrow("ArrowUp", 0), [undefined, true]);
 assert.deepEqual(arrow("ArrowDown", 2), [undefined, true]);
 assert.deepEqual(arrow("ArrowDown", 1, true), [undefined, false]);
 assert.deepEqual(arrow("Enter", 1), [undefined, false]);
+
+assert.deepEqual(groupResetKeys({ kind: "prefGroup", keys: ["oxbow.theme", "oxbow.theme.textContrast"],
+  retiredKeys: ["oxbow.theme.variant"], resetWarning: "Reset the code theme?" }),
+["oxbow.theme", "oxbow.theme.textContrast", "oxbow.theme.variant"]);

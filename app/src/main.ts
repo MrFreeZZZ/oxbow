@@ -7,8 +7,6 @@ import UpdateRestartGate from "./lib/UpdateRestartGate.svelte";
 import WindowBackground from "./lib/WindowBackground.svelte";
 import { followDisplay, followLook } from "./lib/prefs.svelte";
 
-// Start in the system's look so nothing flashes; the Appearance setting takes over once read.
-document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 followLook();
 followDisplay();
 // Selected rows go grey while the window is in the background, as in macOS lists.

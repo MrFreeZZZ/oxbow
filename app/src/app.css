@@ -840,8 +840,10 @@ button.top.key-focus {
   -webkit-user-select: text;
 }
 
-/* Recompute ink in each sample so it can use its own contrast with the same palette. */
-:root, .theme-sample {
+/* Apply the selected palette and Text contrast to the code ink. */
+:root {
+  --theme-com: var(--palette-com);
+  --code-dim: var(--palette-dim);
   --code-fg: var(--theme-fg, var(--code));
   --syn-com: var(--theme-com);
   --syn-kw: var(--theme-kw);
@@ -859,7 +861,7 @@ button.top.key-focus {
 }
 
 @supports (color: color-mix(in oklab, oklch(0 0 0), white)) {
-  :root, .theme-sample {
+  :root {
     --code-fg: color-mix(in oklab, var(--theme-fg, var(--code)), var(--contrast-ink));
     --syn-com: color-mix(in oklab, var(--theme-com), var(--contrast-ink));
     --syn-kw: color-mix(in oklab, var(--theme-kw), var(--syntax-ink));
@@ -872,7 +874,7 @@ button.top.key-focus {
 
 /* Preserve the palette's hues while moving lightness away from the code background. */
 @supports (color: hsl(from red h calc(s * 1.2) calc(l * 0.8))) {
-  :root, .theme-sample {
+  :root {
     --syntax-vividness: calc(var(--contrast-strength) * 0.006 * (1 - var(--contrast-pole)));
     --syntax-saturation: calc(s + (100 - s) * var(--syntax-vividness));
     --syntax-lightness: calc(l + (100 * var(--contrast-pole) - l) * var(--syntax-lift));
@@ -1042,18 +1044,13 @@ button.top.key-focus {
   --surface-graph: transparent;
   --surface-sticky: transparent;
   --text2: color-mix(in srgb, var(--text) 90%, var(--win));
+  --surface-code: color-mix(in srgb, var(--code-bg, var(--win)) 60%, transparent);
+  --code-dim: var(--text2);
+  --theme-com: var(--text2);
 }
 :root[data-theme="dark"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) {
   /* Keep the capsule tint readable over the combined photo and selection tint. */
   --tint-label: 10%;
-}
-:root[data-background="on"][data-background-code="opaque"] {
-  --surface-code: var(--code-bg, var(--win));
-}
-:root[data-background="on"][data-background-code="blend"]:not([data-transparency="reduce"]):not([data-contrast="more"]) {
-  --surface-code: color-mix(in srgb, var(--code-bg, var(--win)) 60%, transparent);
-  --code-dim: var(--text2);
-  --theme-com: var(--text2);
 }
 :root[data-transparency="reduce"] #window-background,
 :root[data-contrast="more"] #window-background { display: none; }

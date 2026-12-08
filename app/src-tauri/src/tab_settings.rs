@@ -116,7 +116,7 @@ pub(crate) async fn persist(
 ) -> CommandResult<()> {
     let current = !session.repositories.lock().expect("session lock").tabs_disabled;
     if current == enabled {
-        return write();
+        return tokio::task::block_in_place(write);
     }
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
     let changed = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -180,7 +180,8 @@ pub(crate) async fn persist(
     .await
     .map_err(|_| "A repository window didn’t finish checking its drafts. Try again.")??;
 
-    session.commit_tab_mode(enabled, &closing, &ids, write)?;
+    // Keep validation, the disk write and tab retirement in the same repository lock.
+    tokio::task::block_in_place(|| session.commit_tab_mode(enabled, &closing, &ids, write))?;
     transition.closed = ids;
     Ok(())
 }

@@ -7,7 +7,7 @@
     | {
         kind: "item";
         label: string;
-        icon: string;
+        icon?: string;
         checked?: boolean;
         danger?: boolean;
         keys?: string;
@@ -79,6 +79,7 @@
 
 <script lang="ts">
   import Menu from "./Menu.svelte";
+  import { anchoredMenuPosition, nextMenuIndex } from "./menuNavigation";
   import { useRepoScope } from "./repoScope";
   import { lane, tint } from "./format";
 
@@ -86,10 +87,12 @@
 
   const scope = useRepoScope();
   const menuButton = 'button:is([role="menuitem"], [role="menuitemradio"]:not(.swatch))';
+  const focusable = `${menuButton}, .swatches, input`;
+  const navigationItems = new WeakMap<HTMLElement, HTMLElement[]>();
 
-  let { x, y, label, entries, onClose, belowAnchor = false, alignRight = false, onBack, box = $bindable() }: {
-    x: number; y: number; label: string; entries: MenuEntry[]; onClose: () => void; belowAnchor?: boolean; alignRight?: boolean;
-    onBack?: () => void; box?: HTMLDivElement;
+  let { x = 0, y = 0, label, entries, onClose, belowAnchor = false, anchor, anchored = false, alignRight = false, onBack, box = $bindable() }: {
+    x?: number; y?: number; label: string; entries: MenuEntry[]; onClose: () => void; belowAnchor?: boolean; alignRight?: boolean;
+    anchor?: HTMLElement; anchored?: boolean; onBack?: () => void; box?: HTMLDivElement;
   } = $props();
 
   let left = $state(0);
@@ -104,19 +107,39 @@
   let committedField: string | undefined;
   let subTop = $state(0);
 
-  // Open at the pointer, kept inside the window.
+  // Open at the pointer or beside a live anchor, kept inside the window.
   $effect(() => {
     if (!box || onBack) return;
     const element = box;
+    let menuWidth: number;
     const position = () => {
       const { width, height } = element.getBoundingClientRect();
-      const targetX = alignRight ? x - width : x;
-      left = Math.max(8, Math.min(targetX, window.innerWidth - width - 8));
-      top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
+      menuWidth = width;
+      let menuLeft: number;
+      let menuTop: number;
+      if (anchor) {
+        const contentHeight = element.scrollHeight + element.offsetHeight - element.clientHeight;
+        const placement = anchoredMenuPosition(anchor.getBoundingClientRect(), { width, height: contentHeight },
+          { width: window.innerWidth, height: window.innerHeight });
+        element.style.maxHeight = `${placement.maxHeight}px`;
+        menuLeft = placement.left;
+        menuTop = placement.top;
+      } else {
+        const targetX = alignRight ? x - width : x;
+        menuLeft = Math.max(8, Math.min(targetX, window.innerWidth - width - 8));
+        menuTop = Math.max(8, Math.min(y, window.innerHeight - height - 8));
+      }
+      element.style.left = `${menuLeft}px`;
+      element.style.top = `${menuTop}px`;
+      left = menuLeft;
+      top = menuTop;
     };
     position();
-    const observer = new ResizeObserver(position);
-    observer.observe(element);
+    // Applying max-height changes the observed height without changing placement.
+    const observer = new ResizeObserver(([entry]) => {
+      if (!anchor || entry.borderBoxSize?.[0]?.inlineSize !== menuWidth) position();
+    });
+    observer.observe(element, { box: "border-box" });
     window.addEventListener("resize", position);
     const input = box.querySelector("input");
     if (input) input.select();
@@ -125,6 +148,19 @@
       observer.disconnect();
       window.removeEventListener("resize", position);
     };
+  });
+
+  $effect(() => {
+    if (!box) return;
+    const menu = box;
+    const plainSubmenu = subEntry?.kind === "sub" && subEntry.entries ? subBox : undefined;
+    const observer = new MutationObserver(() => {
+      navigationItems.delete(menu);
+      if (plainSubmenu) navigationItems.delete(plainSubmenu);
+    });
+    observer.observe(menu, { childList: true, subtree: true });
+    if (plainSubmenu) observer.observe(plainSubmenu, { childList: true, subtree: true });
+    return () => observer.disconnect();
   });
 
   // Beside the menu, on the right unless there is no room there.
@@ -201,8 +237,17 @@
       return;
     }
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const inSub = subEntry?.kind === "sub" && !!subEntry.entries && !!subBox?.contains(focused);
-    if (!box?.contains(focused) && !inSub) return;
+    const targetMenu = subEntry?.kind === "sub" && subEntry.entries && subBox?.contains(focused) ? subBox : box;
+    if (!targetMenu?.contains(focused)) return;
+    if (anchored && event.key === "Tab") {
+      onClose();
+      return;
+    }
+    if (anchored && event.key === "Enter" && focused instanceof HTMLButtonElement) {
+      event.preventDefault();
+      focused.click();
+      return;
+    }
     if (focused instanceof HTMLInputElement && box?.contains(focused)) {
       if (event.key === "Enter") {
         const field = entries.find(entry => entry.kind === "field");
@@ -227,18 +272,22 @@
     } else if (event.key === "ArrowRight" && document.activeElement instanceof HTMLElement && document.activeElement.dataset.sub) {
       event.preventDefault();
       openSub(Number(document.activeElement.dataset.sub), document.activeElement, true);
-    } else if (event.key === "ArrowLeft" && (inSub || onBack)) {
+    } else if (event.key === "ArrowLeft" && (targetMenu === subBox || onBack)) {
       event.preventDefault();
-      if (inSub) closeSub();
+      if (targetMenu === subBox) closeSub();
       else onBack?.();
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp" || (anchored && (event.key === "Home" || event.key === "End"))) {
       event.preventDefault();
       keyed = true;
-      const items = [...((inSub ? subBox : box)?.querySelectorAll<HTMLElement>(`${menuButton}, .swatches, input`) ?? [])];
+      let items = navigationItems.get(targetMenu);
+      if (!items) {
+        items = Array.from(targetMenu.querySelectorAll<HTMLElement>(focusable));
+        navigationItems.set(targetMenu, items);
+      }
       const at = focused ? items.indexOf(swatches ?? focused) : -1;
-      const next = event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
-      const item = items[next];
-      (item?.querySelector<HTMLButtonElement>('button[aria-checked="true"]') ?? item)?.focus();
+      const item = items[nextMenuIndex(event.key, at, items.length)];
+      const checkedSwatch = item?.classList.contains("swatches") && item.querySelector<HTMLButtonElement>('button[aria-checked="true"]');
+      (checkedSwatch || item)?.focus();
     }
   }
 </script>
@@ -256,8 +305,8 @@
     }}
   ></div>
 {/if}
-<div class="menu" class:keyed class:submenu={onBack} role="menu" aria-label={label} bind:this={box}
-  style:left="{onBack ? x : left}px" style:top="{onBack ? y : top}px"
+<div class="menu" class:keyed class:submenu={onBack} class:anchored role="menu" aria-label={label} bind:this={box}
+  style:left={onBack ? `${x}px` : undefined} style:top={onBack ? `${y}px` : undefined}
   style:max-height={belowAnchor ? `calc(100vh - ${y + 8}px)` : undefined} onscroll={() => (sub = null)}>
   {#each entries as entry, i (entry.kind === "sub" ? entry.id ?? i : i)}
     {#if entry.kind === "header"}
@@ -319,6 +368,7 @@
         <button
           role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
           aria-checked={entry.checked}
+          tabindex={anchored ? -1 : undefined}
           data-index={i}
           class:danger={entry.danger}
           class:two={entry.detail}
@@ -327,7 +377,7 @@
           onmouseenter={() => (sub = null)}
           onclick={() => !entry.off && choose(run)}
         >
-          <svg class="icon" viewBox="0 0 16 16"><path d={entry.icon} /></svg>
+          {#if entry.icon}<svg class="icon" viewBox="0 0 16 16"><path d={entry.icon} /></svg>{/if}
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
@@ -410,6 +460,10 @@
   }
   .menu > * {
     flex-shrink: 0;
+  }
+  .menu.anchored {
+    min-width: min(230px, calc(100vw - 16px));
+    max-width: min(380px, calc(100vw - 16px));
   }
   .header {
     display: flex;

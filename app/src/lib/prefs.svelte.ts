@@ -15,9 +15,10 @@ import {
 } from "./repositoryTabTags";
 import { isNewer, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { paletteOf, PAIRED_THEME_IDS, TEXT_CONTRAST, THEMES, themeById, themeVariables } from "./themes";
+import { PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRAST, THEME_PAIRS, themeById, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
+import { createSettingSlider } from "./settingSlider.svelte";
 
 export const defaults = {
   "oxbow.commands": [] as UserCommand[],
@@ -117,7 +118,6 @@ export const defaults = {
   /** The Client ID of a GitHub OAuth app for signing in with the browser; empty: Oxbow's own. */
   "oxbow.github.clientId": "",
   "oxbow.theme": "oxbow",
-  "oxbow.theme.variant": "auto" as "auto" | "light" | "dark",
   "oxbow.theme.textContrast": TEXT_CONTRAST.min,
   /** Colors of branches everywhere: graph, sidebar, capsules, stacks. */
   "oxbow.branchPalette": DEFAULT_BRANCH_PALETTE.id,
@@ -145,6 +145,7 @@ export const defaults = {
 
 export type PrefKey = keyof typeof defaults;
 export type PrefValue<K extends PrefKey> = (typeof defaults)[K];
+export type GroupResetKeys = readonly [PrefKey, ...string[]];
 
 /** What a setting may hold beyond the type of its default: the words a text setting knows, or
  *  the range of a number. */
@@ -174,8 +175,7 @@ export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.console.lineHeight": { min: 1, max: 3 },
   "oxbow.fetch.interval": { min: 1, max: 1440, whole: true },
   "oxbow.commit.subjectGuide": { min: 0, max: 500, whole: true },
-  "oxbow.theme": { oneOf: [...new Set([...THEMES.map(({ id }) => id), ...PAIRED_THEME_IDS])] },
-  "oxbow.theme.variant": { oneOf: ["auto", "light", "dark"] },
+  "oxbow.theme": { oneOf: PAIRED_THEME_IDS },
   "oxbow.theme.textContrast": { ...TEXT_CONTRAST, whole: true },
   "oxbow.branchPalette": { oneOf: BRANCH_PALETTES.map((palette) => palette.id) },
   "oxbow.branch.uncommitted": { oneOf: ["bring", "stash"] },
@@ -187,18 +187,20 @@ export const internal: Record<string, "number" | "boolean"> = { "oxbow.history.d
 const named = (type: string) => (type === "null" ? "null" : type === "boolean" ? "true or false" : `${/^[aeiou]/.test(type) ? "an" : "a"} ${type}`);
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(", ");
 
+const retiredSetting = (key: string) => key === "oxbow.diff.panes" || key === "oxbow.theme.variant";
+
 /** Whether settings.json may hold the key. */
-export const knownSetting = (key: string) => key in defaults || key in internal || key === "oxbow.diff.panes";
+export const knownSetting = (key: string) => key in defaults || key in internal || retiredSetting(key);
 
 /** What is wrong with a value of settings.json, or null when Oxbow can use it. */
 export function problemOf(key: string, value: unknown): string | null {
-  // Old installations may still have the retired file pane preference in settings.json.
-  if (key === "oxbow.diff.panes") return null;
+  if (retiredSetting(key)) return null;
   const fallback = key in defaults ? defaults[key as PrefKey] : undefined;
   const expected = key in defaults ? (Array.isArray(fallback) ? "array" : typeof fallback) : internal[key];
   if (!expected) return `Oxbow has no setting “${key}”`;
   const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
   if (actual !== expected) return `Expected ${named(expected)}, not ${named(actual)}`;
+  if (key === "oxbow.theme" && (RETIRED_THEME_IDS as readonly unknown[]).includes(value)) return null;
   if (key === "oxbow.commands") return commandsProblem(value as unknown[]);
   if (key === "oxbow.secrets.patterns") return patternsProblem(value as unknown[]);
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
@@ -232,6 +234,15 @@ const tabTagSaveKey = (key: TabTagKey, entry: string) => JSON.stringify([key, en
 const themeKey = "oxbow.theme";
 const appearanceKey = "oxbow.appearance";
 
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameJsonValue(left[key], right[key]));
+}
+
 class PrefSlot {
   /** undefined means absent. A null written by hand still counts as stored. */
   stored = $state.raw<unknown>(undefined);
@@ -250,7 +261,11 @@ class PrefSlot {
 }
 
 class Prefs {
-  #slots = new SvelteMap(Object.keys(defaults).map((key) => [key, new PrefSlot(key)] as const));
+  #slots = new Map(Object.keys(defaults).map((key) => [key, new PrefSlot(key)] as const));
+  /** Settings with no live value. False means a null was explicitly written. */
+  #otherStored = new SvelteMap<string, boolean>();
+  #customizedCount = 0;
+  #customized = $state(false);
   #tabTagEdits = $state<{
     [TAB_TAG_ASSIGNMENT_KEY]?: Partial<Record<string, RepositoryTabTagId | null>>;
     [TAB_TAG_STYLE_KEY]?: Partial<Record<string, TabTagStyle | null>>;
@@ -261,7 +276,7 @@ class Prefs {
   #loadedAt = -1;
   #saves = new SaveQueue();
   #batchSaves = $state(0);
-  #queuedCodeTheme?: { replaced: boolean };
+  #queuedCodeTheme?: { themeId: string; appearance: "light" | "dark"; replaced: boolean };
   /** True once settings.json has been read. */
   loaded = $state(false);
   /** Why settings.json can't be read, so the defaults are in use; null when it can. */
@@ -275,7 +290,7 @@ class Prefs {
         // A full-file edit can also send null for a key it kept.
         this.#take(revision, { [key]: value }, value === null);
       }),
-      listen<{ keys: PrefKey[]; revision: number }>("settings-group-reset", ({ payload: { keys, revision } }) => {
+      listen<{ keys: string[]; revision: number }>("settings-group-reset", ({ payload: { keys, revision } }) => {
         this.#takeReset(keys, revision);
       }),
       listen<SettingsBatchChanged>("settings-batch-changed", ({ payload: { revision, changes } }) => {
@@ -295,6 +310,9 @@ class Prefs {
         if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) {
           this.#putStored(key, undefined, slot);
         }
+      }
+      for (const key of this.#otherStored.keys()) {
+        if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) this.#putStored(key, undefined);
       }
       for (const [key, value] of Object.entries(all.values)) {
         if ((this.#revisions[key] ?? -1) <= all.revision) this.#putStored(key, value);
@@ -320,16 +338,31 @@ class Prefs {
   }
 
   #putStored(key: string, value: unknown, slot = this.#slots.get(key)) {
-    if (value === undefined && !Object.hasOwn(defaults, key)) this.#slots.delete(key);
-    else if (slot) slot.stored = value;
-    else if (value !== undefined) {
-      const added = new PrefSlot(key);
-      added.stored = value;
-      this.#slots.set(key, added);
+    if (slot) {
+      if (sameJsonValue(slot.stored, value)) return;
+      if (slot.unsaved === undefined) this.#countCustomized(slot.stored != null, value != null);
+      slot.stored = value;
+    } else {
+      this.#countCustomized(this.#otherStored.get(key) === true, value != null);
+      if (value === undefined) this.#otherStored.delete(key);
+      else this.#otherStored.set(key, value !== null);
     }
   }
 
-  #takeReset(keys: readonly PrefKey[], revision: number) {
+  #putUnsaved(slot: PrefSlot, value: unknown) {
+    const before = slot.unsaved === undefined ? slot.stored : slot.unsaved;
+    const after = value === undefined ? slot.stored : value;
+    this.#countCustomized(before != null, after != null);
+    slot.unsaved = value;
+  }
+
+  #countCustomized(before: boolean, after: boolean) {
+    if (before === after) return;
+    this.#customizedCount += after ? 1 : -1;
+    this.#customized = this.#customizedCount > 0;
+  }
+
+  #takeReset(keys: readonly string[], revision: number) {
     this.#take(revision, Object.fromEntries(keys.map((key) => [key, null])));
   }
 
@@ -396,14 +429,13 @@ class Prefs {
   }
 
   /** Whether the file holds the key, even if its value falls back to the default. */
-  hasStored(key: PrefKey): boolean {
-    return this.#slots.get(key)?.stored !== undefined;
+  hasStored(key: string): boolean {
+    return this.#slots.get(key)?.stored !== undefined || this.#otherStored.has(key);
   }
 
   /** Whether settings.json holds anything, so Restore Defaults has something to do. */
   get customized(): boolean {
-    for (const slot of this.#slots.values()) if (slot.latest !== undefined && slot.latest !== null) return true;
-    return false;
+    return this.#customized;
   }
 
   /** Whether the setting differs from its default. */
@@ -435,13 +467,12 @@ class Prefs {
   /** Show the pair once both values are on disk. */
   setCodeTheme(themeId: string, appearance: "light" | "dark"): Promise<boolean> {
     if (this.#queuedCodeTheme) this.#queuedCodeTheme.replaced = true;
-    const queued = { replaced: false };
+    const queued = { themeId, appearance, replaced: false };
     this.#queuedCodeTheme = queued;
     this.#batchSaves++;
     return this.#saves.after([themeKey, appearanceKey], async () => {
       try {
         if (queued.replaced) return true;
-        if (this.#queuedCodeTheme === queued) this.#queuedCodeTheme = undefined;
         const { revision, changes } = await api.setCodeTheme(themeId, appearance);
         this.#take(revision, changes);
         if (this.failure?.key === themeKey || this.failure?.key === appearanceKey) this.failure = null;
@@ -450,9 +481,18 @@ class Prefs {
         this.failure = { key: themeKey, error: String(err), retry: () => this.setCodeTheme(themeId, appearance) };
         return false;
       } finally {
+        if (this.#queuedCodeTheme === queued) this.#queuedCodeTheme = undefined;
         this.#batchSaves--;
       }
     });
+  }
+
+  /** Count each keypress even while the preceding selection is still being saved. */
+  stepCodeTheme(themeId: string, appearance: "light" | "dark", direction: -1 | 1) {
+    const pending = this.#queuedCodeTheme;
+    const current = THEME_PAIRS.findIndex((theme) => theme.id === (pending?.themeId ?? themeId));
+    const next = THEME_PAIRS[current + direction];
+    if (next) return this.setCodeTheme(next.id, pending?.appearance ?? appearance);
   }
 
   /** Save a setting for a step that reports its own result: rejects with why it wasn't saved,
@@ -466,7 +506,7 @@ class Prefs {
     return this.set(key, defaults[key]);
   }
 
-  async resetGroup(keys: readonly [PrefKey, ...PrefKey[]], beforeReset?: () => void): Promise<boolean> {
+  async resetGroup(keys: GroupResetKeys, beforeReset?: () => void): Promise<boolean> {
     if (keys.length === 1) return this.reset(keys[0]);
     beforeReset?.();
     try {
@@ -479,7 +519,7 @@ class Prefs {
   }
 
   /** Like save(), leave write errors to the caller. */
-  async saveGroupReset(keys: readonly [PrefKey, ...PrefKey[]]): Promise<void> {
+  async saveGroupReset(keys: GroupResetKeys): Promise<void> {
     if (keys.length === 1) {
       await this.save(keys[0], defaults[keys[0]]);
       if (this.failure?.key === keys[0]) this.failure = null;
@@ -511,21 +551,21 @@ class Prefs {
     if (key === themeKey || key === appearanceKey) this.#queuedCodeTheme = undefined;
     const slot = this.#slots.get(key)!;
     const stored = isDefault(key, value) ? null : value;
-    if (!after) slot.unsaved = stored;
+    if (!after) this.#putUnsaved(slot, stored);
     return this.#saves.run(
       key,
       async (newest) => {
         try {
           if (after) {
             if (!(await after) || !newest()) return "";
-            slot.unsaved = stored;
+            this.#putUnsaved(slot, stored);
           }
           this.#take(await api.setSetting(key, stored), { [key]: stored });
           return null;
         } catch (err) {
           return newest() ? String(err) : "";
         } finally {
-          if (newest()) slot.unsaved = undefined;
+          if (newest()) this.#putUnsaved(slot, undefined);
         }
       },
       null,
@@ -561,86 +601,92 @@ export function wholeByDefault(): boolean {
   return prefs.get("oxbow.diff.view") === "full";
 }
 
-/** Light or dark, after following the system when the setting says so. */
-export function effectiveLook(): "light" | "dark" {
-  const appearance = prefs.get("oxbow.appearance");
-  if (appearance !== "system") return appearance;
-  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+let cachedLook = $state.raw<Partial<Record<LookKey, unknown>> | null>(null);
+
+function lookPreference<K extends LookKey>(key: K) {
+  const value = $derived((prefs.loaded ? prefs.get(key) : (cachedLook?.[key] ?? defaults[key])) as PrefValue<K>);
+  return () => value;
 }
 
+const lookPreferences = Object.fromEntries(LOOK_KEYS.map((key) => [key, lookPreference(key)])) as {
+  [K in LookKey]: () => PrefValue<K>;
+};
+const lookPref = <K extends LookKey>(key: K) => lookPreferences[key]();
+const systemAppearance = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+let systemDark = $state(systemAppearance?.matches ?? false);
+const resolvedLook = $derived.by(() => {
+  const appearance = lookPref("oxbow.appearance");
+  return appearance === "system" ? (systemDark ? "dark" : "light") : appearance;
+});
+const resolvedCodeTheme = $derived(themeById(lookPref("oxbow.theme")));
+
+export const effectiveLook = () => resolvedLook;
+export const effectiveCodeTheme = () => resolvedCodeTheme;
+
+const textContrastKey = "oxbow.theme.textContrast";
+export const textContrastSlider = createSettingSlider(
+  "text-contrast-preview", TEXT_CONTRAST,
+  (value) => prefs.set(textContrastKey, value), () => prefs.reload(),
+);
 export const windowPhoto = $state({ opacity: 0, hidden: false });
 
-/** Keep the page's light or dark look and its code font in step with the settings. */
+/** Keep the page's appearance in step with settings, including the frame before settings.json loads. */
 export function followLook() {
   const root = document.documentElement;
-  const media = matchMedia("(prefers-color-scheme: dark)");
-  let system = $state(media.matches);
-  media.addEventListener("change", () => (system = media.matches));
-  const cached = readLookCache((key, value) => value !== null && problemOf(key, value) === null);
-  const pick = <K extends LookKey>(key: K): PrefValue<K> => (prefs.loaded ? prefs.get(key) : (cached[key] ?? defaults[key])) as PrefValue<K>;
-  const currentLook = () => {
-    const appearance = pick("oxbow.appearance");
-    return appearance === "system" ? (system ? "dark" : "light") : appearance;
+  if (!prefs.loaded) cachedLook = readLookCache((key, value) => value !== null && problemOf(key, value) === null);
+  systemAppearance?.addEventListener("change", (event) => (systemDark = event.matches));
+
+  function setStyle(name: string, value: string) {
+    if (root.style.getPropertyValue(name) === value) return;
+    if (value) root.style.setProperty(name, value);
+    else root.style.removeProperty(name);
+  }
+  const applyVariables = (variables: Readonly<Record<string, string | null>>) => {
+    for (const name in variables) setStyle(name, variables[name] ?? "");
   };
-  const applyAppearance = () => {
-    root.dataset.theme = currentLook();
-  };
-  const applyToastStyle = () => {
-    root.dataset.toastStyle = pick("oxbow.notifications.style");
-  };
-  const applyTheme = () => {
-    const look = currentLook();
-    const theme = themeById(pick("oxbow.theme"));
-    const { palette, dark } = paletteOf(theme, pick("oxbow.theme.variant"), look);
-    for (const [name, value] of Object.entries(themeVariables(theme, palette, dark, look, pick("oxbow.theme.textContrast")))) {
-      if (value) root.style.setProperty(name, value);
-      else root.style.removeProperty(name);
-    }
-  };
-  const applyBranchPalette = () => {
-    const look = currentLook();
+  const codeTokens = $derived(themeVariables(effectiveCodeTheme(), effectiveLook()));
+  const branchTokens = $derived.by(() => {
+    const look = effectiveLook();
     const backdrop = branchBackdrop[look];
     const photo = !windowPhoto.hidden && windowPhoto.opacity > 0 ? {
       ...backdrop,
       opacity: windowPhoto.opacity,
     } : undefined;
-    const palette = branchPaletteById(pick("oxbow.branchPalette"));
-    for (const [name, value] of Object.entries(branchVariables(palette, look, backdrop.detached, photo))) {
-      if (value) root.style.setProperty(name, value);
-      else root.style.removeProperty(name);
-    }
-  };
-  const applyCodeFont = () => {
-    const size = pick("oxbow.text.fontSize");
-    root.style.setProperty("--code-font", fontStack(pick("oxbow.text.font")));
-    root.style.setProperty("--code-size", `${size}px`);
-    root.style.setProperty("--code-line", `${Math.round(size * pick("oxbow.text.lineHeight"))}px`);
-    root.style.setProperty("--tab", String(pick("oxbow.text.tabWidth")));
-  };
-  const applyTermFont = () => {
-    root.style.setProperty("--term-font", fontStack(pick("oxbow.console.font") || pick("oxbow.text.font")));
-    root.style.setProperty("--term-size", `${pick("oxbow.console.fontSize")}px`);
-    root.style.setProperty("--term-line", String(pick("oxbow.console.lineHeight")));
-  };
-  // Apply cached (or default) tokens synchronously before mount so frame 0 does not flash.
-  applyAppearance();
-  applyToastStyle();
-  applyTheme();
-  applyBranchPalette();
-  applyCodeFont();
-  applyTermFont();
+    return branchVariables(branchPaletteById(lookPref("oxbow.branchPalette")), look, backdrop.detached, photo);
+  });
+  const contrast = $derived(textContrastSlider.value ?? lookPref(textContrastKey));
+  const apply = [
+    () => {
+      if (root.dataset.theme !== effectiveLook()) root.dataset.theme = effectiveLook();
+    },
+    () => {
+      const style = lookPref("oxbow.notifications.style");
+      if (root.dataset.toastStyle !== style) root.dataset.toastStyle = style;
+    },
+    () => applyVariables(codeTokens),
+    () => setStyle("--code-contrast", String(contrast - TEXT_CONTRAST.min)),
+    () => applyVariables(branchTokens),
+    () => {
+      const size = lookPref("oxbow.text.fontSize");
+      setStyle("--code-font", fontStack(lookPref("oxbow.text.font")));
+      setStyle("--code-size", `${size}px`);
+      setStyle("--code-line", `${Math.round(size * lookPref("oxbow.text.lineHeight"))}px`);
+      setStyle("--tab", String(lookPref("oxbow.text.tabWidth")));
+    },
+    () => {
+      setStyle("--term-font", fontStack(lookPref("oxbow.console.font") || lookPref("oxbow.text.font")));
+      setStyle("--term-size", `${lookPref("oxbow.console.fontSize")}px`);
+      setStyle("--term-line", String(lookPref("oxbow.console.lineHeight")));
+    },
+  ];
+
+  for (const render of apply) render();
   $effect.root(() => {
-    $effect(applyAppearance);
-    $effect(applyToastStyle);
-    // The code theme, from Settings › Appearance.
-    $effect(applyTheme);
-    // Branch colors, from Settings › Appearance › Branches & graph. They follow the window's look.
-    $effect(applyBranchPalette);
-    $effect(applyCodeFont);
-    // Git commands and their output, from Diff & Text › Console & Activity.
-    $effect(applyTermFont);
+    for (const render of apply) $effect(render);
     $effect(() => {
-      if (!prefs.loaded || prefs.unreadable) return;
+      if (!prefs.loaded) return;
+      cachedLook = null;
+      if (prefs.unreadable) return;
       const values: Partial<Record<LookKey, unknown>> = {};
       for (const key of LOOK_KEYS) values[key] = prefs.get(key);
       writeLookCache(values);

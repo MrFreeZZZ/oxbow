@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { blendHex, paletteOf, PAIRED_THEME_IDS, THEME_PAIRS, THEMES, themeById, themeVariables } from "../src/lib/themes.ts";
+import { blendHex, codeThemeEntries, paletteOf, PAIRED_THEME_IDS, THEME_PAIRS, themeById, themeVariables } from "../src/lib/themes.ts";
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
@@ -20,25 +20,38 @@ const expectedPairs = [
 ];
 assert.deepEqual(THEME_PAIRS.map(({ id, lightName, darkName }) => [id, lightName, darkName]), expectedPairs);
 assert.deepEqual(PAIRED_THEME_IDS, THEME_PAIRS.map(({ id }) => id));
-assert.deepEqual(THEMES.map(({ id }) => id), [
-  "oxbow", "estuary", "github", "onedark", "dracula", "ayu", "monokai", "nightowl",
-  "onemonokai", "tokyo", "purple", "andromeda",
-], "the current picker keeps its existing themes until the switch");
+assert.equal(themeById("catppuccin").id, "catppuccin");
+for (const id of ["dracula", "missing-theme"]) assert.equal(themeById(id).id, "oxbow");
+for (const [id, look, selected] of [
+  ["github", "light", "GitHub Light Default"], ["github", "dark", "GitHub Dark Default"],
+  ["dracula", "dark", "Oxbow Dark"], ["missing-theme", "light", "Oxbow Light"],
+] as const) {
+  const picks: [string, string][] = [];
+  const entries = codeThemeEntries(themeById(id), look, (id, look) => picks.push([id, look]));
+  assert.deepEqual(entries.filter((entry) => entry.kind === "header").map(({ label }) => label), ["Light themes", "Dark themes"]);
+  const items = entries.filter((entry) => entry.kind === "item");
+  assert.deepEqual(items.map(({ label }) => label), [1, 2].flatMap((column) => expectedPairs.map((pair) => pair[column])));
+  assert.deepEqual(items.filter(({ checked }) => checked).map(({ label }) => label), [selected]);
+  assert.deepEqual(picks, []);
+  items.forEach((item) => item.run());
+  assert.deepEqual(picks, ["light", "dark"].flatMap((mode) => expectedPairs.map(([id]) => [id, mode])));
+}
 
 const expectedSources = new Map<string, string>();
 for (const pair of THEME_PAIRS) {
   assert.notDeepEqual(pair.light, pair.dark, pair.id);
   for (const look of ["light", "dark"] as const) {
-    const { palette, dark } = paletteOf(pair, "auto", look);
-    assert.equal(dark, look === "dark", pair.id);
+    const palette = paletteOf(pair, look);
     assert.equal(palette, pair[look]);
     for (const key of ["bg", "fg", "kw", "str", "type", "fn", "num", "com", "add", "del"] as const) {
       assert.match(palette[key], HEX, `${pair.id} ${look} ${key}`);
     }
-    if (pair.id === "oxbow" || pair.id === "estuary") {
-      assert.deepEqual(palette, themeById(pair.id)[look]);
-    }
-    const vars = themeVariables(pair, palette, dark, look);
+    assert.equal(themeById(pair.id), pair);
+    const vars = themeVariables(pair, look);
+    assert.equal(themeVariables(pair, look), vars, `stable palette for ${pair.id} ${look}`);
+    assert.equal(vars["--palette-com"], palette.com);
+    assert.equal(vars["--palette-dim"], pair.id === "oxbow" ? "" : palette.com);
+    for (const key of ["--theme-com", "--code-dim", "--code-contrast"]) assert.ok(!(key in vars), key);
     for (const key of ["--add", "--del", "--add-word", "--del-word", "--fold-bg"]) {
       if (pair.id === "oxbow") assert.equal(vars[key], "");
       else assert.match(vars[key], HEX, `${pair.id} ${look} ${key}`);
@@ -75,27 +88,10 @@ assert.equal(blendHex("#FBFBFB", "#08916A", 0.13), "#dbede8");
 assert.equal(blendHex("#dbede8", "#08916A", 0.30), "#9cd1c2");
 assert.equal(blendHex("#FBFBFB", "#403F53", 0.08), "#ececee");
 
-for (const theme of THEMES) {
-  for (const variant of ["light", "dark"] as const) {
-    for (const look of ["light", "dark"] as const) {
-      const { palette, dark } = paletteOf(theme, variant, look);
-      const vars = themeVariables(theme, palette, dark, look);
-      const own = theme.id === "oxbow" && dark === (look === "dark");
-      for (const name of ["--add", "--del", "--add-word", "--del-word", "--fold-bg"]) {
-        if (own) {
-          assert.equal(vars[name], "", `${theme.id} own ${look} clears ${name}`);
-        } else {
-          assert.match(vars[name], HEX, `${theme.id} (${variant}/${look}) ${name}=${vars[name]} must be opaque hex`);
-        }
-      }
-    }
-  }
-}
-
 const estuary = themeById("estuary");
 for (const look of ["light", "dark"] as const) {
-  const { palette, dark } = paletteOf(estuary, look, look);
-  const vars = themeVariables(estuary, palette, dark, look);
+  const palette = paletteOf(estuary, look);
+  const vars = themeVariables(estuary, look);
   assert.equal(vars["--add"], palette.diff!.addLine);
   assert.equal(vars["--add-word"], palette.diff!.addWord);
   assert.equal(vars["--del"], palette.diff!.delLine);
@@ -104,23 +100,20 @@ for (const look of ["light", "dark"] as const) {
 }
 
 const github = themeById("github");
-const light = themeVariables(github, github.light!, false, "dark", 140);
-const dark = themeVariables(github, github.dark!, true, "light", 200);
-const baseline = themeVariables(github, github.light!, false, "dark", 100);
-assert.equal(light["--code-contrast"], "40");
+const light = themeVariables(github, "light");
+const dark = themeVariables(github, "dark");
 assert.equal(light["--code-contrast-pole"], "0");
-assert.equal(dark["--code-contrast"], "100");
 assert.equal(dark["--code-contrast-pole"], "1");
-assert.equal(baseline["--code-contrast"], "0");
-for (const name of ["--theme-fg", "--theme-com", "--theme-kw", "--code-bg", "--code-ln", "--code-dim", "--add", "--del", "--add-word", "--del-word", "--fold-bg"]) {
-  assert.equal(light[name], baseline[name], name);
-}
-assert.equal(light["--theme-fg"], github.light!.fg);
-assert.equal(light["--theme-com"], github.light!.com);
+assert.equal(light["--theme-fg"], github.light.fg);
 
 const css = fs.readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
-const fallback = css.match(/:root, \.theme-sample\s*\{([^}]+)\}/)?.[1] ?? "";
+const fallback = [...css.matchAll(/:root\s*\{([^}]+)\}/g)].find(([, block]) => block.includes("--theme-fg"))?.[1] ?? "";
 assert.match(fallback, /--code-fg: var\(--theme-fg, var\(--code\)\);/);
+assert.match(fallback, /--theme-com: var\(--palette-com\);/);
+assert.match(fallback, /--code-dim: var\(--palette-dim\);/);
+const photo = css.match(/:root\[data-background="on"\]:not\(\[data-transparency="reduce"\]\):not\(\[data-contrast="more"\]\)\s*\{([^}]+)\}/)?.[1] ?? "";
+assert.match(photo, /--theme-com: var\(--text2\);/);
+assert.match(photo, /--code-dim: var\(--text2\);/);
 for (const token of ["kw", "str", "type", "fn", "num", "com"]) {
   assert.ok(fallback.includes(`--syn-${token}: var(--theme-${token});`), `Missing base color for ${token}`);
 }
