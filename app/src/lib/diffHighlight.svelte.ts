@@ -1,6 +1,6 @@
 import { onMount, untrack } from "svelte";
 import { createDiffHighlight } from "./diffHighlight";
-import type { SyntaxSlot } from "./diffSyntax";
+import { reactiveSlot } from "./syntaxSlot.svelte";
 import { nearNow, observeNear, scrollerOf } from "./Lazy.svelte";
 import type { RepoScope } from "./repoScope";
 import type { FileDiff } from "./types";
@@ -76,14 +76,5 @@ export function diffHighlight(scope: RepoScope) {
         };
       });
     },
-  };
-}
-
-/** A missing block has its own signal before the worker sends the first result for it. */
-function reactiveSlot<T>(): SyntaxSlot<T> {
-  let value = $state.raw<T | undefined>();
-  return {
-    get value() { return value; },
-    set value(next) { value = next; },
   };
 }

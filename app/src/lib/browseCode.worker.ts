@@ -70,14 +70,36 @@ const engine = highlighter.then((shiki) => ({
 
 type Position = { block: number; line: number; offset: number; state: typeof INITIAL };
 const positions = new Map<number, Position[]>();
+const loaded = new Map<Language, ReturnType<Awaited<typeof highlighter>["getLanguage"]>>();
+const turns = typeof self.MessageChannel === "function" ? new self.MessageChannel() : undefined;
+let idle: number | undefined;
+
+function yieldTurn() {
+  return new Promise<void>((resolve) => {
+    if (!turns) return void setTimeout(resolve, 0);
+    turns.port1.onmessage = () => resolve();
+    turns.port2.postMessage(null);
+  });
+}
+
+function releasePositionsLater() {
+  idle = self.setTimeout?.(() => positions.clear(), 20_000);
+}
 
 let latest = 0;
 let pending: SyntaxJob | undefined;
 let running = false;
 self.onmessage = ({ data }: MessageEvent<SyntaxRequest>) => {
+  self.clearTimeout?.(idle);
   latest = data.id;
-  pending = "cancel" in data ? undefined : data;
-  if (!running && pending) void drain();
+  if ("cancel" in data) {
+    pending = undefined;
+    self.postMessage({ id: data.id, done: true } satisfies SyntaxMessage);
+    if (!running) releasePositionsLater();
+    return;
+  }
+  pending = data;
+  if (!running) void drain();
 };
 
 async function drain() {
@@ -94,19 +116,28 @@ async function drain() {
     if (job.id === latest) self.postMessage({ id: job.id, done: true } satisfies SyntaxMessage);
   }
   running = false;
+  releasePositionsLater();
 }
 
 async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume }: SyntaxJob, language: Language) {
   const { shiki, roles } = await engine;
   if (id !== latest || !text) return;
-  const grammarsForLanguage = (await grammars[language]()).default;
-  if (id !== latest) return;
-  const lang = grammarsForLanguage.at(-1)!.name;
-  if (!shiki.getLoadedLanguages().includes(lang)) shiki.loadLanguageSync(grammarsForLanguage);
-  const grammar = shiki.getLanguage(lang);
+  let grammar = loaded.get(language);
+  if (!grammar) {
+    const grammarsForLanguage = (await grammars[language]()).default;
+    if (id !== latest) return;
+    const lang = grammarsForLanguage.at(-1)!.name;
+    if (!shiki.getLoadedLanguages().includes(lang)) shiki.loadLanguageSync(grammarsForLanguage);
+    grammar = shiki.getLanguage(lang);
+    loaded.set(language, grammar);
+  }
 
   const saved = resume === undefined ? [] : positions.get(resume) ?? [];
-  const position = saved.find(({ block }) => block === fromBlock);
+  let position: Position | undefined;
+  for (const boundary of saved) {
+    if (boundary.block > fromBlock || boundary.line > maxLine) break;
+    position = boundary;
+  }
   if (resume !== undefined) {
     positions.delete(resume);
     positions.set(resume, saved);
@@ -115,6 +146,7 @@ async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume }
   let state = position?.state ?? INITIAL;
   let offset = position?.offset ?? 0;
   let line = position?.line ?? 0;
+  let reported = performance.now();
   for (let block = position?.block ?? 0; offset < text.length && line < maxLine && id === latest; block++) {
     const ranges: number[] = [];
     const limit = Math.min(maxLine, (block + 1) * SYNTAX_BLOCK_LINES);
@@ -141,13 +173,22 @@ async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume }
       line++;
     }
     // Keep only recent block boundaries. After worker eviction a read rebuilds its grammar state.
-    if (resume !== undefined && block >= fromBlock && line % SYNTAX_BLOCK_LINES === 0) {
-      saved.push({ block: block + 1, line, offset, state });
-      if (saved.length > 2) saved.shift();
+    if (resume !== undefined && line % SYNTAX_BLOCK_LINES === 0) {
+      const boundary = { block: block + 1, line, offset, state };
+      if (!saved.some((entry) => entry.block === boundary.block)) {
+        // Keep the latest two checkpoints in the current pass, including skipped blocks.
+        const ahead = saved.findIndex((entry) => entry.block > boundary.block);
+        if (ahead !== -1) saved.splice(ahead);
+        saved.push(boundary);
+        if (saved.length > 2) saved.shift();
+      }
     }
-    // Even an empty block reports progress and marks its rows as processed.
-    const result: SyntaxBlock = { id, block, ranges: new Uint32Array(ranges) };
-    self.postMessage(result, { transfer: [result.ranges.buffer] });
-    if (offset < text.length && line < maxLine) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const now = performance.now();
+    if (block >= fromBlock || now - reported >= 40) {
+      const result: SyntaxBlock = { id, block, ranges: new Uint32Array(ranges) };
+      self.postMessage(result, { transfer: [result.ranges.buffer] });
+      reported = now;
+    }
+    if (offset < text.length && line < maxLine) await yieldTurn();
   }
 }

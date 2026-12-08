@@ -1,12 +1,10 @@
-import { SYNTAX_BLOCK_LINES, syntaxRoles, type CodeRange } from "./browseCodeSyntax.ts";
+import { EMPTY_RANGES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges, type CodeRange } from "./browseCodeSyntax.ts";
 import { lineText } from "./diffRows.ts";
 import type { DiffLine, FileDiff } from "./types.ts";
 
 export const MAX_CODE_BYTES = 8 * 1024 * 1024;
-export const MAX_CODE_LINES = 100_000;
-export const EMPTY_RANGES: readonly CodeRange[] = [];
+export { EMPTY_RANGES, MAX_CODE_LINES } from "./browseCodeSyntax.ts";
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-let runId = 0;
 
 export type CodeSide = "left" | "right";
 export type CodeLimits = Record<CodeSide, number>;
@@ -88,7 +86,7 @@ export function codeRun({ start, text }: CodeText, slot = plainSyntaxSlot) {
   }
   const blocks = Array.from({ length: Math.ceil(hashes.length / SYNTAX_BLOCK_LINES) }, () => slot<Uint32Array>());
   return {
-    start, offsets: Uint32Array.from(offsets), hashes: Uint32Array.from(hashes), blocks, id: ++runId, textLength: text.length,
+    start, offsets: Uint32Array.from(offsets), hashes: Uint32Array.from(hashes), blocks, id: nextSyntaxRun(), textLength: text.length,
     bytes: (offsets.length + hashes.length) * 4 + blocks.length * 128, ready: 0,
   };
 }
@@ -123,16 +121,5 @@ export function codeAt(runs: readonly CodeRun[], number: number | null, text: st
   const end = run.offsets[index + 1] - 1;
   // Whitespace-filtered patches and worktree refreshes may show different text at this number.
   if (end - start !== text.length || run.hashes[index] !== hash(text, 0, text.length)) return EMPTY_RANGES;
-  left = 0;
-  right = ranges.length / 3;
-  while (left < right) {
-    const mid = (left + right) >>> 1;
-    if (ranges[mid * 3 + 1] <= start) left = mid + 1;
-    else right = mid;
-  }
-  const out: CodeRange[] = [];
-  for (let i = left * 3; i < ranges.length && ranges[i] < end; i += 3) {
-    out.push({ from: Math.max(start, ranges[i]) - start, to: Math.min(end, ranges[i + 1]) - start, role: syntaxRoles[ranges[i + 2]] });
-  }
-  return out.length ? out : EMPTY_RANGES;
+  return syntaxRanges(ranges, start, end);
 }

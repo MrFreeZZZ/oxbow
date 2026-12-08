@@ -135,10 +135,13 @@
     const now = live;
     if (drawn && !now && box) {
       const measured = box.offsetHeight;
-      // Flush the reserved height before removing rows so WebKit cannot clamp scrolling.
-      box.style.height = `${measured}px`;
-      box.getBoundingClientRect();
-      height = measured;
+      // A hidden repository tab has no layout. Keep the last height or the line estimate.
+      if (measured > 0) {
+        // Flush the reserved height before removing rows so WebKit cannot clamp scrolling.
+        box.style.height = `${measured}px`;
+        box.getBoundingClientRect();
+        height = measured;
+      }
     }
     drawn = now;
   });

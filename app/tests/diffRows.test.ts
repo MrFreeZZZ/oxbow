@@ -1,5 +1,5 @@
 import { addKnown, blockText, changeStarts, changedRow, pairRows, pieces, sideKind, spans, splitFindLine, stepChange } from "../src/lib/diffRows.ts";
-import { occurrences, paint } from "../src/lib/syntax.ts";
+import { occurrences, paintWithSyntax } from "../src/lib/syntax.ts";
 import type { DiffLine, Hunk } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
@@ -34,7 +34,7 @@ const a = line("added");
         const { text, counted: primary } = splitFindLine(lines[at], side);
         const key = (hit: number) => `${index}:${side}:${hit}`;
         if (primary) counted.push(...occurrences(text, find).map((_, hit) => key(hit)));
-        const hits = new Set(paint(text, lines[at].words, null, find).flatMap((piece) => piece.hit === undefined ? [] : [key(piece.hit)]));
+        const hits = new Set(paintWithSyntax(text, lines[at].words, [], find, true).flatMap((piece) => piece.hit === undefined ? [] : [key(piece.hit)]));
         (primary ? highlighted : uncounted).push(...hits);
       }
     }

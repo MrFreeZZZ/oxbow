@@ -157,6 +157,23 @@ export async function exerciseFileHistoryCompare(page, ids) {
     window.fetch = rawFetch;
   }
 
+  await open("src/blame.ts", ids.edit);
+  (await page.until(() => page.all('[aria-label="File history mode"] [role="radio"]', "Blame")[0], "Blame tab")).click();
+  const blameLine = (no) => page.all('[aria-label="Blame"] .no').find((el) => Number(el.textContent) === no)
+    ?.nextElementSibling;
+  const comment = " * The comment starts on the previous line.";
+  await page.until(() => blameLine(2)?.querySelector(".syn-com")?.textContent === comment,
+    "Shiki keeps the multiline comment state in Blame");
+  row(ids.renamed).click();
+  await page.click("Blame Before");
+  await page.until(() => page.all('[aria-label="Blame"] .where', "blame.txt").length &&
+    blameLine(2)?.textContent === comment && !blameLine(2).querySelector(".syn-com"),
+    "Blame Before uses the old path's file type");
+  await page.click("Blame Here");
+  await page.until(() => blameLine(2)?.querySelector(".syn-com")?.textContent === comment,
+    "Blame Here uses the renamed TypeScript path again");
+
+  await open("binary.dat", ids.binaryEnd);
   await select(ids.binaryEnd);
   await page.until(() => mark(ids.binaryEnd), "the commit about to be amended is marked");
 }
@@ -171,10 +188,13 @@ export default {
       return git(dir, "rev-parse", "HEAD");
     };
     write(dir, "lib/server.txt", "from the original snapshot\n");
+    write(dir, "lib/blame.txt", "/*\n * The comment starts on the previous line.\n */\nexport const branch = 'main';\n");
     const first = commit("Add server");
     git(dir, "mv", "lib/server.txt", "src/server.txt");
+    git(dir, "mv", "lib/blame.txt", "src/blame.ts");
     const renamed = commit("Rename server");
     write(dir, "src/server.txt", "from the updated snapshot\n");
+    write(dir, "src/blame.ts", "/*\n * The comment starts on the previous line.\n */\nexport const branch = 'preview';\n");
     const edit = commit("Update server");
     git(dir, "rm", "src/server.txt");
     const deleted = commit("Remove server");

@@ -8,11 +8,14 @@
   import { tick, untrack } from "svelte";
   import { stopped } from "./api";
   import { FindQuery } from "./findQuery.svelte";
+  import { EMPTY_RANGES, SYNTAX_BLOCK_LINES, syntaxLanguage } from "./browseCodeSyntax";
+  import { blameHighlight } from "./blameHighlight";
+  import { reactiveSlot } from "./syntaxSlot.svelte";
   import { ancestors } from "./commits";
   import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
   import type { Blame, FileCommit, FileDiff, FileHistory, History, HistoryRow, LocalVersion } from "./types";
   import { initials, lane, person, relativeTime, shortId, splitPath, tint } from "./format";
-  import { languageOf, occurrences, paint } from "./syntax";
+  import { occurrences, paintWithSyntax } from "./syntax";
   import DiffView from "./DiffView.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
@@ -59,7 +62,9 @@
   let showElsewhere = $state(false);
   /** Blame's revision: HEAD, or a commit (Blame Before / Blame Here), and the file's path there. */
   let at = $state<{ rev: string; path: string } | null>(null);
-  let blame = $state<Blame | null>(null);
+  let blame = $state.raw<Blame | null>(null);
+  let blameKey = "";
+  let blameCode = $state.raw<ReturnType<typeof blameHighlight> | undefined>();
   let blameError = $state<string | null>(null);
   /** A line picked for its history, and the commits that changed it. */
   let line = $state<{ no: number; ids: string[] } | null>(null);
@@ -214,24 +219,54 @@
   });
 
   $effect(() => {
-    if (mode !== "blame") return;
+    if (mode !== "blame" || !scope.isActive()) {
+      if (mode !== "blame") {
+        blame = null;
+        blameKey = "";
+      }
+      blameCode = undefined;
+      void api.stopReads([BLAME]).catch(() => {});
+      return;
+    }
     const target = blameAt;
-    // A commit's blame never changes; HEAD's does once HEAD moves.
-    if (target.rev === "HEAD") headCommit;
     const options = { ignoreWhitespace: prefs.get("oxbow.blame.ignoreWhitespace"), ignoreRevs: prefs.get("oxbow.blame.ignoreRevs") };
-    let current = true;
+    const key = JSON.stringify([nav.repo, target.path, target.rev, target.rev === "HEAD" ? headCommit : null, options]);
+    const request = new AbortController();
+    let frame = 0;
+    let syntax: ReturnType<typeof blameHighlight> | undefined;
     blameError = null;
-    api.blame(target.path, target.rev, options, BLAME).then(
-      (b) => {
-        if (current) blame = b;
-      },
+    function showBlame(b: Blame) {
+      if (request.signal.aborted) return;
+      if (b.lines.length && syntaxLanguage(b.path)) {
+        syntax = blameHighlight(b, (block) => {
+          const row = matchLine;
+          if (!row || Math.floor((row - 1) / SYNTAX_BLOCK_LINES) !== block) return;
+          void tick().then(() => {
+            if (!request.signal.aborted && matchLine === row) markMatch(placeOf(hits, shownAt));
+          });
+        }, { slot: reactiveSlot });
+        // Lazy collects visible ranges first. Index them after the plain text paints.
+        frame = requestAnimationFrame(syntax.enable);
+      }
+      blameCode = syntax;
+      blame = b;
+      blameKey = key;
+    }
+    const cached = untrack(() => blameKey === key ? blame : null);
+    if (cached) showBlame(cached);
+    else api.blame(target.path, target.rev, options, BLAME).then(showBlame,
       (err) => {
-        if (!current || stopped(err)) return;
+        if (request.signal.aborted || stopped(err)) return;
+        blameCode = undefined;
         blame = null;
         blameError = String(err);
       },
     );
-    return () => { current = false; };
+    return () => {
+      request.abort();
+      cancelAnimationFrame(frame);
+      syntax?.dispose();
+    };
   });
 
   $effect(() => {
@@ -322,7 +357,6 @@
     return (time: number) => (max > min ? 0.2 + (0.8 * (time - min)) / (max - min) : 1);
   });
   const linesHere = $derived(blame && selected ? blame.lines.filter((l) => blame!.commits[l.commit].id === selected).length : 0);
-  const language = $derived(languageOf(path));
 
   function colorOfCommit(id: string): number {
     return lookup(id)?.graph.color ?? 0;
@@ -636,18 +670,24 @@
     focus = place?.key ?? null;
     const call = ++showing;
     tick().then(() => {
-      if (call !== showing || !main) return;
-      main.querySelectorAll(".found.current").forEach((el) => el.classList.remove("current"));
-      const block = place && main.querySelector(`[data-block="${CSS.escape(place.key)}"]`);
-      const match = block ? matchesIn(block)[place.nth] : undefined;
-      if (!match) return;
-      match.forEach((el) => el.classList.add("current"));
-      if (scroll || scrollDue) {
+      if (call !== showing) return;
+      const match = markMatch(place);
+      if (match && (scroll || scrollDue)) {
         scrollDue = false;
         cancelDiffEndAnchor(match[0].closest(".diff-scroll"));
         match[0].scrollIntoView({ block: "center", inline: "nearest" });
       }
     });
+  }
+
+  let matchLine = 0;
+  function markMatch(place: ReturnType<typeof placeOf>) {
+    main?.querySelectorAll(".found.current").forEach((el) => el.classList.remove("current"));
+    const block = place && main?.querySelector(`[data-block="${CSS.escape(place.key)}"]`);
+    const match = block ? matchesIn(block)[place.nth] : undefined;
+    match?.forEach((el) => el.classList.add("current"));
+    matchLine = Number(match?.[0].closest("[data-blame-line]")?.getAttribute("data-blame-line") ?? 0);
+    return match;
   }
 
   // The commits that added or removed the text, asked of git a moment after typing stops.
@@ -676,9 +716,9 @@
 
 {#snippet rows(lines: { no: number; text: string }[])}
   {#each lines as l (l.no)}
-    <div class="row">
+    <div class="row" data-blame-line={l.no}>
       <button class="no" class:picked={line?.no === l.no} onclick={() => lineHistory(l.no)} title="Every change to line {l.no}">{l.no}</button>
-      <span class="text">{#each paint(l.text || " ", null, language, find || null, query.value.matchCase) as piece, k (k)}<span class:found={piece.found} data-hit={piece.hit} class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{/each}</span>
+      <span class="text">{#each paintWithSyntax(l.text || " ", null, blameCode?.ranges(l.no, l.text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{#if piece.role || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
 {/snippet}
@@ -699,7 +739,7 @@
       {#if long}
         {#each starts(block.lines.length) as start (start)}
           {@const part = block.lines.slice(start, start + BLOCK)}
-          <Lazy lines={part.length} of={part[0]} name={`${block.from}:${start}`} force={focus === `${block.from}:${start}`}>{@render rows(part)}</Lazy>
+          <Lazy lines={part.length} of={part[0]} name={`${block.from}:${start}`} force={focus === `${block.from}:${start}`} onDraw={blameCode?.draw(part[0].no, part.length)}>{@render rows(part)}</Lazy>
         {/each}
       {:else}
         {@render rows(block.lines)}
@@ -961,7 +1001,7 @@
             {#if group.long}
               {@render run(group.runs[0], true)}
             {:else}
-              <Lazy lines={group.lines} of={group.runs[0]} name={`${group.runs[0].from}`} force={focus === `${group.runs[0].from}`}>
+              <Lazy lines={group.lines} of={group.runs[0]} name={`${group.runs[0].from}`} force={focus === `${group.runs[0].from}`} onDraw={blameCode?.draw(group.runs[0].from, group.lines)}>
                 {#each group.runs as block (block.from)}{@render run(block, false)}{/each}
               </Lazy>
             {/if}

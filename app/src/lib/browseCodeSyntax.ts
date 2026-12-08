@@ -1,4 +1,5 @@
 export const SYNTAX_BLOCK_LINES = 256;
+export const MAX_CODE_LINES = 100_000;
 export const syntaxRoles = ["kw", "str", "type", "fn", "num", "com"] as const;
 
 export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number };
@@ -34,4 +35,23 @@ export function syntaxLanguage(path: string): Language | undefined {
   const ext = name.slice(dot + 1);
   if (Object.hasOwn(filenames, name)) return filenames[name as keyof typeof filenames];
   if (dot > 0 && Object.hasOwn(extensions, ext)) return extensions[ext as keyof typeof extensions];
+}
+
+export const EMPTY_RANGES: readonly CodeRange[] = [];
+let lastRun = 0;
+export const nextSyntaxRun = () => ++lastRun;
+
+export function syntaxRanges(ranges: Uint32Array, start: number, end: number): readonly CodeRange[] {
+  let left = 0;
+  let right = ranges.length / 3;
+  while (left < right) {
+    const mid = (left + right) >>> 1;
+    if (ranges[mid * 3 + 1] <= start) left = mid + 1;
+    else right = mid;
+  }
+  const out: CodeRange[] = [];
+  for (let i = left * 3; i < ranges.length && ranges[i] < end; i += 3) {
+    out.push({ from: Math.max(start, ranges[i]) - start, to: Math.min(end, ranges[i + 1]) - start, role: syntaxRoles[ranges[i + 2]] });
+  }
+  return out.length ? out : EMPTY_RANGES;
 }
