@@ -1,6 +1,7 @@
 // Code palettes follow the window's appearance. See app/code-theme-sources.json for sources.
 
 import type { MenuEntry } from "./Menu.svelte";
+import diffThemeOverrides from "./diffThemeOverrides.json" with { type: "json" };
 
 /** Background, text, keyword, string, type, function, number, comment, added, removed. */
 export interface Palette {
@@ -208,6 +209,7 @@ const paletteVariables = {
   light: new WeakMap<ThemePair, PaletteVariables>(),
   dark: new WeakMap<ThemePair, PaletteVariables>(),
 };
+const diffSources: Readonly<Record<string, Partial<Pick<DiffColors, "addLine" | "delLine" | "addWord" | "delWord">> & { lineNumber?: string }>> = diffThemeOverrides;
 
 /** Oxbow uses the window's background and diff tints. Other themes bring their own. */
 export function themeVariables(theme: ThemePair, look: Look): PaletteVariables {
@@ -222,6 +224,7 @@ export function themeVariables(theme: ThemePair, look: Look): PaletteVariables {
   const wordAlpha = dark ? 0.38 : 0.30;
   const addLine = own ? "" : diff?.addLine ?? blendHex(palette.bg, palette.add, lineAlpha);
   const delLine = own ? "" : diff?.delLine ?? blendHex(palette.bg, palette.del, lineAlpha);
+  const layers = diffSources[`${theme.id}/${look}`];
   const vars = {
     "--code-contrast-pole": dark ? "1" : "0",
     "--theme-fg": own ? "" : palette.fg,
@@ -239,6 +242,12 @@ export function themeVariables(theme: ThemePair, look: Look): PaletteVariables {
     "--del": delLine,
     "--add-word": own ? "" : diff?.addWord ?? blendHex(addLine, palette.add, wordAlpha),
     "--del-word": own ? "" : diff?.delWord ?? blendHex(delLine, palette.del, wordAlpha),
+    // VS Code draws the word layer over the line layer. Keep each alpha until rendering.
+    "--diff-add": layers?.addLine ?? "#9BB95533",
+    "--diff-del": layers?.delLine ?? "#FF000033",
+    "--diff-add-word": layers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40"),
+    "--diff-del-word": layers?.delWord ?? "#FF000033",
+    "--diff-number": layers?.lineNumber ?? diff?.ln ?? palette.com,
     "--fold-bg": own ? "" : diff?.hunk ?? blendHex(palette.bg, palette.fg, 0.08),
   };
   paletteVariables[look].set(theme, vars);

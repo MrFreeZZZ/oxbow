@@ -16,6 +16,7 @@ import {
 import { isNewer, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
 import { PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRAST, THEME_PAIRS, themeById, themeVariables } from "./themes";
+import { diffAppearance } from "./diffAppearance";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
 import { createSettingSlider } from "./settingSlider.svelte";
@@ -622,6 +623,7 @@ const resolvedCodeTheme = $derived(themeById(lookPref("oxbow.theme")));
 
 export const effectiveLook = () => resolvedLook;
 export const effectiveCodeTheme = () => resolvedCodeTheme;
+export const diffSyntaxTheme = () => `${resolvedCodeTheme.id}/${resolvedLook}`;
 
 const textContrastKey = "oxbow.theme.textContrast";
 export const textContrastSlider = createSettingSlider(
@@ -629,6 +631,12 @@ export const textContrastSlider = createSettingSlider(
   (value) => prefs.set(textContrastKey, value), () => prefs.reload(),
 );
 export const windowPhoto = $state({ opacity: 0, hidden: false });
+const renderedDiff = $derived(diffAppearance(
+  effectiveCodeTheme(), effectiveLook(),
+  textContrastSlider.value ?? lookPref(textContrastKey),
+  windowPhoto.hidden ? 0 : windowPhoto.opacity,
+));
+export const diffColors = () => renderedDiff;
 
 /** Keep the page's appearance in step with settings, including the frame before settings.json loads. */
 export function followLook() {

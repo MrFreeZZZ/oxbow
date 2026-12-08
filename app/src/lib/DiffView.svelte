@@ -33,7 +33,8 @@
   import type { Snippet } from "svelte";
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
   import { lane, plate, splitPath } from "./format";
-  import { prefs } from "./prefs.svelte";
+  import { diffColors, diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { diffInk, diffInkRow } from "./diffInk.svelte";
   import { stopped } from "./api";
   import { occurrences, paintWithSyntax } from "./syntax";
   import { diffHighlight } from "./diffHighlight.svelte";
@@ -275,6 +276,7 @@
     hits = $bindable([]),
     tools = true,
     preview = false,
+    solid = false,
     shut,
     fileFolds,
     foldPaths,
@@ -329,6 +331,8 @@
     tools?: boolean;
     /** A settings sample uses a wrapped, unified diff regardless of the user's layout. */
     preview?: boolean;
+    /** Dialogs draw their own opaque code background above the window photo. */
+    solid?: boolean;
     /** Files that start folded whatever the setting says, such as the ones a review ticked Viewed. */
     shut?: (diff: FileDiff) => boolean;
     /** Manual choices kept by the working-copy section, including files outside the current page. */
@@ -341,6 +345,8 @@
     /** File path whose header bar ⋯ button currently has its menu open. */
     menuPath?: string | null;
   } = $props();
+
+  const inkTable = diffInk(diffColors, diffSyntaxTheme, () => solid);
 
   /** Diffs loaded in full with Show Diff Anyway, by the very diff they stand in for: a diff
    *  loaded again (the file changed, the other side) is a new one and shows as it is. */
@@ -883,12 +889,12 @@
 {/snippet}
 
 <!-- A line's code: syntax colors, changed words, and matches of Find. -->
-{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, side: CodeSide, counted: boolean, text = line.text)}
+{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, side: CodeSide, counted: boolean, text = line.text, lit = false, faded = false)}
   {@const shownText = text || " "}
   {@const words = wordHighlight ? line.words : null}
   {@const ranges = rangesFor(line, side, text)}
   {@const search = split && !text ? null : find}
-  <span class="text"><span class="ink"><span class="selection-text" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{#each paintWithSyntax(shownText, words, ranges, search, matchCase) as piece, w (w)}{#if piece.role || piece.changed || piece.found}<span class:word={piece.changed} class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
+  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{#each paintWithSyntax(shownText, words, ranges, search, matchCase) as piece, w (w)}{#if piece.role || piece.style || piece.changed || piece.found}<span class:word={piece.changed} class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={inkTable.token(line.kind, piece, lit, faded)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button
@@ -934,12 +940,14 @@
   {@const at = side === "left" ? rows[r].left : rows[r].right}
   {@const line = at === null ? null : hunk.lines[at]}
   {@const on = at !== null && picked.includes(at)}
+  {@const faded = picked.length > 0 && !!line && line.kind !== "context" && !on}
+  {@const lit = !!line && !!notes?.lit(diff, line)}
   <div
-    class="half {line ? line.kind : 'empty'}"
+    class="half {line ? `${line.kind} ${diffInkRow(line.kind, lit, faded)}` : 'empty'}"
     data-side={side}
     class:picking
-    class:faded={picked.length > 0 && !!line && line.kind !== "context" && !on}
-    class:lit={!!line && !!notes?.lit(diff, line)}
+    class:faded
+    class:lit
     style:border-radius={sideRadius(hunk.lines, rows, r, side)}
     data-line={notes && at !== null ? `${h}:${at}` : undefined}
   >
@@ -950,7 +958,7 @@
     {#if side === "right" && line}{@render newNo(diff, line)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
-      {@render code(rangesFor, diff, line, side, counted, text)}
+      {@render code(rangesFor, diff, line, side, counted, text, lit, faded)}
     {/if}
   </div>
 {/snippet}
@@ -991,11 +999,13 @@
         {#each hunk.lines.slice(start, end) as line, j (j)}
           {@const i = start + j}
           {@const on = picked.includes(i)}
+          {@const faded = picked.length > 0 && line.kind !== "context" && !on}
+          {@const lit = !!notes?.lit(diff, line)}
           <div
-            class="line {line.kind}"
+            class="line {line.kind} {diffInkRow(line.kind, lit, faded)}"
             class:picking
-            class:faded={picked.length > 0 && line.kind !== "context" && !on}
-            class:lit={!!notes?.lit(diff, line)}
+            class:faded
+            class:lit
             style:border-radius={radius(hunk.lines, i)}
             style:margin-top="{gap(hunk.lines, i)}px"
             data-line={notes ? `${h}:${i}` : undefined}
@@ -1006,7 +1016,7 @@
             {/if}
             <span class="no">{line.oldLine ?? ""}</span>
             {@render newNo(diff, line)}
-            {@render code(rangesFor, diff, line, line.kind === "removed" ? "left" : "right", true)}
+            {@render code(rangesFor, diff, line, line.kind === "removed" ? "left" : "right", true, line.text, lit, faded)}
           </div>
           {@render under(diff, line)}
         {/each}
@@ -1291,7 +1301,7 @@
       {@const cut = shown.cut?.diff === diff ? shown.cut : null}
       {#if notes?.top}{@render notes.top(diff)}{/if}
       {#key wrap}
-      <div class="code mono selectable" use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digits(diff)} style:--cols={wrap ? null : columns(diff)} use:sideways={wrap ? null : `${textLayout}:${columns(diff)}:${digits(diff)}`}>
+      <div class="code mono selectable {inkTable.scope}" class:solid use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digits(diff)} style:--cols={wrap ? null : columns(diff)} use:sideways={wrap ? null : `${textLayout}:${columns(diff)}:${digits(diff)}`}>
         {#each piecesOf(diff, drawnHunks(diff, cut), !!cut) as piece (piece.kind === "hunk" ? `h${piece.h}` : `${piece.kind}${piece.from}`)}
           {#if piece.kind === "folded"}
             {@render foldBar(diff, piece)}
@@ -1622,12 +1632,15 @@
     line-height: var(--code-line);
     tab-size: var(--tab);
     color: var(--code-fg, var(--code));
-    background: var(--surface-code);
+    background: var(--text-diff-surface);
     border-radius: var(--radius-l);
   }
   /* The number columns fit the longest line number at the code's size. */
   .code {
     --empty-side: color-mix(in srgb, var(--text2) 10%, transparent);
+  }
+  .code.solid {
+    background: var(--code-bg, var(--win));
   }
   .line {
     --no: calc(var(--digits, 3) * 1ch + 18px);
@@ -1637,8 +1650,8 @@
   .line.picking {
     grid-template-columns: 24px var(--no) var(--no) 1fr;
   }
-  .line.faded > :not(.pick),
-  .half.faded > :not(.pick) {
+  .line.faded > :not(.pick, .no, .text),
+  .half.faded > :not(.pick, .no, .text) {
     opacity: 0.45;
   }
   /* Side by Side: the old side and the new side as two equal columns, a row as tall as the
@@ -1657,18 +1670,17 @@
   .half.picking {
     grid-template-columns: 24px var(--no) minmax(0, 1fr);
   }
-  .half.added {
-    background: var(--add);
+  .half.added,
+  .line.added {
+    background: var(--diff-add, var(--add));
   }
-  .half.removed {
-    background: var(--del);
+  .half.removed,
+  .line.removed {
+    background: var(--diff-del, var(--del));
   }
   /* No line on this side: soft hatching, as VS Code marks it, so the eye keeps the rows level. */
   .half.empty {
     background: repeating-linear-gradient(-45deg, transparent 0 6px, var(--empty-side) 6px 7px) var(--code-filler, transparent);
-  }
-  .line.added {
-    background: var(--add);
   }
   /* Comments: a + on the line under the pointer, the lines one is written on lit in Steel. */
   .line,
@@ -1749,12 +1761,8 @@
   .pick.on svg {
     stroke: #fff;
   }
-  .line.removed {
-    background: var(--del);
-  }
   .no {
-    /* A theme's own line number color, or the comment color softened. */
-    color: var(--code-ln, color-mix(in srgb, var(--code-dim, var(--text2)) 70%, transparent));
+    color: var(--line-no, var(--text2));
     text-align: right;
     padding-right: 10px;
     user-select: none;
@@ -1766,6 +1774,7 @@
   }
   /* Wrapped, a long line breaks between words, and inside a word only one longer than the line. */
   .text {
+    color: var(--line-ink, var(--code-fg, var(--code)));
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     padding-right: 10px;
@@ -1793,12 +1802,12 @@
     height: 1px;
   }
   .added .word {
-    background: var(--add-word);
+    background: var(--diff-add-word, var(--add-word));
     border-radius: var(--radius-s);
     padding: 1px 0;
   }
   .removed .word {
-    background: var(--del-word);
+    background: var(--diff-del-word, var(--del-word));
     border-radius: var(--radius-s);
     padding: 1px 0;
   }

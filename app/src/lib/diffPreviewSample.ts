@@ -1,4 +1,4 @@
-import { EMPTY_RANGES, type CodeRange } from "./browseCodeSyntax.ts";
+import { EMPTY_RANGES, type CodeRange, type SyntaxRole } from "./browseCodeSyntax.ts";
 
 export const previewAbove = [
   "\tfn default() -> Self {",
@@ -8,8 +8,7 @@ export const previewAbove = [
 export const previewBelow = ["\t\t\tretries: 2,", "\t\t}", "\t}"];
 export const previewChange = { before: "\t\t\tlogin_timeout: Duration::from_secs(", after: ")," };
 
-type Role = CodeRange["role"];
-const roles = (...ranges: [number, number, Role][]): readonly CodeRange[] =>
+const roles = (...ranges: [number, number, SyntaxRole][]): readonly CodeRange[] =>
   ranges.map(([from, to, role]) => ({ from, to, role }));
 
 // The text is fixed and only the digits change. The worker test checks both versions.

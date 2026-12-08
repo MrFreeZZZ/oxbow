@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { registerHooks } from "node:module";
 import { linesOf } from "../src/lib/browseTree.ts";
-import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "../src/lib/browseCodeSyntax.ts";
-import { codeAt, codeRun } from "../src/lib/diffSyntax.ts";
+import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedTextFlag, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "../src/lib/browseCodeSyntax.ts";
+import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
+import { themeInk } from "../src/lib/diffAppearance.ts";
+import diffSyntaxColors from "../src/lib/diffSyntaxColors.json" with { type: "json" };
 
 test("the shared Shiki worker keeps document context and replaces obsolete requests", { timeout: 5000 }, async () => {
   const blocks = new Map<number, SyntaxBlock[]>();
   const done = new Map<number, () => void>();
+  const failed = new Set<number>();
   let onBlock: ((block: SyntaxBlock) => void) | undefined;
   let idleId = 0;
   let turns = 0;
@@ -26,19 +30,21 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     },
     onmessage: (_event: { data: SyntaxRequest }) => {},
     postMessage: (result: SyntaxMessage) => {
-      if ("done" in result) done.get(result.id)?.();
-      else {
+      if ("block" in result) {
         blocks.get(result.id)?.push(result);
         onBlock?.(result);
+      } else {
+        if ("failed" in result) failed.add(result.id);
+        done.get(result.id)?.();
       }
     },
   };
   const global = Object.assign(globalThis, { self: worker });
-  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number, inherit?: SyntaxCheckpoint) => {
+  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number, inherit?: SyntaxCheckpoint, theme?: string, skipBrackets?: boolean) => {
     const received: SyntaxBlock[] = [];
     blocks.set(id, received);
     const complete = new Promise<void>((resolve) => done.set(id, resolve));
-    worker.onmessage({ data: { id, path, text, maxLine, fromBlock, resume, inherit } });
+    worker.onmessage({ data: { id, path, text, maxLine, fromBlock, resume, inherit, theme, skipBrackets } });
     return { received, complete };
   };
 
@@ -51,9 +57,9 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     const browse = start(1, "example.ts", lines.join("\n"));
     await browse.complete;
     const run = codeRun({ start: 1, text: lines.join("\n") })!;
-    for (const { block, ranges } of browse.received) run.blocks[block].value = ranges;
+    for (const { block, ranges } of browse.received) run.blocks[block].value = packDiffRanges(ranges);
     const comment = syntaxRoles.indexOf("com");
-    assert.deepEqual([...run.blocks[1].value!.slice(0, 3)], [first.length + 1, first.length + 1 + lastLine.length, comment]);
+    assert.deepEqual([...browse.received[1].ranges.slice(0, 3)], [first.length + 1, first.length + 1 + lastLine.length, comment]);
     assert.deepEqual(codeAt([run], SYNTAX_BLOCK_LINES + 1, lastLine), [{ from: 0, to: lastLine.length, role: "com" }]);
 
     const rendered = codeAt([run], SYNTAX_BLOCK_LINES + 3, code);
@@ -75,6 +81,62 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     await again.complete;
     assert.deepEqual(cancelled.received.map(({ block }) => block), [0]);
     assert.deepEqual(again.received.map(({ ranges }) => ranges), browse.received.map(({ ranges }) => ranges));
+
+    const rust = 'use oxbow_core::{DiffOptions};\nconst THEME_KEY: &str = "{word}";\n// {comment}';
+    const themed = start(40, "example.rs", rust, undefined, undefined, undefined, undefined, "atom-one/dark");
+    await themed.complete;
+    const themedRanges = syntaxRanges(themed.received[0].ranges, 0, rust.length);
+    const colorAt = (offset: number) => {
+      const style = themedRanges.find(({ from, to }) => from <= offset && to > offset)?.style;
+      return style === undefined ? undefined : themeInk(style & ~themedTextFlag);
+    };
+    assert.equal(colorAt(rust.indexOf("DiffOptions")), "#56B6C2");
+    assert.equal(colorAt(rust.indexOf("THEME_KEY")), "#D19A66");
+    assert.equal(colorAt(rust.indexOf("{DiffOptions")), "#FFD700");
+    assert.equal(colorAt(rust.indexOf("{word")), "#98C379");
+    assert.equal(colorAt(rust.indexOf("{comment")), "#5C6370");
+    const doc = themedRanges.find(({ from, to }) => from <= rust.indexOf("{comment") && to > rust.indexOf("{comment"));
+    assert.equal(doc!.style! & themedTextFlag, themedTextFlag, "the usable comment color survives its semantic flag");
+    assert.equal(doc!.style! & 15, 1, "the font flags from Atom One Dark stay in the low nibble");
+
+    const nesting = "(((((((7))))))))";
+    const brackets = start(43, "example.rs", nesting, undefined, undefined, undefined, undefined, "atom-one/dark");
+    await brackets.complete;
+    const bracketInks = syntaxRanges(brackets.received[0].ranges, 0, nesting.length).map(({ style }) => themeInk(style!));
+    assert.deepEqual(bracketInks.slice(0, 7), ["#FFD700", "#DA70D6", "#179FFF", "#FFD700", "#DA70D6", "#179FFF", "#FFD700"]);
+    assert.equal(bracketInks.at(-1), "#FF1212CC");
+    const noBrackets = start(44, "example.rs", nesting, undefined, undefined, undefined, undefined, "atom-one/dark", true);
+    await noBrackets.complete;
+    assert.deepEqual(syntaxRanges(noBrackets.received[0].ranges, 0, nesting.length).map(({ from, to }) => nesting.slice(from, to)), ["7"]);
+
+    const boundary = "(".repeat(7) + "\n".repeat(SYNTAX_BLOCK_LINES) + ")";
+    await start(45, "example.rs", boundary, SYNTAX_BLOCK_LINES, 0, 104, undefined, "atom-one/dark").complete;
+    const newTheme = start(46, "example.rs", boundary, undefined, 1, 104, undefined, "oxbow/light");
+    await newTheme.complete;
+    const nextBlock = newTheme.received.find(({ block }) => block === 1)!;
+    assert.equal(themeInk(nextBlock.ranges[2]), "#0431FA", "theme switch replays bracket context with the new palette");
+    const hook = registerHooks({
+      resolve(specifier, context, next) {
+        if (specifier.endsWith("/nightowl-dark.json")) throw Error("test: theme asset unavailable");
+        return next(specifier, context);
+      },
+    });
+    try {
+      await start(47, "example.rs", rust, undefined, undefined, undefined, undefined, "nightowl/dark").complete;
+      assert.ok(failed.has(47), "the client is notified to discard a worker with a broken import");
+    } finally {
+      hook.deregister();
+    }
+    const skippedLine = "fn f() { // " + "x".repeat(2000) + "\n}";
+    const skipped = start(42, "example.rs", skippedLine, undefined, undefined, undefined, undefined, "atom-one/dark");
+    await skipped.complete;
+    const afterSkip = syntaxRanges(skipped.received[0].ranges, skippedLine.length - 1, skippedLine.length);
+    assert.ok(afterSkip.every(({ style }) => style === undefined || themeInk(style) !== "#FF1212CC"), "a skipped line invalidates bracket pairing");
+    const plainRust = start(41, "example.rs", rust);
+    await plainRust.complete;
+    assert.deepEqual(syntaxRanges(plainRust.received[0].ranges, 0, rust.length).find(({ from }) => from === rust.indexOf("DiffOptions")), {
+      from: rust.indexOf("DiffOptions"), to: rust.indexOf("DiffOptions") + "DiffOptions".length, role: "type",
+    });
     const prefix = start(5, "example.ts", lines.join("\n"), SYNTAX_BLOCK_LINES, 0, 100);
     await prefix.complete;
     assert.equal(prefix.received.length, 1);
@@ -129,6 +191,10 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   } finally {
     Reflect.deleteProperty(global, "self");
   }
+});
+
+test("the theme dictionary fits in the worker's signed color table", () => {
+  assert.ok(diffSyntaxColors.length < 2047);
 });
 
 test("the worker client stays warm while idle and recovers after a timeout", async (t) => {
@@ -227,4 +293,28 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
   }
   assert.equal(healthy.stopped, true);
   assert.equal(workers.length, 5);
+
+  const themedRead = (theme: string) => syntax.read("example.ts", "value", () => {}, { signal: noSignal, theme });
+  const firstThemeWorker = workers.at(-1)!;
+  for (const theme of ["github/light", "github/dark", "atom-one/light", "atom-one/dark", "estuary/light"]) {
+    const request = themedRead(theme);
+    const current = workers.at(-1)!;
+    current.onmessage!({ data: { id: current.sent.at(-1)!.id, done: true } });
+    assert.equal(await request, true);
+  }
+  assert.equal(firstThemeWorker.stopped, false);
+  const overflow = themedRead("dracula/dark");
+  assert.equal(firstThemeWorker.stopped, false, "unknown themes don't load a theme into Shiki");
+  firstThemeWorker.onmessage!({ data: { id: firstThemeWorker.sent.at(-1)!.id, done: true } });
+  assert.equal(await overflow, true);
+  const fifth = themedRead("material/dark");
+  assert.equal(firstThemeWorker.stopped, true, "the fifth imported theme starts a fresh worker");
+  const themeWorker = workers.at(-1)!;
+  themeWorker.onmessage!({ data: { id: themeWorker.sent.at(-1)!.id, failed: true } });
+  assert.equal(await fifth, false);
+  assert.equal(themeWorker.stopped, true, "a failed dynamic import must not poison the next job");
+  const retried = themedRead("material/dark");
+  const retryWorker = workers.at(-1)!;
+  retryWorker.onmessage!({ data: { id: retryWorker.sent.at(-1)!.id, done: true } });
+  assert.equal(await retried, true);
 });

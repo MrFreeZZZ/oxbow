@@ -63,6 +63,10 @@ for (const pair of THEME_PAIRS) {
 }
 
 const sources = JSON.parse(fs.readFileSync(new URL("../code-theme-sources.json", import.meta.url), "utf8"));
+assert.doesNotMatch(fs.readFileSync(new URL("../src/lib/themes.ts", import.meta.url), "utf8"), /import .*code-theme-sources\.json/);
+const runtimeOverrides = JSON.parse(fs.readFileSync(new URL("../src/lib/diffThemeOverrides.json", import.meta.url), "utf8"));
+assert.deepEqual(runtimeOverrides, Object.fromEntries(sources.filter(source => source.diffColors)
+  .map(source => [`${source.id}/${source.look}`, source.diffColors])));
 assert.equal(sources.length, 21);
 const atomRepositories = {
   light: "https://github.com/akamud/vscode-theme-onelight",

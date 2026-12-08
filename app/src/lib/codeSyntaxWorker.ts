@@ -1,9 +1,11 @@
 import { syntaxLanguage, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest } from "./browseCodeSyntax.ts";
+import { isImportedSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const WATCHDOG_MS = 3_000;
 const MAX_LANGUAGES = 8;
+const MAX_THEMES = 4;
 
-type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint };
+type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean };
 type ActiveRead = { id: number; finish: (done: boolean) => void; accept: (block: SyntaxBlock) => void };
 
 export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
@@ -14,6 +16,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   const queue = new Set<() => void>();
   const languages = new Set<string>();
+  const themes = new Set<string>();
 
   function clearWatchdog() {
     clearTimeout(watchdog);
@@ -29,6 +32,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
       worker = undefined;
     }
     languages.clear();
+    themes.clear();
   }
 
   function failed() {
@@ -51,7 +55,8 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
       return;
     }
     if (data.id !== active?.id) return;
-    if ("done" in data) active.finish(true);
+    if ("failed" in data) failed();
+    else if ("done" in data) active.finish(true);
     else {
       clearWatchdog();
       watchProgress();
@@ -70,7 +75,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
 
   return {
     read(path: string, text: string, onBlock: (block: SyntaxBlock) => boolean | void, options: ReadOptions) {
-      const { signal, budgetMs, maxLine, fromBlock, resume, inherit } = options;
+      const { signal, budgetMs, maxLine, fromBlock, resume, inherit, theme, skipBrackets } = options;
       const language = syntaxLanguage(path);
       if (signal.aborted || !text || !language) return Promise.resolve(false);
       return new Promise<boolean>((resolve) => {
@@ -109,7 +114,8 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
             },
           };
           try {
-            if (languages.size >= MAX_LANGUAGES && !languages.has(language)) disposeWorker();
+            if ((languages.size >= MAX_LANGUAGES && !languages.has(language))
+              || (isImportedSyntaxTheme(theme) && themes.size >= MAX_THEMES && !themes.has(theme))) disposeWorker();
             if (!worker) {
               worker = new Worker(new URL("./browseCode.worker.ts", import.meta.url), { type: "module" });
               worker.onmessage = receive;
@@ -117,9 +123,10 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
               worker.onmessageerror = failed;
             }
             languages.add(language);
+            if (isImportedSyntaxTheme(theme)) themes.add(theme);
             if (budgetMs !== undefined) deadline = setTimeout(stop, budgetMs);
             watchProgress();
-            worker.postMessage({ id, path, text, maxLine, fromBlock, resume, inherit } satisfies SyntaxRequest);
+            worker.postMessage({ id, path, text, maxLine, fromBlock, resume, inherit, ...(theme && { theme, skipBrackets }) } satisfies SyntaxRequest);
           } catch {
             failed();
           }

@@ -4,6 +4,7 @@ import { reactiveSlot } from "./syntaxSlot.svelte";
 import { nearNow, observeNear, scrollerOf } from "./Lazy.svelte";
 import type { RepoScope } from "./repoScope";
 import type { FileDiff } from "./types";
+import { diffSyntaxTheme } from "./prefs.svelte";
 
 export function diffHighlight(scope: RepoScope) {
   const syntax = createDiffHighlight(scope.api.sourceBytes, { slot: reactiveSlot });
@@ -34,11 +35,13 @@ export function diffHighlight(scope: RepoScope) {
   $effect(() => {
     const currentRepo = scope.nav.repo;
     const active = scope.isActive();
+    const theme = diffSyntaxTheme();
     untrack(() => {
       if (currentRepo !== repo) {
         repo = currentRepo;
         syntax.reset();
       }
+      syntax.theme(theme);
       syntax.active(active);
     });
   });
@@ -54,7 +57,7 @@ export function diffHighlight(scope: RepoScope) {
 
   return {
     need: syntax.need,
-    rangesFor: syntax.rangesFor,
+    rangesFor: (diff: FileDiff) => syntax.rangesFor(diff, diffSyntaxTheme),
     watch(node: HTMLElement, shown: { diff: FileDiff; split: boolean }) {
       const root = scrollerOf(node);
       return untrack(() => {

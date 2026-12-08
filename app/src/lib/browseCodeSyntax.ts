@@ -4,14 +4,17 @@ export const MAX_CODE_BYTES = 8 * 1024 * 1024;
 export const syntaxRoles = ["kw", "str", "type", "fn", "num", "com"] as const;
 
 export type SyntaxCheckpoint = { id: number; through: number };
-export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint };
+export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean };
 export type SyntaxRequest = SyntaxJob | { id: number; cancel: true };
 /** Absolute from, to and role index for each colored run in the block. */
 export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array };
 
-export type SyntaxMessage = SyntaxBlock | { id: number; done: true };
+export type SyntaxMessage = SyntaxBlock | { id: number; done: true } | { id: number; failed: true };
 export type SyntaxRole = typeof syntaxRoles[number];
-export type CodeRange = { from: number; to: number; role: SyntaxRole };
+export type CodeRange = { from: number; to: number; role?: SyntaxRole; style?: number };
+// Low nibble stores TextMate font flags. Values 0–5 are the legacy syntax roles.
+export const themedSyntaxStyle = 16;
+export const themedTextFlag = 1 << 20;
 
 const extensions = {
   sh: "shellscript", bash: "shellscript", zsh: "shellscript", bat: "bat", cmd: "bat", fish: "fish", nu: "nushell",
@@ -65,10 +68,16 @@ export function firstSyntaxRange(ranges: Uint32Array, start: number): number {
   return left * 3;
 }
 
+export function syntaxRange(from: number, to: number, style: number): CodeRange {
+  return style >= themedSyntaxStyle ? { from, to, style } : { from, to, role: syntaxRoles[style] };
+}
+
 export function syntaxRanges(ranges: Uint32Array, start: number, end: number, first = firstSyntaxRange(ranges, start)): readonly CodeRange[] {
   const out: CodeRange[] = [];
   for (let i = first; i < ranges.length && ranges[i] < end; i += 3) {
-    out.push({ from: Math.max(start, ranges[i]) - start, to: Math.min(end, ranges[i + 1]) - start, role: syntaxRoles[ranges[i + 2]] });
+    const from = Math.max(start, ranges[i]) - start;
+    const to = Math.min(end, ranges[i + 1]) - start;
+    out.push(syntaxRange(from, to, ranges[i + 2]));
   }
   return out.length ? out : EMPTY_RANGES;
 }

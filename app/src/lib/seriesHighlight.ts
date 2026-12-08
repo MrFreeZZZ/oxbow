@@ -17,7 +17,7 @@ type Run = {
 
 export function seriesHighlight(
   lines: readonly InterLine[], paths: ReturnType<typeof seriesSyntaxPaths>, slot = plainSyntaxSlot,
-  { read = readSyntaxLines, now = () => performance.now() } = {},
+  { read = readSyntaxLines, now = () => performance.now(), theme }: { read?: typeof readSyntaxLines; now?: () => number; theme?: string } = {},
 ) {
   const locations = { new: new Map<InterLine, Location>(), old: new Map<InterLine, Location>() };
   const shared = { result: new Map<InterLine, Run>(), parent: new Map<InterLine, Run>() };
@@ -74,7 +74,7 @@ export function seriesHighlight(
             run.done = await read(run.path, run.lines.map((line) => line.text), signal, remaining, (index, ranges) => {
               if (signal.aborted) return false;
               run.blocks[index].value = ranges;
-            });
+            }, undefined, theme, true);
           }
         }
       } finally {

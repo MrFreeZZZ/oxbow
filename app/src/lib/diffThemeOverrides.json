@@ -1,0 +1,22 @@
+{
+  "github/light": {"addLine":"#ACEEBB4D","delLine":"#FFCECB4D","addWord":"#6FDD8B80","delWord":"#FF818266","lineNumber":"#59636E"},
+  "github/dark": {"addLine":"#23863626","delLine":"#DA363326","addWord":"#3FB9504D","delWord":"#FF7B724D","lineNumber":"#9198A1"},
+  "material/light": {"addWord":"#39ADB520","delWord":"#FF537020","lineNumber":"#CFD8DC"},
+  "material/dark": {"addWord":"#89DDFF20","delWord":"#FF9CAC20","lineNumber":"#465A64"},
+  "ayu/light": {"addWord":"#6CBF431F","delWord":"#FF73831F","lineNumber":"#021A3C31"},
+  "ayu/dark": {"addWord":"#70BF561F","delWord":"#F26D781F","lineNumber":"#C4D6FE46"},
+  "winter-is-coming/light": {"addWord":"#99B76D23","delWord":"#EF535033","lineNumber":"#2F86D2"},
+  "winter-is-coming/dark": {"addWord":"#99B76D23","delWord":"#EF535033","lineNumber":"#219FD5"},
+  "nightowl/light": {"lineNumber":"#90A7B2"},
+  "nightowl/dark": {"addWord":"#99B76D23","delWord":"#EF535033","lineNumber":"#4B6479"},
+  "tokyo/light": {"addLine":"#2D9C9120","delLine":"#E8686812","addWord":"#2D9C9120","delWord":"#E8686812","lineNumber":"#9DA0AB"},
+  "tokyo/dark": {"addLine":"#41A6B520","delLine":"#DB4B4B22","addWord":"#41A6B520","delWord":"#DB4B4B22","lineNumber":"#363B54"},
+  "catppuccin/light": {"addLine":"#40A02B26","delLine":"#D20F3926","addWord":"#40A02B33","delWord":"#D20F3933","lineNumber":"#8C8FA1"},
+  "catppuccin/dark": {"addLine":"#A6E3A126","delLine":"#F38BA826","addWord":"#A6E3A133","delWord":"#F38BA833","lineNumber":"#7F849C"},
+  "atom-one/light": {"addWord":"#00809B33","lineNumber":"#9D9D9F"},
+  "atom-one/dark": {"addWord":"#00809B33","lineNumber":"#636D83"},
+  "noctis/light": {"addWord":"#14B83230","delWord":"#BB1F0522","lineNumber":"#A0ABAC"},
+  "noctis/dark": {"addWord":"#16B67327","delWord":"#E6653341","lineNumber":"#4E6B6E"},
+  "gruvbox/light": {"addWord":"#79740E30","delWord":"#9D000630","lineNumber":"#BDAE93"},
+  "gruvbox/dark": {"addWord":"#B8BB2630","delWord":"#FB493430","lineNumber":"#665C54"}
+}

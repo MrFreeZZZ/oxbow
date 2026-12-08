@@ -11,6 +11,7 @@ export type Role = SyntaxRole | null;
 export interface Piece {
   text: string;
   role: Role;
+  style?: number;
   changed: boolean;
   found?: boolean;
   /** Which occurrence of the searched text in the line this piece belongs to. */
@@ -18,16 +19,16 @@ export interface Piece {
 }
 
 export function paintWithSyntax(text: string, words: WordPart[] | null, ranges: readonly CodeRange[], find: string | null, matchCase: boolean): Piece[] {
-  if (!ranges.length && !words && !find) return [{ text, role: null, changed: false }];
+  if (!ranges.length && !words && !find) return [{ text, role: null, style: undefined, changed: false }];
 
   const pieces: Piece[] = [];
   let at = 0;
-  for (const { from, to, role } of ranges) {
-    if (at < from) pieces.push({ text: text.slice(at, from), role: null, changed: false });
-    pieces.push({ text: text.slice(from, to), role, changed: false });
+  for (const { from, to, role, style } of ranges) {
+    if (at < from) pieces.push({ text: text.slice(at, from), role: null, style: undefined, changed: false });
+    pieces.push({ text: text.slice(from, to), role: role ?? null, style, changed: false });
     at = to;
   }
-  if (at < text.length || !pieces.length) pieces.push({ text: text.slice(at), role: null, changed: false });
+  if (at < text.length || !pieces.length) pieces.push({ text: text.slice(at), role: null, style: undefined, changed: false });
   return withFind(words ? withWords(pieces, words) : pieces, text, find, matchCase);
 }
 
@@ -70,7 +71,7 @@ function mark(pieces: Piece[], text: string, inside: [number, number][]): Piece[
   return out;
 }
 
-function withWords(runs: readonly { text: string; role: Role }[], words: WordPart[] | null): Piece[] {
+function withWords(runs: readonly Piece[], words: WordPart[] | null): Piece[] {
   if (!words) return runs.map((run) => ({ ...run, changed: false }));
   // Cut the colored runs where changed words start and end.
   const pieces: Piece[] = [];
@@ -81,7 +82,7 @@ function withWords(runs: readonly { text: string; role: Role }[], words: WordPar
     while (left > 0 && r < runs.length) {
       const run = runs[r];
       const take = Math.min(left, run.text.length - used);
-      pieces.push({ text: run.text.slice(used, used + take), role: run.role, changed: word.changed });
+      pieces.push({ ...run, text: run.text.slice(used, used + take), changed: word.changed });
       left -= take;
       used += take;
       if (used === run.text.length) {
@@ -90,7 +91,7 @@ function withWords(runs: readonly { text: string; role: Role }[], words: WordPar
       }
     }
     // The words cover more than the runs (they should not): draw the rest uncolored.
-    if (left > 0) pieces.push({ text: word.text.slice(word.text.length - left), role: null, changed: word.changed });
+    if (left > 0) pieces.push({ text: word.text.slice(word.text.length - left), role: null, style: undefined, changed: word.changed });
   }
   return pieces;
 }

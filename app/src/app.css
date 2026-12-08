@@ -12,6 +12,7 @@
   --surface-side: var(--side);
   --surface-graph: var(--graph-bg);
   --surface-code: var(--code-bg, transparent);
+  --text-diff-surface: var(--code-bg, var(--win));
   --surface-sticky: var(--win);
   --window-background-brightness: 1;
   --window-background-filter: none;
@@ -907,6 +908,15 @@ button.top.key-focus {
   font-style: italic;
 }
 
+.diff-ink {
+  -webkit-text-stroke: 0.18px currentColor;
+}
+.diff-font-italic { font-style: italic; }
+.diff-font-bold { font-weight: bold; }
+.diff-font-decoration-1 { text-decoration-line: underline; }
+.diff-font-decoration-2 { text-decoration-line: line-through; }
+.diff-font-decoration-3 { text-decoration-line: underline line-through; }
+
 /* What the system asks for in Accessibility › Display. Reduce Motion stops movement but keeps
    spinners turning, so work still shows. */
 @media (prefers-reduced-motion: reduce) {
@@ -1045,6 +1055,7 @@ button.top.key-focus {
   --surface-sticky: transparent;
   --text2: color-mix(in srgb, var(--text) 90%, var(--win));
   --surface-code: color-mix(in srgb, var(--code-bg, var(--win)) 60%, transparent);
+  --text-diff-surface: var(--surface-code);
   --code-dim: var(--text2);
   --theme-com: var(--text2);
 }

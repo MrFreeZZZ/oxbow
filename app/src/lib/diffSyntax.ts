@@ -1,4 +1,4 @@
-import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges, type CodeRange } from "./browseCodeSyntax.ts";
+import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRange, syntaxRanges, type CodeRange } from "./browseCodeSyntax.ts";
 import { lineText } from "./diffRows.ts";
 import type { DiffLine, FileDiff } from "./types.ts";
 
@@ -13,6 +13,41 @@ export type CodeRun = NonNullable<ReturnType<typeof codeRun>>;
 
 export type SyntaxSlot<T> = { value: T | undefined };
 export const plainSyntaxSlot = <T>(): SyntaxSlot<T> => ({ value: undefined });
+
+const TOKEN_BITS = 21;
+const TOKEN_MASK = (1 << TOKEN_BITS) - 1;
+const MAX_RANGE_LENGTH = (1 << (32 - TOKEN_BITS)) - 1;
+type DiffCodeBlock = { ranges: Uint32Array; packed: boolean };
+
+/** Keep the worker's shared triples on the wire and pack the diff's retained copy. */
+export function packDiffRanges(ranges: Uint32Array): DiffCodeBlock {
+  if (ranges.length % 3 !== 0) return { ranges, packed: false };
+  const packed = new Uint32Array(ranges.length / 3 * 2);
+  for (let i = 0, j = 0; i < ranges.length; i += 3, j += 2) {
+    const length = ranges[i + 1] - ranges[i];
+    if (length <= 0 || length > MAX_RANGE_LENGTH || ranges[i + 2] > TOKEN_MASK) return { ranges, packed: false };
+    packed[j] = ranges[i];
+    packed[j + 1] = length << TOKEN_BITS | ranges[i + 2];
+  }
+  return { ranges: packed, packed: true };
+}
+
+function packedSyntaxRanges(ranges: Uint32Array, start: number, end: number): readonly CodeRange[] {
+  let left = 0;
+  let right = ranges.length / 2;
+  while (left < right) {
+    const mid = (left + right) >>> 1;
+    if (ranges[2 * mid] + (ranges[2 * mid + 1] >>> TOKEN_BITS) <= start) left = mid + 1;
+    else right = mid;
+  }
+  const result: CodeRange[] = [];
+  for (let i = 2 * left; i < ranges.length && ranges[i] < end; i += 2) {
+    const from = ranges[i];
+    const to = from + (ranges[i + 1] >>> TOKEN_BITS);
+    result.push(syntaxRange(Math.max(from, start) - start, Math.min(to, end) - start, ranges[i + 1] & TOKEN_MASK));
+  }
+  return result.length ? result : EMPTY_RANGES;
+}
 
 export const codePath = (diff: FileDiff, side: CodeSide) =>
   side === "left" ? diff.file.oldPath ?? diff.file.path : diff.file.path;
@@ -83,7 +118,7 @@ export function codeRun({ start, text }: CodeText, slot = plainSyntaxSlot) {
     at = end + 1;
     offsets.push(at);
   }
-  const blocks = Array.from({ length: Math.ceil(hashes.length / SYNTAX_BLOCK_LINES) }, () => slot<Uint32Array>());
+  const blocks = Array.from({ length: Math.ceil(hashes.length / SYNTAX_BLOCK_LINES) }, () => slot<DiffCodeBlock>());
   return {
     start, offsets: Uint32Array.from(offsets), hashes: Uint32Array.from(hashes), blocks, id: nextSyntaxRun(), textLength: text.length,
     bytes: (offsets.length + hashes.length) * 4 + blocks.length * 128, ready: 0,
@@ -113,12 +148,12 @@ export function codeAt(runs: readonly CodeRun[], number: number | null, text: st
   if (!run) return EMPTY_RANGES;
   const index = number - run.start;
   if (index < 0 || index >= run.hashes.length) return EMPTY_RANGES;
-  const ranges = run.blocks[Math.floor(index / SYNTAX_BLOCK_LINES)]?.value;
-  if (!ranges?.length) return EMPTY_RANGES;
+  const block = run.blocks[Math.floor(index / SYNTAX_BLOCK_LINES)]?.value;
+  if (!block?.ranges.length) return EMPTY_RANGES;
 
   const start = run.offsets[index];
   const end = run.offsets[index + 1] - 1;
   // Whitespace-filtered patches and worktree refreshes may show different text at this number.
   if (end - start !== text.length || run.hashes[index] !== hash(text, 0, text.length)) return EMPTY_RANGES;
-  return syntaxRanges(ranges, start, end);
+  return block.packed ? packedSyntaxRanges(block.ranges, start, end) : syntaxRanges(block.ranges, start, end);
 }

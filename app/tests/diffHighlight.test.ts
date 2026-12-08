@@ -24,6 +24,131 @@ async function until(check: () => boolean) {
 const readTokens: typeof codeSyntaxWorker.read = async (_path, _text, onBlock, { fromBlock = 0 }) =>
   onBlock({ id: 1, block: fromBlock, ranges: Uint32Array.of(0, 3, 0) }) !== false;
 
+test("theme switches reuse immutable inputs, ignore obsolete blocks and skip an equivalent theme", async () => {
+  let reads = 0;
+  const jobs: { theme?: string; signal: AbortSignal; finish: () => void }[] = [];
+  const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, {
+    delayMs: 0,
+    readSyntax: (_path, _text, onBlock, { theme, signal }) => new Promise(resolve => {
+      jobs.push({ theme, signal, finish: () => {
+        onBlock({ id: jobs.length, block: 0, ranges: Uint32Array.of(0, 3, theme === "atom-one/light" ? 16 : 0) });
+        resolve(true);
+      } });
+    }),
+  });
+  const diff = diffOf(null, blob("same-source"));
+  const ranges = syntax.rangesFor(diff);
+  syntax.theme("oxbow/light");
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { left: 0, right: 1 });
+    await until(() => jobs.length === 1);
+    jobs[0].finish();
+    assert.equal(ranges(line, "right", "let")[0]?.role, "kw");
+    syntax.theme("estuary/light");
+    assert.equal(ranges(line, "right", "let")[0]?.role, "kw");
+    await new Promise(resolve => setTimeout(resolve, 190));
+    assert.equal(jobs.length, 1);
+
+    syntax.theme("atom-one/light");
+    assert.equal(ranges(line, "right", "let").length, 0);
+    await until(() => jobs.length === 2);
+    syntax.theme("github/light");
+    assert.ok(jobs[1].signal.aborted);
+    jobs[1].finish();
+    assert.equal(ranges(line, "right", "let").length, 0);
+    await until(() => jobs.length === 3);
+    jobs[2].finish();
+    assert.equal(jobs[2].theme, "github/light");
+    assert.equal(reads, 1);
+  } finally {
+    for (const job of jobs) job.finish();
+    syntax.active(false);
+  }
+});
+
+test("the current theme colors a shared source read that outlives the input cache", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const source = Promise.withResolvers<Uint8Array>();
+  let reads = 0;
+  const themes: (string | undefined)[] = [];
+  const syntax = createDiffHighlight(() => { reads++; return source.promise; }, {
+    readSyntax(path, text, onBlock, options) {
+      themes.push(options.theme);
+      return readTokens(path, text, onBlock, options);
+    },
+  });
+  const diff = diffOf(null, blob("slow-source"));
+  const ranges = syntax.rangesFor(diff);
+  syntax.theme("github/light");
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { left: 0, right: 1 });
+    t.mock.timers.tick(0);
+    assert.equal(reads, 1);
+
+    syntax.theme("github/dark");
+    t.mock.timers.tick(50);
+    t.mock.timers.tick(200);
+    source.resolve(encode("let"));
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    assert.deepEqual(ranges(line, "right", "let"), [{ from: 0, to: 3, role: "kw" }]);
+    assert.deepEqual(themes, ["github/dark"]);
+    assert.equal(reads, 1);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("the render stops using old ranges as soon as the requested syntax theme changes", async () => {
+  const syntax = createDiffHighlight(async () => encode("let"), { delayMs: 0, readSyntax: readTokens });
+  const diff = diffOf(null, blob("same-source"));
+  let selected = "oxbow/light";
+  const ranges = syntax.rangesFor(diff, () => selected);
+  syntax.theme(selected);
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { left: 0, right: 1 });
+    await until(() => ranges(line, "right", "let").length === 1);
+    selected = "estuary/light";
+    assert.equal(ranges(line, "right", "let").length, 1);
+    selected = "github/light";
+    assert.deepEqual(ranges(line, "right", "let"), []);
+    syntax.theme(selected);
+    await until(() => ranges(line, "right", "let").length === 1);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("retained text expires while colored blocks stay cached, and large inputs expire earlier", async () => {
+  async function check(text: string, idle: number) {
+    let reads = 0;
+    const syntax = createDiffHighlight(async () => { reads++; return encode(text); }, { delayMs: 0, readSyntax: readTokens });
+    const diff = diffOf(null, blob("same-source"));
+    const ranges = syntax.rangesFor(diff);
+    syntax.theme("oxbow/light");
+    syntax.active(true);
+    try {
+      syntax.attach({}, { diff, split: false, near: true });
+      syntax.need(diff, false, { left: 0, right: 1 });
+      await until(() => ranges(line, "right", "let").length === 1);
+      await new Promise(resolve => setTimeout(resolve, idle));
+      assert.equal(ranges(line, "right", "let").length, 1);
+      syntax.theme("github/light");
+      await until(() => ranges(line, "right", "let").length === 1);
+      assert.equal(reads, 2);
+    } finally {
+      syntax.active(false);
+    }
+  }
+  await Promise.all([check("let", 1050), check("let\n".repeat(34_000), 200)]);
+});
+
 test("scrolling defers uncached blocks without clearing displayed colors", async () => {
   const second = SYNTAX_BLOCK_LINES + 1;
   const data = encode("let\n".repeat(second));
@@ -242,7 +367,7 @@ test("growing displayed context requests new blocks and an exhausted side stops 
 });
 
 test("eviction uses the last visible access and drops disconnected patch sides", async () => {
-  const syntax = createDiffHighlight(async () => encode("let"), { readSyntax: readTokens, cacheBytes: 450, delayMs: 0 });
+  const syntax = createDiffHighlight(async () => encode("let"), { readSyntax: readTokens, cacheBytes: 440, delayMs: 0 });
   const node = {};
   const [a, b, c] = ["a", "b", "c"].map((id) => diffOf(null, blob(id), id + ".ts"));
   const visible = (diff: FileDiff) => {

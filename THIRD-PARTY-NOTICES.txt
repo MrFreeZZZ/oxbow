@@ -63,8 +63,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 ## Code theme palettes
 
-Oxbow adapts the following palettes to its code colors. Source files and revision pins
-are listed in app/code-theme-sources.json. The palettes below share the MIT license text.
+Oxbow adapts the following palettes to its code colors. Its text diffs also use
+TextMate foreground and font-style rules and diff fills from the pinned snapshots.
+Source files and revision pins are listed in app/code-theme-sources.json.
+The palettes below share the MIT license text.
 
 MIT License
 

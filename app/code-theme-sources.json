@@ -53,6 +53,13 @@
     "roleOverrides": {
       "type": "entity.name",
       "num": "constant"
+    },
+    "diffColors": {
+      "addLine": "#ACEEBB4D",
+      "delLine": "#FFCECB4D",
+      "addWord": "#6FDD8B80",
+      "delWord": "#FF818266",
+      "lineNumber": "#59636E"
     }
   },
   {
@@ -96,6 +103,13 @@
     "roleOverrides": {
       "type": "entity.name",
       "num": "constant"
+    },
+    "diffColors": {
+      "addLine": "#23863626",
+      "delLine": "#DA363326",
+      "addWord": "#3FB9504D",
+      "delWord": "#FF7B724D",
+      "lineNumber": "#9198A1"
     }
   },
   {
@@ -126,7 +140,12 @@
       "package.json",
       "package-lock.json"
     ],
-    "generatedPath": "build/themes/Material-Theme-Lighter.json"
+    "generatedPath": "build/themes/Material-Theme-Lighter.json",
+    "diffColors": {
+      "addWord": "#39ADB520",
+      "delWord": "#FF537020",
+      "lineNumber": "#CFD8DC"
+    }
   },
   {
     "id": "material",
@@ -156,7 +175,12 @@
       "package.json",
       "package-lock.json"
     ],
-    "generatedPath": "build/themes/Material-Theme-Default.json"
+    "generatedPath": "build/themes/Material-Theme-Default.json",
+    "diffColors": {
+      "addWord": "#89DDFF20",
+      "delWord": "#FF9CAC20",
+      "lineNumber": "#465A64"
+    }
   },
   {
     "id": "ayu",
@@ -174,6 +198,11 @@
     ],
     "roleOverrides": {
       "type": "semanticTokenColors.type"
+    },
+    "diffColors": {
+      "addWord": "#6CBF431F",
+      "delWord": "#FF73831F",
+      "lineNumber": "#021A3C31"
     }
   },
   {
@@ -192,6 +221,11 @@
     ],
     "roleOverrides": {
       "type": "semanticTokenColors.type"
+    },
+    "diffColors": {
+      "addWord": "#70BF561F",
+      "delWord": "#F26D781F",
+      "lineNumber": "#C4D6FE46"
     }
   },
   {
@@ -204,7 +238,12 @@
     "licensePath": "LICENSE.md",
     "sourcePaths": [
       "package.json"
-    ]
+    ],
+    "diffColors": {
+      "addWord": "#99B76D23",
+      "delWord": "#EF535033",
+      "lineNumber": "#2F86D2"
+    }
   },
   {
     "id": "winter-is-coming",
@@ -216,7 +255,12 @@
     "licensePath": "LICENSE.md",
     "sourcePaths": [
       "package.json"
-    ]
+    ],
+    "diffColors": {
+      "addWord": "#99B76D23",
+      "delWord": "#EF535033",
+      "lineNumber": "#219FD5"
+    }
   },
   {
     "id": "nightowl",
@@ -233,6 +277,9 @@
     "roleOverrides": {
       "str": "string.quoted",
       "type": "entity.name.class"
+    },
+    "diffColors": {
+      "lineNumber": "#90A7B2"
     }
   },
   {
@@ -248,6 +295,11 @@
     ],
     "roleOverrides": {
       "type": "entity.name.class"
+    },
+    "diffColors": {
+      "addWord": "#99B76D23",
+      "delWord": "#EF535033",
+      "lineNumber": "#4B6479"
     }
   },
   {
@@ -264,6 +316,13 @@
     ],
     "roleOverrides": {
       "type": "support.type"
+    },
+    "diffColors": {
+      "addLine": "#2D9C9120",
+      "delLine": "#E8686812",
+      "addWord": "#2D9C9120",
+      "delWord": "#E8686812",
+      "lineNumber": "#9DA0AB"
     }
   },
   {
@@ -279,6 +338,13 @@
     ],
     "roleOverrides": {
       "type": "support.type"
+    },
+    "diffColors": {
+      "addLine": "#41A6B520",
+      "delLine": "#DB4B4B22",
+      "addWord": "#41A6B520",
+      "delWord": "#DB4B4B22",
+      "lineNumber": "#363B54"
     }
   },
   {
@@ -319,7 +385,14 @@
       "packages/catppuccin-vsc/src/theme/ui/workbench.ts",
       "pnpm-lock.yaml"
     ],
-    "generatedPath": "packages/catppuccin-vsc/themes/latte.json"
+    "generatedPath": "packages/catppuccin-vsc/themes/latte.json",
+    "diffColors": {
+      "addLine": "#40A02B26",
+      "delLine": "#D20F3926",
+      "addWord": "#40A02B33",
+      "delWord": "#D20F3933",
+      "lineNumber": "#8C8FA1"
+    }
   },
   {
     "id": "catppuccin",
@@ -359,7 +432,14 @@
       "packages/catppuccin-vsc/src/theme/ui/workbench.ts",
       "pnpm-lock.yaml"
     ],
-    "generatedPath": "packages/catppuccin-vsc/themes/mocha.json"
+    "generatedPath": "packages/catppuccin-vsc/themes/mocha.json",
+    "diffColors": {
+      "addLine": "#A6E3A126",
+      "delLine": "#F38BA826",
+      "addWord": "#A6E3A133",
+      "delWord": "#F38BA833",
+      "lineNumber": "#7F849C"
+    }
   },
   {
     "id": "atom-one",
@@ -371,7 +451,11 @@
     "licensePath": "LICENSE",
     "sourcePaths": [
       "package.json"
-    ]
+    ],
+    "diffColors": {
+      "addWord": "#00809B33",
+      "lineNumber": "#9D9D9F"
+    }
   },
   {
     "id": "atom-one",
@@ -383,7 +467,11 @@
     "licensePath": "LICENSE",
     "sourcePaths": [
       "package.json"
-    ]
+    ],
+    "diffColors": {
+      "addWord": "#00809B33",
+      "lineNumber": "#636D83"
+    }
   },
   {
     "id": "noctis",
@@ -399,7 +487,12 @@
       "src/syntax.mjs",
       "src/createSyntax.mjs",
       "src/workbench/lux.mjs"
-    ]
+    ],
+    "diffColors": {
+      "addWord": "#14B83230",
+      "delWord": "#BB1F0522",
+      "lineNumber": "#A0ABAC"
+    }
   },
   {
     "id": "noctis",
@@ -415,7 +508,12 @@
       "src/syntax.mjs",
       "src/createSyntax.mjs",
       "src/workbench/noctis.mjs"
-    ]
+    ],
+    "diffColors": {
+      "addWord": "#16B67327",
+      "delWord": "#E6653341",
+      "lineNumber": "#4E6B6E"
+    }
   },
   {
     "id": "gruvbox",
@@ -436,6 +534,11 @@
     "roleOverrides": {
       "fn": "semanticTokenColors.function",
       "num": "constant"
+    },
+    "diffColors": {
+      "addWord": "#79740E30",
+      "delWord": "#9D000630",
+      "lineNumber": "#BDAE93"
     }
   },
   {
@@ -457,6 +560,11 @@
     "roleOverrides": {
       "fn": "semanticTokenColors.function",
       "num": "constant"
+    },
+    "diffColors": {
+      "addWord": "#B8BB2630",
+      "delWord": "#FB493430",
+      "lineNumber": "#665C54"
     }
   }
 ]

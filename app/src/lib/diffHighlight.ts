@@ -1,8 +1,9 @@
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
 import { SYNTAX_BLOCK_LINES, syntaxLanguage } from "./browseCodeSyntax.ts";
+import { syntaxThemeKey } from "./diffSyntaxThemes.ts";
 import {
   blobSyntaxKey, codeAt, codePath, codeRun, codeSource, decodeCode, matchesCodeRun, plainSyntaxSlot, type SyntaxSlot,
-  EMPTY_RANGES, MAX_CODE_BYTES, patchCodeRuns, type CodeLimits, type CodeRanges, type CodeRun, type CodeSide,
+  EMPTY_RANGES, MAX_CODE_BYTES, packDiffRanges, patchCodeRuns, type CodeLimits, type CodeRanges, type CodeRun, type CodeSide,
 } from "./diffSyntax.ts";
 import type { FileDiff, Source } from "./types.ts";
 
@@ -10,6 +11,8 @@ const CACHE_BYTES = 24 * 1024 * 1024;
 const CACHE_SIDES = 24;
 const SIDE_TIME_MS = 2000;
 const INPUT_IDLE_MS = 150;
+const RETAINED_INPUT_BYTES = 256 * 1024;
+const RETAINED_INPUT_IDLE_MS = 1000;
 const SCROLL_IDLE_MS = 80;
 const sides = ["right", "left"] as const;
 
@@ -17,6 +20,8 @@ type Key = string | symbol;
 type CachedSide = {
   runs: SyntaxSlot<CodeRun[]>;
   bytes: number;
+  tokenBytes: number;
+  input?: { parts: Parts; bytes: number; timer: ReturnType<typeof setTimeout> };
   through: number;
 };
 type Side = {
@@ -48,6 +53,7 @@ export function createDiffHighlight(
   const checkedWorktree = new WeakMap<Parts, CodeRun>();
   let total = 0;
   let enabled = false;
+  const activeTheme = slot<string>();
   let started = false;
   let active: Job | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -74,10 +80,34 @@ export function createDiffHighlight(
     const saved = cache.get(key);
     if (!saved) return;
     cache.delete(key);
+    releaseInput(saved);
     total -= saved.bytes;
     saved.runs.value = undefined;
     saved.bytes = 0;
+    saved.tokenBytes = 0;
     saved.through = 0;
+  }
+
+  function releaseInput(saved: CachedSide) {
+    const retained = saved.input;
+    if (!retained) return;
+    clearTimeout(retained.timer);
+    saved.bytes -= retained.bytes;
+    total -= retained.bytes;
+    saved.input = undefined;
+  }
+
+  function retainInput(saved: CachedSide, parts: Parts) {
+    if (saved.input) {
+      clearTimeout(saved.input.timer);
+      saved.input.timer = setTimeout(() => releaseInput(saved), RETAINED_INPUT_IDLE_MS);
+      return;
+    }
+    const bytes = parts.reduce((sum, part) => sum + part.text.length * 2, 0);
+    if (bytes > RETAINED_INPUT_BYTES || saved.bytes + bytes > cacheBytes / 4 || total + bytes > cacheBytes) return;
+    saved.input = { parts, bytes, timer: setTimeout(() => releaseInput(saved), RETAINED_INPUT_IDLE_MS) };
+    saved.bytes += bytes;
+    total += bytes;
   }
 
   function touch(side: Side) {
@@ -103,10 +133,10 @@ export function createDiffHighlight(
     return true;
   }
 
-  function cancel() {
+  function cancel(keepInput = false) {
     active?.controller.abort();
     active = undefined;
-    clearInput();
+    if (!keepInput) clearInput();
   }
 
   function clearInput() {
@@ -153,6 +183,7 @@ export function createDiffHighlight(
   async function load({ shown: { diff, split }, controller }: Job) {
     const view = viewOf(diff);
     const { signal } = controller;
+    const theme = activeTheme.value;
     const desired = sides.flatMap((side) => {
       const path = codePath(diff, side);
       const target = needed(view, split, side);
@@ -170,7 +201,6 @@ export function createDiffHighlight(
       reads++;
       try {
         const data = await readSource(source, MAX_CODE_BYTES);
-        if (signal.aborted) return [];
         const text = decodeCode(data);
         return text ? [{ start: 1, text }] : [];
       } catch {
@@ -181,13 +211,17 @@ export function createDiffHighlight(
       }
     };
     // Initiate both bounded reads before handing either side to the shared tokenizer.
-    const sources = desired.map((wanted) => currentInput.parts[wanted.side] ??= prepare(wanted));
-    // Consecutive viewport blocks can share an input. The color cache keeps only indexes and ranges.
+    const sources = desired.map((wanted) => {
+      const cached = cache.get(wanted.state.key)?.input?.parts;
+      return cached ? Promise.resolve(cached) : currentInput.parts[wanted.side] ??= prepare(wanted);
+    });
+    // Consecutive viewport blocks can share a mutable or oversized input briefly.
     inputTimer = setTimeout(clearInput, INPUT_IDLE_MS);
     for (let sideIndex = 0; sideIndex < desired.length; sideIndex++) {
       if (signal.aborted) return;
       const { side, state, path, target } = desired[sideIndex];
       const parts = await sources.shift()!;
+      // Theme changes share reads, so only the consumer checks cancellation.
       if (signal.aborted) return;
       let saved = cache.get(state.key);
       const worktree = codeSource(diff, side)?.kind === "worktree";
@@ -197,7 +231,7 @@ export function createDiffHighlight(
         saved = undefined;
       }
       if (!saved) {
-        saved = { runs: slot(), bytes: 0, through: 0 };
+        saved = { runs: slot(), bytes: 0, tokenBytes: 0, through: 0 };
         cache.set(state.key, saved);
         if (!reserve(state, saved, 0, pinned)) {
           drop(state.key);
@@ -223,6 +257,7 @@ export function createDiffHighlight(
 
       const runs = saved.runs.value;
       if (worktree && runs[0]) checkedWorktree.set(parts, runs[0]);
+      if (!worktree && runs.length) retainInput(saved, parts);
       const deadline = performance.now() + SIDE_TIME_MS;
       let full = true;
       for (let j = 0; j < runs.length; j++) {
@@ -237,14 +272,17 @@ export function createDiffHighlight(
         const current = saved;
         const text = parts[j].text.slice(0, run.offsets[maxLine]);
         const done = await readSyntax(path, text, ({ block, ranges }) => {
+          if (signal.aborted) return false;
           if (block < run.ready) return;
-          if (!reserve(state, current, ranges.byteLength, pinned)) {
+          const value = packDiffRanges(ranges);
+          if (!reserve(state, current, value.ranges.byteLength, pinned)) {
             current.through = Infinity;
             return false;
           }
-          run.blocks[block].value = ranges;
+          current.tokenBytes += value.ranges.byteLength;
+          run.blocks[block].value = value;
           run.ready = block + 1;
-        }, { signal, budgetMs: remaining, maxLine, fromBlock: run.ready, resume: run.id });
+        }, { signal, budgetMs: remaining, maxLine, fromBlock: run.ready, resume: run.id, theme, skipBrackets: run.start > 1 });
         if (!done) {
           full = false;
           break;
@@ -257,6 +295,26 @@ export function createDiffHighlight(
   }
 
   return {
+    theme(value: string) {
+      const key = syntaxThemeKey(value);
+      if (activeTheme.value === key) return;
+      cancel(true);
+      for (const saved of cache.values()) {
+        for (const run of saved.runs.value ?? []) {
+          for (let block = 0; block < run.ready; block++) run.blocks[block].value = undefined;
+          run.ready = 0;
+        }
+        saved.bytes -= saved.tokenBytes;
+        total -= saved.tokenBytes;
+        saved.tokenBytes = 0;
+        saved.through = 0;
+      }
+      for (const { diff } of watched.values()) {
+        for (const side of Object.values(viewOf(diff).sides)) side.attempted = 0;
+      }
+      activeTheme.value = key;
+      wake();
+    },
     active(value: boolean) {
       if (enabled === value) return;
       enabled = value;
@@ -333,10 +391,12 @@ export function createDiffHighlight(
       }
       wake();
     },
-    rangesFor(diff: FileDiff): CodeRanges {
+    rangesFor(diff: FileDiff, requestedTheme?: () => string): CodeRanges {
       // Allocate the side slots before the row reactions subscribe to them.
       const { sides } = viewOf(diff);
       return (line, side, text) => {
+        // Markup can react to the requested theme before the effect invalidates the old blocks.
+        if (requestedTheme && syntaxThemeKey(requestedTheme()) !== activeTheme.value) return EMPTY_RANGES;
         const runs = sides[side].cache.value?.runs.value;
         return runs ? codeAt(runs, side === "left" ? line.oldLine : line.newLine, text) : EMPTY_RANGES;
       };

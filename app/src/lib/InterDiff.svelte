@@ -8,13 +8,18 @@
   import { seriesHighlight } from "./seriesHighlight";
   import { observeNear, scrollerOf } from "./Lazy.svelte";
   import { splitPath } from "./format";
-  import { prefs } from "./prefs.svelte";
+  import { diffColors, diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { syntaxThemeKey } from "./diffSyntaxThemes";
+  import { diffInk, diffInkRow } from "./diffInk.svelte";
+  import type { DiffTone } from "./diffAppearance";
   import { useRepoScope } from "./repoScope";
   import { paintWithSyntax, type Piece } from "./syntax";
   import { reactiveSlot } from "./syntaxSlot.svelte";
   import type { InterLine, InterSection } from "./types";
 
   const scope = useRepoScope();
+  const inkTable = diffInk(diffColors, diffSyntaxTheme);
+  const selectedTheme = $derived(syntaxThemeKey(diffSyntaxTheme()));
   type SeriesRanges = ReturnType<typeof seriesHighlight>["ranges"];
 
   let {
@@ -34,7 +39,7 @@
     const paths = seriesSyntaxPaths(section);
     const old = section.kind === "file" && hasSyntax(paths.old);
     const next = section.kind === "file" && hasSyntax(paths.new);
-    return { section, paths, old, new: next, syntax: old || next ? reactiveSlot<SeriesRanges>() : undefined };
+    return { section, paths, old, new: next, theme: selectedTheme, syntax: old || next ? reactiveSlot<SeriesRanges>() : undefined };
   }));
   const same = $derived(sameFiles(sections));
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
@@ -71,7 +76,7 @@
     pending.delete(card);
     const request = new AbortController();
     active = { card, request };
-    const coloring = seriesHighlight(card.section.lines, card.paths, reactiveSlot);
+    const coloring = seriesHighlight(card.section.lines, card.paths, reactiveSlot, { theme: card.theme });
     card.syntax.value = coloring.ranges;
     void coloring.load(request.signal).finally(() => {
       active = undefined;
@@ -104,21 +109,23 @@
   }
 </script>
 
-{#snippet ink(parts: Piece[])}
-  {#each parts as piece, i (i)}{#if piece.role}<span class={`syn-${piece.role}`}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+{#snippet ink(parts: Piece[], tone: DiffTone, prose: boolean)}
+  {#each parts as piece, i (i)}{#if !prose && (piece.role || piece.style || piece.changed)}<span class={inkTable.token(tone, piece)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
 {#snippet half(line: InterLine | null, words: WordPiece[] | null, prose: boolean, card: Card, side: "old" | "new")}
+  {@const tone = line?.inner === "added" || line?.inner === "removed" ? line.inner : line?.outer !== "both" ? "series" : "context"}
+  {@const code = !!line && !prose && line.inner !== "hunk" && line.inner !== "text"}
   <div class="half {line ? `k-${line.inner}` : 'empty'}" class:differs={line && line.outer !== "both"} class:prose>
     {#if line}
-      {@const ranges = card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
+      {@const ranges = card.theme === selectedTheme && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
         ? card.syntax?.value?.(line, side) ?? EMPTY_RANGES : EMPTY_RANGES}
-      <span class="text">{#if words}{#each groups(paintWithSyntax(line.text, words, ranges, null, false)) as group, i (i)}{#if group.word}<span class="word">{@render ink(group.parts)}</span>{:else}{@render ink(group.parts)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false))}{:else}{line.text || " "}{/if}</span>
+      <span class="text {code ? diffInkRow(tone) : ''}" class:diff-ink={code}>{#if words}{#each groups(paintWithSyntax(line.text, words, ranges, null, false)) as group, i (i)}{#if group.word}<span class="word">{@render ink(group.parts, tone, prose)}</span>{:else}{@render ink(group.parts, tone, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), tone, prose)}{:else}{line.text || " "}{/if}</span>
     {/if}
   </div>
 {/snippet}
 
-<div class="inter">
+<div class="inter {inkTable.scope}">
   <div class="cols background-sticky" aria-hidden="true">
     <span>Before <span class="mono">{before}</span></span>
     <span>After <span class="mono">{after}</span></span>
@@ -264,15 +271,16 @@
     padding: 0 10px 0 12px;
     min-width: 0;
   }
+  .text.diff-ink { color: var(--line-ink, var(--code-fg, var(--code))); }
   .text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   .half.k-added {
-    background: var(--add);
+    background: var(--diff-add, var(--add));
   }
   .half.k-removed {
-    background: var(--del);
+    background: var(--diff-del, var(--del));
   }
   .half.k-hunk,
   .half.k-text:not(.prose) {
@@ -301,6 +309,12 @@
     border-radius: var(--radius-s);
     padding: 1px 0;
     background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .half.k-added .word {
+    background: var(--diff-add-word, var(--add-word));
+  }
+  .half.k-removed .word {
+    background: var(--diff-del-word, var(--del-word));
   }
   .across {
     margin: 4px 0;
@@ -345,9 +359,9 @@
     background: var(--accent);
   }
   .key.add {
-    background: var(--add-word);
+    background: var(--diff-add-word, var(--add-word));
   }
   .key.del {
-    background: var(--del-word);
+    background: var(--diff-del-word, var(--del-word));
   }
 </style>

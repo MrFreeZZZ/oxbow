@@ -75,7 +75,7 @@ export type SyntaxLineRanges = (line: number) => readonly CodeRange[];
 export function readSyntaxLines(
   path: string, lines: readonly string[], signal: AbortSignal, budgetMs: number,
   accept: (block: number, ranges: SyntaxLineRanges) => boolean | void,
-  read = codeSyntaxWorker.read,
+  read = codeSyntaxWorker.read, theme?: string, skipBrackets = false,
 ) {
   if (signal.aborted || !lines.length || lines.length > MAX_CODE_LINES || !syntaxLanguage(path)) return Promise.resolve(false);
   const offsets = new Uint32Array(lines.length + 1);
@@ -102,7 +102,7 @@ export function readSyntaxLines(
       const stop = offsets[line + 1] - 1;
       return start === stop ? EMPTY_RANGES : syntaxRanges(ranges, start, stop, starts[line - first]);
     });
-  }, { signal, budgetMs });
+  }, { signal, budgetMs, ...(theme && { theme, skipBrackets }) });
 }
 
 /** Multiple views can share one worker without keeping a file's offscreen token buffers. */

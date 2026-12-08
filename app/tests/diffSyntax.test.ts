@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blobSyntaxKey, codeAt, codeLimits, codePath, codeRun, decodeCode, matchesCodeRun, MAX_CODE_BYTES, patchCodeRuns } from "../src/lib/diffSyntax.ts";
+import { blobSyntaxKey, codeAt, codeLimits, codePath, codeRun, decodeCode, matchesCodeRun, MAX_CODE_BYTES, packDiffRanges, patchCodeRuns } from "../src/lib/diffSyntax.ts";
 import { syntaxRoles } from "../src/lib/browseCodeSyntax.ts";
 import { paintWithSyntax } from "../src/lib/syntax.ts";
 import type { DiffLine, FileDiff, Hunk } from "../src/lib/types.ts";
@@ -38,13 +38,25 @@ test("patch-only syntax keeps old and new sides and restarts after a gap", () =>
 test("syntax is applied only to the exact side text, using UTF-16 offsets", () => {
   const part = codeRun({ start: 4, text: "// note\n\t😀 π" })!;
   const comment = syntaxRoles.indexOf("com");
-  part.blocks[0].value = Uint32Array.of(0, 7, comment, 9, 11, comment);
+  part.blocks[0].value = packDiffRanges(Uint32Array.of(0, 7, comment, 9, 11, comment));
   assert.deepEqual(codeAt([part], 5, "\t😀 π"), [{ from: 1, to: 3, role: "com" }]);
   assert.deepEqual(codeAt([part], 5, "  😀 π"), []);
   Object.defineProperty(part.blocks[0], "value", {
     get: () => assert.fail("A patch gap must not subscribe to the preceding block"),
   });
   assert.deepEqual(codeAt([part], 6, "\t😀 π"), []);
+});
+
+test("the diff cache uses two words per range without dropping font or comment flags", () => {
+  const run = codeRun({ start: 1, text: "😀 abc\nnext" })!;
+  const style = (1 << 20) | 16 | 9;
+  const block = packDiffRanges(Uint32Array.of(0, 2, 0, 3, 6, style, 7, 11, 1));
+  assert.equal(block.ranges.length, 6);
+  run.blocks[0].value = block;
+  assert.deepEqual(codeAt([run], 1, "😀 abc"), [
+    { from: 0, to: 2, role: "kw" }, { from: 3, to: 6, style },
+  ]);
+  assert.deepEqual(codeAt([run], 2, "next"), [{ from: 0, to: 4, role: "str" }]);
 });
 
 test("only immutable source versions reuse syntax across separate diff loads", () => {
@@ -73,6 +85,7 @@ test("syntax, changed words and Find share the same displayed characters", () =>
     { text: '";', changed: false },
   ], [{ from: 0, to: 5, role: "kw" }, { from: 10, to: 15, role: "str" }], "😀", true);
   assert.equal(pieces.map(({ text }) => text).join(""), 'const n = "π😀";');
+  assert.ok(pieces.every(piece => Object.hasOwn(piece, "style")));
   assert.deepEqual(pieces.filter(({ changed }) => changed).map(({ text, role, hit }) => [text, role, hit]), [
     ["π", "str", undefined],
     ["😀", "str", 0],

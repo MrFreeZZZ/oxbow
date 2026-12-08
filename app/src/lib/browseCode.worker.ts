@@ -1,7 +1,9 @@
 import { createShikiPrimitiveAsync } from "@shikijs/primitive";
 import { EncodedTokenMetadata, INITIAL } from "@shikijs/primitive/textmate";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
-import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxRequest } from "./browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles, themedSyntaxStyle, themedTextFlag, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxRequest } from "./browseCodeSyntax.ts";
+import diffSyntaxColors from "./diffSyntaxColors.json" with { type: "json" };
+import { isImportedSyntaxTheme, syntaxThemeKey, type DiffSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const grammars = {
   bat: () => import("@shikijs/langs/bat"),
@@ -67,12 +69,75 @@ const highlighter = createShikiPrimitiveAsync({
   }],
 });
 
-const engine = highlighter.then((shiki) => ({
-  shiki,
-  roles: Int8Array.from(shiki.setTheme(theme).colorMap, (color) => colors.get(color) ?? -1),
-}));
+const roleCodes = highlighter.then((shiki) => Int16Array.from(shiki.setTheme(theme).colorMap, (color) => colors.get(color) ?? -1));
+const inkCodes = new Map(diffSyntaxColors.map((color, index) => [color, (index + 1) * themedSyntaxStyle]));
+type ThemeColors = { name: string; styles: Int16Array; plain?: number; bracketColors: number[] };
+const themeColors = new Map<string | undefined, ThemeColors>();
+const bracketLanguages = new Set(["c", "cpp", "csharp", "css", "go", "java", "javascript", "json", "jsonc", "jsx", "kotlin", "less", "php", "python", "ruby", "rust", "scss", "swift", "tsx", "typescript"]);
+const unexpectedBracket = inkCodes.get("#FF1212CC")!;
+const commentToken = 1;
+const otherToken = 0;
 
-type Position = { block: number; line: number; offset: number; state: typeof INITIAL };
+async function colorsFor(themeKey: string | undefined) {
+  const cached = themeColors.get(themeKey);
+  if (cached) return cached;
+
+  const shiki = await highlighter;
+  const roles = await roleCodes;
+  let imported: DiffSyntaxTheme | undefined;
+  if (isImportedSyntaxTheme(themeKey)) {
+    const file = themeKey.replace("/", "-");
+    imported = (await import(`./diffSyntaxThemes/${file}.json`, { with: { type: "json" } })).default;
+  }
+  const name = imported ? themeKey! : theme;
+  if (imported) shiki.loadThemeSync({ name, fg: imported.fg, bg: imported.bg, settings: imported.settings });
+  const styles = imported ? Int16Array.from(shiki.setTheme(name).colorMap, (color) => inkCodes.get(color) ?? -1) : roles;
+  const defaults = themeKey?.endsWith("/light") ? ["#0431FA", "#319331", "#7B3814"] : ["#FFD700", "#DA70D6", "#179FFF"];
+  const bracketColors: number[] = [];
+  if (themeKey) {
+    for (let index = 0; index < 6; index++) {
+      const color = imported?.brackets[index] ?? defaults[index];
+      const value = color && color !== "#00000000" ? inkCodes.get(color) : undefined;
+      if (value !== undefined) bracketColors.push(value);
+    }
+  }
+  const resolved = { name, styles, plain: imported ? inkCodes.get(imported.fg) : undefined, bracketColors };
+  themeColors.set(themeKey, resolved);
+  return resolved;
+}
+
+function append(ranges: number[], from: number, to: number, code: number) {
+  if (from >= to || code < 0) return;
+  const at = ranges.length;
+  if (ranges[at - 2] === from && ranges[at - 1] === code) ranges[at - 2] = to;
+  else ranges.push(from, to, code);
+}
+
+function appendBrackets(ranges: number[], text: string, from: number, to: number, code: number, stack: number[], palette: number[], emit = true) {
+  let start = from;
+  for (let at = from; at < to; at++) {
+    const character = text.charCodeAt(at);
+    const close = character === 40 ? 41 : character === 91 ? 93 : character === 123 ? 125 : 0;
+    if (!close && character !== 41 && character !== 93 && character !== 125) continue;
+    let style = unexpectedBracket;
+    if (close) {
+      style = palette[stack.length % palette.length];
+      // shortcut: bound checkpoint memory for malformed files with extreme nesting.
+      if (stack.length < 2048) stack.push(close);
+    } else if (stack[stack.length - 1] === character) {
+      stack.pop();
+      style = palette[stack.length % palette.length];
+    }
+    if (emit) {
+      append(ranges, start, at, code);
+      append(ranges, at, at + 1, style);
+      start = at + 1;
+    }
+  }
+  if (emit) append(ranges, start, to, code);
+}
+
+type Position = { block: number; line: number; offset: number; state: typeof INITIAL; brackets: number[] | undefined; theme?: string; skipBrackets?: boolean };
 const positions = new Map<number, Position[]>();
 const loaded = new Map<Language, ReturnType<Awaited<typeof highlighter>["getLanguage"]>>();
 const turns = typeof self.MessageChannel === "function" ? new self.MessageChannel() : undefined;
@@ -112,10 +177,21 @@ async function drain() {
     const job = pending;
     pending = undefined;
     const language = syntaxLanguage(job.path);
-    try {
-      if (language) await highlight(job, language);
-    } catch {
-      // A grammar that cannot be loaded leaves its source readable.
+    if (language && job.text) {
+      const themeKey = syntaxThemeKey(job.theme);
+      let prepared: ThemeColors;
+      try {
+        prepared = await colorsFor(themeKey);
+      } catch {
+        // A fresh worker can retry even if this worker's module map cached an import failure.
+        if (job.id === latest) self.postMessage({ id: job.id, failed: true } satisfies SyntaxMessage);
+        continue;
+      }
+      try {
+        if (job.id === latest) await highlight(job, language, themeKey, prepared);
+      } catch {
+        // A grammar that cannot be loaded leaves its source readable.
+      }
     }
     if (job.id === latest) self.postMessage({ id: job.id, done: true } satisfies SyntaxMessage);
   }
@@ -123,9 +199,14 @@ async function drain() {
   releasePositionsLater();
 }
 
-async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume, inherit }: SyntaxJob, language: Language) {
-  const { shiki, roles } = await engine;
-  if (id !== latest || !text) return;
+async function highlight(
+  { id, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets }: SyntaxJob, language: Language,
+  themeKey: string | undefined, { name, styles, plain, bracketColors }: ThemeColors,
+) {
+  const shiki = await highlighter;
+  if (id !== latest) return;
+  shiki.setTheme(name);
+  const imported = name !== theme;
   let grammar = loaded.get(language);
   if (!grammar) {
     const grammarsForLanguage = (await grammars[language]()).default;
@@ -136,9 +217,10 @@ async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume, 
     loaded.set(language, grammar);
   }
 
-  const saved = resume === undefined ? [] : positions.get(resume)
+  let saved = resume === undefined ? [] : (positions.get(resume)
     ?? (inherit ? positions.get(inherit.id)?.filter((entry) => entry.block <= inherit.through) : undefined)
-    ?? [];
+    ?? []);
+  if (saved.length && (saved[0].theme !== themeKey || saved[0].skipBrackets !== skipBrackets)) saved = [];
   let position: Position | undefined;
   for (const boundary of saved) {
     if (boundary.block > fromBlock || boundary.line > maxLine) break;
@@ -150,37 +232,50 @@ async function highlight({ id, text, maxLine = Infinity, fromBlock = 0, resume, 
     if (positions.size > 16) positions.delete(positions.keys().next().value!);
   }
   let state = position?.state ?? INITIAL;
+  let brackets = !skipBrackets && bracketColors.length && bracketLanguages.has(language)
+    ? (position ? position.brackets?.slice() : [])
+    : undefined;
   let offset = position?.offset ?? 0;
   let line = position?.line ?? 0;
   let reported = performance.now();
   for (let block = position?.block ?? 0; offset < text.length && line < maxLine && id === latest; block++) {
     const ranges: number[] = [];
+    const emit = block >= fromBlock;
     const limit = Math.min(maxLine, (block + 1) * SYNTAX_BLOCK_LINES);
     while (line < limit && offset < text.length) {
       const newline = text.indexOf("\n", offset);
       const end = newline === -1 ? text.length : newline;
       const length = end - offset;
       if (length > 0 && length < 2000) {
-        const { tokens, ruleStack } = grammar.tokenizeLine2(text.slice(offset, end), state, 200);
+        const { tokens, ruleStack, stoppedEarly } = grammar.tokenizeLine2(text.slice(offset, end), state, 200);
         state = ruleStack;
-        if (block >= fromBlock) {
+        if (stoppedEarly) brackets = undefined;
+        if (emit || brackets) {
           for (let i = 0; i < tokens.length; i += 2) {
             const from = offset + tokens[i];
             const to = i + 2 < tokens.length ? offset + tokens[i + 2] : end;
-            const role = roles[EncodedTokenMetadata.getForeground(tokens[i + 1])];
-            if (from >= to || role < 0 || role === undefined) continue;
-            const at = ranges.length;
-            if (ranges[at - 2] === from && ranges[at - 1] === role) ranges[at - 2] = to;
-            else ranges.push(from, to, role);
+            const metadata = tokens[i + 1];
+            const type = EncodedTokenMetadata.getTokenType(metadata);
+            const scan = type === otherToken && EncodedTokenMetadata.containsBalancedBrackets(metadata) ? brackets : undefined;
+            if (!emit) {
+              if (scan) appendBrackets(ranges, text, from, to, -1, scan, bracketColors, false);
+              continue;
+            }
+            const foreground = styles[EncodedTokenMetadata.getForeground(metadata)] ?? -1;
+            const flags = imported ? EncodedTokenMetadata.getFontStyle(metadata) : 0;
+            const comment = imported && type === commentToken ? themedTextFlag : 0;
+            const code = foreground < 0 || (foreground === plain && !flags && !comment) ? -1 : foreground | flags | comment;
+            if (scan) appendBrackets(ranges, text, from, to, code, scan, bracketColors);
+            else append(ranges, from, to, code);
           }
         }
-      }
+      } else if (length >= 2000) brackets = undefined;
       offset = end + 1;
       line++;
     }
     // Keep recent boundaries across the viewport, including the start of most edits there.
     if (resume !== undefined && line % SYNTAX_BLOCK_LINES === 0) {
-      const boundary = { block: block + 1, line, offset, state };
+      const boundary = { block: block + 1, line, offset, state, brackets: brackets?.slice(), theme: themeKey, skipBrackets };
       if (!saved.some((entry) => entry.block === boundary.block)) {
         const ahead = saved.findIndex((entry) => entry.block > boundary.block);
         if (ahead !== -1) saved.splice(ahead);
