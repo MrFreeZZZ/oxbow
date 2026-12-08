@@ -9,6 +9,24 @@ import type { FileChange, FileStatus, History } from "../src/lib/types.ts";
 
 const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
 
+test("auxiliary popovers can use the fallback scope without subscribing to fetch events", () => {
+  const source = fs.readFileSync(new URL("../src/lib/repoScope.ts", import.meta.url), "utf8")
+    .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+  let created = 0;
+  const globals = {
+    ...Object.fromEntries("api confirm draftSaves github lens lfs nav oplog search start tips".split(" ").map(key => [key, {}])),
+    getContext: () => undefined,
+    KeptScreens: class {},
+    Activity: class { constructor() { created++; } },
+  };
+  const useRepoScope = Function(...Object.keys(globals), `${js}; return useRepoScope;`)(...Object.values(globals));
+  assert.equal(useRepoScope().lens, globals.lens);
+  assert.equal(created, 0);
+  assert.equal(useRepoScope().activity, useRepoScope().activity);
+  assert.equal(created, 1);
+});
+
 type FetchReply = { retryAfterMs: number | null } | { updated: number; gaveWay: boolean; remote: string | null };
 type SyncRequest = { kind: "pull" | "push"; remote: string; mode?: string };
 
@@ -20,7 +38,8 @@ function setup(fetch: (auto: boolean) => Promise<FetchReply>, timeOrigin = perfo
     .replace(/^import .*;\n/gm, "").replace(/export /g, "");
   const syncSource = app.slice(app.indexOf("  async function sync("), app.indexOf("  /** What Fetch fetches"));
   const fetchSource = app.slice(app.indexOf("  async function backgroundFetch("), app.indexOf("  /** Fix… of a failed fetch"));
-  const js = ts.transpile(activitySource + syncSource + fetchSource, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+  const js = ts.transpile(activitySource + "\nconst activity = new Activity();\n" + syncSource + fetchSource,
+    { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   const calls: string[] = [];
   const requests: { id: number; remote: string | null }[] = [];
   const refresh = Promise.withResolvers<void>();
@@ -162,6 +181,17 @@ test("a new URL or refspec retires only that worktree's previous pause", async (
   assert.equal(linked.activity.recent[0].pauseInactive, undefined);
   first.activity.reconcileFetchPauses(["old"]);
   assert.equal(first.activity.problem?.pausedTarget, "old");
+});
+
+test("an obsolete fetch pause is evicted beyond the recent activity limit", async () => {
+  const failure = { kind: "auth", remote: null, pausedRemote: "origin", pausedTarget: "old", output: "" };
+  const { activity, backgroundFetch } = setup(async () => { throw failure; });
+  await backgroundFetch(true);
+  for (let index = 0; index < 31; index++) activity.outside(`Change ${index}`, [], null);
+  assert.ok(activity.recent.some((item: { pausedTarget?: string }) => item.pausedTarget === "old"));
+  activity.reconcileFetchPauses(["replacement"]);
+  assert.equal(activity.recent.length, 30);
+  assert.equal(activity.problem, null);
 });
 
 test("manual Fetch can start during an invisible timer tick and survives its late reply", async () => {

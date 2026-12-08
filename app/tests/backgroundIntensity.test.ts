@@ -11,9 +11,9 @@ const source = fs.readFileSync(new URL("../src/lib/settingSlider.svelte.ts", imp
 const compiled = compileModule(ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "backgroundIntensity.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
-function fixture(reload: () => Promise<void> = async () => {}, delivery: () => Promise<void> = async () => {}) {
-  const writes: { value: number; resolve: (ok: boolean) => void }[] = [];
-  const events: { sequence: number; value: number | null }[] = [];
+function fixture(reload: (revision?: number) => Promise<void> = async () => {}, delivery: () => Promise<void> = async () => {}) {
+  const writes: { value: number; resolve: (revision: number | null) => void }[] = [];
+  const events: { sequence: number; value: number | null; revision?: number }[] = [];
   const timers = new Map<number, () => void>();
   let nextTimer = 0;
   let receive!: (event: { payload: { origin: string; sequence: number; value: number | null } }) => void;
@@ -26,7 +26,7 @@ function fixture(reload: () => Promise<void> = async () => {}, delivery: () => P
     (id: number) => timers.delete(id),
   );
   const backgroundIntensity = create("background-intensity-preview", { min: 0, max: 100 },
-    (value: number) => new Promise<boolean>((resolve) => writes.push({ value, resolve })), reload);
+    (value: number) => new Promise<number | null>((resolve) => writes.push({ value, resolve })), reload);
   return { backgroundIntensity, previewIntensity: backgroundIntensity.input, saveIntensity: backgroundIntensity.save, writes, events, timers, receive,
     pause() { const work = [...timers.values()]; timers.clear(); work.forEach((run) => run()); },
   };
@@ -43,12 +43,13 @@ test("a drag previews every value in order but writes only its latest value afte
   assert.equal(f.timers.size, 1);
   f.pause();
   assert.deepEqual(f.writes.map((write) => write.value), [90]);
-  f.writes[0].resolve(true);
+  f.writes[0].resolve(12);
   await f.saveIntensity();
   await settle();
   assert.equal(f.backgroundIntensity.value, null);
   assert.equal(f.backgroundIntensity.saving, false);
   assert.equal(f.events.at(-1)?.value, null);
+  assert.equal(f.events.at(-1)?.revision, 12);
 });
 
 test("change or window close flushes the final value immediately and waits for persistence", async () => {
@@ -58,7 +59,7 @@ test("change or window close flushes the final value immediately and waits for p
   assert.equal(f.writes[0].value, 80);
   assert.equal(f.timers.size, 0);
   assert.equal(f.backgroundIntensity.saving, true);
-  f.writes[0].resolve(true);
+  f.writes[0].resolve(12);
   await flush;
   assert.equal(f.backgroundIntensity.saving, false);
 });
@@ -68,13 +69,13 @@ test("an older save cannot remove the preview of a newer drag; failures release 
   f.previewIntensity(40);
   const first = f.saveIntensity();
   f.previewIntensity(90);
-  f.writes[0].resolve(true);
+  f.writes[0].resolve(12);
   await first;
   assert.equal(f.backgroundIntensity.value, 90);
   assert.equal(f.backgroundIntensity.saving, true);
   const last = f.saveIntensity();
-  f.writes[1].resolve(false);
-  await last;
+  f.writes[1].resolve(null);
+  assert.equal(await last, false);
   assert.equal(f.backgroundIntensity.value, null);
   assert.equal(f.backgroundIntensity.saving, false);
 });
@@ -92,6 +93,18 @@ test("other windows ignore stale preview and clear events and reject invalid val
   assert.equal(f.backgroundIntensity.value, null);
   send(4, 30);
   assert.equal(f.backgroundIntensity.value, null);
+});
+
+test("preview ordering remembers at most 64 other Settings windows", () => {
+  const f = fixture();
+  const send = (origin: number, sequence: number, value: number) => f.receive({ payload: { origin: `settings-${origin}`, sequence, value } });
+  for (let origin = 0; origin < 64; origin++) send(origin, 2, 70);
+  send(0, 3, 60);
+  send(64, 2, 90);
+  send(0, 1, 20);
+  assert.equal(f.backgroundIntensity.value, 90);
+  send(1, 1, 40);
+  assert.equal(f.backgroundIntensity.value, 40);
 });
 
 
@@ -116,7 +129,7 @@ test("window close waits for the final preview clear to reach the other windows"
   deliver();
   await settle();
   const close = f.saveIntensity();
-  f.writes[0].resolve(true);
+  f.writes[0].resolve(12);
   await settle();
   assert.equal(f.events.at(-1)?.value, null);
   assert.equal(f.backgroundIntensity.saving, true);

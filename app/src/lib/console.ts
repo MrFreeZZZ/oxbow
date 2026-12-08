@@ -56,7 +56,7 @@ export interface ConsoleRepo {
   /** null: what ran outside any repository. */
   path: string | null;
   /** Its log key: one for all worktrees of a repository. */
-  log: string | null;
+  log: string;
   count: number;
 }
 
@@ -87,6 +87,24 @@ export interface ConsoleRepos {
   repos: ConsoleRepo[];
 }
 
+/** A log key identifies the source even when the list is represented by another worktree. */
+export function consoleRepoAt(sources: ConsoleRepos | null, path: string | null, log?: string): ConsoleRepo | undefined {
+  return sources?.repos.find((repo) => log === undefined ? repo.path === path : repo.log === log);
+}
+
+/** Keep the exact choice and journal keys the sheet presented, even when focus moves later. */
+export function consoleClearPlan(sources: ConsoleRepos | null, path: string | null | undefined, log?: string) {
+  return {
+    all: path === undefined,
+    only: consoleRepoAt(sources, path === undefined ? (sources?.current ?? null) : path, log),
+    repos: sources?.repos ?? [],
+  };
+}
+
+export function consoleClearTargets({ all, only, repos }: ReturnType<typeof consoleClearPlan>): ConsoleRepo[] {
+  return all ? repos : only ? [only] : [];
+}
+
 /** All, My Actions, Background (the timer's fetches and the reads). */
 export type ConsoleFilter = "all" | "mine" | "background";
 
@@ -112,6 +130,41 @@ export const helperCommands = (entry: ConsoleEntry) => entry.commands.filter((c)
 
 /** A command that went wrong: exited with another code than 0. */
 export const failed = (ran: ConsoleRan) => !ran.running && !ran.stopped && ran.code !== 0;
+
+/** Unfold the failed commands of a reveal while keeping unrelated expansions. */
+export function revealFolds(entry: ConsoleEntry & EntryIdentity, flipped: Set<string>): Set<string> {
+  const key = consoleEntryKey(entry);
+  const folds = new Set(flipped);
+  const own = ownCommands(entry);
+  own.forEach((ran, i) => {
+    if (failed(ran)) folds.delete(`${key}:o${i}`);
+  });
+  if (!own.some(failed)) {
+    helperCommands(entry).forEach((ran, i) => {
+      if (failed(ran) && ran.output?.length) {
+        folds.add(`${key}:h`);
+        folds.add(`${key}:h${i}`);
+      }
+    });
+  }
+  return folds;
+}
+
+/** Drop expansions for entries that left the given logs. Other sources keep their expansions. */
+export function retainedFolds(flipped: Set<string>, entries: EntryIdentity[], logs: (string | null)[], available?: (string | null)[]): Set<string> {
+  if (!flipped.size) return flipped;
+  const checked = new Set(logs.map((key) => key ?? ""));
+  const known = available && new Set([...logs, ...available].map((key) => key ?? ""));
+  const kept = new Set<string>();
+  for (const entry of entries) {
+    if (checked.has(entry.log ?? "")) kept.add(consoleEntryKey(entry));
+  }
+  const next = new Set([...flipped].filter((fold) => {
+    const log = fold.slice(0, fold.indexOf(":"));
+    return (!known || known.has(log)) && (!checked.has(log) || kept.has(fold.slice(0, fold.lastIndexOf(":"))));
+  }));
+  return next.size === flipped.size ? flipped : next;
+}
 
 /** The exit code to show on an entry that failed: of its first own command that did. */
 export function exitOf(entry: ConsoleEntry): number | null {
@@ -139,14 +192,42 @@ export function clock(time: number): string {
 
 /** The day header of `time`: "Today", "Yesterday", "Monday, 13 October", with the year when not this one's. */
 export function dayOf(time: number, now: number = Date.now()): string {
-  const d = new Date(time);
+  return dayLabel(now)(time);
+}
+
+function dayLabel(now: number): (time: number) => string {
   const today = new Date(now);
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((start(today) - start(d)) / 86_400_000);
-  if (days === 0) return "Today";
-  if (days === 1) return "Yesterday";
-  const day = `${WEEKDAYS[d.getDay()]}, ${d.getDate()} ${MONTHS[d.getMonth()]}`;
-  return d.getFullYear() === today.getFullYear() ? day : `${day} ${d.getFullYear()}`;
+  const year = today.getFullYear();
+  const month = today.getMonth();
+  const date = today.getDate();
+  const start = today.setHours(0, 0, 0, 0);
+  const end = new Date(year, month, date + 1).getTime();
+  const yesterday = new Date(year, month, date - 1).getTime();
+  let older: { start: number; end: number; text: string } | undefined;
+  return (time) => {
+    if (time >= start && time < end) return "Today";
+    if (time >= yesterday && time < start) return "Yesterday";
+    if (older && time >= older.start && time < older.end) return older.text;
+    const d = new Date(time);
+    const day = `${WEEKDAYS[d.getDay()]}, ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+    const text = d.getFullYear() === year ? day : `${day} ${d.getFullYear()}`;
+    const olderStart = d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + 1);
+    older = { start: olderStart, end: d.setHours(0, 0, 0, 0), text };
+    return text;
+  };
+}
+
+/** Group an already sorted Console history into day headings. */
+export function consoleDays<T extends Pick<ConsoleEntry, "time">>(entries: T[], now = Date.now()): { day: string; entries: T[] }[] {
+  const label = dayLabel(now);
+  const days: { day: string; entries: T[] }[] = [];
+  for (const entry of entries) {
+    const day = label(entry.time);
+    if (days[days.length - 1]?.day !== day) days.push({ day, entries: [] });
+    days[days.length - 1].entries.push(entry);
+  }
+  return days;
 }
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];

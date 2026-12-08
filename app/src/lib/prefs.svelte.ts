@@ -19,6 +19,7 @@ import { DEFAULT_CODE_THEME_ID, PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRA
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
 import { createSettingSlider } from "./settingSlider.svelte";
+import type { AllSettings } from "./types";
 
 export const defaults = {
   "oxbow.commands": [] as UserCommand[],
@@ -260,6 +261,13 @@ class PrefSlot {
   constructor(readonly key: string) {}
 }
 
+type CodeThemeSelection = {
+  themeId: string;
+  appearance: "light" | "dark";
+  replaced: boolean;
+  keepAppearance: boolean;
+};
+
 class Prefs {
   #slots = new Map(Object.keys(defaults).map((key) => [key, new PrefSlot(key)] as const));
   /** Settings with no live value. False means a null was explicitly written. */
@@ -276,7 +284,9 @@ class Prefs {
   #loadedAt = -1;
   #saves = new SaveQueue();
   #batchSaves = $state(0);
-  #queuedCodeTheme?: { themeId: string; appearance: "light" | "dark"; replaced: boolean };
+  #queuedCodeTheme?: CodeThemeSelection;
+  /** A separate Light or Dark choice replaces the mode, while the theme selection still matters. */
+  #themeSelection?: CodeThemeSelection;
   /** True once settings.json has been read. */
   loaded = $state(false);
   /** Why settings.json can't be read, so the defaults are in use; null when it can. */
@@ -287,8 +297,7 @@ class Prefs {
   constructor() {
     void Promise.allSettled([
       listen<{ key: string; value: unknown; revision: number }>("settings-changed", ({ payload: { key, value, revision } }) => {
-        // A full-file edit can also send null for a key it kept.
-        this.#take(revision, { [key]: value }, value === null);
+        this.#take(revision, { [key]: value });
       }),
       listen<{ keys: string[]; revision: number }>("settings-group-reset", ({ payload: { keys, revision } }) => {
         this.#takeReset(keys, revision);
@@ -296,6 +305,7 @@ class Prefs {
       listen<SettingsBatchChanged>("settings-batch-changed", ({ payload: { revision, changes } }) => {
         this.#take(revision, changes);
       }),
+      listen<AllSettings>("settings-replaced", ({ payload }) => this.#applySnapshot(payload)),
     ]).then(() => this.reload());
   }
 
@@ -303,30 +313,36 @@ class Prefs {
   async reload(): Promise<void> {
     try {
       const all = await api.allSettings();
-      if (all.revision < this.#loadedAt) return;
       // A newer change already confirmed the file was readable.
       if (all.problem && Object.values(this.#revisions).some((revision) => revision > all.revision)) return this.reload();
-      for (const [key, slot] of this.#slots) {
-        if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) {
-          this.#putStored(key, undefined, slot);
-        }
-      }
-      for (const key of this.#otherStored.keys()) {
-        if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) this.#putStored(key, undefined);
-      }
-      for (const [key, value] of Object.entries(all.values)) {
-        if ((this.#revisions[key] ?? -1) <= all.revision) this.#putStored(key, value);
-      }
-      this.#loadedAt = all.revision;
-      this.unreadable = all.problem;
+      this.#applySnapshot(all);
     } catch (err) {
       this.unreadable = String(err);
     }
     this.loaded = true;
   }
 
+  #applySnapshot(all: AllSettings) {
+    if (all.revision < this.#loadedAt) return;
+    for (const [key, slot] of this.#slots) {
+      if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) {
+        this.#putStored(key, undefined, slot);
+      }
+    }
+    for (const key of this.#otherStored.keys()) {
+      if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) this.#putStored(key, undefined);
+    }
+    for (const [key, value] of Object.entries(all.values)) {
+      if ((this.#revisions[key] ?? -1) <= all.revision) this.#putStored(key, value);
+    }
+    this.#loadedAt = all.revision;
+    this.unreadable = all.problem;
+    this.loaded = true;
+  }
+
   /** A change the backend wrote, `null` for a key put back to its default. */
-  #take(revision: number, changes: Record<string, unknown>, reloadSnapshot = false) {
+  #take(revision: number, changes: Record<string, unknown>) {
+    let reloadSnapshot = false;
     for (const key in changes) {
       if (!Object.hasOwn(changes, key) || !isNewer(this.#revisions, this.#loadedAt, key, revision)) continue;
       this.#revisions[key] = revision;
@@ -450,6 +466,15 @@ class Prefs {
     return this.#set(key, value);
   }
 
+  async setSlider<K extends PrefKey>(key: K, value: PrefValue<K>): Promise<number | null> {
+    if (!await this.set(key, value)) return null;
+    return Math.max(this.#loadedAt, this.#revisions[key] ?? -1);
+  }
+
+  async reloadSlider(key: PrefKey, revision?: number): Promise<void> {
+    if (revision === undefined || Math.max(this.#loadedAt, this.#revisions[key] ?? -1) < revision) await this.reload();
+  }
+
   async #set<K extends PrefKey>(key: K, value: PrefValue<K>, after?: Promise<boolean>): Promise<boolean> {
     const error = await this.#save(key, value, after);
     if (error === null) {
@@ -467,8 +492,8 @@ class Prefs {
   /** Show the pair once both values are on disk. */
   setCodeTheme(themeId: string, appearance: "light" | "dark"): Promise<boolean> {
     if (this.#queuedCodeTheme) this.#queuedCodeTheme.replaced = true;
-    const queued = { themeId, appearance, replaced: false };
-    this.#queuedCodeTheme = queued;
+    const queued: CodeThemeSelection = { themeId, appearance, replaced: false, keepAppearance: false };
+    this.#queuedCodeTheme = this.#themeSelection = queued;
     this.#batchSaves++;
     return this.#saves.after([themeKey, appearanceKey], async () => {
       try {
@@ -478,7 +503,12 @@ class Prefs {
         if (this.failure?.key === themeKey || this.failure?.key === appearanceKey) this.failure = null;
         return true;
       } catch (err) {
-        this.failure = { key: themeKey, error: String(err), retry: () => this.setCodeTheme(themeId, appearance) };
+        if (this.#themeSelection !== queued) return true;
+        this.failure = {
+          key: themeKey,
+          error: String(err),
+          retry: () => queued.keepAppearance ? this.set(themeKey, themeId) : this.setCodeTheme(themeId, appearance),
+        };
         return false;
       } finally {
         if (this.#queuedCodeTheme === queued) this.#queuedCodeTheme = undefined;
@@ -528,7 +558,11 @@ class Prefs {
       if (this.failure?.key === keys[0]) this.failure = null;
       return;
     }
-    if (keys.includes(themeKey) || keys.includes(appearanceKey)) this.#queuedCodeTheme = undefined;
+    if (keys.includes(themeKey) || keys.includes(appearanceKey)) {
+      if (this.#queuedCodeTheme) this.#queuedCodeTheme.replaced = true;
+      this.#queuedCodeTheme = undefined;
+      this.#themeSelection = undefined;
+    }
     const lanes: readonly string[] = keys.includes(TAB_TAG_STYLE_KEY)
       ? [...keys, ...REPOSITORY_TAB_TAGS.map(({ id }) => tabTagSaveKey(TAB_TAG_STYLE_KEY, id))]
       : keys;
@@ -551,7 +585,11 @@ class Prefs {
   /** null once saved; why not, when it failed and no newer save of the key replaced it; "" when one did. */
   #save(key: PrefKey, value: unknown, after?: Promise<boolean>): Promise<string | null> {
     // Keep a full pair on either side of an operation that replaces only part of it.
-    if (key === themeKey || key === appearanceKey) this.#queuedCodeTheme = undefined;
+    if (key === themeKey || key === appearanceKey) {
+      this.#queuedCodeTheme = undefined;
+      if (key === themeKey || value === "system") this.#themeSelection = undefined;
+      else if (this.#themeSelection) this.#themeSelection.keepAppearance = true;
+    }
     const slot = this.#slots.get(key)!;
     const stored = isDefault(key, value) ? null : value;
     if (!after) this.#putUnsaved(slot, stored);
@@ -630,7 +668,7 @@ export const diffSyntaxTheme = () => `${resolvedCodeTheme.id}/${resolvedLook}`;
 export const textContrastKey = "oxbow.theme.textContrast";
 export const textContrastSlider = createSettingSlider(
   "text-contrast-preview", TEXT_CONTRAST,
-  (value) => prefs.set(textContrastKey, value), () => prefs.reload(),
+  (value) => prefs.setSlider(textContrastKey, value), (revision) => prefs.reloadSlider(textContrastKey, revision),
 );
 export const windowPhoto = $state({ opacity: 0, hidden: false });
 export const textContrast = () => textContrastSlider.value ?? lookPref(textContrastKey);

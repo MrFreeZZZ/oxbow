@@ -21,6 +21,8 @@ pub struct Repo {
     pub(crate) untracked: crate::worktree::UntrackedCounts,
     pub(crate) pair_changes: crate::commit::PairChangesCache,
     pub(crate) unpushed: crate::history::UnpushedAnswers,
+    pub(crate) remote_tags: crate::tags::RemoteTagsCache,
+    pub(crate) conflict_chunks: crate::operation::ConflictChunksCache,
     /// Where git keeps its files (`git rev-parse --git-path`), asked once each: that never
     /// changes for a repository, and an Undo snapshot needs several.
     pub(crate) git_paths: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, PathBuf>>>,
@@ -158,6 +160,8 @@ impl Repo {
             untracked: Default::default(),
             pair_changes: Default::default(),
             unpushed: Default::default(),
+            remote_tags: Default::default(),
+            conflict_chunks: Default::default(),
             git_paths: Default::default(),
             undo_worktree_index: Default::default(),
             #[cfg(unix)]
@@ -178,6 +182,8 @@ impl Repo {
             fresh.unpushed = self.unpushed.clone();
             fresh.diff = self.diff;
             if fresh.shared.git_dir() == self.shared.git_dir() {
+                fresh.remote_tags = self.remote_tags.clone();
+                fresh.conflict_chunks = self.conflict_chunks.clone();
                 fresh.git_paths = self.git_paths.clone();
                 fresh.undo_worktree_index = self.undo_worktree_index.clone();
                 #[cfg(unix)]
@@ -230,13 +236,21 @@ impl Repo {
     /// All local branches, remote branches and tags. Symbolic refs like `origin/HEAD` are skipped.
     pub fn refs(&self) -> Result<Vec<RefInfo>> {
         let repo = self.local();
+        Self::read_refs(&repo, |_, _| {})
+    }
+
+    pub(crate) fn read_refs(
+        repo: &gix::Repository,
+        mut tag_object: impl FnMut(&str, gix::ObjectId),
+    ) -> Result<Vec<RefInfo>> {
         let platform = repo.references().map_err(Error::git)?;
         let mut out = Vec::new();
         for reference in platform.all().map_err(Error::git)? {
             let Ok(mut reference) = reference else { continue };
-            if matches!(reference.target(), gix::refs::TargetRef::Symbolic(_)) {
+            let gix::refs::TargetRef::Object(object) = reference.target() else {
                 continue;
-            }
+            };
+            let object = object.to_owned();
             let Some((category, short)) = reference.name().category_and_short_name() else {
                 continue;
             };
@@ -254,6 +268,9 @@ impl Repo {
                 .is_ok_and(|header| header.kind() == gix::object::Kind::Commit);
             if !is_commit {
                 continue;
+            }
+            if kind == RefKind::Tag {
+                tag_object(&name, object);
             }
             let remote = (kind == RefKind::Remote).then(|| name.split('/').next().unwrap_or_default().to_owned());
             out.push(RefInfo {

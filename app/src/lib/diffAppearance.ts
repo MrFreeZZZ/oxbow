@@ -178,6 +178,7 @@ export function diffAppearance(theme: ThemePair, look: Look, contrast: number, p
   }
 
   return {
+    themeKey: `${theme.id}/${look}`,
     surface(tone: DiffTone, changed = false, found = false, lit = false, solid = false, high = false) {
       const ink = { changed, found };
       const colors = surface(surfaceKey(tone, ink, lit, solid), tone, ink, lit, solid);

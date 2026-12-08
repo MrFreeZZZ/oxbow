@@ -802,7 +802,10 @@ impl Repo {
     fn read_history(&self, options: &HistoryOptions, cache: &mut HistoryCache, known: Option<&str>) -> Result<History> {
         let repo = self.local();
         let head = self.head()?;
-        let mut refs = self.refs()?;
+        let mut tag_objects = std::collections::BTreeMap::new();
+        let mut refs = Self::read_refs(&repo, |name, object| {
+            tag_objects.insert(name.to_owned(), object);
+        })?;
         // A deeper fetch moves where the history stops without moving any ref.
         let boundary = self.shallow_stamp();
         let state = self.state_print(&head, &refs, boundary);
@@ -838,7 +841,8 @@ impl Repo {
         for r in refs.iter_mut().filter(|r| r.kind == RefKind::Local) {
             r.tracking = upstreams.remove(&r.name);
         }
-        let remotes = self.remotes();
+        let targets = Self::read_fetch_targets(&repo, self.workdir(), None, true);
+        let remotes: Vec<_> = targets.iter().map(|target| target.name().to_owned()).collect();
         let stashes = self.stashes()?;
         let operation = self.operation().unwrap_or_else(|err| {
             note(ReadPart::Operation, err);
@@ -981,8 +985,12 @@ impl Repo {
         }
         let unchanged = quiet && taken == 4 && rows_before == Some(key);
         cache.asked = asked;
-        let default_remote = self.default_remote();
-        let (local_tags, tag_comparison) = self.compare_tags(&refs, default_remote.as_deref());
+        let default_remote = targets
+            .iter()
+            .find(|target| target.name() == "origin")
+            .or_else(|| targets.first());
+        let (local_tags, tag_comparison) = self.compare_tags(&tag_objects, default_remote);
+        let default_remote = default_remote.map(|target| target.name().to_owned());
         Ok(History {
             head,
             trunk: built.trunk.clone(),
@@ -998,7 +1006,7 @@ impl Repo {
             local_tags,
             tag_comparison,
             fetched: self.fetch_times_of(&remotes, &refs),
-            fetch_targets: self.fetch_target_ids(),
+            fetch_targets: targets.iter().map(crate::remote::FetchTarget::pause_id).collect(),
             refs,
             tracking,
             default_remote,

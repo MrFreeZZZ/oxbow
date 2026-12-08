@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { EditorState, StateEffect } from "@codemirror/state";
+import { Decoration, EditorView } from "@codemirror/view";
+import ts from "typescript";
 import { test } from "node:test";
-import { MAX_CODE_BYTES, MAX_CODE_LINES, shellSyntaxPath, syntaxLanguage, SYNTAX_BLOCK_LINES, type SyntaxBlock } from "../src/lib/browseCodeSyntax.ts";
-import { indexedSyntaxText, indexedSyntaxLines, lineSyntaxRanges, readSyntaxLines, syntaxViewport } from "../src/lib/syntaxViewport.ts";
+import { firstSyntaxRange, syntaxRoles, MAX_CODE_BYTES, MAX_CODE_LINES, shellSyntaxPath, syntaxLanguage, SYNTAX_BLOCK_LINES, type SyntaxBlock } from "../src/lib/browseCodeSyntax.ts";
+import { indexedSyntaxText, indexedSyntaxLines, lineSyntaxRanges, readSyntaxLines, syntaxBlockOf, syntaxViewport } from "../src/lib/syntaxViewport.ts";
 
 test("configuration files and the actual command shell select their own grammar", () => {
   assert.equal(syntaxLanguage("nested/.gitignore"), undefined);
@@ -92,16 +96,22 @@ test("viewport reads are bounded, resume after a budget, and ignore abandoned re
   const job = await call(0);
   assert.equal(job.options.fromBlock, target);
   assert.equal(job.text, String((target + 1) * SYNTAX_BLOCK_LINES));
+  job.options.onGeneration?.(1);
   job.accept(block(target - 1));
   job.finish(false);
   const resumed = await call(1);
   assert.equal(resumed.options.resume, job.options.resume);
-  resumed.accept(block(target));
-  resumed.finish(true);
+  resumed.options.onGeneration?.(2);
+  resumed.accept(block(target - 2));
+  resumed.finish(false);
+  const restarted = await call(2);
+  restarted.options.onGeneration?.(2);
+  restarted.accept(block(target));
+  restarted.finish(true);
   assert.ok(first.ranges(target));
 
   first.show([target + 1]);
-  const stale = await call(2);
+  const stale = await call(3);
   const inherit = first.checkpoint(target);
   first.dispose();
   stale.accept(block(target + 1));
@@ -111,7 +121,7 @@ test("viewport reads are bounded, resume after a budget, and ignore abandoned re
 
   const edited = syntaxViewport("file.ts", source, () => {}, { read, inherit });
   edited.show([target]);
-  const current = await call(3);
+  const current = await call(4);
   assert.notEqual(current.options.resume, job.options.resume);
   assert.deepEqual(current.options.inherit, { id: job.options.resume, through: target });
   current.accept(block(target));
@@ -121,8 +131,8 @@ test("viewport reads are bounded, resume after a budget, and ignore abandoned re
 });
 
 test("scrolling through distant blocks evicts the old token buffers", async () => {
-  let loaded = () => {};
-  const view = syntaxViewport("file.ts", { lines: 50_000, prefix: String }, () => loaded(), {
+  let loaded = (_block: number) => {};
+  const view = syntaxViewport("file.ts", { lines: 50_000, prefix: String }, (block) => loaded(block), {
     read: (_path, _text, accept, options) => {
       accept({ id: 0, block: options.fromBlock!, ranges: Uint32Array.of(0, 4, 0) });
       return Promise.resolve(true);
@@ -130,7 +140,7 @@ test("scrolling through distant blocks evicts the old token buffers", async () =
   });
   for (let block = 0; block < 40; block++) {
     await new Promise<void>((ready) => {
-      loaded = ready;
+      loaded = (colored) => { if (colored === block) ready(); };
       view.show([block]);
     });
   }
@@ -159,4 +169,69 @@ test("the replacement viewport settles after every requested block has an outcom
   assert.deepEqual(viewport.ranges(3), new Uint32Array());
   assert.equal(repaints, 2);
   viewport.dispose();
+});
+
+test("the editor plugin requests visible ranges across a fold and inherits only unchanged text after edits", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls: Parameters<NonNullable<NonNullable<Parameters<typeof syntaxViewport>[3]>["read"]>>[3][] = [];
+  const viewport: typeof syntaxViewport = (path, source, changed, options) => syntaxViewport(path, source, changed, {
+    ...options,
+    async read(_path, _text, accept, options) {
+      calls.push(options);
+      accept({ id: 1, block: options.fromBlock!, ranges: new Uint32Array() });
+      return true;
+    },
+  });
+  const source = readFileSync(new URL("../src/lib/codeEditorTheme.ts", import.meta.url), "utf8")
+    .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
+  const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+  const frames = new Map<number, () => void>();
+  let frame = 0;
+  const create = Function("StateEffect", "Decoration", "EditorView", "ViewPlugin", "syntaxLanguage", "syntaxRoles",
+    "MAX_CODE_BYTES", "MAX_CODE_LINES", "firstSyntaxRange", "syntaxViewport", "syntaxBlockOf", "requestAnimationFrame",
+    "cancelAnimationFrame", `${js}; return codeEditorSyntax;`)(
+    StateEffect, Decoration, EditorView, { fromClass: (cls: unknown) => cls }, syntaxLanguage, syntaxRoles,
+    MAX_CODE_BYTES, MAX_CODE_LINES, firstSyntaxRange, viewport, syntaxBlockOf,
+    (callback: () => void) => { frames.set(++frame, callback); return frame; },
+    (id: number) => frames.delete(id),
+  );
+  const target = 6 * SYNTAX_BLOCK_LINES;
+  const state = EditorState.create({ doc: "let x\n".repeat(target + 10) });
+  const view = { state, visibleRanges: [{ from: 0, to: 5 }, { from: target * 6, to: target * 6 + 5 }] };
+  const plugin = new (create("file.ts"))(view);
+  try {
+    t.mock.timers.tick(0);
+    await Promise.resolve();
+    t.mock.timers.tick(0);
+    await Promise.resolve();
+    assert.deepEqual(calls.map(({ fromBlock }) => fromBlock), [0, 6]);
+    assert.equal(frames.size, 1, "two asynchronous blocks share one repaint");
+
+    const edit = state.update({ changes: { from: target * 6, to: target * 6 + 3, insert: "var" } });
+    view.state = edit.state;
+    plugin.update({ docChanged: true, startState: state, changes: edit.changes, view });
+    t.mock.timers.tick(140);
+    await Promise.resolve();
+    assert.deepEqual(calls[2].inherit, { id: calls[0].resume, through: 6 });
+  } finally { plugin.destroy(); }
+  assert.equal(frames.size, 0);
+});
+
+test("repeated worker failures stop retrying an unchanged viewport", async () => {
+  let calls = 0;
+  let settled = () => {};
+  const finished = new Promise<void>(resolve => { settled = resolve; });
+  const reader = syntaxViewport("file.ts", { lines: 4, prefix: String }, () => {}, {
+    async read(_path, _text, _accept, { onGeneration }) {
+      onGeneration?.(++calls);
+      return false;
+    },
+    onSettled: settled,
+  });
+  reader.show([0]);
+  try {
+    await finished;
+    assert.equal(calls, 2);
+    assert.deepEqual(reader.ranges(0), new Uint32Array());
+  } finally { reader.dispose(); }
 });

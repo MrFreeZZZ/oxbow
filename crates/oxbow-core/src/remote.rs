@@ -36,10 +36,11 @@ impl FetchTarget {
     }
 
     pub(crate) fn tag_target(&self, workdir: &Path) -> Option<String> {
-        let address = self.url.as_ref()?.to_bstring();
+        let url = self.url.as_ref()?;
+        let address = url.to_bstring();
         let mut hash = gix::hash::hasher(gix::hash::Kind::Sha1);
         hash.update(address.as_ref());
-        if self.local_path.is_some() && self.url.as_ref().is_some_and(|url| !url.path.starts_with(b"/")) {
+        if self.local_path.is_some() && gix::path::from_bstr(url.path.as_bstr()).is_ok_and(|path| !path.is_absolute()) {
             hash.update(workdir.as_os_str().as_encoded_bytes());
         }
         Some(hash.try_finalize().expect("SHA-1 is available").to_string())
@@ -129,6 +130,25 @@ pub fn successful_fetch_targets<'a>(targets: &'a [FetchTarget], error: Option<&E
 }
 
 impl Repo {
+    pub(crate) fn repo_index_lock<'a>(&self, error: &'a Error) -> Option<&'a str> {
+        let lock = index_lock_path(error)?;
+        let expected = self.git_path("index").ok()?.with_added_extension("lock");
+        let reported = self.workdir().join(lock);
+        let same = reported == expected
+            || reported.file_name() == expected.file_name()
+                && reported
+                    .parent()
+                    .zip(expected.parent())
+                    .is_some_and(|(reported, expected)| {
+                        reported
+                            .canonicalize()
+                            .ok()
+                            .zip(expected.canonicalize().ok())
+                            .is_some_and(|(reported, expected)| reported == expected)
+                    });
+        same.then_some(lock)
+    }
+
     /// Resolve the timer's targets and command from this snapshot of the repository config.
     pub fn auto_fetch(&self) -> Option<AutoFetchPlan> {
         self.auto_fetch_matching(|_| true)
@@ -171,20 +191,30 @@ impl Repo {
         self.fetch_targets_for(remote, false)
     }
 
+    pub fn all_fetch_targets(&self) -> Vec<FetchTarget> {
+        self.fetch_targets_for(None, true)
+    }
+
     /// Settings changes can retire a pause even if nothing is fetched.
     pub fn fetch_target_ids(&self) -> Vec<String> {
-        self.fetch_targets_for(None, true)
-            .iter()
-            .map(FetchTarget::pause_id)
-            .collect()
+        self.all_fetch_targets().iter().map(FetchTarget::pause_id).collect()
     }
 
     fn fetch_targets_for(&self, remote: Option<&str>, include_skipped: bool) -> Vec<FetchTarget> {
         let repo = self.local();
+        Self::read_fetch_targets(&repo, self.workdir(), remote, include_skipped)
+    }
+
+    pub(crate) fn read_fetch_targets(
+        repo: &gix::Repository,
+        workdir: &Path,
+        remote: Option<&str>,
+        include_skipped: bool,
+    ) -> Vec<FetchTarget> {
         let config = repo.config_snapshot();
         let names = match remote {
             Some(name) => vec![name.to_owned()],
-            None => self.remotes(),
+            None => repo.remote_names().iter().map(|name| name.to_string()).collect(),
         };
         names
             .into_iter()
@@ -223,7 +253,7 @@ impl Repo {
                     .filter(|url| url.scheme == gix::url::Scheme::File && url.host.is_none())
                     .and_then(|url| gix::path::from_bstr(url.path.as_bstr()).ok())
                     .map(|path| {
-                        let path = self.workdir().join(path);
+                        let path = workdir.join(path);
                         path.canonicalize().unwrap_or(path)
                     });
                 let refspecs = found
@@ -373,6 +403,10 @@ impl Repo {
         );
         let pre_push = pushing && self.has_pre_push_hook();
         let mut kind = classify_failure(error, pre_push);
+        let index_lock = self.repo_index_lock(error);
+        if kind == FailureKind::IndexLock && index_lock.is_none() {
+            kind = FailureKind::Other;
+        }
         // git's words depend on its language; files left in conflict don't.
         if kind == FailureKind::Other && self.conflicted_paths().is_ok_and(|p| !p.is_empty()) {
             kind = FailureKind::Conflict;
@@ -421,7 +455,7 @@ impl Repo {
             },
             tracking: None,
             console: None,
-            index_lock: index_lock_path(error).map(|path| Box::new(crate::console::mask(path))),
+            index_lock: index_lock.map(|path| Box::new(crate::console::mask(path))),
         };
         if kind == FailureKind::Auth
             && let Some(remote) = self.remote_of(action)
@@ -1046,12 +1080,26 @@ pub(crate) fn fetch_head_diagnostics(git_dir: &Path) -> String {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let Ok(mut file) = options.open(path) else {
         return "unreadable".into();
     };
     let Ok(meta) = file.metadata() else {
         return "unreadable".into();
     };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return "unreadable".into();
+        }
+    }
     if !meta.is_file() {
         return "unreadable".into();
     }

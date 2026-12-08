@@ -6,7 +6,8 @@ export { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES } from "./browseCodeSyntax
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 export type CodeSide = "left" | "right";
-export type CodeLimits = Record<CodeSide, number>;
+type LineRange = [first: number, last: number];
+export type CodeLimits = Partial<Record<CodeSide, LineRange>>;
 export type CodeRanges = (line: DiffLine, side: CodeSide, text: string) => readonly CodeRange[];
 type CodeText = { start: number; text: string };
 export type CodeRun = NonNullable<ReturnType<typeof codeRun>>;
@@ -58,12 +59,21 @@ export function blobSyntaxKey(diff: FileDiff, side: CodeSide): string | undefine
   if (source?.kind === "blob") return `${codePath(diff, side)}\0${source.id}`;
 }
 
+export function includeCodeLine(limits: CodeLimits, side: CodeSide, line: number | null) {
+  if (line === null) return;
+  const range = limits[side];
+  if (range) {
+    range[0] = Math.min(range[0], line);
+    range[1] = Math.max(range[1], line);
+  } else limits[side] = [line, line];
+}
+
 export function codeLimits(lines: readonly DiffLine[], split: boolean, start = 0, end = lines.length): CodeLimits {
-  const limits = { left: 0, right: 0 };
+  const limits: CodeLimits = {};
   for (let index = start; index < end; index++) {
     const line = lines[index];
-    if (split || line.kind === "removed") limits.left = Math.max(limits.left, line.oldLine ?? 0);
-    limits.right = Math.max(limits.right, line.newLine ?? 0);
+    if (split || line.kind === "removed") includeCodeLine(limits, "left", line.oldLine);
+    includeCodeLine(limits, "right", line.newLine);
   }
   return limits;
 }
@@ -121,7 +131,8 @@ export function codeRun({ start, text }: CodeText, slot = plainSyntaxSlot) {
   const blocks = Array.from({ length: Math.ceil(hashes.length / SYNTAX_BLOCK_LINES) }, () => slot<DiffCodeBlock>());
   return {
     start, offsets: Uint32Array.from(offsets), hashes: Uint32Array.from(hashes), blocks, id: nextSyntaxRun(), textLength: text.length,
-    bytes: (offsets.length + hashes.length) * 4 + blocks.length * 128, ready: 0,
+    bytes: (offsets.length + hashes.length) * 4 + blocks.length * 128,
+    retry: undefined as { first: number; block: number; generation?: number } | undefined,
   };
 }
 

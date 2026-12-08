@@ -262,7 +262,7 @@ fn a_file_name_with_pattern_characters_means_just_that_file() {
     let stage = Action::Stage { paths: only.clone() };
     let command = repo.plan(&stage).unwrap().commands.remove(0);
     if let Some(input) = &command.input {
-        assert_eq!(input, ":(literal)a*.txt\0");
+        assert_eq!(input.as_str(), ":(literal)a*.txt\0");
         assert_eq!(command.display(), "git add --pathspec-from-file=- --pathspec-file-nul");
     } else {
         assert_eq!(command.display(), "git add -- ':(literal)a*.txt'");

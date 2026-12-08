@@ -98,9 +98,9 @@ test("source indexing bounds allocations and patch gaps preserve the first suppo
   assert.equal(decodeCode(new Uint8Array(MAX_CODE_BYTES + 1)), "");
   assert.equal(decodeCode(new TextEncoder().encode("a\r\nπ\r")), "a\nπ");
   const ctx = line("context", 100, 103, "old");
-  assert.deepEqual(codeLimits([ctx], false), { left: 0, right: 103 });
-  assert.deepEqual(codeLimits([ctx], true), { left: 100, right: 103 });
-  assert.deepEqual(codeLimits([ctx, line("removed", 104, null, "removed")], false, 1, 2), { left: 104, right: 0 });
+  assert.deepEqual(codeLimits([ctx], false), { right: [103, 103] });
+  assert.deepEqual(codeLimits([ctx], true), { left: [100, 100], right: [103, 103] });
+  assert.deepEqual(codeLimits([ctx, line("removed", 104, null, "removed")], false, 1, 2), { left: [104, 104] });
   const sparse = {
     ...diff,
     hunks: Array.from({ length: 270 }, (_, i) => hunk(line("added", null, 2 * i + 1, "let a = 1"))),

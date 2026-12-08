@@ -1,7 +1,6 @@
 import { onMount } from "svelte";
 import { syntaxRoles, type SyntaxRole } from "./browseCodeSyntax.ts";
 import { diffToneIndex, PLAIN, type DiffTone, type diffAppearance } from "./diffAppearance.ts";
-import { syntaxThemeKey } from "./diffSyntaxThemes.ts";
 
 type Appearance = ReturnType<typeof diffAppearance>;
 type Ink = { role?: SyntaxRole | null; style?: number; changed?: boolean; found?: boolean };
@@ -17,26 +16,34 @@ const fontClasses = Array.from({ length: 16 }, (_, flags) =>
 export const diffInkRow = (tone: DiffTone, lit = false, faded = false) =>
   `diff-row-${tone}${lit ? "-lit" : ""}${faded ? "-faded" : ""}`;
 
-export function diffInkTable(scope: string) {
+export function diffInkTable(scope: string, added?: () => void) {
   const tokens = new Map<number, Token>();
-  let theme: string | undefined;
-  let revision = 0;
+  const pending = new Set<number>();
+  const rule = (id: number, { tone, ink, lit, faded }: Token, colors: Appearance, solid: boolean) =>
+    `.${scope} .diff-token-${id}{color:${colors.color(tone, ink, lit, solid, false, faded)}}`;
   return {
-    useTheme(value: string) {
-      const key = syntaxThemeKey(value);
-      if (key === theme) return;
-      theme = key;
-      tokens.clear();
-      revision++;
+    get size() { return tokens.size; },
+    prune(mounted: ReadonlySet<number>) {
+      const before = tokens.size;
+      for (const id of tokens.keys()) {
+        if (mounted.has(id)) continue;
+        pending.delete(id);
+        tokens.delete(id);
+      }
+      return before !== tokens.size;
     },
-    get revision() { return revision; },
+    append(colors: Appearance, solid: boolean, add: (rule: string) => void) {
+      for (const id of pending) add(rule(id, tokens.get(id)!, colors, solid));
+      pending.clear();
+    },
     token(tone: DiffTone, { role, style, changed, found }: Ink, lit = false, faded = false) {
       const flags = (style ?? 0) & 15;
       const code = style === undefined ? (role ? syntaxRoles.indexOf(role) + 1 : 0) : style & ~15;
       const key = (code * 8 + diffToneIndex[tone]) * 16 + (lit ? 8 : 0) + (faded ? 4 : 0) + (changed ? 2 : 0) + (found ? 1 : 0);
       if (!tokens.has(key)) {
         tokens.set(key, { tone, ink: { role, style: style === undefined ? undefined : code, changed, found }, lit, faded });
-        revision++;
+        pending.add(key);
+        added?.();
       }
       return `diff-token-${key}${role ? ` syn-${role}` : ""}${fontClasses[flags]}`;
     },
@@ -48,9 +55,8 @@ export function diffInkTable(scope: string) {
           ? `;--whole-diff-layer:linear-gradient(var(${layer}),var(${layer}));--diff-found-bg:transparent` : "";
         css += `.${scope} .${diffInkRow(tone, lit, faded)}{--line-ink:${colors.color(tone, PLAIN, lit, solid, false, faded)};--line-no:${colors.number(tone, lit, solid, faded)}${background}}`;
       }
-      for (const [id, { tone, ink, lit, faded }] of tokens) {
-        css += `.${scope} .diff-token-${id}{color:${colors.color(tone, ink, lit, solid, false, faded)}}`;
-      }
+      for (const [id, token] of tokens) css += rule(id, token, colors, solid);
+      pending.clear();
       return css;
     },
   };
@@ -88,26 +94,44 @@ function measureDiffBands() {
   return () => observer.disconnect();
 }
 
-export function diffInk(appearance: () => Appearance, theme: () => string, solid = () => true) {
+export function diffInk(appearance: () => Appearance, solid = () => true, active = () => true) {
   const scope = `diff-paint-${++lastScope}`;
-  const table = diffInkTable(scope);
+  const table = diffInkTable(scope, schedule);
+  const sweepInterval = 1024;
   let sheet: HTMLStyleElement | undefined;
   let pending = false;
-  let paintedRevision = -1;
+  let sweepAt = sweepInterval;
   let paintedAppearance: Appearance | undefined;
   let paintedSolid = false;
 
+  function pruneRules() {
+    // Drop offscreen rules while preserving every class still used by mounted rows.
+    const mounted = new Set<number>();
+    for (const root of document.getElementsByClassName(scope)) {
+      for (const element of root.querySelectorAll('[class*="diff-token-"]')) {
+        for (const name of element.classList) {
+          if (name.startsWith("diff-token-")) mounted.add(Number(name.slice("diff-token-".length)));
+        }
+      }
+    }
+    const removed = table.prune(mounted);
+    sweepAt = table.size + sweepInterval;
+    return removed;
+  }
+
   function refresh() {
     pending = false;
-    if (!sheet) return;
+    if (!sheet || !active()) return;
     const colors = appearance();
     const opaque = solid();
-    table.useTheme(theme());
-    if (table.revision === paintedRevision && colors === paintedAppearance && opaque === paintedSolid) return;
-    sheet.textContent = table.css(colors, opaque);
-    paintedRevision = table.revision;
-    paintedAppearance = colors;
-    paintedSolid = opaque;
+    const css = sheet.sheet;
+    const themeChanged = paintedAppearance && paintedAppearance.themeKey !== colors.themeKey;
+    const removed = (themeChanged || table.size >= sweepAt) && pruneRules();
+    if (removed || colors !== paintedAppearance || opaque !== paintedSolid || !css) {
+      sheet.textContent = table.css(colors, opaque);
+      paintedAppearance = colors;
+      paintedSolid = opaque;
+    } else table.append(colors, opaque, rule => css.insertRule(rule, css.cssRules.length));
   }
 
   function schedule() {
@@ -131,20 +155,11 @@ export function diffInk(appearance: () => Appearance, theme: () => string, solid
   });
 
   $effect(() => {
+    if (!active()) return;
     appearance();
     solid();
-    theme();
     schedule();
   });
 
-  return {
-    scope,
-    token(tone: DiffTone, ink: Ink, lit = false, faded = false) {
-      const revision = table.revision;
-      table.useTheme(theme());
-      const name = table.token(tone, ink, lit, faded);
-      if (revision !== table.revision) schedule();
-      return name;
-    },
-  };
+  return { scope, token: table.token };
 }

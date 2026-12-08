@@ -64,6 +64,7 @@ test("Blame reads only drawn blocks and retries a distant block after a budget e
   const pending = await step(4);
   syntax.dispose();
   assert.equal(pending.options.signal.aborted, true);
+  assert.deepEqual(syntax.ranges(1, source.lines[0].text.length), []);
   pending.emit({ id: 4, block: 1, ranges: Uint32Array.of(0, 3, role) });
   pending.finish(false);
   assert.deepEqual(notified, [0, target]);
@@ -116,5 +117,34 @@ test("Blame ranges stop at the line limit inside the last syntax block", (t) => 
   assert.deepEqual(syntax.ranges(MAX_CODE_LINES, 1), [{ from: 0, to: 1, role: "kw" }]);
   assert.equal(syntax.ranges(MAX_CODE_LINES + 1, 1), EMPTY_RANGES);
   assert.equal(syntax.ranges(MAX_CODE_LINES + 2, 1), EMPTY_RANGES);
+  syntax.dispose();
+});
+
+test("Blame evicts unused blocks after 32 and retains a block that remains drawn", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const source: Blame = {
+    rev: "HEAD", path: "example.ts", command: "", cut: false, commits: [], ignoreRevs: null,
+    lines: Array(34 * SYNTAX_BLOCK_LINES).fill({ text: "let", commit: 0 }),
+  };
+  const syntax = blameHighlight(source, () => {}, {
+    async read(_path, _text, emit, { fromBlock = 0 }) {
+      const offset = fromBlock * SYNTAX_BLOCK_LINES * 4;
+      emit({ id: 1, block: fromBlock, ranges: Uint32Array.of(offset, offset + 3, 0) });
+      return true;
+    },
+  });
+  syntax.enable();
+  const leavePinned = syntax.draw(SYNTAX_BLOCK_LINES + 1, 1)();
+  for (let block = 0; block < 34; block++) {
+    const line = block * SYNTAX_BLOCK_LINES + 1;
+    const leave = syntax.draw(line, 1)();
+    t.mock.timers.tick(0);
+    await Promise.resolve();
+    assert.equal(syntax.ranges(line, 3).length, 1);
+    leave();
+  }
+  assert.equal(syntax.ranges(1, 3).length, 0);
+  assert.equal(syntax.ranges(SYNTAX_BLOCK_LINES + 1, 3).length, 1);
+  leavePinned();
   syntax.dispose();
 });

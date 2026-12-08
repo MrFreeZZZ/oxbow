@@ -33,14 +33,14 @@
   import type { Snippet } from "svelte";
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
   import { lane, plate, splitPath } from "./format";
-  import { diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { prefs } from "./prefs.svelte";
   import { diffColors } from "./diffColors.svelte";
   import { diffInk, diffInkRow } from "./diffInk.svelte";
   import { wholeDiffTone, type DiffTone } from "./diffAppearance";
   import { stopped } from "./api";
   import { occurrences, paintWithSyntax, wordRuns, type Piece as SyntaxPiece } from "./syntax";
   import { diffHighlight } from "./diffHighlight.svelte";
-  import { codeLimits, type CodeRanges, type CodeSide } from "./diffSyntax";
+  import { codeLimits, includeCodeLine, type CodeLimits, type CodeRanges, type CodeSide } from "./diffSyntax";
   import Lazy, { BLOCK, type FindHits } from "./Lazy.svelte";
   import { flushSync, onDestroy, untrack } from "svelte";
   import { foldReason, startsFolded } from "./diffFold";
@@ -80,11 +80,11 @@
   function syntaxForBlock(diff: FileDiff, hunk: Hunk, start: number, end: number, rows?: Row[]) {
     return () => {
       if (!rows) return syntax.need(diff, false, codeLimits(hunk.lines, false, start, end));
-      const limits = { left: 0, right: 0 };
+      const limits: CodeLimits = {};
       for (let at = start; at < end; at++) {
         const { left, right } = rows[at];
-        if (left !== null) limits.left = Math.max(limits.left, hunk.lines[left].oldLine ?? 0);
-        if (right !== null) limits.right = Math.max(limits.right, hunk.lines[right].newLine ?? 0);
+        if (left !== null) includeCodeLine(limits, "left", hunk.lines[left].oldLine);
+        if (right !== null) includeCodeLine(limits, "right", hunk.lines[right].newLine);
       }
       return syntax.need(diff, true, limits);
     };
@@ -348,7 +348,7 @@
     menuPath?: string | null;
   } = $props();
 
-  const inkTable = diffInk(diffColors, diffSyntaxTheme, () => solid);
+  const inkTable = diffInk(diffColors, () => solid, scope.isActive);
 
   /** Diffs loaded in full with Show Diff Anyway, by the very diff they stand in for: a diff
    *  loaded again (the file changed, the other side) is a new one and shows as it is. */
@@ -943,12 +943,12 @@
 {/snippet}
 
 <!-- One side of a Side by Side row: the old line on the left, the new one on the right. -->
-{#snippet half(rangesFor: CodeRanges, diff: FileDiff, hunk: Hunk, h: number | string, rows: Row[], r: number, side: CodeSide, picking: boolean, picked: number[], whole: ReadonlySet<DiffLine> | undefined)}
+{#snippet half(rangesFor: CodeRanges, diff: FileDiff, hunk: Hunk, h: number | string, rows: Row[], r: number, side: CodeSide, picking: boolean, picked: ReadonlySet<number>, whole: ReadonlySet<DiffLine> | undefined)}
   {@const at = side === "left" ? rows[r].left : rows[r].right}
   {@const line = at === null ? null : hunk.lines[at]}
   {@const tone = line ? wholeDiffTone(line.kind, whole?.has(line) ?? false) : "context"}
-  {@const on = at !== null && picked.includes(at)}
-  {@const faded = picked.length > 0 && !!line && line.kind !== "context" && !on}
+  {@const on = at !== null && picked.has(at)}
+  {@const faded = picked.size > 0 && !!line && line.kind !== "context" && !on}
   {@const lit = !!line && !!notes?.lit(diff, line)}
   <div
     class="half {line ? `${line.kind} ${diffInkRow(tone, lit, faded)}` : 'empty'}"
@@ -974,6 +974,7 @@
 <!-- Diff reads replace the line objects. Keep each block's height while its line count is stable. -->
 {#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, picking: boolean, picked: number[])}
   {@const rangesFor = syntax.rangesFor(diff)}
+  {@const pickedLines = new Set(picked)}
   {@const whole = wordHighlight ? wholeDiffLines(hunk.lines) : undefined}
   {#if split}
     {@const rows = rowsOf(hunk, count)}
@@ -989,8 +990,8 @@
       >
         {#each rows.slice(start, end) as _, j (j)}
           <div class="row">
-            {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, picked, whole)}
-            {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, picked, whole)}
+            {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, pickedLines, whole)}
+            {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, pickedLines, whole)}
           </div>
           {#if notes}
             {@const row = rows[start + j]}
@@ -1007,8 +1008,8 @@
       <Lazy lines={end - start} name={blockKey(diff, h, start)} force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)} marks={lineMarks(hunk, start, end)} {onDraw}>
         {#each hunk.lines.slice(start, end) as line, j (j)}
           {@const i = start + j}
-          {@const on = picked.includes(i)}
-          {@const faded = picked.length > 0 && line.kind !== "context" && !on}
+          {@const on = pickedLines.has(i)}
+          {@const faded = pickedLines.size > 0 && line.kind !== "context" && !on}
           {@const lit = !!notes?.lit(diff, line)}
           {@const tone = wholeDiffTone(line.kind, whole?.has(line) ?? false)}
           <div

@@ -84,6 +84,24 @@ pub fn command_shell() -> String {
     }
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn checks_fall_back_to_sh_for_an_unusable_shell() {
+    const CHILD: &str = "OXBOW_TEST_CHECK_SHELL";
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(command_shell(), "/bin/sh");
+        return;
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "checks::checks_fall_back_to_sh_for_an_unusable_shell"])
+        .env(CHILD, "1")
+        .env("SHELL", "relative-shell")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}
+
 /// Run in the login shell so tools on its PATH are available when the app started from the Dock.
 pub(crate) fn shell_command(command: &str) -> GitCommand {
     let args = if cfg!(windows) {

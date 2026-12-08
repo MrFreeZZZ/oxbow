@@ -3,6 +3,7 @@
   // version's change on the left, the new one's on the right. A line's tint is what the commit
   // does to it, as in any diff; the Steel bar marks the lines the two versions don't share.
 
+  import { untrack } from "svelte";
   import { EMPTY_RANGES, syntaxLanguage } from "./browseCodeSyntax";
   import { interRows, sameFiles, seriesSyntaxPaths, wordDiff, type WordPiece } from "./series";
   import { seriesHighlight } from "./seriesHighlight";
@@ -20,7 +21,6 @@
   import type { InterLine, InterSection } from "./types";
 
   const scope = useRepoScope();
-  const inkTable = diffInk(diffColors, diffSyntaxTheme);
   const selectedTheme = $derived(syntaxThemeKey(diffSyntaxTheme()));
   const wordHighlight = $derived(prefs.get("oxbow.diff.wordHighlight"));
   type SeriesRanges = ReturnType<typeof seriesHighlight>["ranges"];
@@ -36,6 +36,7 @@
     after: string;
   } = $props();
 
+  const inkTable = diffInk(diffColors, undefined, scope.isActive);
   const hasSyntax = ({ parent, result }: ReturnType<typeof seriesSyntaxPaths>["old"]) =>
     !!(syntaxLanguage(parent) || syntaxLanguage(result));
   const shown = $derived(sections.filter((s) => s.changed || s.kind === "message").map((section) => {
@@ -46,7 +47,10 @@
       old: wholeChangeLines(section.lines.filter(line => line.outer !== "new"), line => line.inner),
       new: wholeChangeLines(section.lines.filter(line => line.outer !== "old"), line => line.inner),
     } : undefined;
-    return { section, paths, whole, old, new: next, theme: selectedTheme, syntax: old || next ? reactiveSlot<SeriesRanges>() : undefined };
+    return {
+      section, paths, whole, old, new: next, rows: interRows(section.lines),
+      syntax: old || next ? reactiveSlot<{ theme: string | undefined; ranges: SeriesRanges }>() : undefined,
+    };
   }));
   const same = $derived(sameFiles(sections));
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
@@ -64,6 +68,7 @@
 
   type Card = typeof shown[number];
   const pending = new Set<Card>();
+  const nearby = new Set<Card>();
   let active: { card: Card; request: AbortController } | undefined;
 
   function startNext() {
@@ -73,27 +78,43 @@
     pending.delete(card);
     const request = new AbortController();
     active = { card, request };
-    const coloring = seriesHighlight(card.section.lines, card.paths, reactiveSlot, { theme: card.theme });
-    card.syntax.value = coloring.ranges;
+    const theme = untrack(() => selectedTheme);
+    const coloring = seriesHighlight(card.section.lines, card.paths, reactiveSlot, { theme });
+    card.syntax.value = { theme, ranges: coloring.ranges };
     void coloring.load(request.signal).finally(() => {
       active = undefined;
       startNext();
     });
   }
 
+  let coloringTheme = untrack(() => selectedTheme);
+  $effect(() => {
+    if (selectedTheme === coloringTheme) return;
+    coloringTheme = selectedTheme;
+    untrack(() => {
+      active?.request.abort();
+      pending.clear();
+      for (const card of nearby) {
+        card.syntax!.value = undefined;
+        pending.add(card);
+      }
+      startNext();
+    });
+  });
+
   function watch(card: Card) {
     return (el: Element) => {
       if (!card.syntax || !scope.isActive()) return;
-      let isNear = false;
       const clear = () => {
+        nearby.delete(card);
         pending.delete(card);
         if (active?.card === card) active.request.abort();
         card.syntax!.value = undefined;
       };
       const stop = observeNear(el, scrollerOf(el), (near) => {
-        if (near === isNear) return;
-        isNear = near;
+        if (near === nearby.has(card)) return;
         if (near) {
+          nearby.add(card);
           pending.add(card);
           startNext();
         } else clear();
@@ -116,8 +137,9 @@
   {@const code = !!line && !prose && line.inner !== "hunk" && line.inner !== "text"}
   <div class="half {line ? `k-${line.inner}` : 'empty'} {code ? diffInkRow(tone) : ''}" class:differs={line && line.outer !== "both"} class:prose>
     {#if line}
-      {@const ranges = card.theme === selectedTheme && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
-        ? card.syntax?.value?.(line, side) ?? EMPTY_RANGES : EMPTY_RANGES}
+      {@const syntax = card.syntax?.value}
+      {@const ranges = syntax && syntax.theme === selectedTheme && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
+        ? syntax.ranges(line, side) : EMPTY_RANGES}
       <span class="text" class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, tone, prose)}</span>{:else}{@render ink(run.parts, tone, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), tone, prose)}{:else}{line.text || " "}{/if}</span>
     {/if}
   </div>
@@ -148,7 +170,7 @@
         {#if !s.changed}<span class="note">Same in both</span>{/if}
       </div>
       <div class="rows" class:code={!prose}>
-        {#each interRows(s.lines) as row, j (j)}
+        {#each card.rows as row, j (j)}
           {#if row.kind === "across"}
             <div class="across">{row.line.inner === "gap" ? "⋯" : `⋯ ${row.line.text}`}</div>
           {:else}

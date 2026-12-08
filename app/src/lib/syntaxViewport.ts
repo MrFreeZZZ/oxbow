@@ -1,4 +1,4 @@
-import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxLanguage, syntaxRanges, type CodeRange, type SyntaxCheckpoint } from "./browseCodeSyntax.ts";
+import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxLanguage, syntaxRanges, syntaxStalled, type CodeRange, type SyntaxCheckpoint } from "./browseCodeSyntax.ts";
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
 
 const CACHED_BLOCKS = 32;
@@ -107,7 +107,7 @@ export function readSyntaxLines(
 
 /** Multiple views can share one worker without keeping a file's offscreen token buffers. */
 export function syntaxViewport(
-  path: string, source: Source, changed: () => void,
+  path: string, source: Source, changed: (block: number) => void,
   { read = codeSyntaxWorker.read, delay = 0, inherit, onSettled }: {
     read?: typeof codeSyntaxWorker.read; delay?: number; inherit?: SyntaxCheckpoint; onSettled?: () => void;
   } = {},
@@ -115,7 +115,7 @@ export function syntaxViewport(
   const resume = nextSyntaxRun();
   const cached = new Map<number, Uint32Array>();
   const drawn = new Map<number, number>();
-  const progressByBlock = new Map<number, number>();
+  const progressByBlock = new Map<number, { block: number; generation?: number }>();
   const failed = new Set<number>();
   const limit = Math.ceil(source.lines / SYNTAX_BLOCK_LINES);
   let wanted = new Set<number>();
@@ -129,7 +129,10 @@ export function syntaxViewport(
   function prune() {
     for (const block of cached.keys()) {
       if (cached.size <= CACHED_BLOCKS) break;
-      if (!wanted.has(block)) cached.delete(block);
+      if (!wanted.has(block)) {
+        cached.delete(block);
+        changed(block);
+      }
     }
   }
 
@@ -157,8 +160,10 @@ export function syntaxViewport(
     const maxLine = Math.min(source.lines, (last + 1) * SYNTAX_BLOCK_LINES);
     const text = source.prefix(maxLine);
     if (!text || text.length > MAX_CODE_BYTES) {
-      for (let block = first; block <= last; block++) failed.add(block);
-      changed();
+      for (let block = first; block <= last; block++) {
+        failed.add(block);
+        changed(block);
+      }
       schedule();
       return;
     }
@@ -166,22 +171,26 @@ export function syntaxViewport(
     const { signal } = request;
     active = { first, last, request };
     let progress = -1;
+    let generation: number | undefined;
     const done = await read(path, text, ({ block, ranges }) => {
       if (signal.aborted) return;
       hasCheckpoint = true;
       progress = Math.max(progress, block);
       if (block < first || block > last) return;
       cached.set(block, ranges);
-      changed();
-    }, { signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume, inherit });
+      changed(block);
+    }, {
+      signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume, inherit,
+      onGeneration: (next) => { generation = next; },
+    });
     active = undefined;
     if (!signal.aborted && missing(first)) {
       const previous = progressByBlock.get(first);
-      if (done || (previous !== undefined && progress <= previous)) {
+      if (done || syntaxStalled(previous, progress, generation)) {
         failed.add(first);
-        changed();
+        changed(first);
       } else {
-        progressByBlock.set(first, progress);
+        progressByBlock.set(first, { block: progress, generation });
       }
     } else {
       progressByBlock.delete(first);

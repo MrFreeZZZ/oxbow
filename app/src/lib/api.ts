@@ -108,7 +108,7 @@ import type {
   TreeItem,
 } from "./types";
 import type { PullSetup } from "./remote";
-import type { ConsoleEntry, ConsoleReference, ConsoleRepos, ConsoleReveal } from "./console";
+import type { ConsoleEntry, ConsoleReference, ConsoleRepo, ConsoleRepos, ConsoleReveal } from "./console";
 
 /** What a read answers when a newer one in its lane, or `stopReads`, stopped it. */
 export const stopped = (err: unknown) => String(err) === "stopped";
@@ -396,7 +396,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   consoleRepos: () => invoke<ConsoleRepos>("console_repos"),
   /** The log of a repository (null: what ran outside any), oldest first. */
   consoleEntries: (path: string | null, log?: string) => invoke<ConsoleEntry[]>("console_entries", { path, log }),
-  consoleClear: (paths: (string | null)[]) => invoke<void>("console_clear", { paths }),
+  consoleClear: (targets: Pick<ConsoleRepo, "path" | "log">[]) => invoke<void>("console_clear", { targets }),
   /** Resolves to the number of the change, as `settings-changed` sends it. */
   setSetting: (key: string, value: unknown) => invoke<number>("set_setting", { key, value }),
   setCodeTheme: (themeId: string, appearance: "light" | "dark") =>

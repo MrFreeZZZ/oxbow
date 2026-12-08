@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::action::{Action, ActionEvent};
 use crate::cli::GitCommand;
 use crate::error::{Error, Result};
-use crate::repo::{RefInfo, RefKind, Repo};
+use crate::remote::FetchTarget;
+use crate::repo::Repo;
 
 const REMOTE_TAGS: &str = "OXBOW_REMOTE_TAGS";
 
@@ -99,7 +101,7 @@ pub struct TagComparison {
     pub unknown: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct RemoteTags {
     version: u8,
     remote: String,
@@ -109,6 +111,12 @@ struct RemoteTags {
     tags: BTreeMap<String, Option<String>>,
 }
 
+type TagCacheStamp = (SystemTime, u64);
+type CachedRemoteTags = (TagCacheStamp, Arc<RemoteTags>);
+
+#[derive(Clone, Default)]
+pub(crate) struct RemoteTagsCache(Arc<Mutex<Option<CachedRemoteTags>>>);
+
 impl Repo {
     fn tag_target(&self, remote: &str) -> Option<String> {
         self.fetch_targets(Some(remote)).first()?.tag_target(self.workdir())
@@ -117,21 +125,24 @@ impl Repo {
     /// Ask `remote` which tag objects it has. A failed refresh keeps the last comparison.
     pub fn refresh_remote_tags(&self, remote: &str) -> Result<bool> {
         let fresh = self.reopen()?;
-        let target = fresh.tag_target(remote);
-        let mut previous = fresh.saved_remote_tags(remote, target.as_deref());
+        let Some(target) = fresh.tag_target(remote) else {
+            return Ok(false);
+        };
+        let previous = fresh.saved_remote_tags(remote, Some(&target));
         let command = crate::ssh::noninteractive(GitCommand::new(["ls-remote", "--tags", "--refs", "--", remote]));
         let result = fresh.run(&command);
-        if fresh.reopen()?.tag_target(remote) != target || target.is_none() {
+        if fresh.reopen()?.tag_target(remote).as_ref() != Some(&target) {
             return Ok(false);
         }
         let out = match result {
             Ok(out) => out,
             Err(err) => {
-                if let Some(previous) = &mut previous
+                if let Some(previous) = previous.as_deref()
                     && !previous.stale
                 {
+                    let mut previous = previous.clone();
                     previous.stale = true;
-                    fresh.save_remote_tags(previous)?;
+                    fresh.save_remote_tags(&previous)?;
                 }
                 return Err(err);
             }
@@ -139,11 +150,11 @@ impl Repo {
         let tags = parse_ls_remote(&out.stdout);
         let changed = previous
             .as_ref()
-            .is_none_or(|old| old.target != target || old.stale || old.tags != tags);
+            .is_none_or(|old| old.target.as_ref() != Some(&target) || old.stale || old.tags != tags);
         fresh.save_remote_tags(&RemoteTags {
             version: 2,
             remote: remote.to_owned(),
-            target,
+            target: Some(target),
             checked_at: SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs()),
             stale: false,
             tags,
@@ -151,23 +162,29 @@ impl Repo {
         Ok(changed)
     }
 
-    fn saved_remote_tags(&self, remote: &str, target: Option<&str>) -> Option<RemoteTags> {
-        let text = std::fs::read_to_string(self.local().git_dir().join(REMOTE_TAGS)).ok()?;
-        if let Ok(cache) = serde_json::from_str::<RemoteTags>(&text) {
-            let legacy = cache.version == 1 && cache.target.is_none();
-            return (cache.remote == remote
-                && (legacy || (cache.version == 2 && target.is_some() && cache.target.as_deref() == target)))
-                .then_some(cache);
-        }
-        let mut lines = text.lines();
-        (lines.next()? == remote).then(|| RemoteTags {
-            version: 1,
-            remote: remote.to_owned(),
-            target: None,
-            checked_at: None,
-            stale: false,
-            tags: lines.map(|name| (name.to_owned(), None)).collect(),
-        })
+    fn saved_remote_tags(&self, remote: &str, target: Option<&str>) -> Option<Arc<RemoteTags>> {
+        let path = self.git_dir().join(REMOTE_TAGS);
+        let stamp = || {
+            let meta = path.metadata().ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        };
+        let mut cache = self.remote_tags.0.lock().expect("remote tags lock");
+        let before = stamp()?;
+        let saved = match cache.as_ref() {
+            Some((cached, saved)) if *cached == before => saved.clone(),
+            _ => {
+                let text = std::fs::read_to_string(&path).ok()?;
+                let saved = Arc::new(parse_remote_tags(&text)?);
+                if stamp() == Some(before) {
+                    *cache = Some((before, saved.clone()));
+                }
+                saved
+            }
+        };
+        let legacy = saved.version == 1 && saved.target.is_none();
+        (saved.remote == remote
+            && (legacy || (saved.version == 2 && target.is_some() && saved.target.as_deref() == target)))
+            .then_some(saved)
     }
 
     fn save_remote_tags(&self, tags: &RemoteTags) -> Result<()> {
@@ -177,6 +194,7 @@ impl Repo {
         serde_json::to_writer(&mut file, tags).map_err(Error::git)?;
         file.flush().map_err(Error::git)?;
         file.persist(dir.join(REMOTE_TAGS)).map_err(Error::git)?;
+        *self.remote_tags.0.lock().expect("remote tags lock") = None;
         Ok(())
     }
 
@@ -189,14 +207,18 @@ impl Repo {
         }
     }
 
-    pub(crate) fn compare_tags(&self, refs: &[RefInfo], remote: Option<&str>) -> (Vec<String>, Option<TagComparison>) {
+    pub(crate) fn compare_tags(
+        &self,
+        tag_objects: &BTreeMap<String, gix::ObjectId>,
+        remote: Option<&FetchTarget>,
+    ) -> (Vec<String>, Option<TagComparison>) {
         let Some(remote) = remote else {
             return (Vec::new(), None);
         };
-        let target = self.tag_target(remote);
-        let cache = self.saved_remote_tags(remote, target.as_deref());
+        let target = remote.tag_target(self.workdir());
+        let cache = self.saved_remote_tags(remote.name(), target.as_deref());
         let mut comparison = TagComparison {
-            remote: remote.to_owned(),
+            remote: remote.name().to_owned(),
             target,
             checked_at: cache.as_ref().and_then(|cache| cache.checked_at),
             stale: cache.as_ref().is_some_and(|cache| cache.stale),
@@ -204,25 +226,20 @@ impl Repo {
             unknown: Vec::new(),
         };
         let mut local = Vec::new();
-        for tag in refs.iter().filter(|reference| reference.kind == RefKind::Tag) {
-            let known = cache.as_ref().map(|cache| cache.tags.get(&tag.name));
+        for (name, object) in tag_objects {
+            let known = cache.as_ref().map(|cache| cache.tags.get(name));
             match known {
-                Some(None) => local.push(tag.name.clone()),
+                Some(None) => local.push(name.clone()),
                 Some(Some(Some(remote_id))) => {
-                    let reference = format!("refs/tags/{}", tag.name);
-                    if let Some(local_id) = self.tag_ref_id(&reference) {
-                        if local_id != *remote_id {
-                            comparison.differences.push(TagDifference {
-                                name: tag.name.clone(),
-                                local_id,
-                                remote_id: remote_id.clone(),
-                            });
-                        }
-                    } else {
-                        comparison.unknown.push(tag.name.clone());
+                    if gix::ObjectId::from_hex(remote_id.as_bytes()).as_ref().ok() != Some(object) {
+                        comparison.differences.push(TagDifference {
+                            name: name.clone(),
+                            local_id: object.to_string(),
+                            remote_id: remote_id.clone(),
+                        });
                     }
                 }
-                _ => comparison.unknown.push(tag.name.clone()),
+                _ => comparison.unknown.push(name.clone()),
             }
         }
         (local, Some(comparison))
@@ -247,20 +264,32 @@ impl Repo {
             || !is_tag_id(remote_id)
             || local_id == remote_id
             || temporary.len() != 36
-            || !temporary.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            || !temporary.bytes().enumerate().all(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_hexdigit()
+                }
+            })
         {
             return Err(Error::Git("Invalid tag comparison.".into()));
+        }
+        if !crate::config::git_at_least(2, 29) {
+            return Err(Error::Git("Using a remote tag requires Git 2.29 or later.".into()));
         }
         let temporary = temporary_tag(temporary);
         Ok(vec![
             GitCommand::new([
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "gc.auto=0",
                 "fetch",
                 "--no-tags",
                 "--no-prune",
                 "--no-prune-tags",
                 "--no-write-fetch-head",
                 "--no-recurse-submodules",
-                "--no-auto-maintenance",
                 "--refmap=",
                 "--",
                 remote,
@@ -340,7 +369,7 @@ impl Repo {
                 display: update.display(),
             });
             // Once the CAS starts, finish it and record Undo even if Stop arrives.
-            crate::cli::unstoppable(|| self.run(update)).map_err(|err| {
+            crate::console::main(|| crate::cli::unstoppable(|| self.run(update))).map_err(|err| {
                 if self.tag_ref_id(&reference).as_ref() != Some(local_id) {
                     tag_changed()
                 } else {
@@ -349,12 +378,18 @@ impl Repo {
             })?;
             Ok(format!("Updated {name} from {remote}."))
         })();
-        let cleanup = &commands[2];
-        on_event(ActionEvent::Command {
-            display: cleanup.display(),
-        });
-        let cleaned = crate::cli::unstoppable(|| self.run(cleanup));
-        if let Err(err) = cleaned {
+        let cleanup = match self.local().try_find_reference(temporary.as_str()) {
+            Ok(Some(_)) => {
+                let cleanup = &commands[2];
+                on_event(ActionEvent::Command {
+                    display: cleanup.display(),
+                });
+                crate::console::main(|| crate::cli::unstoppable(|| self.run(cleanup))).map(|_| ())
+            }
+            Ok(None) => Ok(()),
+            Err(err) => Err(Error::git(err)),
+        };
+        if let Err(err) = cleanup {
             crate::console::note(format!("Couldn’t remove the temporary tag ref: {err}"));
         }
         result
@@ -397,9 +432,10 @@ impl Repo {
             } => (remote, &[][..], std::slice::from_ref(name)),
             _ => return,
         };
-        let Some(mut known) = self.saved_remote_tags(remote, Some(before)) else {
+        let Some(known) = self.saved_remote_tags(remote, Some(before)) else {
             return;
         };
+        let mut known = (*known).clone();
         for name in added {
             known.tags.insert(name.clone(), None);
         }
@@ -410,6 +446,21 @@ impl Repo {
             crate::console::note(format!("Couldn’t save the remote tag comparison: {err}"));
         }
     }
+}
+
+fn parse_remote_tags(text: &str) -> Option<RemoteTags> {
+    if let Ok(tags) = serde_json::from_str(text) {
+        return Some(tags);
+    }
+    let mut lines = text.lines();
+    Some(RemoteTags {
+        version: 1,
+        remote: lines.next()?.to_owned(),
+        target: None,
+        checked_at: None,
+        stale: false,
+        tags: lines.map(|name| (name.to_owned(), None)).collect(),
+    })
 }
 
 pub(crate) fn tag_changed() -> Error {

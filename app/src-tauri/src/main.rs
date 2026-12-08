@@ -40,7 +40,7 @@ mod build_identity;
 
 use tauri::{Emitter, Manager};
 
-use crate::preferences::{apply_settings, read_settings, show_settings};
+use crate::preferences::{apply_settings, read_settings};
 use crate::session::Session;
 
 type CommandResult<T> = Result<T, String>;
@@ -96,6 +96,9 @@ fn main() {
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
+                    if label == "console" {
+                        window.state::<console_window::ConsoleRequests>().clear_pending();
+                    }
                     if label == "settings" {
                         updates::settings_closed(window.app_handle());
                     }
@@ -121,7 +124,10 @@ fn main() {
                 return;
             }
             if event.id() == "settings" {
-                let _ = show_settings(app);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = preferences::show_settings_at(&app, None).await;
+                });
             }
             #[cfg(target_os = "macos")]
             if event.id() == "about" {
@@ -129,7 +135,10 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             if event.id() == "check-updates" {
-                let _ = updates::show_updates(app);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = updates::show_updates(&app).await;
+                });
             }
             let focused = app.state::<Session>().focused.lock().expect("session lock").clone();
             menu::picked(app, event.id().as_ref(), focused);

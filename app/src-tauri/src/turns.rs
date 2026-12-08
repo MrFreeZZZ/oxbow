@@ -8,7 +8,7 @@
 //! back. A fetch of the timer gives way instead of making an action wait: the action stops it,
 //! and the next one fetches again. Review fetches have their own turn for their shared refs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,7 +37,7 @@ pub struct Turns {
     paused: AtomicBool,
     // None is a reserved fetch, including while it waits for its repository turn.
     auto_fetches: Mutex<HashMap<AutoFetchKey, Option<Instant>>>,
-    fetch_pauses: Mutex<HashSet<(PathBuf, FetchTarget)>>,
+    fetch_pauses: Mutex<HashMap<PathBuf, HashMap<FetchTarget, PathBuf>>>,
     fetch_interval: AtomicU64,
 }
 
@@ -140,35 +140,80 @@ impl Turns {
 
     pub(crate) fn auto_fetch_plan(&self, common: &Path, repo: &Repo) -> Option<AutoFetchPlan> {
         let common = canonical(common);
-        let pauses = self.fetch_pauses.lock().expect("fetch pauses lock");
-        repo.auto_fetch_matching(|target| !pauses.contains(&(common.clone(), target.clone())))
+        self.prune_fetch_pauses(&common, repo);
+        let paused: HashSet<_> = self
+            .fetch_pauses
+            .lock()
+            .expect("fetch pauses lock")
+            .get(&common)
+            .into_iter()
+            .flat_map(|targets| targets.keys().cloned())
+            .collect();
+        repo.auto_fetch_matching(|target| !paused.contains(target))
     }
 
     pub(crate) fn fetch_paused(&self, common: &Path, target: &FetchTarget) -> bool {
+        let common = canonical(common);
         self.fetch_pauses
             .lock()
             .expect("fetch pauses lock")
-            .contains(&(canonical(common), target.clone()))
+            .get(&common)
+            .is_some_and(|targets| targets.contains_key(target))
     }
 
+    fn prune_fetch_pauses(&self, common: &Path, repo: &Repo) {
+        if !self
+            .fetch_pauses
+            .lock()
+            .expect("fetch pauses lock")
+            .contains_key(common)
+        {
+            return;
+        }
+        let workdir = crate::session::workdir_key(repo.workdir());
+        let configured = repo.all_fetch_targets();
+        let mut pauses = self.fetch_pauses.lock().expect("fetch pauses lock");
+        if let Entry::Occupied(mut targets) = pauses.entry(common.to_owned()) {
+            // Worktree-specific URLs and refspecs are independent, even under the same .git.
+            targets
+                .get_mut()
+                .retain(|target, origin| *origin != workdir || configured.contains(target));
+            if targets.get().is_empty() {
+                targets.remove();
+            }
+        }
+    }
+
+    pub(crate) fn forget_fetch_pauses(&self, common: &Path, workdir: &Path) {
+        let mut pauses = self.fetch_pauses.lock().expect("fetch pauses lock");
+        if let Entry::Occupied(mut targets) = pauses.entry(common.to_owned()) {
+            targets.get_mut().retain(|_, origin| origin != workdir);
+            if targets.get().is_empty() {
+                targets.remove();
+            }
+        }
+    }
+
+    /// `common` and `workdir` are the canonical session keys, resolved before taking session locks.
     pub(crate) fn pause_fetch(
         &self,
         common: &Path,
+        workdir: &Path,
         target: &FetchTarget,
         plan: &AutoFetchPlan,
         started: Instant,
     ) -> bool {
-        let common = canonical(common);
         let mut pauses = self.fetch_pauses.lock().expect("fetch pauses lock");
-        if !pauses.insert((common.clone(), target.clone())) {
+        let Entry::Vacant(pause) = pauses.entry(common.to_owned()).or_default().entry(target.clone()) else {
             return false;
-        }
+        };
+        pause.insert(workdir.to_owned());
         let remaining: Vec<_> = plan.targets.iter().filter(|other| *other != target).cloned().collect();
         if !remaining.is_empty() {
             self.auto_fetches
                 .lock()
                 .expect("auto fetch lock")
-                .entry((common, remaining))
+                .entry((common.to_owned(), remaining))
                 .and_modify(|previous| {
                     if let Some(previous) = previous {
                         *previous = (*previous).max(started);
@@ -179,14 +224,27 @@ impl Turns {
         true
     }
 
-    pub(crate) fn resume_fetches(&self, common: &Path, targets: Vec<&FetchTarget>) -> Vec<(String, String)> {
+    pub(crate) fn resume_fetches(
+        &self,
+        common: &Path,
+        repo: &Repo,
+        targets: Vec<&FetchTarget>,
+    ) -> Vec<(String, String)> {
         let common = canonical(common);
+        self.prune_fetch_pauses(&common, repo);
         let mut pauses = self.fetch_pauses.lock().expect("fetch pauses lock");
-        targets
+        let Entry::Occupied(mut paused) = pauses.entry(common) else {
+            return Vec::new();
+        };
+        let resumed = targets
             .into_iter()
-            .filter(|target| pauses.remove(&(common.clone(), (*target).clone())))
+            .filter(|target| paused.get_mut().remove(*target).is_some())
             .map(|target| (target.name().to_owned(), target.pause_id()))
-            .collect()
+            .collect();
+        if paused.get().is_empty() {
+            paused.remove();
+        }
+        resumed
     }
 
     /// Claim the timer's fetch before it reaches the repository queue. A skipped tick can only
@@ -376,13 +434,14 @@ mod tests {
         let repo = repo.reopen().unwrap();
         git(&["remote", "add", "mirror", "https://example.invalid/mirror"]);
         let linked = Repo::open(dir.join("linked")).unwrap();
+        let workdir = crate::session::workdir_key(linked.workdir());
         assert_eq!(repo.remotes(), ["origin"]);
         assert_eq!(linked.remotes(), ["mirror", "origin"]);
         let main_plan = repo.reopen().unwrap().auto_fetch().unwrap();
         let linked_plan = linked.reopen().unwrap().auto_fetch().unwrap();
         assert_eq!(main_plan.command, linked_plan.command);
         assert!(main_plan.remote.is_none());
-        let common = repo.common_dir();
+        let common = canonical(&repo.common_dir());
         let alternative = common.join("worktrees/linked/../..");
         assert_eq!(canonical(&alternative), canonical(&common));
 
@@ -428,7 +487,7 @@ mod tests {
             .iter()
             .find(|target| target.name() == "mirror")
             .unwrap();
-        assert!(turns.pause_fetch(&common, origin, &linked_plan, now));
+        assert!(turns.pause_fetch(&common, &workdir, origin, &linked_plan, now));
         assert!(turns.fetch_paused(&alternative, origin));
         assert!(!turns.fetch_paused(&alternative, mirror));
         let filtered = turns.auto_fetch_plan(&alternative, &linked).unwrap();
@@ -439,15 +498,15 @@ mod tests {
             turns.reserve_auto_fetch(&alternative, filtered.targets, next),
             Err(Some(delay)) if delay == Duration::from_secs(119)
         ));
-        assert!(turns.resume_fetches(&common, vec![mirror]).is_empty());
+        assert!(turns.resume_fetches(&common, &linked, vec![mirror]).is_empty());
         assert!(!turns.fetch_paused(&dir.join("other"), origin));
         assert_eq!(
-            turns.resume_fetches(&alternative, vec![origin]),
+            turns.resume_fetches(&alternative, &linked, vec![origin]),
             [("origin".into(), origin.pause_id())]
         );
         assert!(!turns.fetch_paused(&common, origin));
         let started = now + Duration::from_secs(120);
-        assert!(turns.pause_fetch(&common, origin, &linked_plan, started));
+        assert!(turns.pause_fetch(&common, &workdir, origin, &linked_plan, started));
         let filtered = turns.auto_fetch_plan(&alternative, &linked).unwrap();
         assert!(matches!(
             turns.reserve_auto_fetch(&alternative, filtered.targets.clone(), started + Duration::from_secs(1)),
@@ -460,8 +519,14 @@ mod tests {
                 started + Duration::from_secs(120),
             )
             .unwrap();
-        assert!(!turns.resume_fetches(&common, vec![origin]).is_empty());
-        assert!(turns.pause_fetch(&common, origin, &linked_plan, started + Duration::from_secs(121)));
+        assert!(!turns.resume_fetches(&common, &linked, vec![origin]).is_empty());
+        assert!(turns.pause_fetch(
+            &common,
+            &workdir,
+            origin,
+            &linked_plan,
+            started + Duration::from_secs(121)
+        ));
         assert!(matches!(
             turns.reserve_auto_fetch(&alternative, filtered.targets, started + Duration::from_secs(122)),
             Err(None)
@@ -469,6 +534,13 @@ mod tests {
         drop(reservation);
         turns.set_fetch_interval(1);
         assert!(reserve(now + Duration::from_secs(60)).is_ok());
+
+        git(&["remote", "remove", "mirror"]);
+        let linked = linked.reopen().unwrap();
+        assert!(turns.auto_fetch_plan(&alternative, &linked).is_none());
+        git(&["remote", "set-url", "origin", "https://example.invalid/replacement"]);
+        assert!(turns.auto_fetch_plan(&alternative, &linked.reopen().unwrap()).is_some());
+        assert!(!turns.fetch_paused(&common, origin));
     }
 
     #[test]

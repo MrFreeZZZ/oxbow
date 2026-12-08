@@ -12,6 +12,7 @@
   // fast as a short one.
 
   import { useRepoScope } from "./repoScope";
+  import { reactiveSlot } from "./syntaxSlot.svelte";
   import TipCard from "./TipCard.svelte";
   import EditBox from "./EditBox.svelte";
   import Lazy, { BLOCK } from "./Lazy.svelte";
@@ -596,14 +597,22 @@
   type IndexedSource = NonNullable<ReturnType<typeof indexedSyntaxText>>;
 
   function syntaxLayer(path: string, source: IndexedSource, delay = 0, inherit?: SyntaxCheckpoint, onSettled?: () => void) {
-    let revision = $state(0);
-    const viewport = syntaxViewport(path, source, () => { revision++; }, { delay, inherit, onSettled });
+    const slots = new Map<number, ReturnType<typeof reactiveSlot<Uint32Array>>>();
+    const viewport = syntaxViewport(path, source, (block) => {
+      const current = slots.get(block);
+      if (current) current.value = viewport.ranges(block);
+    }, { delay, inherit, onSettled });
     return {
       source,
       viewport,
       ranges(block: number) {
-        revision;
-        return viewport.ranges(block);
+        let current = slots.get(block);
+        if (!current) {
+          current = reactiveSlot();
+          current.value = viewport.ranges(block);
+          slots.set(block, current);
+        }
+        return current.value;
       },
     };
   }
@@ -643,7 +652,7 @@
   $effect(() => {
     const key = syntaxKey;
     const snapshot = untrack(() => file);
-    if (!key || !snapshot?.chunks.length || !snapshot.text) return;
+    if (!scope.isActive() || !key || !snapshot?.chunks.length || !snapshot.text) return;
     const load: SideLoad = { key, snapshot, requested: new Set(), alive: true };
     sideLoad = load;
     void loadSides(load, untrack(() => showBase));
@@ -689,7 +698,7 @@
     const first = starts;
     const snapshot = untrack(() => file);
     const current = untrack(() => resultCode);
-    const enabled = showResultCode;
+    const enabled = scope.isActive() && showResultCode;
     let inherit: SyntaxCheckpoint | undefined;
     if (current) {
       if (enabled && snapshot && current.key === key && current.left === order.left) {
@@ -702,7 +711,7 @@
         if (changed === -1) return;
         inherit = current.viewport.checkpoint(syntaxBlockOf(current.starts[changed]));
       }
-      const ranges = current.viewport.snapshot();
+      const ranges = enabled ? current.viewport.snapshot() : undefined;
       if (ranges && current.key === key) previousResult = { key, ranges, source: current.source, starts: current.starts };
       current.viewport.dispose();
     }

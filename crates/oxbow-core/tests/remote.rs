@@ -81,6 +81,44 @@ fn another_git_lock_keeps_its_own_diagnostic() {
 }
 
 #[test]
+fn an_index_lock_in_another_directory_gets_no_index_lock_recovery() {
+    let fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    let err = oxbow_core::Error::Command {
+        command: "git add".into(),
+        code: Some(128),
+        output: "fatal: Unable to create 'unrelated/index.lock': File exists.".into(),
+    };
+    let failure = repo.explain_failure(
+        &Action::Stage {
+            paths: vec!["file".into()],
+        },
+        &err,
+    );
+    assert_eq!(failure.kind, FailureKind::Other);
+    assert!(failure.index_lock.is_none());
+}
+
+#[test]
+fn fetch_credential_failure_distinguishes_ssh_auth_from_remote_denial() {
+    let mut fx = Fixture::new();
+    fx.git(&["remote", "add", "origin", "git@example.test:project"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let plan = repo.auto_fetch().unwrap();
+    let failed = |output: &str| oxbow_core::Error::Command {
+        command: "git fetch origin".into(),
+        code: Some(128),
+        output: output.into(),
+    };
+    let ssh = failed("git@example.test: Permission denied (publickey).");
+    assert_eq!(plan.credential_failure(&ssh).unwrap().name(), "origin");
+    assert!(
+        plan.credential_failure(&failed("remote: git@example.test: Permission denied (publickey)."))
+            .is_none()
+    );
+}
+
+#[test]
 fn timer_auth_failure_is_attributed_only_to_a_single_failed_remote() {
     let address = support::server(vec![
         ("/private/", "401 credentials required"),

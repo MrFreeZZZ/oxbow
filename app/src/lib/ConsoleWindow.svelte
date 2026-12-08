@@ -13,9 +13,12 @@
     CONSOLE_KEEP,
     afterClear,
     clock,
+    consoleClearPlan,
+    consoleClearTargets,
+    consoleDays,
     consoleEntryFor,
     consoleEntryKey as keyOf,
-    dayOf,
+    consoleRepoAt,
     duration,
     entryText,
     exitOf,
@@ -24,6 +27,8 @@
     outputOpen,
     ownCommands,
     picked,
+    retainedFolds,
+    revealFolds,
     shows,
     trimmed,
     upsert,
@@ -50,9 +55,9 @@
   const TRASH = "M2.5 4.5h11M6 4.5V3a.8.8 0 0 1 .8-.8h2.4A.8.8 0 0 1 10 3v1.5M4 4.5l.7 8.6a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8.6";
   const INFO = "M8 1.8a6.2 6.2 0 1 0 0 12.4a6.2 6.2 0 1 0 0-12.4M8 7.2v4M8 4.8v.1";
 
-  let repos = $state<ConsoleRepos | null>(null);
+  let repos = $state.raw<ConsoleRepos | null>(null);
   let source = $state<Source>({ kind: "current" });
-  let entries = $state<Shown[]>([]);
+  let entries = $state.raw<Shown[]>([]);
   let loaded = $state(false);
   // What the user did comes first; All and Background are a click away.
   let filter = $state<ConsoleFilter>("mine");
@@ -62,7 +67,9 @@
   /** Scrolled to the bottom: new entries keep it there. */
   let following = $state(true);
   let picker = $state<{ x: number; y: number } | null>(null);
-  let clearing = $state<{ all: boolean } | null>(null);
+  let clearing = $state<(ReturnType<typeof consoleClearPlan> & { problem?: string }) | null>(null);
+  let clearInProgress = $state(false);
+  let clearPrompt = 0;
   /** The picked entries, by {@link keyOf}, and the one a Shift-click picks from. */
   let selected = $state(new Set<string>());
   let anchor: string | null = null;
@@ -73,8 +80,9 @@
   let pendingReveal: ConsoleReference | null = null;
 
   /** The path the source stands for; undefined for All Repositories. */
-  const path = $derived(source.kind === "current" ? (repos?.current ?? null) : source.kind === "repo" ? source.path : undefined);
-  const nameOf = (p: string | null) => repos?.repos.find((r) => r.path === p)?.name ?? (p ? (p.split(/[\\/]/).filter(Boolean).pop() ?? p) : "Outside Repositories");
+  const pinned = $derived(source.kind === "repo" ? consoleRepoAt(repos, source.path, source.log) : undefined);
+  const path = $derived(source.kind === "current" ? (repos?.current ?? null) : source.kind === "repo" ? (pinned ? pinned.path : source.path) : undefined);
+  const nameOf = (p: string | null) => consoleRepoAt(repos, p)?.name ?? (p ? (p.split(/[\\/]/).filter(Boolean).pop() ?? p) : "Outside Repositories");
   const sourceName = $derived(path === undefined ? "All Repositories" : nameOf(path));
   const pickerLabel = $derived(source.kind === "current" ? "This Repository" : sourceName);
   const shown = $derived(entries.filter((e) => shows(e, filter, query)));
@@ -82,21 +90,12 @@
   const commandTotal = $derived(shown.reduce((n, e) => n + e.commands.length, 0));
   const allCount = $derived(repos?.repos.reduce((n, r) => n + r.count, 0) ?? 0);
   /** The log of the repository at `p`; undefined while the list of logs has none for it. */
-  const logOf = (p: string | null) => source.kind === "repo" && source.path === p && source.log
+  const logOf = (p: string | null) => source.kind === "repo" && path === p && source.log
     ? source.log
-    : repos?.repos.find((r) => r.path === p)?.log;
+    : consoleRepoAt(repos, p)?.log;
 
   /** The days of the shown entries, each with its entries in time order. */
-  const days = $derived.by(() => {
-    const now = Date.now();
-    const out: { day: string; entries: Shown[] }[] = [];
-    for (const entry of shown) {
-      const day = dayOf(entry.time, now);
-      if (out[out.length - 1]?.day !== day) out.push({ day, entries: [] });
-      out[out.length - 1].entries.push(entry);
-    }
-    return out;
-  });
+  const days = $derived(consoleDays(shown));
 
   let generation = 0;
   /** What came while a load was on its way: laid over what it read once it is in. */
@@ -122,6 +121,7 @@
     const late = pending ?? [];
     pending = null;
     entries = lists.flat().sort((a, b) => a.time - b.time);
+    flipped = retainedFolds(flipped, entries, paths.map((p) => logOf(p) ?? null), next?.repos.map((r) => r.log));
     loaded = true;
     const exact = target && consoleEntryFor(entries, target);
     if (target) {
@@ -152,7 +152,9 @@
     if (!known) return;
     // In All Repositories it shows under the repository listed for its log.
     const repo = path === undefined ? (repos?.repos.find((r) => r.log === payload.log)?.path ?? payload.repo) : path;
-    entries = trimmed(upsert(entries, { ...payload.entry, repo, log: payload.log }), (e) => e.log);
+    const updated = upsert(entries, { ...payload.entry, repo, log: payload.log });
+    entries = trimmed(updated, (e) => e.log);
+    if (entries !== updated) flipped = retainedFolds(flipped, entries, [payload.log]);
     if (following) void toBottom();
   }
 
@@ -192,7 +194,7 @@
         anchor = null;
         picker = null;
         rowMenu = null;
-        clearing = null;
+        dismissClear();
         entries = [];
         loaded = false;
         source = { kind: "repo", path: reveal.source.path, log: reveal.target.log };
@@ -210,20 +212,7 @@
 
   async function revealEntry(entry: Shown, mine: number) {
     const key = keyOf(entry);
-    const folds = new Set(flipped);
-    const own = ownCommands(entry);
-    own.forEach((ran, i) => {
-      if (failed(ran)) folds.delete(`${key}:o${i}`);
-    });
-    if (!own.some(failed)) {
-      helperCommands(entry).forEach((ran, i) => {
-        if (failed(ran) && ran.output?.length) {
-          folds.add(`${key}:h`);
-          folds.add(`${key}:h${i}`);
-        }
-      });
-    }
-    flipped = folds;
+    flipped = revealFolds(entry, flipped);
     selected = new Set([key]);
     anchor = key;
     await tick();
@@ -262,39 +251,51 @@
       // Two folders of one name tell apart by where they are.
       const twin = (repos?.repos ?? []).some((r) => r !== repo && r.name === repo.name);
       const where = twin && repo.path ? ` · ${repo.path.split(/[\\/]/).slice(-2, -1)[0] ?? repo.path}` : "";
-      list.push({ kind: "item", label: repo.name, icon: repo.path ? menuIcons.folder : menuIcons.open, detail: entryCount(repo.count) + where, run: () => chooseSource({ kind: "repo", path: repo.path }) });
+      list.push({ kind: "item", label: repo.name, icon: repo.path ? menuIcons.folder : menuIcons.open, detail: entryCount(repo.count) + where, run: () => chooseSource({ kind: "repo", path: repo.path, log: repo.log }) });
     }
     list.push({ kind: "sep" }, { kind: "item", label: "All Repositories", icon: menuIcons.history, run: () => chooseSource({ kind: "all" }) });
     return list;
   }
 
-  /** The entries in the log of `p`, as the list of logs last counted them. */
-  const countOf = (p: string | null) => repos?.repos.find((r) => r.path === p)?.count ?? 0;
-
   /** Ask which logs to clear, with them counted again: the list of logs is not kept up to date
-   *  as entries come. With nothing in this one's, all of them start picked, as the sheet shows. */
+   *  as entries come. A single source always starts with its own journal selected. */
   async function askClear() {
+    if (clearInProgress) return;
+    const mine = ++clearPrompt;
     const was = repos?.current;
-    const next = await api.consoleRepos().catch(() => null);
+    const requested = source;
+    const { next, problem } = await api.consoleRepos().then(
+      (next) => ({ next, problem: undefined }),
+      (error) => ({ next: null, problem: String(error) }),
+    );
+    if (mine !== clearPrompt || clearInProgress || source !== requested) return;
     if (next) repos = next;
     if (source.kind === "current" && next && next.current !== was) void load();
-    const only = path === undefined ? (repos?.current ?? null) : path;
-    clearing = { all: source.kind === "all" || !countOf(only) };
+    clearing = { ...consoleClearPlan(repos, path, source.kind === "repo" ? source.log : undefined), problem };
   }
 
-  async function clearHistory(all: boolean) {
-    const paths = all ? (repos?.repos.map((r) => r.path) ?? []) : [path === undefined ? (repos?.current ?? null) : path];
-    clearing = null;
-    const cleared = await api.consoleClear(paths).then(
-      () => true,
-      () => false,
-    );
-    // What came for these logs while a load was on its way is gone from them now: only what
-    // still runs stays for the next load. What finishes from now on comes again.
-    if (cleared && pending) {
-      pending = afterClear(pending, paths.map((p) => logOf(p) ?? null));
+  async function clearHistory() {
+    const confirmation = clearing;
+    if (!confirmation || confirmation.problem || clearInProgress) return;
+    const targets = consoleClearTargets(confirmation).map(({ path, log }) => ({ path, log }));
+    clearInProgress = true;
+    try {
+      await api.consoleClear(targets);
+      if (clearing === confirmation) clearing = null;
+      // Only running entries in these logs survive the clear.
+      const logs = targets.map((target) => target.log);
+      if (pending) pending = afterClear(pending, logs);
+      flipped = retainedFolds(flipped, entries.filter((entry) => entry.running), logs);
+    } catch (error) {
+      if (clearing === confirmation) confirmation.problem = String(error);
+    } finally {
+      clearInProgress = false;
+      await load();
     }
-    await load();
+  }
+
+  function dismissClear() {
+    if (!clearInProgress) clearing = null;
   }
 
   /** Pick the entry clicked; Shift picks the run from the last one, ⌘ (Ctrl) adds or takes it away.
@@ -344,7 +345,7 @@
       search?.focus();
       search?.select();
     } else if (event.key === "Escape" && clearing) {
-      clearing = null;
+      dismissClear();
     } else if (clearing || rowMenu || picker || (event.target as HTMLElement)?.closest?.("input, textarea")) {
       // Fields and sheets keep their own keys.
     } else if (keyed(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "c" && picks.length && window.getSelection()?.isCollapsed) {
@@ -501,7 +502,7 @@
       <input bind:this={search} type="search" aria-label="Filter commands and output" placeholder="Filter commands and output" bind:value={query} spellcheck="false" />
       {#if query}<button type="button" class="clear" onclick={() => { query = ""; }} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
     </label>
-    <button class="toolbar-control" aria-label="Clear History…" title="Clear History…" disabled={!allCount && !entries.length} onclick={askClear}>
+    <button class="toolbar-control" aria-label="Clear History…" title="Clear History…" disabled={clearInProgress || (!allCount && !entries.length)} onclick={askClear}>
       <svg class="icon" viewBox="0 0 16 16"><path d={TRASH} /></svg>
     </button>
   </header>
@@ -551,28 +552,31 @@
   {/if}
 
   {#if clearing}
-    {@const only = path === undefined ? (repos?.current ?? null) : path}
-    {@const onlyCount = countOf(only)}
-    {@const withLogs = repos?.repos.length ?? 0}
-    <div class="dim" role="presentation" onclick={() => (clearing = null)}></div>
+    {@const onlyCount = clearing.only?.count ?? 0}
+    {@const count = clearing.repos.reduce((n, repo) => n + repo.count, 0)}
+    <div class="dim" role="presentation" onclick={dismissClear}></div>
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="clear-title">
       <h2 id="clear-title">Do you really want to clear the console history?</h2>
       <p>The commands and their output go away for good. Your commits, branches and the Undo history stay as they are.</p>
       <div class="choices" role="radiogroup" aria-label="Clear">
-        <button role="radio" aria-checked={!clearing.all} disabled={!onlyCount} onclick={() => clearing && (clearing.all = false)}>
-          <span class="radio" class:on={!clearing.all}></span>Only {nameOf(only)}<small>{entryCount(onlyCount)}</small>
+        <button role="radio" aria-checked={!clearing.all} disabled={clearInProgress || !onlyCount} onclick={() => clearing && (clearing.all = false)}>
+          <span class="radio" class:on={!clearing.all}></span>Only {clearing.only?.name ?? nameOf(path === undefined ? repos?.current ?? null : path)}<small>{entryCount(onlyCount)}</small>
         </button>
-        <button role="radio" aria-checked={clearing.all} onclick={() => clearing && (clearing.all = true)}>
-          <span class="radio" class:on={clearing.all}></span>All repositories<small>{entryCount(allCount)} in {withLogs}</small>
+        <button role="radio" aria-checked={clearing.all} disabled={clearInProgress} onclick={() => clearing && (clearing.all = true)}>
+          <span class="radio" class:on={clearing.all}></span>All repositories<small>{entryCount(count)} in {clearing.repos.length}</small>
         </button>
       </div>
       <div class="info">
         <svg class="icon" viewBox="0 0 16 16"><path d={INFO} /></svg>
-        <span>Oxbow keeps the last {CONSOLE_KEEP.toLocaleString("en-US")} entries per repository on its own, so clearing is only needed when you want a clean log.</span>
+        {#if clearing.problem}
+          <span role="alert">{clearing.problem} Close this dialog and reopen Clear History to try again.</span>
+        {:else}
+          <span>Oxbow keeps the last {CONSOLE_KEEP.toLocaleString("en-US")} entries per repository on its own, so clearing is only needed when you want a clean log.</span>
+        {/if}
       </div>
       <div class="buttons">
-        <button class="button" onclick={() => (clearing = null)}>Cancel</button>
-        <button class="button primary danger" disabled={!(clearing.all ? allCount : onlyCount)} onclick={() => clearing && clearHistory(clearing.all)}>Clear History</button>
+        <button class="button" disabled={clearInProgress} onclick={dismissClear}>Cancel</button>
+        <button class="button primary danger" disabled={clearInProgress || !!clearing.problem || !(clearing.all ? count : onlyCount)} onclick={clearHistory}>Clear History</button>
       </div>
     </div>
   {/if}

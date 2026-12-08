@@ -19,7 +19,7 @@
   import { shortId, splitPath } from "./format";
   import { bytes, imageType } from "./unusual";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
-  import { foldersOf, leftOf, linesOf, stepRow, treeRows } from "./browseTree";
+  import { foldersOf, leftOf, stepRow, treeRows } from "./browseTree";
   import { NEWEST_SAVED } from "./localHistory";
   import { takeVersionRequest, type CommitFile } from "./commitFiles";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
@@ -70,6 +70,13 @@
   let file = $state.raw<FileAt | null>(null);
   let fileError = $state<string | null>(null);
   let picture = $state<string | null>(null);
+  const lineCount = $derived.by(() => {
+    const text = file?.text;
+    if (text == null) return null;
+    let count = 1;
+    for (let at = text.indexOf("\n"); at !== -1 && at < text.length - 1; at = text.indexOf("\n", at + 1)) count++;
+    return count;
+  });
   let menu = $state<{ x: number; y: number; label: string; entries: MenuEntry[] } | null>(null);
   let list = $state<HTMLDivElement>();
   /** The row the arrows are on: a folder or the file shown. */
@@ -282,7 +289,6 @@
     menu = { x: e.clientX, y: e.clientY, label: `Menu of ${item.name}`, entries };
   }
 
-  const lines = $derived(file?.text != null ? linesOf(file.text) : null);
 </script>
 
 {#snippet entry(item: TreeItem, depth: number, flat = false)}
@@ -363,7 +369,7 @@
       {@const where = splitPath(path)}
       <div class="head">
         <span class="path" title={path}><span class="dir">{where.dir}</span><b>{where.name}</b></span>
-        {#if file}<span class="muted">{bytes(file.size)}{lines ? ` · ${lines.length.toLocaleString()} ${lines.length === 1 ? "line" : "lines"}` : ""}</span>{/if}
+        {#if file}<span class="muted">{bytes(file.size)}{lineCount !== null ? ` · ${lineCount.toLocaleString()} ${lineCount === 1 ? "line" : "lines"}` : ""}</span>{/if}
         <span class="spacer"></span>
         {#if !snapshot}<button class="button" onclick={() => fileHistory(path)} title="The commits that changed it, from {shortId(rev)} back">
           <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3l2 1.5" /></svg>File History
@@ -386,7 +392,7 @@
           </div>
         {/if}
       {/if}
-      <BrowseCode {path} lines={picture ? null : lines} />
+      <BrowseCode {path} text={picture ? null : file?.text ?? null} />
     {:else}
       <p class="hint pad">Pick a file on the left to read it as it is in {shortId(rev)}.</p>
     {/if}

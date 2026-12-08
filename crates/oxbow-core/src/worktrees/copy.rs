@@ -8,7 +8,7 @@ use gix::bstr::ByteSlice;
 use serde::{Deserialize, Serialize};
 
 use crate::action::{ActionEvent, PartState};
-use crate::cli::{GitCommand, literal};
+use crate::cli::GitCommand;
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 
@@ -107,6 +107,23 @@ impl Repo {
         on_event(ActionEvent::Parts {
             names: shown_paths.clone(),
         });
+        let destination_ignored = target.as_ref().and_then(|target| {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let mut input = String::new();
+            for path in copy.paths.iter().filter(|path| valid_path(path)) {
+                input.push_str("./");
+                input.push_str(path);
+                input.push('\0');
+            }
+            if input.is_empty() {
+                None
+            } else {
+                let command = GitCommand::new(["check-ignore", "-z", "--stdin"]).input(input);
+                crate::console::role(COPY_ROLE, || target.ignored_paths(&command, cancel))
+            }
+        });
         for (path, shown) in copy.paths.iter().zip(shown_paths) {
             let result = if cancel.load(Ordering::Relaxed) {
                 Err("stopped".to_owned())
@@ -115,7 +132,9 @@ impl Repo {
             } else if !names.insert(path) {
                 Err("duplicate path".to_owned())
             } else if let Some(target) = &target {
-                crate::console::role(COPY_ROLE, || self.copy_ignored_file(target, path, cancel))
+                crate::console::role(COPY_ROLE, || {
+                    self.copy_ignored_file(target, path, destination_ignored.as_ref(), cancel)
+                })
             } else {
                 Err("couldn’t verify the source and new worktree".to_owned())
             };
@@ -158,24 +177,54 @@ impl Repo {
         Ok(output)
     }
 
-    fn copy_ignored_file(&self, target: &Repo, path: &str, cancel: &AtomicBool) -> std::result::Result<(), String> {
+    fn copy_ignored_file(
+        &self,
+        target: &Repo,
+        path: &str,
+        destination_ignored: Option<&BTreeSet<String>>,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<(), String> {
         let mut file = safe::source(self.workdir(), path).map_err(copy_error)?;
-        self.require_ignored(path, "source", cancel)?;
-        target.require_ignored(path, "destination", cancel)?;
+        self.require_ignored(path, "source", None, cancel)?;
+        target.require_ignored(path, "destination", destination_ignored, cancel)?;
         let still_ignored = || {
+            // check-ignore also checks the current index, including changes while copying.
             target
-                .require_ignored(path, "destination", cancel)
+                .require_ignored(path, "destination", None, cancel)
                 .map_err(io::Error::other)
         };
         safe::copy(target.workdir(), path, &mut file, cancel, still_ignored).map_err(copy_error)
     }
 
-    fn require_ignored(&self, path: &str, side: &str, cancel: &AtomicBool) -> std::result::Result<(), String> {
-        let check = self
-            .run_cancellable(&GitCommand::new(["ls-files", "-z", "--", &literal(path)]), cancel)
-            .map_err(|_| format!("couldn’t check the {side} index"))?;
-        if !check.stdout.is_empty() {
-            return Err(format!("tracked in the {side}"));
+    fn ignored_paths(&self, command: &GitCommand, cancel: &AtomicBool) -> Option<BTreeSet<String>> {
+        match self.run_cancellable(command, cancel) {
+            Ok(output) => Some(
+                output
+                    .stdout
+                    .split_terminator('\0')
+                    .filter_map(|path| path.strip_prefix("./"))
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            Err(Error::Command { code: Some(1), .. }) => Some(BTreeSet::new()),
+            // One invalid path (e.g. behind a submodule) can fail the whole batch.
+            Err(_) => None,
+        }
+    }
+
+    fn require_ignored(
+        &self,
+        path: &str,
+        side: &str,
+        ignored: Option<&BTreeSet<String>>,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<(), String> {
+        if let Some(ignored) = ignored {
+            return if ignored.contains(path) {
+                Ok(())
+            } else {
+                Err(format!("not ignored in the {side}"))
+            };
         }
         // check-ignore tests a pathname and rejects literal pathspec magic; ./ disarms a leading colon.
         match self.run_cancellable(
@@ -190,6 +239,10 @@ impl Repo {
 }
 
 fn copy_error(err: io::Error) -> String {
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(libc::ELOOP) {
+        return "permission denied or a linked path".into();
+    }
     match err.kind() {
         io::ErrorKind::AlreadyExists => "the destination already exists".into(),
         io::ErrorKind::NotFound => "the file or a parent folder is missing".into(),
@@ -200,11 +253,14 @@ fn copy_error(err: io::Error) -> String {
     }
 }
 
-fn transfer(source: &mut File, target: &mut File, cancel: &AtomicBool) -> io::Result<()> {
-    let mut buffer = [0; 64 * 1024];
+fn transfer(source: &mut impl Read, target: &mut impl Write, cancel: &AtomicBool) -> io::Result<()> {
+    let mut buffer = vec![0; 64 * 1024];
     loop {
         check_stop(cancel)?;
-        let bytes = source.read(&mut buffer)?;
+        let bytes = match source.read(&mut buffer) {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
         if bytes == 0 {
             return Ok(());
         }
@@ -217,6 +273,23 @@ fn check_stop(cancel: &AtomicBool) -> io::Result<()> {
         return Err(io::Error::other("stopped"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn an_interrupted_read_is_retried() {
+    struct InterruptedOnce(bool);
+    impl Read for InterruptedOnce {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if !self.0 {
+                self.0 = true;
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(0)
+            }
+        }
+    }
+    transfer(&mut InterruptedOnce(false), &mut Vec::new(), &AtomicBool::new(false)).unwrap();
 }
 
 #[cfg(unix)]
@@ -242,16 +315,29 @@ mod safe {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
-    fn mkdir_at(parent: &File, name: &CStr) -> io::Result<()> {
+    fn mkdir_at(parent: &File, name: &CStr, mode: libc::mode_t) -> io::Result<()> {
         // SAFETY: parent stays open and name is one valid NUL-terminated component.
-        if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } == 0 {
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), mode) } == 0 {
             Ok(())
         } else {
             Err(io::Error::last_os_error())
         }
     }
 
-    fn parent(root: &Path, path: &str, create: bool) -> io::Result<(File, CString)> {
+    #[derive(Default)]
+    struct CreatedDirs(Vec<(File, CString)>);
+
+    impl Drop for CreatedDirs {
+        fn drop(&mut self) {
+            for (parent, name) in self.0.iter().rev() {
+                // SAFETY: parent is still open; only empty directories can be removed.
+                unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+            }
+        }
+    }
+
+    fn parent(root: &Path, path: &str, mut created: Option<&mut CreatedDirs>) -> io::Result<(File, CString)> {
+        let root = root.canonicalize()?;
         let mut dir = OpenOptions::new()
             .read(true)
             .custom_flags(DIRECTORY | NO_FOLLOW)
@@ -263,9 +349,10 @@ mod safe {
                 return Ok((dir, name));
             }
             dir = match open_at(&dir, &name, DIRECTORY) {
-                Err(err) if create && err.kind() == io::ErrorKind::NotFound => {
-                    match mkdir_at(&dir, &name) {
-                        Ok(()) => {}
+                Err(err) if created.is_some() && err.kind() == io::ErrorKind::NotFound => {
+                    let parent = dir.try_clone()?;
+                    match mkdir_at(&dir, &name, 0o777) {
+                        Ok(()) => created.as_deref_mut().unwrap().0.push((parent, name.clone())),
                         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                         Err(err) => return Err(err),
                     }
@@ -278,7 +365,7 @@ mod safe {
     }
 
     pub fn source(root: &Path, path: &str) -> io::Result<File> {
-        let (dir, name) = parent(root, path, false)?;
+        let (dir, name) = parent(root, path, None)?;
         let file = open_at(&dir, &name, libc::O_RDONLY)?;
         if !file.metadata()?.is_file() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -312,11 +399,29 @@ mod safe {
         check_destination: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let (dir, name) = parent(root, path, true)?;
+        let mut created = CreatedDirs::default();
+        let (dir, name) = parent(root, path, Some(&mut created))?;
+        let mut metadata = std::mem::MaybeUninit::uninit();
+        // SAFETY: dir is open and fstatat can write into metadata without following the last component.
+        if unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                metadata.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == 0
+        {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::NotFound {
+            return Err(err);
+        }
         let mut stage = loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let name = CString::new(format!(".oxbow-copy-{}-{sequence}", std::process::id())).unwrap();
-            match mkdir_at(&dir, &name) {
+            match mkdir_at(&dir, &name, 0o700) {
                 Ok(()) => {
                     break Staging {
                         parent: &dir,
@@ -334,6 +439,45 @@ mod safe {
         transfer(source, &mut file, cancel)?;
         check_destination()?;
         check_stop(cancel)?;
+        publish(private, &dir, &name)?;
+        created.0.clear();
+        Ok(())
+    }
+
+    fn publish(private: &File, dir: &File, name: &CStr) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        // SAFETY: both directories are open and both names are NUL-terminated.
+        let renamed = unsafe {
+            libc::renameatx_np(
+                private.as_raw_fd(),
+                CONTENTS.as_ptr(),
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
+        #[cfg(target_os = "linux")]
+        // SAFETY: both directories are open and both names are NUL-terminated.
+        let renamed = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                private.as_raw_fd(),
+                CONTENTS.as_ptr(),
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if renamed == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if !can_link_after_rename(err.raw_os_error()) {
+                return Err(err);
+            }
+        }
         // SAFETY: both directories are open; linkat publishes the complete file without replacing anything.
         if unsafe {
             libc::linkat(
@@ -348,6 +492,38 @@ mod safe {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn can_link_after_rename(error: Option<i32>) -> bool {
+        error.is_some_and(|code| [libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP, libc::ENOTSUP].contains(&code))
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn link_fallback_is_allowed_when_exclusive_rename_is_unsupported() {
+        assert!(can_link_after_rename(Some(libc::ENOTSUP)));
+        assert!(!can_link_after_rename(Some(libc::EEXIST)));
+        assert!(!can_link_after_rename(Some(libc::EACCES)));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn stopping_before_publishing_removes_only_new_empty_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let existing = root.path().join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        let input = root.path().join("input");
+        std::fs::write(&input, "private settings").unwrap();
+        let mut input = File::open(input).unwrap();
+        let cancel = AtomicBool::new(false);
+        let stopped = copy(root.path(), "existing/new/sub/file", &mut input, &cancel, || {
+            cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        assert!(stopped.is_err());
+        assert!(existing.is_dir());
+        assert!(existing.join("new").symlink_metadata().is_err());
     }
 }
 
@@ -417,6 +593,31 @@ mod safe {
         open(&path, false)
     }
 
+    #[cfg(test)]
+    #[test]
+    fn failed_or_cancelled_copy_leaves_no_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let source_file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(source_file.path(), "private settings").unwrap();
+        for cancel_after_copy in [false, true] {
+            let mut input = source_file.reopen().unwrap();
+            let cancel = AtomicBool::new(false);
+            let mut transferred = false;
+            let result = copy(root.path(), ".env", &mut input, &cancel, || {
+                transferred = true;
+                if cancel_after_copy {
+                    cancel.store(true, Ordering::Relaxed);
+                    Ok(())
+                } else {
+                    Err(io::Error::other("could not check destination"))
+                }
+            });
+            assert!(transferred, "{result:?}");
+            assert!(result.is_err());
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        }
+    }
+
     pub fn copy(
         root: &Path,
         path: &str,
@@ -425,25 +626,33 @@ mod safe {
         check_destination: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let (parents, path) = parent(root, path, true)?;
+        match path.symlink_metadata() {
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
         let folder = path.parent().expect("destination has a parent");
-        let mut file = if supports_acls(parents.last().expect("at least the worktree root is open"))? {
-            let file = tempfile::Builder::new().make_in(folder, |temp| {
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC)
-                    .open(temp)
-            })?;
-            restrict(file.as_file())?;
-            file
-        } else {
-            tempfile::NamedTempFile::new_in(folder)?
-        };
-        transfer(source, file.as_file_mut(), cancel)?;
+        let acls = supports_acls(parents.last().expect("at least the worktree root is open"))?;
+        let temp = tempfile::Builder::new().make_in(folder, |temp| {
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true).share_mode(0);
+            if acls {
+                options.access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC);
+            }
+            options.open(temp)
+        })?;
+        // Deletion requires closing the exclusive handle first, including on early returns.
+        let temp_path;
+        let mut file;
+        (file, temp_path) = temp.into_parts();
+        if acls {
+            restrict(&file)?;
+        }
+        transfer(source, &mut file, cancel)?;
         check_destination()?;
         check_stop(cancel)?;
-        file.persist_noclobber(path).map_err(|err| err.error)?;
+        drop(file);
+        temp_path.persist_noclobber(path).map_err(|err| err.error)?;
         Ok(())
     }
 

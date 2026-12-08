@@ -96,9 +96,10 @@
       id = crypto.randomUUID();
       api.cloneMatchesForUrl(u, id).then(
         (found) => {
+          id = null;
           if (live && url.trim() === u) matches = found;
         },
-        () => {},
+        () => { id = null; },
       );
     }, 180);
     return () => {
@@ -139,6 +140,8 @@
     if (!path) return;
     api.folderState(path).then((state) => {
       if (target === path) folder = state;
+    }, () => {
+      if (target === path) folder = "missing";
     });
   });
 

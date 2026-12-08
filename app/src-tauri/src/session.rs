@@ -1,7 +1,7 @@
 //! Repository sessions, their Stop buttons and the helpers every
 //! command uses to run Git work off the main thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,6 +43,7 @@ pub(crate) struct Session {
     pub(crate) turns: Arc<turns::Turns>,
     /// The Stop of each run going now.
     pub(crate) stops: Arc<Stops>,
+    pub(crate) clone_match_cancels: Mutex<VecDeque<String>>,
 }
 
 /// The Stop of each action, clone and GitHub or GitLab call running now.
@@ -1258,6 +1259,9 @@ impl Session {
                 .slots
                 .extract_if(|_, slot| slot.owner == label)
                 .collect::<Vec<_>>();
+            for (_, slot) in &removed {
+                self.forget_closed_fetch_pauses(&repositories, slot);
+            }
             (window, removed)
         };
         drop(window);
@@ -1418,7 +1422,14 @@ impl Session {
     fn detach(&self, repositories: &mut Repositories, id: u64) -> Option<Slot> {
         let slot = repositories.slots.remove(&id)?;
         self.stops.stop_where(|scope| scope.session == Some(id));
+        self.forget_closed_fetch_pauses(repositories, &slot);
         Some(slot)
+    }
+
+    fn forget_closed_fetch_pauses(&self, repositories: &Repositories, closed: &Slot) {
+        if !repositories.slots.values().any(|slot| slot.workdir == closed.workdir) {
+            self.turns.forget_fetch_pauses(&closed.common, &closed.workdir);
+        }
     }
 
     pub(crate) fn close_one(&self, address: &Address, legacy: bool, provisional: bool) -> CommandResult<()> {
@@ -1841,6 +1852,35 @@ mod tests {
         ]))
         .unwrap();
         Repo::open(repo.workdir().join(name)).unwrap()
+    }
+
+    #[test]
+    fn closing_a_worktree_retires_its_fetch_pause_while_a_sibling_stays_open() {
+        let repo = repo("close-fetch-pause");
+        repo.run(&oxbow_core::cli::GitCommand::new([
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo",
+        ]))
+        .unwrap();
+        let linked = linked_worktree(&repo, "linked");
+        let session = Session::default();
+        let sibling = open(&session, "main", &repo, true);
+        let closed = open(&session, "main", &linked, false);
+        let common = turns::canonical(&linked.common_dir());
+        let workdir = workdir_key(linked.workdir());
+        let plan = linked.auto_fetch().unwrap();
+        let target = &plan.targets[0];
+        assert!(
+            session
+                .turns
+                .pause_fetch(&common, &workdir, target, &plan, Instant::now())
+        );
+
+        session.close_one(&closed, false, false).unwrap();
+        assert!(session.live(&sibling));
+        assert!(!session.turns.fetch_paused(&common, target));
     }
 
     #[test]

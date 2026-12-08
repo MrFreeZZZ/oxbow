@@ -1,5 +1,6 @@
-import { afterClear, consoleEntryFor, dayOf, duration, entryText, exitOf, outputOpen, picked, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
+import { afterClear, consoleClearPlan, consoleClearTargets, consoleDays, consoleEntryFor, dayOf, duration, entryText, exitOf, outputOpen, picked, retainedFolds, revealFolds, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
 import assert from "node:assert/strict";
+import { test } from "node:test";
 
 const ran = (display: string, extra: Partial<ConsoleRan> = {}): ConsoleRan => ({ display, time: 0, millis: 5, code: 0, stopped: false, ...extra });
 const entry = (id: number, extra: Partial<ConsoleEntry> = {}): ConsoleEntry => ({
@@ -82,6 +83,62 @@ assert.equal(duration(64_000), "1 min 4 s");
   assert.equal(dayOf(new Date(2026, 9, 18, 23, 59).getTime(), now), "Yesterday");
   assert.equal(dayOf(new Date(2026, 9, 13, 9, 0).getTime(), now), "Tuesday, 13 October");
   assert.equal(dayOf(new Date(2025, 9, 13, 9, 0).getTime(), now), "Monday, 13 October 2025");
+  const history = [entry(1, { time: new Date(2026, 9, 18, 23, 59).getTime() }), entry(2, { time: now }), entry(3, { time: now + 1 })];
+  assert.deepEqual(consoleDays(history, now), [
+    { day: "Yesterday", entries: [history[0]] },
+    { day: "Today", entries: history.slice(1) },
+  ]);
+}
+
+test("day headings use local midnight on the short day after the spring clock change", () => {
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    const before = new Date(2026, 2, 8, 0);
+    const after = new Date(2026, 2, 8, 23);
+    assert.equal(before.getTimezoneOffset() - after.getTimezoneOffset(), 60);
+    assert.equal(dayOf(before.getTime(), after.getTime()), "Today");
+    assert.equal(dayOf(new Date(2026, 2, 7, 23, 59).getTime(), after.getTime()), "Yesterday");
+    assert.equal(dayOf(new Date(2026, 2, 9, 0).getTime(), after.getTime()), "Monday, 9 March");
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+test("Clear History for a revealed worktree selects only its shared log", () => {
+  const primary = { name: "Project", path: "/main", log: "shared", count: 24 };
+  const other = { name: "Other", path: "/other", log: "other", count: 12 };
+  const repos = { current: other.path, repos: [primary, other] };
+  const plan = consoleClearPlan(repos, "/linked", "shared");
+  assert.equal(plan.all, false);
+  assert.equal(plan.only?.name, "Project");
+  assert.equal(plan.only?.count, 24);
+  assert.deepEqual(consoleClearTargets(plan), [primary]);
+  assert.deepEqual(consoleClearTargets({ ...plan, all: true }), [primary, other]);
+
+  const stale = consoleClearPlan(repos, "/main", "old-key");
+  assert.equal(stale.all, false);
+  assert.deepEqual(consoleClearTargets(stale), []);
+});
+
+// Reveal opens failed output without changing unrelated folds.
+{
+  const failedPush = ran("git push", { code: 1, output: [{ t: "rejected" }] });
+  const scoped = { ...entry(1, { commands: [failedPush] }), log: "a" };
+  const initial = new Set(["a:1:1:o0", "b:1:1:h"]);
+  assert.deepEqual(revealFolds(scoped, initial), new Set(["b:1:1:h"]));
+  const failedCheck = { ...scoped, commands: [ran("git status"), { ...failedPush, role: "check" }] };
+  assert.deepEqual(revealFolds(failedCheck, initial), new Set([...initial, "a:1:1:h", "a:1:1:h0"]));
+  assert.deepEqual(retainedFolds(initial, [scoped], ["a"]), initial);
+  assert.deepEqual(retainedFolds(initial, [], ["a"]), new Set(["b:1:1:h"]));
+  assert.deepEqual(retainedFolds(initial, [scoped], ["a"], []), new Set(["a:1:1:o0"]));
+  const otherLog = {
+    log: "b",
+    time: 1,
+    get id(): number { throw new Error("Unrelated entries need no fold key"); },
+  };
+  assert.deepEqual(retainedFolds(initial, [scoped, otherLog], ["a"]), initial);
 }
 
 // An update of a running entry that comes after the log has it done changes nothing.

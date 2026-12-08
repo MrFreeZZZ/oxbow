@@ -1043,12 +1043,9 @@ pub(crate) fn open_update_release(app: AppHandle) -> crate::CommandResult<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn show_updates(app: &AppHandle) -> crate::CommandResult<()> {
-    crate::preferences::show_settings_at(app, Some("updates"))?;
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        check_updates(app).await;
-    });
+pub(crate) async fn show_updates(app: &AppHandle) -> crate::CommandResult<()> {
+    crate::preferences::show_settings_at(app, Some("updates")).await?;
+    check_updates(app.clone()).await;
     Ok(())
 }
 

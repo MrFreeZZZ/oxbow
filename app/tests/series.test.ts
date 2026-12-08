@@ -1,7 +1,7 @@
 import { baseLine, firstPick, interRows, pairLabel, seriesCodeRuns, seriesSyntaxPaths, stepQuery, tally, wordDiff } from "../src/lib/series.ts";
 import type { InterLine, OpEntry, Series, SeriesPair } from "../src/lib/types.ts";
 import { seriesHighlight } from "../src/lib/seriesHighlight.ts";
-import { SYNTAX_BLOCK_LINES } from "../src/lib/browseCodeSyntax.ts";
+import { MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES } from "../src/lib/browseCodeSyntax.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -265,3 +265,16 @@ const pair = (kind: SeriesPair["kind"], flags: Partial<SeriesPair> = {}): Series
   assert.equal(stepQuery({ ...entry, rewrites: [] }, "x"), null);
   assert.equal(stepQuery({ ...entry, rewrites: null }, "x"), null);
 }
+
+test("Series leaves sections above the syntax byte or line limit uncolored", async () => {
+  const oversized = l("both", "x".repeat(MAX_CODE_BYTES));
+  const tooMany = Array<InterLine>(MAX_CODE_LINES + 1).fill(l("both", "x"));
+  for (const lines of [[oversized], tooMany]) {
+    const view = seriesHighlight(lines, pathsOf("a.ts"), undefined, {
+      read: async () => { throw Error("oversized section reached the syntax worker"); },
+    });
+    await view.load(new AbortController().signal);
+    assert.deepEqual(view.ranges(lines[0], "new"), []);
+    assert.deepEqual(view.ranges(lines[0], "old"), []);
+  }
+});

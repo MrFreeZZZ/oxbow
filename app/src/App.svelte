@@ -1,7 +1,6 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { settings, type RepoNotice } from "./lib/api";
-  import { resizeSplitter } from "./lib/resizeSplitter";
   import { WORKTREE_ID, type Gone, type History, type HistoryRow, type ReadPart, type RecentRepo, type ReflogEntry, type RepoSummary } from "./lib/types";
   import { RepoSession } from "./lib/repoSession.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
@@ -36,7 +35,7 @@
   import { fetchRequest as fetchRequestInRepo, pullRequest as pullRequestInRepo, pushRequest as pushRequestInRepo, syncBlock, unshallowRequest as unshallowRequestInRepo, type RemoteContext, type SyncFix } from "./lib/remote";
   import SyncButtons from "./lib/SyncButtons.svelte";
   import Welcome from "./lib/Welcome.svelte";
-  import { detailsChrome, noteDetailsChromeEdit } from "./lib/detailsChrome.svelte";
+  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome } from "./lib/detailsChrome.svelte";
   import { DETAILS_PANEL_MIN } from "./lib/detailsChrome";
   import { useRepoScope } from "./lib/repoScope";
   import { repoTabDigit } from "./lib/repoTabNumbers";
@@ -2201,14 +2200,8 @@
   function startResize(event: PointerEvent) {
     // From the width it shows, which a narrow window may have cut down from the one saved.
     const startWidth = shownPanelWidth;
-    resizeSplitter(event, (delta) => {
-      // Saved without the hidden sidebar's room, so the graph keeps its width when the sidebar comes back.
-      const width = Math.max(Math.min(Math.max(startWidth - delta, PANEL_MIN), panelMax) - panelBonus, PANEL_MIN);
-      noteDetailsChromeEdit();
-      detailsChrome.panelWidth = width;
-    }, () => {
-      if (detailsChrome.panelWidth !== null) api.setSetting(settings.detailsWidth, Math.round(detailsChrome.panelWidth)).catch(() => {});
-    });
+    // Saved without the hidden sidebar's room, so the graph keeps its width when the sidebar comes back.
+    resizeDetailsChrome(event, (delta) => Math.max(Math.min(Math.max(startWidth - delta, PANEL_MIN), panelMax) - panelBonus, PANEL_MIN));
   }
 
   $effect(() => {

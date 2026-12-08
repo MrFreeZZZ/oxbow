@@ -262,21 +262,21 @@ export function diffScroll(root: HTMLElement, color: number) {
     const fileElements = [...root.querySelectorAll<HTMLElement>("section.file")];
     const old = new Map(marks.map(mark => [mark.element, mark]));
     const view = root.getBoundingClientRect();
+    const scrollTop = root.scrollTop;
     const nextObserved = new Set<Element>([...elements, ...fileElements]);
-    for (const oldFile of files) {
-      if (!nextObserved.has(oldFile.element)) delete oldFile.element.dataset.stuck;
-    }
+    const unstuck = files.filter(({ element }) => !nextObserved.has(element)).map(({ element }) => element);
+    const heights = new Map<Element, number>();
     files = [];
     for (const file of fileElements) {
+      const headerHeight = file.querySelector("header")?.getBoundingClientRect().height ?? 0;
+      heights.set(file, headerHeight);
       if (file.classList.contains("shut")) {
-        delete file.dataset.stuck;
+        unstuck.push(file);
         continue;
       }
       const box = file.getBoundingClientRect();
-      const top = box.top - view.top + root.scrollTop;
-      const bottom = top + box.height;
-      const headerHeight = file.querySelector("header")?.getBoundingClientRect().height ?? 0;
-      files.push({ element: file, top, bottom, headerHeight });
+      const top = box.top - view.top + scrollTop;
+      files.push({ element: file, top, bottom: top + box.height, headerHeight });
     }
     for (const element of observed) if (!nextObserved.has(element)) resized.unobserve(element);
     for (const element of nextObserved) if (!observed.has(element)) resized.observe(element);
@@ -300,14 +300,15 @@ export function diffScroll(root: HTMLElement, color: number) {
         });
         button.addEventListener("blur", dismissSoon);
       }
-      const label = element.dataset.diffChange ?? "Change";
-      mark.button.setAttribute("aria-label", label);
       const box = element.getBoundingClientRect();
-      mark.top = box.top - view.top + root.scrollTop;
+      mark.top = box.top - view.top + scrollTop;
       mark.bottom = mark.top + box.height;
-      mark.inset = element.closest("section.file")?.querySelector("header")?.getBoundingClientRect().height ?? 0;
+      const file = element.closest("section.file");
+      mark.inset = file ? heights.get(file) ?? 0 : 0;
       return mark;
     });
+    for (const element of unstuck) delete element.dataset.stuck;
+    for (const { element, button } of marks) button.setAttribute("aria-label", element.dataset.diffChange ?? "Change");
     // Preserve focused buttons across lazy mounting and geometry updates.
     const wanted = new Set(marks.map(mark => mark.button));
     for (const child of [...rail.children]) if (!wanted.has(child as HTMLButtonElement)) child.remove();

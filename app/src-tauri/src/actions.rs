@@ -146,9 +146,14 @@ pub(crate) async fn perform_action(
             };
             if let Some((remote, targets)) = manual
                 && !cancel.load(Ordering::Relaxed)
-                && repo.reopen().is_ok_and(|fresh| fresh.fetch_targets(remote) == targets)
+                && let Ok(fresh) = repo.reopen()
+                && fresh.fetch_targets(remote) == targets
             {
-                let resumed = turns.resume_fetches(&common, successful_fetch_targets(&targets, result.as_ref().err()));
+                let resumed = turns.resume_fetches(
+                    &common,
+                    &fresh,
+                    successful_fetch_targets(&targets, result.as_ref().err()),
+                );
                 notify_fetch_resumed(&events, &progress, repo, resumed);
             }
             result.map_err(|err| Box::new(repo.explain_failure(&action, &err)))
@@ -351,6 +356,8 @@ pub(crate) async fn fetch_in_background(
     let progress = window.clone();
     let turn_window = window.turn_key();
     let turns = session.turns.clone();
+    let origin = repo.workdir().to_path_buf();
+    let events = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _worktree_run = worktree_run;
         if cancel.load(Ordering::Relaxed) {
@@ -473,11 +480,14 @@ pub(crate) async fn fetch_in_background(
             }
             if let Some(targets) = &manual_targets
                 && !cancel.load(Ordering::Relaxed)
-                && repo
-                    .reopen()
-                    .is_ok_and(|fresh| fresh.fetch_targets(remote.as_deref()) == *targets)
+                && let Ok(fresh) = repo.reopen()
+                && fresh.fetch_targets(remote.as_deref()) == *targets
             {
-                let resumed = turns.resume_fetches(&common, successful_fetch_targets(targets, result.as_ref().err()));
+                let resumed = turns.resume_fetches(
+                    &common,
+                    &fresh,
+                    successful_fetch_targets(targets, result.as_ref().err()),
+                );
                 notify_fetch_resumed(&app, &progress, &repo, resumed);
             }
             match result {
@@ -500,7 +510,15 @@ pub(crate) async fn fetch_in_background(
                             || !repo
                                 .reopen()
                                 .is_ok_and(|fresh| fresh.fetch_targets(Some(target.name())).contains(target))
-                            || !turns.pause_fetch(&common, target, plan, started)
+                        {
+                            return None;
+                        }
+                        let common = crate::turns::canonical(&common);
+                        let workdir = crate::session::workdir_key(repo.workdir());
+                        if app.state::<Session>().slot(&progress, |_| {
+                            !cancel.load(Ordering::Relaxed)
+                                && turns.pause_fetch(&common, &workdir, target, plan, started)
+                        }) != Some(true)
                         {
                             return None;
                         }
@@ -525,7 +543,6 @@ pub(crate) async fn fetch_in_background(
             }
         });
         if let (Err(failure), Some(target)) = (&mut done, target) {
-            app.state::<ConsoleRequests>().remember(&target, repo.workdir());
             failure.failure.console = Some(Box::new(target));
         }
         if updated > 0 {
@@ -536,7 +553,15 @@ pub(crate) async fn fetch_in_background(
     .await
     .unwrap_or_else(|err| Err(failed(err.to_string())));
     if !session
-        .slot(&window, |slot| slot.fetch_is_current(fetch))
+        .slot(&window, |slot| {
+            if !slot.fetch_is_current(fetch) {
+                return false;
+            }
+            if let Some(target) = result.as_ref().err().and_then(|err| err.failure.console.as_deref()) {
+                events.state::<ConsoleRequests>().remember(target, &origin);
+            }
+            true
+        })
         .unwrap_or(false)
     {
         return Err(cancelled());
@@ -571,10 +596,11 @@ fn notify_fetch_resumed(
         .lock()
         .expect("session lock")
         .siblings(&crate::turns::canonical(&repo.common_dir()), address);
-    for sibling in siblings {
+    let owner = (window.label() != address.window).then_some(address);
+    for sibling in siblings.iter().chain(owner) {
         session.emit_repo(
             app,
-            &sibling,
+            sibling,
             "fetch-event",
             FetchEvent {
                 fetch: None,
@@ -615,22 +641,55 @@ pub(crate) async fn refresh_remote_tags(
         "Check the remote's tags",
         move || {
             let _worktree_run = worktree_run;
-            let repo = repo.reopen()?;
-            match repo.default_remote() {
-                Some(remote) => {
-                    if auto == Some(true)
-                        && repo
-                            .fetch_targets(Some(&remote))
-                            .iter()
-                            .any(|target| turns.fetch_paused(&repo.common_dir(), target))
-                    {
-                        return Ok(false);
-                    }
-                    repo.refresh_remote_tags(&remote)
-                }
-                None => Ok(false),
-            }
+            check_remote_tags(&repo.reopen()?, &turns, auto == Some(true))
         },
     )
     .await
+}
+
+fn check_remote_tags(repo: &oxbow_core::Repo, turns: &crate::turns::Turns, auto: bool) -> oxbow_core::Result<bool> {
+    let Some(remote) = repo.default_remote() else {
+        return Ok(false);
+    };
+    if auto
+        && repo
+            .fetch_targets(Some(&remote))
+            .iter()
+            .any(|target| turns.fetch_paused(&repo.common_dir(), target))
+    {
+        return Ok(false);
+    }
+    repo.refresh_remote_tags(&remote)
+}
+
+#[cfg(test)]
+#[test]
+fn automatic_tag_check_respects_a_fetch_pause_but_manual_check_still_runs() {
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-tag-check-").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("init")
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let repo = oxbow_core::Repo::open(dir.path()).unwrap();
+    let turns = crate::turns::Turns::default();
+    assert!(!check_remote_tags(&repo, &turns, true).unwrap());
+    repo.run(&oxbow_core::cli::GitCommand::new([
+        "remote",
+        "add",
+        "origin",
+        "./missing-remote",
+    ]))
+    .unwrap();
+    let repo = repo.reopen().unwrap();
+    let plan = repo.auto_fetch().unwrap();
+    let common = crate::turns::canonical(&repo.common_dir());
+    let workdir = crate::session::workdir_key(repo.workdir());
+    assert!(turns.pause_fetch(&common, &workdir, &plan.targets[0], &plan, Instant::now()));
+    assert!(!check_remote_tags(&repo, &turns, true).unwrap());
+    assert!(check_remote_tags(&repo, &turns, false).is_err());
 }

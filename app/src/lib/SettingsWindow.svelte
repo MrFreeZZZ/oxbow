@@ -52,8 +52,12 @@
     if (closingSliders) return;
     closingSliders = true;
     try {
-      while (slidersSaving()) await saveSliders();
-      if (!prefs.failure) await getCurrentWindow().destroy();
+      let saved = true;
+      while (slidersSaving()) {
+        const [intensity, contrast] = await saveSliders();
+        saved &&= intensity && contrast;
+      }
+      if (saved) await getCurrentWindow().destroy();
     } finally { closingSliders = false; }
   });
   const flushSliders = () => { void saveSliders(); };

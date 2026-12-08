@@ -7,6 +7,7 @@ mod conflicts_parse;
 use conflicts_parse::{RawChunk, bare, crlf, ends_open, marker_size, parse_merged};
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use gix::bstr::ByteSlice;
 use gix::diff::blob::{Algorithm, Diff, InternedInput};
@@ -149,6 +150,13 @@ pub struct ConflictSource {
 
 const MAX_CONFLICT_CODE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CONFLICT_CODE_LINES: usize = 100_000;
+
+type ConflictEntries = [Option<(gix::index::entry::Mode, gix::ObjectId)>; 3];
+type ConflictBlobs = [Option<Vec<u8>>; 3];
+type CachedChunks = (String, String, Arc<[Chunk]>);
+
+#[derive(Clone, Default)]
+pub(crate) struct ConflictChunksCache(Arc<Mutex<Option<CachedChunks>>>);
 
 fn conflict_source(bytes: &[u8], chunks: &[Chunk], stage: usize) -> Option<ConflictSource> {
     if bytes.len() > MAX_CONFLICT_CODE_BYTES || chunks.is_empty() {
@@ -612,11 +620,23 @@ impl Repo {
 
     /// Both sides of a conflicted file and the conflicts between them.
     pub fn conflict_file(&self, path: &str) -> Result<ConflictFile> {
-        let version = self.conflict_version(path)?;
-        let ([base, ours, theirs], link) = self.stages(path)?;
-        if ours.is_none() && theirs.is_none() && base.is_none() {
+        let repo = self.local();
+        let entries = conflict_entries(&repo, path)?;
+        if entries.iter().all(Option::is_none) {
             return Err(Error::Git(format!("{path} has no conflicts")));
         }
+        let version = format!(
+            "{}\nworktree:{}",
+            conflict_ids(&entries),
+            self.conflict_worktree_version(path)?
+        );
+        let link = conflict_link(&entries);
+        // A gitlink's commit may only exist in the submodule. No stage data is shown for links.
+        let [base, ours, theirs] = if link {
+            [None, None, None]
+        } else {
+            conflict_blobs(&repo, &entries, [true; 3])?
+        };
         let binary = [&base, &ours, &theirs]
             .iter()
             .any(|blob| blob.as_ref().is_some_and(|b| b.iter().take(8000).any(|&c| c == 0)));
@@ -642,11 +662,15 @@ impl Repo {
         if self.conflict_version(path)? != version {
             return Err(Error::Git(format!("{path} changed while it was read; open it again")));
         }
+        if text && !binary && !link && !chunks.is_empty() && small_conflict_chunks(&chunks) {
+            *self.conflict_chunks.0.lock().expect("conflict chunks lock") =
+                Some((path.to_owned(), version.clone(), Arc::from(chunks.clone())));
+        }
         Ok(ConflictFile {
             path: path.to_owned(),
-            base: base.is_some(),
-            ours: ours.is_some(),
-            theirs: theirs.is_some(),
+            base: entries[0].is_some(),
+            ours: entries[1].is_some(),
+            theirs: entries[2].is_some(),
             binary,
             link,
             text: text && !binary && !link,
@@ -665,34 +689,53 @@ impl Repo {
         expected: &str,
         wanted: [bool; 3],
     ) -> Result<[Option<ConflictSource>; 3]> {
-        let link = self.verify_conflict(path, Some(expected))?;
-        if link || !wanted.contains(&true) {
-            return Ok([None, None, None]);
-        }
-        let ([base, ours, theirs], _) = self.stages(path)?;
-        let (Some(ours), Some(theirs)) = (ours.as_deref(), theirs.as_deref()) else {
-            return Ok([None, None, None]);
-        };
-        let base = base.as_deref();
-        let blobs = [base, Some(ours), Some(theirs)];
-        if !wanted
-            .iter()
-            .zip(blobs)
-            .any(|(&want, data)| want && data.is_some_and(|b| b.len() <= MAX_CONFLICT_CODE_BYTES))
-            || blobs
-                .into_iter()
-                .flatten()
-                .any(|b| std::str::from_utf8(b).is_err() || b.iter().take(8000).any(|&c| c == 0))
-        {
-            return Ok([None, None, None]);
-        }
-        let chunks = display_chunks(self.merge_blobs(ours, base.unwrap_or_default(), theirs)?);
-        let sources = std::array::from_fn(|stage| {
-            if !wanted[stage] {
-                return None;
+        let repo = self.local();
+        let entries = conflict_entries(&repo, path)?;
+        let ids = conflict_ids(&entries);
+        self.check_conflict_index(path, &ids, Some(expected))?;
+        let sources = (|| {
+            if conflict_link(&entries) || !wanted.contains(&true) || entries[1].is_none() || entries[2].is_none() {
+                return Ok([None, None, None]);
             }
-            blobs[stage].and_then(|data| conflict_source(data, &chunks, stage))
-        });
+            let cached = self
+                .conflict_chunks
+                .0
+                .lock()
+                .expect("conflict chunks lock")
+                .as_ref()
+                .filter(|(at, version, _)| at == path && version == expected)
+                .map(|(_, _, chunks)| chunks.clone());
+            // All three sides are needed to reconstruct the merge when its chunks aren't cached.
+            let load = if cached.is_some() { wanted } else { [true; 3] };
+            for (_, id) in entries.iter().flatten() {
+                let header = repo.find_header(*id).map_err(Error::git)?;
+                if header.kind() != gix::object::Kind::Blob || header.size() > MAX_CONFLICT_CODE_BYTES as u64 {
+                    return Ok([None, None, None]);
+                }
+            }
+            let blobs = conflict_blobs(&repo, &entries, load)?;
+            if blobs
+                .iter()
+                .flatten()
+                .any(|b| b.iter().take(8000).any(|&c| c == 0) || std::str::from_utf8(b).is_err())
+            {
+                return Ok([None, None, None]);
+            }
+            let chunks = match cached {
+                Some(chunks) => chunks,
+                None => Arc::from(display_chunks(self.merge_blobs(
+                    blobs[1].as_deref().expect("ours was loaded"),
+                    blobs[0].as_deref().unwrap_or_default(),
+                    blobs[2].as_deref().expect("theirs was loaded"),
+                )?)),
+            };
+            Ok(std::array::from_fn(|stage| {
+                blobs[stage]
+                    .as_deref()
+                    .filter(|_| wanted[stage])
+                    .and_then(|data| conflict_source(data, &chunks, stage))
+            }))
+        })()?;
         self.verify_conflict(path, Some(expected))?;
         Ok(sources)
     }
@@ -845,8 +888,13 @@ impl Repo {
     /// The file with `picks` in place of its conflicts, in order; or, with `text`, the whole
     /// file exactly as the user wrote it, in the file's own line endings.
     pub(crate) fn resolved_text(&self, path: &str, picks: &[Resolution], text: Option<&str>) -> Result<Vec<u8>> {
-        let ([base, ours, theirs], link) = self.stages(path)?;
-        let (Some(ours), Some(theirs), false) = (ours, theirs, link) else {
+        let repo = self.local();
+        let entries = conflict_entries(&repo, path)?;
+        if conflict_link(&entries) {
+            return Err(Error::Git(format!("{path} can only be taken whole from one side")));
+        }
+        let [base, ours, theirs] = conflict_blobs(&repo, &entries, [true; 3])?;
+        let (Some(ours), Some(theirs)) = (ours, theirs) else {
             return Err(Error::Git(format!("{path} can only be taken whole from one side")));
         };
         let typed = text.is_some() || picks.iter().any(|p| matches!(p, Resolution::Lines { .. }));
@@ -1162,7 +1210,7 @@ impl Repo {
             return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
         }
         let op = self.current_operation()?;
-        let ([_, ours, theirs], _) = self.stages(path)?;
+        let [_, ours, theirs] = conflict_entries(&self.local(), path)?;
         let (exists, flag, label) = match side {
             ConflictSide::Ours => (ours.is_some(), "--ours", op.ours_label),
             ConflictSide::Theirs => (theirs.is_some(), "--theirs", op.theirs_label),
@@ -1181,63 +1229,44 @@ impl Repo {
         })
     }
 
-    /// The base, ours and theirs versions of `path` in the index, and whether any of them is
-    /// a symbolic link or a submodule rather than a file.
-    fn stages(&self, path: &str) -> Result<([Option<Vec<u8>>; 3], bool)> {
-        use gix::index::entry::Mode;
-        let repo = self.local();
-        let index = repo.open_index().map_err(Error::git)?;
-        let mut out: [Option<Vec<u8>>; 3] = [None, None, None];
-        let mut link = false;
-        for entry in index.entries() {
-            let stage = entry.stage_raw() as usize;
-            if stage == 0 || entry.path(&index) != path.as_bytes() {
-                continue;
-            }
-            link |= entry.mode != Mode::FILE && entry.mode != Mode::FILE_EXECUTABLE;
-            let object = repo.find_object(entry.id).map_err(Error::git)?;
-            out[stage - 1] = Some(object.data.clone());
-        }
-        Ok((out, link))
-    }
-
-    /// The versions of `path` in the index, as `stage:mode:id` each, to tell them apart from
-    /// the versions another operation would bring.
-    fn conflict_index(&self, path: &str) -> Result<(String, bool)> {
-        use gix::index::entry::Mode;
-        let repo = self.local();
-        let index = repo.open_index().map_err(Error::git)?;
-        let mut link = false;
-        let ids: Vec<String> = index
-            .entries()
-            .iter()
-            .filter(|entry| entry.stage_raw() != 0 && entry.path(&index) == path.as_bytes())
-            .map(|entry| {
-                link |= entry.mode != Mode::FILE && entry.mode != Mode::FILE_EXECUTABLE;
-                format!("{}:{:o}:{}", entry.stage_raw(), entry.mode.bits(), entry.id)
-            })
-            .collect();
-        Ok((ids.join(" "), link))
-    }
-
-    pub(crate) fn verify_conflict(&self, path: &str, expected: Option<&str>) -> Result<bool> {
-        let disk = expected.map(|_| self.conflict_worktree_version(path)).transpose()?;
-        let (ids, link) = self.conflict_index(path)?;
+    fn check_conflict_index(&self, path: &str, ids: &str, expected: Option<&str>) -> Result<()> {
         if ids.is_empty() {
             return Err(Error::Git(format!("{path} has no conflicts")));
         }
-        if let Some((expected, disk)) = expected.zip(disk)
-            && format!("{ids}\nworktree:{disk}") != expected
-        {
+        if expected.is_some_and(|expected| expected.split_once("\nworktree:").is_none_or(|(index, _)| index != ids)) {
             return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
         }
-        Ok(link)
+        Ok(())
+    }
+
+    fn conflict_snapshot<T>(
+        &self,
+        path: &str,
+        read_worktree: impl FnOnce() -> Result<T>,
+    ) -> Result<(T, ConflictEntries)> {
+        // An external Git command can replace the index while the worktree is being hashed.
+        let disk = read_worktree()?;
+        let entries = conflict_entries(&self.local(), path)?;
+        Ok((disk, entries))
+    }
+
+    pub(crate) fn verify_conflict(&self, path: &str, expected: Option<&str>) -> Result<bool> {
+        let saved_disk = expected.and_then(|expected| expected.split_once("\nworktree:").map(|(_, disk)| disk));
+        let (disk, entries) = self.conflict_snapshot(path, || {
+            saved_disk.map(|_| self.conflict_worktree_version(path)).transpose()
+        })?;
+        let ids = conflict_ids(&entries);
+        self.check_conflict_index(path, &ids, expected)?;
+        if disk.as_deref() != saved_disk {
+            return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
+        }
+        Ok(conflict_link(&entries))
     }
 
     /// An opaque version kept with decisions and drafts. Metadata alone misses same-size edits.
     pub(crate) fn conflict_version(&self, path: &str) -> Result<String> {
-        let disk = self.conflict_worktree_version(path)?;
-        let (ids, _) = self.conflict_index(path)?;
+        let (disk, entries) = self.conflict_snapshot(path, || self.conflict_worktree_version(path))?;
+        let ids = conflict_ids(&entries);
         Ok(format!("{ids}\nworktree:{disk}"))
     }
 
@@ -1311,6 +1340,67 @@ impl Repo {
         parse_merged(&out.stdout, size)
             .ok_or_else(|| Error::Git("could not tell the conflicts in the merged file apart".into()))
     }
+}
+
+fn conflict_entries(repo: &gix::Repository, path: &str) -> Result<ConflictEntries> {
+    let index = repo.open_index().map_err(Error::git)?;
+    let mut entries = [None; 3];
+    if let Some(range) = index.entry_range(path.as_bytes().as_bstr()) {
+        for entry in &index.entries()[range] {
+            if let Some(stage) = (entry.stage_raw() as usize).checked_sub(1) {
+                entries[stage] = Some((entry.mode, entry.id));
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn conflict_ids(entries: &ConflictEntries) -> String {
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(stage, entry)| entry.map(|(mode, id)| format!("{}:{:o}:{id}", stage + 1, mode.bits())))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn conflict_link(entries: &ConflictEntries) -> bool {
+    use gix::index::entry::Mode;
+    entries
+        .iter()
+        .flatten()
+        .any(|(mode, _)| !matches!(*mode, Mode::FILE | Mode::FILE_EXECUTABLE))
+}
+
+fn conflict_blobs(repo: &gix::Repository, entries: &ConflictEntries, load: [bool; 3]) -> Result<ConflictBlobs> {
+    let mut blobs = [None, None, None];
+    for (stage, entry) in entries.iter().enumerate() {
+        if let Some((_, id)) = entry.filter(|_| load[stage]) {
+            blobs[stage] = Some(repo.find_object(id).map_err(Error::git)?.detach().data);
+        }
+    }
+    Ok(blobs)
+}
+
+fn small_conflict_chunks(chunks: &[Chunk]) -> bool {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let mut bytes = std::mem::size_of_val(chunks);
+    if bytes > LIMIT {
+        return false;
+    }
+    for chunk in chunks {
+        let lines = match chunk {
+            Chunk::Same { lines } => [lines.as_slice(), &[], &[]],
+            Chunk::Conflict { ours, base, theirs } => [ours.as_slice(), base.as_slice(), theirs.as_slice()],
+        };
+        for line in lines.into_iter().flatten() {
+            bytes += std::mem::size_of::<String>() + line.len();
+            if bytes > LIMIT {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// FileMerge comes with Xcode and its command line tools; `/usr/bin/opendiff` is there either
@@ -1413,6 +1503,36 @@ fn squash_message(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflict_snapshot_rejects_an_index_change_during_the_worktree_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = "conflict.txt";
+        crate::cli::run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+        std::fs::write(dir.path().join(path), "working result\n").unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let blob = repo.run(&GitCommand::new(["hash-object", "-w", path])).unwrap();
+        let stages = format!("100644 {} 2\t{path}\n", blob.stdout.trim());
+        repo.run_with_input(
+            &GitCommand::new(["update-index", "--index-info"]),
+            Some(stages.as_bytes()),
+        )
+        .unwrap();
+        let shown = repo.conflict_version(path).unwrap();
+
+        let (disk, entries) = repo
+            .conflict_snapshot(path, || {
+                let disk = repo.conflict_worktree_version(path)?;
+                repo.run(&GitCommand::new(["add", "--", path]))?;
+                Ok(disk)
+            })
+            .unwrap();
+        assert_eq!(disk, shown.split_once("\nworktree:").unwrap().1);
+        assert!(
+            repo.check_conflict_index(path, &conflict_ids(&entries), Some(&shown))
+                .is_err()
+        );
+    }
 
     #[test]
     fn conflict_source_maps_merged_lines_to_their_own_stage() {

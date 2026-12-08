@@ -219,6 +219,9 @@
       .map((r) => ({ ref: r, time: rowOf.get(r.target)?.time ?? 0 }))
       .sort((a, b) => b.time - a.time || b.ref.name.localeCompare(a.ref.name)),
   );
+  const differentTags = $derived(new Set(history.tagComparison?.differences.map(({ name }) => name)));
+  const localTags = $derived(new Set(history.localTags));
+  const unknownTags = $derived(new Set(history.tagComparison?.unknown));
 
   /** Stashes, newest first. */
   const stashes = $derived(
@@ -1147,11 +1150,11 @@
           >
             <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
             <span class="grow ellipsis">{t.ref.name}</span>
-            {#if comparison?.differences.some((tag) => tag.name === t.ref.name)}
+            {#if comparison && differentTags.has(t.ref.name)}
               <span class="meta warn" title={comparison.stale ? `Last comparison with ${comparison.remote}` : `Differs from ${comparison.remote}`}>differs</span>
-            {:else if history.localTags.includes(t.ref.name)}
+            {:else if localTags.has(t.ref.name)}
               <span class="meta" title={comparison?.stale ? `Local at the last comparison with ${comparison.remote}` : `Not on ${history.defaultRemote} yet`}>local</span>
-            {:else if comparison?.unknown.includes(t.ref.name)}
+            {:else if unknownTags.has(t.ref.name)}
               <span class="meta" title="Remote tag object not yet confirmed">unknown</span>
             {/if}
           </button>

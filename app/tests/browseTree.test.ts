@@ -1,4 +1,4 @@
-import { findFiles, foldersOf, leftOf, linesOf, stepRow, treeRows } from "../src/lib/browseTree.ts";
+import { findFiles, foldersOf, leftOf, browseText, stepRow, treeRows } from "../src/lib/browseTree.ts";
 import type { TreeItem } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -55,9 +55,10 @@ test("← closes an open folder, else goes up to its folder", () => {
 });
 
 test("a file's lines leave out the end of the last one", () => {
-  assert.deepEqual(linesOf("a\nb\n"), ["a", "b"]);
-  assert.deepEqual(linesOf("a\r\nb"), ["a", "b"]);
-  assert.deepEqual(linesOf(""), [""]);
+  assert.equal(browseText("a\nb\n"), "a\nb");
+  assert.equal(browseText("a\r\nb"), "a\nb");
+  assert.equal(browseText(""), "");
+  assert.equal(browseText("a\rb\r\n\r\n"), "a\rb\n");
 });
 
 // A broad query keeps the exact name-first and locale order, including ties, while the

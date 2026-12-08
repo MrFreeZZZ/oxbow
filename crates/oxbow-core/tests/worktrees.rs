@@ -55,7 +55,10 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
     fx.write("exists", "original source");
     fx.write("not-ignored", "leave in the original worktree");
     #[cfg(unix)]
-    std::os::unix::fs::symlink(fx.path().join("nested"), fx.path().join("linked")).unwrap();
+    {
+        std::os::unix::fs::symlink(fx.path().join("nested"), fx.path().join("linked")).unwrap();
+        std::os::unix::fs::symlink(fx.path().join(".env.local"), fx.path().join("linked-file")).unwrap();
+    }
     let target = PathBuf::from(sibling(&fx, "with-files"));
     std::fs::create_dir(&target).unwrap();
     #[cfg(unix)]
@@ -76,9 +79,10 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
         "missing",
         "../outside",
         "not-ignored",
+        ".env.local",
     ];
     if cfg!(unix) {
-        paths.extend(["exists", "linked/local tests.json"]);
+        paths.extend(["exists", "linked/local tests.json", "linked-file"]);
     }
     let action = serde_json::from_value::<Action>(serde_json::json!({
         "kind": "worktreeAdd", "path": target, "branch": "copy-target", "create": false,
@@ -136,12 +140,15 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
         "{result}"
     );
     assert!(!result.contains("PRIVATE TEST CONTENT"), "{result}");
+    assert!(result.contains("duplicate path"), "{result}");
     assert!(!target.join("not-ignored").exists());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::read_to_string(target.join("exists")).unwrap(), "keep");
         assert!(!target.join("linked").exists());
+        assert!(!target.join("linked-file").exists());
+        assert!(result.contains("permission denied or a linked path"), "{result}");
         assert_eq!(
             std::fs::metadata(target.join(".env.local"))
                 .unwrap()
@@ -151,6 +158,110 @@ fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
             0o600
         );
     }
+}
+
+#[test]
+fn worktree_copy_configuration_rejects_non_relative_and_duplicate_paths() {
+    let fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    let key = oxbow_core::worktrees::WORKTREE_FILES_CONFIG;
+    repo.set_local_config(key, Some(r#"[".env","nested/setting"]"#))
+        .unwrap();
+    for bad in [r#"[".env",".env"]"#, r#"["../.env"]"#, r#"["C:temp"]"#] {
+        assert!(repo.set_local_config(key, Some(bad)).is_err(), "{bad}");
+    }
+    assert_eq!(repo.worktree_copy_files().unwrap(), [".env", "nested/setting"]);
+}
+
+#[test]
+fn worktree_copy_batches_ignore_checks_and_verifies_the_source_worktree() {
+    let mut fx = repo_with_branch();
+    fx.write(".gitignore", ".env.*\n");
+    fx.git(&["add", ".gitignore"]);
+    fx.git(&["commit", "-qm", "Ignore local files"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let paths = (0..5).map(|id| format!(".env.{id}")).collect::<Vec<_>>();
+    for path in &paths {
+        fx.write(path, "private settings");
+    }
+    let copy = |name, source| Action::WorktreeAdd {
+        path: sibling(&fx, name),
+        branch: name.into(),
+        create: true,
+        start: None,
+        copy: Some(oxbow_core::worktrees::WorktreeCopy {
+            source,
+            paths: paths.clone(),
+        }),
+    };
+    let wrong = copy("wrong-source", sibling(&fx, "unrelated"));
+    let result = repo.perform(&wrong).unwrap();
+    assert!(
+        result.contains("couldn’t verify the source and new worktree"),
+        "{result}"
+    );
+    let right = copy("right-source", fx.path().display().to_string());
+    console::scope(Some(fx.path()), console::EntryKind::Action, "Batch copy", || {
+        repo.perform(&right)
+    })
+    .unwrap();
+    let entry = console::entries(Some(fx.path()))
+        .into_iter()
+        .find(|entry| entry.title == "Batch copy")
+        .unwrap();
+    let checks = entry
+        .commands
+        .iter()
+        .filter(|command| command.display.starts_with("git check-ignore"))
+        .count();
+    assert_eq!(checks, paths.len() * 2 + 1);
+    for path in &paths {
+        assert!(!Path::new(&sibling(&fx, "wrong-source")).join(path).exists());
+        assert!(Path::new(&sibling(&fx, "right-source")).join(path).exists());
+    }
+}
+
+#[test]
+fn copy_rechecks_source_eligibility_before_opening_later_paths() {
+    let mut fx = repo_with_branch();
+    fx.write(".gitignore", ".env.*\n");
+    fx.git(&["add", ".gitignore"]);
+    fx.git(&["commit", "-qm", "Ignore local files"]);
+    fx.write(".env.first", "first");
+    fx.write(".env.second", "second");
+    let repo = Repo::open(fx.path()).unwrap();
+    let target = sibling(&fx, "source-changed");
+    let action = Action::WorktreeAdd {
+        path: target.clone(),
+        branch: "source-changed".into(),
+        create: true,
+        start: None,
+        copy: Some(oxbow_core::worktrees::WorktreeCopy {
+            source: fx.path().display().to_string(),
+            paths: vec![".env.first".into(), ".env.second".into()],
+        }),
+    };
+    let result = repo
+        .perform_with(
+            &action,
+            &mut |event| {
+                if matches!(
+                    event,
+                    oxbow_core::ActionEvent::Part {
+                        state: oxbow_core::action::PartState::Done,
+                        ..
+                    }
+                ) {
+                    fx.git(&["add", "-f", ".env.second"]);
+                }
+            },
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+    assert!(result.contains("copied 1 of 2"), "{result}");
+    let target = Path::new(&target);
+    assert!(target.join(".env.first").exists());
+    assert!(!target.join(".env.second").exists());
 }
 
 #[test]
@@ -230,6 +341,37 @@ fn stopping_copy_leaves_the_linked_worktree_and_files_already_copied() {
         "{result}"
     );
     assert!(Repo::open(target).is_ok());
+}
+
+#[test]
+fn stopping_worktree_add_before_it_runs_does_not_create_the_folder_or_copy_files() {
+    let mut fx = repo_with_branch();
+    fx.write(".gitignore", ".env\n");
+    fx.git(&["add", ".gitignore"]);
+    fx.git(&["commit", "-qm", "Ignore local files"]);
+    fx.write(".env", "private settings");
+    let repo = Repo::open(fx.path()).unwrap();
+    let target = sibling(&fx, "stopped-add");
+    let action = Action::WorktreeAdd {
+        path: target.clone(),
+        branch: "stop-now".into(),
+        create: true,
+        start: None,
+        copy: Some(oxbow_core::worktrees::WorktreeCopy {
+            source: fx.path().display().to_string(),
+            paths: vec![".env".into()],
+        }),
+    };
+    let cancel = Arc::new(AtomicBool::new(true));
+    assert!(matches!(
+        repo.perform_with(&action, &mut |_| {}, &cancel),
+        Err(Error::Cancelled)
+    ));
+    assert!(!Path::new(&target).exists());
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join(".env")).unwrap(),
+        "private settings"
+    );
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use gix::bstr::ByteSlice;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::GitCommand;
@@ -382,7 +383,7 @@ fn parse_remotes(out: &str) -> Vec<RemoteInfo> {
         let remote = &mut remotes[index];
         if push {
             remote.push_url = url.to_owned();
-        } else if remote.fetch_url.is_empty() {
+        } else if url.is_empty() || remote.fetch_url.is_empty() {
             remote.fetch_url = url.to_owned();
         }
     }
@@ -464,15 +465,26 @@ impl Repo {
 
             // `auto` in git commit chooses a marker absent from the message already on disk.
             // `stripspace --strip-comments` by itself uses `#` in that case.
-            let comments = GitCommand::new(["config", "--null", "--get-regexp", r"^core\.comment(char|string)$"]);
-            let auto = self.run(&comments).ok().and_then(|output| {
-                output.stdout.rsplit('\0').find_map(|record| {
-                    let (key, value) = record.split_once('\n')?;
-                    (key == "core.commentchar" || (key == "core.commentstring" && git_at_least(2, 45)))
-                        .then_some(value == "auto")
-                })
-            });
-            let clean = if auto == Some(true) {
+            let fresh = self.reopen().ok()?;
+            let repo = fresh.local();
+            let config = repo.config_snapshot();
+            let auto = config
+                .plumbing()
+                .sections_by_name("core")
+                .into_iter()
+                .flatten()
+                .filter(|section| section.header().subsection_name().is_none())
+                .filter_map(|section| {
+                    let key = section
+                        .value_names()
+                        .filter(|key| {
+                            key.eq_ignore_ascii_case("commentchar")
+                                || (key.eq_ignore_ascii_case("commentstring") && git_at_least(2, 45))
+                        })
+                        .last()?;
+                    Some(section.value(key).is_some_and(|value| value.as_slice() == b"auto"))
+                });
+            let clean = if auto.last() == Some(true) {
                 GitCommand::new(["stripspace"])
             } else {
                 GitCommand::new(["stripspace", "--strip-comments"])
@@ -503,6 +515,33 @@ impl Repo {
 
     /// Compare the configured fetch addresses without contacting any remote or keeping its URLs in Console.
     pub fn matches_fetch_url(&self, url: &str, cancel: &AtomicBool) -> bool {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let repo = self.local();
+        let config = repo.config_snapshot();
+        // Keep Git's includeIf semantics even when the version of gix lacks a condition.
+        if config.plumbing().sections_by_name("includeIf").is_none() {
+            let mut fetch_urls = BTreeMap::new();
+            for section in config.plumbing().sections_by_name("remote").into_iter().flatten() {
+                let Some(name) = section.header().subsection_name() else {
+                    continue;
+                };
+                let first = fetch_urls.entry(name.to_owned()).or_insert(None);
+                for value in section.values("url") {
+                    if value.is_empty() {
+                        *first = None;
+                    } else if first.is_none() {
+                        *first = Some(value);
+                    }
+                }
+            }
+            return !cancel.load(Ordering::Relaxed)
+                && fetch_urls
+                    .values()
+                    .flatten()
+                    .any(|value| value.trim() == url.as_bytes());
+        }
         let out = crate::console::without_output(|| {
             self.run_cancellable(
                 &GitCommand::new(["config", "--null", "--get-regexp", r"^remote\..*\.url$"]),

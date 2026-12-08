@@ -1,6 +1,6 @@
 import { getContext, setContext } from "svelte";
 import { api, apiForSession, type RepoSessionId } from "./api";
-import { Activity, activity } from "./activity.svelte";
+import { Activity } from "./activity.svelte";
 import { ConfirmState, confirm } from "./confirm.svelte";
 import { DraftSaves } from "./draftSaves";
 import type { OutputLine } from "./types";
@@ -20,7 +20,11 @@ export function createRepoScope(id: RepoSessionId | null, isActive: () => boolea
   const kept = new KeptScreens();
   const clone = { line: null as ((line: OutputLine) => void) | null };
   if (id === null) {
-    return { api, activity, confirm, draftSaves, github, lens, lfs, nav, oplog, search, start, tips, isActive, clone, id, filesChanged, kept };
+    let activity: Activity | undefined;
+    return {
+      api, get activity() { return activity ??= new Activity(); },
+      confirm, draftSaves, github, lens, lfs, nav, oplog, search, start, tips, isActive, clone, id, filesChanged, kept,
+    };
   }
   const bound = apiForSession(id);
   const log = new OplogState(bound);
@@ -49,12 +53,12 @@ export function createRepoScope(id: RepoSessionId | null, isActive: () => boolea
 export type RepoScope = ReturnType<typeof createRepoScope>;
 
 const key = Symbol("repository");
-const legacy = createRepoScope(null, () => true);
+let legacy: RepoScope | undefined;
 
 export function provideRepoScope(scope: RepoScope) {
   setContext(key, scope);
 }
 
 export function useRepoScope(): RepoScope {
-  return getContext<RepoScope>(key) ?? legacy;
+  return getContext<RepoScope>(key) ?? (legacy ??= createRepoScope(null, () => true));
 }

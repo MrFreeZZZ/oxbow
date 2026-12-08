@@ -18,6 +18,10 @@ use crate::{CommandResult, open_in};
 /// Bytes of one side of a picture read at most to preview it.
 const MAX_PREVIEW_BYTES: u64 = 32 * 1024 * 1024;
 
+fn read_preview(repo: &oxbow_core::Repo, source: &Source, max_bytes: Option<u64>) -> oxbow_core::Result<Vec<u8>> {
+    repo.read_source_within(source, max_bytes.unwrap_or(MAX_PREVIEW_BYTES).min(MAX_PREVIEW_BYTES))
+}
+
 /// The bytes of one side of a file diff, for an image or a bounded code preview.
 #[tauri::command]
 pub(crate) async fn source_bytes(
@@ -28,10 +32,40 @@ pub(crate) async fn source_bytes(
 ) -> CommandResult<tauri::ipc::Response> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Read a file", move || {
-        repo.read_source_within(&source, max_bytes.unwrap_or(MAX_PREVIEW_BYTES).min(MAX_PREVIEW_BYTES))
+        read_preview(&repo, &source, max_bytes)
     })
     .await
     .map(tauri::ipc::Response::new)
+}
+
+#[cfg(test)]
+#[test]
+fn source_preview_honors_both_the_requested_limit_and_the_backend_limit() {
+    let fixture = oxbow_core::cli::private_temp_folder("oxbow-preview-limit-").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("init")
+            .current_dir(fixture.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let repo = oxbow_core::Repo::open(fixture.path()).unwrap();
+    let file = std::fs::File::create(fixture.path().join("preview")).unwrap();
+    let source = Source::Worktree { path: "preview".into() };
+    file.set_len(MAX_PREVIEW_BYTES + 1).unwrap();
+    for max in [None, Some(u64::MAX)] {
+        assert!(
+            read_preview(&repo, &source, max)
+                .unwrap_err()
+                .to_string()
+                .contains("big to preview")
+        );
+    }
+    file.set_len(16).unwrap();
+    assert!(read_preview(&repo, &source, Some(15)).is_err());
+    assert_eq!(read_preview(&repo, &source, Some(16)).unwrap(), vec![0; 16]);
 }
 
 /// Lines of one side of a file diff and how many it has, for the unchanged lines between hunks.

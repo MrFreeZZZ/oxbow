@@ -17,12 +17,18 @@ function configuredFiles(repo: RepoSettings): string[] {
 }
 
 async function save(repo: RepoSettings, paths: string[]) {
-  await api.setGitConfigs("local", [[KEY, paths.length ? JSON.stringify(paths) : null]], repo.path);
-  await load();
+  if (model.worktreeFilesSaving) throw new Error("Worktree files are already being saved. Try again.");
+  model.worktreeFilesSaving = true;
+  try {
+    await api.setGitConfigs("local", [[KEY, paths.length ? JSON.stringify(paths) : null]], repo.path);
+    await load();
+  } finally {
+    model.worktreeFilesSaving = false;
+  }
 }
 
 function edit(repo: RepoSettings, paths: string[], at: number | null, path: string): Request {
-  const invalid = !path
+  const invalid = !path.trim()
     ? "Type a file path."
     : /[\\:\x00-\x1f]/.test(path) || path.split("/").some((part) => !part || /^\.{1,2}$|^\.git$/i.test(part))
       ? "Use a file path relative to the repository root."
@@ -52,24 +58,26 @@ function edit(repo: RepoSettings, paths: string[], at: number | null, path: stri
 
 export function worktreeFilesGroup(repo: RepoSettings): Group {
   const paths = configuredFiles(repo);
+  const busy = () => model.loading || model.worktreeFilesSaving;
   const rows = paths.map((path, at): Row => ({
     id: `worktree-file:${at}`,
     label: path,
     mono: true,
-    off: () => model.loading,
+    off: busy,
     control: { type: "button", label: "Edit…", run: () => confirm.run(edit(repo, paths, at, path)) },
     more: () => [{
       kind: "item",
       label: "Remove File",
       danger: true,
       icon: menuIcons.drop,
+      off: busy(),
       run: () => save(repo, paths.filter((_, index) => index !== at)).catch((err) => confirm.fail(err)),
     }],
   }));
   rows.push({
     id: "worktree-file:add",
     label: paths.length ? "Add a file" : "No worktree files",
-    off: () => model.loading,
+    off: busy,
     control: { type: "button", label: "Add…", run: () => confirm.run(edit(repo, paths, null, "")) },
   });
   return {

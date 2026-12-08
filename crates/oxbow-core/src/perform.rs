@@ -90,10 +90,7 @@ impl Repo {
             self.check_empty_commit_state(&self.plan(action)?.commands[0])?;
         }
         if let Action::Commit { amend, .. } = action {
-            if !amend {
-                self.check_commit_identity("GIT_AUTHOR_IDENT", cancel)?;
-            }
-            self.check_commit_identity("GIT_COMMITTER_IDENT", cancel)?;
+            self.check_commit_identity(*amend, cancel)?;
         }
         // A commit the secrets check stops never starts: nothing runs, nothing to undo.
         if let Action::Commit {
@@ -447,21 +444,20 @@ impl Repo {
                     });
                     let is_pull = command.args.first().is_some_and(|arg| arg == "pull")
                         && command.args.get(1).is_some_and(|arg| arg == "--rebase");
-                    let git = is_pull.then(|| self.local());
-                    let before_pull = git
-                        .as_ref()
-                        .map(|repo| crate::remote::fetch_head_diagnostics(repo.git_dir()));
+                    let git_dir = is_pull.then(|| self.git_dir());
+                    let before_pull = git_dir.as_deref().map(crate::remote::fetch_head_diagnostics);
                     // Patches and path lists both go in on stdin and share the action's Stop.
-                    let ran = crate::console::main(|| match &command.input {
-                        Some(input) => {
-                            crate::cli::stoppable(cancel, || self.run_with_input(&command, Some(input.as_bytes())))
+                    let ran = crate::console::main(|| {
+                        if command.input.is_some() {
+                            self.run_cancellable(&command, cancel)
+                        } else {
+                            self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel)
                         }
-                        None => self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel),
                     });
-                    if let (Some(repo), Some(before), Err(error)) = (git, before_pull, &ran)
+                    if let (Some(git_dir), Some(before), Err(error)) = (git_dir, before_pull, &ran)
                         && crate::remote::pull_multiple_branches(error)
                     {
-                        let after = crate::remote::fetch_head_diagnostics(repo.git_dir());
+                        let after = crate::remote::fetch_head_diagnostics(&git_dir);
                         crate::console::note(format!("FETCH_HEAD before: {before}.\nFETCH_HEAD after: {after}."));
                     }
                     // This is the last step. Earlier changes stand and the stash keeps what
@@ -474,7 +470,7 @@ impl Repo {
                         && self.conflicted_paths().is_ok_and(|p| p.is_empty())
                     {
                         if let Error::Command { output, .. } = error
-                            && crate::remote::index_lock_path(error).is_some()
+                            && self.repo_index_lock(error).is_some()
                         {
                             return Err(Error::StashKeptByIndexLock(output.clone()));
                         }
@@ -555,7 +551,61 @@ impl Repo {
         Ok(out.stdout)
     }
 
-    fn check_commit_identity(&self, identity: &str, cancel: &AtomicBool) -> Result<()> {
+    fn check_commit_identity(&self, amend: bool, cancel: &AtomicBool) -> Result<()> {
+        if !amend && self.explicit_commit_identity(cancel)? {
+            return Ok(());
+        }
+        if !amend {
+            self.check_git_identity("GIT_AUTHOR_IDENT", cancel)?;
+        }
+        self.check_git_identity("GIT_COMMITTER_IDENT", cancel)
+    }
+
+    fn explicit_commit_identity(&self, cancel: &AtomicBool) -> Result<bool> {
+        // Unlike a single-variable probe, `git var -l` happily prints inferred identities.
+        // Read both explicit identities with one Git config query; unusual values get strict probes.
+        if ["GIT_CONFIG", "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some())
+        {
+            return Ok(false);
+        }
+        let command = GitCommand::new([
+            "config",
+            "--includes",
+            "--null",
+            "--get-regexp",
+            r"^(user|author|committer)\.(name|email)$",
+        ]);
+        let stdout = match crate::console::role("check Git identity", || {
+            crate::console::without_output(|| self.run_cancellable(&command, cancel))
+        }) {
+            Ok(out) => out.stdout,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => return Ok(false),
+        };
+        let Some(values) = stdout
+            .split_terminator('\0')
+            .map(|row| row.split_once('\n'))
+            .collect::<Option<std::collections::BTreeMap<_, _>>>()
+        else {
+            return Ok(false);
+        };
+        let explicit = |env: &str, personal: &str, default: &str| match std::env::var(env) {
+            Ok(value) => value.chars().any(|c| c.is_alphanumeric()),
+            Err(std::env::VarError::NotPresent) => values
+                .get(personal)
+                .or_else(|| values.get(default))
+                .is_some_and(|value| value.chars().any(|c| c.is_alphanumeric())),
+            Err(std::env::VarError::NotUnicode(_)) => false,
+        };
+        Ok(explicit("GIT_AUTHOR_NAME", "author.name", "user.name")
+            && explicit("GIT_AUTHOR_EMAIL", "author.email", "user.email")
+            && explicit("GIT_COMMITTER_NAME", "committer.name", "user.name")
+            && explicit("GIT_COMMITTER_EMAIL", "committer.email", "user.email"))
+    }
+
+    fn check_git_identity(&self, identity: &str, cancel: &AtomicBool) -> Result<()> {
         let command = GitCommand::new(["-c", COMMIT_IDENTITY_CONFIG, "var", identity]).env("LC_ALL", "C");
         let output = crate::console::role("check Git identity", || {
             crate::console::without_output(|| self.run_cancellable(&command, cancel))

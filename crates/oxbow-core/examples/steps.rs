@@ -174,7 +174,7 @@ fn main() {
 
     let entries = Arc::new(Mutex::new(Vec::new()));
     let kept = entries.clone();
-    console::set_listener(move |_, entry| {
+    console::set_listener(move |_, _, entry| {
         if !entry.running {
             kept.lock().unwrap().push(entry.clone());
         }

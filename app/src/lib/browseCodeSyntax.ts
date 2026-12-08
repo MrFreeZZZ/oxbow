@@ -4,13 +4,22 @@ export const MAX_CODE_BYTES = 8 * 1024 * 1024;
 export const syntaxRoles = ["kw", "str", "type", "fn", "num", "com"] as const;
 
 export type SyntaxCheckpoint = { id: number; through: number };
-export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean };
+export type SyntaxBoundary = { block: number; offset: number };
+export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; checkpoint?: SyntaxBoundary };
 export type SyntaxRequest = SyntaxJob | { id: number; cancel: true };
 export type SyntaxWorkerInput = SyntaxRequest | { ink: readonly string[] };
 /** Absolute from, to and role index for each colored run in the block. */
-export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array };
+export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array; checkpoint?: SyntaxBoundary };
 
-export type SyntaxMessage = SyntaxBlock | { id: number; done: true } | { id: number; failed: true };
+export type SyntaxMessage = SyntaxBlock | { id: number; done: true } | { id: number; failed: true } | { id: number; restart: true };
+type SyntaxProgress = { block: number; generation?: number };
+
+/** A restarted grammar can replay earlier blocks, but two silent attempts cannot make progress. */
+export function syntaxStalled(previous: SyntaxProgress | undefined, block: number, generation?: number) {
+  return previous !== undefined && block <= previous.block &&
+    (generation === previous.generation || (block < 0 && previous.block < 0));
+}
+
 export type SyntaxRole = typeof syntaxRoles[number];
 export type CodeRange = { from: number; to: number; role?: SyntaxRole; style?: number };
 // Low nibble stores TextMate font flags. Values 0–5 are the legacy syntax roles.

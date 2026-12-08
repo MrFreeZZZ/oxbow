@@ -1,5 +1,5 @@
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
-import { SYNTAX_BLOCK_LINES, syntaxLanguage } from "./browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxStalled } from "./browseCodeSyntax.ts";
 import { syntaxThemeKey } from "./diffSyntaxThemes.ts";
 import {
   blobSyntaxKey, codeAt, codePath, codeRun, codeSource, decodeCode, matchesCodeRun, plainSyntaxSlot, type SyntaxSlot,
@@ -10,6 +10,7 @@ import type { FileDiff, Source } from "./types.ts";
 const CACHE_BYTES = 24 * 1024 * 1024;
 const CACHE_SIDES = 24;
 const SIDE_TIME_MS = 2000;
+const READ_BLOCKS = 4;
 const INPUT_IDLE_MS = 150;
 const RETAINED_INPUT_BYTES = 256 * 1024;
 const RETAINED_INPUT_IDLE_MS = 1000;
@@ -22,12 +23,12 @@ type CachedSide = {
   bytes: number;
   tokenBytes: number;
   input?: { parts: Parts; bytes: number; timer: ReturnType<typeof setTimeout> };
-  through: number;
+  unavailable?: boolean;
 };
 type Side = {
   key: Key;
   cache: SyntaxSlot<CachedSide>;
-  attempted: number;
+  unavailable?: boolean;
 };
 type View = { sides: Record<CodeSide, Side>; limits: [Set<CodeLimits>, Set<CodeLimits>] };
 type Watched = { diff: FileDiff; split: boolean; near: boolean };
@@ -40,7 +41,8 @@ type Options = {
   slot?: typeof plainSyntaxSlot;
 };
 
-const rounded = (line: number) => Math.ceil(line / SYNTAX_BLOCK_LINES) * SYNTAX_BLOCK_LINES;
+const blockOf = (line: number) => Math.floor(line / SYNTAX_BLOCK_LINES);
+const PLAIN_BLOCK = packDiffRanges(new Uint32Array());
 
 /** Owns the cached sides for one diff pane. Only mounted or immutable sources have cache keys. */
 export function createDiffHighlight(
@@ -68,7 +70,6 @@ export function createDiffHighlight(
       const sideOf = (side: CodeSide): Side => ({
         key: blobSyntaxKey(diff, side) ?? Symbol(),
         cache: slot(),
-        attempted: 0,
       });
       view = { sides: { left: sideOf("left"), right: sideOf("right") }, limits: [new Set(), new Set()] };
       views.set(diff, view);
@@ -85,7 +86,6 @@ export function createDiffHighlight(
     saved.runs.value = undefined;
     saved.bytes = 0;
     saved.tokenBytes = 0;
-    saved.through = 0;
   }
 
   function releaseInput(saved: CachedSide) {
@@ -114,7 +114,7 @@ export function createDiffHighlight(
     const saved = cache.get(side.key);
     if (side.cache.value !== saved) {
       side.cache.value = saved;
-      side.attempted = 0;
+      side.unavailable = false;
     }
     if (!saved) return;
     cache.delete(side.key);
@@ -136,7 +136,13 @@ export function createDiffHighlight(
   function cancel(keepInput = false) {
     active?.controller.abort();
     active = undefined;
-    if (!keepInput) clearInput();
+    if (keepInput) retainCurrentInput();
+    else clearInput();
+  }
+
+  function retainCurrentInput() {
+    clearTimeout(inputTimer);
+    if (input) inputTimer = setTimeout(clearInput, INPUT_IDLE_MS);
   }
 
   function clearInput() {
@@ -167,17 +173,46 @@ export function createDiffHighlight(
     const job = { shown, controller: new AbortController() };
     active = job;
     void load(job).finally(() => {
-      if (active === job) active = undefined;
+      if (active === job) {
+        active = undefined;
+        retainCurrentInput();
+      }
       wake();
     });
   }
 
+  function nextBlocks(run: CodeRun, ranges: readonly NonNullable<CodeLimits[CodeSide]>[]) {
+    let first = -1;
+    let limit = -1;
+    for (const [from, to] of ranges) {
+      if (to < run.start || from >= run.start + run.hashes.length) continue;
+      const start = Math.max(0, blockOf(from - run.start));
+      const end = Math.min(run.blocks.length - 1, blockOf(to - run.start));
+      if (first === -1) {
+        let missing = start;
+        while (missing <= end && run.blocks[missing].value !== undefined) missing++;
+        if (missing > end) continue;
+        first = missing;
+      } else if (start > limit + 1) break;
+      limit = Math.min(first + READ_BLOCKS - 1, Math.max(limit, end));
+      if (limit === first + READ_BLOCKS - 1) break;
+    }
+    if (first === -1) return;
+    let last = first;
+    while (last < limit && run.blocks[last + 1].value === undefined) last++;
+    return { first, last };
+  }
+
   function needed(view: View, split: boolean, side: CodeSide) {
     const state = view.sides[side];
-    let last = 0;
-    for (const limit of view.limits[Number(split)]) last = Math.max(last, limit[side]);
-    const wanted = rounded(last);
-    return wanted > Math.max(cache.get(state.key)?.through ?? 0, state.attempted) ? wanted : 0;
+    const saved = cache.get(state.key);
+    if (state.unavailable || saved?.unavailable) return;
+    const ranges = [...view.limits[Number(split)]]
+      .flatMap((limits) => limits[side] ? [limits[side]] : [])
+      .sort((a, b) => a[0] - b[0]);
+    if (!ranges.length) return;
+    const runs = saved?.runs.value;
+    if (!runs || runs.some((run) => nextBlocks(run, ranges))) return ranges;
   }
 
   async function load({ shown: { diff, split }, controller }: Job) {
@@ -186,8 +221,8 @@ export function createDiffHighlight(
     const theme = activeTheme.value;
     const desired = sides.flatMap((side) => {
       const path = codePath(diff, side);
-      const target = needed(view, split, side);
-      return target && syntaxLanguage(path) ? [{ side, path, target, state: view.sides[side] }] : [];
+      const ranges = needed(view, split, side);
+      return ranges && syntaxLanguage(path) ? [{ side, path, ranges, state: view.sides[side] }] : [];
     });
     const pinned = Object.values(view.sides).map(({ key }) => key);
     clearTimeout(inputTimer);
@@ -215,11 +250,9 @@ export function createDiffHighlight(
       const cached = cache.get(wanted.state.key)?.input?.parts;
       return cached ? Promise.resolve(cached) : currentInput.parts[wanted.side] ??= prepare(wanted);
     });
-    // Consecutive viewport blocks can share a mutable or oversized input briefly.
-    inputTimer = setTimeout(clearInput, INPUT_IDLE_MS);
     for (let sideIndex = 0; sideIndex < desired.length; sideIndex++) {
       if (signal.aborted) return;
-      const { side, state, path, target } = desired[sideIndex];
+      const { side, state, path, ranges } = desired[sideIndex];
       const parts = await sources.shift()!;
       // Theme changes share reads, so only the consumer checks cancellation.
       if (signal.aborted) return;
@@ -231,11 +264,11 @@ export function createDiffHighlight(
         saved = undefined;
       }
       if (!saved) {
-        saved = { runs: slot(), bytes: 0, tokenBytes: 0, through: 0 };
+        saved = { runs: slot(), bytes: 0, tokenBytes: 0 };
         cache.set(state.key, saved);
         if (!reserve(state, saved, 0, pinned)) {
           drop(state.key);
-          state.attempted = target;
+          state.unavailable = true;
           continue;
         }
       }
@@ -243,54 +276,61 @@ export function createDiffHighlight(
       if (!saved.runs.value) {
         const runs = parts.map((part) => codeRun(part, slot));
         if (runs.some((run) => !run)) {
-          saved.through = Infinity;
+          saved.unavailable = true;
           continue;
         }
         const usable = runs.filter((run) => run !== undefined);
         if (!reserve(state, saved, usable.reduce((bytes, run) => bytes + run.bytes, 0), pinned)) {
-          saved.through = Infinity;
+          saved.unavailable = true;
           continue;
         }
         saved.runs.value = usable;
-        if (!usable.length) saved.through = Infinity;
+        if (!usable.length) saved.unavailable = true;
       }
 
       const runs = saved.runs.value;
       if (worktree && runs[0]) checkedWorktree.set(parts, runs[0]);
       if (!worktree && runs.length) retainInput(saved, parts);
       const deadline = performance.now() + SIDE_TIME_MS;
-      let full = true;
       for (let j = 0; j < runs.length; j++) {
         const run = runs[j];
-        const maxLine = Math.min(run.hashes.length, rounded(Math.max(0, target - run.start + 1)));
-        if (maxLine <= run.ready * SYNTAX_BLOCK_LINES || !parts[j]) continue;
+        const window = nextBlocks(run, ranges);
+        if (!window || !parts[j]) continue;
         const remaining = deadline - performance.now();
-        if (remaining <= 0 || signal.aborted) {
-          full = false;
-          break;
-        }
+        if (remaining <= 0 || signal.aborted) break;
+        const { first, last } = window;
+        const maxLine = Math.min(run.hashes.length, (last + 1) * SYNTAX_BLOCK_LINES);
         const current = saved;
+        let progress = -1;
+        let generation: number | undefined;
         const text = parts[j].text.slice(0, run.offsets[maxLine]);
         const done = await readSyntax(path, text, ({ block, ranges }) => {
           if (signal.aborted) return false;
-          if (block < run.ready) return;
+          progress = Math.max(progress, block);
+          if (block < first || block > last || run.blocks[block].value !== undefined) return;
           const value = packDiffRanges(ranges);
           if (!reserve(state, current, value.ranges.byteLength, pinned)) {
-            current.through = Infinity;
+            current.unavailable = true;
             return false;
           }
           current.tokenBytes += value.ranges.byteLength;
           run.blocks[block].value = value;
-          run.ready = block + 1;
-        }, { signal, budgetMs: remaining, maxLine, fromBlock: run.ready, resume: run.id, theme, skipBrackets: run.start > 1 });
-        if (!done) {
-          full = false;
-          break;
+        }, {
+          signal, budgetMs: remaining, maxLine, fromBlock: first, resume: run.id,
+          theme, skipBrackets: run.start > 1, onGeneration: (next) => { generation = next; },
+        });
+        if (signal.aborted || current.unavailable) break;
+        const previous = run.retry;
+        if (done) {
+          for (let block = first; block <= last; block++) run.blocks[block].value ??= PLAIN_BLOCK;
+          run.retry = undefined;
+        } else if (previous?.first === first && syntaxStalled(previous, progress, generation)) {
+          run.blocks[first].value ??= PLAIN_BLOCK;
+          run.retry = undefined;
+        } else {
+          run.retry = { first, block: progress, generation };
         }
       }
-      if (signal.aborted) return;
-      state.attempted = target;
-      if (full) saved.through = Math.max(saved.through, target);
     }
   }
 
@@ -301,16 +341,16 @@ export function createDiffHighlight(
       cancel(true);
       for (const saved of cache.values()) {
         for (const run of saved.runs.value ?? []) {
-          for (let block = 0; block < run.ready; block++) run.blocks[block].value = undefined;
-          run.ready = 0;
+          for (const block of run.blocks) block.value = undefined;
+          run.retry = undefined;
         }
         saved.bytes -= saved.tokenBytes;
         total -= saved.tokenBytes;
         saved.tokenBytes = 0;
-        saved.through = 0;
+        saved.unavailable = false;
       }
       for (const { diff } of watched.values()) {
-        for (const side of Object.values(viewOf(diff).sides)) side.attempted = 0;
+        for (const side of Object.values(viewOf(diff).sides)) side.unavailable = false;
       }
       activeTheme.value = key;
       wake();
@@ -327,7 +367,7 @@ export function createDiffHighlight(
         scrollTimer = undefined;
         for (const key of cache.keys()) drop(key);
         for (const { diff } of watched.values()) {
-          for (const side of Object.values(viewOf(diff).sides)) side.attempted = 0;
+          for (const side of Object.values(viewOf(diff).sides)) side.unavailable = false;
         }
       }
       wake();
@@ -341,15 +381,20 @@ export function createDiffHighlight(
         scrollTimer = undefined;
         wake();
       }, SCROLL_IDLE_MS);
-      if (active) cancel();
+      if (active) cancel(true);
+      else retainCurrentInput();
     },
     reset() {
       cancel();
+      clearTimeout(timer);
+      timer = undefined;
+      clearTimeout(scrollTimer);
+      scrollTimer = undefined;
       started = false;
       for (const key of cache.keys()) drop(key);
       for (const record of watched.values()) {
         record.near = false;
-        for (const side of Object.values(viewOf(record.diff).sides)) side.attempted = 0;
+        for (const side of Object.values(viewOf(record.diff).sides)) side.unavailable = false;
       }
     },
     attach(node: object, shown?: Watched) {
@@ -359,7 +404,7 @@ export function createDiffHighlight(
         const view = viewOf(previous.diff);
         for (const side of Object.values(view.sides)) {
           if (typeof side.key === "symbol") drop(side.key);
-          side.attempted = 0;
+          side.unavailable = false;
         }
       }
       if (shown) {
@@ -373,7 +418,7 @@ export function createDiffHighlight(
       const demand = view.limits[Number(split)];
       demand.add(limits);
       for (const side of sides) {
-        if (limits[side] > 0) touch(view.sides[side]);
+        if (limits[side]) touch(view.sides[side]);
       }
       wake();
       return () => { demand.delete(limits); };
@@ -386,7 +431,7 @@ export function createDiffHighlight(
           if (codeSource(diff, side)?.kind !== "worktree") continue;
           const state = viewOf(diff).sides[side];
           drop(state.key);
-          state.attempted = 0;
+          state.unavailable = false;
         }
       }
       wake();

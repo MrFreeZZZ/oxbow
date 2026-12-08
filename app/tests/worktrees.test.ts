@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
+import { onlyPrefix } from "../src/lib/branchPrefixes.ts";
+import { tilde as tildeIn } from "../src/lib/term.ts";
+import type { BranchContext } from "../src/lib/branches.ts";
+import type { RepoScope } from "../src/lib/repoScope.ts";
 
 const source = readFileSync(new URL("../src/lib/worktrees.ts", import.meta.url), "utf8");
 const request = source.slice(source.indexOf("export async function pullWorktreeRequest"), source.indexOf("/** Branch chips"));
@@ -45,4 +49,26 @@ test("Review worktrees use the fetched head unless they can use a local or track
   await assert.rejects(make(), /Could not find the fetched review head/);
   fetchError = new Error("fetch failed");
   await assert.rejects(make([], true, true), fetchError);
+});
+
+test("New Worktree includes the exact ignored files only after the user opts in", async () => {
+  const module = source.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const newWorktreeRequest: typeof import("../src/lib/worktrees.ts").newWorktreeRequest = Function(
+    "homeDir", "onlyPrefix", "tildeIn", ts.transpile(module, { target: ts.ScriptTarget.ES2022 }) + "; return newWorktreeRequest;",
+  )(async () => "/home", onlyPrefix, tildeIn);
+  let files = [".env.local", "nested/settings.json"];
+  const scope = { api: { folderState: async () => "missing", worktreeCopyFiles: async () => files } } as unknown as RepoScope;
+  const ctx = { history: { head: { branch: "main" }, refs: [{ kind: "local", name: "topic" }], rows: [], worktrees: [] }, colorOf: () => 0 } as unknown as BranchContext;
+  const initial = await newWorktreeRequest(scope, ctx, "/repos/example");
+  const option = (request: typeof initial) => request.options?.find((item) => item.label.startsWith("Copy ignored"));
+  assert.equal(initial.action?.kind, "worktreeAdd");
+  assert.equal(option(initial)?.on, false);
+  assert.ok(!("copy" in initial.action!));
+  const enabled = await option(initial)!.toggle();
+  assert.equal(option(enabled)?.on, true);
+  assert.deepEqual(enabled.action, { ...initial.action, copy: { source: "/repos/example", paths: files } });
+  assert.deepEqual((await option(enabled)!.toggle()).action, initial.action);
+
+  files = [];
+  assert.equal(option(await newWorktreeRequest(scope, ctx, "/repos/example")), undefined);
 });

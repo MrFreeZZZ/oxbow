@@ -92,7 +92,7 @@ impl Repo {
                     return Err(Error::Git("a path cannot contain a NUL byte".into()));
                 }
                 let add = if !p.is_empty() && config::git_at_least(2, 25) {
-                    let mut input = String::new();
+                    let mut input = String::with_capacity(p.iter().map(|path| path.len() + ":(literal)\0".len()).sum());
                     for path in p {
                         input.push_str(&literal(path));
                         input.push('\0');

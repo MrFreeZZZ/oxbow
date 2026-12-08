@@ -1,4 +1,4 @@
-import { EMPTY_RANGES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges } from "./browseCodeSyntax.ts";
+import { EMPTY_RANGES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges, syntaxStalled } from "./browseCodeSyntax.ts";
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
 import { plainSyntaxSlot } from "./diffSyntax.ts";
 import type { Blame } from "./types.ts";
@@ -18,12 +18,13 @@ export function blameHighlight(
   const offsets = new Uint32Array(count + 1);
   const wanted = new Map<number, number>();
   const cached = new Set<number>();
-  const retryAt = new Map<number, number>();
+  const retryAt = new Map<number, { block: number; generation?: number }>();
   const failed = new Set<number>();
   const resume = nextSyntaxRun();
   let text = "";
   let indexed = 0;
   let enabled = false;
+  let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: { first: number; last: number; controller: AbortController } | undefined;
 
@@ -68,6 +69,7 @@ export function blameHighlight(
     const { signal } = controller;
     active = { first, last, controller };
     let progress = -1;
+    let generation: number | undefined;
     const maxLine = Math.min(count, (last + 1) * SYNTAX_BLOCK_LINES);
     const done = await read(source.path, prefix(maxLine), ({ block, ranges }) => {
       if (signal.aborted) return;
@@ -76,13 +78,16 @@ export function blameHighlight(
       blocks[block].value = ranges;
       cached.add(block);
       if (ranges.length) colored(block);
-    }, { signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume });
+    }, {
+      signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume,
+      onGeneration: (next) => { generation = next; },
+    });
     active = undefined;
     if (!signal.aborted && blocks[first].value === undefined) {
       const previous = retryAt.get(first);
       // A time slice can stop while replaying the unseen prefix. Keep going while it advances.
-      if (done || (previous !== undefined && progress <= previous)) failed.add(first);
-      else retryAt.set(first, progress);
+      if (done || syntaxStalled(previous, progress, generation)) failed.add(first);
+      else retryAt.set(first, { block: progress, generation });
     } else {
       retryAt.delete(first);
     }
@@ -106,11 +111,13 @@ export function blameHighlight(
       return ranges?.length ? syntaxRanges(ranges, offsets[line - 1], offsets[line - 1] + length) : EMPTY_RANGES;
     },
     enable() {
+      if (disposed) return;
       enabled = true;
       schedule();
     },
     draw(from: number, length: number) {
       return () => {
+        if (disposed) return;
         const first = blockOf(from);
         const last = Math.min(blocks.length - 1, blockOf(from + length - 1));
         for (let block = first; block <= last; block++) {
@@ -119,6 +126,7 @@ export function blameHighlight(
         }
         schedule();
         return () => {
+          if (disposed) return;
           for (let block = first; block <= last; block++) {
             const remaining = wanted.get(block)! - 1;
             if (remaining) wanted.set(block, remaining);
@@ -136,9 +144,16 @@ export function blameHighlight(
       };
     },
     dispose() {
+      disposed = true;
       enabled = false;
       clearTimeout(timer);
       active?.controller.abort();
+      text = "";
+      for (const block of cached) blocks[block].value = undefined;
+      wanted.clear();
+      cached.clear();
+      retryAt.clear();
+      failed.clear();
     },
   };
 }

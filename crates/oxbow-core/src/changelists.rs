@@ -894,10 +894,7 @@ impl Repo {
                 }
                 let mut command = command.clone();
                 command.env = vec![("GIT_INDEX_FILE".to_owned(), scratch.clone())];
-                match &command.input {
-                    Some(input) => self.run_with_input(&command, Some(input.as_bytes()))?,
-                    None => self.run(&command)?,
-                };
+                self.run(&command)?;
             }
             self.staged_secrets_with_index(&scratch)
         })();

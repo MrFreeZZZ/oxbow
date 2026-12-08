@@ -1,6 +1,6 @@
 //! The recent repositories: the Welcome list, the menu and the folders that went away.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -178,7 +178,7 @@ fn discoverable_url(url: &str) -> bool {
 }
 
 fn clone_match(path: &Path, canonical: &Path, url: &str, cancel: &AtomicBool) -> Option<Repo> {
-    if cancel.load(Ordering::Relaxed) || !path.is_dir() {
+    if cancel.load(Ordering::Relaxed) || !path.join(".git").exists() {
         return None;
     }
     let repo = Repo::open(path).ok()?;
@@ -214,6 +214,22 @@ fn clone_match_key(window: &RepoRequest, id: &str) -> String {
     format!("{}:clone-match:{id}", window.output_owner())
 }
 
+fn remember_clone_match_cancel(cancels: &mut VecDeque<String>, key: String) {
+    const LIMIT: usize = 128;
+    if cancels.len() == LIMIT {
+        cancels.pop_front();
+    }
+    cancels.push_back(key);
+}
+
+fn take_clone_match_cancel(cancels: &mut VecDeque<String>, key: &str) -> bool {
+    let Some(index) = cancels.iter().position(|cancelled| cancelled == key) else {
+        return false;
+    };
+    cancels.remove(index);
+    true
+}
+
 #[tauri::command]
 pub(crate) async fn clone_matches_for_url(
     app: AppHandle,
@@ -222,7 +238,17 @@ pub(crate) async fn clone_matches_for_url(
     url: String,
     id: String,
 ) -> CommandResult<Vec<CloneMatch>> {
-    let stop = session.new_stop_in(&window, &clone_match_key(&window, &id));
+    if !discoverable_url(url.trim()) {
+        return Ok(Vec::new());
+    }
+    let key = clone_match_key(&window, &id);
+    let stop = {
+        let mut cancels = session.clone_match_cancels.lock().expect("clone match lock");
+        if take_clone_match_cancel(&mut cancels, &key) {
+            return Ok(Vec::new());
+        }
+        session.new_stop_in(&window, &key)
+    };
     let cancel = stop.cancel.clone();
     let mut candidates: Vec<_> = session
         .repositories
@@ -233,8 +259,7 @@ pub(crate) async fn clone_matches_for_url(
         .collect();
     candidates.sort_unstable();
     let rows = blocking(move || {
-        let url = url.trim();
-        if !discoverable_url(url) {
+        if cancel.load(Ordering::Relaxed) {
             return Ok(Vec::new());
         }
         candidates.extend(
@@ -242,7 +267,7 @@ pub(crate) async fn clone_matches_for_url(
                 .into_iter()
                 .map(|repo| (PathBuf::from(repo.path), false)),
         );
-        Ok(clone_matches(candidates, url, &cancel))
+        Ok(clone_matches(candidates, url.trim(), &cancel))
     })
     .await?;
     if window.address.is_some() {
@@ -253,26 +278,46 @@ pub(crate) async fn clone_matches_for_url(
 
 #[tauri::command]
 pub(crate) fn cancel_clone_matches(window: RepoRequest, session: State<'_, Session>, id: String) {
-    session.stops.stop(&clone_match_key(&window, &id));
+    let key = clone_match_key(&window, &id);
+    let mut cancels = session.clone_match_cancels.lock().expect("clone match lock");
+    session.stops.stop(&key);
+    remember_clone_match_cancel(&mut cancels, key);
 }
 
 #[tauri::command]
-pub(crate) async fn revalidate_clone_match(path: String, url: String) -> CommandResult<Option<String>> {
+pub(crate) async fn revalidate_clone_match(
+    app: AppHandle,
+    session: State<'_, Session>,
+    path: String,
+    url: String,
+) -> CommandResult<Option<String>> {
+    if !discoverable_url(url.trim()) {
+        return Ok(None);
+    }
+    let paths = session
+        .repositories
+        .lock()
+        .expect("session lock")
+        .open_paths()
+        .map(Path::to_path_buf)
+        .collect::<Vec<_>>();
     blocking(move || {
-        let url = url.trim();
-        let folder = dunce::simplified(Path::new(&path));
-        if !discoverable_url(url) || !folder.is_absolute() {
-            return Ok(None);
-        }
-        let Ok(canonical) = folder.canonicalize() else {
-            return Ok(None);
-        };
-        Ok(
-            clone_match(folder, &canonical, url, &AtomicBool::new(false))
-                .map(|_| folder.to_string_lossy().into_owned()),
-        )
+        let known = paths
+            .into_iter()
+            .chain(read_recent(&app).into_iter().map(|repo| PathBuf::from(repo.path)));
+        Ok(revalidate_match(Path::new(&path), url.trim(), known))
     })
     .await
+}
+
+fn revalidate_match(path: &Path, url: &str, known: impl IntoIterator<Item = PathBuf>) -> Option<String> {
+    let folder = dunce::simplified(path);
+    if !folder.is_absolute() || !known.into_iter().any(|path| dunce::simplified(&path) == folder) {
+        return None;
+    }
+    let canonical = folder.canonicalize().ok()?;
+    clone_match(folder, &canonical, url, &AtomicBool::new(false))?;
+    Some(folder.to_str()?.to_owned())
 }
 
 /// Folders of the repositories a gone folder may be a worktree of: the window's own, whose
@@ -365,17 +410,11 @@ mod tests {
         );
         assert_eq!(Path::new(&rows[0].path), first);
         assert_eq!(
-            tauri::async_runtime::block_on(revalidate_clone_match(rows[0].path.clone(), url.into())).unwrap(),
+            revalidate_match(Path::new(&rows[0].path), url, [first.clone()]),
             Some(rows[0].path.clone())
         );
-        assert_eq!(
-            tauri::async_runtime::block_on(revalidate_clone_match(
-                first.join("nested").display().to_string(),
-                url.into()
-            ))
-            .unwrap(),
-            None
-        );
+        assert_eq!(revalidate_match(&first.join("nested"), url, [first.clone()]), None);
+        assert_eq!(revalidate_match(&second, url, [first.clone()]), None);
         #[cfg(windows)]
         {
             let legacy = first.canonicalize().unwrap();
@@ -386,9 +425,7 @@ mod tests {
                 let rows = clone_matches(vec![(legacy.clone(), true)], url, &cancel);
                 assert_eq!(rows[0].path, ordinary);
                 assert_eq!(
-                    tauri::async_runtime::block_on(revalidate_clone_match(legacy_path.into(), url.into()))
-                        .unwrap()
-                        .as_deref(),
+                    revalidate_match(Path::new(legacy_path), url, [first.clone()]).as_deref(),
                     Some(ordinary)
                 );
             }
@@ -402,7 +439,7 @@ mod tests {
             assert_eq!(Path::new(&rows[0].path), alias);
             assert_eq!(rows[0].name, "alias");
             assert_eq!(
-                tauri::async_runtime::block_on(revalidate_clone_match(rows[0].path.clone(), url.into())).unwrap(),
+                revalidate_match(Path::new(&rows[0].path), url, [alias, first.clone()]),
                 Some(rows[0].path.clone())
             );
         }
@@ -415,10 +452,7 @@ mod tests {
             .is_empty()
         );
         std::fs::remove_dir_all(&second).unwrap();
-        assert_eq!(
-            tauri::async_runtime::block_on(revalidate_clone_match(second.display().to_string(), url.into())).unwrap(),
-            None
-        );
+        assert_eq!(revalidate_match(&second, url, [second.clone()]), None);
         cancel.store(true, Ordering::Relaxed);
         assert!(clone_matches(vec![(first, true)], url, &cancel).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
@@ -429,7 +463,30 @@ mod tests {
         assert!(discoverable_url("git@example.test:owner/repo.git"));
         assert!(discoverable_url("ssh://git@example.test/owner/repo.git"));
         assert!(!discoverable_url("https://user:token@example.test/owner/repo.git"));
+        assert!(!discoverable_url("https://user@example.test/owner/repo.git"));
         assert!(!discoverable_url("https://example.test/owner/repo.git?token=hidden"));
+        assert!(!discoverable_url("https://example.test/owner/repo.git#hidden"));
+    }
+
+    #[test]
+    fn cancellation_received_before_clone_matching_starts_is_consumed_once() {
+        let mut cancels = VecDeque::new();
+        remember_clone_match_cancel(&mut cancels, "window-1:clone-match:first".into());
+        assert!(!take_clone_match_cancel(&mut cancels, "window-2:clone-match:first"));
+        assert!(take_clone_match_cancel(&mut cancels, "window-1:clone-match:first"));
+        assert!(!take_clone_match_cancel(&mut cancels, "window-1:clone-match:first"));
+    }
+
+    #[test]
+    fn cancelled_clone_search_ids_evict_only_the_oldest_over_the_limit() {
+        let mut cancels = VecDeque::new();
+        for id in 0..=128 {
+            remember_clone_match_cancel(&mut cancels, format!("main:clone-match:{id}"));
+        }
+        assert_eq!(cancels.len(), 128);
+        assert!(!take_clone_match_cancel(&mut cancels, "main:clone-match:0"));
+        assert!(take_clone_match_cancel(&mut cancels, "main:clone-match:1"));
+        assert!(take_clone_match_cancel(&mut cancels, "main:clone-match:128"));
     }
 
     fn folder(name: &str) -> PathBuf {

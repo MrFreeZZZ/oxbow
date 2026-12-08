@@ -151,11 +151,33 @@ fn record_settings_changes<'a>(
 ) -> (u64, bool) {
     let mut live = session.settings.lock().expect("session lock");
     let previous_appearance = live.appearance;
+    let mut refresh_appearance = false;
     for (key, value) in changes {
         live.record(key, value);
+        if key == APPEARANCE_KEY {
+            refresh_appearance |= std::mem::take(&mut live.refresh_appearance);
+        }
     }
     live.revision += 1;
-    (live.revision, previous_appearance != live.appearance)
+    (
+        live.revision,
+        refresh_appearance || previous_appearance != live.appearance,
+    )
+}
+
+async fn persist_settings(
+    app: &AppHandle,
+    session: &Session,
+    file: PathBuf,
+    values: &settings::Settings,
+) -> CommandResult<()> {
+    let enabled = tab_settings::enabled(values);
+    let values = values.clone();
+    tab_settings::persist(app, session, enabled, move || {
+        let mut staged = settings::stage_settings(&file, &values)?;
+        Ok(move || staged.commit().map_err(settings::write_problem))
+    })
+    .await
 }
 
 /// Save a setting (`null` puts it back to its default) and tell every window. Returns the
@@ -190,10 +212,7 @@ async fn write_setting(
     } else {
         settings.insert(key.clone(), value.clone());
     }
-    tab_settings::persist(app, session, tab_settings::enabled(&settings), || {
-        settings::write(&file, &settings)
-    })
-    .await?;
+    persist_settings(app, session, file, &settings).await?;
     crate::updates::channel_changed(
         app,
         previous_channel,
@@ -355,12 +374,10 @@ pub(crate) async fn reset_settings_group(
         tokio::task::spawn_blocking(move || read_reset_group(&file, &keys).map(|values| (file, keys, values)))
             .await
             .map_err(|err| err.to_string())??;
-    tab_settings::persist(&app, &session, tab_settings::enabled(&settings), || {
-        settings::write(&file, &settings)
-    })
-    .await?;
-    let (revision, _) = record_settings_changes(&session, keys.iter().map(|key| (key.as_str(), &Value::Null)));
-    apply_settings(&app, &session, &settings, false);
+    persist_settings(&app, &session, file, &settings).await?;
+    let (revision, appearance_changed) =
+        record_settings_changes(&session, keys.iter().map(|key| (key.as_str(), &Value::Null)));
+    apply_settings(&app, &session, &settings, appearance_changed);
     let _ = app.emit("settings-group-reset", SettingsGroupReset { keys, revision });
     Ok(revision)
 }
@@ -920,16 +937,37 @@ pub(crate) async fn open_settings(
             crate::repos::changed(&app);
         }
     }
-    show_settings_at(&app, section.as_deref())?;
-    Ok(())
+    show_settings_at(&app, section.as_deref()).await
+}
+
+async fn initial_settings_appearance(file: PathBuf) -> CommandResult<Option<Theme>> {
+    tokio::task::spawn_blocking(move || settings::read(&file).ok().and_then(|values| appearance(&values)))
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn settings_window_reads_native_appearance_from_the_latest_file() {
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-settings-appearance-").unwrap();
+    let file = dir.path().join("settings.json");
+    let session = Session::default();
+    let previous = settings::Settings::from_iter([(APPEARANCE_KEY.into(), Value::from("dark"))]);
+    initialize_look(&session, &previous);
+    tauri::async_runtime::block_on(async {
+        std::fs::write(&file, r#"{"oxbow.appearance":"light"}"#).unwrap();
+        assert_eq!(
+            initial_settings_appearance(file.clone()).await.unwrap(),
+            Some(Theme::Light)
+        );
+        assert_eq!(session.settings.lock().unwrap().appearance, Some(Theme::Dark));
+        std::fs::write(&file, "{broken").unwrap();
+        assert_eq!(initial_settings_appearance(file).await.unwrap(), None);
+    });
 }
 
 /// Open the Settings window, or bring it to the front.
-pub(crate) fn show_settings(app: &AppHandle) -> CommandResult<()> {
-    show_settings_at(app, None)
-}
-
-pub(crate) fn show_settings_at(app: &AppHandle, section: Option<&str>) -> CommandResult<()> {
+pub(crate) async fn show_settings_at(app: &AppHandle, section: Option<&str>) -> CommandResult<()> {
     const WIDTH: f64 = 940.0;
     const MIN_HEIGHT: f64 = 520.0;
     let section = section.filter(|section| {
@@ -938,12 +976,24 @@ pub(crate) fn show_settings_at(app: &AppHandle, section: Option<&str>) -> Comman
             "commands" | "updates" | "repository-tab-tags" | "repository-identity"
         )
     });
-    if let Some(window) = app.get_webview_window("settings") {
+    let focus = |window: tauri::WebviewWindow| {
         if let Some(section) = section {
             let _ = window.emit("settings-section", section);
         }
-        return window.set_focus().map_err(|err| err.to_string());
+        window.set_focus().map_err(|err| err.to_string())
+    };
+    if let Some(window) = app.get_webview_window("settings") {
+        return focus(window);
     }
+    let session = app.state::<Session>();
+    let _writes = session.settings_writes.lock().await;
+    if let Some(window) = app.get_webview_window("settings") {
+        return focus(window);
+    }
+    let theme = match settings_file(app) {
+        Ok(file) => initial_settings_appearance(file).await?,
+        Err(_) => None,
+    };
     let url = section.map_or_else(
         || "index.html#settings".to_owned(),
         |section| format!("index.html#settings/{section}"),
@@ -956,7 +1006,7 @@ pub(crate) fn show_settings_at(app: &AppHandle, section: Option<&str>) -> Comman
         .inner_size(WIDTH, 720.0)
         .min_inner_size(760.0, MIN_HEIGHT)
         .minimizable(false)
-        .theme(appearance(&read_settings(app)));
+        .theme(theme);
     #[cfg(not(target_os = "macos"))]
     {
         builder.build().map(|_| ()).map_err(|err| err.to_string())
@@ -1062,50 +1112,97 @@ pub(crate) async fn save_settings_text(
     }
     let _writes = session.settings_writes.lock().await;
     let file = settings_file(&app)?;
-    settings::check_text_base(&file, base.as_deref())?;
-    let before = base
-        .as_deref()
-        .and_then(|text| serde_json::from_str(text).ok())
-        .unwrap_or_default();
-    tab_settings::persist(&app, &session, tab_settings::enabled(&settings), || {
+    let (file, base) = tokio::task::spawn_blocking(move || {
+        settings::check_text_base(&file, base.as_deref())?;
+        Ok::<_, String>((file, base))
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    let before = base.as_deref().map_or_else(
+        || Some(settings::Settings::new()),
+        |text| serde_json::from_str(text).ok(),
+    );
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let saved = text.clone();
+    tab_settings::persist(&app, &session, tab_settings::enabled(&settings), move || {
         // A tab mode change may have waited for the windows while an external editor saved.
-        settings::write_edited_text(&file, base.as_deref(), &mut text)
+        let mut staged = settings::stage_edited_text(&file, base.as_deref(), &saved)?;
+        Ok(move || staged.commit().map_err(settings::write_problem))
     })
     .await?;
-    settings_replaced(&app, &session, &before, &settings);
+    settings_replaced(&app, &session, before.as_ref(), settings);
     Ok(text)
 }
 
-/// Follow settings that replaced `before` all at once, and tell every window which keys changed.
+fn record_replacement(session: &Session, values: settings::Settings, was_unreadable: bool) -> (AllSettings, bool) {
+    let mut live = session.settings.lock().expect("session lock");
+    let native = appearance(&values);
+    let refresh = std::mem::take(&mut live.refresh_appearance);
+    let appearance_changed = was_unreadable || refresh || live.appearance != native;
+    live.appearance = native;
+    live.record(THEME_KEY, values.get(THEME_KEY).unwrap_or(&Value::Null));
+    live.refresh_look = false;
+    live.revision += 1;
+    (
+        AllSettings {
+            revision: live.revision,
+            values,
+            problem: None,
+        },
+        appearance_changed,
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn settings_replacement_reconciles_appearance_and_publishes_defaults_after_a_read_error() {
+    let session = Session::default();
+    let light = serde_json::json!("light");
+    assert!(record_settings_changes(&session, [(APPEARANCE_KEY, &light)]).1);
+    let external = settings::Settings::from_iter([
+        (APPEARANCE_KEY.into(), serde_json::json!("dark")),
+        (THEME_KEY.into(), serde_json::json!("github")),
+    ]);
+    settings_snapshot(&session, Ok(external.clone()));
+    assert!(record_settings_changes(&session, [(APPEARANCE_KEY, &light)]).1);
+    assert!(!record_settings_changes(&session, [(APPEARANCE_KEY, &light)]).1);
+
+    let (snapshot, native) = record_replacement(&session, external.clone(), false);
+    assert!(native);
+    assert_eq!(snapshot.values, external);
+    assert!(
+        settings_snapshot(&session, Err("invalid JSON".into()))
+            .problem
+            .is_some()
+    );
+    let (reset, native) = record_replacement(&session, settings::Settings::new(), true);
+    assert!(native);
+    assert!(reset.revision > snapshot.revision);
+    assert!(reset.values.is_empty() && reset.problem.is_none());
+    let live = session.settings.lock().unwrap();
+    assert_eq!(live.appearance, None);
+    assert_eq!(live.theme, None);
+    assert!(!live.refresh_appearance && !live.refresh_look);
+}
+
+/// Publish the full file because windows may have seen different settings before a repair.
 fn settings_replaced(
     app: &AppHandle,
     session: &Session,
-    before: &serde_json::Map<String, Value>,
-    after: &serde_json::Map<String, Value>,
+    before: Option<&settings::Settings>,
+    after: settings::Settings,
 ) {
+    let built = crate::updates::Channel::built();
     crate::updates::channel_changed(
         app,
-        crate::updates::Channel::configured(before, crate::updates::Channel::built()),
-        crate::updates::Channel::configured(after, crate::updates::Channel::built()),
+        before.map_or(built, |values| crate::updates::Channel::configured(values, built)),
+        crate::updates::Channel::configured(&after, built),
     );
-    let removed = before.keys().filter(|key| !after.contains_key(*key));
-    let changes = after
-        .keys()
-        .chain(removed)
-        .filter(|key| before.get(*key) != after.get(*key))
-        .map(|key| (key.as_str(), after.get(key).unwrap_or(&Value::Null)));
-    let (revision, appearance_changed) = record_settings_changes(session, changes.clone());
-    apply_settings(app, session, after, appearance_changed);
-    for (key, value) in changes {
-        let _ = app.emit(
-            "settings-changed",
-            SettingChanged {
-                key: key.into(),
-                value: value.clone(),
-                revision,
-            },
-        );
-    }
+    let (snapshot, appearance_changed) = record_replacement(session, after, before.is_none());
+    apply_settings(app, session, &snapshot.values, appearance_changed);
+    let _ = app.emit("settings-replaced", &snapshot);
 }
 
 /// Where the old settings go when they are put back to the defaults.
@@ -1147,16 +1244,21 @@ pub(crate) fn settings_location(app: AppHandle) -> CommandResult<SettingsLocatio
 #[tauri::command]
 pub(crate) async fn restore_default_settings(app: AppHandle, session: State<'_, Session>) -> CommandResult<()> {
     let _writes = session.settings_writes.lock().await;
-    let before = read_settings(&app);
     let file = settings_file(&app)?;
-    tab_settings::persist(&app, &session, true, || {
-        if file.try_exists().map_err(|err| err.to_string())? {
-            move_file(&file, &settings_backup(&file))?;
-        }
-        Ok(())
+    let before = {
+        let file = file.clone();
+        tokio::task::spawn_blocking(move || settings::read(&file).ok())
+            .await
+            .map_err(|err| err.to_string())?
+    };
+    tab_settings::persist(&app, &session, true, move || {
+        Ok(move || match std::fs::rename(&file, settings_backup(&file)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result.map_err(|err| err.to_string()),
+        })
     })
     .await?;
-    settings_replaced(&app, &session, &before, &serde_json::Map::new());
+    settings_replaced(&app, &session, before.as_ref(), settings::Settings::new());
     Ok(())
 }
 
@@ -1166,14 +1268,22 @@ pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, S
     let _writes = session.settings_writes.lock().await;
     let file = settings_file(&app)?;
     let backup = settings_backup(&file);
-    let text = std::fs::read_to_string(&backup).map_err(|_| "There is no copy of the old settings.".to_owned())?;
-    let after: serde_json::Map<String, Value> = serde_json::from_str(&text).map_err(|err| err.to_string())?;
-    let before = read_settings(&app);
-    tab_settings::persist(&app, &session, tab_settings::enabled(&after), || {
-        move_file(&backup, &file)
+    let (file, backup, before, text, after) = tokio::task::spawn_blocking(move || {
+        let text = std::fs::read_to_string(&backup).map_err(|_| "There is no copy of the old settings.".to_owned())?;
+        let after = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+        let before = settings::read(&file).ok();
+        Ok::<_, String>((file, backup, before, text, after))
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    tab_settings::persist(&app, &session, tab_settings::enabled(&after), move || {
+        if std::fs::read_to_string(&backup).as_deref().ok() != Some(text.as_str()) {
+            return Err("The settings backup changed on disk. Try again.".into());
+        }
+        Ok(move || move_file(&backup, &file))
     })
     .await?;
-    settings_replaced(&app, &session, &before, &after);
+    settings_replaced(&app, &session, before.as_ref(), after);
     Ok(())
 }
 

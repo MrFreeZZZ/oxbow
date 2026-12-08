@@ -1,48 +1,21 @@
 <script lang="ts">
   import { defaultKeymap } from "@codemirror/commands";
-  import { Compartment, EditorState, RangeSetBuilder, StateEffect, Text } from "@codemirror/state";
-  import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, lineNumbers, type ViewUpdate } from "@codemirror/view";
+  import { Compartment, EditorState } from "@codemirror/state";
+  import { EditorView, drawSelection, keymap, lineNumbers } from "@codemirror/view";
   import { untrack } from "svelte";
-  import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles } from "./browseCodeSyntax";
-  import { codeSyntaxWorker } from "./codeSyntaxWorker";
-  import { codeEditorTheme } from "./codeEditorTheme";
+  import { browseText } from "./browseTree";
+  import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
   import { prefs } from "./prefs.svelte";
 
-  let { path, lines }: { path: string; lines: string[] | null } = $props();
+  let { path, text }: { path: string; text: string | null } = $props();
   let host = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
   const tabs = new Compartment();
-  const refreshSyntax = StateEffect.define<null>();
-  const marks = syntaxRoles.map((role) => Decoration.mark({ class: `syn-${role}` }));
 
   $effect(() => {
-    if (!host || !lines) return;
+    if (!host || text === null) return;
     const name = path;
-    const doc = Text.of(lines);
-    const blocks = new Map<number, Uint32Array>();
-    const blockAt = (offset: number) => Math.floor((doc.lineAt(offset).number - 1) / SYNTAX_BLOCK_LINES);
-    function decorate(view: EditorView) {
-      const visible = new RangeSetBuilder<Decoration>();
-      for (const { from, to } of view.visibleRanges) {
-        for (let block = blockAt(from); block <= blockAt(to); block++) {
-          const ranges = blocks.get(block);
-          if (!ranges) continue;
-          for (let i = 0; i < ranges.length && ranges[i] < to; i += 3) {
-            if (ranges[i + 1] > from) visible.add(Math.max(from, ranges[i]), Math.min(to, ranges[i + 1]), marks[ranges[i + 2]]);
-          }
-        }
-      }
-      return visible.finish();
-    }
-    const highlighting = ViewPlugin.fromClass(class {
-      decorations;
-      constructor(view: EditorView) { this.decorations = decorate(view); }
-      update(update: ViewUpdate) {
-        if (update.viewportChanged || update.transactions.some((tr) => tr.effects.some((effect) => effect.is(refreshSyntax)))) {
-          this.decorations = decorate(update.view);
-        }
-      }
-    }, { decorations: (plugin) => plugin.decorations });
+    const doc = browseText(text);
     const view = new EditorView({
       parent: host,
       doc,
@@ -55,20 +28,13 @@
         EditorView.editable.of(false),
         EditorView.contentAttributes.of({ tabindex: "0", "aria-label": name, "aria-readonly": "true" }),
         tabs.of(EditorState.tabSize.of(untrack(() => prefs.get("oxbow.text.tabWidth")))),
-        highlighting,
+        EditorState.lineSeparator.of("\n"),
+        codeEditorSyntax(name),
       ],
     });
     editor = view;
 
-    const request = new AbortController();
-    if (doc.length && syntaxLanguage(name)) void codeSyntaxWorker.read(name, doc.toString(), ({ block, ranges }) => {
-      blocks.set(block, ranges);
-      if (block >= blockAt(view.viewport.from) && block <= blockAt(view.viewport.to)) {
-        view.dispatch({ effects: refreshSyntax.of(null) });
-      }
-    }, { signal: request.signal });
     return () => {
-      request.abort();
       view.destroy();
       editor = undefined;
     };
@@ -80,7 +46,7 @@
   });
 </script>
 
-{#if lines}
+{#if text !== null}
   <div class="code selectable" bind:this={host}></div>
 {/if}
 

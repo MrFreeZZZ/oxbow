@@ -2,7 +2,7 @@
 // from the defaults. A file Oxbow can't read is never written over, so saving one setting can't
 // wipe out the others, and a write goes through a file beside it, so it is never left half done.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
@@ -26,12 +26,19 @@ pub fn check_text_base(file: &Path, base: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn write_edited_text(file: &Path, base: Option<&str>, text: &mut String) -> Result<(), String> {
-    check_text_base(file, base)?;
+#[cfg(test)]
+fn write_edited_text(file: &Path, base: Option<&str>, text: &mut String) -> Result<(), String> {
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    write_text(file, text)
+    stage_edited_text(file, base, text)?.commit().map_err(write_problem)
+}
+
+pub(crate) fn stage_edited_text(file: &Path, base: Option<&str>, text: &str) -> Result<StagedReplace, String> {
+    check_text_base(file, base)?;
+    let staged = stage_replace(file, text).map_err(write_problem)?;
+    check_text_base(file, base)?;
+    Ok(staged)
 }
 
 /// The settings in `file`; none while there is no file.
@@ -47,13 +54,22 @@ pub fn read(file: &Path) -> Result<Settings, String> {
 
 /// Save `settings` as `file`.
 pub fn write(file: &Path, settings: &Settings) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
-    write_text(file, &(text + "\n"))
+    stage_settings(file, settings)?.commit().map_err(write_problem)
 }
 
 /// Save `text` as `file`: written next to it first, then moved over it.
-pub fn write_text(file: &Path, text: &str) -> Result<(), String> {
-    replace(file, text).map_err(|err| format!("Can’t write settings.json: {err}."))
+#[cfg(test)]
+fn write_text(file: &Path, text: &str) -> Result<(), String> {
+    replace(file, text).map_err(write_problem)
+}
+
+pub(crate) fn stage_settings(file: &Path, settings: &Settings) -> Result<StagedReplace, String> {
+    let text = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
+    stage_replace(file, &(text + "\n")).map_err(write_problem)
+}
+
+pub(crate) fn write_problem(err: std::io::Error) -> String {
+    format!("Can’t write settings.json: {err}.")
 }
 
 /// Write `text` next to `file`, then move it over `file`, so `file` is never left half written.
@@ -61,18 +77,18 @@ pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     stage_replace(file, text)?.commit()
 }
 
-pub(crate) struct StagedReplace<'a> {
-    file: &'a Path,
-    next: std::path::PathBuf,
+pub(crate) struct StagedReplace {
+    file: PathBuf,
+    next: PathBuf,
     pending: bool,
 }
 
-pub(crate) fn stage_replace<'a>(file: &'a Path, text: &str) -> std::io::Result<StagedReplace<'a>> {
+pub(crate) fn stage_replace(file: &Path, text: &str) -> std::io::Result<StagedReplace> {
     std::fs::create_dir_all(file.parent().expect("file has a parent"))?;
     let mut next = file.as_os_str().to_owned();
     next.push(".new");
     let replace = StagedReplace {
-        file,
+        file: file.to_owned(),
         next: next.into(),
         pending: true,
     };
@@ -80,16 +96,16 @@ pub(crate) fn stage_replace<'a>(file: &'a Path, text: &str) -> std::io::Result<S
     Ok(replace)
 }
 
-impl StagedReplace<'_> {
+impl StagedReplace {
     pub(crate) fn commit(&mut self) -> std::io::Result<()> {
         // Replaces `file` on Windows too.
-        std::fs::rename(&self.next, self.file)?;
+        std::fs::rename(&self.next, &self.file)?;
         self.pending = false;
         Ok(())
     }
 }
 
-impl Drop for StagedReplace<'_> {
+impl Drop for StagedReplace {
     fn drop(&mut self) {
         if self.pending {
             let _ = std::fs::remove_file(&self.next);

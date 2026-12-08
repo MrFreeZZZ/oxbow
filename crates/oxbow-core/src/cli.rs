@@ -75,7 +75,7 @@ pub struct GitCommand {
     pub progress: bool,
     /// What Oxbow feeds the command on standard input, shown so it can be checked, e.g. the
     /// patch of a few lines for `git apply`.
-    pub input: Option<String>,
+    pub input: Option<std::sync::Arc<String>>,
     /// Keep raw stdout as a working file, without Git checkout conversions.
     pub(crate) stdout_file: Option<String>,
     /// A step Oxbow does itself before the command, as it would be typed in a shell, e.g.
@@ -141,7 +141,7 @@ impl GitCommand {
     }
 
     pub fn input(mut self, input: impl Into<String>) -> Self {
-        self.input = Some(input.into());
+        self.input = Some(std::sync::Arc::new(input.into()));
         self
     }
 
@@ -190,9 +190,12 @@ impl GitCommand {
     /// Arguments as they are passed to git, `--progress` included.
     fn run_args(&self) -> Vec<&str> {
         let mut args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        if self.progress && !args.is_empty() {
+        if self.progress
+            && let Some((subcommand, following)) = git_subcommand(&self.args)
+        {
             // After the subcommand: `git submodule update --progress`, but `git push --progress`.
-            let at = if args[0] == "submodule" { 2.min(args.len()) } else { 1 };
+            let after_subcommand = args.len() - following.len();
+            let at = after_subcommand + usize::from(subcommand == "submodule" && !following.is_empty());
             args.insert(at, "--progress");
         }
         args
@@ -218,7 +221,7 @@ impl Serialize for GitCommand {
             args: &'a [String],
             comment: &'a Option<String>,
             display: String,
-            input: &'a Option<String>,
+            input: Option<&'a str>,
             before: &'a Option<String>,
             todo: &'a Option<String>,
         }
@@ -226,7 +229,7 @@ impl Serialize for GitCommand {
             args: &self.args,
             comment: &self.comment,
             display: self.display(),
-            input: &self.input,
+            input: self.input.as_deref().map(String::as_str),
             before: &self.before,
             todo: &self.todo,
         }
@@ -286,6 +289,9 @@ impl Repo {
         max: usize,
         cancel: &AtomicBool,
     ) -> Result<Limited> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let log = console::started(self.workdir(), &command.display());
         let (mut child, log) = start(command_in(self.workdir(), command), false, log)?;
         let waited = wait_for(&mut child, command, log, None, Some(cancel), Keep::First(max))?;
@@ -510,6 +516,26 @@ fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
     None
 }
 
+#[cfg(test)]
+#[test]
+fn progress_follows_the_subcommand_after_global_options() {
+    let command = GitCommand::new(["-C", "folder", "-c", "maintenance.auto=false", "fetch", "origin"]).with_progress();
+    assert_eq!(command.subcommand(), Some("fetch"));
+    assert_eq!(
+        command.run_args(),
+        [
+            "-C",
+            "folder",
+            "-c",
+            "maintenance.auto=false",
+            "fetch",
+            "--progress",
+            "origin"
+        ]
+    );
+    assert_eq!(remote_args(&command.args).unwrap(), ["origin"]);
+}
+
 fn remote_args(args: &[String]) -> Option<&[String]> {
     let (command, rest) = git_subcommand(args)?;
     let remote = matches!(
@@ -599,7 +625,11 @@ fn spawn_in(dir: &Path, command: &GitCommand, input: Option<&[u8]>) -> Result<st
         return Err(Error::Cancelled);
     }
     let log = console::started(dir, &command.display());
-    let (mut child, log) = start(command_in(dir, command), input.is_some(), log)?;
+    let (mut child, log) = start(
+        command_in(dir, command),
+        input.is_some() || command.input.is_some(),
+        log,
+    )?;
     let keep = Keep::All(MAX_OUTPUT_BYTES);
     let waited = wait_for(&mut child, command, log, input, stop.as_deref(), keep)?;
     Ok(std::process::Output {
@@ -627,8 +657,11 @@ pub(crate) fn output_of(mut program: Command, dir: &Path, shown: &GitCommand) ->
 /// Run `command` in `dir` and wait for it, unless `cancel` is set first: the command is then
 /// stopped and fails with [`Error::Cancelled`].
 pub fn run_cancellable_in(dir: &Path, command: &GitCommand, cancel: &AtomicBool) -> Result<CommandOutput> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     let log = console::started(dir, &command.display());
-    let (mut child, log) = start(command_in(dir, command), false, log)?;
+    let (mut child, log) = start(command_in(dir, command), command.input.is_some(), log)?;
     let waited = wait_for(
         &mut child,
         command,
@@ -720,11 +753,17 @@ fn wait_for(
     let (send, receive) = mpsc::sync_channel(16);
     pump(child.stdout.take(), false, send.clone());
     pump(child.stderr.take(), true, send);
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        let input = input.to_vec();
+    if let Some(mut stdin) = child.stdin.take() {
+        let borrowed = input.map(<[u8]>::to_vec);
+        let shared = command.input.clone();
         // A command that exits early closes its end; its exit status tells what went wrong.
         std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
+            if let Some(bytes) = borrowed
+                .as_deref()
+                .or_else(|| shared.as_deref().map(|text| text.as_bytes()))
+            {
+                let _ = stdin.write_all(bytes);
+            }
         });
     }
     let mut stdout = Vec::new();
@@ -950,6 +989,9 @@ pub fn run_streaming_in(
     on_line: &mut dyn FnMut(OutputLine),
     cancel: &AtomicBool,
 ) -> Result<CommandOutput> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     if let Some(path) = &command.stdout_file {
         let log = console::started(dir, &command.display());
         let (mut child, log) = start(command_in(dir, command), false, log)?;
@@ -1527,6 +1569,37 @@ mod tests {
         let never = AtomicBool::new(false);
         run_streaming_in(dir.path(), &command, &mut |_| {}, &never).unwrap();
         assert!(late.exists());
+    }
+
+    #[test]
+    fn a_cancelled_command_never_starts_or_appears_in_console() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        run_in(dir, &GitCommand::new(["init", "-q"]), None).unwrap();
+        let command = GitCommand::new(["version"]).input("unused");
+        let cancel = AtomicBool::new(true);
+        let repo = Repo::open(dir).unwrap();
+        let (result, commands) = recording(|| {
+            console::scope(Some(dir), console::EntryKind::Action, "Stopped before launch", || {
+                Ok::<_, Error>((
+                    run_cancellable_in(dir, &command, &cancel),
+                    run_streaming_in(dir, &command, &mut |_| {}, &cancel),
+                    repo.spawn_cancellable_within(&command, 1024, &cancel),
+                ))
+            })
+        });
+        let (cancellable, streaming, limited) = result.unwrap();
+        assert!(matches!(cancellable, Err(Error::Cancelled)));
+        assert!(matches!(streaming, Err(Error::Cancelled)));
+        assert!(matches!(limited, Err(Error::Cancelled)));
+        assert!(commands.is_empty(), "{commands:?}");
+        let display = command.display();
+        assert!(
+            console::entries(Some(dir))
+                .into_iter()
+                .flat_map(|entry| entry.commands)
+                .all(|ran| ran.display != display)
+        );
     }
 
     #[test]

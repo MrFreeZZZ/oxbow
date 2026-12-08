@@ -921,6 +921,72 @@ fn conflict_syntax_loads_only_requested_stages_and_rejects_stale_requests() {
 }
 
 #[test]
+fn conflict_syntax_skips_an_oversized_stage_even_when_only_a_small_stage_is_requested() {
+    let mut fx = Fixture::new();
+    fx.write("large", &"x".repeat(8 * 1024 * 1024 + 1));
+    fx.write("small", "short\n");
+    let large = fx.git(&["hash-object", "-w", "large"]);
+    let small = fx.git(&["hash-object", "-w", "small"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let index = format!("100644 {small} 2\tconflict\n100644 {large} 3\tconflict\n");
+    repo.run_with_input(
+        &oxbow_core::cli::GitCommand::new(["update-index", "--index-info"]),
+        Some(index.as_bytes()),
+    )
+    .unwrap();
+    let version = format!("2:100644:{small} 3:100644:{large}\nworktree:missing");
+    let syntax = repo
+        .conflict_syntax("conflict", &version, [false, true, false])
+        .unwrap();
+    assert!(syntax.iter().all(Option::is_none));
+}
+
+#[test]
+fn conflict_syntax_skips_unusable_text_or_non_file_stages() {
+    let mut fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("small", "short\n");
+    let small = fx.git(&["hash-object", "-w", "small"]);
+    let mut cases = vec![("120000", small.clone()), ("160000", "a".repeat(40))];
+    for data in [
+        b"binary\0text\n".to_vec(),
+        b"invalid\xff\n".to_vec(),
+        b"x\n".repeat(100_001),
+    ] {
+        std::fs::write(fx.path().join("blob"), data).unwrap();
+        cases.push(("100644", fx.git(&["hash-object", "-w", "blob"])));
+    }
+    for (mode, other) in cases {
+        let input = format!("100644 {small} 2\tconflict\n{mode} {other} 3\tconflict\n");
+        repo.run_with_input(
+            &oxbow_core::GitCommand::new(["update-index", "--index-info"]),
+            Some(input.as_bytes()),
+        )
+        .unwrap();
+        let version = format!("2:100644:{small} 3:{mode}:{other}\nworktree:missing");
+        // A stage above the line limit is skipped on its own; its small neighbor needn't be requested.
+        let sources = repo
+            .conflict_syntax("conflict", &version, [false, false, true])
+            .unwrap();
+        assert!(sources.iter().all(Option::is_none), "{mode} {other}");
+    }
+    fx.git(&["update-index", "--force-remove", "conflict"]);
+    let input = format!("100644 {small} 2\tconflict\n");
+    repo.run_with_input(
+        &oxbow_core::GitCommand::new(["update-index", "--index-info"]),
+        Some(input.as_bytes()),
+    )
+    .unwrap();
+    let only_ours = format!("2:100644:{small}\nworktree:missing");
+    assert!(
+        repo.conflict_syntax("conflict", &only_ours, [true; 3])
+            .unwrap()
+            .iter()
+            .all(Option::is_none)
+    );
+}
+
+#[test]
 fn decisions_and_drafts_go_stale_when_only_the_working_file_changes() {
     for text in [None, Some("Oxbow draft\n".to_owned())] {
         let fx = diverged();

@@ -300,7 +300,7 @@ export class Activity {
         : { ...item, pauseInactive: undefined, ...pausedWords(item.pausedRemote) };
     });
     if (!changed) return;
-    this.recent = items;
+    this.recent = items.filter((item, index) => index < KEEP || (item.pausedTarget && !item.fixed && !item.pauseInactive));
     this.#selectProblem();
   }
 
@@ -338,7 +338,7 @@ export class Activity {
     // So does Reload pressed again with nothing new.
     const same = last && last.state === "done" && full.state === "done" && last.kind === full.kind && (full.kind === "fetch" || full.kind === "reload") && last.title === full.title && last.sub === full.sub;
     this.recent = [full, ...(same ? this.recent.slice(1) : this.recent)].filter(
-      (item, index) => index < KEEP || (item.pausedTarget && !item.fixed),
+      (item, index) => index < KEEP || (item.pausedTarget && !item.fixed && !item.pauseInactive),
     );
     return full;
   }
@@ -376,5 +376,3 @@ function toFailure(err: unknown): FetchFailure {
   if (err && typeof err === "object" && "kind" in err) return err as FetchFailure;
   return { kind: "other", output: String(err), incoming: [], remoteTip: null, hook: null };
 }
-
-export const activity = new Activity();

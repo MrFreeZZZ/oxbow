@@ -11,14 +11,16 @@ const source = fs.readFileSync(new URL("../src/lib/settingsWorktrees.ts", import
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const key = "oxbow.worktreefiles";
 
-function settings(value?: string) {
+function settings(value?: string, saving?: Promise<void>) {
   const writes: unknown[][] = [];
+  const failures: unknown[] = [];
   let request: Request | undefined;
   const worktreeFilesGroup: typeof import("../src/lib/settingsWorktrees.ts").worktreeFilesGroup =
-    Function("confirm", "api", "load", js + "; return worktreeFilesGroup;")(
-      { run: (next: Request) => { request = next; } },
-      { setGitConfigs: async (...args: unknown[]) => { writes.push(args); } },
+    Function("confirm", "api", "load", "model", "menuIcons", js + "; return worktreeFilesGroup;")(
+      { run: (next: Request) => { request = next; }, fail: (err: unknown) => { failures.push(err); } },
+      { setGitConfigs: async (...args: unknown[]) => { writes.push(args); await saving; } },
       async () => {},
+      { loading: false, worktreeFilesSaving: false }, {},
     );
   const group = worktreeFilesGroup({ path: "/repo", local: value === undefined ? {} : { [key]: value } } as RepoSettings);
   function open(index: number) {
@@ -28,7 +30,7 @@ function settings(value?: string) {
     assert.ok(request?.fields?.[0]?.text);
     return { request, edit: request.fields[0].text.edit };
   }
-  return { group, open, writes };
+  return { group, open, writes, failures };
 }
 
 test("Worktree Files reads only strings from the Git config list", () => {
@@ -39,10 +41,42 @@ test("Worktree Files reads only strings from the Git config list", () => {
   }
 });
 
+test("another worktree file edit cannot overwrite a removal in flight", async () => {
+  const saving = Promise.withResolvers<void>();
+  const { group, open, writes, failures } = settings('[".env.local","nested/config.json"]', saving.promise);
+  const edit = open(1).edit("nested/replacement.json");
+  const run = (index: number) => {
+    const item = group.rows[index].more?.({} as never)?.[0];
+    assert.ok(item?.kind === "item");
+    return item.run();
+  };
+  const first = run(0);
+  assert.ok(group.rows[1].off?.());
+  await assert.rejects(edit.local!.run, /already being saved/);
+  await run(1);
+  saving.resolve();
+  await first;
+  assert.deepEqual(writes, [["local", [[key, '["nested/config.json"]']], "/repo"]]);
+  assert.match(String(failures[0]), /already being saved/);
+  assert.equal(group.rows[1].off?.(), false);
+});
+
+test("a failed Git config write re-enables editing", async () => {
+  const saving = Promise.withResolvers<void>();
+  const { group, open } = settings('[".env.local"]', saving.promise);
+  const edit = open(0).edit("replacement.json");
+  const pending = edit.local!.run();
+  assert.equal(group.rows[0].off?.(), true);
+  saving.reject(new Error("Disk full"));
+  await assert.rejects(pending, /Disk full/);
+  assert.equal(group.rows[0].off?.(), false);
+});
+
 test("adding and editing worktree paths validate before saving", async () => {
   const { open, writes } = settings('[".env.local","nested/config.json"]');
   const add = open(-1);
   assert.equal(add.request.invalid, "Type a file path.");
+  assert.equal(add.edit("   ").invalid, "Type a file path.");
   for (const path of ["../outside", "./file", "nest/.GIT/config", "a\\b", "C:file", "bad\x1fname", "/absolute", "a//b"]) {
     assert.equal(add.edit(path).invalid, "Use a file path relative to the repository root.", path);
   }

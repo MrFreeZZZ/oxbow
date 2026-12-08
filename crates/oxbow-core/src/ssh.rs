@@ -354,6 +354,9 @@ pub(crate) fn clone_askpass(command: GitCommand) -> GitCommand {
     if std::env::var_os("SSH_ASKPASS_REQUIRE").is_none() {
         command = command.env("SSH_ASKPASS_REQUIRE", "force");
     }
+    if cfg!(unix) && std::env::var_os("DISPLAY").is_none() {
+        command = command.env("DISPLAY", ":0");
+    }
     command
 }
 
@@ -361,6 +364,7 @@ pub(crate) fn clone_askpass(command: GitCommand) -> GitCommand {
 pub(crate) fn noninteractive(command: GitCommand) -> GitCommand {
     command
         .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GCM_INTERACTIVE", "false")

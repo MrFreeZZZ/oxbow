@@ -696,7 +696,33 @@ fn commit_requires_git_identity_before_saving_undo() {
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "a.txt");
 
     fx.git(&["config", "user.name", "Local Author"]);
+    fx.git(&["config", "user.email", ""]);
+    assert!(matches!(repo.perform(&action), Err(oxbow_core::Error::CommitIdentity)));
+    assert!(repo.operation_log().unwrap().is_empty());
     fx.git(&["config", "user.email", "local@example.com"]);
+    let config_file = fx.path().join(".git/config");
+    let config = std::fs::read_to_string(&config_file).unwrap();
+    std::fs::write(&config_file, format!("{config}\n[user]\nname\n")).unwrap();
+    let invalid = oxbow_core::console::scope(
+        Some(fx.path()),
+        oxbow_core::console::EntryKind::Action,
+        "Reject valueless identity",
+        || repo.perform(&action),
+    );
+    assert!(invalid.is_err());
+    let log = oxbow_core::console::entries(Some(fx.path()));
+    let checked = log
+        .iter()
+        .find(|entry| entry.title == "Reject valueless identity")
+        .unwrap();
+    assert!(
+        checked
+            .commands
+            .iter()
+            .any(|command| command.display.contains("var GIT_AUTHOR_IDENT"))
+    );
+    assert!(repo.operation_log().unwrap().is_empty());
+    std::fs::write(config_file, config).unwrap();
     repo.perform(&action).unwrap();
     let first_author = fx.git(&["show", "-s", "--format=%an <%ae>"]);
     assert_eq!(first_author, "Local Author <local@example.com>");

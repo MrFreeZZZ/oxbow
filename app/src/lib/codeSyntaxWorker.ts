@@ -1,4 +1,4 @@
-import { syntaxLanguage, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
+import { syntaxLanguage, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
 import diffSyntaxColors from "./diffSyntaxColors.json" with { type: "json" };
 import { isImportedSyntaxTheme } from "./diffSyntaxThemes.ts";
 
@@ -6,12 +6,14 @@ const WATCHDOG_MS = 3_000;
 const MAX_LANGUAGES = 8;
 const MAX_THEMES = 4;
 
-type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean };
-type ActiveRead = { id: number; finish: (done: boolean) => void; accept: (block: SyntaxBlock) => void };
+type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; onGeneration?: (generation: number) => void };
+type ActiveRead = { id: number; finish: (done: boolean) => void; accept: (block: SyntaxBlock) => void; restart: () => void };
 
 export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
   let worker: Worker | undefined;
   let requestId = 0;
+  let generation = 0;
+  const checkpoints = new Map<number, { boundary: SyntaxBoundary; path: string; theme?: string; skipBrackets?: boolean }>();
   let active: ActiveRead | undefined;
   let cancellation: number | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -32,6 +34,8 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
       worker.terminate();
       worker = undefined;
     }
+    generation++;
+    checkpoints.clear();
     languages.clear();
     themes.clear();
   }
@@ -57,6 +61,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
     }
     if (data.id !== active?.id) return;
     if ("failed" in data) failed();
+    else if ("restart" in data) active.restart();
     else if ("done" in data) active.finish(true);
     else {
       clearWatchdog();
@@ -76,7 +81,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
 
   return {
     read(path: string, text: string, onBlock: (block: SyntaxBlock) => boolean | void, options: ReadOptions) {
-      const { signal, budgetMs, maxLine, fromBlock, resume, inherit, theme, skipBrackets } = options;
+      const { signal, budgetMs, maxLine, fromBlock, resume, inherit, theme, skipBrackets, onGeneration } = options;
       const language = syntaxLanguage(path);
       if (signal.aborted || !text || !language) return Promise.resolve(false);
       return new Promise<boolean>((resolve) => {
@@ -94,7 +99,8 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
         const stop = () => {
           if (active?.finish === finish) {
             try {
-              // Keep the watchdog armed until the worker acknowledges the cancellation.
+              clearWatchdog();
+              watchProgress();
               cancellation = ++requestId;
               worker?.postMessage({ id: cancellation, cancel: true } satisfies SyntaxRequest);
             } catch {
@@ -111,9 +117,28 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
           active = {
             id, finish,
             accept: (block) => {
+              if (resume !== undefined && block.checkpoint) {
+                checkpoints.delete(resume);
+                checkpoints.set(resume, { boundary: block.checkpoint, path, theme, skipBrackets });
+                if (checkpoints.size > 16) checkpoints.delete(checkpoints.keys().next().value!);
+              }
               if (onBlock(block) === false && active?.id === id) stop();
             },
+            restart: () => {
+              if (resume !== undefined) checkpoints.delete(resume);
+              generation++;
+              clearWatchdog();
+              watchProgress();
+              try { send(); } catch { failed(); }
+            },
           };
+          function send(checkpoint?: SyntaxBoundary) {
+            onGeneration?.(generation);
+            worker!.postMessage({
+              id, path, text: checkpoint ? text.slice(checkpoint.offset) : text, maxLine, fromBlock,
+              resume, inherit, checkpoint, ...(theme && { theme, skipBrackets }),
+            } satisfies SyntaxRequest);
+          }
           try {
             if ((languages.size >= MAX_LANGUAGES && !languages.has(language))
               || (isImportedSyntaxTheme(theme) && themes.size >= MAX_THEMES && !themes.has(theme))) disposeWorker();
@@ -128,7 +153,9 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
             if (isImportedSyntaxTheme(theme)) themes.add(theme);
             if (budgetMs !== undefined) deadline = setTimeout(stop, budgetMs);
             watchProgress();
-            worker.postMessage({ id, path, text, maxLine, fromBlock, resume, inherit, ...(theme && { theme, skipBrackets }) } satisfies SyntaxRequest);
+            const saved = resume === undefined ? undefined : checkpoints.get(resume);
+            const boundary = saved?.path === path && saved.theme === theme && saved.skipBrackets === skipBrackets ? saved.boundary : undefined;
+            send(boundary && boundary.block <= (fromBlock ?? 0) && boundary.offset < text.length ? boundary : undefined);
           } catch {
             failed();
           }

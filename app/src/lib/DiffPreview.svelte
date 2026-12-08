@@ -19,7 +19,7 @@
   const deleted: Line = { kind: "del", old: change, word: "10", ...previewChange };
   const added: Line = { kind: "add", new: change, word: "30", ...previewChange };
   const lineText = (line: Line) => line.before + (line.word ?? "") + (line.after ?? "");
-  const inkTable = diffInk(diffColors, diffSyntaxTheme);
+  const inkTable = diffInk(diffColors);
   const wordsOn = $derived(prefs.get("oxbow.diff.wordHighlight"));
   const tone = (line: Line) => line.kind === "add" ? "added" : line.kind === "del" ? "removed" : "context";
   const selectedTheme = $derived(syntaxThemeKey(diffSyntaxTheme()));

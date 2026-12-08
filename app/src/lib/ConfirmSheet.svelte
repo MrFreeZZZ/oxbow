@@ -9,7 +9,6 @@
   import MergePreview from "./MergePreview.svelte";
   import WhyNote from "./WhyNote.svelte";
   import PrefixField from "./PrefixField.svelte";
-  import ScriptEditor from "./ScriptEditor.svelte";
   import { splitPrefix, type BranchPrefix } from "./branchPrefixes";
   import { clampToastCenter } from "./notifications";
   import { prefs } from "./prefs.svelte";
@@ -423,7 +422,28 @@
                   </div>
                 {:else if field.text && field.text.codePath !== undefined}
                   {@const text = field.text}
-                  <ScriptEditor path={field.text.codePath} value={text.value} label={field.label} placeholder={text.placeholder} onedit={(value) => confirm.edit(text.edit(value))} />
+                  {#snippet scriptFallback(loading: boolean)}
+                    <textarea
+                      class="text multiline script-fallback"
+                      value={text.value}
+                      placeholder={text.placeholder}
+                      aria-label={field.label}
+                      disabled={loading}
+                      spellcheck="false"
+                      autocorrect="off"
+                      autocapitalize="off"
+                      rows="4"
+                      oninput={(e) => confirm.edit(text.edit(e.currentTarget.value))}
+                    ></textarea>
+                    <span class="field-note" role="status">{loading ? "Loading editor…" : "Syntax highlighting is unavailable. You can still edit the script."}</span>
+                  {/snippet}
+                  {#await import("./ScriptEditor.svelte")}
+                    {@render scriptFallback(true)}
+                  {:then { default: ScriptEditor }}
+                    <ScriptEditor path={field.text.codePath} value={text.value} label={field.label} placeholder={text.placeholder} onedit={(value) => confirm.edit(text.edit(value))} />
+                  {:catch}
+                    {@render scriptFallback(false)}
+                  {/await}
                 {:else if field.text?.multiline}
                   {@const text = field.text}
                   <textarea
@@ -1025,6 +1045,16 @@
     padding: 6px 10px;
     line-height: 1.4;
     resize: vertical;
+  }
+  .text.script-fallback {
+    height: calc(4 * var(--code-line) + 14px);
+    font: var(--code-size)/var(--code-line) var(--code-font);
+    background: var(--code-bg, var(--win));
+  }
+  .text.script-fallback:disabled {
+    background: var(--field);
+    color: var(--text2);
+    opacity: 1;
   }
   .text:focus {
     border-color: var(--accent);

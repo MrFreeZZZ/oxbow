@@ -42,7 +42,7 @@ test("theme switches reuse immutable inputs, ignore obsolete blocks and skip an 
   syntax.active(true);
   try {
     syntax.attach({}, { diff, split: false, near: true });
-    syntax.need(diff, false, { left: 0, right: 1 });
+    syntax.need(diff, false, { right: [1, 1] });
     await until(() => jobs.length === 1);
     jobs[0].finish();
     assert.equal(ranges(line, "right", "let")[0]?.role, "kw");
@@ -85,7 +85,7 @@ test("the current theme colors a shared source read that outlives the input cach
   syntax.active(true);
   try {
     syntax.attach({}, { diff, split: false, near: true });
-    syntax.need(diff, false, { left: 0, right: 1 });
+    syntax.need(diff, false, { right: [1, 1] });
     t.mock.timers.tick(0);
     assert.equal(reads, 1);
 
@@ -112,7 +112,7 @@ test("the render stops using old ranges as soon as the requested syntax theme ch
   syntax.active(true);
   try {
     syntax.attach({}, { diff, split: false, near: true });
-    syntax.need(diff, false, { left: 0, right: 1 });
+    syntax.need(diff, false, { right: [1, 1] });
     await until(() => ranges(line, "right", "let").length === 1);
     selected = "estuary/light";
     assert.equal(ranges(line, "right", "let").length, 1);
@@ -135,7 +135,7 @@ test("retained text expires while colored blocks stay cached, and large inputs e
     syntax.active(true);
     try {
       syntax.attach({}, { diff, split: false, near: true });
-      syntax.need(diff, false, { left: 0, right: 1 });
+      syntax.need(diff, false, { right: [1, 1] });
       await until(() => ranges(line, "right", "let").length === 1);
       await new Promise(resolve => setTimeout(resolve, idle));
       assert.equal(ranges(line, "right", "let").length, 1);
@@ -166,11 +166,11 @@ test("scrolling defers uncached blocks without clearing displayed colors", async
   syntax.active(true);
   try {
     syntax.attach({}, { diff, split: false, near: true });
-    syntax.need(diff, false, { left: 0, right: 1 });
+    syntax.need(diff, false, { right: [1, 1] });
     await until(() => range(line, "right", "let").length === 1);
 
     syntax.scrolled();
-    syntax.need(diff, false, { left: 0, right: second });
+    syntax.need(diff, false, { right: [1, second] });
     await frame();
     assert.deepEqual(requests, [0]);
     assert.equal(range(line, "right", "let").length, 1);
@@ -196,7 +196,7 @@ test("completed blob sides survive worktree refresh and replacement of a diff", 
   syntax.active(true);
   try {
     syntax.attach(node, { diff, split: true, near: true });
-    const first = syntax.need(diff, true, { left: 1, right: 1 });
+    const first = syntax.need(diff, true, { left: [1, 1], right: [1, 1] });
     await until(() => ready(diff, "left") && ready(diff, "right"));
     assert.deepEqual(sources, [working, old]);
 
@@ -210,7 +210,7 @@ test("completed blob sides survive worktree refresh and replacement of a diff", 
 
     const next = diffOf(old, working);
     syntax.attach(node, { diff: next, split: true, near: true });
-    const last = syntax.need(next, true, { left: 1, right: 1 });
+    const last = syntax.need(next, true, { left: [1, 1], right: [1, 1] });
     first();
     await until(() => ready(next, "right", "var"));
     assert.equal(ready(diff, "right", "var"), false);
@@ -246,7 +246,7 @@ test("extending a worktree side validates fresh text before resuming the tokeniz
   const node = {};
   const diff = diffOf(null, working);
   const range = syntax.rangesFor(diff);
-  const demand = (right: number) => syntax.need(diff, false, { left: 0, right });
+  const demand = (right: number) => syntax.need(diff, false, { right: [1, right] });
   const show = (near: boolean) => syntax.attach(node, { diff, split: false, near });
   syntax.active(true);
   try {
@@ -304,15 +304,15 @@ test("canceling a side leaves the finished side warm and stale IPC cannot block 
   syntax.active(true);
   try {
     syntax.attach(node, { diff, split: true, near: true });
-    syntax.need(diff, true, { left: 1, right: 1 });
+    syntax.need(diff, true, { left: [1, 1], right: [1, 1] });
     await until(() => ready(diff));
     assert.deepEqual(sources, [added, old]);
 
     syntax.attach(node, { diff: wait, split: false, near: true });
-    syntax.need(wait, false, { left: 0, right: 1 });
+    syntax.need(wait, false, { right: [1, 1] });
     await until(() => sources.includes(slow));
     syntax.attach(node, { diff: next, split: false, near: true });
-    syntax.need(next, false, { left: 0, right: 1 });
+    syntax.need(next, false, { right: [1, 1] });
     assert.equal(ready(next), true);
     assert.deepEqual(sources, [added, old, slow]);
 
@@ -351,13 +351,13 @@ test("growing displayed context requests new blocks and an exhausted side stops 
   syntax.active(true);
   try {
     syntax.attach(node, { diff, split: true, near: true });
-    syntax.need(diff, true, { left: 1, right: 1 });
+    syntax.need(diff, true, { left: [1, 1], right: [1, 1] });
     await until(() => rejected);
     assert.ok(syntax.rangesFor(diff)(line, "right", "let").length);
     assert.deepEqual(syntax.rangesFor(diff)(line, "left", "dense"), []);
     assert.deepEqual(jobs, [{ from: 0, to: 256 }, { from: 0, to: 1 }]);
 
-    syntax.need(diff, true, { left: 1, right: 290 });
+    syntax.need(diff, true, { left: [1, 1], right: [1, 290] });
     await until(() => jobs.length === 3);
     assert.deepEqual(jobs[2], { from: 1, to: 300 });
     assert.equal(reads, 2);
@@ -372,7 +372,7 @@ test("eviction uses the last visible access and drops disconnected patch sides",
   const [a, b, c] = ["a", "b", "c"].map((id) => diffOf(null, blob(id), id + ".ts"));
   const visible = (diff: FileDiff) => {
     syntax.attach(node, { diff, split: false, near: true });
-    return syntax.need(diff, false, { left: 0, right: 1 });
+    return syntax.need(diff, false, { right: [1, 1] });
   };
   const ready = (d: FileDiff) => syntax.rangesFor(d)(line, "right", "let").length === 1;
   syntax.active(true);
@@ -416,7 +416,7 @@ test("both 8 MiB sides fit the cache when viewed at the start of the file", asyn
   syntax.active(true);
   try {
     syntax.attach({}, { diff, split: true, near: true });
-    syntax.need(diff, true, { left: 1, right: 1 });
+    syntax.need(diff, true, { left: [1, 1], right: [1, 1] });
     await until(() => parsed.length === 2);
     assert.deepEqual(parsed, Array(2).fill({ rows: 256, bytes: 32 * 1024 }));
     assert.ok(syntax.rangesFor(diff)(line, "left", displayed).length);
@@ -424,4 +424,130 @@ test("both 8 MiB sides fit the cache when viewed at the start of the file", asyn
   } finally {
     syntax.active(false);
   }
+});
+
+test("a budget slices replay for a deep hunk without caching intervening tokens", async () => {
+  const target = 30_000;
+  const block = Math.floor((target - 1) / SYNTAX_BLOCK_LINES);
+  const jobs: { from: number; resume?: number }[] = [];
+  let reads = 0;
+  const diff = diffOf(null, blob("deep"));
+  const syntax = createDiffHighlight(async () => {
+    reads++;
+    return encode("let\n".repeat(target));
+  }, {
+    delayMs: 0,
+    async readSyntax(_path, _text, onBlock, { fromBlock = 0, resume }) {
+      jobs.push({ from: fromBlock, resume });
+      // A budget expires after a heartbeat while the worker is still replaying the prefix.
+      onBlock({ id: 1, block: 1, ranges: Uint32Array.of(1024, 1027, 0) });
+      if (jobs.length === 1) return false;
+      const start = (target - 1) * 4;
+      onBlock({ id: 2, block, ranges: Uint32Array.of(start, start + 3, 0) });
+      return true;
+    },
+  });
+  const ranges = syntax.rangesFor(diff);
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [target, target] });
+    await until(() => ranges({ ...line, newLine: target }, "right", "let").length > 0);
+    assert.deepEqual(jobs, [{ from: block, resume: jobs[0].resume }, { from: block, resume: jobs[0].resume }]);
+    assert.deepEqual(ranges({ ...line, newLine: 257 }, "right", "let"), []);
+    assert.equal(reads, 1);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("reset cancels the scroll delay before mounting syntax for the new repository", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const syntax = createDiffHighlight(async () => encode("let"), { readSyntax: readTokens });
+  const before = diffOf(null, blob("before-reset"));
+  const after = diffOf(null, blob("after-reset"));
+  const node = {};
+  syntax.active(true);
+  try {
+    syntax.attach(node, { diff: before, split: false, near: true });
+    syntax.need(before, false, { right: [1, 1] });
+    syntax.scrolled();
+    syntax.reset();
+
+    syntax.attach(node, { diff: after, split: false, near: true });
+    syntax.need(after, false, { right: [1, 1] });
+    t.mock.timers.tick(0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(syntax.rangesFor(after)(line, "right", "let"), [{ from: 0, to: 3, role: "kw" }]);
+    assert.deepEqual(syntax.rangesFor(before)(line, "right", "let"), []);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("canceling for a scroll keeps a pending input and resumes in the next viewport", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const target = SYNTAX_BLOCK_LINES + 1;
+  const source = Promise.withResolvers<Uint8Array>();
+  let reads = 0;
+  let observed: number | undefined;
+  const syntax = createDiffHighlight(() => { reads++; return source.promise; }, {
+    delayMs: 0,
+    async readSyntax(_path, _text, _accept, { fromBlock }) { observed = fromBlock; return true; },
+  });
+  const diff = diffOf(null, blob("scrolling-input"));
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    const first = syntax.need(diff, false, { right: [1, 1] });
+    t.mock.timers.tick(0);
+    assert.equal(reads, 1);
+    syntax.scrolled();
+    first();
+    syntax.need(diff, false, { right: [target, target] });
+    t.mock.timers.tick(81);
+    assert.equal(reads, 1);
+    source.resolve(encode("let\n".repeat(target)));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(observed, 1);
+  } finally {
+    syntax.active(false);
+  }
+});
+
+test("two stalled attempts settle to plain text, and reactivating schedules fresh syntax", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  let reads = 0;
+  const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, {
+    delayMs: 0,
+    async readSyntax(path, text, accept, options) {
+      options.onGeneration?.(++attempts);
+      return attempts <= 2 ? false : readTokens(path, text, accept, options);
+    },
+  });
+  const flush = async (count: number) => {
+    for (let frame = 0; frame < count; frame++) {
+      t.mock.timers.tick(0);
+      await new Promise<void>((ready) => setImmediate(ready));
+    }
+  };
+  const diff = diffOf(null, blob("stalled-input"));
+  const ranges = syntax.rangesFor(diff);
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [1, 1] });
+    await flush(6);
+    assert.equal(attempts, 2);
+    assert.deepEqual(ranges(line, "right", "let"), []);
+    assert.equal(reads, 1);
+
+    syntax.active(false);
+    syntax.active(true);
+    await flush(4);
+    assert.equal(attempts, 3);
+    assert.equal(reads, 2);
+    assert.deepEqual(ranges(line, "right", "let"), [{ from: 0, to: 3, role: "kw" }]);
+  } finally { syntax.active(false); }
 });

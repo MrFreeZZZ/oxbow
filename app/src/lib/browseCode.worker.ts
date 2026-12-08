@@ -112,10 +112,10 @@ function append(ranges: number[], from: number, to: number, code: number) {
   else ranges.push(from, to, code);
 }
 
-function appendBrackets(ranges: number[], text: string, from: number, to: number, code: number, stack: number[], palette: number[], emit = true) {
+function appendBrackets(ranges: number[], text: string, baseOffset: number, from: number, to: number, code: number, stack: number[], palette: number[], emit = true) {
   let start = from;
   for (let at = from; at < to; at++) {
-    const character = text.charCodeAt(at);
+    const character = text.charCodeAt(at - baseOffset);
     const close = character === 40 ? 41 : character === 91 ? 93 : character === 123 ? 125 : 0;
     if (!close && character !== 41 && character !== 93 && character !== 125) continue;
     let style = unexpectedBracket;
@@ -182,20 +182,19 @@ async function drain() {
     const job = pending;
     pending = undefined;
     const language = syntaxLanguage(job.path);
-    if (language && job.text) {
-      const themeKey = syntaxThemeKey(job.theme);
-      let prepared: ThemeColors;
+    if (language && (job.text || job.checkpoint)) {
       try {
-        prepared = await colorsFor(themeKey);
+        const themeKey = syntaxThemeKey(job.theme);
+        const prepared = await colorsFor(themeKey);
+        if (job.id !== latest) continue;
+        if (!await highlight(job, language, themeKey, prepared)) {
+          if (job.id === latest) self.postMessage({ id: job.id, restart: true } satisfies SyntaxMessage);
+          continue;
+        }
       } catch {
         // A fresh worker can retry even if this worker's module map cached an import failure.
         if (job.id === latest) self.postMessage({ id: job.id, failed: true } satisfies SyntaxMessage);
         continue;
-      }
-      try {
-        if (job.id === latest) await highlight(job, language, themeKey, prepared);
-      } catch {
-        // A grammar that cannot be loaded leaves its source readable.
       }
     }
     if (job.id === latest) self.postMessage({ id: job.id, done: true } satisfies SyntaxMessage);
@@ -205,17 +204,17 @@ async function drain() {
 }
 
 async function highlight(
-  { id, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets }: SyntaxJob, language: Language,
+  { id, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets, checkpoint }: SyntaxJob, language: Language,
   themeKey: string | undefined, { name, styles, plain, bracketColors }: ThemeColors,
 ) {
   const shiki = await highlighter;
-  if (id !== latest) return;
+  if (id !== latest) return true;
   shiki.setTheme(name);
   const imported = name !== theme;
   let grammar = loaded.get(language);
   if (!grammar) {
     const grammarsForLanguage = (await grammars[language]()).default;
-    if (id !== latest) return;
+    if (id !== latest) return true;
     const lang = grammarsForLanguage.at(-1)!.name;
     if (!shiki.getLoadedLanguages().includes(lang)) shiki.loadLanguageSync(grammarsForLanguage);
     grammar = shiki.getLanguage(lang);
@@ -229,8 +228,11 @@ async function highlight(
   let position: Position | undefined;
   for (const boundary of saved) {
     if (boundary.block > fromBlock || boundary.line > maxLine) break;
-    position = boundary;
+    if (!checkpoint || (boundary.block === checkpoint.block && boundary.offset === checkpoint.offset)) position = boundary;
   }
+  if (checkpoint && !position) return false;
+  const baseOffset = checkpoint?.offset ?? 0;
+  const endOffset = baseOffset + text.length;
   if (resume !== undefined) {
     positions.delete(resume);
     positions.set(resume, saved);
@@ -243,16 +245,17 @@ async function highlight(
   let offset = position?.offset ?? 0;
   let line = position?.line ?? 0;
   let reported = performance.now();
-  for (let block = position?.block ?? 0; offset < text.length && line < maxLine && id === latest; block++) {
+  for (let block = position?.block ?? 0; offset < endOffset && line < maxLine && id === latest; block++) {
     const ranges: number[] = [];
     const emit = block >= fromBlock;
     const limit = Math.min(maxLine, (block + 1) * SYNTAX_BLOCK_LINES);
-    while (line < limit && offset < text.length) {
-      const newline = text.indexOf("\n", offset);
-      const end = newline === -1 ? text.length : newline;
+    let slice = performance.now();
+    while (line < limit && offset < endOffset) {
+      const newline = text.indexOf("\n", offset - baseOffset);
+      const end = newline === -1 ? endOffset : newline + baseOffset;
       const length = end - offset;
       if (length > 0 && length < 2000) {
-        const { tokens, ruleStack, stoppedEarly } = grammar.tokenizeLine2(text.slice(offset, end), state, 200);
+        const { tokens, ruleStack, stoppedEarly } = grammar.tokenizeLine2(text.slice(offset - baseOffset, end - baseOffset), state, 200);
         state = ruleStack;
         if (stoppedEarly) brackets = undefined;
         if (emit || brackets) {
@@ -263,20 +266,26 @@ async function highlight(
             const type = EncodedTokenMetadata.getTokenType(metadata);
             const scan = type === otherToken && EncodedTokenMetadata.containsBalancedBrackets(metadata) ? brackets : undefined;
             if (!emit) {
-              if (scan) appendBrackets(ranges, text, from, to, -1, scan, bracketColors, false);
+              if (scan) appendBrackets(ranges, text, baseOffset, from, to, -1, scan, bracketColors, false);
               continue;
             }
             const foreground = styles[EncodedTokenMetadata.getForeground(metadata)] ?? -1;
             const flags = imported ? EncodedTokenMetadata.getFontStyle(metadata) : 0;
             const comment = imported && type === commentToken ? themedTextFlag : 0;
             const code = foreground < 0 || (foreground === plain && !flags && !comment) ? -1 : foreground | flags | comment;
-            if (scan) appendBrackets(ranges, text, from, to, code, scan, bracketColors);
+            if (scan) appendBrackets(ranges, text, baseOffset, from, to, code, scan, bracketColors);
             else append(ranges, from, to, code);
           }
         }
       } else if (length >= 2000) brackets = undefined;
       offset = end + 1;
       line++;
+      // A slow grammar can consume a full budget before it finishes a single block.
+      if (line < limit && offset < endOffset && performance.now() - slice >= 24) {
+        await yieldTurn();
+        if (id !== latest) return true;
+        slice = performance.now();
+      }
     }
     // Keep recent boundaries across the viewport, including the start of most edits there.
     if (resume !== undefined && line % SYNTAX_BLOCK_LINES === 0) {
@@ -291,9 +300,11 @@ async function highlight(
     const now = performance.now();
     if (block >= fromBlock || now - reported >= 40) {
       const result: SyntaxBlock = { id, block, ranges: new Uint32Array(ranges) };
+      if (resume !== undefined && line % SYNTAX_BLOCK_LINES === 0) result.checkpoint = { block: block + 1, offset };
       self.postMessage(result, { transfer: [result.ranges.buffer] });
       reported = now;
     }
-    if (offset < text.length && line < maxLine) await yieldTurn();
+    if (offset < endOffset && line < maxLine) await yieldTurn();
   }
+  return true;
 }
