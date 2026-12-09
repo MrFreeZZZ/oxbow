@@ -179,7 +179,7 @@ A `vYYYY.N.P` tag runs a separate release workflow that checks the tagged commit
 
 ## Build from source
 
-You need Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 26.14.0 or newer, npm 12.2.3 or newer, a system `git` and the
+You need Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 26.15.0 or newer, npm 12.2.3 or newer, a system `git` and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
 
 ```sh

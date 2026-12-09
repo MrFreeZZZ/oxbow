@@ -47,7 +47,7 @@ jobs:
         run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
       - name: Resolve and validate distribution identity
         id: identity
         env:
@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install Linux build dependencies
@@ -91,7 +91,7 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: scripts/check.sh all
-      - uses: taiki-e/install-action@v2.90.16
+      - uses: taiki-e/install-action@v2.90.17
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -116,7 +116,7 @@ jobs:
           key: tests
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install npm
@@ -165,7 +165,7 @@ jobs:
           key: distribution-${{ matrix.target }}
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install Linux build dependencies
@@ -219,7 +219,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
       - uses: actions/download-artifact@v8.0.2
         with:
           pattern: distribution-*
