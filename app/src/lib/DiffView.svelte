@@ -608,7 +608,45 @@
     return { top, bottom: bounds?.bottom ?? innerHeight, scroller: root ?? document.scrollingElement };
   }
 
-  function contextPosition(file: HTMLElement, collapse = false, skip?: HTMLElement) {
+  function expandedContextPosition(code: Element, piece: HTMLElement, top: number, scroller: Element) {
+    const rowsOfBlock = (block: Element) => block.querySelectorAll<HTMLElement>(":scope > .line, :scope > .row");
+    let line = Number(piece.dataset.contextFrom);
+    let y = piece.getBoundingClientRect().top;
+    if (!piece.hasAttribute("data-context-fold")) {
+      const blocks = [...piece.children];
+      const index = blocks.findIndex((block) => block.getBoundingClientRect().bottom > top);
+      if (index >= 0) {
+        const block = blocks[index];
+        const rows = [...rowsOfBlock(block)];
+        const row = rows.findIndex((node) => node.getBoundingClientRect().bottom > top);
+        line += index * BLOCK + Math.max(0, row);
+        y = (rows[row] ?? block).getBoundingClientRect().top;
+      }
+    }
+
+    return () => {
+      const expanded = code.querySelector<HTMLElement>(`[data-context-gap="${piece.dataset.contextGap}"]:not([data-context-fold])`);
+      if (!expanded) return;
+      const offset = line - Number(expanded.dataset.contextFrom);
+      const block = expanded.children[Math.floor(offset / BLOCK)];
+      if (!block) return;
+      const at = offset % BLOCK;
+      const row = rowsOfBlock(block)[at];
+      const estimate = block.getBoundingClientRect().top + at * (parseFloat(getComputedStyle(block).lineHeight) || 18);
+      scroller.scrollTop += (row?.getBoundingClientRect().top ?? estimate) - y;
+      if (row) return;
+
+      // The target may be outside the drawn blocks until the estimated scroll brings it near.
+      const scrollTop = scroller.scrollTop;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!block.isConnected || Math.abs(scroller.scrollTop - scrollTop) > 1) return;
+        const drawn = rowsOfBlock(block)[at];
+        if (drawn) scroller.scrollTop += drawn.getBoundingClientRect().top - y;
+      }));
+    };
+  }
+
+  function contextPosition(file: HTMLElement, change: "hide" | "gap" | "all", skip?: Element | null) {
     const { top, bottom, scroller } = contextViewport(file);
     const code = file.querySelector(":scope > .code");
     for (const child of code?.children ?? []) {
@@ -616,9 +654,10 @@
       const bounds = child.getBoundingClientRect();
       if (bounds.bottom <= top || bounds.top >= bottom) continue;
       const gap = child.dataset.contextGap;
-      const y = collapse && gap ? Math.max(top, bounds.top) : bounds.top;
+      if (change === "all" && gap && scroller) return expandedContextPosition(code!, child, top, scroller);
+      const y = change === "hide" && gap ? Math.max(top, bounds.top) : bounds.top;
       return () => {
-        const anchor = collapse && gap ? code!.querySelector(`[data-context-fold][data-context-gap="${gap}"]`) : child;
+        const anchor = change === "hide" && gap ? code!.querySelector(`[data-context-fold][data-context-gap="${gap}"]`) : child;
         if (anchor?.isConnected && scroller) scroller.scrollTop += anchor.getBoundingClientRect().top - y;
       };
     }
@@ -639,14 +678,14 @@
     heading?.focus({ preventScroll: true });
   }
 
-  /** Open context by its old line numbers, with both versions when whitespace is hidden. */
-  async function reveal(event: MouseEvent, diff: FileDiff, piece: FoldedPiece, from = piece.from, to = piece.to) {
+  /** Read a gap, or read to EOF for the file header action. */
+  async function reveal(event: MouseEvent, diff: FileDiff, piece?: FoldedPiece, from = piece?.from ?? 1, to = piece?.to ?? 0xffff_ffff) {
     const button = event.currentTarget as HTMLButtonElement;
     const file = button.closest<HTMLElement>(".file");
     const bar = button.closest<HTMLElement>("[data-context-fold]");
     const key = openKey(diff);
-    if (!key || !diff.old || !file || !bar || !canReveal(diff, key)) return;
-    if ([...contextReads].some((read) => read.diff === diff && read.from === from && read.to === to)) return;
+    if (!key || !diff.old || !file || !canReveal(diff, key)) return;
+    if ([...contextReads].some((read) => read.diff === diff && read.from <= from && read.to >= to)) return;
     const read = { diff, key, from, to };
     contextReads.add(read);
     const newSource = newContextSource(diff);
@@ -654,14 +693,27 @@
     try {
       const [before, after] = await Promise.all([
         api.sourceLines(diff.old, from, count),
-        newSource && api.sourceLines(newSource, from + piece.shift, count),
+        newSource && api.sourceLines(newSource, from + (piece?.shift ?? 0), count),
       ]);
       if (!contextReads.has(read) || !canReveal(diff, key)) return;
-      const lines = after ? after.lines.map((line, i) => ({
+      const lines: Known[number]["lines"] = piece && after ? after.lines.map((line, i) => ({
         ...line,
         oldText: before.lines[i]?.text !== line.text ? before.lines[i]?.text : undefined,
       })) : before.lines;
-      const keep = contextPosition(file, false, from > piece.from ? bar : undefined);
+      if (!piece && after) {
+        // Each gap can have a different offset after an insertion or deletion.
+        for (const gap of pieces(diff.hunks, [], before.total)) {
+          if (gap.kind !== "folded") continue;
+          for (let i = gap.from - 1; i < gap.to; i++) {
+            const line = after.lines[i + gap.shift];
+            const old = before.lines[i];
+            if (line && (line.text !== old.text || line.cr !== old.cr)) {
+              lines[i] = { ...line, oldText: line.text !== old.text ? old.text : undefined };
+            }
+          }
+        }
+      }
+      const keep = contextPosition(file, piece ? "gap" : "all", piece && from > piece.from ? bar : null);
       const focused = document.activeElement === button;
       // Measure and restore each update before another completed read can move the same anchor.
       flushSync(() => {
@@ -669,7 +721,9 @@
         totals = new Map(totals).set(key, before.total);
       });
       keep?.();
-      if (focused) {
+      if (focused && !piece && document.activeElement === document.body) {
+        file.querySelector<HTMLElement>(".hide-unchanged")?.focus({ preventScroll: true });
+      } else if (focused && piece) {
         const { top, bottom } = contextViewport(file);
         const bounds = button.getBoundingClientRect();
         if (document.activeElement === document.body ||
@@ -688,13 +742,17 @@
     const button = event.currentTarget as HTMLButtonElement;
     const file = button.closest<HTMLElement>(".file")!;
     const focused = file.contains(document.activeElement);
-    const keep = contextPosition(file, true);
+    const keep = contextPosition(file, "hide");
     for (const read of contextReads) if (read.key === key) contextReads.delete(read);
     const next = new Map(opened);
     next.delete(key);
     flushSync(() => (opened = next));
     keep?.();
-    if (focused && document.activeElement === document.body) focusContext(file);
+    if (focused && document.activeElement === document.body) {
+      const showAll = file.querySelector<HTMLElement>(".show-all");
+      if (showAll) showAll.focus({ preventScroll: true });
+      else focusContext(file);
+    }
   }
 
   // How long each file drawn is, so the lines after its last hunk can be opened too.
@@ -1040,15 +1098,15 @@
   {@const count = piece.to - piece.from + 1}
   {@const label = `${count.toLocaleString()} unchanged ${count === 1 ? "line" : "lines"}`}
   {#if !diff.old}
-    <button class="fold" data-context-fold data-context-gap={piece.gap} onclick={onToggleWhole} title="Show whole file">
+    <button class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} onclick={onToggleWhole} title="Show whole file">
       <span aria-hidden="true">⋯</span> {label}
     </button>
   {:else if count <= STEP}
-    <button class="fold" data-context-fold data-context-gap={piece.gap} onclick={(e) => reveal(e, diff, piece)}>
+    <button class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} onclick={(e) => reveal(e, diff, piece)}>
       <span aria-hidden="true">⋯</span> Show {count.toLocaleString()} {count === 1 ? "Line" : "Lines"}
     </button>
   {:else}
-    <div class="fold" data-context-fold data-context-gap={piece.gap}>
+    <div class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from}>
       <span class="grow"><span aria-hidden="true">⋯ </span>{label}</span>
       <div class="fold-actions">
         {#if piece.above}
@@ -1127,12 +1185,23 @@
   {#if why && why !== badge.title}<span class="why">· {why}</span>{/if}
 {/snippet}
 
+{#snippet contextIcon(expand: boolean)}
+  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M3 5.75h10M3 10.25h10" />
+    <path fill="currentColor" stroke="none" d={expand
+      ? "M5.5 4 8 1.1 10.5 4ZM5.5 12 8 14.9 10.5 12Z"
+      : "M5.5 1.1 8 4 10.5 1.1ZM5.5 14.9 8 12 10.5 14.9Z"} />
+  </svg>
+{/snippet}
+
 {#each shown.files as diff (diff.file.path)}
   {@const isShut = isFolded(diff)}
   {@const why = isShut ? foldReason(diff) : null}
   {@const kind = isShut ? null : special(diff)}
   {@const open = workingFileAction(statusOf(diff.file.path), !working)}
   {@const contextKey = openKey(diff)}
+  {@const cut = shown.cut?.diff === diff ? shown.cut : null}
+  {@const filePieces = isShut || kind || diff.submodule ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut)}
   <section class="file" class:shut={isShut} class:compact={compactFileHeaders} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
@@ -1157,11 +1226,17 @@
         {/if}
         <div class="file-actions">
         {#if fileActions}{@render fileActions(diff)}{/if}
-        {#if !whole && !isShut && !kind && contextKey && opened.get(contextKey)?.length}
-          <button class="toggle hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, contextKey)}>
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10M3 10.5h10M8 1.5v2.5M8 12v2.5M6 3l2 1.5L10 3M6 13l2-1.5 2 1.5" /></svg>
-            <span>Hide Unchanged</span>
-          </button>
+        {#if !whole && !isShut && !kind && !diff.submodule && contextKey}
+          {#if (cut ? piecesOf(diff, diff.hunks.length, false) : filePieces).some((piece) => piece.kind === "folded")}
+            <button class="toggle context-action show-all" aria-label="Show All" title="Show All" onclick={(e) => reveal(e, diff)}>
+              {@render contextIcon(true)}
+            </button>
+          {/if}
+          {#if opened.get(contextKey)?.length}
+            <button class="toggle context-action hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, contextKey)}>
+              {@render contextIcon(false)}
+            </button>
+          {/if}
         {/if}
         {#if openable && history && diff.file.status !== "untracked" && !diff.file.submodule}
           <button class="toggle" onclick={() => nav.openFile(diff.file.path, commit)} aria-label="File history" title="File History and Blame">
@@ -1308,16 +1383,15 @@
         {/if}
       </p>
     {:else}
-      {@const cut = shown.cut?.diff === diff ? shown.cut : null}
       {#if notes?.top}{@render notes.top(diff)}{/if}
       {#key wrap}
       <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digits(diff)} style:--cols={wrap ? null : columns(diff)} use:sideways={wrap ? null : `${textLayout}:${columns(diff)}:${digits(diff)}`}>
-        {#each piecesOf(diff, drawnHunks(diff, cut), !!cut) as piece (piece.kind === "hunk" ? `h${piece.h}` : `${piece.kind}${piece.from}`)}
+        {#each filePieces as piece (piece.kind === "hunk" ? `h${piece.h}` : `${piece.kind}${piece.from}`)}
           {#if piece.kind === "folded"}
             {@render foldBar(diff, piece)}
           {:else if piece.kind === "shown"}
             <!-- Never picked, but in line with the hunks' lines where those can be. -->
-            <div data-context-gap={piece.gap}>
+            <div data-context-gap={piece.gap} data-context-from={piece.from}>
               {@render hunkLines(diff, piece.hunk, partOf(piece), piece.hunk.lines.length, !!picker && diff.hunks.some((h) => picker.enabled(h)), [])}
             </div>
           {:else}
@@ -1540,25 +1614,12 @@
     background: var(--win);
     color: var(--text);
   }
-  .hide-unchanged {
-    width: auto;
-    gap: 4px;
-    padding: 0 7px;
-    white-space: nowrap;
-  }
   @container (max-width: 350px) {
-    .bar:has(.hide-unchanged) .path {
+    .bar:has(.context-action) .path {
       min-width: 4ch;
     }
-    .file-actions:has(.hide-unchanged) {
+    .file-actions:has(.context-action) {
       gap: 0;
-    }
-    .hide-unchanged {
-      width: 26px;
-      padding: 0;
-    }
-    .hide-unchanged > span {
-      display: none;
     }
   }
   .note {
