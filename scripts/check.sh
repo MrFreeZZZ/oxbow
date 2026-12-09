@@ -35,7 +35,7 @@ if [ ${#groups[@]} -eq 0 ] || [ "${groups[0]}" = auto ]; then
     groups=()
     grep -qE '^app/(src/|tests/|package|tsconfig|svelte\.config|vite\.config|index\.html)' <<<"$files" && groups+=(ui)
     grep -qE '^(crates/|Cargo\.|rust-toolchain\.toml|rustfmt\.toml)' <<<"$files" && groups+=(core)
-    grep -qE '^(app/src-tauri/|Cargo\.|rust-toolchain\.toml)' <<<"$files" && groups+=(tauri)
+    grep -qE '^(app/src-tauri/|Cargo\.|rust-toolchain\.toml|scripts/tauri-mcp\.)' <<<"$files" && groups+=(tauri)
     grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|scripts/(check\.sh|release\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
     if [ ${#groups[@]} -eq 0 ]; then
       echo "check: nothing to check (no relevant files changed against the development base)"
@@ -114,6 +114,7 @@ fi
 if [ $want_core = 1 ] || [ $want_tauri = 1 ]; then
   run fmt cat cargo fmt --all --check -- --color never
   if [ $want_tauri = 1 ]; then
+    run tauri-mcp-config node_tests node --test scripts/tauri-mcp.test.mjs
     run clippy rust_errors cargo clippy --workspace --all-targets -- -D warnings
   else
     run clippy rust_errors cargo clippy -p oxbow-core --all-targets -- -D warnings

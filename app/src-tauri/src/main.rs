@@ -56,7 +56,31 @@ fn main() {
         );
         return;
     }
+    #[cfg(feature = "tauri-mcp-test")]
+    let context = {
+        let mut context = context;
+        if let Some(profile) = std::env::var_os("OXBOW_MCP_SMOKE_PROFILE") {
+            let profile = std::path::PathBuf::from(profile);
+            assert!(
+                profile.is_absolute() && profile.is_dir(),
+                "The smoke profile must be an existing absolute directory"
+            );
+            let app = &mut context.config_mut().app;
+            app.app_directories_override = Some(tauri::utils::config::AppDirectoriesOverride::Root(profile));
+            // Repository tabs can also be restored from WebView local storage.
+            for window in &mut app.windows {
+                window.incognito = true;
+            }
+        }
+        context
+    };
     let builder = tauri::Builder::default();
+    #[cfg(feature = "tauri-mcp-test")]
+    let builder = builder.plugin(
+        tauri_plugin_mcp_bridge::Builder::new()
+            .bind_address("127.0.0.1")
+            .build(),
+    );
     // Other systems have no menu bar; the window's own ⌘, / Ctrl+, opens Settings there.
     #[cfg(target_os = "macos")]
     let builder = builder.menu(windows::app_menu);

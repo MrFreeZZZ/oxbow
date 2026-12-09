@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, cpSync, chmodSync, 
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { macBundleVersion, macInfoPlist, verifyArtifact } from './release.mjs';
+import { checkTauriMcp, mcpConfig } from './tauri-mcp.mjs';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 
@@ -13,7 +14,10 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // Keep the changing ad-hoc-signed app outside macOS's protected Documents folder.
 const fixture = '/private/tmp/oxbow-updater-migration';
 const cli = join(root, 'app/node_modules/@tauri-apps/cli/tauri.js');
+const target = join(root, 'target/tauri-mcp-updater');
+const bundles = join(target, 'release/bundle/macos');
 const product = 'Oxbow Updater Test';
+const identifier = 'app.oxbow.updater-test';
 const app = `${product}.app`;
 const repositories = ['/private/tmp/oxbow-updater-test-repository', '/private/tmp/oxbow-updater-test-second'];
 const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
@@ -64,6 +68,7 @@ if (command === 'snapshot') {
   const after = snapshot();
   const [version, selectedChannel] = process.argv.slice(3);
   assert(Object.hasOwn(builds, version), 'Specify the expected installed version');
+  await checkTauriMcp({ identifier, version });
   assert.equal(after.version, version);
   assert.notEqual(before.version, after.version, 'Version did not change through installation');
   assert.equal(after.selectedChannel, selectedChannel);
@@ -89,21 +94,21 @@ if (command === 'snapshot') {
     chmodSync(join(fixture, 'tls.key'), 0o600);
   }
   for (const [version, channel] of Object.entries(builds)) {
-    const config = { productName: product, identifier: 'app.oxbow.updater-test', version, bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: readFileSync(join(fixture, 'key.pub'), 'utf8').trim(), requireSignedVersion: true } } };
+    const config = { productName: product, identifier, version, bundle: { createUpdaterArtifacts: true }, plugins: { updater: { pubkey: readFileSync(join(fixture, 'key.pub'), 'utf8').trim(), requireSignedVersion: true } } };
     const plist = join(fixture, `Info-${version}.plist`);
     save(`Info-${version}.plist`, macInfoPlist(version));
     config.bundle.macOS = { bundleVersion: macBundleVersion(version), infoPlist: plist };
     save(`config-${version}.json`, JSON.stringify(config));
-    const env = { ...process.env, APPLE_SIGNING_IDENTITY: '-', OXBOW_UPDATER_TEST_ROOT: fixture, OXBOW_BUILD_CHANNEL: channel, OXBOW_BUILD_VERSION: version, OXBOW_BUILD_COMMIT: sha, OXBOW_BASE_RELEASE: '2026.8.0', OXBOW_COMMITS_SINCE_RELEASE: '52', TAURI_SIGNING_PRIVATE_KEY: readFileSync(join(fixture, 'key'), 'utf8'), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '' };
+    const env = { ...process.env, CARGO_TARGET_DIR: target, APPLE_SIGNING_IDENTITY: '-', OXBOW_UPDATER_TEST_ROOT: fixture, OXBOW_BUILD_CHANNEL: channel, OXBOW_BUILD_VERSION: version, OXBOW_BUILD_COMMIT: sha, OXBOW_BASE_RELEASE: '2026.8.0', OXBOW_COMMITS_SINCE_RELEASE: '52', TAURI_SIGNING_PRIVATE_KEY: readFileSync(join(fixture, 'key'), 'utf8'), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '' };
     const log = openSync(join(fixture, `build-${version}.log`), 'w', 0o600);
     try {
-      run(process.execPath, [cli, 'build', '--ci', '--features', 'updater-test', '--bundles', 'app', '--config', JSON.stringify(config)], { cwd: join(root, 'app'), env, stdio: ['ignore', log, log] });
+      run(process.execPath, [cli, 'build', '--ci', '--features', 'updater-test,tauri-mcp-test', '--bundles', 'app', '--config', mcpConfig, '--config', JSON.stringify(config)], { cwd: join(root, 'app'), env, stdio: ['ignore', log, log] });
     } finally { closeSync(log); }
     const dest = join(fixture, version);
     mkdirSync(dest, { recursive: true });
     for (const name of [app, `${app}.tar.gz`, `${app}.tar.gz.sig`]) {
       rmSync(join(dest, name), { recursive: true, force: true });
-      cpSync(join(root, 'target/release/bundle/macos', name), join(dest, name), { recursive: true });
+      cpSync(join(bundles, name), join(dest, name), { recursive: true });
     }
     verifyArtifact(readFileSync(join(dest, `${app}.tar.gz`)), readFileSync(join(dest, `${app}.tar.gz.sig`), 'utf8').trim(), readFileSync(join(fixture, 'key.pub'), 'utf8').trim(), version);
     const metadata = JSON.parse(run(join(dest, app, 'Contents/MacOS/oxbow'), ['--build-info']));
@@ -112,8 +117,7 @@ if (command === 'snapshot') {
     assert.equal(metadata.baseRelease, '2026.8.0');
     console.log(`Built and verified isolated signed ${version}`);
   }
-  // Do not leave test packages beside the production artifacts collected by release.mjs.
-  for (const name of [app, `${app}.tar.gz`, `${app}.tar.gz.sig`]) rmSync(join(root, 'target/release/bundle/macos', name), { recursive: true, force: true });
+  for (const name of [app, `${app}.tar.gz`, `${app}.tar.gz.sig`]) rmSync(join(bundles, name), { recursive: true, force: true });
   rmSync(join(fixture, 'restart-failed'), { force: true });
   save('mode', 'valid');
   save('preview-version', firstPreview);

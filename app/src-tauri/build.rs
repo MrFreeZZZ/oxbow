@@ -123,6 +123,23 @@ fn main() {
         .unwrap_or(&config["version"])
         .as_str()
         .expect("Tauri version is a string");
+    if std::env::var_os("CARGO_FEATURE_TAURI_MCP_TEST").is_some() {
+        for key in ["CI", "GITHUB_ACTIONS"] {
+            println!("cargo:rerun-if-env-changed={key}");
+            assert!(
+                std::env::var_os(key)
+                    .is_none_or(|value| value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false")),
+                "Tauri MCP cannot be enabled in CI ({key})"
+            );
+        }
+        assert!(
+            matches!(
+                override_config["identifier"].as_str(),
+                Some("app.oxbow.tauri-mcp-test" | "app.oxbow.updater-test")
+            ),
+            "Tauri MCP requires an isolated local test identifier"
+        );
+    }
     if std::env::var_os("CARGO_FEATURE_UPDATER_TEST").is_some() {
         assert_eq!(
             override_config["identifier"], "app.oxbow.updater-test",

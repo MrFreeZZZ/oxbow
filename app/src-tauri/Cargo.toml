@@ -9,6 +9,7 @@ publish.workspace = true
 [features]
 # Isolated native updater acceptance fixture; build.rs refuses the production identifier.
 updater-test = ["dep:reqwest"]
+tauri-mcp-test = ["dep:tauri-plugin-mcp-bridge"]
 
 [[bin]]
 name = "oxbow"
@@ -29,6 +30,7 @@ serde_json = "1.0.157"
 tauri = { version = "2.13.0", features = [] }
 tokio = { version = "1.54.1", features = ["time", "sync", "macros"] }
 tauri-plugin-dialog = "2.9.0"
+tauri-plugin-mcp-bridge = { version = "=0.13.3", optional = true }
 tauri-plugin-window-state = "2.5.1"
 
 # Reduce Transparency and Increase Contrast, which WebKit doesn't tell the page about.

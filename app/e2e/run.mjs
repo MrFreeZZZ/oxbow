@@ -5,6 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { assertMcpPortAvailable, checkTauriMcp, mcpTestIdentifier } from "../../scripts/tauri-mcp.mjs";
 import { App } from "./driver.mjs";
 import { SCENARIOS } from "./scenarios.mjs";
 import { SPEED } from "./speed.mjs";
@@ -16,8 +17,10 @@ if (!binary || !home) {
   console.error("run.mjs: start it with scripts/acceptance.sh");
   process.exit(2);
 }
-const config = path.join(process.env.XDG_CONFIG_HOME, "app.oxbow.desktop");
-const data = path.join(process.env.XDG_DATA_HOME, "app.oxbow.desktop");
+const localMcp = process.env.OXBOW_LOCAL_MCP === "1";
+const identifier = localMcp ? mcpTestIdentifier : "app.oxbow.desktop";
+const config = path.join(process.env.XDG_CONFIG_HOME, identifier);
+const data = path.join(process.env.XDG_DATA_HOME, identifier);
 
 let words = process.argv.slice(2);
 let perf = null;
@@ -31,6 +34,15 @@ if (words[0] === "--speed") {
 }
 const chosen = (perf ? SPEED : SCENARIOS).filter((s) => !words.length || words.some((w) => s.name.includes(w)));
 let failed = 0;
+if (localMcp) {
+  await assertMcpPortAvailable();
+  const app = await App.start(binary);
+  try {
+    await checkTauriMcp();
+  } finally {
+    await app.quit();
+  }
+}
 
 for (const scenario of chosen) {
   // Each scenario starts as on a new Mac: no settings, no recent repositories, no drafts.
