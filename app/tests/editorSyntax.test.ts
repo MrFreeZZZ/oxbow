@@ -187,33 +187,99 @@ test("the editor plugin requests visible ranges across a fold and inherits only 
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
   const frames = new Map<number, () => void>();
   let frame = 0;
-  const create = Function("StateEffect", "Decoration", "EditorView", "ViewPlugin", "syntaxLanguage", "syntaxRoles",
+  let changeTheme!: (theme: string | undefined) => void;
+  let active = true;
+  let unsubscribe = 0;
+  const resets: StateEffect<unknown>[] = [];
+  const { codeEditorSyntax: create, syntaxMark, themedMarks } = Function(
+    "StateEffect", "Decoration", "EditorView", "ViewPlugin", "syntaxLanguage", "syntaxRoles",
     "MAX_CODE_BYTES", "MAX_CODE_LINES", "firstSyntaxRange", "syntaxViewport", "syntaxBlockOf", "requestAnimationFrame",
-    "cancelAnimationFrame", `${js}; return codeEditorSyntax;`)(
+    "cancelAnimationFrame", "untrack", "diffSyntaxTheme", "watchCodeTheme", "syntaxClass",
+    `${js}; return { codeEditorSyntax, syntaxMark, themedMarks };`,
+  )(
     StateEffect, Decoration, EditorView, { fromClass: (cls: unknown) => cls }, syntaxLanguage, syntaxRoles,
     MAX_CODE_BYTES, MAX_CODE_LINES, firstSyntaxRange, viewport, syntaxBlockOf,
     (callback: () => void) => { frames.set(++frame, callback); return frame; },
-    (id: number) => frames.delete(id),
+    (id: number) => frames.delete(id), (read: () => string) => read(), () => "ayu/light",
+    (isActive: () => boolean, initial: string, update: typeof changeTheme) => {
+      assert.ok(isActive());
+      assert.equal(initial, "ayu/light");
+      changeTheme = (theme) => update(isActive() ? theme : undefined);
+      return () => { unsubscribe++; };
+    },
+    ({ style, role }: { style?: number; role?: string }) => `syntax-token ${role ?? style}`,
   );
   const target = 6 * SYNTAX_BLOCK_LINES;
   const state = EditorState.create({ doc: "let x\n".repeat(target + 10) });
-  const view = { state, visibleRanges: [{ from: 0, to: 5 }, { from: target * 6, to: target * 6 + 5 }] };
-  const plugin = new (create("file.ts"))(view);
+  const view = {
+    state, visibleRanges: [{ from: 0, to: 5 }, { from: target * 6, to: target * 6 + 5 }],
+    dispatch({ effects }: { effects: StateEffect<unknown> }) {
+      resets.push(effects);
+      plugin.update({ docChanged: false, viewportChanged: false, transactions: [{ effects: [effects] }], view });
+    },
+  };
+  const plugin = new (create("file.ts", undefined, () => active))(view);
+  plugin.paint = () => assert.fail("clearing decorations must not paint an empty viewport");
   try {
     t.mock.timers.tick(0);
     await Promise.resolve();
     t.mock.timers.tick(0);
     await Promise.resolve();
     assert.deepEqual(calls.map(({ fromBlock }) => fromBlock), [0, 6]);
+    assert.deepEqual(calls.map(({ theme }) => theme), ["ayu/light", "ayu/light"]);
     assert.equal(frames.size, 1, "two asynchronous blocks share one repaint");
 
     const edit = state.update({ changes: { from: target * 6, to: target * 6 + 3, insert: "var" } });
     view.state = edit.state;
-    plugin.update({ docChanged: true, startState: state, changes: edit.changes, view });
+    plugin.update({ docChanged: true, startState: state, changes: edit.changes, transactions: [], view });
+    assert.equal(frames.size, 0, "editing cancels the previous reader's repaint");
     t.mock.timers.tick(140);
     await Promise.resolve();
     assert.deepEqual(calls[2].inherit, { id: calls[0].resume, through: 6 });
+    assert.equal(frames.size, 1);
+
+    active = false;
+    changeTheme("ayu/dark");
+    t.mock.timers.tick(0);
+    await Promise.resolve();
+    assert.equal(frames.size, 0, "hiding cancels the queued repaint");
+    const pausedAt = calls.length;
+    changeTheme("atom-one/dark");
+    t.mock.timers.tick(150);
+    await Promise.resolve();
+    assert.equal(calls.length, pausedAt);
+    assert.equal(resets.length, 0);
+
+    active = true;
+    changeTheme("atom-one/dark");
+    t.mock.timers.tick(0);
+    await Promise.resolve();
+    assert.equal(calls[pausedAt].theme, "atom-one/dark");
+    assert.equal(calls[pausedAt].inherit, undefined);
+    assert.equal(resets.length, 1);
+
+    const show = t.mock.method(plugin, "show");
+    const paint = t.mock.method(plugin, "paint", () => {});
+    const transactions = [{ effects: resets }];
+    view.visibleRanges = [{ from: 6 * SYNTAX_BLOCK_LINES, to: 6 * SYNTAX_BLOCK_LINES + 5 }];
+    plugin.update({ docChanged: false, viewportChanged: true, transactions, view });
+    assert.equal(show.mock.callCount(), 1, "reset and geometry changes request the new visible blocks");
+    assert.equal(paint.mock.callCount(), 1);
+
+    const read = t.mock.method(plugin, "read");
+    const nextEdit = view.state.update({ changes: { from: 0, to: 3, insert: "const" } });
+    const startState = view.state;
+    view.state = nextEdit.state;
+    plugin.update({ docChanged: true, viewportChanged: false, startState, changes: nextEdit.changes, transactions, view });
+    assert.equal(read.mock.callCount(), 1, "reset and document changes read the edited text");
+    assert.equal(show.mock.callCount(), 2);
+    assert.equal(paint.mock.callCount(), 1, "editing waits for fresh worker results");
+
+    assert.equal(syntaxMark(16), syntaxMark(16));
+    for (let style = 17; style < 330; style++) syntaxMark(style);
+    assert.equal(themedMarks.size, 256);
   } finally { plugin.destroy(); }
+  assert.equal(unsubscribe, 1);
   assert.equal(frames.size, 0);
 });
 
@@ -234,4 +300,30 @@ test("repeated worker failures stop retrying an unchanged viewport", async () =>
     assert.equal(calls, 2);
     assert.deepEqual(reader.ranges(0), new Uint32Array());
   } finally { reader.dispose(); }
+});
+
+test("theme-only retokenization keeps drawn blocks and bypasses the edit delay", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls: string[] = [];
+  const viewport = syntaxViewport("file.ts", { lines: 1, prefix: () => "let x" }, () => {}, {
+    theme: "ayu/light", delay: 140,
+    async read(_path, _text, _accept, { theme }) {
+      calls.push(theme!);
+      return true;
+    },
+  });
+  const undraw = viewport.draw([0])!;
+  t.mock.timers.tick(0);
+  assert.deepEqual(calls, []);
+  viewport.setTheme("ayu/dark");
+  t.mock.timers.tick(0);
+  assert.deepEqual(calls, ["ayu/dark"]);
+  undraw();
+  viewport.dispose();
+});
+
+test("EditBox doesn't apply an additional opacity to line numbers", () => {
+  const editBox = readFileSync(new URL("../src/lib/EditBox.svelte", import.meta.url), "utf8");
+  assert.match(editBox, /cm-gutterElement/);
+  assert.doesNotMatch(editBox, /cm-gutterElement[^\n]*opacity/);
 });

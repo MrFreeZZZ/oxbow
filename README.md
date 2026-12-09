@@ -89,7 +89,7 @@ In **Uncommitted changes**, open the commit form with **Commit…** or its defau
 
 Search Settings to go straight to the control you need. **General** covers startup, repository tabs and updates. Choose your theme, background and branch colors in **Appearance**, then set your diff layout and code font in **Diff & Text**. Remap keyboard shortcuts, pick your editor and terminal, and add commands for tasks you run often. Set defaults for confirmations and recovery, and configure the production branch, protected branches and commit checks for each repository.
 
-Light 2026 and Dark 2026 are the default themes and follow the system appearance. The selected theme colors the window and code surfaces. The history graph shares the sidebar background, while **Branch palette** sets its branch colors. Adjust syntax highlighting contrast in **Settings → Appearance → Code theme → Text contrast**.
+Light 2026 and Dark 2026 are the default themes and follow the system appearance. The selected theme colors the window and code surfaces. The history graph shares the sidebar background, while **Branch palette** sets its branch colors. Code views use the original colors and TextMate rules of the selected theme.
 
 <p align="center">
   <picture>

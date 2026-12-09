@@ -24,7 +24,6 @@ export type SyntaxRole = typeof syntaxRoles[number];
 export type CodeRange = { from: number; to: number; role?: SyntaxRole; style?: number };
 // Low nibble stores TextMate font flags. Values 0–5 are the legacy syntax roles.
 export const themedSyntaxStyle = 16;
-export const themedTextFlag = 1 << 20;
 
 const extensions = {
   sh: "shellscript", bash: "shellscript", zsh: "shellscript", bat: "bat", cmd: "bat", fish: "fish", nu: "nushell",

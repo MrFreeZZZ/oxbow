@@ -12,7 +12,8 @@
   import { blameHighlight } from "./blameHighlight";
   import { reactiveSlot } from "./syntaxSlot.svelte";
   import { ancestors } from "./commits";
-  import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
+  import { diffSyntaxTheme, diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
+  import { syntaxClass } from "./syntaxPaint";
   import type { Blame, FileCommit, FileDiff, FileHistory, History, HistoryRow, LocalVersion } from "./types";
   import { initials, lane, person, relativeTime, shortId, splitPath, tint } from "./format";
   import { occurrences, paintWithSyntax } from "./syntax";
@@ -244,7 +245,7 @@
           void tick().then(() => {
             if (!request.signal.aborted && matchLine === row) markMatch(placeOf(hits, shownAt));
           });
-        }, { slot: reactiveSlot });
+        }, { slot: reactiveSlot, theme: untrack(diffSyntaxTheme) });
         // Lazy collects visible ranges first. Index them after the plain text paints.
         frame = requestAnimationFrame(syntax.enable);
       }
@@ -267,6 +268,11 @@
       cancelAnimationFrame(frame);
       syntax?.dispose();
     };
+  });
+
+  $effect(() => {
+    const theme = diffSyntaxTheme();
+    blameCode?.setTheme(theme);
   });
 
   $effect(() => {
@@ -718,7 +724,7 @@
   {#each lines as l (l.no)}
     <div class="row" data-blame-line={l.no}>
       <button class="no" class:picked={line?.no === l.no} onclick={() => lineHistory(l.no)} title="Every change to line {l.no}">{l.no}</button>
-      <span class="text">{#each paintWithSyntax(l.text || " ", null, blameCode?.ranges(l.no, l.text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{#if piece.role || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
+      <span class="text">{#each paintWithSyntax(l.text || " ", null, blameCode?.ranges(l.no, l.text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
 {/snippet}
@@ -1553,8 +1559,7 @@
     grid-template-columns: max(44px, calc(var(--digits, 4) * 1ch + 20px)) 1fr;
   }
   .no {
-    /* A theme's own line number color, or the comment color softened. */
-    color: var(--code-ln, color-mix(in srgb, var(--code-dim, var(--text2)) 70%, transparent));
+    color: var(--diff-number);
     text-align: right;
     padding-right: 12px;
     font: inherit;

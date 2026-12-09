@@ -374,7 +374,7 @@ async function checkSecretsOff() {
 export const accountsSection: Section = {
   id: "accounts",
   label: "Accounts",
-  color: "var(--lane-0)",
+  color: "var(--section-blue)",
   icon: "M8 8a2.6 2.6 0 1 0 0-5.2a2.6 2.6 0 1 0 0 5.2M3 13.8c.6-2.6 2.6-3.6 5-3.6s4.4 1 5 3.6",
   groups: () => [
     {

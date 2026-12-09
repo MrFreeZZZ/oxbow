@@ -6,6 +6,7 @@
   import { useRepoScope } from "./repoScope";
   import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
   import { syntaxLanguage } from "./browseCodeSyntax";
+  import { syntaxClass } from "./syntaxPaint";
   import { stopped } from "./api";
   import { keys } from "./keys";
   import { prefs } from "./prefs.svelte";
@@ -120,7 +121,10 @@
           let offset = line.from;
           for (const piece of paintLine(kind, line.text, problems ?? [])) {
             const end = offset + piece.text.length;
-            const classes = [piece.comment && this.fallback ? "syn-com" : "", piece.level === "error" ? "bad" : piece.level === "warn" ? "odd" : ""].filter(Boolean).join(" ");
+            const classes = [
+              piece.comment && this.fallback ? syntaxClass({ role: "com" }) : "",
+              piece.level === "error" ? "bad" : piece.level === "warn" ? "odd" : "",
+            ].filter(Boolean).join(" ");
             if (classes) marks.add(offset, end, Decoration.mark({ class: classes }));
             offset = end;
           }
@@ -528,7 +532,7 @@
     padding: 0 12px 0 16px;
     font-family: var(--font);
     font-size: var(--text-caption);
-    color: var(--code-ln, var(--text2));
+    color: var(--text2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

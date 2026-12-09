@@ -34,9 +34,8 @@
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
   import { lane, plate, splitPath } from "./format";
   import { prefs } from "./prefs.svelte";
-  import { diffColors } from "./diffColors.svelte";
-  import { diffInk, diffInkRow } from "./diffInk.svelte";
-  import { wholeDiffTone, type DiffTone } from "./diffAppearance";
+  import { diffInkRow, trackDiffBands, wholeDiffTone, type DiffTone } from "./diffInk.svelte";
+  import { syntaxClass } from "./syntaxPaint";
   import { stopped } from "./api";
   import { occurrences, paintWithSyntax, wordRuns, type Piece as SyntaxPiece } from "./syntax";
   import { diffHighlight } from "./diffHighlight.svelte";
@@ -348,7 +347,7 @@
     menuPath?: string | null;
   } = $props();
 
-  const inkTable = diffInk(diffColors, () => solid, scope.isActive);
+  trackDiffBands();
 
   /** Diffs loaded in full with Show Diff Anyway, by the very diff they stand in for: a diff
    *  loaded again (the file changed, the other side) is a new one and shows as it is. */
@@ -891,17 +890,17 @@
 {/snippet}
 
 <!-- A line's code: syntax colors, changed words, and matches of Find. -->
-{#snippet codePieces(parts: SyntaxPiece[], tone: DiffTone, counted: boolean, lit: boolean, faded: boolean)}
-  {#each parts as piece, w (w)}{#if piece.role || piece.style || piece.changed || piece.found}<span class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={inkTable.token(tone, piece, lit, faded)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+{#snippet codePieces(parts: SyntaxPiece[], counted: boolean)}
+  {#each parts as piece, w (w)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
-{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, tone: DiffTone, side: CodeSide, counted: boolean, text = line.text, lit = false, faded = false)}
+{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, tone: DiffTone, side: CodeSide, counted: boolean, text = line.text)}
   {@const shownText = text || " "}
   {@const whole = tone === "added-whole" || tone === "removed-whole"}
   {@const words = wordHighlight && !whole ? line.words : null}
   {@const ranges = rangesFor(line, side, text)}
   {@const search = split && !text ? null : find}
-  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, tone, counted, lit, faded)}</span>{:else}{@render codePieces(run.parts, tone, counted, lit, faded)}{/if}{/each}{:else}{@render codePieces(parts, tone, counted, lit, faded)}{/if}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
+  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button
@@ -951,7 +950,7 @@
   {@const faded = picked.size > 0 && !!line && line.kind !== "context" && !on}
   {@const lit = !!line && !!notes?.lit(diff, line)}
   <div
-    class="half {line ? `${line.kind} ${diffInkRow(tone, lit, faded)}` : 'empty'}"
+    class="half {line ? `${line.kind} ${diffInkRow(tone)}` : 'empty'}"
     data-side={side}
     class:picking
     class:faded
@@ -966,7 +965,7 @@
     {#if side === "right" && line}{@render newNo(diff, line)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
-      {@render code(rangesFor, diff, line, tone, side, counted, text, lit, faded)}
+      {@render code(rangesFor, diff, line, tone, side, counted, text)}
     {/if}
   </div>
 {/snippet}
@@ -1013,7 +1012,7 @@
           {@const lit = !!notes?.lit(diff, line)}
           {@const tone = wholeDiffTone(line.kind, whole?.has(line) ?? false)}
           <div
-            class="line {line.kind} {diffInkRow(tone, lit, faded)}"
+            class="line {line.kind} {diffInkRow(tone)}"
             class:picking
             class:faded
             class:lit
@@ -1027,7 +1026,7 @@
             {/if}
             <span class="no">{line.oldLine ?? ""}</span>
             {@render newNo(diff, line)}
-            {@render code(rangesFor, diff, line, tone, line.kind === "removed" ? "left" : "right", true, line.text, lit, faded)}
+            {@render code(rangesFor, diff, line, tone, line.kind === "removed" ? "left" : "right", true, line.text)}
           </div>
           {@render under(diff, line)}
         {/each}
@@ -1312,7 +1311,7 @@
       {@const cut = shown.cut?.diff === diff ? shown.cut : null}
       {#if notes?.top}{@render notes.top(diff)}{/if}
       {#key wrap}
-      <div class="code mono selectable {inkTable.scope}" class:solid use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digits(diff)} style:--cols={wrap ? null : columns(diff)} use:sideways={wrap ? null : `${textLayout}:${columns(diff)}:${digits(diff)}`}>
+      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digits(diff)} style:--cols={wrap ? null : columns(diff)} use:sideways={wrap ? null : `${textLayout}:${columns(diff)}:${digits(diff)}`}>
         {#each piecesOf(diff, drawnHunks(diff, cut), !!cut) as piece (piece.kind === "hunk" ? `h${piece.h}` : `${piece.kind}${piece.from}`)}
           {#if piece.kind === "folded"}
             {@render foldBar(diff, piece)}

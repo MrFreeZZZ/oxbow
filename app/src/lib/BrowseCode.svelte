@@ -6,11 +6,13 @@
   import { browseText } from "./browseTree";
   import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
   import { prefs } from "./prefs.svelte";
+  import { useRepoScope } from "./repoScope";
 
   let { path, text }: { path: string; text: string | null } = $props();
   let host = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
   const tabs = new Compartment();
+  const scope = useRepoScope();
 
   $effect(() => {
     if (!host || text === null) return;
@@ -29,7 +31,7 @@
         EditorView.contentAttributes.of({ tabindex: "0", "aria-label": name, "aria-readonly": "true" }),
         tabs.of(EditorState.tabSize.of(untrack(() => prefs.get("oxbow.text.tabWidth")))),
         EditorState.lineSeparator.of("\n"),
-        codeEditorSyntax(name),
+        codeEditorSyntax(name, undefined, scope.isActive),
       ],
     });
     editor = view;

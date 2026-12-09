@@ -80,6 +80,10 @@ for (const { id, look, label, repository, commit, themePath, licensePath } of so
   const key = `${id}/${look}`;
   assert.equal(label, expectedSources.get(key), key);
   assert.ok(expectedSources.delete(key), `unexpected or duplicate source ${key}`);
+  const syntax = JSON.parse(fs.readFileSync(new URL(`../src/lib/diffSyntaxThemes/${id}-${look}.json`, import.meta.url), "utf8"));
+  const rendered = themeVariables(themeById(id), look as "light" | "dark");
+  assert.equal(rendered["--theme-fg"], syntax.fg, key);
+  assert.equal(rendered["--code-bg"], syntax.bg, key);
   assert.match(repository, /^https:\/\/github\.com\//);
   assert.match(commit, /^[0-9a-f]{40}$/);
   assert.ok(themePath && licensePath, key);
@@ -110,8 +114,6 @@ for (const look of ["light", "dark"] as const) {
 const github = themeById("github");
 const light = themeVariables(github, "light");
 const dark = themeVariables(github, "dark");
-assert.equal(light["--code-contrast-pole"], "0");
-assert.equal(dark["--code-contrast-pole"], "1");
 assert.equal(light["--theme-fg"], github.light.fg);
 
 const defaultTheme = themeById(DEFAULT_CODE_THEME_ID);
@@ -134,7 +136,7 @@ const photo = css.match(/:root\[data-background="on"\]:not\(\[data-transparency=
 assert.match(photo, /--theme-com: var\(--text2\);/);
 assert.match(photo, /--code-dim: var\(--text2\);/);
 for (const token of ["kw", "str", "type", "fn", "num", "com"]) {
-  assert.ok(fallback.includes(`--syn-${token}: var(--theme-${token});`), `Missing base color for ${token}`);
+  assert.ok(css.includes(`.syn-${token} { --syntax-color: var(--theme-${token});`), `Missing base color for ${token}`);
 }
 
 for (const name of ["--add", "--add-word", "--del", "--del-word"]) {

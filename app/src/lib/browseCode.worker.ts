@@ -1,7 +1,7 @@
 import { createShikiPrimitiveAsync } from "@shikijs/primitive";
 import { EncodedTokenMetadata, INITIAL } from "@shikijs/primitive/textmate";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
-import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles, themedSyntaxStyle, themedTextFlag, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
 import { defaultBracketInk, isImportedSyntaxTheme, syntaxThemeKey, unexpectedBracketInk, type DiffSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const grammars = {
@@ -74,7 +74,6 @@ type ThemeColors = { name: string; styles: Int16Array; plain?: number; bracketCo
 const themeColors = new Map<string | undefined, ThemeColors>();
 const bracketLanguages = new Set(["c", "cpp", "csharp", "css", "go", "java", "javascript", "json", "jsonc", "jsx", "kotlin", "less", "php", "python", "ruby", "rust", "scss", "swift", "tsx", "typescript"]);
 let unexpectedBracket = -1;
-const commentToken = 1;
 const otherToken = 0;
 
 async function colorsFor(themeKey: string | undefined) {
@@ -271,8 +270,7 @@ async function highlight(
             }
             const foreground = styles[EncodedTokenMetadata.getForeground(metadata)] ?? -1;
             const flags = imported ? EncodedTokenMetadata.getFontStyle(metadata) : 0;
-            const comment = imported && type === commentToken ? themedTextFlag : 0;
-            const code = foreground < 0 || (foreground === plain && !flags && !comment) ? -1 : foreground | flags | comment;
+            const code = foreground < 0 || (foreground === plain && !flags) ? -1 : foreground | flags;
             if (scan) appendBrackets(ranges, text, baseOffset, from, to, code, scan, bracketColors);
             else append(ranges, from, to, code);
           }

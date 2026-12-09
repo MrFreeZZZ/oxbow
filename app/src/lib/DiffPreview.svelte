@@ -5,8 +5,8 @@
   import { EMPTY_RANGES } from "./browseCodeSyntax";
   import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "./diffPreviewSample";
   import { diffSyntaxTheme, prefs } from "./prefs.svelte";
-  import { diffColors } from "./diffColors.svelte";
-  import { diffInk, diffInkRow } from "./diffInk.svelte";
+  import { diffInkRow, trackDiffBands } from "./diffInk.svelte";
+  import { syntaxClass } from "./syntaxPaint";
   import { syntaxThemeKey } from "./diffSyntaxThemes";
   import { readSyntaxLines, type SyntaxLineRanges } from "./syntaxViewport";
   import { paintWithSyntax, wordRuns, type Piece } from "./syntax";
@@ -19,7 +19,7 @@
   const deleted: Line = { kind: "del", old: change, word: "10", ...previewChange };
   const added: Line = { kind: "add", new: change, word: "30", ...previewChange };
   const lineText = (line: Line) => line.before + (line.word ?? "") + (line.after ?? "");
-  const inkTable = diffInk(diffColors);
+  trackDiffBands();
   const wordsOn = $derived(prefs.get("oxbow.diff.wordHighlight"));
   const tone = (line: Line) => line.kind === "add" ? "added" : line.kind === "del" ? "removed" : "context";
   const selectedTheme = $derived(syntaxThemeKey(diffSyntaxTheme()));
@@ -73,15 +73,15 @@
   }
 </script>
 
-{#snippet sourcePieces(parts: Piece[], line: Line)}
-  {#each parts as piece, i (i)}{#if piece.role || piece.style || piece.changed}<span class={inkTable.token(tone(line), piece)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+{#snippet sourcePieces(parts: Piece[])}
+  {#each parts as piece, i (i)}{@const color = syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
 {#snippet source(line: Line)}
-  <span class="src diff-ink">{#each wordRuns(pieces(line)) as run, i (i)}{#if run.word}<span class="diff-fragment">{@render sourcePieces(run.parts, line)}</span>{:else}{@render sourcePieces(run.parts, line)}{/if}{/each}</span>
+  <span class="src diff-ink">{#each wordRuns(pieces(line)) as run, i (i)}{#if run.word}<span class="diff-fragment">{@render sourcePieces(run.parts)}</span>{:else}{@render sourcePieces(run.parts)}{/if}{/each}</span>
 {/snippet}
 
-<div class="preview {inkTable.scope}">
+<div class="preview">
   {#if prefs.get("oxbow.diff.layout") === "split"}
     {#each previewRows as row, i (i)}
       {#if row.fold}

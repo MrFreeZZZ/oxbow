@@ -18,7 +18,8 @@
   import Lazy, { BLOCK } from "./Lazy.svelte";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { type Request } from "./confirm.svelte";
-  import { prefs } from "./prefs.svelte";
+  import { diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { syntaxClass } from "./syntaxPaint";
   import { EMPTY_RANGES, SYNTAX_BLOCK_LINES, syntaxLanguage, type CodeRange, type SyntaxCheckpoint } from "./browseCodeSyntax";
   import { indexedSyntaxLines, indexedSyntaxText, lineSyntaxRanges, syntaxBlockOf, syntaxViewport } from "./syntaxViewport";
   import { paintWithSyntax } from "./syntax";
@@ -596,12 +597,12 @@
   type Stage = typeof syntaxStages[number];
   type IndexedSource = NonNullable<ReturnType<typeof indexedSyntaxText>>;
 
-  function syntaxLayer(path: string, source: IndexedSource, delay = 0, inherit?: SyntaxCheckpoint, onSettled?: () => void) {
+  function syntaxLayer(path: string, source: IndexedSource, theme: string, delay = 0, inherit?: SyntaxCheckpoint, onSettled?: () => void) {
     const slots = new Map<number, ReturnType<typeof reactiveSlot<Uint32Array>>>();
     const viewport = syntaxViewport(path, source, (block) => {
       const current = slots.get(block);
       if (current) current.value = viewport.ranges(block);
-    }, { delay, inherit, onSettled });
+    }, { delay, inherit, onSettled, theme });
     return {
       source,
       viewport,
@@ -638,10 +639,11 @@
       const sources = await api.conflictSyntax(snapshot.path, snapshot.stages, wanted);
       if (!load.alive) return;
       const next = { ...highlightedSides };
+      const theme = diffSyntaxTheme();
       syntaxStages.forEach((stage, i) => {
         const data = sources[i];
         const source = data && indexedSyntaxText(data.text);
-        if (source && data) next[stage] = { ...syntaxLayer(syntaxPathFor(snapshot, stage), source), lines: data.lines };
+        if (source && data) next[stage] = { ...syntaxLayer(syntaxPathFor(snapshot, stage), source, theme), lines: data.lines };
       });
       highlightedSides = next;
     } catch {
@@ -737,11 +739,20 @@
       });
     };
     const next: ResultSyntax = {
-      ...syntaxLayer(snapshot.path, source, current ? 140 : 0, inherit, releasePrevious),
+      ...syntaxLayer(snapshot.path, source, untrack(diffSyntaxTheme), current ? 140 : 0, inherit, releasePrevious),
       key, starts: first, choices, left: order.left,
     };
     resultCode = next;
     releasePrevious();
+  });
+
+  $effect(() => {
+    const theme = diffSyntaxTheme();
+    untrack(() => {
+      previousResult = undefined;
+      for (const side of Object.values(highlightedSides)) side.viewport.setTheme(theme);
+      resultCode?.viewport.setTheme(theme);
+    });
   });
 
   onDestroy(() => {
@@ -979,7 +990,7 @@
 
 {#snippet ink(text: string, ranges: readonly CodeRange[])}
   {#each paintWithSyntax(text, null, ranges, null, false) as piece, k (k)}
-    {#if piece.role}<span class="syn-{piece.role}">{piece.text}</span>{:else}{piece.text}{/if}
+    {@const color = syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}
   {/each}
 {/snippet}
 
@@ -1569,8 +1580,7 @@
   /* Side panes are narrow: lines scroll sideways instead of wrapping. */
 
   .no {
-    color: var(--text2);
-    opacity: 0.7;
+    color: var(--diff-number);
     text-align: right;
     padding-right: 10px;
     user-select: none;

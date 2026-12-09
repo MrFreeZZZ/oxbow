@@ -5,7 +5,8 @@ import { commandsProblem, type UserCommand } from "./userCommands";
 // it, it goes back and `failure` says why, so nothing looks saved that isn't.
 
 import { listen } from "@tauri-apps/api/event";
-import { SvelteMap } from "svelte/reactivity";
+import { untrack } from "svelte";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { api, type SettingsBatchChanged } from "./api";
 import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchBackdrop, branchPaletteById, branchVariables } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
@@ -15,10 +16,9 @@ import {
 } from "./repositoryTabTags";
 import { isNewer, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { DEFAULT_CODE_THEME_ID, PAIRED_THEME_IDS, RETIRED_THEME_IDS, TEXT_CONTRAST, sortedCodeThemes, themeById, themeVariables } from "./themes";
+import { DEFAULT_CODE_THEME_ID, PAIRED_THEME_IDS, RETIRED_THEME_IDS, sortedCodeThemes, themeById, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
-import { createSettingSlider } from "./settingSlider.svelte";
 import type { AllSettings } from "./types";
 
 export const defaults = {
@@ -119,7 +119,6 @@ export const defaults = {
   /** The Client ID of a GitHub OAuth app for signing in with the browser; empty: Oxbow's own. */
   "oxbow.github.clientId": "",
   "oxbow.theme": DEFAULT_CODE_THEME_ID,
-  "oxbow.theme.textContrast": TEXT_CONTRAST.min,
   /** Colors of branches everywhere: graph, sidebar, capsules, stacks. */
   "oxbow.branchPalette": DEFAULT_BRANCH_PALETTE.id,
   /** New branch names: spaces become dashes and what git refuses goes, as they are typed. */
@@ -177,7 +176,6 @@ export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.fetch.interval": { min: 1, max: 1440, whole: true },
   "oxbow.commit.subjectGuide": { min: 0, max: 500, whole: true },
   "oxbow.theme": { oneOf: PAIRED_THEME_IDS },
-  "oxbow.theme.textContrast": { ...TEXT_CONTRAST, whole: true },
   "oxbow.branchPalette": { oneOf: BRANCH_PALETTES.map((palette) => palette.id) },
   "oxbow.branch.uncommitted": { oneOf: ["bring", "stash"] },
 };
@@ -188,7 +186,7 @@ export const internal: Record<string, "number" | "boolean"> = { "oxbow.history.d
 const named = (type: string) => (type === "null" ? "null" : type === "boolean" ? "true or false" : `${/^[aeiou]/.test(type) ? "an" : "a"} ${type}`);
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(", ");
 
-const retiredSetting = (key: string) => key === "oxbow.diff.panes" || key === "oxbow.theme.variant";
+const retiredSetting = (key: string) => key === "oxbow.diff.panes" || key === "oxbow.theme.variant" || key === "oxbow.theme.textContrast";
 
 /** Whether settings.json may hold the key. */
 export const knownSetting = (key: string) => key in defaults || key in internal || retiredSetting(key);
@@ -665,13 +663,34 @@ export const effectiveLook = () => resolvedLook;
 export const effectiveCodeTheme = () => resolvedCodeTheme;
 export const diffSyntaxTheme = () => `${resolvedCodeTheme.id}/${resolvedLook}`;
 
-export const textContrastKey = "oxbow.theme.textContrast";
-export const textContrastSlider = createSettingSlider(
-  "text-contrast-preview", TEXT_CONTRAST,
-  (value) => prefs.setSlider(textContrastKey, value), (revision) => prefs.reloadSlider(textContrastKey, revision),
-);
+type CodeThemeObserver = { active: () => boolean; theme: string | undefined; update: (theme: string | undefined) => void };
+const codeThemeObservers = new SvelteSet<CodeThemeObserver>();
+let stopWatchingCodeTheme: (() => void) | undefined;
+
+/** Share one observer for theme changes and repository tab visibility. */
+export function watchCodeTheme(active: () => boolean, initial: string | undefined, update: CodeThemeObserver["update"]) {
+  const observer = { active, theme: initial, update };
+  codeThemeObservers.add(observer);
+  stopWatchingCodeTheme ??= $effect.root(() => {
+    $effect(() => {
+      const theme = diffSyntaxTheme();
+      for (const observer of codeThemeObservers) {
+        const next = observer.active() ? theme : undefined;
+        if (next === observer.theme) continue;
+        observer.theme = next;
+        untrack(() => observer.update(next));
+      }
+    });
+  });
+  return () => {
+    codeThemeObservers.delete(observer);
+    if (codeThemeObservers.size) return;
+    stopWatchingCodeTheme?.();
+    stopWatchingCodeTheme = undefined;
+  };
+}
+
 export const windowPhoto = $state({ opacity: 0, hidden: false });
-export const textContrast = () => textContrastSlider.value ?? lookPref(textContrastKey);
 
 /** Keep the page's appearance in step with settings, including the frame before settings.json loads. */
 export function followLook(graph = false) {
@@ -713,7 +732,6 @@ export function followLook(graph = false) {
       if (root.dataset.toastStyle !== style) root.dataset.toastStyle = style;
     },
     () => applyVariables(codeTokens),
-    () => setStyle("--code-contrast", String(textContrast() - TEXT_CONTRAST.min)),
     () => {
       const size = lookPref("oxbow.text.fontSize");
       setStyle("--code-font", fontStack(lookPref("oxbow.text.font")));

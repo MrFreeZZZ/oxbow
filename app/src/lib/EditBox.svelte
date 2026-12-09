@@ -8,6 +8,7 @@
   import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, lineNumbers, type DecorationSet, type ViewUpdate } from "@codemirror/view";
   import { defaultKeymap, history, historyKeymap, insertTab } from "@codemirror/commands";
   import { codeEditorSyntax, codeEditorTheme, type SyntaxText } from "./codeEditorTheme";
+  import { useRepoScope } from "./repoScope";
 
   let {
     path,
@@ -36,6 +37,7 @@
   /** What is typed is handed on once typing pauses, and a long text after a longer pause: the
    *  screen it is on may be long too, and making the text whole again costs more than a key. */
   const LONG = 100_000;
+  const scope = useRepoScope();
   const pauseFor = (length: number) => (length < LONG ? 80 : 300);
 
   let host: HTMLDivElement;
@@ -95,7 +97,7 @@
     ".cm-content": { padding: "0" },
     ".cm-line": { padding: "0 8px 0 0" },
     ".cm-gutters": { backgroundColor: "transparent" },
-    ".cm-lineNumbers .cm-gutterElement": { minWidth: "var(--gutter, 36px)", padding: "0 10px 0 0", boxSizing: "border-box", textAlign: "right", opacity: "0.7" },
+    ".cm-lineNumbers .cm-gutterElement": { minWidth: "var(--gutter, 36px)", padding: "0 10px 0 0", boxSizing: "border-box", textAlign: "right" },
   });
 
   onMount(() => {
@@ -106,7 +108,7 @@
         doc: value,
         extensions: [
           codeEditorTheme,
-          codeEditorSyntax(path, syntaxText),
+          codeEditorSyntax(path, syntaxText, scope.isActive),
           numbers.of(numbered(untrack(() => first))),
           history(),
           drawSelection(),

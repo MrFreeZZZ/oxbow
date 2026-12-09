@@ -42,7 +42,6 @@ export interface ThemePair {
   dark: Palette;
 }
 
-export const TEXT_CONTRAST = { min: 100, max: 200 };
 export const DEFAULT_CODE_THEME_ID = defaultCodeThemeId;
 
 const p = (bg: string, fg: string, kw: string, str: string, type: string, fn: string, num: string, com: string, add: string, del: string): Palette => ({
@@ -209,7 +208,7 @@ const paletteVariables = {
   light: new WeakMap<ThemePair, PaletteVariables>(),
   dark: new WeakMap<ThemePair, PaletteVariables>(),
 };
-const diffSources: Readonly<Record<string, Partial<Pick<DiffColors, "addLine" | "delLine" | "addWord" | "delWord">> & { lineNumber?: string }>> = diffThemeOverrides;
+const diffSources: Readonly<Record<string, Partial<Pick<DiffColors, "addLine" | "delLine" | "addWord" | "delWord">> & { lineNumber?: string; foreground?: string }>> = diffThemeOverrides;
 
 function vscodeDiffLayer(value: string): string {
   if (value.length !== 9) return value;
@@ -239,11 +238,10 @@ export function themeVariables(theme: ThemePair, look: Look): PaletteVariables {
   const delLine = diff?.delLine ?? blendHex(palette.bg, palette.del, lineAlpha);
   const layers = diffSources[`${theme.id}/${look}`];
   const vars = {
-    "--code-contrast-pole": dark ? "1" : "0",
     "--theme-window": shellColor(surfaces.window),
     "--theme-sidebar": shellColor(surfaces.sidebar),
     "--theme-raised": shellColor(surfaces.raised),
-    "--theme-fg": palette.fg,
+    "--theme-fg": layers?.foreground ?? palette.fg,
     "--theme-kw": palette.kw,
     "--theme-str": palette.str,
     "--theme-type": palette.type,
@@ -252,7 +250,6 @@ export function themeVariables(theme: ThemePair, look: Look): PaletteVariables {
     "--palette-com": palette.com,
     "--code-bg": palette.bg,
     "--palette-dim": palette.com,
-    "--code-ln": diff?.ln ?? "",
     "--code-filler": diff?.filler ?? "",
     "--add": addLine,
     "--del": delLine,

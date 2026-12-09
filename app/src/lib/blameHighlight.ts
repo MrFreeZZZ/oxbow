@@ -11,7 +11,7 @@ const blockOf = (line: number) => Math.floor((line - 1) / SYNTAX_BLOCK_LINES);
 export function blameHighlight(
   source: Blame,
   colored: (block: number) => void,
-  { read = codeSyntaxWorker.read, slot = plainSyntaxSlot } = {},
+  { read = codeSyntaxWorker.read, slot = plainSyntaxSlot, theme = undefined as string | undefined } = {},
 ) {
   const count = Math.min(source.lines.length, MAX_CODE_LINES);
   const blocks = Array.from({ length: Math.ceil(count / SYNTAX_BLOCK_LINES) }, () => slot<Uint32Array>());
@@ -79,7 +79,7 @@ export function blameHighlight(
       cached.add(block);
       if (ranges.length) colored(block);
     }, {
-      signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume,
+      signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume, theme,
       onGeneration: (next) => { generation = next; },
     });
     active = undefined;
@@ -113,6 +113,16 @@ export function blameHighlight(
     enable() {
       if (disposed) return;
       enabled = true;
+      schedule();
+    },
+    setTheme(next: string) {
+      if (disposed || next === theme) return;
+      theme = next;
+      active?.controller.abort();
+      for (const block of cached) blocks[block].value = undefined;
+      cached.clear();
+      retryAt.clear();
+      failed.clear();
       schedule();
     },
     draw(from: number, length: number) {

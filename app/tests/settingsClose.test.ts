@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const source = readFileSync(new URL("../src/lib/SettingsWindow.svelte", import.meta.url), "utf8");
-const handler = source.slice(source.indexOf("  let closingSliders"), source.indexOf("  const flushSliders"));
+const handler = source.slice(source.indexOf("  let closingIntensity"), source.indexOf("  const flushIntensity"));
 assert.ok(handler.includes("onCloseRequested"));
 
 test("a second slider flush cannot erase the first failure when closing Settings", async () => {
-  const writes = [[false, true], [true, true]];
+  const writes = [false, true];
   let prevented = false;
   let destroyed = false;
   let handleClose!: (event: { preventDefault(): void }) => Promise<void>;
@@ -15,9 +15,9 @@ test("a second slider flush cannot erase the first failure when closing Settings
     destroy: async () => { destroyed = true; },
     onCloseRequested: (listener: typeof handleClose) => { handleClose = listener; },
   };
-  Function("getCurrentWindow", "slidersSaving", "saveSliders", handler)(
+  Function("getCurrentWindow", "backgroundIntensity", "saveIntensity", handler)(
     () => testWindow,
-    () => writes.length > 0,
+    { get saving() { return writes.length > 0; } },
     async () => writes.shift(),
   );
   await handleClose({ preventDefault: () => { prevented = true; } });

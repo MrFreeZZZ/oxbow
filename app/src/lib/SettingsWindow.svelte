@@ -19,7 +19,7 @@
   import GitHubSignIn from "./GitHubSignIn.svelte";
   import GitLabSignIn from "./GitLabSignIn.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
-  import { prefs, textContrastSlider, type PrefKey } from "./prefs.svelte";
+  import { prefs, type PrefKey } from "./prefs.svelte";
   import { accountsSection, gitSection, repoSection, safetySection } from "./settingsGit";
   import { branchesSection } from "./settingsBranches";
   import SettingsJson from "./SettingsJson.svelte";
@@ -35,37 +35,31 @@
   import ShortcutSearch from "./ShortcutSearch.svelte";
   import { shortcutEdit } from "./shortcutEdit.svelte";
   import { commandsSection } from "./settingsCommands";
-  import { TEXT_CONTRAST } from "./themes";
   import UpdateStatusPanel from "./UpdateStatusPanel.svelte";
   import { settingsRoute, settingsSection } from "./settingsNavigation";
 
-  const textContrastKey = "oxbow.theme.textContrast";
-  const textContrast = $derived(textContrastSlider.value ?? prefs.get(textContrastKey));
-  const slidersSaving = () => backgroundIntensity.saving || textContrastSlider.saving;
-  const saveSliders = () => Promise.all([saveIntensity(), textContrastSlider.save()]);
-
-  // A close can arrive before a slider's final change event.
-  let closingSliders = false;
+  // A close can arrive before the Intensity slider's final change event.
+  let closingIntensity = false;
   const closing = getCurrentWindow().onCloseRequested(async (event) => {
-    if (!slidersSaving()) return;
+    if (!backgroundIntensity.saving) return;
     event.preventDefault();
-    if (closingSliders) return;
-    closingSliders = true;
+    if (closingIntensity) return;
+    closingIntensity = true;
     try {
       let saved = true;
-      while (slidersSaving()) {
-        const [intensity, contrast] = await saveSliders();
-        saved &&= intensity && contrast;
+      while (backgroundIntensity.saving) {
+        const intensity = await saveIntensity();
+        saved &&= intensity;
       }
       if (saved) await getCurrentWindow().destroy();
-    } finally { closingSliders = false; }
+    } finally { closingIntensity = false; }
   });
-  const flushSliders = () => { void saveSliders(); };
-  window.addEventListener("blur", flushSliders);
+  const flushIntensity = () => { void saveIntensity(); };
+  window.addEventListener("blur", flushIntensity);
   onDestroy(() => {
-    window.removeEventListener("blur", flushSliders);
+    window.removeEventListener("blur", flushIntensity);
     void closing.then((stop) => stop());
-    flushSliders();
+    flushIntensity();
   });
 
   api.monospaceFonts().then((list) => (model.fonts = list), () => {});
@@ -78,11 +72,7 @@
   listen("account-changed", () => load()).catch(() => {});
   listen("trust-changed", () => load()).catch(() => {});
 
-  const appearance = themeSection({
-    type: "range", ...TEXT_CONTRAST, step: 1, suffix: "%",
-    get: () => textContrast, set: textContrastSlider.input, commit: textContrastSlider.save,
-  });
-  const sections: Section[] = [generalSection, commandsSection, appearance, accountsSection, gitSection, branchesSection, diffSection, safetySection, keysSection, integrationsSection, repoSection, repoFilesSection];
+  const sections: Section[] = [generalSection, commandsSection, themeSection, accountsSection, gitSection, branchesSection, diffSection, safetySection, keysSection, integrationsSection, repoSection, repoFilesSection];
 
   const shownSections = $derived(sections.filter((s) => (s.id !== "repo" && s.id !== "repoFiles") || model.repo));
   const labelOf = (section: Section) => (section.id === "repo" ? (model.repo?.name ?? "") : section.label);
@@ -177,7 +167,6 @@
     const { keys, resetWarning } = setting;
     const resetKeys = groupResetKeys(setting);
     const beforeReset = () => {
-      if (keys.includes(textContrastKey)) textContrastSlider.discard();
       if (keys.includes("oxbow.background.intensity")) discardIntensity();
     };
     if (resetWarning) return confirmSettingReset(resetKeys, label, resetWarning, beforeReset);
@@ -227,7 +216,7 @@
   let jsonText = $state("");
   let jsonBaseline = $state<{ raw: string | null; text: string }>({ raw: null, text: "" });
   onDestroy(beforeUpdateRestart(() => {
-    if (slidersSaving() || prefs.pending(textContrastKey)) return "Finish saving your settings before restarting to install the update.";
+    if (backgroundIntensity.saving) return "Finish saving your settings before restarting to install the update.";
     if (jsonText !== jsonBaseline.text || editing || Object.keys(repoFiles.drafts).length) return "Save or discard your edits in Settings before restarting to install the update.";
     return null;
   }));
@@ -277,7 +266,7 @@
   }
 
   async function readJson() {
-    await saveSliders();
+    await saveIntensity();
     await prefs.settleWrites();
     const raw = await api.settingsText();
     // CodeMirror uses LF; keep the disk text for the Save comparison.
@@ -331,7 +320,6 @@
         commands: [`mv ${shellPath(where.file)} ${shellPath(where.backup)}`],
         comment: "Oxbow does this itself; no git command runs",
         run: async () => {
-          textContrastSlider.discard();
           discardIntensity();
           await prefs.settleWrites();
           await api.restoreDefaultSettings();

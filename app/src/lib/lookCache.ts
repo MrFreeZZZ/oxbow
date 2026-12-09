@@ -7,7 +7,6 @@ export const LOOK_KEYS = [
   "oxbow.appearance",
   "oxbow.notifications.style",
   "oxbow.theme",
-  "oxbow.theme.textContrast",
   "oxbow.branchPalette",
   "oxbow.text.font",
   "oxbow.text.fontSize",

@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { browseText } from "../src/lib/browseTree.ts";
-import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedTextFlag, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
-import { themeInk } from "../src/lib/diffAppearance.ts";
+import { themeInk } from "../src/lib/syntaxPaint.ts";
 import diffSyntaxColors from "../src/lib/diffSyntaxColors.json" with { type: "json" };
 
 test("the shared Shiki worker keeps document context and replaces obsolete requests", { timeout: 5000 }, async (t) => {
@@ -94,7 +94,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     const themedRanges = syntaxRanges(themed.received[0].ranges, 0, rust.length);
     const colorAt = (offset: number) => {
       const style = themedRanges.find(({ from, to }) => from <= offset && to > offset)?.style;
-      return style === undefined ? undefined : themeInk(style & ~themedTextFlag);
+      return style === undefined ? undefined : themeInk(style);
     };
     assert.equal(colorAt(rust.indexOf("DiffOptions")), "#56B6C2");
     assert.equal(colorAt(rust.indexOf("THEME_KEY")), "#D19A66");
@@ -102,7 +102,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     assert.equal(colorAt(rust.indexOf("{word")), "#98C379");
     assert.equal(colorAt(rust.indexOf("{comment")), "#5C6370");
     const doc = themedRanges.find(({ from, to }) => from <= rust.indexOf("{comment") && to > rust.indexOf("{comment"));
-    assert.equal(doc!.style! & themedTextFlag, themedTextFlag, "the usable comment color survives its semantic flag");
+    assert.ok(doc!.style! <= diffSyntaxColors.length * themedSyntaxStyle + 15, "comments carry only palette and font bits");
     assert.equal(doc!.style! & 15, 1, "the font flags from Atom One Dark stay in the low nibble");
 
     for (const [id, look, commentColor] of [[48, "light", "#6E7781"], [49, "dark", "#8B949E"]] as const) {
@@ -110,8 +110,23 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
       await request.complete;
       const offset = rust.indexOf("{comment");
       const range = syntaxRanges(request.received[0].ranges, 0, rust.length).find(({ from, to }) => from <= offset && to > offset);
-      assert.equal(themeInk(range!.style! & ~themedTextFlag), commentColor);
+      assert.equal(themeInk(range!.style!), commentColor);
     }
+
+    const plainTheme = registerHooks({
+      load(url, context, next) {
+        if (!url.endsWith("/noctis-light.json")) return next(url, context);
+        return { shortCircuit: true, format: "json", source: JSON.stringify({
+          fg: "#202020", bg: "#FFFFFF", brackets: [],
+          settings: [{ scope: "comment", settings: { foreground: "#202020" } }],
+        }) };
+      },
+    });
+    try {
+      const plain = start(53, "comment.rs", "// normal foreground", undefined, undefined, undefined, undefined, "noctis/light");
+      await plain.complete;
+      assert.deepEqual([...plain.received[0].ranges], [], "unstyled foreground comments don't need a span");
+    } finally { plainTheme.deregister(); }
 
     const nesting = "(((((((7))))))))";
     const brackets = start(43, "example.rs", nesting, undefined, undefined, undefined, undefined, "atom-one/dark");

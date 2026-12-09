@@ -108,8 +108,8 @@ export function readSyntaxLines(
 /** Multiple views can share one worker without keeping a file's offscreen token buffers. */
 export function syntaxViewport(
   path: string, source: Source, changed: (block: number) => void,
-  { read = codeSyntaxWorker.read, delay = 0, inherit, onSettled }: {
-    read?: typeof codeSyntaxWorker.read; delay?: number; inherit?: SyntaxCheckpoint; onSettled?: () => void;
+  { read = codeSyntaxWorker.read, delay = 0, inherit, onSettled, theme }: {
+    read?: typeof codeSyntaxWorker.read; delay?: number; inherit?: SyntaxCheckpoint; onSettled?: () => void; theme?: string;
   } = {},
 ) {
   const resume = nextSyntaxRun();
@@ -180,7 +180,7 @@ export function syntaxViewport(
       cached.set(block, ranges);
       changed(block);
     }, {
-      signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume, inherit,
+      signal, budgetMs: READ_BUDGET_MS, maxLine, fromBlock: first, resume, inherit, theme,
       onGeneration: (next) => { generation = next; },
     });
     active = undefined;
@@ -219,6 +219,22 @@ export function syntaxViewport(
   return {
     show,
     settled,
+    setTheme(next: string) {
+      if (stopped || next === theme) return;
+      theme = next;
+      active?.request.abort();
+      clearTimeout(timer);
+      timer = undefined;
+      delay = 0;
+      inherit = undefined;
+      hasCheckpoint = false;
+      const affected = [...cached.keys(), ...failed];
+      cached.clear();
+      failed.clear();
+      progressByBlock.clear();
+      for (const block of affected) changed(block);
+      schedule();
+    },
     draw(blocks: readonly number[]) {
       if (stopped) return;
       for (const block of blocks) drawn.set(block, (drawn.get(block) ?? 0) + 1);

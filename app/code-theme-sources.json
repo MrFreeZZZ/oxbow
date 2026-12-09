@@ -234,7 +234,7 @@
     "commit": "605c9c8504682854d77adc0b630742182a86676b",
     "themePath": "ayu-light.json",
     "licensePath": "LICENSE",
-    "note": "Uses the committed JSON, with no external color references. The generator lock records a local ayu sibling at 9.1.0-beta.0 without a Git pin. Editor foreground alpha is composited over editor.background.",
+    "note": "Uses the committed JSON, with no external color references. The generator lock records a local ayu sibling at 9.1.0-beta.0 without a Git pin. Preserves the editor foreground alpha for compositing over the rendered code surface.",
     "sourcePaths": [
       "package.json",
       "src/template.ts",
@@ -246,7 +246,8 @@
     "diffColors": {
       "addWord": "#6CBF431F",
       "delWord": "#FF73831F",
-      "lineNumber": "#021A3C31"
+      "lineNumber": "#021A3C31",
+      "foreground": "#020A12A3"
     }
   },
   {
@@ -257,7 +258,7 @@
     "commit": "605c9c8504682854d77adc0b630742182a86676b",
     "themePath": "ayu-dark.json",
     "licensePath": "LICENSE",
-    "note": "Uses the committed JSON, with no external color references. The generator lock records a local ayu sibling at 9.1.0-beta.0 without a Git pin. Editor foreground alpha is composited over editor.background.",
+    "note": "Uses the committed JSON, with no external color references. The generator lock records a local ayu sibling at 9.1.0-beta.0 without a Git pin. Preserves the editor foreground alpha for compositing over the rendered code surface.",
     "sourcePaths": [
       "package.json",
       "src/template.ts",
@@ -269,7 +270,8 @@
     "diffColors": {
       "addWord": "#70BF561F",
       "delWord": "#F26D781F",
-      "lineNumber": "#C4D6FE46"
+      "lineNumber": "#C4D6FE46",
+      "foreground": "#FCF8ECBD"
     }
   },
   {

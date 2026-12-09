@@ -10,10 +10,9 @@
   import { observeNear, scrollerOf } from "./Lazy.svelte";
   import { splitPath } from "./format";
   import { diffSyntaxTheme, prefs } from "./prefs.svelte";
-  import { diffColors } from "./diffColors.svelte";
   import { syntaxThemeKey } from "./diffSyntaxThemes";
-  import { diffInk, diffInkRow } from "./diffInk.svelte";
-  import { wholeDiffTone, type DiffTone } from "./diffAppearance";
+  import { diffInkRow, trackDiffBands, wholeDiffTone } from "./diffInk.svelte";
+  import { syntaxClass } from "./syntaxPaint";
   import { wholeChangeLines } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import { paintWithSyntax, wordRuns, type Piece } from "./syntax";
@@ -36,7 +35,7 @@
     after: string;
   } = $props();
 
-  const inkTable = diffInk(diffColors, undefined, scope.isActive);
+  trackDiffBands();
   const hasSyntax = ({ parent, result }: ReturnType<typeof seriesSyntaxPaths>["old"]) =>
     !!(syntaxLanguage(parent) || syntaxLanguage(result));
   const shown = $derived(sections.filter((s) => s.changed || s.kind === "message").map((section) => {
@@ -127,8 +126,8 @@
   }
 </script>
 
-{#snippet ink(parts: Piece[], tone: DiffTone, prose: boolean)}
-  {#each parts as piece, i (i)}{#if !prose && (piece.role || piece.style || piece.changed)}<span class={inkTable.token(tone, piece)}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+{#snippet ink(parts: Piece[], prose: boolean)}
+  {#each parts as piece, i (i)}{@const color = prose ? undefined : syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
 {#snippet half(line: InterLine | null, words: WordPiece[] | null, prose: boolean, card: Card, side: "old" | "new")}
@@ -140,12 +139,12 @@
       {@const syntax = card.syntax?.value}
       {@const ranges = syntax && syntax.theme === selectedTheme && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
         ? syntax.ranges(line, side) : EMPTY_RANGES}
-      <span class="text" class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, tone, prose)}</span>{:else}{@render ink(run.parts, tone, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), tone, prose)}{:else}{line.text || " "}{/if}</span>
+      <span class="text" class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, prose)}</span>{:else}{@render ink(run.parts, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), prose)}{:else}{line.text || " "}{/if}</span>
     {/if}
   </div>
 {/snippet}
 
-<div class="inter {inkTable.scope}">
+<div class="inter">
   <div class="cols background-sticky" aria-hidden="true">
     <span>Before <span class="mono">{before}</span></span>
     <span>After <span class="mono">{after}</span></span>

@@ -18,7 +18,6 @@ const acceptAll = (_key: LookKey, value: unknown) => value !== null;
 
 writeLookCache({
   "oxbow.theme": "nightowl",
-  "oxbow.theme.textContrast": 200,
   "oxbow.appearance": "light",
   "oxbow.text.fontSize": 16,
   // Unknown key should not be persisted even if forced via cast.
@@ -31,7 +30,6 @@ assert.equal("oxbow.unknown" in storedRaw, false);
 const roundTrip = readLookCache(acceptAll, storage);
 assert.deepEqual(roundTrip, {
   "oxbow.theme": "nightowl",
-  "oxbow.theme.textContrast": 200,
   "oxbow.appearance": "light",
   "oxbow.text.fontSize": 16,
 });
@@ -53,7 +51,7 @@ const filtered = readLookCache(
 assert.deepEqual(filtered, { "oxbow.theme": "estuary" });
 assert.equal(Object.hasOwn(filtered, "__proto__"), false);
 
-storage.setItem(LOOK_CACHE_KEY, JSON.stringify({ "oxbow.appearance": "light", "oxbow.theme": "dracula", "oxbow.theme.variant": "dark" }));
+storage.setItem(LOOK_CACHE_KEY, JSON.stringify({ "oxbow.appearance": "light", "oxbow.theme": "dracula", "oxbow.theme.variant": "dark", "oxbow.theme.textContrast": 200 }));
 const legacy = { "oxbow.appearance": "light", "oxbow.theme": "dracula" };
 assert.deepEqual(readLookCache(acceptAll, storage), legacy);
 writeLookCache(legacy, storage);

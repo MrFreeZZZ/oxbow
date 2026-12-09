@@ -92,22 +92,23 @@ test("conflict syntax keeps a matching result while editing and reloads current 
     return data.promise;
   } };
   const old = Uint32Array.of(0, 3, 0, 9, 12, 0);
-  const runs: { inherit: unknown; settled: boolean; disposed: boolean; ready: () => void }[] = [];
-  const sideRuns: { disposed: boolean }[] = [];
-  const syntaxLayer = (_path: string, source: NonNullable<ReturnType<typeof indexedSyntaxLines>>, _delay: number, inherit: unknown, ready: () => void) => {
+  const runs: { theme: string; inherit: unknown; settled: boolean; disposed: boolean; ready: () => void }[] = [];
+  const sideRuns: { disposed: boolean; theme: string }[] = [];
+  const syntaxLayer = (_path: string, source: NonNullable<ReturnType<typeof indexedSyntaxLines>>, theme: string, _delay: number, inherit: unknown, ready: () => void) => {
     source.prefix(source.lines);
     if (source.text.startsWith("side ")) {
-      const current = { disposed: false };
+      const current = { disposed: false, theme };
       sideRuns.push(current);
-      return { source, viewport: { dispose: () => { current.disposed = true; } } };
+      return { source, viewport: { dispose: () => { current.disposed = true; }, setTheme: (theme: string) => { current.theme = theme; } } };
     }
-    const run = { inherit, settled: false, disposed: false, ready };
+    const run = { theme, inherit, settled: false, disposed: false, ready };
     runs.push(run);
     const first = runs.length === 1;
     return {
       source,
       ranges: () => !run.disposed && first ? old : undefined,
       viewport: {
+        setTheme: (theme: string) => { run.theme = theme; },
         checkpoint: (through: number) => ({ id: 1, through }),
         snapshot: () => first ? () => old : undefined,
         settled: () => run.settled,
@@ -123,6 +124,8 @@ test("conflict syntax keeps a matching result while editing and reloads current 
       const sides = { left: "ours", right: "theirs" };
       let picked = $state.raw(["left"]);
       let active = $state(true);
+      let theme = $state("ayu/light");
+      const diffSyntaxTheme = () => theme;
       const asText = false, comparing = false;
       const scope = { isActive: () => active };
       ${loadSides}
@@ -130,6 +133,7 @@ test("conflict syntax keeps a matching result while editing and reloads current 
       ${ranges}
       return {
         resultRanges,
+        theme: (value) => { theme = value; },
         change: (choice) => { picked = [choice]; },
         show: (value) => { active = value; },
         get sideLoad() { return sideLoad; },
@@ -193,5 +197,15 @@ test("conflict syntax keeps a matching result while editing and reloads current 
     await Promise.resolve();
     assert.equal(state.highlighted.ours.source.text, "side ours current");
     assert.equal(state.highlighted.theirs.source.text, "side theirs current");
+    const beforeTheme = state.current;
+    const beforeSides = state.highlighted;
+    const count = requests.length;
+    state.theme("ayu/dark");
+    runtime.flush();
+    assert.equal(requests.length, count, "retokenization must not reload the conflict from Git");
+    assert.equal(state.current, beforeTheme);
+    assert.equal(state.highlighted, beforeSides);
+    assert.equal(runs.at(-1)?.theme, "ayu/dark");
+    assert.ok(sideRuns.slice(-2).every(({ theme }) => theme === "ayu/dark"));
   } finally { close(); dispose(); }
 });

@@ -10,7 +10,7 @@ import { effectiveCodeTheme, effectiveLook, prefs } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
 import { model, prefRow } from "./settingsModel.svelte";
 import { REPOSITORY_TAB_TAGS_GROUP } from "./settingsNavigation";
-import { GEAR, opts, type Control, type Group, type Option, type Section } from "./settingsRows";
+import { GEAR, opts, type Group, type Option, type Section } from "./settingsRows";
 import { codeThemeEntries, compareThemeNames } from "./themes";
 import { tips, TIP_COUNT } from "./tips.svelte";
 import type { OpenApp } from "./types";
@@ -172,7 +172,7 @@ function selectCodeTheme(id: string, look: "light" | "dark") {
   void prefs.setCodeTheme(id, look);
 }
 
-export const themeSection = (textContrast: Extract<Control, { type: "range" }>): Section => ({
+export const themeSection: Section = {
   id: "theme",
   label: "Appearance",
   color: "var(--section-pink)",
@@ -262,7 +262,7 @@ export const themeSection = (textContrast: Extract<Control, { type: "range" }>):
       },
       {
         title: "Code theme",
-        setting: { kind: "prefGroup", keys: ["oxbow.theme", "oxbow.theme.textContrast"], retiredKeys: ["oxbow.theme.variant"] },
+        setting: { kind: "prefGroup", keys: ["oxbow.theme"], retiredKeys: ["oxbow.theme.textContrast", "oxbow.theme.variant"] },
         rows: [
           {
             id: "oxbow.theme",
@@ -274,12 +274,6 @@ export const themeSection = (textContrast: Extract<Control, { type: "range" }>):
               entries: () => codeThemeEntries(effectiveCodeTheme(), effectiveLook(), selectCodeTheme),
               step: (direction) => { void prefs.stepCodeTheme(effectiveCodeTheme().id, effectiveLook(), direction); },
             },
-          },
-          {
-            id: "oxbow.theme.textContrast",
-            label: "Text contrast",
-            setting: { kind: "pref", key: "oxbow.theme.textContrast", resetWithGroup: true },
-            control: textContrast,
           },
         ],
       },
@@ -321,7 +315,7 @@ export const themeSection = (textContrast: Extract<Control, { type: "range" }>):
       },
     ];
   },
-});
+};
 
 export const diffSection: Section = {
   id: "diff",

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+import { compileModule } from "svelte/compiler";
+import * as runtime from "svelte/internal/client";
 import { blameHighlight } from "../src/lib/blameHighlight.ts";
 import { EMPTY_RANGES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, syntaxRoles } from "../src/lib/browseCodeSyntax.ts";
 import type { codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
@@ -147,4 +151,102 @@ test("Blame evicts unused blocks after 32 and retains a block that remains drawn
   assert.equal(syntax.ranges(SYNTAX_BLOCK_LINES + 1, 3).length, 1);
   leavePinned();
   syntax.dispose();
+});
+
+test("Blame switches theme without rebuilding the text index or dropping visible subscriptions", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let indexed = 0;
+  const source: Blame = {
+    rev: "HEAD", path: "example.ts", command: "", cut: false, commits: [], ignoreRevs: null,
+    lines: [{ get text() { indexed++; return "let x"; }, commit: 0 }],
+  };
+  const jobs: Parameters<typeof codeSyntaxWorker.read>[3][] = [];
+  let finish!: (done: boolean) => void;
+  let emit!: Parameters<typeof codeSyntaxWorker.read>[2];
+  const syntax = blameHighlight(source, () => {}, {
+    theme: "ayu/light",
+    read(_path, text, accept, options) {
+      assert.equal(text, "let x\n");
+      jobs.push(options);
+      emit = accept;
+      return new Promise(resolve => { finish = resolve; });
+    },
+  });
+  const undraw = syntax.draw(1, 1)();
+  syntax.enable();
+  t.mock.timers.tick(0);
+  emit({ id: 1, block: 0, ranges: Uint32Array.of(0, 3, 0) });
+  assert.equal(syntax.ranges(1, 5).length, 1);
+
+  syntax.setTheme("ayu/dark");
+  assert.ok(jobs[0].signal.aborted);
+  assert.equal(syntax.ranges(1, 5).length, 0);
+  emit({ id: 1, block: 0, ranges: Uint32Array.of(0, 3, 0) });
+  finish(false);
+  await Promise.resolve();
+  t.mock.timers.tick(0);
+  assert.deepEqual(jobs.map(job => job.theme), ["ayu/light", "ayu/dark"]);
+  assert.equal(indexed, 1);
+  emit({ id: 2, block: 0, ranges: Uint32Array.of(0, 3, 0) });
+  assert.equal(syntax.ranges(1, 5).length, 1);
+  finish(true);
+  undraw();
+  syntax.dispose();
+});
+
+test("File History applies the latest theme to a pending Blame without another Git request", async () => {
+  const view = readFileSync(new URL("../src/lib/FileHistoryView.svelte", import.meta.url), "utf8");
+  const section = view.slice(
+    view.indexOf('  $effect(() => {\n    if (mode !== "blame"'),
+    view.indexOf('  $effect(() => {\n    if (mode !== "changes"'),
+  );
+  const code = ts.transpile(`
+    function setup(api, blameHighlight) {
+      let theme = $state("ayu/light");
+      let blameCode = $state.raw();
+      let blame, blameKey, blameError;
+      const mode = "blame", blameAt = { path: "demo.py", rev: "HEAD" }, headCommit = "head";
+      const DIFF = "diff", BLAME = "blame", nav = { repo: "project" }, scope = { isActive: () => true };
+      const prefs = { get: () => false };
+      const diffSyntaxTheme = () => theme;
+      ${section}
+      return (value) => { theme = value; };
+    }
+  `, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+  const js = compileModule(code, { filename: "blameTheme.svelte.js" }).js.code
+    .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+  const setup = Function("$", "untrack", "syntaxLanguage", "reactiveSlot", "requestAnimationFrame", "cancelAnimationFrame",
+    `${js}; return setup;`)(runtime, runtime.untrack, () => "python", null, () => 1, () => {});
+  const pending = Promise.withResolvers<{ path: string; lines: string[] }>();
+  let gitRequests = 0;
+  let readers = 0;
+  const colors: string[] = [];
+  let set!: (theme: string) => void;
+  const close = runtime.effect_root(() => {
+    set = setup(
+      { blame() { gitRequests++; return pending.promise; } },
+      (_source: unknown, _colored: unknown, { theme }: { theme: string }) => {
+        readers++;
+        colors.push(theme);
+        return { enable() {}, dispose() {}, setTheme(next: string) {
+          if (next !== colors.at(-1)) colors.push(next);
+        } };
+      },
+    );
+  });
+  try {
+    runtime.flush();
+    set("ayu/dark");
+    runtime.flush();
+    assert.equal(gitRequests, 1);
+    pending.resolve({ path: "demo.py", lines: ["a"] });
+    await pending.promise;
+    runtime.flush();
+    assert.deepEqual(colors, ["ayu/dark"]);
+    set("ayu/light");
+    runtime.flush();
+    assert.deepEqual(colors, ["ayu/dark", "ayu/light"]);
+    assert.equal(readers, 1);
+    assert.equal(gitRequests, 1);
+  } finally { close(); }
 });

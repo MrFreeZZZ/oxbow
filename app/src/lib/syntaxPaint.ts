@@ -1,0 +1,36 @@
+import { themedSyntaxStyle, type SyntaxRole } from "./browseCodeSyntax.ts";
+import colors from "./diffSyntaxColors.json" with { type: "json" };
+
+const colorIndex = (style: number) => Math.floor(style / themedSyntaxStyle) - 1;
+export const themeInk = (style: number) => colors[colorIndex(style)];
+
+const fontClasses = Array.from({ length: 16 }, (_, flags) =>
+  (flags & 1 ? " diff-font-italic" : "") +
+  (flags & 2 ? " diff-font-bold" : "") +
+  (flags >> 2 ? ` diff-font-decoration-${flags >> 2}` : ""));
+
+let sheet: CSSStyleSheet | undefined;
+const registered = new Set<number>();
+
+function colorClass(index: number) {
+  const name = `diff-ink-${index}`;
+  if (!registered.has(index)) {
+    if (!sheet) {
+      const style = document.createElement("style");
+      style.dataset.syntaxInk = "";
+      document.head.append(style);
+      sheet = style.sheet!;
+    }
+    sheet.insertRule(`.${name}{--syntax-color:${colors[index]}}`, sheet.cssRules.length);
+    registered.add(index);
+  }
+  return name;
+}
+
+/** One rule per palette entry used in this window. Row state and theme variables are inherited. */
+export function syntaxClass({ role, style }: { role?: SyntaxRole | null; style?: number }) {
+  if (style === undefined) return role ? `syntax-token syn-${role}` : undefined;
+  const index = colorIndex(style);
+  if (!colors[index]) return;
+  return `syntax-token ${colorClass(index)}${fontClasses[style & 15]}`;
+}
