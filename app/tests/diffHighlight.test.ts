@@ -4,6 +4,7 @@ import type { codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { createDiffHighlight } from "../src/lib/diffHighlight.ts";
 import type { DiffLine, FileDiff, Source } from "../src/lib/types.ts";
 import { SYNTAX_BLOCK_LINES } from "../src/lib/browseCodeSyntax.ts";
+import { codeRun } from "../src/lib/diffSyntax.ts";
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const blob = (id: string): Source => ({ kind: "blob", id });
@@ -399,13 +400,54 @@ test("eviction uses the last visible access and drops disconnected patch sides",
   }
 });
 
-test("both 8 MiB sides fit the cache when viewed at the start of the file", async () => {
+test("returning to a tab reuses the visible syntax without reading its source again", async () => {
+  let reads = 0;
+  const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, {
+    readSyntax: readTokens, delayMs: 0,
+  });
+  const node = {};
+  const other = diffOf(null, blob("scrolled-away"), "other.ts");
+  const visible = diffOf(null, blob("visible"));
+  const shown = { diff: visible, split: false, near: true };
+  const ranges = (diff: FileDiff) => syntax.rangesFor(diff)(line, "right", "let");
+  syntax.active(true);
+  try {
+    syntax.attach(node, { ...shown, diff: other });
+    const stopOther = syntax.need(other, false, { right: [1, 1] });
+    await until(() => ranges(other).length === 1);
+    stopOther();
+    syntax.attach(node, shown);
+    const stopVisible = syntax.need(visible, false, { right: [1, 1] });
+    await until(() => ranges(visible).length === 1);
+    const before = ranges(visible);
+
+    syntax.active(false);
+    stopVisible();
+    syntax.attach(node, { ...shown, near: false });
+    assert.deepEqual(ranges(other), []);
+
+    syntax.active(true);
+    syntax.attach(node, shown);
+    syntax.need(visible, false, { right: [1, 1] });
+    assert.deepEqual(ranges(visible), before);
+    await frame();
+    assert.equal(reads, 2);
+
+    syntax.reset();
+    assert.deepEqual(ranges(visible), []);
+  } finally {
+    syntax.active(false);
+    syntax.reset();
+  }
+});
+
+test("both 8 MiB sides pass a bounded 256-line window to the worker", async () => {
   const size = 8 * 1024 * 1024;
   const row = "let" + " ".repeat(124) + "\n";
   const data = encode(row.repeat(size / row.length));
-  const parsed: { rows: number | undefined; bytes: number }[] = [];
+  const parsed: { rows: number | undefined; size: number; end: number | undefined }[] = [];
   const tokens: typeof codeSyntaxWorker.read = async (path, text, onBlock, options) => {
-    parsed.push({ rows: options.maxLine, bytes: text.length });
+    parsed.push({ rows: options.maxLine, size: text.length, end: options.endOffset });
     return readTokens(path, text, onBlock, options);
   };
   const syntax = createDiffHighlight(async () => data, { readSyntax: tokens, delayMs: 0 });
@@ -418,7 +460,7 @@ test("both 8 MiB sides fit the cache when viewed at the start of the file", asyn
     syntax.attach({}, { diff, split: true, near: true });
     syntax.need(diff, true, { left: [1, 1], right: [1, 1] });
     await until(() => parsed.length === 2);
-    assert.deepEqual(parsed, Array(2).fill({ rows: 256, bytes: 32 * 1024 }));
+    assert.deepEqual(parsed, Array(2).fill({ rows: 256, size, end: 32 * 1024 }));
     assert.ok(syntax.rangesFor(diff)(line, "left", displayed).length);
     assert.ok(syntax.rangesFor(diff)(line, "right", displayed).length);
   } finally {
@@ -549,5 +591,118 @@ test("two stalled attempts settle to plain text, and reactivating schedules fres
     assert.equal(attempts, 3);
     assert.equal(reads, 2);
     assert.deepEqual(ranges(line, "right", "let"), [{ from: 0, to: 3, role: "kw" }]);
+  } finally { syntax.active(false); }
+});
+
+test("deactivation retains demanded blocks on the displayed sides and drops the rest", async () => {
+  const second = SYNTAX_BLOCK_LINES + 1;
+  const third = SYNTAX_BLOCK_LINES * 2 + 1;
+  const text = "let\n".repeat(third);
+  const bytes = encode(text);
+  const metadata = codeRun({ start: 1, text })!.bytes;
+  const syntax = createDiffHighlight(async () => bytes, {
+    cacheBytes: 2 * (metadata + 16), // Two packed token blocks fit per side.
+    delayMs: 0,
+    async readSyntax(_path, _text, accept, { fromBlock = 0, maxLine }) {
+      for (let block = fromBlock; block < Math.ceil(maxLine! / SYNTAX_BLOCK_LINES); block++) {
+        const offset = block * SYNTAX_BLOCK_LINES * 4;
+        if (accept({ id: 1, block, ranges: Uint32Array.of(offset, offset + 3, 0) }) === false) return false;
+      }
+      return true;
+    },
+  });
+  const diff = diffOf(blob("before"), blob("after"));
+  const node = {};
+  const ranges = syntax.rangesFor(diff);
+  const later = { ...line, newLine: second };
+  syntax.active(true);
+  try {
+    syntax.attach(node, { diff, split: true, near: true });
+    syntax.need(diff, true, { left: [1, 1], right: [1, second] });
+    await until(() => !!ranges(line, "left", "let").length && !!ranges(later, "right", "let").length);
+    syntax.attach(node, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [second, second] });
+
+    syntax.active(false);
+    assert.deepEqual(ranges(line, "left", "let"), []);
+    assert.deepEqual(ranges(line, "right", "let"), []);
+    syntax.active(true);
+    assert.deepEqual(ranges(later, "right", "let"), [{ from: 0, to: 3, role: "kw" }]);
+    syntax.need(diff, false, { right: [third, third] });
+    await until(() => !!ranges({ ...line, newLine: third }, "right", "let").length);
+  } finally { syntax.active(false); }
+});
+
+test("changing theme while inactive drops the old run and rebuilds it on return", async () => {
+  let reads = 0;
+  const runs: (number | undefined)[] = [];
+  const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, {
+    delayMs: 0,
+    readSyntax(path, text, accept, options) {
+      runs.push(options.resume);
+      return readTokens(path, text, accept, options);
+    },
+  });
+  const diff = diffOf(null, blob("after"));
+  const ranges = syntax.rangesFor(diff);
+  syntax.theme("github/light");
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [1, 1] });
+    await until(() => !!ranges(line, "right", "let").length);
+    syntax.active(false);
+    syntax.theme("github/dark");
+    assert.deepEqual(ranges(line, "right", "let"), []);
+    assert.equal(reads, 1);
+    syntax.active(true);
+    await until(() => !!ranges(line, "right", "let").length);
+    assert.equal(reads, 2);
+    assert.notEqual(runs[0], runs[1]);
+  } finally { syntax.active(false); }
+});
+
+test("reactivating retries a stalled block alongside retained colored and plain blocks", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const third = SYNTAX_BLOCK_LINES * 2 + 1;
+  const offset = (third - 1) * 4;
+  const jobs: number[] = [];
+  const syntax = createDiffHighlight(async () => encode("let\n".repeat(third)), {
+    delayMs: 0,
+    async readSyntax(_path, _text, accept, { fromBlock = 0, onGeneration }) {
+      jobs.push(fromBlock);
+      onGeneration?.(1);
+      if (fromBlock === 0) {
+        accept({ id: 1, block: 0, ranges: Uint32Array.of(0, 3, 0) });
+        return true;
+      }
+      if (jobs.length < 4) return false;
+      accept({ id: 1, block: 2, ranges: Uint32Array.of(offset, offset + 3, 0) });
+      return true;
+    },
+  });
+  const flush = async () => {
+    for (let frame = 0; frame < 6; frame++) {
+      t.mock.timers.tick(0);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  };
+  const diff = diffOf(null, blob("after"));
+  const ranges = syntax.rangesFor(diff);
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [1, third - 1] });
+    await flush();
+    syntax.need(diff, false, { right: [third, third] });
+    await flush();
+    assert.deepEqual(jobs, [0, 2, 2]);
+
+    syntax.active(false);
+    syntax.active(true);
+    assert.ok(ranges(line, "right", "let").length);
+    await flush();
+    assert.deepEqual(jobs, [0, 2, 2, 2]);
+    assert.ok(ranges({ ...line, newLine: third }, "right", "let").length);
   } finally { syntax.active(false); }
 });

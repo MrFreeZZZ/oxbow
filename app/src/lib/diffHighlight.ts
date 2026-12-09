@@ -30,7 +30,9 @@ type Side = {
   cache: SyntaxSlot<CachedSide>;
   unavailable?: boolean;
 };
-type View = { sides: Record<CodeSide, Side>; limits: [Set<CodeLimits>, Set<CodeLimits>] };
+type LineRange = NonNullable<CodeLimits[CodeSide]>;
+type Demand = { limits: Set<CodeLimits>; sorted?: Record<CodeSide, LineRange[]> };
+type View = { sides: Record<CodeSide, Side>; demand: [Demand, Demand] };
 type Watched = { diff: FileDiff; split: boolean; near: boolean };
 type Job = { shown: Watched; controller: AbortController };
 type Parts = ReturnType<typeof patchCodeRuns>;
@@ -43,6 +45,7 @@ type Options = {
 
 const blockOf = (line: number) => Math.floor(line / SYNTAX_BLOCK_LINES);
 const PLAIN_BLOCK = packDiffRanges(new Uint32Array());
+const STALLED_BLOCK = packDiffRanges(new Uint32Array());
 
 /** Owns the cached sides for one diff pane. Only mounted or immutable sources have cache keys. */
 export function createDiffHighlight(
@@ -71,7 +74,10 @@ export function createDiffHighlight(
         key: blobSyntaxKey(diff, side) ?? Symbol(),
         cache: slot(),
       });
-      view = { sides: { left: sideOf("left"), right: sideOf("right") }, limits: [new Set(), new Set()] };
+      view = {
+        sides: { left: sideOf("left"), right: sideOf("right") },
+        demand: [{ limits: new Set() }, { limits: new Set() }],
+      };
       views.set(diff, view);
     }
     return view;
@@ -150,10 +156,16 @@ export function createDiffHighlight(
     input = undefined;
   }
 
+  function isWatched(diff: FileDiff, nearby: boolean, split?: boolean) {
+    for (const shown of watched.values()) {
+      if (shown.diff === diff && (!nearby || shown.near) && (split === undefined || shown.split === split)) return true;
+    }
+    return false;
+  }
+
   function wake() {
-    if (active && (!enabled || ![...watched.values()].some(({ diff, split, near }) =>
-      near && diff === active!.shown.diff && split === active!.shown.split))) cancel();
-    if (input && ![...watched.values()].some(({ diff, near }) => near && diff === input!.diff)) clearInput();
+    if (active && (!enabled || !isWatched(active.shown.diff, true, active.shown.split))) cancel();
+    if (input && !isWatched(input.diff, true)) clearInput();
     if (enabled && !active && timer === undefined && scrollTimer === undefined && reads <= 2) {
       timer = setTimeout(() => {
         timer = undefined;
@@ -163,11 +175,13 @@ export function createDiffHighlight(
   }
 
   function start() {
-    const shown = [...watched.values()].reverse().find(({ diff, split, near }) => {
-      if (!near) return false;
+    let shown: Watched | undefined;
+    for (const record of watched.values()) {
+      const { diff, split, near } = record;
+      if (!near) continue;
       const view = viewOf(diff);
-      return sides.some((side) => needed(view, split, side) && syntaxLanguage(codePath(diff, side)));
-    });
+      if (sides.some((side) => needed(view, split, side) && syntaxLanguage(codePath(diff, side)))) shown = record;
+    }
     if (!shown) return;
     started = true;
     const job = { shown, controller: new AbortController() };
@@ -181,7 +195,7 @@ export function createDiffHighlight(
     });
   }
 
-  function nextBlocks(run: CodeRun, ranges: readonly NonNullable<CodeLimits[CodeSide]>[]) {
+  function nextBlocks(run: CodeRun, ranges: readonly LineRange[]) {
     let first = -1;
     let limit = -1;
     for (const [from, to] of ranges) {
@@ -203,13 +217,21 @@ export function createDiffHighlight(
     return { first, last };
   }
 
+  function demandRanges({ limits }: Demand) {
+    const ranges: Record<CodeSide, LineRange[]> = { left: [], right: [] };
+    for (const limit of limits) {
+      for (const side of sides) if (limit[side]) ranges[side].push(limit[side]);
+    }
+    for (const side of sides) ranges[side].sort((a, b) => a[0] - b[0]);
+    return ranges;
+  }
+
   function needed(view: View, split: boolean, side: CodeSide) {
     const state = view.sides[side];
     const saved = cache.get(state.key);
     if (state.unavailable || saved?.unavailable) return;
-    const ranges = [...view.limits[Number(split)]]
-      .flatMap((limits) => limits[side] ? [limits[side]] : [])
-      .sort((a, b) => a[0] - b[0]);
+    const demand = view.demand[Number(split)];
+    const ranges = (demand.sorted ??= demandRanges(demand))[side];
     if (!ranges.length) return;
     const runs = saved?.runs.value;
     if (!runs || runs.some((run) => nextBlocks(run, ranges))) return ranges;
@@ -303,8 +325,7 @@ export function createDiffHighlight(
         const current = saved;
         let progress = -1;
         let generation: number | undefined;
-        const text = parts[j].text.slice(0, run.offsets[maxLine]);
-        const done = await readSyntax(path, text, ({ block, ranges }) => {
+        const done = await readSyntax(path, parts[j].text, ({ block, ranges }) => {
           if (signal.aborted) return false;
           progress = Math.max(progress, block);
           if (block < first || block > last || run.blocks[block].value !== undefined) return;
@@ -316,7 +337,7 @@ export function createDiffHighlight(
           current.tokenBytes += value.ranges.byteLength;
           run.blocks[block].value = value;
         }, {
-          signal, budgetMs: remaining, maxLine, fromBlock: first, resume: run.id,
+          signal, budgetMs: remaining, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
           theme, skipBrackets: run.start > 1, onGeneration: (next) => { generation = next; },
         });
         if (signal.aborted || current.unavailable) break;
@@ -325,7 +346,7 @@ export function createDiffHighlight(
           for (let block = first; block <= last; block++) run.blocks[block].value ??= PLAIN_BLOCK;
           run.retry = undefined;
         } else if (previous?.first === first && syntaxStalled(previous, progress, generation)) {
-          run.blocks[first].value ??= PLAIN_BLOCK;
+          run.blocks[first].value ??= STALLED_BLOCK;
           run.retry = undefined;
         } else {
           run.retry = { first, block: progress, generation };
@@ -334,12 +355,61 @@ export function createDiffHighlight(
     }
   }
 
+  function keepDemandedBlocks() {
+    const visible = new Map<Key, LineRange[]>();
+    for (const { diff, split, near } of watched.values()) {
+      const view = viewOf(diff);
+      const demand = view.demand[Number(split)];
+      const ranges = demand.sorted ??= demandRanges(demand);
+      for (const side of sides) {
+        const state = view.sides[side];
+        state.unavailable = false;
+        if (!near || !ranges[side].length) continue;
+        const existing = visible.get(state.key);
+        if (existing) existing.push(...ranges[side]);
+        else visible.set(state.key, ranges[side].slice());
+      }
+    }
+    for (const [key, saved] of cache) {
+      const ranges = visible.get(key);
+      if (!ranges || !saved.tokenBytes) {
+        drop(key);
+        continue;
+      }
+      releaseInput(saved);
+      saved.unavailable = false;
+      let freed = 0;
+      for (const run of saved.runs.value ?? []) {
+        run.retry = undefined;
+        const keep = new Uint8Array(run.blocks.length);
+        for (const [from, to] of ranges) {
+          if (to < run.start || from >= run.start + run.hashes.length) continue;
+          keep.fill(1, Math.max(0, blockOf(from - run.start)), blockOf(to - run.start) + 1);
+        }
+        for (const [index, block] of run.blocks.entries()) {
+          const value = block.value;
+          if (!value || (keep[index] && value !== STALLED_BLOCK)) continue;
+          freed += value.ranges.byteLength;
+          block.value = undefined;
+        }
+      }
+      saved.tokenBytes -= freed;
+      saved.bytes -= freed;
+      total -= freed;
+      if (!saved.tokenBytes) drop(key);
+    }
+  }
+
   return {
     theme(value: string) {
       const key = syntaxThemeKey(value);
       if (activeTheme.value === key) return;
-      cancel(true);
-      for (const saved of cache.values()) {
+      cancel(enabled);
+      for (const [id, saved] of cache) {
+        if (!enabled) {
+          drop(id);
+          continue;
+        }
         for (const run of saved.runs.value ?? []) {
           for (const block of run.blocks) block.value = undefined;
           run.retry = undefined;
@@ -365,10 +435,7 @@ export function createDiffHighlight(
         timer = undefined;
         clearTimeout(scrollTimer);
         scrollTimer = undefined;
-        for (const key of cache.keys()) drop(key);
-        for (const { diff } of watched.values()) {
-          for (const side of Object.values(viewOf(diff).sides)) side.unavailable = false;
-        }
+        keepDemandedBlocks();
       }
       wake();
     },
@@ -400,7 +467,7 @@ export function createDiffHighlight(
     attach(node: object, shown?: Watched) {
       const previous = watched.get(node);
       watched.delete(node);
-      if (previous && previous.diff !== shown?.diff && ![...watched.values()].some(({ diff }) => diff === previous.diff)) {
+      if (previous && previous.diff !== shown?.diff && !isWatched(previous.diff, false)) {
         const view = viewOf(previous.diff);
         for (const side of Object.values(view.sides)) {
           if (typeof side.key === "symbol") drop(side.key);
@@ -415,13 +482,18 @@ export function createDiffHighlight(
     },
     need(diff: FileDiff, split: boolean, limits: CodeLimits) {
       const view = viewOf(diff);
-      const demand = view.limits[Number(split)];
-      demand.add(limits);
+      const demand = view.demand[Number(split)];
+      if (!demand.limits.has(limits)) {
+        demand.limits.add(limits);
+        demand.sorted = undefined;
+      }
       for (const side of sides) {
         if (limits[side]) touch(view.sides[side]);
       }
       wake();
-      return () => { demand.delete(limits); };
+      return () => {
+        if (demand.limits.delete(limits)) demand.sorted = undefined;
+      };
     },
     refresh() {
       if (active && sides.some((side) => codeSource(active!.shown.diff, side)?.kind === "worktree")) cancel();

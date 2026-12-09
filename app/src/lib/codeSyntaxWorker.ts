@@ -6,7 +6,7 @@ const WATCHDOG_MS = 3_000;
 const MAX_LANGUAGES = 8;
 const MAX_THEMES = 4;
 
-type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; onGeneration?: (generation: number) => void };
+type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; endOffset?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; onGeneration?: (generation: number) => void };
 type ActiveRead = { id: number; finish: (done: boolean) => void; accept: (block: SyntaxBlock) => void; restart: () => void };
 
 export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
@@ -81,9 +81,10 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
 
   return {
     read(path: string, text: string, onBlock: (block: SyntaxBlock) => boolean | void, options: ReadOptions) {
-      const { signal, budgetMs, maxLine, fromBlock, resume, inherit, theme, skipBrackets, onGeneration } = options;
+      const { signal, budgetMs, maxLine, endOffset = text.length, fromBlock, resume, inherit, theme, skipBrackets, onGeneration } = options;
+      const end = Math.min(endOffset, text.length);
       const language = syntaxLanguage(path);
-      if (signal.aborted || !text || !language) return Promise.resolve(false);
+      if (signal.aborted || end <= 0 || !language) return Promise.resolve(false);
       return new Promise<boolean>((resolve) => {
         let deadline: ReturnType<typeof setTimeout> | undefined;
         const finish = (done: boolean) => {
@@ -135,7 +136,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
           function send(checkpoint?: SyntaxBoundary) {
             onGeneration?.(generation);
             worker!.postMessage({
-              id, path, text: checkpoint ? text.slice(checkpoint.offset) : text, maxLine, fromBlock,
+              id, path, text: text.slice(checkpoint?.offset ?? 0, end), maxLine, fromBlock,
               resume, inherit, checkpoint, ...(theme && { theme, skipBrackets }),
             } satisfies SyntaxRequest);
           }
@@ -155,7 +156,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
             watchProgress();
             const saved = resume === undefined ? undefined : checkpoints.get(resume);
             const boundary = saved?.path === path && saved.theme === theme && saved.skipBrackets === skipBrackets ? saved.boundary : undefined;
-            send(boundary && boundary.block <= (fromBlock ?? 0) && boundary.offset < text.length ? boundary : undefined);
+            send(boundary && boundary.block <= (fromBlock ?? 0) && boundary.offset < end ? boundary : undefined);
           } catch {
             failed();
           }

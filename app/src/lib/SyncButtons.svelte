@@ -74,9 +74,10 @@
           : `Fetch from ${history.remotes.length > 1 ? "all remotes" : remote.remote} · right-click, or the repository menu, for Activity`}
     >
       {#if activity.running}
+        {@const percent = activity.percent ?? 25}
         <svg class="icon ring" class:spin={activity.percent === null} viewBox="0 0 16 16">
           <circle cx="8" cy="8" r="5.5" class="ring-track" />
-          <circle cx="8" cy="8" r="5.5" class="ring-fill" pathLength="100" stroke-dasharray="{activity.percent ?? 25} 100" />
+          <circle cx="8" cy="8" r="5.5" class="ring-fill" pathLength="100" stroke-dasharray="{percent} {100 - percent}" />
         </svg>
       {:else}
         <svg class="icon" viewBox="0 0 16 16"><path d="M13 8a5 5 0 0 1-8.6 3.5M3 8a5 5 0 0 1 8.6-3.5" /><path d="M11.8 1.8v2.9H8.9M4.2 14.2v-2.9h2.9" /></svg>
@@ -140,6 +141,7 @@
     position: relative;
   }
   .ring {
+    contain: layout paint;
     transform: rotate(-90deg);
   }
   .ring circle {
@@ -154,15 +156,13 @@
     stroke-linecap: round;
     transition: stroke-dasharray 0.2s;
   }
-  .ring.spin {
+  /* A rotating transform can change how WKWebView paints the diff behind the toolbar. */
+  .ring.spin .ring-fill {
     animation: ring-spin 1.2s linear infinite;
   }
   @keyframes ring-spin {
-    from {
-      transform: rotate(-90deg);
-    }
     to {
-      transform: rotate(270deg);
+      stroke-dashoffset: -100;
     }
   }
   .dot {

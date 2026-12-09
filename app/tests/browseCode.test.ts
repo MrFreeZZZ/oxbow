@@ -300,8 +300,9 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
   firstWorker.onmessage!({ data: { id: first.id, block: 0, ranges: new Uint32Array(), checkpoint } });
   firstWorker.onmessage!({ data: { id: first.id, done: true } });
   assert.equal(await initial, true);
-  const resumed = syntax.read("example.ts", text + "tail", () => {}, {
-    signal: noSignal, resume: 42, fromBlock: 1, onGeneration: (generation) => { generations.push(generation); },
+  const resumed = syntax.read("example.ts", text + "tail beyond the window", () => {}, {
+    signal: noSignal, resume: 42, fromBlock: 1, endOffset: text.length + 4,
+    onGeneration: (generation) => { generations.push(generation); },
   });
   const delta = firstWorker.sent.at(-1)!;
   assert.ok("text" in delta);

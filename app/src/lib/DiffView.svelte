@@ -1644,6 +1644,8 @@
     color: var(--code-fg, var(--code));
     background: var(--text-diff-surface);
     border-radius: var(--radius-l);
+    /* Keep rows inside the scroller backing store when unrelated transform animations run. */
+    isolation: isolate;
   }
   /* The number columns fit the longest line number at the code's size. */
   .code {
@@ -1693,8 +1695,8 @@
     background: repeating-linear-gradient(-45deg, transparent 0 6px, var(--empty-side) 6px 7px) var(--code-filler, transparent);
   }
   /* Comments: a + on the line under the pointer, the lines one is written on lit in Steel. */
-  .line,
-  .half {
+  .line[data-line],
+  .half[data-line] {
     position: relative;
   }
   .plus {

@@ -780,6 +780,8 @@ button.top.key-focus {
   color: #fff;
 }
 .button.primary.update-cta {
+  --update-wash: transparent;
+  --update-button-shadow: var(--update-shadow);
   position: relative;
   overflow: hidden;
   isolation: isolate;
@@ -787,26 +789,27 @@ button.top.key-focus {
   color: #fff;
   background-size: 240% 100%;
   background-position: 0% 50%;
-  box-shadow: var(--update-shadow);
+  box-shadow: inset 0 0 0 100px var(--update-wash), var(--update-button-shadow);
   text-shadow: var(--update-text-shadow);
   animation: update-cta-flow 4.5s ease-in-out infinite;
-  transition: filter 0.15s ease, box-shadow 0.15s ease;
+  transition: box-shadow 0.15s ease;
 }
 .button.primary.update-cta::after {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: 0 -100%;
   background: var(--update-sheen);
-  transform: translateX(-140%);
+  background-repeat: no-repeat;
+  background-size: calc(100% / 3) 100%;
   animation: update-cta-sheen 3.6s ease-in-out infinite;
   pointer-events: none;
 }
 .button.primary.update-cta:not(:disabled):hover {
-  filter: brightness(1.06);
-  box-shadow: var(--update-shadow-hover);
+  --update-wash: rgb(255 255 255 / 6%);
+  --update-button-shadow: var(--update-shadow-hover);
 }
 .button.primary.update-cta:not(:disabled):active {
-  filter: brightness(0.92);
+  --update-wash: rgb(0 0 0 / 8%);
 }
 .button.primary.update-cta:focus-visible,
 .button.primary.update-cta.key-focus {
@@ -819,8 +822,9 @@ button.top.key-focus {
   100% { background-position: 0% 50%; }
 }
 @keyframes update-cta-sheen {
-  0%, 48% { transform: translateX(-140%); }
-  82%, 100% { transform: translateX(140%); }
+  /* Travel outside the button edges without animating geometry or promoting a transform layer. */
+  0%, 48% { background-position: -20% 50%; }
+  82%, 100% { background-position: 120% 50%; }
 }
 .button.quiet {
   background: var(--accent-quiet);

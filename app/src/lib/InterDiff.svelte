@@ -229,6 +229,7 @@
     border-radius: var(--radius-l);
     overflow: hidden;
     background: var(--code-bg, var(--win));
+    isolation: isolate;
   }
   .card-head {
     display: flex;
@@ -287,7 +288,6 @@
   }
   .half {
     --diff-band: color-mix(in srgb, var(--accent) 22%, transparent);
-    position: relative;
     padding: 0 10px 0 12px;
     min-width: 0;
   }
@@ -313,6 +313,9 @@
     background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--text2) 10%, transparent) 6px 7px);
   }
   /* A line only one version has: a Steel bar at its edge, its own words in a soft capsule. */
+  .half.differs {
+    position: relative;
+  }
   .half.differs::before {
     content: "";
     position: absolute;

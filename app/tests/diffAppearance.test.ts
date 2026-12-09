@@ -51,3 +51,29 @@ test("the text diff uses the code palette surface even over tinted panels", () =
   const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
   assert.match(css, /--text-diff-surface:\s*var\(--code-bg, var\(--win\)\)/);
 });
+
+test("diff code blocks isolate row layers from unrelated transform animations", () => {
+  const diffViewCss = readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8").split("<style>")[1];
+  const codeBlock = diffViewCss.match(/^\s*\.code\s*\{([^}]+)\}/m)?.[1] ?? "";
+  assert.match(codeBlock, /\bisolation:\s*isolate;/);
+  assert.match(diffViewCss, /\.line\[data-line\],\s*\.half\[data-line\]\s*\{\s*position:\s*relative;\s*\}/);
+  assert.doesNotMatch(diffViewCss, /^\s*\.line,\s*\.half\s*\{\s*position:\s*relative;/m);
+
+  const interCss = readFileSync(new URL("../src/lib/InterDiff.svelte", import.meta.url), "utf8").split("<style>")[1];
+  const cardBlock = interCss.match(/^\s*\.card\s*\{([^}]+)\}/m)?.[1] ?? "";
+  assert.match(cardBlock, /\bisolation:\s*isolate;/);
+  assert.doesNotMatch(interCss.match(/^\s*\.half\s*\{([^}]+)\}/m)?.[1] ?? "", /\bposition:/);
+  assert.match(interCss, /\.half\.differs\s*\{\s*position:\s*relative;/);
+});
+
+test("toolbar animations keep the diff isolated without moving button geometry", () => {
+  const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  const sheen = css.slice(css.indexOf("@keyframes update-cta-sheen"), css.indexOf(".button.quiet {", css.indexOf("@keyframes update-cta-sheen")));
+  assert.match(sheen, /background-position:/);
+  assert.doesNotMatch(sheen, /\b(?:left|transform):/);
+  const update = css.slice(css.indexOf(".button.primary.update-cta {"), css.indexOf("@keyframes update-cta-flow"));
+  assert.match(update, /transition:\s*box-shadow/);
+  assert.doesNotMatch(update, /\bfilter:/);
+  const sync = readFileSync(new URL("../src/lib/SyncButtons.svelte", import.meta.url), "utf8");
+  assert.match(sync, /\.ring\s*\{[^}]*contain:\s*layout paint;/);
+});
