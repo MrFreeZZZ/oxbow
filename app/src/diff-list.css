@@ -1,4 +1,8 @@
 /* File and group rows in Changes and Commit share the same geometry and selection. */
+:root {
+  --diff-list-badge-size: 16px;
+}
+
 .diff-list-row {
   display: flex;
   align-items: center;
@@ -64,8 +68,8 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 16px;
-  height: 16px;
+  width: var(--diff-list-badge-size);
+  height: var(--diff-list-badge-size);
   border-radius: var(--radius-xs);
   font-size: var(--text-caption);
   font-weight: 700;

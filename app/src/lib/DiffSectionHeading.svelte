@@ -31,7 +31,7 @@
   onclick={() => onToggle(nextFoldAll(expanded))}
 >
   <svg class="icon chevron" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M4.5 6 8 9.5 11.5 6" />
+    <path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" />
   </svg>
   <span class="label">{label}</span>
   {#if meta}<span class="meta">{@render meta()}</span>{/if}

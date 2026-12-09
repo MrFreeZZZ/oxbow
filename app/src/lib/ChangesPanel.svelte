@@ -1671,7 +1671,12 @@
     --history-group-action-inset: calc(var(--space-2) + 22px);
     border: 0;
   }
-  .history-file-list .lists { overflow: visible; scrollbar-gutter: auto; padding: 0; }
+  .history-file-list .lists {
+    --history-file-indent: 14px;
+    overflow: visible;
+    scrollbar-gutter: auto;
+    padding: 0;
+  }
   .history-file-list .lists :global(.diff-list-row:has(> [role="checkbox"])) {
     position: relative;
     padding-inline-end: var(--history-group-action-inset);
@@ -2000,7 +2005,7 @@
   }
   .gtitle.conflicted {
     color: var(--red);
-    padding-left: 44px;
+    padding-inline-start: calc(var(--history-file-indent) + 5.5px);
   }
   .ghead .n {
     letter-spacing: normal;

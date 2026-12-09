@@ -1303,7 +1303,7 @@
   {@const badge = changeBadge[diff.file.status]}
   {@const ending = diffLineEndingLabel(diff)}
   {#if foldable}
-    <svg class="icon chevron" class:shut={isShut} viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6 8 9.5 11.5 6" /></svg>
+    <svg class="icon chevron" class:shut={isShut} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
   {/if}
   <span class="diff-list-badge {badge.tone}" role="img" aria-label={badge.title} title={badge.title}>{badge.text}</span>
   <HistoryIcon path={diff.file.path} />
@@ -1616,8 +1616,8 @@
   }
   .file-toggle {
     align-self: stretch;
-    margin-left: -6px;
-    padding-left: 4px;
+    margin-left: calc(-1 * var(--file-toggle-overlap));
+    padding-left: var(--space-1);
     border-radius: var(--radius-m);
   }
   .file-name,
@@ -1641,7 +1641,7 @@
     display: none;
   }
   .chevron {
-    width: 14px;
+    width: var(--file-chevron-width);
     height: 14px;
     flex-shrink: 0;
     color: var(--name);
@@ -1688,17 +1688,31 @@
     margin-bottom: 0;
   }
   .bar {
+    --file-bar-inset: 14px;
+    --file-toggle-overlap: 6px;
+    --file-chevron-width: 14px;
+    --file-status-offset: var(--file-bar-inset);
+    --file-bar-wash: transparent;
     display: flex;
     align-items: center;
     gap: 8px;
     height: var(--diff-header-height);
-    padding: 0 var(--space-1) 0 14px;
+    padding: 0 var(--space-1) 0 var(--file-bar-inset);
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
+    background-image:
+      linear-gradient(var(--file-bar-wash), var(--file-bar-wash)),
+      linear-gradient(to right, light-dark(
+        color-mix(in srgb, var(--lane) 38%, transparent),
+        color-mix(in srgb, var(--lane) 65%, transparent)
+      ), transparent calc(var(--file-status-offset) + var(--diff-list-badge-size) + var(--space-1)));
     border: 1px solid color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
     border-radius: var(--radius-m);
     box-shadow: inset 3px 0 0 var(--lane);
     transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     font-size: var(--text-small);
+  }
+  .bar:has(> .file-toggle) {
+    --file-status-offset: calc(var(--file-bar-inset) - var(--file-toggle-overlap) + 2 * var(--space-1) + var(--file-chevron-width));
   }
   .file.shut > header .bar {
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-fill), transparent);
@@ -1710,10 +1724,10 @@
     box-shadow: inset 3px 0 0 var(--lane), var(--diff-sticky-shadow);
   }
   .bar:has(> .file-toggle:hover) {
-    background-image: linear-gradient(var(--hover-wash), var(--hover-wash));
+    --file-bar-wash: var(--hover-wash);
   }
   .bar:has(> .file-toggle:active) {
-    background-image: linear-gradient(var(--press-wash), var(--press-wash));
+    --file-bar-wash: var(--press-wash);
   }
   .bar .diff-list-badge {
     background: transparent;

@@ -30,7 +30,7 @@
 <!-- Amend: the commit it replaces keeps its files, and the staged ones join them. -->
 {#if onToggle}
   <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} title={help} onclick={onToggle}>
-    <svg class="icon" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6 8 9.5 11.5 6" /></svg>
+    <svg class="icon" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
     From last commit <span>{total.toLocaleString()}</span>
   </button>
 {:else}
