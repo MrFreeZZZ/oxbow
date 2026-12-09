@@ -49,7 +49,7 @@
     border-radius: var(--radius-s);
     color: var(--text);
     font-size: var(--text-small);
-    font-weight: 400;
+    font-weight: 700;
     line-height: 1.3;
     text-align: left;
   }
@@ -81,7 +81,6 @@
     }
   }
   .label {
-    font-weight: 400;
     letter-spacing: 0.05em;
     text-transform: uppercase;
     white-space: nowrap;
@@ -95,7 +94,6 @@
     flex-shrink: 0;
     white-space: nowrap;
     color: var(--text2);
-    font-weight: 400;
     letter-spacing: normal;
     text-transform: none;
   }
