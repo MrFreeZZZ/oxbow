@@ -681,6 +681,18 @@ export function followLook(graph = false) {
     for (const name in variables) setStyle(name, variables[name] ?? "");
   };
   const codeTokens = $derived(themeVariables(effectiveCodeTheme()));
+  let appliedCodeTokens: typeof codeTokens | undefined;
+  function applyCodeTokens() {
+    const next = codeTokens;
+    if (next === appliedCodeTokens) return;
+    for (const name in appliedCodeTokens) {
+      if (!(name in next)) root.style.removeProperty(name);
+    }
+    for (const name in next) {
+      if (next[name] !== appliedCodeTokens?.[name]) root.style.setProperty(name, next[name]);
+    }
+    appliedCodeTokens = next;
+  }
   const branchInput = $derived.by(() => {
     const look = effectiveLook();
     const backdrop = branchBackdrop[look];
@@ -705,7 +717,7 @@ export function followLook(graph = false) {
       const style = lookPref("oxbow.notifications.style");
       if (root.dataset.toastStyle !== style) root.dataset.toastStyle = style;
     },
-    () => applyVariables(codeTokens),
+    applyCodeTokens,
     () => {
       const size = lookPref("oxbow.text.fontSize");
       setStyle("--code-font", fontStack(lookPref("oxbow.text.font")));

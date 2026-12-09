@@ -53,6 +53,7 @@ assert.doesNotMatch(fs.readFileSync(new URL("../src/lib/themes.ts", import.meta.
 const runtimeOverrides = JSON.parse(fs.readFileSync(new URL("../src/lib/diffThemeOverrides.json", import.meta.url), "utf8"));
 assert.deepEqual(runtimeOverrides, Object.fromEntries(sources.filter(source => source.diffColors)
   .map(source => [`${source.id}/${source.look}`, source.diffColors])));
+const workbench = JSON.parse(fs.readFileSync(new URL("../src/lib/workbenchColors.json", import.meta.url), "utf8"));
 assert.equal(sources.length, 21);
 const atomRepositories = {
   light: "https://github.com/akamud/vscode-theme-onelight",
@@ -63,7 +64,9 @@ for (const { id, look, label, repository, commit, themePath, licensePath } of so
   assert.equal(label, expectedSources.get(key), key);
   assert.ok(expectedSources.delete(key), `unexpected or duplicate source ${key}`);
   const syntax = JSON.parse(fs.readFileSync(new URL(`../src/lib/diffSyntaxThemes/${id}-${look}.json`, import.meta.url), "utf8"));
-  const rendered = themeVariables(resolveCodeTheme(key, look as "light" | "dark"));
+  const theme = resolveCodeTheme(key, look as "light" | "dark");
+  assert.equal(Array.isArray(workbench[key]) && workbench[key].length > 0, !themePath.endsWith(".tmTheme"), key);
+  const rendered = themeVariables(theme);
   assert.equal(rendered["--theme-fg"], syntax.fg, key);
   assert.equal(rendered["--code-bg"], syntax.bg, key);
   assert.match(repository, /^https:\/\/github\.com\//);
@@ -96,17 +99,165 @@ for (const look of ["light", "dark"] as const) {
 const github = resolveCodeTheme("github/light", "light");
 assert.equal(themeVariables(github)["--theme-fg"], github.palette.fg);
 
-for (const [look, window, sidebar, raised, editor] of [
-  ["light", "#FDFDFF", "#FAFAFD", "#FFFFFF", "#FFFFFF"],
-  ["dark", "#171819", "#191A1B", "#202122", "#121314"],
-] as const) {
-  const variables = themeVariables(resolveCodeTheme(defaultCodeTheme(look), look));
-  assert.deepEqual([variables["--theme-window"], variables["--theme-sidebar"], variables["--theme-raised"], variables["--code-bg"]],
-    [window, sidebar, raised, editor]);
-  assert.notEqual(themeVariables(resolveCodeTheme(`github/${look}`, look))["--theme-sidebar"], variables["--theme-sidebar"]);
-}
+test("repository tabs use the 2026 palette from the theme's UI colors", () => {
+  for (const [look, track, border] of [
+    ["light", "#FAFAFD", "#000000"],
+    ["dark", "#191A1B", "#3994BC"],
+  ] as const) {
+    const vars = themeVariables(resolveCodeTheme(defaultCodeTheme(look), look));
+    assert.deepEqual([vars["--theme-tab-strip"], vars["--theme-tab-active"], vars["--theme-tab-inactive"], vars["--theme-tab-active-border"]],
+      [track, undefined, undefined, border]);
+  }
+});
+
+test("Ayu Light uses its own colors for the tab strip, sidebar and active tab border", () => {
+  const vars = themeVariables(resolveCodeTheme("ayu/light", "light"));
+  assert.deepEqual([
+    vars["--theme-tab-strip"], vars["--theme-tab-active"], vars["--theme-tab-inactive"],
+    vars["--theme-tab-active-border"], vars["--theme-sidebar"], vars["--theme-menu-bg"],
+  ], ["#FCFCFC", undefined, "#F8F9FA", "#F29718", "#F8F9FA", "#FFFFFF"]);
+});
+
+test("a new theme inherits each absent interface role and applies its own supplied colors", () => {
+  const theme = resolveCodeTheme("estuary/light", "light");
+  const colors = {
+    "tab.activeBorderTop": "#3A6472",
+    "editor.background": "#EAEFEE",
+    "sideBar.background": "#F0F4F2",
+    "menu.background": "#DDEFEF",
+    "button.background": "#EFEFEF",
+    "button.foreground": "#FAFAFA",
+    "input.background": "not-a-color",
+  };
+  const vars = themeVariables({ ...theme, id: "test-unseen/light", workbench: colors });
+  assert.equal(vars["--theme-window"], "#EAEFEE");
+  assert.equal(vars["--theme-tab-active"], undefined);
+  assert.equal(vars["--theme-tab-strip"], "#F0F4F2");
+  assert.equal(vars["--theme-tab-inactive"], undefined);
+  assert.equal(vars["--theme-tab-active-border"], "#3A6472");
+  assert.equal(vars["--theme-menu-bg"], "#DDEFEF");
+  assert.equal(vars["--theme-button-bg"], "#EFEFEF");
+  assert.equal(vars["--theme-button-fg"], "#000000", "unreadable button ink falls back against the supplied background");
+  assert.equal(vars["--theme-input-bg"], undefined, "invalid field uses the Oxbow fallback");
+  assert.equal(themeVariables({ ...theme, id: "other-unseen/light", workbench: colors })["--theme-tab-active-border"], "#3A6472");
+  assert.equal(themeVariables({ ...theme, workbench: { "tab.activeBorderTop": "#0000" } })["--theme-tab-active-border"], "#00000000");
+  assert.equal(themeVariables({ ...theme, workbench: {} })["--theme-tab-active-border"], undefined);
+});
+
+test("the 2026 palettes supply window surfaces independently of syntax highlighting", () => {
+  for (const [look, window, sidebar, raised, editor] of [
+    ["light", "#FFFFFF", "#FAFAFD", "#FAFAFD", "#FFFFFF"],
+    ["dark", "#121314", "#191A1B", "#202122", "#121314"],
+  ] as const) {
+    const variables = themeVariables(resolveCodeTheme(defaultCodeTheme(look), look));
+    assert.deepEqual([variables["--theme-window"], variables["--theme-sidebar"], variables["--theme-raised"], variables["--code-bg"]],
+      [window, sidebar, raised, editor]);
+  }
+});
 
 const css = fs.readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+
+function composite(color: string, background: string) {
+  return color.length === 9 ? blendHex(background, color.slice(0, 7), parseInt(color.slice(7), 16) / 255) : color;
+}
+
+function ratio(first: string, second: string) {
+  const luminance = (color: string) => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+    const channel = parseInt(color.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+    return sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+  }, 0);
+  const a = luminance(first), b = luminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+test("destructive buttons keep the same contrast and signal color across all themes", () => {
+  const rule = css.match(/\.button\.primary\.danger\s*\{([^}]+)\}/)?.[1] ?? "";
+  const background = css.match(/--danger-button-bg: (#[\da-f]{6});/i)?.[1] ?? "";
+  assert.match(rule, /background: var\(--danger-button-bg\);/);
+  assert.match(rule, /color: #fff;/);
+  assert.match(background, HEX);
+  assert.ok(ratio("#FFFFFF", background) >= 4.5);
+  assert.doesNotMatch(css, /--danger: var\(--theme-/);
+  assert.equal(css.match(/--danger-button-bg:/g)?.length, 1, "theme and contrast modes share the red button background");
+});
+
+test("the built-in palettes only supply visible, readable row and menu highlights", () => {
+  for (const theme of CODE_THEMES) {
+    const v = themeVariables(theme);
+    const dark = theme.look === "dark";
+    const ink = v["--theme-text"] ?? (dark ? "#F2F2F7" : "#1D1D1F");
+    const menu = v["--theme-menu-bg"] ?? v["--theme-raised"];
+    for (const [role, text, backgrounds] of [
+      ["--theme-menu-selection", v["--theme-menu-fg"] ?? ink, [menu]],
+      ["--theme-list-selection", ink, [v["--theme-window"], v["--theme-sidebar"]]],
+      ["--theme-list-hover", ink, [v["--theme-window"], v["--theme-sidebar"]]],
+    ] as const) {
+      if (!v[role]) continue;
+      for (const background of backgrounds) {
+        const fill = composite(v[role], background);
+        assert.ok(ratio(fill, background) >= 1.03, `${theme.id} ${role} is indistinguishable`);
+        assert.ok(ratio(fill, composite(text, fill)) >= 4.5, `${theme.id} ${role} loses text contrast`);
+      }
+    }
+    const menuHighlight = v["--theme-menu-selection"]
+      ? composite(v["--theme-menu-selection"], menu)
+      : blendHex(menu, dark ? "#FFFFFF" : "#000000", dark ? .10 : .07);
+    const menuInk = v["--theme-menu-selection-fg"] ?? v["--theme-menu-fg"] ?? ink;
+    assert.ok(ratio(menuHighlight, composite(menuInk, menuHighlight)) >= 4.5, `${theme.id} menu fallback loses contrast`);
+    for (const role of ["--theme-sidebar-border", "--theme-tab-strip-border", "--theme-tab-divider", "--theme-separator"]) {
+      assert.doesNotMatch(v[role] ?? "", /^#[0-9a-f]{6}00$/i, `${theme.id} ${role}`);
+    }
+    assert.ok(Object.values(v).every(Boolean), `${theme.id} publishes an unset role`);
+    assert.equal(v["--theme-menu-backdrop"], v["--theme-menu-bg"] ? "none" : undefined);
+  }
+  assert.equal(themeVariables(resolveCodeTheme("tokyo/light", "light"))["--theme-menu-selection"], undefined);
+  assert.equal(themeVariables(resolveCodeTheme("noctis/dark", "dark"))["--theme-menu-selection"], undefined);
+  assert.equal(themeVariables(resolveCodeTheme("winter-is-coming/light", "light"))["--theme-list-selection"], undefined);
+  assert.equal(themeVariables(resolveCodeTheme("material/dark", "dark"))["--theme-list-hover"], undefined);
+  assert.equal(themeVariables(resolveCodeTheme("noctis/light", "light"))["--theme-tab-strip-border"], undefined);
+});
+
+test("secondary text is readable on window, sidebar and both menu backgrounds", () => {
+  for (const theme of CODE_THEMES) {
+    const v = themeVariables(theme);
+    const dark = theme.look === "dark";
+    const secondary = v["--theme-text2"] ?? (dark ? "#A1A1A8" : "#6E6E73");
+    const menu = v["--theme-menu-bg"] ?? v["--theme-raised"];
+    const menuHighlight = v["--theme-menu-selection"]
+      ? composite(v["--theme-menu-selection"], menu)
+      : blendHex(menu, dark ? "#FFFFFF" : "#000000", dark ? .10 : .07);
+    const menuSecondary = v["--theme-menu-text2"] ?? secondary;
+    for (const [ink, fill] of [
+      [secondary, v["--theme-window"]], [secondary, v["--theme-sidebar"]],
+      [menuSecondary, menu], [menuSecondary, menuHighlight],
+    ]) {
+      assert.ok(ratio(composite(ink, fill), fill) >= 4.5, `${theme.id}: ${ink} on ${fill}`);
+    }
+  }
+});
+
+test("themed primary buttons stay readable at rest, on hover and when pressed", () => {
+  for (const theme of CODE_THEMES) {
+    const v = themeVariables(theme);
+    const fill = v["--theme-button-bg"];
+    if (!fill) continue;
+    const dark = theme.look === "dark";
+    const ink = v["--theme-button-fg"];
+    const wash = v["--theme-button-wash"] ?? (dark ? "#FFFFFF" : "#000000");
+    for (const opacity of [0, dark ? .08 : .065, dark ? .14 : .10]) {
+      const painted = blendHex(fill, wash, opacity);
+      assert.ok(ratio(composite(ink, painted), painted) >= 4.5, `${theme.id}: ${ink} on ${painted} (wash ${opacity})`);
+    }
+  }
+});
+
+test("Increase Contrast controls focused fields and menu borders through shared tokens", () => {
+  const rules = css.match(/:root\[data-contrast="more"\]\s*\{([^}]+?)(?:\n\})/)?.[1] ?? "";
+  assert.match(rules, /--field-focus-bg: var\(--field-bg\);/);
+  assert.match(rules, /--search-field-border: var\(--field-border\);/);
+  assert.match(rules, /--menu-border: var\(--glass-border\);/);
+});
+
 const fallback = [...css.matchAll(/:root\s*\{([^}]+)\}/g)].find(([, block]) => block.includes("--theme-fg"))?.[1] ?? "";
 assert.match(fallback, /--code-fg: var\(--theme-fg, var\(--code\)\);/);
 assert.match(fallback, /--theme-com: var\(--palette-com\);/);

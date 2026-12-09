@@ -701,8 +701,12 @@ let branchCalculations = 0;
 let cacheWrites = 0;
 const styles = new Map<string, string>();
 const mutations: string[] = [];
+const themeReads: string[] = [];
 const root = { dataset: {} as Record<string, string>, style: {
-  getPropertyValue: (key: string) => styles.get(key) ?? "",
+  getPropertyValue: (key: string) => {
+    if (key.startsWith("--theme-")) themeReads.push(key);
+    return styles.get(key) ?? "";
+  },
   setProperty: (key: string, value: string) => { mutations.push(key); styles.set(key, value); },
   removeProperty: (key: string) => { mutations.push(key); styles.delete(key); },
 } };
@@ -726,6 +730,7 @@ assert.equal(view.effectiveCodeTheme(), resolveCodeTheme("github/dark", "dark"))
 runtime.flush();
 const startupWrites = mutations.length;
 assert.equal(new Set(mutations).size, startupWrites, "initial effects do not rewrite the cached frame");
+assert.deepEqual(themeReads, [], "the first theme uses its snapshot without reading inline CSS");
 assert.deepEqual([paletteCalculations, branchCalculations], [1, 1]);
 lookGate.resolve();
 await lookReload;
@@ -750,8 +755,11 @@ assert.deepEqual([paletteCalculations, branchCalculations], [2, 2]);
 
 const originalGraph = styles.get("--graph-bg");
 assert.equal(originalGraph, styles.get("--theme-sidebar"));
+assert.equal(styles.get("--theme-tab-active-border"), "#FD8C73");
 await lookWindow.set(themeKey, "quiet-light/light");
 runtime.flush();
+assert.equal(styles.has("--theme-tab-active-border"), false, "theme switches clear roles that are absent from the next palette");
+assert.deepEqual(themeReads, [], "theme switches diff against the previous snapshot, not inline CSS");
 const themedGraph = styles.get("--graph-bg");
 assert.notEqual(themedGraph, originalGraph);
 assert.equal(themedGraph, styles.get("--theme-sidebar"));

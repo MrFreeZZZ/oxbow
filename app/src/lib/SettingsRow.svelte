@@ -334,12 +334,12 @@
     height: 26px;
     padding: 0 9px;
     border-radius: var(--radius-m);
-    border: 0.5px solid var(--glass-border);
-    background: var(--win);
-    color: var(--text);
+    border: 0.5px solid var(--field-border);
+    background: var(--field-focus-bg);
+    color: var(--field-ink);
     font: inherit;
     font-size: var(--text-small);
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--focus-color);
     outline-offset: 0;
   }
 

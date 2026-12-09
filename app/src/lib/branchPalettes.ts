@@ -1,4 +1,5 @@
 import { NO_BRANCH_COLOR } from "./format.ts";
+import { contrast, rgbLuminance as luminance, srgbLinear as linear } from "./colorContrast.ts";
 
 // Each preset seeds the branch colors. The active theme supplies the rendered surface.
 const presets = [
@@ -45,10 +46,8 @@ const branchSlots = [
   { hueOffset: 174, chromaScale: .69, lightOffset: .042, darkOffset: .30 },
 ];
 
-const rgbToLinear = (value: number) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
 const linearToRgb = (value: number) => value <= .0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - .055;
 
-const linear = Float64Array.from({ length: 256 }, (_, value) => rgbToLinear(value / 255));
 const red = (color: number) => color >>> 16;
 const green = (color: number) => (color >>> 8) & 255;
 const blue = (color: number) => color & 255;
@@ -60,8 +59,6 @@ function rgb(hex: string): number {
 }
 
 const hex = (color: number) => "#" + color.toString(16).padStart(6, "0").toUpperCase();
-const luminance = (color: number) => linear[red(color)] * .2126 + linear[green(color)] * .7152 + linear[blue(color)] * .0722;
-const contrast = (one: number, other: number) => (Math.max(one, other) + .05) / (Math.min(one, other) + .05);
 const minTextContrast = 4.5;
 const blendChannel = (base: number, tint: number, share: number, round: (value: number) => number) =>
   round((base / 255 * (1 - share) + tint / 255 * share) * 255);

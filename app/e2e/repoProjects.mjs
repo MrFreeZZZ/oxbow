@@ -76,11 +76,28 @@ export async function exerciseRepositoryProjects(page, paths) {
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: null });
 
   await invoke("set_setting", { key: "oxbow.theme.detectSystem", value: false });
-  for (const theme of ["light", "dark"]) {
+  for (const [theme, track, fill, inactive, border] of [
+    ["vscode-2026/light", "rgb(250, 250, 253)", "rgb(255, 255, 255)", "rgba(0, 0, 0, 0)", "rgb(0, 0, 0)"],
+    ["vscode-2026/dark", "rgb(25, 26, 27)", "rgb(18, 19, 20)", "rgba(0, 0, 0, 0)", "rgb(57, 148, 188)"],
+    ["ayu/light", "rgb(252, 252, 252)", "rgb(252, 252, 252)", "rgb(248, 249, 250)", "rgb(242, 151, 24)"],
+  ]) {
+    await invoke("set_setting", { key: "oxbow.theme.manual", value: theme });
+    await page.until(() => getComputedStyle(active().querySelector(".strip")).backgroundColor === track, `${theme} tab strip`);
+    tab(paths.a).click();
+    await page.until(() => selected(paths.a), "active standalone tab");
+    const standalone = getComputedStyle(tab(paths.a).parentElement, "::before");
+    check(standalone.backgroundColor === fill && standalone.boxShadow.includes(border),
+      `${theme}: standalone active tab lost its fill or accent`);
+    check(getComputedStyle(tab(paths.c).parentElement, "::before").backgroundColor === inactive,
+      `${theme}: inactive tab has the wrong background`);
+
     tab(paths.c).click();
     await page.until(() => selected(paths.c), "active project tab");
-    await invoke("set_setting", { key: "oxbow.theme.manual", value: `vscode-2026/${theme}` });
-    await page.until(() => document.documentElement.dataset.theme === theme, `${theme} theme`);
+    const projectFill = await page.until(() => tab(paths.c).parentElement.querySelector(".project-outline path[fill]:not([fill='none'])"),
+      "active project fill");
+    check(getComputedStyle(projectFill).fill === fill &&
+      getComputedStyle(projectFill.nextElementSibling).stroke === "rgb(0, 123, 237)",
+      `${theme}: project active tab lost its theme fill or project outline`);
     await page.paint();
     const project = label().getBoundingClientRect();
     const window = active().querySelector(".window");

@@ -51,7 +51,7 @@
   .notes { margin-top: var(--space-3); padding: var(--space-3); border-radius: var(--radius-m); background: var(--win); max-height: 260px; overflow: auto; }
   .actions { margin-top: var(--space-2); display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); }
   .track { height: 4px; border-radius: var(--radius-pill); background: var(--field); overflow: hidden; }
-  .fill { display: block; height: 4px; border-radius: var(--radius-pill); background: var(--accent); transition: width 0.25s; }
+  .fill { display: block; height: 4px; border-radius: var(--radius-pill); background: var(--theme-progress, var(--accent)); transition: width 0.25s; }
   .fill.busy { animation: slide 1.2s ease-in-out infinite alternate; }
   @keyframes slide { from { transform: translateX(-60%); } to { transform: translateX(300%); } }
   @media (prefers-reduced-motion: reduce) { .fill { transition: none; } .fill.busy { animation: none; } }

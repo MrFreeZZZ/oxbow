@@ -9,13 +9,14 @@
   padding: 0 6px 0 10px;
   border: 0;
   border-radius: var(--radius-pill);
-  background: var(--field);
+  background: var(--field-bg);
+  box-shadow: inset 0 0 0 1px var(--search-field-border);
   color: var(--text2);
 }
 
 .search-control:focus-within,
 .search-control.search-menu-open {
-  background: var(--win);
+  background: var(--field-focus-bg);
   box-shadow: var(--search-focus-shadow, var(--focus-ring));
 }
 
@@ -33,7 +34,7 @@
   outline: 0;
   background: transparent;
   font: 400 var(--text-small) var(--font);
-  color: var(--text);
+  color: var(--field-ink);
   user-select: text;
   -webkit-user-select: text;
   box-shadow: none;

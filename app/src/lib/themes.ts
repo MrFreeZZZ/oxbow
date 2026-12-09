@@ -3,6 +3,9 @@
 import type { MenuEntry } from "./Menu.svelte";
 import defaultCodeThemeId from "../../code-theme-default.json" with { type: "json" };
 import diffThemeOverrides from "./diffThemeOverrides.json" with { type: "json" };
+import workbenchColors from "./workbenchColors.json" with { type: "json" };
+import { unpackWorkbench, workbenchVariables, type WorkbenchColors, type WorkbenchVariables } from "./workbenchTheme.ts";
+import { contrast, rgbLuminance } from "./colorContrast.ts";
 
 /** Background, text, keyword, string, type, function, number, comment, added, removed. */
 export interface Palette {
@@ -39,10 +42,12 @@ export interface CodeTheme {
   look: Look;
   name: string;
   palette: Palette;
+  workbench?: WorkbenchColors;
 }
 
 export const defaultCodeTheme = (look: Look) => `${defaultCodeThemeId}/${look}`;
 
+const workbenchById: Readonly<Record<string, readonly (string | null)[] | undefined>> = workbenchColors;
 const codeTheme = (id: string, look: Look, name: string, palette: Palette): CodeTheme => ({
   id: `${id}/${look}`, look, name, palette,
 });
@@ -164,14 +169,134 @@ const shellSurfaces = {
   dark: { window: "#171819", sidebar: "#191A1B", raised: "#202122" },
 };
 
+// Structural surfaces stay opaque so tabs and toolbars can join the window beneath them.
+function opaqueOver(color: string | undefined, base: string): string {
+  if (!color) return base;
+  return color.length === 9 ? blendHex(base, color.slice(0, 7), parseInt(color.slice(7), 16) / 255).toUpperCase() : color;
+}
+
+const luminance = (color: string) => rgbLuminance(parseInt(color.slice(1, 7), 16));
+const transparent = (color: string) => color.length === 9 && color.endsWith("00");
+
+function readableInk(color: string | undefined, background: string, bgLum: number, minimum = 4.5): string {
+  return color && contrast(luminance(opaqueOver(color, background)), bgLum) >= minimum ? color : "";
+}
+
+function readableOn(colors: readonly (string | undefined)[], surfaces: readonly [string, number][]): string {
+  return colors.find(color => surfaces.every(([bg, lum]) => readableInk(color, bg, lum))) ?? "";
+}
+
+function primaryButtonWash(button: string, ink: string, buttonLum: number, dark: boolean): string {
+  const normal = dark ? "#FFFFFF" : "#000000";
+  const opacities = dark ? [.08, .14] : [.065, .10];
+  if (opacities.every(opacity => {
+    const fill = blendHex(button, normal, opacity);
+    return readableInk(ink, fill, luminance(fill));
+  })) return "";
+  // Move the fill away from the ink when the normal hover or press would reduce contrast.
+  return luminance(opaqueOver(ink, button)) > buttonLum ? "#000000" : "#FFFFFF";
+}
+
+function visibleWash(color: string | undefined, ink: string, background: string, bgLum: number): string {
+  if (!color) return "";
+  const painted = opaqueOver(color, background);
+  const paintedLum = luminance(painted);
+  return contrast(paintedLum, bgLum) >= 1.03 && readableInk(ink, painted, paintedLum) ? color : "";
+}
+
+function resolveWorkbench(theme: CodeTheme): WorkbenchVariables {
+  const { look, palette } = theme;
+  const dark = look === "dark";
+  const surfaces = shellSurfaces[look];
+  const shellColor = (base: string) => blendHex(base, palette.bg, dark ? 0.65 : 0.4).toUpperCase();
+  const ui = workbenchVariables(theme.workbench);
+  const window = opaqueOver(ui["--theme-window"], shellColor(surfaces.window));
+  const sidebar = opaqueOver(ui["--theme-sidebar"], shellColor(surfaces.sidebar));
+  const raised = opaqueOver(ui["--theme-raised"], shellColor(surfaces.raised));
+  const strip = opaqueOver(ui["--theme-tab-strip"], sidebar);
+  const active = ui["--theme-tab-active"] ? opaqueOver(ui["--theme-tab-active"], strip) : window;
+  const inactive = opaqueOver(ui["--theme-tab-inactive"], strip);
+  const button = ui["--theme-button-bg"] ? opaqueOver(ui["--theme-button-bg"], window) : "";
+  const menu = ui["--theme-menu-bg"] ? opaqueOver(ui["--theme-menu-bg"], raised) : "";
+  const windowLum = luminance(window);
+  const sidebarLum = window === sidebar ? windowLum : luminance(sidebar);
+  const menuBase = menu || raised;
+  const menuLum = menuBase === window ? windowLum : luminance(menuBase);
+  const buttonLum = button ? luminance(button) : 0;
+  const input = opaqueOver(ui["--theme-input-bg"], window);
+  const terminal = opaqueOver(ui["--theme-terminal-bg"], window);
+  const text = readableInk(ui["--theme-text"], window, windowLum) &&
+    readableInk(ui["--theme-text"], sidebar, sidebarLum);
+  const listInk = text || (dark ? "#F2F2F7" : "#1D1D1F");
+  const defaultMuted = dark ? "#A1A1A8" : "#6E6E73";
+  const strongMuted = dark ? "#C8C8CE" : "#4A4A4F";
+  const text2 = readableOn([ui["--theme-text2"], defaultMuted, strongMuted, listInk],
+    [[window, windowLum], [sidebar, sidebarLum]]);
+  const menuText = readableInk(ui["--theme-menu-fg"], menuBase, menuLum);
+  const menuInk = menuText || readableInk(listInk, menuBase, menuLum) || (menuLum > 0.179 ? "#000000" : "#FFFFFF");
+  const menuSelection = visibleWash(ui["--theme-menu-selection"], menuInk, menuBase, menuLum);
+  // Match --side-sel-base when the theme does not supply a usable menu highlight.
+  const menuHighlight = menuSelection ? opaqueOver(menuSelection, menuBase)
+    : blendHex(menuBase, dark ? "#FFFFFF" : "#000000", dark ? .10 : .07);
+  const menuHighlightLum = luminance(menuHighlight);
+  const menuText2 = readableOn([text2 || defaultMuted, strongMuted, menuInk, "#000000", "#FFFFFF"],
+    [[menuBase, menuLum], [menuHighlight, menuHighlightLum]]);
+  const buttonInk = button
+    ? readableInk(ui["--theme-button-fg"], button, buttonLum) || (buttonLum > 0.179 ? "#000000" : "#FFFFFF")
+    : "";
+  const listWash = (color: string | undefined) => visibleWash(color, listInk, window, windowLum) &&
+    visibleWash(color, listInk, sidebar, sidebarLum);
+
+  Object.assign(ui, {
+    "--theme-window": window,
+    "--theme-sidebar": sidebar,
+    "--theme-raised": raised,
+    "--theme-tab-strip": strip,
+    "--theme-tab-active": active === window ? "" : active,
+    "--theme-tab-inactive": inactive === strip ? "" : inactive,
+    "--theme-tab-active-fg": readableInk(ui["--theme-tab-active-fg"], active, active === window ? windowLum : luminance(active)),
+    "--theme-tab-fg": readableInk(ui["--theme-tab-fg"], inactive, luminance(inactive)),
+    "--theme-text": text,
+    "--theme-text2": text2 === defaultMuted ? "" : text2,
+    "--theme-icon": readableInk(ui["--theme-icon"], window, windowLum, 3),
+    "--theme-menu-bg": menu,
+    "--theme-menu-backdrop": menu ? "none" : "",
+    "--theme-menu-fg": menuText || (menuInk === listInk ? "" : menuInk),
+    "--theme-menu-selection": menuSelection,
+    "--theme-menu-selection-fg": !menuSelection && !readableInk(menuInk, menuHighlight, menuHighlightLum)
+      ? (menuHighlightLum > .179 ? "#000000" : "#FFFFFF") : "",
+    "--theme-menu-text2": menuText2 === (text2 || defaultMuted) ? "" : menuText2,
+    "--theme-list-hover": listWash(ui["--theme-list-hover"]),
+    "--theme-list-selection": listWash(ui["--theme-list-selection"]),
+    "--theme-input-fg": readableInk(ui["--theme-input-fg"], input, input === window ? windowLum : luminance(input)),
+    "--theme-terminal-fg": readableInk(ui["--theme-terminal-fg"], terminal, terminal === window ? windowLum : luminance(terminal)),
+    "--theme-button-bg": button,
+    "--theme-button-fg": buttonInk,
+    "--theme-button-wash": button ? primaryButtonWash(button, buttonInk, buttonLum, dark) : "",
+    "--theme-focus": readableInk(ui["--theme-focus"], window, windowLum, 3),
+    "--theme-link": readableInk(ui["--theme-link"], window, windowLum),
+    "--theme-warning": readableInk(ui["--theme-warning"], window, windowLum, 3),
+    "--theme-added": readableInk(ui["--theme-added"], window, windowLum, 3),
+    "--theme-removed": readableInk(ui["--theme-removed"], window, windowLum, 3),
+  } satisfies WorkbenchVariables);
+
+  for (const key in ui) {
+    const name = key as keyof WorkbenchVariables;
+    const value = ui[name];
+    if (!value || (name.endsWith("-border") || name.endsWith("-divider") || name === "--theme-separator") &&
+      name !== "--theme-tab-active-border" && transparent(value)) delete ui[name];
+  }
+  return ui;
+}
+
 export function themeVariables(theme: CodeTheme): PaletteVariables {
   const cached = paletteVariables.get(theme);
   if (cached) return cached;
 
   const { look, palette } = theme;
   const dark = look === "dark";
-  const surfaces = shellSurfaces[look];
-  const shellColor = (base: string) => theme.id === defaultCodeTheme(look) ? base : blendHex(base, palette.bg, dark ? 0.65 : 0.4);
+  const packed = workbenchById[theme.id];
+  const ui = !theme.workbench && Array.isArray(packed) ? unpackWorkbench(packed) : resolveWorkbench(theme);
   const diff = palette.diff;
   const lineAlpha = dark ? 0.17 : 0.13;
   const wordAlpha = dark ? 0.38 : 0.30;
@@ -179,9 +304,7 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
   const delLine = diff?.delLine ?? blendHex(palette.bg, palette.del, lineAlpha);
   const layers = diffSources[theme.id];
   const vars = {
-    "--theme-window": shellColor(surfaces.window),
-    "--theme-sidebar": shellColor(surfaces.sidebar),
-    "--theme-raised": shellColor(surfaces.raised),
+    ...ui,
     "--theme-fg": layers?.foreground ?? palette.fg,
     "--theme-kw": palette.kw,
     "--theme-str": palette.str,
@@ -191,7 +314,7 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
     "--palette-com": palette.com,
     "--code-bg": palette.bg,
     "--palette-dim": palette.com,
-    "--code-filler": diff?.filler ?? "",
+    ...(diff ? { "--code-filler": diff.filler } : {}),
     "--add": addLine,
     "--del": delLine,
     "--add-word": diff?.addWord ?? blendHex(addLine, palette.add, wordAlpha),

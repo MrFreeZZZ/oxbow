@@ -326,7 +326,7 @@
         {#if project && selected && !offsets}
           <svg class="project-outline" aria-hidden="true" bind:contentRect={projectOutlineRect}>
             {#if projectOutline}
-              <path d={`${projectOutline} V34 H0Z`} fill="var(--win)" />
+              <path d={`${projectOutline} V34 H0Z`} fill="var(--active-tab-fill)" />
               <path d={projectOutline} fill="none" stroke="var(--project-color)" stroke-width="var(--project-stroke)" />
             {/if}
           </svg>
@@ -414,7 +414,9 @@
 <style>
   /* Chrome shows 6 px of track above the 34 px visible tab. */
   .strip {
-    --track: var(--theme-sidebar, color-mix(in srgb, var(--accent) 15%, var(--win)));
+    --track: var(--theme-tab-strip, var(--theme-sidebar, color-mix(in srgb, var(--accent) 15%, var(--win))));
+    --active-tab-fill: var(--theme-tab-active, var(--surface-toolbar));
+    --active-tab-edge: var(--theme-tab-active-border, var(--accent));
     --tab-box: 256px;
     --tab-overlap: 18px;
     --tab-top: 10px;
@@ -427,7 +429,7 @@
     gap: var(--space-1);
     padding-inline: var(--repo-tabs-leading) var(--space-2);
     background: var(--track);
-    box-shadow: inset 0 -1px var(--sep);
+    box-shadow: inset 0 -1px var(--theme-tab-strip-border, var(--sep));
     font-size: var(--text-small);
   }
   .list {
@@ -538,7 +540,7 @@
   .list.reordering .item.dragging::before {
     inset: 1px 0;
     border-radius: var(--tab-top);
-    background: var(--win);
+    background: var(--active-tab-fill);
     box-shadow: var(--glass-shadow);
   }
   .list.reordering .item.dragging::after,
@@ -556,7 +558,7 @@
     height: 16px;
     width: 2px;
     border-radius: 1px;
-    background: color-mix(in srgb, var(--text2) 26%, transparent);
+    background: var(--theme-tab-divider, color-mix(in srgb, var(--text2) 26%, transparent));
     pointer-events: none;
   }
   .item.selected::before {
@@ -564,7 +566,8 @@
     position: absolute;
     inset: 0 var(--tab-foot);
     border-radius: var(--tab-top) var(--tab-top) 0 0;
-    background: var(--surface-toolbar);
+    background: var(--active-tab-fill);
+    box-shadow: inset 0 2px var(--active-tab-edge);
     pointer-events: none;
   }
   .item.selected::after {
@@ -573,8 +576,8 @@
     inset: auto 0 0;
     height: var(--tab-foot);
     background:
-      radial-gradient(circle at 0 0, transparent calc(var(--tab-foot) - .5px), var(--surface-toolbar) var(--tab-foot)) left / var(--tab-foot) 100% no-repeat,
-      radial-gradient(circle at 100% 0, transparent calc(var(--tab-foot) - .5px), var(--surface-toolbar) var(--tab-foot)) right / var(--tab-foot) 100% no-repeat;
+      radial-gradient(circle at 0 0, transparent calc(var(--tab-foot) - .5px), var(--active-tab-fill) var(--tab-foot)) left / var(--tab-foot) 100% no-repeat,
+      radial-gradient(circle at 100% 0, transparent calc(var(--tab-foot) - .5px), var(--active-tab-fill) var(--tab-foot)) right / var(--tab-foot) 100% no-repeat;
     pointer-events: none;
   }
   .item.dragging[data-strip-project]::before {
@@ -595,13 +598,14 @@
     position: absolute;
     inset: 0 var(--tab-foot) var(--tab-bottom-inset);
     border-radius: var(--radius-m);
+    background-color: var(--theme-tab-inactive, transparent);
     pointer-events: none;
   }
   .item:not(.selected):hover::before {
-    background: var(--hover-wash);
+    background-image: linear-gradient(var(--hover-wash), var(--hover-wash));
   }
   .item:not(.selected):has(.tab-button:active)::before {
-    background: var(--press-wash);
+    background-image: linear-gradient(var(--press-wash), var(--press-wash));
   }
   .item:not(.selected):has(.tab-button:is(:focus-visible, :global(.key-focus)))::before {
     box-shadow: var(--focus-ring);
@@ -629,7 +633,7 @@
     min-width: 0;
     gap: 6px;
     padding: 0 0 var(--tab-bottom-inset) 20px;
-    color: var(--text);
+    color: var(--theme-tab-fg, var(--text));
     text-align: left;
     font-weight: 400;
   }
@@ -679,6 +683,7 @@
     line-height: 1;
   }
   .selected .folder { color: var(--tag-color, var(--accent)); }
+  .selected .tab-button { color: var(--theme-tab-active-fg, var(--text)); }
   .control {
     flex: none;
     align-self: center;

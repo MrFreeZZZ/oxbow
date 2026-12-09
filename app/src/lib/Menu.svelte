@@ -429,10 +429,10 @@
     width: calc(100% - 12px);
     margin: 5px 6px;
     padding: 5px 8px;
-    border: 1px solid var(--sep);
+    border: 1px solid var(--field-border);
     border-radius: var(--radius-m);
-    background: var(--field);
-    color: var(--text);
+    background: var(--field-bg);
+    color: var(--field-ink);
     font: inherit;
   }
   .catcher {
@@ -441,6 +441,7 @@
     z-index: 30;
   }
   .menu {
+    --menu-text2: var(--theme-menu-text2, var(--text2));
     position: fixed;
     z-index: 31;
     width: max-content;
@@ -450,10 +451,10 @@
     overflow-y: auto;
     padding: 5px;
     border-radius: var(--radius-xl);
-    background: var(--sheet);
-    -webkit-backdrop-filter: blur(30px) saturate(1.8);
-    backdrop-filter: blur(30px) saturate(1.8);
-    border: 0.5px solid var(--glass-border);
+    background: var(--menu-bg);
+    -webkit-backdrop-filter: var(--menu-backdrop);
+    backdrop-filter: var(--menu-backdrop);
+    border: 0.5px solid var(--menu-border);
     box-shadow: var(--shadow-pop);
     display: flex;
     flex-direction: column;
@@ -475,7 +476,7 @@
     font-size: var(--text-caption);
     font-weight: 600;
     line-height: 24px;
-    color: var(--text2);
+    color: var(--menu-text2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -536,14 +537,14 @@
   .swatch.clear[aria-checked="true"] { box-shadow: inset 0 0 0 1px var(--icon); }
   .clear .icon { width: 18px; height: 18px; }
   .clear-tag { transform: translateX(16px) scaleX(-1); }
-  .slash-gap { stroke: var(--sheet); stroke-width: 4px; }
+  .slash-gap { stroke: var(--menu-bg); stroke-width: 4px; }
   .swatch-check path:first-child { stroke: black; stroke-width: 4px; }
   .swatch-check path:last-child { stroke: white; stroke-width: 2px; }
   .note {
     padding: 1px 10px 4px 34px;
     font-size: var(--text-caption);
     line-height: 1.35;
-    color: var(--text2);
+    color: var(--menu-text2);
   }
   .details {
     display: flex;
@@ -552,7 +553,7 @@
     margin: var(--space-1);
     padding: var(--space-3);
     border-radius: var(--radius-m);
-    color: var(--text2);
+    color: var(--menu-text2);
     font-size: var(--text-caption);
     line-height: 1.35;
     text-align: left;
@@ -585,7 +586,7 @@
     height: 26px;
     padding: 0 10px;
     border-radius: var(--radius-m);
-    color: var(--text);
+    color: var(--menu-fg);
     text-align: left;
     outline: none;
   }
@@ -605,7 +606,8 @@
   button:focus-visible,
   button.open,
   .row:hover > button:is([role="menuitem"], [role="menuitemradio"]) {
-    background: var(--side-sel);
+    background: var(--menu-selection);
+    color: var(--theme-menu-selection-fg, var(--menu-fg));
   }
   button.two {
     height: 38px;
@@ -617,7 +619,7 @@
   }
   .lines .detail {
     font-size: var(--text-caption);
-    color: var(--text2);
+    color: var(--menu-text2);
   }
   .lines .detail.warn {
     color: var(--orange);
@@ -631,7 +633,7 @@
     width: 12px;
     height: 12px;
     flex-shrink: 0;
-    color: var(--text2);
+    color: var(--menu-text2);
   }
   .submenu {
     min-width: 0;
@@ -653,7 +655,7 @@
     flex-grow: 0;
     margin-left: 18px;
     font-size: var(--text-small);
-    color: var(--text2);
+    color: var(--menu-text2);
   }
   .plain .hint {
     flex-grow: 0;
@@ -662,7 +664,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--text-small);
-    color: var(--text2);
+    color: var(--menu-text2);
   }
   /* A long hint, such as a path, gives way; the label stays whole. */
   .plain button > span:first-child:not(.lines) {
@@ -687,7 +689,7 @@
     justify-content: center;
     border-radius: var(--radius-pill);
     transform: translateY(-50%);
-    color: var(--text2);
+    color: var(--menu-text2);
     opacity: 0;
     transition: opacity 0.12s;
   }
