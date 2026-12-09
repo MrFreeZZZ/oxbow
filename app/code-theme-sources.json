@@ -468,30 +468,17 @@
     }
   },
   {
-    "id": "gruvbox",
+    "id": "quiet-light",
     "look": "light",
-    "label": "Gruvbox Light Medium",
-    "repository": "https://github.com/jdinhify/vscode-theme-gruvbox",
-    "commit": "5538f16b660b5ebf12450e5dfcf15e6f9f64960a",
-    "themePath": "src/main.ts",
-    "licensePath": "LICENSE",
-    "sourcePaths": [
-      "src/shared.ts",
-      "src/colors/base.ts",
-      "src/token-colors/base.ts",
-      "src/semantic-colors.ts",
-      "package.json"
-    ],
-    "generatedPath": "themes/gruvbox-light-medium.json",
-    "roleOverrides": {
-      "fn": "semanticTokenColors.function",
-      "num": "constant"
-    },
+    "label": "Quiet Light",
+    "repository": "https://github.com/microsoft/vscode",
+    "commit": "b26542a094470aaf60ce086474e7ff20588b3d0f",
+    "themePath": "extensions/theme-quietlight/themes/quietlight-color-theme.json",
+    "licensePath": "LICENSE.txt",
     "diffColors": {
-      "addWord": "#79740E30",
-      "delWord": "#9D000630",
-      "lineNumber": "#BDAE93"
-    }
+      "lineNumber": "#6D705B"
+    },
+    "note": "TextMate foreground and font styles use the Quiet Light theme. Diff fills and bracket colors use the VS Code light defaults."
   },
   {
     "id": "gruvbox",

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { LOOK_CACHE_KEY, LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "../src/lib/lookCache.ts";
+import { LOOK_CACHE_KEY, readLookCache, writeLookCache, type LookKey } from "../src/lib/lookCache.ts";
 
 class MemoryStorage {
   data = new Map<string, string>();
@@ -16,29 +16,29 @@ class MemoryStorage {
 const storage = new MemoryStorage();
 const acceptAll = (_key: LookKey, value: unknown) => value !== null;
 
-writeLookCache({
-  "oxbow.theme": "nightowl",
-  "oxbow.appearance": "light",
+const preferences: Record<string, unknown> = {
+  "oxbow.theme.dark": "nightowl/dark",
+  "oxbow.theme.detectSystem": false,
   "oxbow.text.fontSize": 16,
-  // Unknown key should not be persisted even if forced via cast.
-  ...({ "oxbow.unknown": "ignored" } as Record<string, unknown>),
-}, storage);
+  "oxbow.unknown": "ignored",
+};
+writeLookCache((key) => preferences[key], storage);
 
 const storedRaw = JSON.parse(storage.getItem(LOOK_CACHE_KEY)!);
 assert.equal("oxbow.unknown" in storedRaw, false);
 
 const roundTrip = readLookCache(acceptAll, storage);
 assert.deepEqual(roundTrip, {
-  "oxbow.theme": "nightowl",
-  "oxbow.appearance": "light",
+  "oxbow.theme.dark": "nightowl/dark",
+  "oxbow.theme.detectSystem": false,
   "oxbow.text.fontSize": 16,
 });
-writeLookCache(roundTrip, storage);
+writeLookCache((key) => roundTrip[key], storage);
 assert.equal(storage.writes, 1, "another window with the same snapshot needn't write it again");
 
 // Reject invalid entries selectively while keeping valid ones.
 storage.setItem(LOOK_CACHE_KEY, JSON.stringify({
-  "oxbow.theme": "estuary",
+  "oxbow.theme.light": "estuary/light",
   "oxbow.theme.variant": "dark",
   "oxbow.text.fontSize": "not-a-number",
   "oxbow.unknown": 123,
@@ -48,13 +48,18 @@ const filtered = readLookCache(
   (key, value) => key === "oxbow.text.fontSize" ? typeof value === "number" : typeof value === "string",
   storage,
 );
-assert.deepEqual(filtered, { "oxbow.theme": "estuary" });
+assert.deepEqual(filtered, { "oxbow.theme.light": "estuary/light" });
 assert.equal(Object.hasOwn(filtered, "__proto__"), false);
 
 storage.setItem(LOOK_CACHE_KEY, JSON.stringify({ "oxbow.appearance": "light", "oxbow.theme": "dracula", "oxbow.theme.variant": "dark", "oxbow.theme.textContrast": 200 }));
-const legacy = { "oxbow.appearance": "light", "oxbow.theme": "dracula" };
+const legacy: Partial<Record<LookKey, unknown>> = {
+  "oxbow.theme.detectSystem": false,
+  "oxbow.theme.manual": "dracula/light",
+  "oxbow.theme.light": "dracula/light",
+  "oxbow.theme.dark": "dracula/dark",
+};
 assert.deepEqual(readLookCache(acceptAll, storage), legacy);
-writeLookCache(legacy, storage);
+writeLookCache((key) => legacy[key], storage);
 assert.deepEqual(JSON.parse(storage.getItem(LOOK_CACHE_KEY)!), legacy);
 
 // Malformed and non-object payloads fail safely to {}.
@@ -70,5 +75,6 @@ const throwing = {
 };
 assert.deepEqual(readLookCache(acceptAll, throwing), {});
 assert.deepEqual(readLookCache(acceptAll, null), {});
-writeLookCache({ [LOOK_KEYS[0]]: "dark" }, throwing);
-writeLookCache({ [LOOK_KEYS[0]]: "dark" }, null);
+const disabled: Partial<Record<LookKey, unknown>> = { "oxbow.theme.detectSystem": false };
+writeLookCache((key) => disabled[key], throwing);
+writeLookCache((key) => disabled[key], null);

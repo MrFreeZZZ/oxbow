@@ -110,3 +110,24 @@ test("Settings reset waits for confirmation and offers the same reset again on f
   assert.equal(await retry!.local!.run(), "Code theme reset to defaults.");
   assert.deepEqual(order, ["before", keys, "before", keys]);
 });
+
+test("an open settings gear menu copies the current theme slot", () => {
+  const component = fs.readFileSync(new URL("../src/lib/SettingsWindow.svelte", import.meta.url), "utf8");
+  const source = component.slice(component.indexOf("  function menuEntries("), component.indexOf("  }", component.indexOf("return [...entries, ...more];")) + 3);
+  const helpers = moduleOf("settingsRows");
+  const copied: string[] = [];
+  let active: "oxbow.theme.light" | "oxbow.theme.dark" = "oxbow.theme.light";
+  const values = { "oxbow.theme.light": "ayu/light", "oxbow.theme.dark": "github/dark" };
+  const makeEntries = Function("prefs", "copy", "menuIcons", "openJson",
+    helpers + ts.transpile(source) + "; return menuEntries;",
+  )({ get: (key: keyof typeof values) => values[key] }, (_: string, value: string) => copied.push(value), {}, () => {});
+  const entries = makeEntries({
+    id: "theme",
+    label: "Theme",
+    setting: { kind: "pref", key: () => active, resetWithGroup: true },
+  });
+  active = "oxbow.theme.dark";
+  entries.find(({ label }: { label: string }) => label === "Copy Setting ID").run();
+  entries.find(({ label }: { label: string }) => label === "Copy Setting as JSON").run();
+  assert.deepEqual(copied, ["oxbow.theme.dark", '"oxbow.theme.dark": "github/dark"']);
+});

@@ -75,10 +75,12 @@ export async function exerciseRepositoryProjects(page, paths) {
   check(getComputedStyle(active().querySelector(".project-line")).backgroundColor === "rgb(49, 89, 170)", "Project line uses another color");
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: null });
 
+  await invoke("set_setting", { key: "oxbow.theme.detectSystem", value: false });
   for (const theme of ["light", "dark"]) {
     tab(paths.c).click();
     await page.until(() => selected(paths.c), "active project tab");
-    await invoke("set_setting", { key: "oxbow.appearance", value: theme });
+    await invoke("set_setting", { key: "oxbow.theme.manual", value: `vscode-2026/${theme}` });
+    await page.until(() => document.documentElement.dataset.theme === theme, `${theme} theme`);
     await page.paint();
     const project = label().getBoundingClientRect();
     const window = active().querySelector(".window");

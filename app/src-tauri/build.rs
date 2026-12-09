@@ -49,7 +49,6 @@ fn generate_code_theme_ids() {
         serde_json::from_slice(&std::fs::read(path).expect("read code theme sources"))
             .expect("parse code theme sources");
     let mut variants = BTreeSet::new();
-    let mut ids = BTreeSet::new();
     for source in &sources {
         let id = source["id"]
             .as_str()
@@ -60,7 +59,6 @@ fn generate_code_theme_ids() {
             .filter(|look| matches!(*look, "light" | "dark"))
             .expect("code theme look");
         assert!(variants.insert((id, look)), "duplicate code theme source {id}/{look}");
-        ids.insert(id);
     }
     for look in ["light", "dark"] {
         assert!(
@@ -68,11 +66,24 @@ fn generate_code_theme_ids() {
             "missing default code theme {default_id}/{look}"
         );
     }
-    let ids = ids.into_iter().collect::<Vec<_>>();
+    // Estuary Light is local and has no upstream source record.
+    variants.insert(("estuary", "light"));
+    let mut ids = variants
+        .into_iter()
+        .map(|(id, look)| format!("{id}/{look}"))
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    let default_light = format!("{default_id}/light");
+    let default_dark = format!("{default_id}/dark");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
     std::fs::write(
         out.join("code_theme_ids.rs"),
-        format!("const CODE_THEME_IDS: &[&str] = &{ids:?};\nconst DEFAULT_CODE_THEME_ID: &str = {default_id:?};\n"),
+        format!(
+            "const CODE_THEME_IDS: &[&str] = &{ids:?};\n\
+             const DEFAULT_CODE_THEME_ID: &str = {default_id:?};\n\
+             const DEFAULT_LIGHT_THEME: &str = {default_light:?};\n\
+             const DEFAULT_DARK_THEME: &str = {default_dark:?};\n"
+        ),
     )
     .expect("write code theme IDs");
 }

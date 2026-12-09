@@ -21,9 +21,13 @@ export function groupResetKeys(group: PrefGroup): GroupResetKeys {
 
 /** Where a row's or group's value lives, for its gear menu. */
 export type Setting =
-  | { kind: "pref"; key: PrefKey; resetWithGroup?: boolean }
+  | { kind: "pref"; key: PrefKey | (() => PrefKey); resetWithGroup?: boolean }
   | PrefGroup
   | { kind: "git"; scope: ConfigScope; keys: string[]; commands: () => string[]; reset: () => Promise<void> };
+
+export function prefKey(key: PrefKey | (() => PrefKey)): PrefKey {
+  return typeof key === "function" ? key() : key;
+}
 
 export type Control =
   | { type: "range"; min: number; max: number; step: number; get: () => number; set: (value: number) => void; commit?: () => void; suffix?: string }

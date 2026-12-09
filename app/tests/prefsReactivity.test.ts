@@ -11,15 +11,15 @@ import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES } from "../src/lib/notifications.ts";
 import { isNewer, SaveQueue } from "../src/lib/settingSaves.ts";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagLabelProblem, tabTagSettingProblem, type TabTagStyle } from "../src/lib/repositoryTabTags.ts";
-import { DEFAULT_CODE_THEME_ID, PAIRED_THEME_IDS, RETIRED_THEME_IDS, sortedCodeThemes, themeById, themeVariables } from "../src/lib/themes.ts";
+import { codeThemeSetting, defaultCodeTheme, resolveCodeTheme, sortedCodeThemes, themeVariables } from "../src/lib/themes.ts";
 import { LOOK_KEYS } from "../src/lib/lookCache.ts";
 import type { AllSettings } from "../src/lib/types.ts";
 
 const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
-const defaults = Function("DEFAULT_BRANCH_PALETTE", "BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "DEFAULT_CODE_THEME_ID",
+const defaults = Function("DEFAULT_BRANCH_PALETTE", "BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "defaultCodeTheme",
   ts.transpile(source.slice(source.indexOf("export const defaults"), source.indexOf("export type PrefKey")).replace("export const", "const")) + "return defaults;",
-)(DEFAULT_BRANCH_PALETTE, BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, DEFAULT_CODE_THEME_ID) as Record<string, unknown>;
+)(DEFAULT_BRANCH_PALETTE, BRANCH_PREFIXES, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, defaultCodeTheme) as Record<string, unknown>;
 const isDefault = Function("defaults", ts.transpile(source.slice(source.indexOf("function isDefault"), source.indexOf("/** Read inside an effect that loads diffs"))) + "return isDefault;")(defaults);
 const cls = source.slice(source.indexOf("const tabTagSaveKey"), source.indexOf("export const prefs"));
 const compiled = compileModule(ts.transpile(cls, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "prefs.svelte.js", generate: "client" }).js.code
@@ -28,24 +28,23 @@ let revision = 0;
 let stored: Record<string, unknown> = {};
 type SettingChange = { key: string; value: unknown; revision: number };
 type GroupReset = { keys: readonly string[]; revision: number };
-type BatchChange = { changes: Record<string, unknown>; revision: number };
-type SettingsEvent = SettingChange | GroupReset | BatchChange | AllSettings;
+type SettingsEvent = SettingChange | GroupReset | AllSettings;
 const listeners = new Map<string, ((event: { payload: SettingsEvent }) => void)[]>();
 const emit = (name: string, payload: SettingsEvent) => {
   for (const listener of listeners.get(name) ?? []) listener({ payload });
 };
 const changed = ({ payload }: { payload: SettingChange }) => emit("settings-changed", payload);
 let fail = false;
-let failTheme: string | null = null;
 let saving: Promise<void> | undefined;
 let resetRequests = 0;
 let resetReply: Promise<void> | undefined;
 let readReply: Promise<void> | undefined;
 let readProblem: string | null = null;
 let settingsReads = 0;
-const themeKey = "oxbow.theme";
-const appearanceKey = "oxbow.appearance";
-const themeBatches: BatchChange[] = [];
+const themeKey = "oxbow.theme.manual";
+const detectKey = "oxbow.theme.detectSystem";
+const lightKey = "oxbow.theme.light";
+const darkKey = "oxbow.theme.dark";
 const intensityWrites: unknown[] = [];
 const api = {
   allSettings: async () => {
@@ -60,16 +59,6 @@ const api = {
     if (key === "oxbow.background.intensity") intensityWrites.push(value);
     if (value === null) delete stored[key]; else stored[key] = value;
     return ++revision;
-  },
-  setCodeTheme: async (id: string, look: "light" | "dark") => {
-    await saving;
-    if (fail || failTheme === id) throw new Error("Disk full");
-    const changes = { [themeKey]: id === DEFAULT_CODE_THEME_ID ? null : id, [appearanceKey]: look };
-    if (changes[themeKey] === null) delete stored[themeKey]; else stored[themeKey] = id;
-    stored[appearanceKey] = look;
-    const batch = { changes, revision: ++revision };
-    themeBatches.push(batch);
-    return batch;
   },
   resetSettingsGroup: async (keys: readonly string[]) => {
     resetRequests++;
@@ -485,8 +474,6 @@ const { problemOf: realProblemOf, knownSetting } = Function(
   "defaults",
   "NOTIFICATION_POSITIONS",
   "NOTIFICATION_STYLES",
-  "RETIRED_THEME_IDS",
-  "PAIRED_THEME_IDS",
   "BRANCH_PALETTES",
   "TAB_TAG_COLOR_KEY",
   "TAB_TAG_STYLE_KEY",
@@ -501,8 +488,6 @@ const { problemOf: realProblemOf, knownSetting } = Function(
   defaults,
   NOTIFICATION_POSITIONS,
   NOTIFICATION_STYLES,
-  RETIRED_THEME_IDS,
-  PAIRED_THEME_IDS,
   BRANCH_PALETTES,
   TAB_TAG_COLOR_KEY,
   TAB_TAG_STYLE_KEY,
@@ -530,20 +515,12 @@ assert.match(realProblemOf("oxbow.diff.boldFileNames", "yes") ?? "", /Expected t
 
 const retiredVariant = "oxbow.theme.variant";
 assert.equal(Object.hasOwn(defaults, retiredVariant), false);
-for (const id of ["oxbow", "catppuccin", "dracula"]) {
-  assert.equal(realProblemOf(themeKey, id), null);
-  const oldSettings = check(JSON.stringify({ [themeKey]: id, [appearanceKey]: "dark" }), knownSetting, realProblemOf);
-  assert.deepEqual(oldSettings.problems, []);
-  assert.equal(themeById(id).id, DEFAULT_CODE_THEME_ID);
-}
-assert.equal(defaults[themeKey], DEFAULT_CODE_THEME_ID);
-assert.equal(defaults[appearanceKey], "system");
-assert.match(realProblemOf(themeKey, "typo") ?? "", /"github"/);
-assert.doesNotMatch(realProblemOf(themeKey, "typo") ?? "", /"dracula"|"monokai"/);
-const legacySettings = check(JSON.stringify({ [themeKey]: "dracula", [retiredVariant]: "dark", "oxbow.text.fontSize": 15 }),
-  knownSetting, realProblemOf);
-assert.deepEqual(legacySettings.problems, []);
-assert.equal(realProblemOf(retiredVariant, "from an older version"), null);
+assert.deepEqual(check(JSON.stringify({ "oxbow.theme": "dracula", "oxbow.appearance": "dark", [retiredVariant]: "dark" }),
+  knownSetting, realProblemOf).problems, []);
+assert.equal(defaults[themeKey], defaultCodeTheme("dark"));
+assert.equal(defaults[detectKey], true);
+assert.equal(realProblemOf(darkKey, "removed-theme"), null, "an older theme ID can remain on disk");
+assert.match(realProblemOf(lightKey, true) ?? "", /Expected a string/);
 
 const branchPalette = "oxbow.branchPalette";
 const PalettePrefs = prefsClass(realProblemOf);
@@ -560,112 +537,51 @@ assert.equal(palettePrefs.get(branchPalette), "winter");
 delete stored[branchPalette];
 
 const retiredContrast = "oxbow.theme.textContrast";
-const retiredContrastSettings = check(JSON.stringify({ [themeKey]: "ayu", [retiredContrast]: 175 }), knownSetting, realProblemOf);
+const retiredContrastSettings = check(JSON.stringify({ "oxbow.theme": "ayu", [retiredContrast]: 175 }), knownSetting, realProblemOf);
 assert.deepEqual(retiredContrastSettings.problems, []);
 assert.equal(Object.hasOwn(defaults, retiredContrast), false);
+const themeGroup = [detectKey, themeKey, lightKey, darkKey, retiredContrast, retiredVariant];
 stored[retiredContrast] = 175;
 await prefs.reload();
 assert.equal(prefs.hasStored(retiredContrast), true);
-await prefs.resetGroup([themeKey, retiredContrast, retiredVariant]);
+await prefs.resetGroup(themeGroup);
 assert.equal(Object.hasOwn(stored, retiredContrast), false);
 
-// Settings takes the response directly. Main and the second window take the same batch later.
 const [settingsWindow, mainWindow, secondWindow] = Array.from({ length: 3 }, () => new PalettePrefs());
 const windows = [settingsWindow, mainWindow, secondWindow];
-await Promise.all(windows.map((window) => window.reload()));
+const saved = (key: string) => changed({ payload: { key, value: stored[key] ?? null, revision } });
+await Promise.all(windows.map(window => window.reload()));
+await settingsWindow.set(lightKey, "github/dark");
+const earlier = revision;
+saved(lightKey);
 fail = true;
-assert.equal(await settingsWindow.set(appearanceKey, "dark"), false);
-assert.equal(settingsWindow.failure.key, appearanceKey);
-fail = false;
-const lookOf = (window: typeof prefs) => [window.get(themeKey), window.get(appearanceKey)];
-const seen = windows.map(() => [] as unknown[][]);
-const stopWatching = runtime.effect_root(() => {
-  windows.forEach((window, index) => runtime.user_effect(() => { seen[index].push(lookOf(window)); }));
-});
-runtime.flush();
-assert.equal(await settingsWindow.setCodeTheme("github", "light"), true);
-assert.equal(settingsWindow.failure, null);
-runtime.flush();
-assert.deepEqual(lookOf(settingsWindow), ["github", "light"]);
-assert.deepEqual(lookOf(mainWindow), [DEFAULT_CODE_THEME_ID, "system"]);
-emit("settings-batch-changed", themeBatches[0]);
-runtime.flush();
-for (const observed of seen) assert.deepEqual(observed, [[DEFAULT_CODE_THEME_ID, "system"], ["github", "light"]]);
-
-fail = true;
-assert.equal(await settingsWindow.setCodeTheme("nightowl", "dark"), false);
-runtime.flush();
-assert.equal(themeBatches.length, 1);
-assert.match(settingsWindow.failure.error, /Disk full/);
-for (const observed of seen) assert.equal(observed.length, 2);
+assert.equal(await settingsWindow.set(darkKey, "ayu/light"), false);
+assert.equal(settingsWindow.get(darkKey), defaultCodeTheme("dark"));
+assert.equal(settingsWindow.failure.key, darkKey);
 fail = false;
 assert.equal(await settingsWindow.retry(), true);
-emit("settings-batch-changed", themeBatches[1]);
-emit("settings-batch-changed", themeBatches[0]);
-runtime.flush();
-for (const observed of seen) assert.deepEqual(observed.at(-1), ["nightowl", "dark"]);
-assert.equal(settingsWindow.failure, null);
-stopWatching();
-
-const themeGate = Promise.withResolvers<void>();
-saving = themeGate.promise;
-const earlierLook = settingsWindow.set(appearanceKey, "dark");
-const picks = [settingsWindow.setCodeTheme("github", "light"), settingsWindow.setCodeTheme("noctis", "dark")];
-const separateLook = settingsWindow.set(appearanceKey, "light");
-await drain();
-assert.equal(settingsWindow.saving, true);
-assert.deepEqual(lookOf(mainWindow), ["nightowl", "dark"]);
-assert.equal(themeBatches.length, 2);
-themeGate.resolve();
-assert.deepEqual(await Promise.all([earlierLook, ...picks, separateLook]), [true, true, true, true]);
-saving = undefined;
-assert.deepEqual(themeBatches.slice(2).map(({ changes }) => changes), [
-  { [themeKey]: "noctis", [appearanceKey]: "dark" },
-]);
-assert.deepEqual(lookOf(settingsWindow), ["noctis", "light"]);
-changed({ payload: { key: appearanceKey, value: "light", revision } });
-emit("settings-batch-changed", themeBatches[2]);
-for (const window of windows) assert.deepEqual(lookOf(window), ["noctis", "light"]);
+saved(darkKey);
+changed({ payload: { key: darkKey, value: "github/dark", revision: earlier } });
+await settingsWindow.set(themeKey, "noctis/dark");
+saved(themeKey);
+for (const window of windows) {
+  assert.deepEqual([window.get(lightKey), window.get(darkKey), window.get(themeKey), window.get(detectKey)],
+    ["github/dark", "ayu/light", "noctis/dark", true]);
+}
 
 const resetGate = Promise.withResolvers<void>();
 saving = resetGate.promise;
-const pickBeforeReset = settingsWindow.setCodeTheme("github", "dark");
+const pickBeforeReset = settingsWindow.set(darkKey, "github/dark");
 await drain();
-const resetTheme = settingsWindow.resetGroup([themeKey, retiredContrast, retiredVariant]);
-await drain();
+const resetTheme = settingsWindow.resetGroup(themeGroup);
 resetGate.resolve();
 assert.deepEqual(await Promise.all([pickBeforeReset, resetTheme]), [true, true]);
 saving = undefined;
-// This batch can arrive after reset. Only its Appearance change still applies.
-emit("settings-batch-changed", themeBatches[3]);
-for (const window of windows) {
-  assert.deepEqual(lookOf(window), [DEFAULT_CODE_THEME_ID, "dark"]);
-}
-assert.equal(Object.hasOwn(stored, themeKey), false);
-assert.equal(Object.hasOwn(stored, retiredContrast), false);
-assert.equal(stored[appearanceKey], "dark");
+changed({ payload: { key: darkKey, value: "github/dark", revision: revision - 1 } });
+for (const window of windows) assert.equal(window.get(darkKey), defaultCodeTheme("dark"));
+for (const key of themeGroup) assert.equal(Object.hasOwn(stored, key), false);
 
-const callsBeforeReset = themeBatches.length;
-const queued = settingsWindow.setCodeTheme("noctis", "light");
-const resetQueued = settingsWindow.resetGroup([themeKey, retiredContrast, retiredVariant]);
-assert.deepEqual(await Promise.all([queued, resetQueued]), [true, true]);
-assert.equal(themeBatches.length, callsBeforeReset);
-assert.deepEqual(lookOf(settingsWindow), [DEFAULT_CODE_THEME_ID, "dark"]);
-
-// A one-key action separates choices. If the second choice fails, the first theme survives.
-const callsBeforeBarrier = themeBatches.length;
-const firstPair = settingsWindow.setCodeTheme("nightowl", "dark");
-const appearanceBetween = settingsWindow.set(appearanceKey, "light");
-const failedPair = settingsWindow.setCodeTheme("github", "dark");
-await firstPair;
-await appearanceBetween;
-fail = true;
-assert.equal(await failedPair, false);
-fail = false;
-assert.equal(themeBatches.length, callsBeforeBarrier + 1);
-assert.deepEqual(lookOf(settingsWindow), ["nightowl", "light"]);
-
-// An acknowledged pair and its duplicate event never revalidate unrelated cached preferences.
+// A theme update and its duplicate event never revalidate unrelated cached preferences.
 const commandsKey = "oxbow.commands";
 stored[commandsKey] = [{ name: "Example" }];
 let commandValidations = 0;
@@ -678,12 +594,12 @@ await drain();
 const stopCounting = runtime.effect_root(() => runtime.user_effect(() => { countingWindow.get(commandsKey); }));
 runtime.flush();
 assert.equal(commandValidations, 1);
-const pair = { changes: { [themeKey]: "github", [appearanceKey]: "dark" }, revision: ++revision };
-Object.assign(stored, pair.changes);
-emit("settings-batch-changed", pair);
-emit("settings-batch-changed", pair);
+const selection = { key: darkKey, value: "github/dark", revision: ++revision };
+stored[darkKey] = selection.value;
+changed({ payload: selection });
+changed({ payload: selection });
 runtime.flush();
-assert.deepEqual(lookOf(countingWindow), ["github", "dark"]);
+assert.equal(countingWindow.get(darkKey), "github/dark");
 assert.equal(commandValidations, 1);
 stored[commandsKey] = structuredClone(stored[commandsKey]);
 await countingWindow.reload();
@@ -697,26 +613,27 @@ const loadGate = Promise.withResolvers<void>();
 readReply = loadGate.promise;
 const oldLoad = countingWindow.reload();
 readReply = undefined;
-stored[appearanceKey] = "light";
-changed({ payload: { key: appearanceKey, value: "light", revision: ++revision } });
+stored[detectKey] = false;
+changed({ payload: { key: detectKey, value: false, revision: ++revision } });
 loadGate.resolve();
 await oldLoad;
-assert.deepEqual(lookOf(countingWindow), ["github", "light"]);
+assert.equal(countingWindow.get(darkKey), "github/dark");
+assert.equal(countingWindow.get(detectKey), false);
 assert.equal(countingWindow.hasStored(commandsKey), false);
 
-// A batch from a repaired file restores settings that were lost when loading broken JSON.
+// A settings change from a repaired file restores settings that were lost when loading broken JSON.
 readProblem = "Invalid settings JSON";
 await Promise.all([settingsWindow.reload(), mainWindow.reload()]);
 assert.equal(mainWindow.unreadable, readProblem);
 readProblem = null;
 const fontSizeKey = "oxbow.text.fontSize";
-Object.assign(stored, { [themeKey]: "nightowl", [appearanceKey]: "dark", [fontSizeKey]: 17 });
-assert.equal(await settingsWindow.setCodeTheme("nightowl", "dark"), true);
-emit("settings-batch-changed", themeBatches.at(-1)!);
+Object.assign(stored, { [themeKey]: "nightowl/dark", [detectKey]: false, [fontSizeKey]: 17 });
+assert.equal(await settingsWindow.set(themeKey, "nightowl/dark"), true);
+saved(themeKey);
 await drain();
 for (const window of [settingsWindow, mainWindow]) {
   assert.equal(window.unreadable, null);
-  assert.deepEqual(lookOf(window), ["nightowl", "dark"]);
+  assert.equal(window.get(themeKey), "nightowl/dark");
   assert.equal(window.get(fontSizeKey), 17);
 }
 
@@ -727,12 +644,12 @@ readProblem = "Invalid settings JSON";
 const lateError = mainWindow.reload();
 readReply = undefined;
 readProblem = null;
-assert.equal(await settingsWindow.setCodeTheme("github", "light"), true);
-emit("settings-batch-changed", themeBatches.at(-1)!);
+assert.equal(await settingsWindow.set(themeKey, "github/light"), true);
+saved(themeKey);
 errorGate.resolve();
 await lateError;
 assert.equal(mainWindow.unreadable, null);
-assert.deepEqual(lookOf(mainWindow), ["github", "light"]);
+assert.equal(mainWindow.get(themeKey), "github/light");
 assert.equal(mainWindow.get(fontSizeKey), 17);
 
 // Recovery also works when an ordinary setting is saved first, with or without a later theme choice.
@@ -750,39 +667,6 @@ for (const window of [settingsWindow, mainWindow]) {
 }
 
 
-assert.equal(typeof settingsWindow.stepCodeTheme, "function", "a closed Theme field can apply a neighboring palette");
-await settingsWindow.set(appearanceKey, "system");
-const beforeSteps = themeBatches.length;
-const stepGate = Promise.withResolvers<void>();
-saving = stepGate.promise;
-const firstStep = settingsWindow.stepCodeTheme("github", "light", 1);
-await drain();
-const nextStep = settingsWindow.stepCodeTheme("github", "light", 1);
-assert.deepEqual(lookOf(settingsWindow), ["github", "system"]);
-stepGate.resolve();
-await Promise.all([firstStep, nextStep]);
-saving = undefined;
-assert.deepEqual(themeBatches.slice(beforeSteps).map(({ changes }) => changes), [
-  { [themeKey]: "gruvbox", [appearanceKey]: "light" },
-  { [themeKey]: null, [appearanceKey]: "light" },
-]);
-assert.deepEqual(lookOf(settingsWindow), [DEFAULT_CODE_THEME_ID, "light"]);
-
-const beforeBounds = themeBatches.length;
-assert.equal(settingsWindow.stepCodeTheme("unknown", "light", 1), undefined);
-await settingsWindow.stepCodeTheme("atom-one", "dark", -1);
-await settingsWindow.stepCodeTheme("winter-is-coming", "light", 1);
-assert.equal(themeBatches.length, beforeBounds);
-
-fail = true;
-assert.equal(await settingsWindow.stepCodeTheme(DEFAULT_CODE_THEME_ID, "light", -1), false);
-assert.deepEqual(lookOf(settingsWindow), [DEFAULT_CODE_THEME_ID, "light"]);
-fail = false;
-assert.equal(await settingsWindow.stepCodeTheme(DEFAULT_CODE_THEME_ID, "light", -1), true);
-assert.deepEqual(lookOf(settingsWindow), ["gruvbox", "light"]);
-assert.equal(await settingsWindow.stepCodeTheme("ayu", "dark", 1), true);
-assert.deepEqual(lookOf(settingsWindow), [DEFAULT_CODE_THEME_ID, "dark"]);
-
 // Non-UI keys keep presence and Restore defaults semantics without full PrefSlots.
 stored = { [retiredVariant]: null };
 const legacyWindow = new PalettePrefs();
@@ -792,7 +676,7 @@ assert.equal(legacyWindow.customized, false);
 stored = { [retiredVariant]: "dark" };
 await legacyWindow.reload();
 assert.equal(legacyWindow.customized, true);
-await legacyWindow.resetGroup([themeKey, retiredContrast, retiredVariant]);
+await legacyWindow.resetGroup(themeGroup);
 assert.equal(legacyWindow.customized, false);
 assert.equal(legacyWindow.hasStored(retiredVariant), false);
 
@@ -800,15 +684,21 @@ const lookSource = source.slice(source.indexOf("let cachedLook"), source.indexOf
 const compiledLook = compileModule(ts.transpile(lookSource.replace(/^export /gm, ""),
   { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "look.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
-stored = { [themeKey]: "github" };
+stored = { [lightKey]: "github/light", [darkKey]: "github/dark", [themeKey]: "github/light" };
 const lookGate = Promise.withResolvers<void>();
 readReply = lookGate.promise;
 const lookWindow = new PalettePrefs();
 const lookReload = lookWindow.reload();
 readReply = undefined;
-let changeSystem!: (event: { matches: boolean }) => void;
+let systemChanged!: (event: { matches: boolean }) => void;
+const systemMatch = { matches: true, addEventListener: (_: string, callback: typeof systemChanged) => { systemChanged = callback; } };
+const changeSystem = (event: { matches: boolean }) => {
+  systemMatch.matches = event.matches;
+  systemChanged(event);
+};
 let paletteCalculations = 0;
 let branchCalculations = 0;
+let cacheWrites = 0;
 const styles = new Map<string, string>();
 const mutations: string[] = [];
 const root = { dataset: {} as Record<string, string>, style: {
@@ -818,21 +708,21 @@ const root = { dataset: {} as Record<string, string>, style: {
 } };
 const frames = new Map<number, () => void>();
 let nextFrame = 0;
-const view = Function("$", "prefs", "defaults", "document", "matchMedia", "themeById", "themeVariables", "branchBackdrop",
+const view = Function("$", "prefs", "defaults", "document", "matchMedia", "resolveCodeTheme", "codeThemeSetting", "sortedCodeThemes", "themeVariables", "branchBackdrop",
   "branchPaletteById", "branchVariables", "fontStack", "LOOK_KEYS", "readLookCache", "writeLookCache", "problemOf", "untrack", "SvelteSet",
   "requestAnimationFrame", "cancelAnimationFrame",
-  `${compiledLook}; return { effectiveLook, effectiveCodeTheme, followLook, windowPhoto, watchCodeTheme };`)(
-  runtime, lookWindow, defaults, { documentElement: root }, () => ({ matches: true, addEventListener: (_: string, callback: typeof changeSystem) => { changeSystem = callback; } }),
-  themeById, (...args: Parameters<typeof themeVariables>) => { paletteCalculations++; return themeVariables(...args); },
+  `${compiledLook}; return { effectiveLook, effectiveCodeTheme, followLook, windowPhoto, watchCodeTheme, activeCodeThemeSetting, stepCodeTheme };`)(
+  runtime, lookWindow, defaults, { documentElement: root }, () => systemMatch,
+  resolveCodeTheme, codeThemeSetting, sortedCodeThemes, (...args: Parameters<typeof themeVariables>) => { paletteCalculations++; return themeVariables(...args); },
   branchBackdrop, branchPaletteById, (...args: Parameters<typeof branchVariables>) => { branchCalculations++; return branchVariables(...args); },
   (value: string) => value, LOOK_KEYS,
-  () => ({ [themeKey]: "github" }), () => {}, realProblemOf, runtime.untrack, SvelteSet,
+  () => ({ ...stored }), () => { cacheWrites++; }, realProblemOf, runtime.untrack, SvelteSet,
   (callback: () => void) => { frames.set(++nextFrame, callback); return nextFrame; }, (id: number) => frames.delete(id),
 );
 assert.equal(view.effectiveLook(), "dark", "System can resolve before followLook initializes the page");
 view.followLook(true);
 assert.equal(root.dataset.theme, "dark");
-assert.equal(view.effectiveCodeTheme(), themeById("github"));
+assert.equal(view.effectiveCodeTheme(), resolveCodeTheme("github/dark", "dark"));
 runtime.flush();
 const startupWrites = mutations.length;
 assert.equal(new Set(mutations).size, startupWrites, "initial effects do not rewrite the cached frame");
@@ -847,7 +737,7 @@ changeSystem({ matches: false });
 runtime.flush();
 assert.equal(root.dataset.theme, "light");
 const lightWrites = mutations.length;
-await lookWindow.set(appearanceKey, "light");
+await lookWindow.set(detectKey, false);
 runtime.flush();
 assert.equal(root.dataset.theme, "light");
 assert.equal(mutations.length, lightWrites);
@@ -860,7 +750,7 @@ assert.deepEqual([paletteCalculations, branchCalculations], [2, 2]);
 
 const originalGraph = styles.get("--graph-bg");
 assert.equal(originalGraph, styles.get("--theme-sidebar"));
-await lookWindow.set(themeKey, "gruvbox");
+await lookWindow.set(themeKey, "quiet-light/light");
 runtime.flush();
 const themedGraph = styles.get("--graph-bg");
 assert.notEqual(themedGraph, originalGraph);
@@ -890,13 +780,13 @@ assert.equal(branchCalculations, beforeFrames + 2);
 view.windowPhoto.opacity = 0.25;
 runtime.flush();
 assert.equal(frames.size, 1);
-await lookWindow.set(themeKey, "winter-is-coming");
+await lookWindow.set(themeKey, "winter-is-coming/light");
 runtime.flush();
 assert.equal(frames.size, 0, "a theme switch cancels the queued intensity update");
 assert.equal(branchCalculations, beforeFrames + 3);
 assert.equal(styles.get("--graph-bg"), styles.get("--theme-sidebar"));
 
-await lookWindow.set(appearanceKey, "dark");
+await lookWindow.set(themeKey, "github/dark");
 runtime.flush();
 assert.equal(frames.size, 0);
 assert.equal(branchCalculations, beforeFrames + 4, "Appearance updates the graph in the same frame");
@@ -918,63 +808,89 @@ runtime.flush();
 assert.equal(styles.has("--graph-bg"), false, "windows without a graph apply no branch variables");
 assert.equal(branchCalculations, beforeFrames + 6);
 
-const newerLook = Promise.withResolvers<void>();
-saving = newerLook.promise;
-failTheme = "github";
-const obsolete = settingsWindow.setCodeTheme("github", "dark");
-await drain();
-const current = settingsWindow.setCodeTheme("nightowl", "light");
-newerLook.resolve();
-assert.deepEqual(await Promise.all([obsolete, current]), [true, true]);
-saving = undefined;
-failTheme = null;
-assert.deepEqual(lookOf(settingsWindow), ["nightowl", "light"]);
-assert.equal(settingsWindow.failure, null);
+// The theme's own appearance does not choose which preference is edited.
+await lookWindow.set(detectKey, true);
+await lookWindow.set(lightKey, "github/dark");
+assert.equal(view.activeCodeThemeSetting(), lightKey);
+assert.equal(view.effectiveLook(), "dark");
+changeSystem({ matches: true });
+assert.equal(view.activeCodeThemeSetting(), darkKey);
+await lookWindow.set(darkKey, "github/light");
+assert.equal(view.effectiveLook(), "light");
+systemMatch.matches = false;
+assert.equal(view.activeCodeThemeSetting(), lightKey, "gear actions use the actual OS slot before its media event");
+view.stepCodeTheme(1);
+await lookWindow.settleWrites();
+assert.equal(lookWindow.get(lightKey), "gruvbox/dark", "choose the neighbor from the actual OS slot before its media event");
+assert.equal(lookWindow.get(darkKey), "github/light");
+await lookWindow.set(lightKey, "github/dark");
+changeSystem({ matches: true });
 
-// A separate appearance write keeps the theme choice, including its failure and retry.
-const themeFailure = Promise.withResolvers<void>();
-saving = themeFailure.promise;
-failTheme = "github";
-const failedTheme = settingsWindow.setCodeTheme("github", "light");
+const stepGate = Promise.withResolvers<void>();
+saving = stepGate.promise;
+runtime.flush();
+const cacheBeforeSteps = cacheWrites;
+view.stepCodeTheme(1);
 await drain();
-const changedAppearance = settingsWindow.set(appearanceKey, "dark");
-themeFailure.resolve();
-assert.deepEqual(await Promise.all([failedTheme, changedAppearance]), [false, true]);
+view.stepCodeTheme(1);
+runtime.flush();
+assert.equal(cacheWrites, cacheBeforeSteps, "preview steps do not touch the startup cache");
+stepGate.resolve();
+await lookWindow.settleWrites();
 saving = undefined;
-failTheme = null;
-assert.equal(settingsWindow.failure.key, themeKey);
-assert.deepEqual(lookOf(settingsWindow), ["nightowl", "dark"]);
-assert.equal(await settingsWindow.retry(), true);
-assert.deepEqual(lookOf(settingsWindow), ["github", "dark"]);
-assert.equal(settingsWindow.failure, null);
-
-// System still makes a pending pair's failure obsolete.
-const systemFailure = Promise.withResolvers<void>();
-saving = systemFailure.promise;
-failTheme = "nightowl";
-const rejectedPair = settingsWindow.setCodeTheme("nightowl", "light");
+assert.equal(lookWindow.get(darkKey), "nightowl/light");
+assert.equal(lookWindow.get(lightKey), "github/dark");
+const detectionGate = Promise.withResolvers<void>();
+saving = detectionGate.promise;
+const disableDetection = lookWindow.set(detectKey, false);
 await drain();
-const system = settingsWindow.set(appearanceKey, "system");
-systemFailure.resolve();
-assert.deepEqual(await Promise.all([rejectedPair, system]), [true, true]);
+assert.equal(view.activeCodeThemeSetting(), darkKey, "wait for native mode before changing the destination of Theme");
+view.stepCodeTheme(1);
+assert.equal(lookWindow.get(darkKey), "nightowl/light", "ignore arrows while switching native mode");
+detectionGate.resolve();
+await disableDetection;
 saving = undefined;
-failTheme = null;
-assert.deepEqual(lookOf(settingsWindow), ["github", "system"]);
-assert.equal(settingsWindow.failure, null);
+assert.equal(view.activeCodeThemeSetting(), themeKey);
+assert.equal(view.effectiveCodeTheme().id, "github/dark");
+changeSystem({ matches: false });
+assert.equal(view.effectiveCodeTheme().id, "github/dark");
+await lookWindow.set(detectKey, true);
+assert.equal(view.effectiveCodeTheme().id, "github/dark");
+changeSystem({ matches: true });
+assert.equal(view.effectiveCodeTheme().id, "nightowl/light");
+await lookWindow.set(darkKey, "github/dark");
 
-// An appearance barrier must not hide a genuine newer theme choice from the previous request.
-const secondThemeGate = Promise.withResolvers<void>();
-saving = secondThemeGate.promise;
-failTheme = "noctis";
-const firstTheme = settingsWindow.setCodeTheme("noctis", "light");
-const interleavedMode = settingsWindow.set(appearanceKey, "dark");
-const newerTheme = settingsWindow.setCodeTheme("nightowl", "dark");
-secondThemeGate.resolve();
-assert.deepEqual(await Promise.all([firstTheme, interleavedMode, newerTheme]), [true, true, true]);
+await lookWindow.set(darkKey, "winter-is-coming/light");
+view.stepCodeTheme(1);
+await lookWindow.settleWrites();
+assert.equal(lookWindow.get(darkKey), "atom-one/dark", "Down crosses from the last light theme to the first dark theme");
+view.stepCodeTheme(-1);
+await lookWindow.settleWrites();
+assert.equal(lookWindow.get(darkKey), "winter-is-coming/light", "Up crosses back to the last light theme");
+for (const [id, direction] of [["atom-one/light", -1], ["winter-is-coming/dark", 1]] as const) {
+  await lookWindow.set(darkKey, id);
+  const lastRevision = revision;
+  view.stepCodeTheme(direction);
+  await lookWindow.settleWrites();
+  assert.equal(lookWindow.get(darkKey), id);
+  assert.equal(revision, lastRevision, "the ends of the full menu do not wrap or write settings");
+}
+await lookWindow.set(darkKey, "github/dark");
+
+runtime.flush();
+const cacheBeforeError = cacheWrites;
+const failureGate = Promise.withResolvers<void>();
+saving = failureGate.promise;
+fail = true;
+const rejectedLook = lookWindow.set(darkKey, "ayu/dark");
+runtime.flush();
+assert.equal(cacheWrites, cacheBeforeError, "a pending write does not touch the startup cache");
+failureGate.resolve();
+assert.equal(await rejectedLook, false);
 saving = undefined;
-failTheme = null;
-assert.deepEqual(lookOf(settingsWindow), ["nightowl", "dark"]);
-assert.equal(settingsWindow.failure, null);
+fail = false;
+runtime.flush();
+assert.equal(cacheWrites, cacheBeforeError, "a rejected write does not touch the startup cache");
 
 const sliderRevision = ++revision;
 stored[intensityKey] = 60;
@@ -987,7 +903,7 @@ assert.equal(other.get(intensityKey), 60);
 const activeEditor = runtime.state(true);
 const hiddenEditor = runtime.state(false);
 const themeEvents: [string, string | undefined][] = [];
-const startTheme = `${view.effectiveCodeTheme().id}/${view.effectiveLook()}`;
+const startTheme = view.effectiveCodeTheme().id;
 const stopActiveEditor = view.watchCodeTheme(() => runtime.get(activeEditor), startTheme, (theme: string | undefined) => {
   themeEvents.push(["active", theme]);
 });
@@ -996,7 +912,7 @@ const stopHiddenEditor = view.watchCodeTheme(() => runtime.get(hiddenEditor), un
 });
 runtime.flush();
 assert.deepEqual(themeEvents, []);
-await lookWindow.set(themeKey, "ayu");
+await lookWindow.set(darkKey, "ayu/dark");
 runtime.flush();
 assert.deepEqual(themeEvents, [["active", "ayu/dark"]]);
 runtime.set(activeEditor, false);

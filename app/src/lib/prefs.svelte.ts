@@ -7,7 +7,7 @@ import { commandsProblem, type UserCommand } from "./userCommands";
 import { listen } from "@tauri-apps/api/event";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { api, type SettingsBatchChanged } from "./api";
+import { api } from "./api";
 import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchBackdrop, branchPaletteById, branchVariables } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
 import {
@@ -16,14 +16,13 @@ import {
 } from "./repositoryTabTags";
 import { isNewer, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { DEFAULT_CODE_THEME_ID, PAIRED_THEME_IDS, RETIRED_THEME_IDS, sortedCodeThemes, themeById, themeVariables } from "./themes";
+import { codeThemeSetting, defaultCodeTheme, resolveCodeTheme, sortedCodeThemes, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
 import type { AllSettings } from "./types";
 
 export const defaults = {
   "oxbow.commands": [] as UserCommand[],
-  "oxbow.appearance": "system" as "system" | "light" | "dark",
   "oxbow.notifications.position": "bottomCenter" as NotificationPosition,
   "oxbow.notifications.style": "softGraphite" as NotificationStyle,
   "oxbow.background.source": "none" as "none" | "spring" | "summer" | "autumn" | "winter" | "custom",
@@ -118,7 +117,10 @@ export const defaults = {
   "oxbow.openIn.terminal": "",
   /** The Client ID of a GitHub OAuth app for signing in with the browser; empty: Oxbow's own. */
   "oxbow.github.clientId": "",
-  "oxbow.theme": DEFAULT_CODE_THEME_ID,
+  "oxbow.theme.detectSystem": true,
+  "oxbow.theme.manual": defaultCodeTheme("dark"),
+  "oxbow.theme.light": defaultCodeTheme("light"),
+  "oxbow.theme.dark": defaultCodeTheme("dark"),
   /** Colors of branches everywhere: graph, sidebar, capsules, stacks. */
   "oxbow.branchPalette": DEFAULT_BRANCH_PALETTE.id,
   /** New branch names: spaces become dashes and what git refuses goes, as they are typed. */
@@ -152,7 +154,6 @@ export type GroupResetKeys = readonly [PrefKey, ...string[]];
 type Rule = { oneOf?: readonly string[]; min?: number; max?: number; whole?: boolean };
 
 export const rules: Partial<Record<PrefKey, Rule>> = {
-  "oxbow.appearance": { oneOf: ["system", "light", "dark"] },
   "oxbow.notifications.position": { oneOf: NOTIFICATION_POSITIONS.map((item) => item.value) },
   "oxbow.notifications.style": { oneOf: NOTIFICATION_STYLES.map((item) => item.value) },
   "oxbow.background.source": { oneOf: ["none", "spring", "summer", "autumn", "winter", "custom"] },
@@ -175,7 +176,6 @@ export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.console.lineHeight": { min: 1, max: 3 },
   "oxbow.fetch.interval": { min: 1, max: 1440, whole: true },
   "oxbow.commit.subjectGuide": { min: 0, max: 500, whole: true },
-  "oxbow.theme": { oneOf: PAIRED_THEME_IDS },
   "oxbow.branchPalette": { oneOf: BRANCH_PALETTES.map((palette) => palette.id) },
   "oxbow.branch.uncommitted": { oneOf: ["bring", "stash"] },
 };
@@ -186,7 +186,8 @@ export const internal: Record<string, "number" | "boolean"> = { "oxbow.history.d
 const named = (type: string) => (type === "null" ? "null" : type === "boolean" ? "true or false" : `${/^[aeiou]/.test(type) ? "an" : "a"} ${type}`);
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(", ");
 
-const retiredSetting = (key: string) => key === "oxbow.diff.panes" || key === "oxbow.theme.variant" || key === "oxbow.theme.textContrast";
+const retiredSetting = (key: string) => key === "oxbow.diff.panes" || key === "oxbow.appearance"
+  || key === "oxbow.theme" || key === "oxbow.theme.variant" || key === "oxbow.theme.textContrast";
 
 /** Whether settings.json may hold the key. */
 export const knownSetting = (key: string) => key in defaults || key in internal || retiredSetting(key);
@@ -199,7 +200,6 @@ export function problemOf(key: string, value: unknown): string | null {
   if (!expected) return `Oxbow has no setting “${key}”`;
   const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
   if (actual !== expected) return `Expected ${named(expected)}, not ${named(actual)}`;
-  if (key === "oxbow.theme" && (RETIRED_THEME_IDS as readonly unknown[]).includes(value)) return null;
   if (key === "oxbow.commands") return commandsProblem(value as unknown[]);
   if (key === "oxbow.secrets.patterns") return patternsProblem(value as unknown[]);
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
@@ -230,8 +230,6 @@ export interface SaveFailure {
 }
 
 const tabTagSaveKey = (key: TabTagKey, entry: string) => JSON.stringify([key, entry]);
-const themeKey = "oxbow.theme";
-const appearanceKey = "oxbow.appearance";
 
 function sameJsonValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -247,24 +245,21 @@ class PrefSlot {
   stored = $state.raw<unknown>(undefined);
   unsaved = $state.raw<unknown>(undefined);
   latest = $derived(this.unsaved === undefined ? this.stored : this.unsaved);
-  // Publish these settings only once the backend can serve the new diff or tab mode.
-  #visible = $derived.by(() => this.key === "oxbow.diff.ignoreWhitespace" || this.key === "oxbow.windows.repositoryTabs"
+  // Publish these settings once the backend can serve the new diff or apply the new window mode.
+  #visible = $derived.by(() => this.key === "oxbow.diff.ignoreWhitespace"
+    || this.key === "oxbow.windows.repositoryTabs" || this.key === "oxbow.theme.detectSystem"
     ? this.stored : this.latest);
-  value = $derived.by(() => {
-    const value = this.#visible;
+  value = $derived(this.#valueOrDefault(this.#visible));
+
+  get committed() { return this.#valueOrDefault(this.stored); }
+
+  #valueOrDefault(value: unknown) {
     return value !== undefined && value !== null && !problemOf(this.key, value)
       ? value : defaults[this.key as PrefKey];
-  });
+  }
 
   constructor(readonly key: string) {}
 }
-
-type CodeThemeSelection = {
-  themeId: string;
-  appearance: "light" | "dark";
-  replaced: boolean;
-  keepAppearance: boolean;
-};
 
 class Prefs {
   #slots = new Map(Object.keys(defaults).map((key) => [key, new PrefSlot(key)] as const));
@@ -282,9 +277,6 @@ class Prefs {
   #loadedAt = -1;
   #saves = new SaveQueue();
   #batchSaves = $state(0);
-  #queuedCodeTheme?: CodeThemeSelection;
-  /** A separate Light or Dark choice replaces the mode, while the theme selection still matters. */
-  #themeSelection?: CodeThemeSelection;
   /** True once settings.json has been read. */
   loaded = $state(false);
   /** Why settings.json can't be read, so the defaults are in use; null when it can. */
@@ -299,9 +291,6 @@ class Prefs {
       }),
       listen<{ keys: string[]; revision: number }>("settings-group-reset", ({ payload: { keys, revision } }) => {
         this.#takeReset(keys, revision);
-      }),
-      listen<SettingsBatchChanged>("settings-batch-changed", ({ payload: { revision, changes } }) => {
-        this.#take(revision, changes);
       }),
       listen<AllSettings>("settings-replaced", ({ payload }) => this.#applySnapshot(payload)),
     ]).then(() => this.reload());
@@ -382,6 +371,10 @@ class Prefs {
 
   get<K extends PrefKey>(key: K): PrefValue<K> {
     return this.#slots.get(key)!.value as PrefValue<K>;
+  }
+
+  committedLook(key: LookKey): unknown {
+    return this.#slots.get(key)!.committed;
   }
 
   repositoryTabTag(canonicalPath: string): RepositoryTabTagId | null {
@@ -487,45 +480,6 @@ class Prefs {
     return this.#set("oxbow.background.source", "custom", image);
   }
 
-  /** Show the pair once both values are on disk. */
-  setCodeTheme(themeId: string, appearance: "light" | "dark"): Promise<boolean> {
-    if (this.#queuedCodeTheme) this.#queuedCodeTheme.replaced = true;
-    const queued: CodeThemeSelection = { themeId, appearance, replaced: false, keepAppearance: false };
-    this.#queuedCodeTheme = this.#themeSelection = queued;
-    this.#batchSaves++;
-    return this.#saves.after([themeKey, appearanceKey], async () => {
-      try {
-        if (queued.replaced) return true;
-        const { revision, changes } = await api.setCodeTheme(themeId, appearance);
-        this.#take(revision, changes);
-        if (this.failure?.key === themeKey || this.failure?.key === appearanceKey) this.failure = null;
-        return true;
-      } catch (err) {
-        if (this.#themeSelection !== queued) return true;
-        this.failure = {
-          key: themeKey,
-          error: String(err),
-          retry: () => queued.keepAppearance ? this.set(themeKey, themeId) : this.setCodeTheme(themeId, appearance),
-        };
-        return false;
-      } finally {
-        if (this.#queuedCodeTheme === queued) this.#queuedCodeTheme = undefined;
-        this.#batchSaves--;
-      }
-    });
-  }
-
-  /** Count each keypress even while the preceding selection is still being saved. */
-  stepCodeTheme(themeId: string, appearance: "light" | "dark", direction: -1 | 1) {
-    const pending = this.#queuedCodeTheme;
-    const look = pending?.appearance ?? appearance;
-    const themes = sortedCodeThemes[look];
-    const current = themes.findIndex((theme) => theme.id === (pending?.themeId ?? themeId));
-    if (current < 0) return;
-    const next = themes[current + direction];
-    if (next) return this.setCodeTheme(next.id, look);
-  }
-
   /** Save a setting for a step that reports its own result: rejects with why it wasn't saved,
    *  without a note in `failure`. */
   async save<K extends PrefKey>(key: K, value: PrefValue<K>): Promise<void> {
@@ -556,11 +510,6 @@ class Prefs {
       if (this.failure?.key === keys[0]) this.failure = null;
       return;
     }
-    if (keys.includes(themeKey) || keys.includes(appearanceKey)) {
-      if (this.#queuedCodeTheme) this.#queuedCodeTheme.replaced = true;
-      this.#queuedCodeTheme = undefined;
-      this.#themeSelection = undefined;
-    }
     const lanes: readonly string[] = keys.includes(TAB_TAG_STYLE_KEY)
       ? [...keys, ...REPOSITORY_TAB_TAGS.map(({ id }) => tabTagSaveKey(TAB_TAG_STYLE_KEY, id))]
       : keys;
@@ -582,12 +531,6 @@ class Prefs {
 
   /** null once saved; why not, when it failed and no newer save of the key replaced it; "" when one did. */
   #save(key: PrefKey, value: unknown, after?: Promise<boolean>): Promise<string | null> {
-    // Keep a full pair on either side of an operation that replaces only part of it.
-    if (key === themeKey || key === appearanceKey) {
-      this.#queuedCodeTheme = undefined;
-      if (key === themeKey || value === "system") this.#themeSelection = undefined;
-      else if (this.#themeSelection) this.#themeSelection.keepAppearance = true;
-    }
     const slot = this.#slots.get(key)!;
     const stored = isDefault(key, value) ? null : value;
     if (!after) this.#putUnsaved(slot, stored);
@@ -653,15 +596,46 @@ const lookPreferences = Object.fromEntries(LOOK_KEYS.map((key) => [key, lookPref
 const lookPref = <K extends LookKey>(key: K) => lookPreferences[key]();
 const systemAppearance = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 let systemDark = $state(systemAppearance?.matches ?? false);
-const resolvedLook = $derived.by(() => {
-  const appearance = lookPref("oxbow.appearance");
-  return appearance === "system" ? (systemDark ? "dark" : "light") : appearance;
-});
-const resolvedCodeTheme = $derived(themeById(lookPref("oxbow.theme")));
+const systemLook = () => systemDark ? "dark" : "light";
+const selectedThemeKey = $derived(codeThemeSetting(lookPref("oxbow.theme.detectSystem"), systemLook()));
+export function activeCodeThemeSetting() {
+  const key = selectedThemeKey;
+  if (key === "oxbow.theme.manual" || !systemAppearance) return key;
+  return codeThemeSetting(true, systemAppearance.matches ? "dark" : "light");
+}
 
-export const effectiveLook = () => resolvedLook;
+const resolvedCodeTheme = $derived.by(() => {
+  const key = selectedThemeKey;
+  const id = lookPref(key);
+  // A removed manual theme falls back to its own light or dark appearance.
+  const manualLook = id.endsWith("/light") ? "light" : "dark";
+  const fallback = key === "oxbow.theme.manual" ? manualLook : systemLook();
+  return resolveCodeTheme(id, fallback);
+});
+
+export const effectiveLook = () => resolvedCodeTheme.look;
 export const effectiveCodeTheme = () => resolvedCodeTheme;
-export const diffSyntaxTheme = () => `${resolvedCodeTheme.id}/${resolvedLook}`;
+export const diffSyntaxTheme = () => resolvedCodeTheme.id;
+
+function codeThemeSettingForEdit() {
+  if (prefs.pending("oxbow.theme.detectSystem")) return;
+  // The media query can already have its new value before WebKit delivers the change event.
+  if (systemAppearance) systemDark = systemAppearance.matches;
+  return selectedThemeKey;
+}
+
+export function selectCodeTheme(id: string) {
+  const key = codeThemeSettingForEdit();
+  if (key) void prefs.set(key, id);
+}
+
+export function stepCodeTheme(direction: -1 | 1) {
+  const key = codeThemeSettingForEdit();
+  if (!key) return;
+  const themes = sortedCodeThemes();
+  const next = themes[themes.indexOf(resolvedCodeTheme) + direction];
+  if (next) void prefs.set(key, next.id);
+}
 
 type CodeThemeObserver = { active: () => boolean; theme: string | undefined; update: (theme: string | undefined) => void };
 const codeThemeObservers = new SvelteSet<CodeThemeObserver>();
@@ -706,7 +680,7 @@ export function followLook(graph = false) {
   const applyVariables = (variables: Readonly<Record<string, string | null>>) => {
     for (const name in variables) setStyle(name, variables[name] ?? "");
   };
-  const codeTokens = $derived(themeVariables(effectiveCodeTheme(), effectiveLook()));
+  const codeTokens = $derived(themeVariables(effectiveCodeTheme()));
   const branchInput = $derived.by(() => {
     const look = effectiveLook();
     const backdrop = branchBackdrop[look];
@@ -765,9 +739,7 @@ export function followLook(graph = false) {
       if (!prefs.loaded) return;
       cachedLook = null;
       if (prefs.unreadable) return;
-      const values: Partial<Record<LookKey, unknown>> = {};
-      for (const key of LOOK_KEYS) values[key] = prefs.get(key);
-      writeLookCache(values);
+      writeLookCache((key) => prefs.committedLook(key));
     });
   });
 }

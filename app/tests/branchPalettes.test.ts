@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { BRANCH_PALETTES, branchBackdrop, branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
-import { THEME_PAIRS, themeVariables } from "../src/lib/themes.ts";
+import { CODE_THEMES, themeVariables } from "../src/lib/themes.ts";
 
 const luminance = (hex: string) => [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
   .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
@@ -83,8 +83,8 @@ test("the themed graph keeps markers and tinted branch labels readable on the si
   for (const look of ["light", "dark"] as const) {
     const dark = look === "dark";
     const { detached, labelTint, selectionTint } = branchBackdrop[look];
-    for (const theme of THEME_PAIRS) {
-      const background = themeVariables(theme, look)["--theme-sidebar"];
+    for (const theme of CODE_THEMES.filter(theme => theme.look === look)) {
+      const background = themeVariables(theme)["--theme-sidebar"];
       const selected = mix(background, dark ? "#ffffff" : "#000000", selectionTint);
       for (const palette of BRANCH_PALETTES) {
         const colors = branchVariables(palette, look, detached, undefined, background);

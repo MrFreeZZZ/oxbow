@@ -158,13 +158,12 @@ pub async fn open_console(
 }
 
 async fn show_console(app: &AppHandle) -> CommandResult<()> {
+    #[cfg(not(target_os = "macos"))]
     let theme = if app.get_webview_window("console").is_none() {
         let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::preferences::appearance(&crate::preferences::read_settings(&app))
-        })
-        .await
-        .map_err(|err| err.to_string())?
+        tauri::async_runtime::spawn_blocking(move || crate::preferences::new_window_appearance(&app))
+            .await
+            .map_err(|err| err.to_string())?
     } else {
         None
     };
@@ -175,8 +174,9 @@ async fn show_console(app: &AppHandle) -> CommandResult<()> {
     let builder = WebviewWindowBuilder::new(app, "console", WebviewUrl::App("index.html#console".into()))
         .title("Console")
         .inner_size(1000.0, 760.0)
-        .min_inner_size(640.0, 400.0)
-        .theme(theme);
+        .min_inner_size(640.0, 400.0);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.theme(theme);
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)

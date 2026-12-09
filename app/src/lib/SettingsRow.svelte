@@ -372,6 +372,7 @@
     appearance: none;
     height: 26px;
     padding: 0 26px 0 11px;
+    border: 1px solid currentColor;
     border-radius: var(--radius-m);
     background: var(--field);
     color: var(--text);

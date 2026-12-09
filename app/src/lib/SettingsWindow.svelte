@@ -30,7 +30,7 @@
   import SettingGear from "./SettingGear.svelte";
   import SettingsRow from "./SettingsRow.svelte";
   import { confirmSettingReset } from "./settingsReset";
-  import { groupResetKeys, text, type Group, type PrefGroup, type Row, type Section } from "./settingsRows";
+  import { groupResetKeys, prefKey, text, type Group, type PrefGroup, type Row, type Section } from "./settingsRows";
   import { diffSection, generalSection, integrationsSection, themeSection } from "./settingsSections";
   import ShortcutSearch from "./ShortcutSearch.svelte";
   import { shortcutEdit } from "./shortcutEdit.svelte";
@@ -177,20 +177,20 @@
     const entries: MenuEntry[] = [];
     const setting = row.setting;
     if (setting?.kind === "pref" || setting?.kind === "prefGroup") {
-      const keys: readonly PrefKey[] = setting.kind === "pref" ? [setting.key] : setting.keys;
+      const keys = (): readonly PrefKey[] => setting.kind === "pref" ? [prefKey(setting.key)] : setting.keys;
       if (setting.kind === "prefGroup" || !setting.resetWithGroup) {
-        const storedKeys = setting.kind === "prefGroup" ? groupResetKeys(setting) : keys;
+        const storedKeys = setting.kind === "prefGroup" ? groupResetKeys(setting) : keys();
         entries.push({
           kind: "item",
           label: "Reset Setting",
           icon: menuIcons.reset,
           off: !storedKeys.some((key) => prefs.hasStored(key)),
-          run: () => setting.kind === "pref" ? prefs.reset(setting.key) : resetGroupSetting(setting, text(row.label)),
+          run: () => setting.kind === "pref" ? prefs.reset(prefKey(setting.key)) : resetGroupSetting(setting, text(row.label)),
         }, { kind: "sep" });
       }
       entries.push(
-        { kind: "item", label: "Copy Setting ID", icon: menuIcons.copy, run: () => copy(row.id, keys.join("\n")) },
-        { kind: "item", label: "Copy Setting as JSON", icon: menuIcons.copy, run: () => copy(row.id, keys.map((key) => `"${key}": ${JSON.stringify(prefs.get(key))}`).join(",\n")) },
+        { kind: "item", label: "Copy Setting ID", icon: menuIcons.copy, run: () => copy(row.id, keys().join("\n")) },
+        { kind: "item", label: "Copy Setting as JSON", icon: menuIcons.copy, run: () => copy(row.id, keys().map((key) => `"${key}": ${JSON.stringify(prefs.get(key))}`).join(",\n")) },
         { kind: "item", label: "Edit in settings.json", icon: menuIcons.edit, run: openJson },
       );
     } else if (setting?.kind === "git") {
@@ -279,7 +279,7 @@
   function prefLabel(key: PrefKey): string | null {
     for (const section of sections)
       for (const group of section.groups()) {
-        for (const row of group.rows) if (row.setting?.kind === "pref" && row.setting.key === key) return text(row.label);
+        for (const row of group.rows) if (row.setting?.kind === "pref" && prefKey(row.setting.key) === key) return text(row.label);
         if (group.title && group.setting?.keys.includes(key)) return group.title;
       }
     return null;

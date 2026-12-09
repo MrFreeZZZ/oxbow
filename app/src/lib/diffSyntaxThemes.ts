@@ -31,7 +31,7 @@ const importedSyntaxThemes = new Set([
   "atom-one/dark",
   "noctis/light",
   "noctis/dark",
-  "gruvbox/light",
+  "quiet-light/light",
   "gruvbox/dark",
 ]);
 

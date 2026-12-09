@@ -1,69 +1,51 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import fs from "node:fs";
-import { blendHex, codeThemeEntries, DEFAULT_CODE_THEME_ID, paletteOf, PAIRED_THEME_IDS, THEME_PAIRS, themeById, themeVariables } from "../src/lib/themes.ts";
+import { blendHex, codeThemeEntries, codeThemeSetting, CODE_THEMES, defaultCodeTheme, resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
-for (const id of ["oxbow", "catppuccin", "missing-theme"]) {
-  const resolved = themeById(id);
-  assert.equal(resolved.lightName, "Light 2026");
-  assert.equal(resolved.darkName, "Dark 2026");
+for (const look of ["light", "dark"] as const) {
+  const resolved = resolveCodeTheme("missing-theme", look);
+  assert.equal(resolved.id, defaultCodeTheme(look));
+  assert.equal(resolved.name, look === "light" ? "Light 2026" : "Dark 2026");
 }
 
-const expectedPairs = [
-  [DEFAULT_CODE_THEME_ID, "Light 2026", "Dark 2026"],
-  ["estuary", "Estuary Light", "Estuary Dark"],
-  ["github", "GitHub Light Default", "GitHub Dark Default"],
-  ["material", "Material Theme Lighter 34.4.0", "Material Theme 34.4.0"],
-  ["ayu", "Ayu Light", "Ayu Dark"],
-  ["winter-is-coming", "Winter is Coming (Light)", "Winter is Coming (Dark Blue)"],
-  ["nightowl", "Light Owl", "Night Owl"],
-  ["tokyo", "Tokyo Night Light", "Tokyo Night"],
-  ["atom-one", "Atom One Light", "Atom One Dark"],
-  ["noctis", "Noctis Lux", "Noctis"],
-  ["gruvbox", "Gruvbox Light Medium", "Gruvbox Dark Medium"],
-];
-assert.deepEqual(THEME_PAIRS.map(({ id, lightName, darkName }) => [id, lightName, darkName]), expectedPairs);
-assert.deepEqual(PAIRED_THEME_IDS, THEME_PAIRS.map(({ id }) => id));
-for (const id of ["dracula", "missing-theme"]) assert.equal(themeById(id).id, DEFAULT_CODE_THEME_ID);
 for (const [id, look, selected] of [
-  ["github", "light", "GitHub Light Default"], ["github", "dark", "GitHub Dark Default"],
-  ["dracula", "dark", "Dark 2026"], ["missing-theme", "light", "Light 2026"],
+  ["github/light", "light", "GitHub Light Default"],
+  ["github/dark", "dark", "GitHub Dark Default"],
+  ["dracula", "dark", "Dark 2026"],
+  ["missing-theme", "light", "Light 2026"],
 ] as const) {
-  const picks: [string, string][] = [];
-  const entries = codeThemeEntries(themeById(id), look, (id, look) => picks.push([id, look]));
+  const sorted = ["light", "dark"].flatMap(mode => CODE_THEMES.filter(theme => theme.look === mode)
+    .sort((a, b) => a.name.localeCompare(b.name, "en")));
+  const picks: string[] = [];
+  const entries = codeThemeEntries(resolveCodeTheme(id, look), (id) => picks.push(id));
   assert.deepEqual(entries.filter((entry) => entry.kind === "header").map(({ label }) => label), ["Light themes", "Dark themes"]);
   const items = entries.filter((entry) => entry.kind === "item");
-  const sortedPairs = [1, 2].map(column => expectedPairs.toSorted((a, b) => a[column].localeCompare(b[column], "en")));
-  assert.deepEqual(items.map(({ label }) => label), sortedPairs.flatMap((pairs, index) => pairs.map(pair => pair[index + 1])));
+  assert.deepEqual(items.map(({ label }) => label), sorted.map(({ name }) => name));
   assert.deepEqual(items.filter(({ checked }) => checked).map(({ label }) => label), [selected]);
   assert.deepEqual(picks, []);
   items.forEach((item) => item.run());
-  assert.deepEqual(picks, sortedPairs.flatMap((pairs, index) => pairs.map(([id]) => [id, index === 0 ? "light" : "dark"])));
+  assert.deepEqual(picks, sorted.map(({ id }) => id));
 }
 
 const expectedSources = new Map<string, string>();
-for (const pair of THEME_PAIRS) {
-  assert.notDeepEqual(pair.light, pair.dark, pair.id);
-  for (const look of ["light", "dark"] as const) {
-    const palette = paletteOf(pair, look);
-    assert.equal(palette, pair[look]);
-    for (const key of ["bg", "fg", "kw", "str", "type", "fn", "num", "com", "add", "del"] as const) {
-      assert.match(palette[key], HEX, `${pair.id} ${look} ${key}`);
-    }
-    assert.equal(themeById(pair.id), pair);
-    const vars = themeVariables(pair, look);
-    assert.equal(themeVariables(pair, look), vars, `stable palette for ${pair.id} ${look}`);
-    assert.equal(vars["--palette-com"], palette.com);
-    assert.equal(vars["--palette-dim"], palette.com);
-    for (const key of ["--theme-com", "--code-dim", "--code-contrast"]) assert.ok(!(key in vars), key);
-    for (const key of ["--add", "--del", "--add-word", "--del-word", "--fold-bg", "--theme-window", "--theme-sidebar", "--theme-raised"]) {
-      assert.match(vars[key], HEX, `${pair.id} ${look} ${key}`);
-    }
-    if (!(pair.id === "estuary" && look === "light")) {
-      expectedSources.set(`${pair.id}/${look}`, look === "light" ? pair.lightName : pair.darkName);
-    }
+for (const theme of CODE_THEMES) {
+  const { id, look, name, palette } = theme;
+  for (const key of ["bg", "fg", "kw", "str", "type", "fn", "num", "com", "add", "del"] as const) {
+    assert.match(palette[key], HEX, `${id} ${key}`);
   }
+  assert.equal(resolveCodeTheme(id, look), theme);
+  const vars = themeVariables(theme);
+  assert.equal(themeVariables(theme), vars, `stable palette for ${id}`);
+  assert.equal(vars["--palette-com"], palette.com);
+  assert.equal(vars["--palette-dim"], palette.com);
+  for (const key of ["--theme-com", "--code-dim", "--code-contrast"]) assert.ok(!(key in vars), key);
+  for (const key of ["--add", "--del", "--add-word", "--del-word", "--fold-bg", "--theme-window", "--theme-sidebar", "--theme-raised"]) {
+    assert.match(vars[key], HEX, `${id} ${key}`);
+  }
+  if (id !== "estuary/light") expectedSources.set(id, name);
 }
 
 const sources = JSON.parse(fs.readFileSync(new URL("../code-theme-sources.json", import.meta.url), "utf8"));
@@ -81,7 +63,7 @@ for (const { id, look, label, repository, commit, themePath, licensePath } of so
   assert.equal(label, expectedSources.get(key), key);
   assert.ok(expectedSources.delete(key), `unexpected or duplicate source ${key}`);
   const syntax = JSON.parse(fs.readFileSync(new URL(`../src/lib/diffSyntaxThemes/${id}-${look}.json`, import.meta.url), "utf8"));
-  const rendered = themeVariables(themeById(id), look as "light" | "dark");
+  const rendered = themeVariables(resolveCodeTheme(key, look as "light" | "dark"));
   assert.equal(rendered["--theme-fg"], syntax.fg, key);
   assert.equal(rendered["--code-bg"], syntax.bg, key);
   assert.match(repository, /^https:\/\/github\.com\//);
@@ -100,10 +82,10 @@ assert.equal(blendHex("#FBFBFB", "#08916A", 0.13), "#dbede8");
 assert.equal(blendHex("#dbede8", "#08916A", 0.30), "#9cd1c2");
 assert.equal(blendHex("#FBFBFB", "#403F53", 0.08), "#ececee");
 
-const estuary = themeById("estuary");
 for (const look of ["light", "dark"] as const) {
-  const palette = paletteOf(estuary, look);
-  const vars = themeVariables(estuary, look);
+  const theme = resolveCodeTheme(`estuary/${look}`, look);
+  const { palette } = theme;
+  const vars = themeVariables(theme);
   assert.equal(vars["--add"], palette.diff!.addLine);
   assert.equal(vars["--add-word"], palette.diff!.addWord);
   assert.equal(vars["--del"], palette.diff!.delLine);
@@ -111,20 +93,17 @@ for (const look of ["light", "dark"] as const) {
   assert.equal(vars["--fold-bg"], palette.diff!.hunk);
 }
 
-const github = themeById("github");
-const light = themeVariables(github, "light");
-const dark = themeVariables(github, "dark");
-assert.equal(light["--theme-fg"], github.light.fg);
+const github = resolveCodeTheme("github/light", "light");
+assert.equal(themeVariables(github)["--theme-fg"], github.palette.fg);
 
-const defaultTheme = themeById(DEFAULT_CODE_THEME_ID);
 for (const [look, window, sidebar, raised, editor] of [
   ["light", "#FDFDFF", "#FAFAFD", "#FFFFFF", "#FFFFFF"],
   ["dark", "#171819", "#191A1B", "#202122", "#121314"],
 ] as const) {
-  const variables = themeVariables(defaultTheme, look);
+  const variables = themeVariables(resolveCodeTheme(defaultCodeTheme(look), look));
   assert.deepEqual([variables["--theme-window"], variables["--theme-sidebar"], variables["--theme-raised"], variables["--code-bg"]],
     [window, sidebar, raised, editor]);
-  assert.notEqual(themeVariables(github, look)["--theme-sidebar"], variables["--theme-sidebar"]);
+  assert.notEqual(themeVariables(resolveCodeTheme(`github/${look}`, look))["--theme-sidebar"], variables["--theme-sidebar"]);
 }
 
 const css = fs.readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
@@ -146,3 +125,26 @@ for (const name of ["--add", "--add-word", "--del", "--del-word"]) {
     assert.match(value, HEX, `app.css ${name}=${value} must be opaque hex`);
   }
 }
+
+test("uses the OS preference slot independently of the theme's own appearance", () => {
+  assert.equal(codeThemeSetting(true, "dark"), "oxbow.theme.dark");
+  assert.equal(codeThemeSetting(false, "dark"), "oxbow.theme.manual");
+  assert.equal(resolveCodeTheme("ayu/light", "dark").name, "Ayu Light");
+  assert.equal(resolveCodeTheme("missing/light", "dark").name, "Dark 2026");
+  assert.equal(resolveCodeTheme("missing/dark", "light").name, "Light 2026");
+});
+
+test("Quiet Light replaces only Gruvbox Light Medium", () => {
+  const quietLight = resolveCodeTheme("quiet-light/light", "light");
+  assert.equal(quietLight.name, "Quiet Light");
+  assert.equal(quietLight.palette.bg, "#F5F5F5");
+  assert.equal(themeVariables(quietLight)["--diff-number"], "#6D705B");
+  assert.equal(resolveCodeTheme("gruvbox/light", "light").name, "Light 2026");
+  assert.equal(resolveCodeTheme("gruvbox/dark", "dark").name, "Gruvbox Dark Medium");
+});
+
+test("importing palettes does not initialize the menu's collator", async (t) => {
+  const calls = t.mock.method(Intl, "Collator");
+  await import(new URL("../src/lib/themes.ts?startup", import.meta.url).href);
+  assert.equal(calls.mock.callCount(), 0);
+});

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { DEFAULT_CODE_THEME_ID, themeById, themeVariables } from "../src/lib/themes.ts";
+import { defaultCodeTheme, resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
 import { themedSyntaxStyle } from "../src/lib/browseCodeSyntax.ts";
 import syntaxColors from "../src/lib/diffSyntaxColors.json" with { type: "json" };
 import { themeInk } from "../src/lib/syntaxPaint.ts";
 
 test("Ayu Light uses its original syntax and gutter colors in diff", () => {
-  const appearance = themeVariables(themeById("ayu"), "light");
+  const appearance = themeVariables(resolveCodeTheme("ayu/light", "light"));
   const style = (color: string) => (syntaxColors.indexOf(color) + 1) * themedSyntaxStyle;
   assert.equal(themeInk(style("#FA8532")), "#FA8532");
   assert.equal(themeInk(style("#86B300")), "#86B300");
@@ -17,18 +17,18 @@ test("Ayu Light uses its original syntax and gutter colors in diff", () => {
 });
 
 test("text diff keeps the four VS Code layers and independent theme overrides", () => {
-  const light = themeVariables(themeById(DEFAULT_CODE_THEME_ID), "light");
+  const light = themeVariables(resolveCodeTheme(defaultCodeTheme("light"), "light"));
   assert.deepEqual(
     [light["--diff-add"], light["--diff-del"], light["--diff-add-word"], light["--diff-del-word"]],
     ["rgba(155, 185, 85, 0.2)", "rgba(255, 0, 0, 0.2)", "rgba(88, 124, 12, 0.15)", "rgba(173, 7, 7, 0.15)"],
   );
-  const atom = themeVariables(themeById("atom-one"), "dark");
+  const atom = themeVariables(resolveCodeTheme("atom-one/dark", "dark"));
   assert.deepEqual(
     [atom["--diff-add"], atom["--diff-del"], atom["--diff-add-word"], atom["--diff-del-word"]],
     ["rgba(155, 185, 85, 0.2)", "rgba(255, 0, 0, 0.2)", "rgba(0, 128, 155, 0.2)", "rgba(255, 0, 0, 0.2)"],
   );
   assert.equal(atom["--diff-number"], "#636D83");
-  assert.equal(themeVariables(themeById("winter-is-coming"), "dark")["--diff-number"], "#219FD5");
+  assert.equal(themeVariables(resolveCodeTheme("winter-is-coming/dark", "dark"))["--diff-number"], "#219FD5");
 });
 
 test("font flags leave the palette color index intact", () => {

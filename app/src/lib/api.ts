@@ -115,11 +115,6 @@ export const stopped = (err: unknown) => String(err) === "stopped";
 
 export type RepoSessionId = number;
 
-export interface SettingsBatchChanged {
-  revision: number;
-  changes: Record<string, unknown>;
-}
-
 export interface CloneMatch {
   path: string;
   name: string;
@@ -399,8 +394,6 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   consoleClear: (targets: Pick<ConsoleRepo, "path" | "log">[]) => invoke<void>("console_clear", { targets }),
   /** Resolves to the number of the change, as `settings-changed` sends it. */
   setSetting: (key: string, value: unknown) => invoke<number>("set_setting", { key, value }),
-  setCodeTheme: (themeId: string, appearance: "light" | "dark") =>
-    invoke<SettingsBatchChanged>("set_code_theme", { themeId, appearance }),
   resetSettingsGroup: (keys: readonly string[]) => invoke<number>("reset_settings_group", { keys }),
   editTabTag: (setting: "styles" | "assignments", entry: string, value: string | TabTagStyle | null) =>
     invoke<{ key: string; value: unknown; revision: number }>("edit_tab_tag", { setting, entry, value }),

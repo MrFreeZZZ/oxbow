@@ -17,6 +17,6 @@
   "atom-one/dark": {"addWord":"#00809B33","lineNumber":"#636D83"},
   "noctis/light": {"addWord":"#14B83230","delWord":"#BB1F0522","lineNumber":"#A0ABAC"},
   "noctis/dark": {"addWord":"#16B67327","delWord":"#E6653341","lineNumber":"#4E6B6E"},
-  "gruvbox/light": {"addWord":"#79740E30","delWord":"#9D000630","lineNumber":"#BDAE93"},
+  "quiet-light/light": {"lineNumber":"#6D705B"},
   "gruvbox/dark": {"addWord":"#B8BB2630","delWord":"#FB493430","lineNumber":"#665C54"}
 }

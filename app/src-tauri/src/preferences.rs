@@ -11,37 +11,80 @@ use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow
 
 use crate::session::{RepoRequest, Session};
 use crate::turns::{DEFAULT_FETCH_INTERVAL, MAX_FETCH_INTERVAL};
+use crate::updates::Channel;
 use crate::{CommandResult, open_in, settings, tab_settings};
 
-const THEME_KEY: &str = "oxbow.theme";
-const APPEARANCE_KEY: &str = "oxbow.appearance";
+const DETECT_SYSTEM: &str = "oxbow.theme.detectSystem";
+const MANUAL_THEME: &str = "oxbow.theme.manual";
+const LIGHT_THEME: &str = "oxbow.theme.light";
+const DARK_THEME: &str = "oxbow.theme.dark";
+const LOOK_KEYS: [&str; 4] = [DETECT_SYSTEM, MANUAL_THEME, LIGHT_THEME, DARK_THEME];
+
+include!(concat!(env!("OUT_DIR"), "/code_theme_ids.rs"));
 
 /// The last look shared with the windows, which can differ from an external edit on disk.
 #[derive(Default)]
 pub(crate) struct SettingsVersion {
     revision: u64,
-    theme: Option<String>,
+    look: [Option<Value>; LOOK_KEYS.len()],
     appearance: Option<Theme>,
-    refresh_look: bool,
-    refresh_appearance: bool,
+    problem: Option<String>,
 }
 
 impl SettingsVersion {
-    fn record(&mut self, key: &str, value: &Value) {
-        match key {
-            THEME_KEY if self.theme.as_deref() != value.as_str() => {
-                self.theme = value.as_str().map(str::to_owned);
+    /// True if the windows need values besides the keys covered by the current change.
+    fn update_look(&mut self, values: &settings::Settings, includes: impl Fn(&str) -> bool) -> bool {
+        let mut replace = false;
+        for (slot, key) in self.look.iter_mut().zip(LOOK_KEYS) {
+            let value = values.get(key);
+            if slot.as_ref() != value {
+                *slot = value.cloned();
+                replace |= !includes(key);
             }
-            APPEARANCE_KEY => self.appearance = parse_appearance(Some(value)),
-            _ => {}
         }
+        replace
     }
 }
 
 pub(crate) fn initialize_look(session: &Session, settings: &settings::Settings) {
     let mut live = session.settings.lock().expect("session lock");
-    live.record(THEME_KEY, settings.get(THEME_KEY).unwrap_or(&Value::Null));
+    live.update_look(settings, |_| true);
     live.appearance = appearance(settings);
+}
+
+fn migrate_theme_settings(mut values: settings::Settings) -> settings::Settings {
+    let old_pair = values.remove("oxbow.theme");
+    let old_mode = values.remove("oxbow.appearance");
+    if old_pair.is_none() && old_mode.is_none() {
+        return values;
+    }
+    let pair = old_pair
+        .as_ref()
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_CODE_THEME_ID);
+    let preferred = |look| {
+        (pair != DEFAULT_CODE_THEME_ID)
+            .then(|| format!("{pair}/{look}"))
+            .filter(|id| CODE_THEME_IDS.binary_search(&id.as_str()).is_ok())
+    };
+    let light = preferred("light");
+    let dark = preferred("dark");
+    if let Some(look @ ("light" | "dark")) = old_mode.as_ref().and_then(Value::as_str) {
+        values.entry(DETECT_SYSTEM).or_insert(Value::Bool(false));
+        if look == "light" {
+            values
+                .entry(MANUAL_THEME)
+                .or_insert_with(|| Value::String(light.clone().unwrap_or_else(|| DEFAULT_LIGHT_THEME.into())));
+        } else if let Some(id) = &dark {
+            values.entry(MANUAL_THEME).or_insert_with(|| Value::String(id.clone()));
+        }
+    }
+    for (key, id) in [(LIGHT_THEME, light), (DARK_THEME, dark)] {
+        if let Some(id) = id {
+            values.entry(key).or_insert(Value::String(id));
+        }
+    }
+    values
 }
 
 /// User settings live in `settings.json` in the app's config folder, as flat `oxbow.*` keys,
@@ -57,6 +100,7 @@ fn settings_file(app: &AppHandle) -> CommandResult<PathBuf> {
 pub(crate) fn read_settings(app: &AppHandle) -> serde_json::Map<String, serde_json::Value> {
     settings_file(app)
         .and_then(|file| settings::read(&file))
+        .map(migrate_theme_settings)
         .unwrap_or_default()
 }
 
@@ -79,32 +123,47 @@ pub(crate) struct AllSettings {
 #[tauri::command]
 pub(crate) async fn all_settings(app: AppHandle, session: State<'_, Session>) -> CommandResult<AllSettings> {
     let _writes = session.settings_writes.lock().await;
-    let loaded = tokio::task::spawn_blocking(move || settings_file(&app).and_then(|file| settings::read(&file)))
+    let file = settings_file(&app);
+    let loaded = tokio::task::spawn_blocking(move || file.and_then(|file| settings::read(&file)))
         .await
         .map_err(|err| err.to_string())?;
-    Ok(settings_snapshot(&session, loaded))
+    Ok(refresh_settings(&app, &session, loaded))
 }
 
-fn settings_snapshot(session: &Session, loaded: CommandResult<settings::Settings>) -> AllSettings {
+fn refresh_settings(app: &AppHandle, session: &Session, loaded: CommandResult<settings::Settings>) -> AllSettings {
+    let (snapshot, appearance_changed, replace) = settings_snapshot(session, loaded);
+    if appearance_changed {
+        apply_appearance(app, appearance(&snapshot.values));
+    }
+    if replace {
+        let _ = app.emit("settings-replaced", &snapshot);
+    }
+    snapshot
+}
+
+fn settings_snapshot(session: &Session, loaded: CommandResult<settings::Settings>) -> (AllSettings, bool, bool) {
     let (values, problem) = match loaded {
-        Ok(values) => (values, None),
+        Ok(values) => (migrate_theme_settings(values), None),
         Err(problem) => (serde_json::Map::new(), Some(problem)),
     };
+    let native = appearance(&values);
     let mut live = session.settings.lock().expect("session lock");
-    // A window can adopt a disk snapshot without any settings event being published.
-    if problem.is_some() {
-        live.refresh_look = true;
-    } else {
-        let appearance_changed = live.appearance != appearance(&values);
-        live.refresh_appearance |= appearance_changed;
-        live.refresh_look |=
-            appearance_changed || live.theme.as_deref() != values.get(THEME_KEY).and_then(Value::as_str);
+    // Keep windows on the same revision when a read discovers a different look or file error.
+    let replace = live.update_look(&values, |_| false) || live.problem != problem;
+    let appearance_changed = std::mem::replace(&mut live.appearance, native) != native;
+    if replace {
+        live.problem.clone_from(&problem);
+        live.revision += 1;
     }
-    AllSettings {
-        revision: live.revision,
-        values,
-        problem,
-    }
+    (
+        AllSettings {
+            revision: live.revision,
+            values,
+            problem,
+        },
+        appearance_changed,
+        replace,
+    )
 }
 
 /// The system's Accessibility › Display switches the page can't read itself: WebKit has no media
@@ -142,27 +201,33 @@ pub(crate) struct SettingChanged {
 
 fn read_for_write(file: &Path) -> CommandResult<settings::Settings> {
     settings::read(file)
+        .map(migrate_theme_settings)
         .map_err(|problem| format!("{problem} Oxbow doesn’t write over it until it is fixed in Edit in settings.json."))
 }
 
-fn record_settings_changes<'a>(
+fn record_settings_changes(
     session: &Session,
-    changes: impl IntoIterator<Item = (&'a str, &'a Value)>,
-) -> (u64, bool) {
+    settings: &settings::Settings,
+    includes: impl Fn(&str) -> bool,
+) -> (u64, bool, bool) {
     let mut live = session.settings.lock().expect("session lock");
-    let previous_appearance = live.appearance;
-    let mut refresh_appearance = false;
-    for (key, value) in changes {
-        live.record(key, value);
-        if key == APPEARANCE_KEY {
-            refresh_appearance |= std::mem::take(&mut live.refresh_appearance);
-        }
-    }
+    let native = appearance(settings);
+    let was_unreadable = live.problem.take().is_some();
+    let replace = live.update_look(settings, includes) || was_unreadable;
+    let appearance_changed = std::mem::replace(&mut live.appearance, native) != native;
     live.revision += 1;
-    (
-        live.revision,
-        refresh_appearance || previous_appearance != live.appearance,
-    )
+    (live.revision, appearance_changed, replace)
+}
+
+fn publish_snapshot(app: &AppHandle, values: settings::Settings, revision: u64) {
+    let _ = app.emit(
+        "settings-replaced",
+        &AllSettings {
+            revision,
+            values,
+            problem: None,
+        },
+    );
 }
 
 async fn persist_settings(
@@ -190,144 +255,114 @@ pub(crate) async fn set_setting(
     key: String,
     value: Value,
 ) -> CommandResult<u64> {
+    let value = validate_setting(&key, value)?;
     let change = write_setting(&app, &session, key, |_| Ok(value)).await?;
     Ok(change.revision)
+}
+
+fn validate_setting(key: &str, value: Value) -> CommandResult<Value> {
+    if !value.is_null() && LOOK_KEYS.contains(&key) {
+        let (valid, is_default) = if key == DETECT_SYSTEM {
+            (value.is_boolean(), value.as_bool() == Some(true))
+        } else {
+            let id = value.as_str();
+            let default = if key == LIGHT_THEME {
+                DEFAULT_LIGHT_THEME
+            } else {
+                DEFAULT_DARK_THEME
+            };
+            (
+                id.is_some_and(|id| CODE_THEME_IDS.binary_search(&id).is_ok()),
+                id == Some(default),
+            )
+        };
+        if !valid {
+            return Err("Invalid code theme setting.".into());
+        }
+        if is_default {
+            return Ok(Value::Null);
+        }
+    }
+    Ok(value)
+}
+
+struct SettingEdit {
+    values: settings::Settings,
+    value: Value,
+    unchanged: bool,
+    previous_channel: Option<Channel>,
+}
+
+fn prepare_setting_change(
+    file: &Path,
+    key: &str,
+    edit: impl FnOnce(Option<&Value>) -> CommandResult<Value>,
+) -> CommandResult<SettingEdit> {
+    let mut values = read_for_write(file)?;
+    let value = edit(values.get(key))?;
+    let theme_setting = LOOK_KEYS.contains(&key);
+    let previous_channel = (!theme_setting).then(|| Channel::configured(&values, Channel::built()));
+    let unchanged = values.get(key) == (!value.is_null()).then_some(&value);
+    if !unchanged {
+        if value.is_null() {
+            values.remove(key);
+        } else {
+            values.insert(key.into(), value.clone());
+        }
+        // Theme changes never run the repository tab transition before writing settings.
+        if theme_setting {
+            settings::write(file, &values)?;
+        }
+    }
+    Ok(SettingEdit {
+        values,
+        value,
+        unchanged,
+        previous_channel,
+    })
 }
 
 async fn write_setting(
     app: &AppHandle,
     session: &Session,
     key: String,
-    edit: impl FnOnce(Option<&Value>) -> CommandResult<Value>,
+    edit: impl FnOnce(Option<&Value>) -> CommandResult<Value> + Send + 'static,
 ) -> CommandResult<SettingChanged> {
     let _writes = session.settings_writes.lock().await;
     let file = settings_file(app)?;
-    let (file, mut settings) = tokio::task::spawn_blocking(move || read_for_write(&file).map(|values| (file, values)))
-        .await
-        .map_err(|err| err.to_string())??;
-    let value = edit(settings.get(&key))?;
-    let previous_channel = crate::updates::Channel::configured(&settings, crate::updates::Channel::built());
-    if value.is_null() {
-        settings.remove(&key);
-    } else {
-        settings.insert(key.clone(), value.clone());
-    }
-    persist_settings(app, session, file, &settings).await?;
-    crate::updates::channel_changed(
-        app,
-        previous_channel,
-        crate::updates::Channel::configured(&settings, crate::updates::Channel::built()),
-    );
-    let (revision, appearance_changed) = record_settings_changes(session, [(key.as_str(), &value)]);
-    apply_settings(app, session, &settings, appearance_changed);
-    let change = SettingChanged { key, value, revision };
-    // A window that misses this keeps showing the old value until it reloads; not an error.
-    let _ = app.emit("settings-changed", &change);
-    Ok(change)
-}
-
-#[derive(Clone, Serialize)]
-pub(crate) struct SettingsBatchChanged {
-    revision: u64,
-    changes: CodeThemeChanges,
-}
-
-#[derive(Clone, Serialize)]
-struct CodeThemeChanges {
-    #[serde(rename = "oxbow.theme")]
-    theme: Value,
-    #[serde(rename = "oxbow.appearance")]
-    appearance: Value,
-}
-
-include!(concat!(env!("OUT_DIR"), "/code_theme_ids.rs"));
-
-#[tauri::command]
-pub(crate) async fn set_code_theme(
-    app: AppHandle,
-    session: State<'_, Session>,
-    theme_id: String,
-    appearance: String,
-) -> CommandResult<SettingsBatchChanged> {
-    write_code_theme(
-        &settings_file(&app)?,
-        &session,
-        theme_id,
-        appearance,
-        |change, native_appearance| {
-            if let Some(theme) = native_appearance {
-                apply_appearance(&app, Some(theme));
-            }
-            let _ = app.emit("settings-batch-changed", change);
-        },
-    )
-    .await
-}
-
-async fn write_code_theme(
-    file: &Path,
-    session: &Session,
-    theme_id: String,
-    look: String,
-    publish: impl FnOnce(&SettingsBatchChanged, Option<Theme>),
-) -> CommandResult<SettingsBatchChanged> {
-    if CODE_THEME_IDS.binary_search(&theme_id.as_str()).is_err() {
-        return Err("Unknown code theme.".into());
-    }
-    let theme = match look.as_str() {
-        "light" => Theme::Light,
-        "dark" => Theme::Dark,
-        _ => return Err("Choose Light or Dark for the code theme.".into()),
-    };
-
-    let _writes = session.settings_writes.lock().await;
-    let file = file.to_owned();
-    let (changes, written) = tokio::task::spawn_blocking(move || {
-        let mut settings = read_for_write(&file)?;
-        let previous_appearance = appearance(&settings);
-        let old_id = settings.get(THEME_KEY);
-        let default_theme = theme_id == DEFAULT_CODE_THEME_ID;
-        let same_theme = if default_theme {
-            old_id.is_none()
-        } else {
-            old_id.and_then(Value::as_str) == Some(theme_id.as_str())
-        };
-        let written = !same_theme || previous_appearance != Some(theme);
-        if written {
-            if default_theme {
-                settings.remove(THEME_KEY);
-            } else {
-                settings.insert(THEME_KEY.into(), Value::String(theme_id));
-            }
-            settings.insert(APPEARANCE_KEY.into(), Value::String(look));
-            settings::write(&file, &settings)?;
-        }
-        let changes = CodeThemeChanges {
-            theme: settings.remove(THEME_KEY).unwrap_or(Value::Null),
-            appearance: settings.remove(APPEARANCE_KEY).expect("explicit Appearance"),
-        };
-        Ok::<_, String>((changes, written))
+    let (file, key, edit) = tokio::task::spawn_blocking(move || {
+        prepare_setting_change(&file, &key, edit).map(|prepared| (file, key, prepared))
     })
     .await
     .map_err(|err| err.to_string())??;
-
-    let (revision, notify, native) = {
-        let mut live = session.settings.lock().expect("session lock");
-        let native = (live.appearance != Some(theme) || live.refresh_appearance).then_some(theme);
-        let notify =
-            written || native.is_some() || live.theme.as_deref() != changes.theme.as_str() || live.refresh_look;
-        if notify {
-            live.revision += 1;
-            live.record(THEME_KEY, &changes.theme);
-            live.appearance = Some(theme);
-            live.refresh_look = false;
-            live.refresh_appearance = false;
-        }
-        (live.revision, notify, native)
-    };
-    let change = SettingsBatchChanged { revision, changes };
-    if notify {
-        publish(&change, native);
+    let SettingEdit {
+        values: settings,
+        value,
+        unchanged,
+        previous_channel,
+    } = edit;
+    if let Some(previous_channel) = previous_channel {
+        persist_settings(app, session, file, &settings).await?;
+        crate::updates::channel_changed(app, previous_channel, Channel::configured(&settings, Channel::built()));
+    } else if unchanged {
+        let snapshot = refresh_settings(app, session, Ok(settings));
+        return Ok(SettingChanged {
+            key,
+            value,
+            revision: snapshot.revision,
+        });
+    }
+    let (revision, appearance_changed, replace) = record_settings_changes(session, &settings, |member| member == key);
+    if previous_channel.is_some() {
+        apply_settings(app, session, &settings, appearance_changed);
+    } else if appearance_changed {
+        apply_appearance(app, appearance(&settings));
+    }
+    let change = SettingChanged { key, value, revision };
+    if replace {
+        publish_snapshot(app, settings, revision);
+    } else {
+        let _ = app.emit("settings-changed", &change);
     }
     Ok(change)
 }
@@ -338,11 +373,18 @@ const RESET_GROUPS: &[&[&str]] = &[
         "oxbow.background.image",
         "oxbow.background.intensity",
     ],
-    &["oxbow.theme", "oxbow.theme.textContrast", "oxbow.theme.variant"],
+    &[
+        DETECT_SYSTEM,
+        MANUAL_THEME,
+        LIGHT_THEME,
+        DARK_THEME,
+        "oxbow.theme.textContrast",
+        "oxbow.theme.variant",
+    ],
     &["oxbow.repositoryTabTags.styles", "oxbow.repositoryTabTags.colors"],
 ];
 
-fn read_reset_group(file: &Path, keys: &[String]) -> CommandResult<settings::Settings> {
+fn reset_group_file(file: &Path, keys: &[String]) -> CommandResult<settings::Settings> {
     if !RESET_GROUPS
         .iter()
         .any(|group| keys.len() == group.len() && group.iter().all(|member| keys.iter().any(|key| key == member)))
@@ -353,6 +395,7 @@ fn read_reset_group(file: &Path, keys: &[String]) -> CommandResult<settings::Set
     for key in keys {
         settings.remove(key);
     }
+    settings::write(file, &settings)?;
     Ok(settings)
 }
 
@@ -370,15 +413,20 @@ pub(crate) async fn reset_settings_group(
 ) -> CommandResult<u64> {
     let _writes = session.settings_writes.lock().await;
     let file = settings_file(&app)?;
-    let (file, keys, settings) =
-        tokio::task::spawn_blocking(move || read_reset_group(&file, &keys).map(|values| (file, keys, values)))
+    let (keys, settings) =
+        tokio::task::spawn_blocking(move || reset_group_file(&file, &keys).map(|values| (keys, values)))
             .await
             .map_err(|err| err.to_string())??;
-    persist_settings(&app, &session, file, &settings).await?;
-    let (revision, appearance_changed) =
-        record_settings_changes(&session, keys.iter().map(|key| (key.as_str(), &Value::Null)));
-    apply_settings(&app, &session, &settings, appearance_changed);
-    let _ = app.emit("settings-group-reset", SettingsGroupReset { keys, revision });
+    let (revision, appearance_changed, replace) =
+        record_settings_changes(&session, &settings, |member| keys.iter().any(|key| key == member));
+    if appearance_changed {
+        apply_appearance(&app, appearance(&settings));
+    }
+    if replace {
+        publish_snapshot(&app, settings, revision);
+    } else {
+        let _ = app.emit("settings-group-reset", SettingsGroupReset { keys, revision });
+    }
     Ok(revision)
 }
 
@@ -394,16 +442,19 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
         "oxbow.repositoryTabTags.styles": null,
         "oxbow.repositoryTabTags.colors": { "red": "#abcdef" },
         "oxbow.repositoryTabTags.assignments": { "/repo": "red" },
+        "oxbow.secrets.patterns": [{ "name": "Custom", "pattern": "prefix-.*" }],
+        "oxbow.updates.channel": "preview",
+        "oxbow.windows.repositoryTabs": false,
         "unknown": { "keep": true }
     })
     .as_object()
     .unwrap()
     .clone();
     settings::write(&file, &original).unwrap();
-    assert!(read_reset_group(&file, &["oxbow.repositoryTabTags.assignments".into()]).is_err());
+    assert!(reset_group_file(&file, &["oxbow.repositoryTabTags.assignments".into()]).is_err());
     let next = dir.join("settings.json.new");
     std::fs::create_dir(&next).unwrap();
-    assert!(settings::write(&file, &read_reset_group(&file, &keys).unwrap()).is_err());
+    assert!(reset_group_file(&file, &keys).is_err());
     assert_eq!(settings::read(&file).unwrap(), original);
     std::fs::remove_dir(next).unwrap();
 
@@ -412,249 +463,34 @@ fn group_reset_removes_only_its_keys_from_the_latest_file() {
     original.insert("oxbow.theme.variant".into(), json!("dark"));
     original.insert("oxbow.theme.textContrast".into(), json!(100));
     settings::write(&file, &original).unwrap();
-    let reset = read_reset_group(&file, &keys).unwrap();
+    let reset = reset_group_file(&file, &keys).unwrap();
+    original = migrate_theme_settings(original);
     for key in &keys {
         original.remove(key);
     }
-    settings::write(&file, &reset).unwrap();
+    assert_eq!(reset, original);
     assert_eq!(settings::read(&file).unwrap(), original);
-    assert_eq!(read_reset_group(&file, &keys).unwrap(), original);
 
-    let duplicate_keys = ["oxbow.theme", "oxbow.theme.textContrast", "oxbow.theme"].map(str::to_owned);
+    let theme_keys = RESET_GROUPS[1].iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    let mut duplicates = theme_keys.clone();
+    duplicates[0] = duplicates[1].clone();
     assert_eq!(
-        read_reset_group(&file, &duplicate_keys).unwrap_err(),
+        reset_group_file(&file, &duplicates).unwrap_err(),
         "Unknown settings group."
     );
-    let theme_keys = ["oxbow.theme.variant", "oxbow.theme", "oxbow.theme.textContrast"].map(str::to_owned);
-    let reset = read_reset_group(&file, &theme_keys).unwrap();
+    let reset = reset_group_file(&file, &theme_keys).unwrap();
     for key in theme_keys {
         original.remove(&key);
     }
     assert_eq!(reset, original);
-    assert_eq!(reset.get("oxbow.appearance"), Some(&json!("light")));
+    assert_eq!(settings::read(&file).unwrap(), original);
+    assert_eq!(appearance(&reset), None);
+    assert!(!dir.join("settings.json.new").exists());
 
     std::fs::write(&file, "{broken").unwrap();
-    assert!(read_reset_group(&file, &keys).is_err());
+    assert!(reset_group_file(&file, &keys).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[cfg(test)]
-#[test]
-fn code_theme_publishes_an_external_pair_without_rewriting_it() {
-    let dir = oxbow_core::cli::private_temp_folder("oxbow-external-theme-").unwrap();
-    let file = dir.path().join("settings.json");
-    let session = Session::default();
-    tauri::async_runtime::block_on(async {
-        write_code_theme(&file, &session, "github".into(), "dark".into(), |_, _| {})
-            .await
-            .unwrap();
-        let external = r#"{ "oxbow.theme": "nightowl", "oxbow.appearance": "light", "other": true }"#;
-        std::fs::write(&file, external).unwrap();
-        std::fs::create_dir(dir.path().join("settings.json.new")).unwrap();
-        let mut published = false;
-        let refreshed = write_code_theme(&file, &session, "nightowl".into(), "light".into(), |change, native| {
-            published = true;
-            assert_eq!(native, Some(Theme::Light));
-            assert_eq!(change.revision, 2);
-        })
-        .await
-        .unwrap();
-        assert!(published);
-        assert_eq!(refreshed.revision, 2);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
-
-        std::fs::write(&file, "{broken").unwrap();
-        let broken = settings_snapshot(&session, settings::read(&file));
-        assert!(broken.problem.is_some());
-        std::fs::write(&file, external).unwrap();
-        assert!(settings_snapshot(&session, settings::read(&file)).problem.is_none());
-        let mut published = false;
-        write_code_theme(&file, &session, "nightowl".into(), "light".into(), |change, native| {
-            published = true;
-            assert_eq!(native, None);
-            assert_eq!(change.revision, 3);
-        })
-        .await
-        .unwrap();
-        assert!(published);
-        let repeated = write_code_theme(
-            &file,
-            &session,
-            "nightowl".into(),
-            "light".into(),
-            |_, _| unreachable!(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(repeated.revision, 3);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
-
-        // A window can load an external look even while the last broadcast is unchanged.
-        std::fs::write(&file, r#"{ "oxbow.theme": "github", "oxbow.appearance": "dark" }"#).unwrap();
-        let divergent = settings_snapshot(&session, settings::read(&file));
-        assert_eq!(divergent.revision, 3);
-        assert_eq!(divergent.values[THEME_KEY], "github");
-        std::fs::write(&file, external).unwrap();
-        let mut published = false;
-        let reverted = write_code_theme(&file, &session, "nightowl".into(), "light".into(), |_, native| {
-            published = true;
-            assert_eq!(native, Some(Theme::Light));
-        })
-        .await
-        .unwrap();
-        assert!(published);
-        assert_eq!(reverted.revision, 4);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
-    });
-}
-
-#[cfg(test)]
-#[test]
-fn code_theme_writes_the_latest_file_and_publishes_only_committed_pairs() {
-    use std::future::Future;
-    use std::task::{Context, Waker};
-
-    use serde_json::json;
-
-    let dir = oxbow_core::cli::private_temp_folder("oxbow-code-theme-").unwrap();
-    let file = dir.path().join("settings.json");
-    let session = Session::default();
-    let mut original = settings::Settings::from_iter([
-        ("oxbow.theme".into(), json!("github")),
-        ("oxbow.appearance".into(), json!("light")),
-        ("oxbow.theme.variant".into(), json!("auto")),
-    ]);
-    settings::write(&file, &original).unwrap();
-    tauri::async_runtime::block_on(async {
-        let writes = session.settings_writes.lock().await;
-        let mut published = Vec::new();
-        let change = {
-            let mut save = std::pin::pin!(write_code_theme(
-                &file,
-                &session,
-                "nightowl".into(),
-                "dark".into(),
-                |change, native| {
-                    assert_eq!(session.settings.try_lock().unwrap().revision, 1);
-                    assert_eq!(native, Some(Theme::Dark));
-                    assert_eq!(settings::read(&file).unwrap()["oxbow.appearance"], "dark");
-                    published.push(serde_json::to_value(change).unwrap());
-                }
-            ));
-            assert!(save.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
-            original.insert("unknown".into(), json!({ "keep": true }));
-            settings::write(&file, &original).unwrap();
-            drop(writes);
-            save.await.unwrap()
-        };
-        assert_eq!(
-            published,
-            [json!({
-                "revision": 1,
-                "changes": { "oxbow.theme": "nightowl", "oxbow.appearance": "dark" }
-            })]
-        );
-        assert_eq!(serde_json::to_value(change).unwrap(), published[0]);
-        original.insert("oxbow.theme".into(), json!("nightowl"));
-        original.insert("oxbow.appearance".into(), json!("dark"));
-        let saved = std::fs::read(&file).unwrap();
-        assert_eq!(settings::read(&file).unwrap(), original);
-
-        for (id, look) in [
-            ("missing", "light"),
-            ("dracula", "dark"),
-            ("catppuccin", "dark"),
-            ("oxbow", "light"),
-            ("github", "system"),
-        ] {
-            assert!(
-                write_code_theme(&file, &session, id.into(), look.into(), |_, _| unreachable!())
-                    .await
-                    .is_err()
-            );
-        }
-        let next = dir.path().join("settings.json.new");
-        std::fs::create_dir(&next).unwrap();
-        let repeated = write_code_theme(&file, &session, "nightowl".into(), "dark".into(), |_, _| unreachable!())
-            .await
-            .unwrap();
-        assert_eq!(serde_json::to_value(repeated).unwrap(), published[0]);
-        assert!(
-            write_code_theme(&file, &session, "github".into(), "light".into(), |_, _| unreachable!())
-                .await
-                .is_err()
-        );
-        assert_eq!(std::fs::read(&file).unwrap(), saved);
-        assert_eq!(session.settings.lock().unwrap().revision, 1);
-        std::fs::remove_dir(next).unwrap();
-
-        let change = write_code_theme(&file, &session, "github".into(), "dark".into(), |_, native| {
-            assert_eq!(native, None);
-        })
-        .await
-        .unwrap();
-        assert_eq!(change.revision, 2);
-
-        let change = write_code_theme(&file, &session, "vscode-2026".into(), "light".into(), |_, native| {
-            assert_eq!(native, Some(Theme::Light));
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(change).unwrap(),
-            json!({
-                "revision": 3,
-                "changes": { "oxbow.theme": null, "oxbow.appearance": "light" }
-            })
-        );
-        original.remove("oxbow.theme");
-        original.insert("oxbow.appearance".into(), json!("light"));
-        assert_eq!(settings::read(&file).unwrap(), original);
-
-        assert_eq!(
-            write_code_theme(
-                &file,
-                &session,
-                "vscode-2026".into(),
-                "light".into(),
-                |_, _| unreachable!()
-            )
-            .await
-            .unwrap()
-            .revision,
-            3
-        );
-        original.insert("oxbow.theme".into(), json!("oxbow"));
-        settings::write(&file, &original).unwrap();
-        let change = write_code_theme(&file, &session, "vscode-2026".into(), "light".into(), |_, native| {
-            assert_eq!(native, None);
-        })
-        .await
-        .unwrap();
-        assert_eq!(change.revision, 4);
-        assert!(!settings::read(&file).unwrap().contains_key("oxbow.theme"));
-
-        original.remove("oxbow.theme");
-        original.remove("oxbow.appearance");
-        settings::write(&file, &original).unwrap();
-        let change = write_code_theme(&file, &session, "vscode-2026".into(), "light".into(), |_, native| {
-            assert_eq!(native, None);
-        })
-        .await
-        .unwrap();
-        assert_eq!(change.revision, 5);
-        assert_eq!(settings::read(&file).unwrap()["oxbow.appearance"], "light");
-
-        std::fs::write(&file, "{broken").unwrap();
-        assert!(
-            write_code_theme(&file, &session, "github".into(), "light".into(), |_, _| unreachable!())
-                .await
-                .is_err()
-        );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
-        assert_eq!(session.settings.lock().unwrap().revision, 5);
-    });
 }
 
 #[derive(Deserialize)]
@@ -746,7 +582,7 @@ pub(crate) async fn edit_tab_tag(
     entry: String,
     value: Option<Value>,
 ) -> CommandResult<SettingChanged> {
-    write_setting(&app, &session, setting.key().into(), |stored| {
+    write_setting(&app, &session, setting.key().into(), move |stored| {
         setting.edit(stored, entry, value)
     })
     .await
@@ -869,6 +705,9 @@ pub(crate) fn apply_settings(
 }
 
 fn apply_appearance(app: &AppHandle, theme: Option<Theme>) {
+    #[cfg(target_os = "macos")]
+    app.set_theme(theme);
+    #[cfg(not(target_os = "macos"))]
     for window in app.webview_windows().values() {
         let _ = window.set_theme(theme);
     }
@@ -898,17 +737,31 @@ fn fetch_interval_matches_the_preference_range_and_default() {
     }
 }
 
-/// `oxbow.appearance`: light, dark, or `None` to follow the system.
-pub(crate) fn appearance(settings: &serde_json::Map<String, Value>) -> Option<Theme> {
-    parse_appearance(settings.get(APPEARANCE_KEY))
+/// Leave the native window in system mode so its webview can observe the real OS scheme.
+fn appearance(settings: &settings::Settings) -> Option<Theme> {
+    (settings.get(DETECT_SYSTEM).and_then(Value::as_bool) == Some(false)).then(|| {
+        if settings
+            .get(MANUAL_THEME)
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.ends_with("/light"))
+        {
+            Theme::Light
+        } else {
+            Theme::Dark
+        }
+    })
 }
 
-fn parse_appearance(value: Option<&Value>) -> Option<Theme> {
-    match value.and_then(Value::as_str) {
-        Some("light") => Some(Theme::Light),
-        Some("dark") => Some(Theme::Dark),
-        _ => None,
-    }
+// AppKit's window builder changes the entire app's appearance when given an explicit theme.
+// Unserialized builders inherit it so a stale read can't override a completed theme change.
+#[cfg(target_os = "macos")]
+pub(crate) fn new_window_appearance(_: &AppHandle) -> Option<Theme> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn new_window_appearance(app: &AppHandle) -> Option<Theme> {
+    appearance(&read_settings(app))
 }
 
 /// Open the Settings window. Async, because making a window in a synchronous command
@@ -941,9 +794,13 @@ pub(crate) async fn open_settings(
 }
 
 async fn initial_settings_appearance(file: PathBuf) -> CommandResult<Option<Theme>> {
-    tokio::task::spawn_blocking(move || settings::read(&file).ok().and_then(|values| appearance(&values)))
-        .await
-        .map_err(|err| err.to_string())
+    tokio::task::spawn_blocking(move || {
+        settings::read(&file)
+            .ok()
+            .and_then(|values| appearance(&migrate_theme_settings(values)))
+    })
+    .await
+    .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
@@ -952,7 +809,7 @@ fn settings_window_reads_native_appearance_from_the_latest_file() {
     let dir = oxbow_core::cli::private_temp_folder("oxbow-settings-appearance-").unwrap();
     let file = dir.path().join("settings.json");
     let session = Session::default();
-    let previous = settings::Settings::from_iter([(APPEARANCE_KEY.into(), Value::from("dark"))]);
+    let previous = settings::Settings::from_iter([(DETECT_SYSTEM.into(), Value::Bool(false))]);
     initialize_look(&session, &previous);
     tauri::async_runtime::block_on(async {
         std::fs::write(&file, r#"{"oxbow.appearance":"light"}"#).unwrap();
@@ -1137,54 +994,86 @@ pub(crate) async fn save_settings_text(
 }
 
 fn record_replacement(session: &Session, values: settings::Settings, was_unreadable: bool) -> (AllSettings, bool) {
-    let mut live = session.settings.lock().expect("session lock");
-    let native = appearance(&values);
-    let refresh = std::mem::take(&mut live.refresh_appearance);
-    let appearance_changed = was_unreadable || refresh || live.appearance != native;
-    live.appearance = native;
-    live.record(THEME_KEY, values.get(THEME_KEY).unwrap_or(&Value::Null));
-    live.refresh_look = false;
-    live.revision += 1;
+    let values = migrate_theme_settings(values);
+    let (revision, appearance_changed, _) = record_settings_changes(session, &values, |_| true);
     (
         AllSettings {
-            revision: live.revision,
+            revision,
             values,
             problem: None,
         },
-        appearance_changed,
+        was_unreadable || appearance_changed,
     )
 }
 
 #[cfg(test)]
 #[test]
 fn settings_replacement_reconciles_appearance_and_publishes_defaults_after_a_read_error() {
-    let session = Session::default();
-    let light = serde_json::json!("light");
-    assert!(record_settings_changes(&session, [(APPEARANCE_KEY, &light)]).1);
-    let external = settings::Settings::from_iter([
-        (APPEARANCE_KEY.into(), serde_json::json!("dark")),
-        (THEME_KEY.into(), serde_json::json!("github")),
-    ]);
-    settings_snapshot(&session, Ok(external.clone()));
-    assert!(record_settings_changes(&session, [(APPEARANCE_KEY, &light)]).1);
-    assert!(!record_settings_changes(&session, [(APPEARANCE_KEY, &light)]).1);
+    use serde_json::json;
 
-    let (snapshot, native) = record_replacement(&session, external.clone(), false);
-    assert!(native);
-    assert_eq!(snapshot.values, external);
-    assert!(
-        settings_snapshot(&session, Err("invalid JSON".into()))
-            .problem
-            .is_some()
-    );
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-look-snapshot-").unwrap();
+    let file = dir.path().join("settings.json");
+    let session = Session::default();
+    let manual_light = settings::Settings::from_iter([
+        (DETECT_SYSTEM.into(), json!(false)),
+        (MANUAL_THEME.into(), json!(DEFAULT_LIGHT_THEME)),
+    ]);
+    initialize_look(&session, &manual_light);
+    let external = settings::Settings::from_iter([
+        (DETECT_SYSTEM.into(), json!(true)),
+        (MANUAL_THEME.into(), json!("github/dark")),
+    ]);
+    let next = [(&external, None), (&manual_light, Some(Theme::Light))];
+    let mut revision = 0;
+    for (values, native) in next {
+        settings::write(&file, values).unwrap();
+        let (snapshot, native_changed, publish) = settings_snapshot(&session, settings::read(&file));
+        assert!(publish && native_changed);
+        assert_eq!(snapshot.values, *values);
+        assert_eq!(snapshot.revision, revision + 1);
+        revision = snapshot.revision;
+        let live = session.settings.lock().unwrap();
+        assert_eq!(live.appearance, native);
+        for (slot, key) in live.look.iter().zip(LOOK_KEYS) {
+            assert_eq!(slot.as_ref(), values.get(key));
+        }
+    }
+
+    std::fs::write(&file, "{broken").unwrap();
+    let (broken, native, publish) = settings_snapshot(&session, settings::read(&file));
+    assert!(publish && native);
+    assert!(broken.values.is_empty() && broken.problem.is_some());
+    assert_eq!(broken.revision, revision + 1);
+    assert_eq!(session.settings.lock().unwrap().appearance, None);
+    let (still_broken, native, publish) = settings_snapshot(&session, settings::read(&file));
+    assert!(!publish && !native);
+    assert_eq!(still_broken.revision, broken.revision);
+    settings::write(&file, &manual_light).unwrap();
+    let (repaired, native, publish) = settings_snapshot(&session, settings::read(&file));
+    assert!(publish && native);
+    assert_eq!(repaired.revision, broken.revision + 1);
+    assert_eq!(repaired.values, manual_light);
+    assert!(repaired.problem.is_none());
+
     let (reset, native) = record_replacement(&session, settings::Settings::new(), true);
     assert!(native);
-    assert!(reset.revision > snapshot.revision);
+    assert!(reset.revision > repaired.revision);
     assert!(reset.values.is_empty() && reset.problem.is_none());
     let live = session.settings.lock().unwrap();
     assert_eq!(live.appearance, None);
-    assert_eq!(live.theme, None);
-    assert!(!live.refresh_appearance && !live.refresh_look);
+    assert!(live.look.iter().all(Option::is_none));
+    assert!(live.problem.is_none());
+    drop(live);
+
+    // Repairing to default settings also clears the banner when the look stays the same.
+    std::fs::write(&file, "{broken").unwrap();
+    let (broken, native, publish) = settings_snapshot(&session, settings::read(&file));
+    assert!(!native && publish);
+    std::fs::write(&file, "{}").unwrap();
+    let (repaired, native, publish) = settings_snapshot(&session, settings::read(&file));
+    assert!(!native && publish);
+    assert!(repaired.problem.is_none());
+    assert_eq!(repaired.revision, broken.revision + 1);
 }
 
 /// Publish the full file because windows may have seen different settings before a repair.
@@ -1294,4 +1183,155 @@ pub(crate) fn reveal_settings(app: AppHandle) -> CommandResult<()> {
     let folder = file.parent().expect("settings folder");
     std::fs::create_dir_all(folder).map_err(|err| err.to_string())?;
     open_in::open_folder(folder)
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_theme_pair_is_read_as_three_independent_selections() {
+    use serde_json::json;
+
+    let old = settings::Settings::from_iter([
+        ("oxbow.theme".into(), json!("ayu")),
+        ("oxbow.appearance".into(), json!("light")),
+    ]);
+    let (snapshot, _, _) = settings_snapshot(&Session::default(), Ok(old));
+    assert_eq!(snapshot.values["oxbow.theme.detectSystem"], false);
+    assert_eq!(snapshot.values["oxbow.theme.manual"], "ayu/light");
+    assert_eq!(snapshot.values["oxbow.theme.light"], "ayu/light");
+    assert_eq!(snapshot.values["oxbow.theme.dark"], "ayu/dark");
+}
+
+#[cfg(test)]
+#[test]
+fn removed_legacy_variant_falls_back_to_light_and_keeps_the_other_slot() {
+    use serde_json::json;
+
+    let old = settings::Settings::from_iter([
+        ("oxbow.theme".into(), json!("gruvbox")),
+        ("oxbow.appearance".into(), json!("light")),
+    ]);
+    let values = migrate_theme_settings(old);
+    assert_eq!(values[DETECT_SYSTEM], false);
+    assert_eq!(values[MANUAL_THEME], DEFAULT_LIGHT_THEME);
+    assert!(!values.contains_key(LIGHT_THEME));
+    assert_eq!(values[DARK_THEME], "gruvbox/dark");
+    assert_eq!(appearance(&values), Some(Theme::Light));
+}
+
+#[cfg(test)]
+#[test]
+fn theme_settings_accept_null_and_omit_their_own_default_ids() {
+    use serde_json::json;
+
+    for key in LOOK_KEYS {
+        assert_eq!(validate_setting(key, Value::Null).unwrap(), Value::Null);
+        assert!(validate_setting(key, json!("absent/dark")).is_err());
+    }
+    assert!(validate_setting(DETECT_SYSTEM, json!(0)).is_err());
+    assert_eq!(validate_setting(DETECT_SYSTEM, json!(false)).unwrap(), false);
+    assert_eq!(validate_setting(DETECT_SYSTEM, json!(true)).unwrap(), Value::Null);
+    for (key, id) in [
+        (MANUAL_THEME, DEFAULT_DARK_THEME),
+        (LIGHT_THEME, DEFAULT_LIGHT_THEME),
+        (DARK_THEME, DEFAULT_DARK_THEME),
+    ] {
+        assert_eq!(validate_setting(key, json!(id)).unwrap(), Value::Null);
+        assert!(validate_setting(key, json!(true)).is_err());
+    }
+    assert_eq!(
+        validate_setting(MANUAL_THEME, json!(DEFAULT_LIGHT_THEME)).unwrap(),
+        DEFAULT_LIGHT_THEME
+    );
+    assert_eq!(
+        validate_setting(LIGHT_THEME, json!(DEFAULT_DARK_THEME)).unwrap(),
+        DEFAULT_DARK_THEME
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn theme_edit_skips_noop_writes_and_notifies_windows_of_external_look() {
+    use serde_json::json;
+
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-theme-edit-").unwrap();
+    let file = dir.path().join("settings.json");
+    let next = dir.path().join("settings.json.new");
+    let session = Session::default();
+    let external = r#"{ "oxbow.theme.detectSystem": false, "oxbow.theme.manual": "github/light",
+                        "oxbow.theme.dark": "ayu/dark", "external": {"keep": null} }"#;
+    std::fs::write(&file, external).unwrap();
+    std::fs::create_dir(&next).unwrap();
+
+    let change = prepare_setting_change(&file, DARK_THEME, |_| Ok(json!("ayu/dark"))).unwrap();
+    assert!(change.unchanged && change.previous_channel.is_none());
+    let (snapshot, native, publish) = settings_snapshot(&session, Ok(change.values));
+    assert!(publish && native);
+    assert_eq!(snapshot.revision, 1);
+    assert_eq!(snapshot.values[MANUAL_THEME], "github/light");
+    assert_eq!(appearance(&snapshot.values), Some(Theme::Light));
+    let repeated = prepare_setting_change(&file, DARK_THEME, |_| Ok(json!("ayu/dark"))).unwrap();
+    let (same, native, publish) = settings_snapshot(&session, Ok(repeated.values));
+    assert!(!publish && !native);
+    assert_eq!(same.revision, snapshot.revision);
+    assert!(prepare_setting_change(&file, MANUAL_THEME, |_| Ok(json!("ayu/dark"))).is_err());
+    assert_eq!(session.settings.lock().unwrap().revision, snapshot.revision);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+    std::fs::remove_dir(&next).unwrap();
+
+    let mut latest = settings::read(&file).unwrap();
+    latest.insert(LIGHT_THEME.into(), json!("ayu/light"));
+    settings::write(&file, &latest).unwrap();
+    let editor_base = settings::read_text(&file).unwrap();
+    let change = prepare_setting_change(&file, MANUAL_THEME, |_| {
+        validate_setting(MANUAL_THEME, json!(DEFAULT_DARK_THEME))
+    })
+    .unwrap();
+    assert!(!change.unchanged && change.value.is_null());
+    latest.remove(MANUAL_THEME);
+    assert_eq!(settings::read(&file).unwrap(), latest);
+    assert_eq!(change.values, latest);
+    assert!(!next.exists());
+    assert!(settings::check_text_base(&file, editor_base.as_deref()).is_err());
+    let (revision, native, replace) = record_settings_changes(&session, &change.values, |key| key == MANUAL_THEME);
+    assert_eq!(revision, snapshot.revision + 1);
+    assert!(native && replace);
+    assert_eq!(appearance(&change.values), Some(Theme::Dark));
+
+    // Publishing a non-theme setting does not replace the rest of the window's settings.
+    let edit = prepare_setting_change(&file, "external", |_| Ok(json!(false))).unwrap();
+    assert!(edit.previous_channel.is_some());
+    let (next_revision, native, replace) = record_settings_changes(&session, &edit.values, |key| key == "external");
+    assert_eq!(next_revision, revision + 1);
+    assert!(!native && !replace);
+
+    std::fs::write(&file, "{broken").unwrap();
+    assert!(prepare_setting_change(&file, MANUAL_THEME, |_| Ok(json!("ayu/light"))).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_default_only_is_removed_on_the_next_effective_save() {
+    use serde_json::json;
+
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-legacy-default-").unwrap();
+    let file = dir.path().join("settings.json");
+    let original = r#"{ "oxbow.theme": "oxbow" }"#;
+    std::fs::write(&file, original).unwrap();
+    let session = Session::default();
+    let (snapshot, _, publish) = settings_snapshot(&session, settings::read(&file));
+    assert!(!publish && snapshot.values.is_empty());
+    let unchanged = prepare_setting_change(&file, MANUAL_THEME, |_| Ok(Value::Null)).unwrap();
+    assert!(unchanged.unchanged);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+    prepare_setting_change(&file, DETECT_SYSTEM, |_| Ok(json!(false))).unwrap();
+    assert_eq!(
+        settings::read(&file).unwrap(),
+        settings::Settings::from_iter([(DETECT_SYSTEM.into(), json!(false))])
+    );
+    std::fs::write(&file, original).unwrap();
+    let keys = RESET_GROUPS[1].iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    assert!(reset_group_file(&file, &keys).unwrap().is_empty());
+    assert!(settings::read(&file).unwrap().is_empty());
 }

@@ -6,7 +6,7 @@ import { BRANCH_PALETTES, branchPaletteById } from "./branchPalettes";
 import { confirm, type Request } from "./confirm.svelte";
 import { shortcut } from "./keys";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, notificationPreviewText, type NotificationPosition, type NotificationStyle } from "./notifications";
-import { effectiveCodeTheme, effectiveLook, prefs } from "./prefs.svelte";
+import { activeCodeThemeSetting, effectiveCodeTheme, prefs, selectCodeTheme, stepCodeTheme } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
 import { model, prefRow } from "./settingsModel.svelte";
 import { REPOSITORY_TAB_TAGS_GROUP } from "./settingsNavigation";
@@ -168,10 +168,6 @@ const branchPaletteOptions = BRANCH_PALETTES
   .map((palette) => ({ value: palette.id, label: palette.name }))
   .sort((a, b) => compareThemeNames(a.label, b.label));
 
-function selectCodeTheme(id: string, look: "light" | "dark") {
-  void prefs.setCodeTheme(id, look);
-}
-
 export const themeSection: Section = {
   id: "theme",
   label: "Appearance",
@@ -182,13 +178,6 @@ export const themeSection: Section = {
       {
         title: "Interface",
         rows: [
-          prefRow("oxbow.appearance", "Appearance", "seg", {
-            options: () => [
-              { value: "system", label: "System" },
-              { value: "light", label: "Light" },
-              { value: "dark", label: "Dark" },
-            ],
-          }),
           prefRow("oxbow.history.rowStyle", "History rows", "seg", {
             sub: "Two lines show branch labels, author and time under the message",
             options: () => [
@@ -230,56 +219,33 @@ export const themeSection: Section = {
         ],
       },
       {
-        title: "Background",
-        setting: { kind: "prefGroup", keys: ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] },
-        preview: "background",
+        title: "Code theme",
+        setting: {
+          kind: "prefGroup", keys: ["oxbow.theme.detectSystem", "oxbow.theme.manual", "oxbow.theme.light", "oxbow.theme.dark"],
+          retiredKeys: ["oxbow.theme.variant", "oxbow.theme.textContrast"],
+        },
         rows: [
-          prefRow("oxbow.background.source", "Background", "popup", {
-            setting: { kind: "pref", key: "oxbow.background.source", resetWithGroup: true },
-            options: () => [
-              { value: "none", label: "None" },
-              { value: "spring", label: "Spring" },
-              { value: "summer", label: "Summer" },
-              { value: "autumn", label: "Autumn" },
-              { value: "winter", label: "Winter" },
-              { value: "custom", label: "Custom image" },
-            ],
+          prefRow("oxbow.theme.detectSystem", "Detect system color mode", "switch", {
+            setting: { kind: "pref", key: "oxbow.theme.detectSystem", resetWithGroup: true },
+            off: () => prefs.pending("oxbow.theme.detectSystem"),
           }),
           {
-            id: "oxbow.background.image",
-            label: "Custom image",
-            setting: { kind: "pref", key: "oxbow.background.image", resetWithGroup: true },
-            control: { type: "value", text: () => prefs.get("oxbow.background.image") || "None" },
-          },
-          {
-            id: "oxbow.background.intensity",
-            label: "Intensity",
-            setting: { kind: "pref", key: "oxbow.background.intensity", resetWithGroup: true },
-            off: () => prefs.get("oxbow.background.source") === "none",
-            control: { type: "range", min: 0, max: 100, step: 1, suffix: "%", get: () => backgroundIntensity.value ?? prefs.get("oxbow.background.intensity"), set: previewIntensity, commit: () => { void saveIntensity(); } },
-          },
-        ],
-      },
-      {
-        title: "Code theme",
-        setting: { kind: "prefGroup", keys: ["oxbow.theme"], retiredKeys: ["oxbow.theme.textContrast", "oxbow.theme.variant"] },
-        rows: [
-          {
-            id: "oxbow.theme",
+            id: "theme",
             label: "Theme",
-            setting: { kind: "pref", key: "oxbow.theme", resetWithGroup: true },
+            setting: { kind: "pref", key: activeCodeThemeSetting, resetWithGroup: true },
+            off: () => prefs.pending("oxbow.theme.detectSystem"),
             control: {
               type: "menu",
-              value: () => effectiveCodeTheme()[`${effectiveLook()}Name`],
-              entries: () => codeThemeEntries(effectiveCodeTheme(), effectiveLook(), selectCodeTheme),
-              step: (direction) => { void prefs.stepCodeTheme(effectiveCodeTheme().id, effectiveLook(), direction); },
+              value: () => effectiveCodeTheme().name,
+              entries: () => codeThemeEntries(effectiveCodeTheme(), selectCodeTheme),
+              step: stepCodeTheme,
             },
           },
         ],
       },
       {
         title: "Branches & graph",
-        foot: "Light and dark follow Appearance above. Branch names pick their color; the production branch is set per repository in This Repository.",
+        foot: "Branch names pick their color. Set the production branch per repository in This Repository.",
         rows: [
           prefRow("oxbow.branchPalette", "Branch palette", "popup", {
             stepPopupWithArrows: true,
@@ -312,6 +278,37 @@ export const themeSection: Section = {
             },
           };
         }),
+      },
+      {
+        title: "Background",
+        setting: { kind: "prefGroup", keys: ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] },
+        preview: "background",
+        rows: [
+          prefRow("oxbow.background.source", "Background", "popup", {
+            setting: { kind: "pref", key: "oxbow.background.source", resetWithGroup: true },
+            options: () => [
+              { value: "none", label: "None" },
+              { value: "spring", label: "Spring" },
+              { value: "summer", label: "Summer" },
+              { value: "autumn", label: "Autumn" },
+              { value: "winter", label: "Winter" },
+              { value: "custom", label: "Custom image" },
+            ],
+          }),
+          {
+            id: "oxbow.background.image",
+            label: "Custom image",
+            setting: { kind: "pref", key: "oxbow.background.image", resetWithGroup: true },
+            control: { type: "value", text: () => prefs.get("oxbow.background.image") || "None" },
+          },
+          {
+            id: "oxbow.background.intensity",
+            label: "Intensity",
+            setting: { kind: "pref", key: "oxbow.background.intensity", resetWithGroup: true },
+            off: () => prefs.get("oxbow.background.source") === "none",
+            control: { type: "range", min: 0, max: 100, step: 1, suffix: "%", get: () => backgroundIntensity.value ?? prefs.get("oxbow.background.intensity"), set: previewIntensity, commit: () => { void saveIntensity(); } },
+          },
+        ],
       },
     ];
   },

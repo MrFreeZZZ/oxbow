@@ -71,7 +71,7 @@ The palettes below share the MIT license text.
 
 MIT License
 
-Copyright (c) 2015 - present Microsoft Corporation (Light 2026 and Dark 2026, https://github.com/microsoft/vscode)
+Copyright (c) 2015 - present Microsoft Corporation (Light 2026, Dark 2026, and Quiet Light, https://github.com/microsoft/vscode)
 Copyright (c) 2020 Primer (GitHub VS Code Theme, https://github.com/primer/github-vscode-theme)
 Copyright (c) 2018 GitHub Inc. (Primer Primitives, https://github.com/primer/primitives)
 Copyright (c) 2016 Ike Kurghinyan (Ayu for VS Code, https://github.com/ayu-theme/vscode-ayu)

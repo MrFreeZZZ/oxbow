@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 
 use crate::CommandResult;
 use crate::outside::worktree_folder;
-use crate::preferences::{appearance, read_settings};
+use crate::preferences::new_window_appearance;
 use crate::session::{Located, RepoRequest, Session, WindowTarget, current};
 
 /// Open the worktree at `path` in a window of its own, or bring forward the window that has it.
@@ -34,7 +34,7 @@ pub(crate) async fn open_window(
         .title(title)
         .inner_size(1360.0, 860.0)
         .min_inner_size(900.0, 560.0)
-        .theme(appearance(&read_settings(&app)));
+        .theme(new_window_appearance(&app));
     // A little down and to the right of the window it was opened from.
     if let (Ok(at), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
         let at = at.to_logical::<f64>(scale);

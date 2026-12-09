@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { themedSyntaxStyle } from "../src/lib/browseCodeSyntax.ts";
 import { syntaxClass } from "../src/lib/syntaxPaint.ts";
-import { themeById, themeVariables } from "../src/lib/themes.ts";
+import { resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
 
 const source = (name: string) => readFileSync(new URL("../src/" + name, import.meta.url), "utf8");
 
@@ -26,7 +26,7 @@ test("syntax spans share one lazy rule per color across views and theme changes"
   assert.equal(sheets, 1);
   assert.equal(rules.length, 1);
   for (const id of ["ayu", "vscode-2026", "atom-one"]) {
-    themeVariables(themeById(id), "light");
+    themeVariables(resolveCodeTheme(`${id}/light`, "light"));
     assert.equal(syntaxClass({ style: themedSyntaxStyle }), old);
   }
   assert.equal(rules.length, 1);
