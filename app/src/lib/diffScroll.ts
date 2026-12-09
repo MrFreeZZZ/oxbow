@@ -12,14 +12,32 @@ export function dismissPreviewOnEscape(event: KeyboardEvent, dismiss: () => void
 }
 
 /** Keep both sides of a large replacement in the preview, even before Lazy draws its rows. */
-export function changePreview(hunk: Hunk): string {
+export function changePreview(hunk: Hunk) {
   let removed = 0;
   let added = 0;
-  const lines = hunk.lines.filter(line => line.kind === "removed" ? removed++ < 3 : line.kind === "added" ? added++ < 3 : false);
-  return JSON.stringify((lines.length ? lines : hunk.lines.slice(0, 6)).map(line => ({
+  const lines: Hunk["lines"] = [];
+  for (const line of hunk.lines) {
+    if (line.kind === "removed" && removed < 3) {
+      removed++;
+      lines.push(line);
+    } else if (line.kind === "added" && added < 3) {
+      added++;
+      lines.push(line);
+    }
+    if (removed === 3 && added === 3) break;
+  }
+  return (lines.length ? lines : hunk.lines.slice(0, 6)).map(line => ({
     kind: line.kind,
     text: line.text.length > 180 ? `${line.text.slice(0, 180)}…` : line.text,
-  })));
+  }));
+}
+
+const previewHunks = new WeakMap<Element, Hunk>();
+
+/** Leave preview text in the source hunk until the scroll rail asks for it. */
+export function previewHunk(node: HTMLElement, hunk: Hunk) {
+  previewHunks.set(node, hunk);
+  return { update(next: Hunk) { previewHunks.set(node, next); } };
 }
 
 export const DIFF_TOP_THRESHOLD = 132;
@@ -45,15 +63,16 @@ export function isFileHeaderStuck(scrollTop: number, top: number, bottom: number
   return headerHeight > 0 && scrollTop > top + 1 && scrollTop + headerHeight < bottom;
 }
 
-const endAnchors = new WeakMap<Element, () => void>();
+const endAnchors = new WeakMap<Element, (preserveViewport: boolean) => void>();
 
 /** Release the bottom hold before a jump initiated outside the scrolling pane. */
-export function cancelDiffEndAnchor(root: Element | null | undefined) {
-  if (root) endAnchors.get(root)?.();
+export function cancelDiffEndAnchor(root: Element | null | undefined, preserveViewport = false) {
+  if (root) endAnchors.get(root)?.(preserveViewport);
 }
 
 export function diffEndAnchor(root: HTMLElement) {
   let end = 0;
+  let ignoreGrowth = false;
   let settle: ReturnType<typeof setTimeout> | undefined;
   const max = () => root.scrollHeight - root.clientHeight;
   function cancel() {
@@ -64,7 +83,10 @@ export function diffEndAnchor(root: HTMLElement) {
     if (limit < end || root.scrollTop <= 0) cancel();
     else if (root.scrollTop < limit) root.scrollTop = limit;
   }
-  endAnchors.set(root, cancel);
+  endAnchors.set(root, (preserveViewport) => {
+    cancel();
+    if (preserveViewport) ignoreGrowth = true;
+  });
   return {
     cancel,
     destroy() {
@@ -73,6 +95,11 @@ export function diffEndAnchor(root: HTMLElement) {
     },
     sync(previousEnd?: number) {
       const limit = max();
+      if (ignoreGrowth) {
+        // Expanding context can leave the viewport exactly where the old bottom was.
+        if (previousEnd !== undefined || Math.abs(root.scrollTop - limit) > 1) return;
+        ignoreGrowth = false;
+      }
       const reached = previousEnd ?? limit;
       if (!end && reached > 0 && Math.abs(root.scrollTop - reached) <= 1) {
         // WebKit can report an older scroll limit after painting a larger virtual block.
@@ -171,8 +198,8 @@ export function diffScroll(root: HTMLElement, color: number) {
     range.textContent = (mark.element.dataset.diffChange ?? "").slice(path.length).replace(/^ · /, "");
     const code = document.createElement("div");
     code.className = "diff-preview-code";
-    const lines: { kind: string; text: string }[] = JSON.parse(mark.element.dataset.diffPreview ?? "[]");
-    for (const line of lines) {
+    const hunk = previewHunks.get(mark.element);
+    for (const line of hunk ? changePreview(hunk) : []) {
       const row = document.createElement("div");
       row.className = `diff-preview-line ${line.kind}`;
       // Diff text is repository content, never markup.
@@ -369,7 +396,7 @@ export function diffScroll(root: HTMLElement, color: number) {
     if (records.some(({ target, type }) => !anchor.contains(target)
       && (type !== "childList" || !(target instanceof Element && target.closest(".lazy"))))) schedule(true);
   });
-  changed.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-diff-change", "data-diff-preview"] });
+  changed.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-diff-change"] });
   const onScroll = () => {
     if (scrollingToTop && root.scrollTop <= 0) clearScrollingToTop();
     if (!scrollingToTop) endAnchor.sync();

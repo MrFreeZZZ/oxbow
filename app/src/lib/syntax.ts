@@ -59,6 +59,15 @@ export function occurrences(text: string, find: string, matchCase = true): [numb
   return out;
 }
 
+/** Count matches without storing ranges. The caller normalizes the needle once. */
+export function countOccurrences(text: string, needle: string, matchCase: boolean): number {
+  if (!needle) return 0;
+  const hay = matchCase ? text : text.toLowerCase();
+  let count = 0;
+  for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + needle.length)) count++;
+  return count;
+}
+
 /** Cut the pieces where the occurrences start and end, and flag the ones inside them with the
  *  occurrence's number. One pass over both: the occurrences are in order and don't overlap. */
 function mark(pieces: Piece[], text: string, inside: [number, number][]): Piece[] {

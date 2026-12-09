@@ -927,6 +927,7 @@
             {diffs}
             {color}
             {whole}
+            commit={pick.id}
             history={false}
             find={find || null}
             matchCase={query.value.matchCase}

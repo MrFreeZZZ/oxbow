@@ -37,17 +37,17 @@
   import { diffInkRow, trackDiffBands, wholeDiffTone, type DiffTone } from "./diffInk.svelte";
   import { syntaxClass } from "./syntaxPaint";
   import { stopped } from "./api";
-  import { occurrences, paintWithSyntax, wordRuns, type Piece as SyntaxPiece } from "./syntax";
+  import { countOccurrences, paintWithSyntax, wordRuns, type Piece as SyntaxPiece } from "./syntax";
   import { diffHighlight } from "./diffHighlight.svelte";
   import { codeLimits, includeCodeLine, type CodeLimits, type CodeRanges, type CodeSide } from "./diffSyntax";
   import Lazy, { BLOCK, type FindHits } from "./Lazy.svelte";
   import { flushSync, onDestroy, untrack } from "svelte";
+  import { reactiveSlot } from "./syntaxSlot.svelte";
   import { foldReason, startsFolded } from "./diffFold";
-  import { hasExpandedFile } from "./diffFoldState";
   import { diffLineEndingLabel } from "./diffLineEndings";
   import { changeBadge } from "./changesList";
   import HistoryIcon from "./HistoryIcon.svelte";
-  import { addKnown, blockText, changedRow, changeStarts, pieces, rowsOf, scrollerOf, sideKind, splitFindLine, wholeDiffLines, type Known, type Piece, type Row } from "./diffRows";
+  import { addKnown, blockText, changedRow, changeStarts, contextLines, mergeKnown, pieces, readContextGaps, rowsOf, scrollerOf, sideKind, splitFindLine, wholeDiffLines, type Known, type Piece, type Row } from "./diffRows";
   import { mac, withKeys } from "./keys";
   import { combo } from "./shortcuts";
   import ImageDiff from "./ImageDiff.svelte";
@@ -59,7 +59,7 @@
   import { BIG_FILE } from "./lfs.svelte";
   import { bytes, imageType, isSvg } from "./unusual";
   import { hscroll, widestLine } from "./hscroll";
-  import { changePreview } from "./diffScroll";
+  import { cancelDiffEndAnchor, previewHunk } from "./diffScroll";
   import { menuIcons } from "./Menu.svelte";
 
   const scope = useRepoScope();
@@ -69,15 +69,24 @@
   const openWorkingFile = openWorkingFileInRepo.bind(null, scope);
   const watchWorkingFiles = watchWorkingFilesInRepo.bind(null, scope);
 
-  let copySelection = $state<{ code: Element; text: string; x: number; y: number } | null>(null);
+  let copySelection = $state<{ code: Element; x: number; y: number } | null>(null);
+  let copyFrame = 0;
   let selectingWithMouse = false;
 
   type CopySide = "left" | "right";
   let mouseCopyBlock = $state<string>();
-  let mouseCopyStart: { code: Element; side: CopySide } | null = null;
+  let mouseCopyStart: { code: Element; side?: CopySide } | null = null;
 
+  const syntaxBlocks = new WeakMap<Row[] | Hunk, WeakMap<FileDiff, Map<number, { end: number; draw: () => () => void }>>>();
   function syntaxForBlock(diff: FileDiff, hunk: Hunk, start: number, end: number, rows?: Row[]) {
-    return () => {
+    const source = rows ?? hunk;
+    let files = syntaxBlocks.get(source);
+    if (!files) syntaxBlocks.set(source, (files = new WeakMap()));
+    let blocks = files.get(diff);
+    if (!blocks) files.set(diff, (blocks = new Map()));
+    const cached = blocks.get(start);
+    if (cached?.end === end) return cached.draw;
+    const draw = () => {
       if (!rows) return syntax.need(diff, false, codeLimits(hunk.lines, false, start, end));
       const limits: CodeLimits = {};
       for (let at = start; at < end; at++) {
@@ -87,30 +96,45 @@
       }
       return syntax.need(diff, true, limits);
     };
+    blocks.set(start, { end, draw });
+    return draw;
   }
 
-  function selectedCode(withRects = false) {
+  function codeSelection() {
     const selection = document.getSelection();
     if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
     const anchor = selection.anchorNode;
     const element = anchor instanceof Element ? anchor : anchor?.parentElement;
     const code = element?.closest(".code.selectable");
     if (!code || !selection.focusNode || !code.contains(selection.focusNode) || !codeRoots.has(code)) return null;
-    const source = codeRoots.get(code)!;
     const side = split
       ? (mouseCopyStart?.code === code ? mouseCopyStart.side : element?.closest<HTMLElement>(".half")?.dataset.side as CopySide | undefined)
       : undefined;
     if (split && !side) return null;
+    return { code, side, range: selection.getRangeAt(0) };
+  }
 
-    const range = selection.getRangeAt(0);
+  function lineSelection(line: Element, range: Range) {
+    if (!range.intersectsNode(line)) return;
+    const part = document.createRange();
+    part.selectNodeContents(line);
+    if (line.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+    if (line.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+    if (!part.collapsed) return part;
+  }
+
+  const selectionLines = (side?: CopySide) => side ? `[data-side="${side}"] .selection-text` : ".selection-text";
+
+  function selectedCode() {
+    const selected = codeSelection();
+    if (!selected) return null;
+    const { code, side, range } = selected;
     const lines: string[] = [];
-    const rects: DOMRect[] = [];
     let parts: ReturnType<typeof copyParts> | undefined;
-    const selector = side ? `[data-side="${side}"] .selection-text` : ".selection-text";
     for (const block of code.querySelectorAll<HTMLElement>(".lazy[data-block]")) {
       if (!range.intersectsNode(block)) continue;
       if (!block.firstElementChild) {
-        parts ??= source();
+        parts ??= codeRoots.get(code)!();
         const key = block.dataset.block!;
         const separator = key.lastIndexOf(":");
         const start = Number(key.slice(separator + 1));
@@ -118,31 +142,47 @@
         if (part) lines.push(...blockText(part.hunk, part.count, start, BLOCK, side));
         continue;
       }
-      for (const line of block.querySelectorAll<HTMLElement>(selector)) {
-        if (!range.intersectsNode(line)) continue;
-        const part = document.createRange();
-        part.selectNodeContents(line);
-        if (line.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
-        if (line.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
-        if (part.collapsed) continue;
-        lines.push(line.hasAttribute("data-empty") ? "" : part.toString());
-        if (!withRects) continue;
-        // Range rectangles include text hidden by the No Wrap column.
-        const column = line.closest(".nowrap .text")?.getBoundingClientRect();
+      for (const line of block.querySelectorAll(selectionLines(side))) {
+        const part = lineSelection(line, range);
+        if (part) lines.push(line.hasAttribute("data-empty") ? "" : part.toString());
+      }
+    }
+    if (lines.length) return { code, text: lines.join("\n") };
+    // Suppress WebKit's opposite-column copy, but let it copy non-code selections.
+    if (side) for (const line of code.querySelectorAll(".selection-text")) {
+      if (range.intersectsNode(line)) return { code, text: "" };
+    }
+    return null;
+  }
+
+  function selectionBounds({ code, side, range }: NonNullable<ReturnType<typeof codeSelection>>) {
+    const file = code.closest<HTMLElement>(".file")!;
+    const viewport = contextViewport(file);
+    const visibleTop = Math.max(viewport.top, 0);
+    const visibleBottom = Math.min(viewport.bottom, innerHeight);
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (const block of code.querySelectorAll<HTMLElement>(".lazy[data-block]")) {
+      if (!block.firstElementChild || !range.intersectsNode(block)) continue;
+      const bounds = block.getBoundingClientRect();
+      if (bounds.bottom <= visibleTop || bounds.top >= visibleBottom) continue;
+      for (const line of block.querySelectorAll(selectionLines(side))) {
+        if (line.hasAttribute("data-empty")) continue;
+        const part = lineSelection(line, range);
+        if (!part) continue;
+        // Match the horizontal clipping of the No Wrap column.
+        const column = wrap ? undefined : line.parentElement?.parentElement?.getBoundingClientRect();
         for (const rect of part.getClientRects()) {
-          const left = Math.max(rect.left, column?.left ?? 0, 0);
-          const right = Math.min(rect.right, column?.right ?? innerWidth, innerWidth);
-          if (right > left && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight) {
-            rects.push(new DOMRect(left, rect.top, right - left, rect.height));
-          }
+          const lo = Math.max(rect.left, column?.left ?? 0, 0);
+          const hi = Math.min(rect.right, column?.right ?? innerWidth, innerWidth);
+          if (hi <= lo || rect.height <= 0 || rect.bottom <= visibleTop || rect.top >= visibleBottom) continue;
+          left = Math.min(left, lo);
+          right = Math.max(right, hi);
+          top = Math.min(top, Math.max(rect.top, visibleTop));
+          bottom = Math.max(bottom, Math.min(rect.bottom, visibleBottom));
         }
       }
     }
-    if (!lines.length) {
-      // Suppress WebKit’s opposite-column copy, but let it copy non-code selections.
-      if (!side || ![...code.querySelectorAll(".selection-text")].some((line) => range.intersectsNode(line))) return null;
-    }
-    return { code, text: lines.join("\n"), rects };
+    if (left !== Infinity) return { left, right, top, bottom };
   }
 
   function copyParts(diff: FileDiff, cut: { lines: number[] } | null) {
@@ -158,9 +198,20 @@
 
   const codeRoots = new Map<Element, () => ReturnType<typeof copyParts>>();
 
+  function clearMouseAnchor() {
+    mouseCopyStart = null;
+    mouseCopyBlock = undefined;
+    selectingWithMouse = false;
+  }
+
+  function releaseMouseAnchorOutsideSelection() {
+    // A caret in our code is still the anchor of the next Shift-click.
+    if (mouseCopyStart && !mouseCopyStart.code.contains(document.getSelection()?.anchorNode ?? null)) clearMouseAnchor();
+  }
+
   function clearCopySelection(element?: Element) {
     if (!element || copySelection?.code === element) copySelection = null;
-    if (!element || mouseCopyStart?.code === element) mouseCopyStart = null;
+    if (!element || mouseCopyStart?.code === element) clearMouseAnchor();
     const selection = document.getSelection();
     const anchor = selection?.anchorNode;
     const code = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest(".code.selectable");
@@ -170,8 +221,8 @@
   $effect(() => {
     if (scope.isActive()) return;
     untrack(() => {
-      selectingWithMouse = false;
-      mouseCopyBlock = undefined;
+      if (copyFrame) cancelAnimationFrame(copyFrame);
+      copyFrame = 0;
       clearCopySelection();
     });
   });
@@ -184,8 +235,8 @@
         part = next;
       },
       destroy() {
+        untrack(() => clearCopySelection(element));
         codeRoots.delete(element);
-        if (copySelection?.code === element) copySelection = null;
       },
     };
   }
@@ -195,11 +246,18 @@
     if (event.button !== 0 || (event.target instanceof Element && event.target.closest(".copy-selection"))) return;
     const target = event.target instanceof Element ? event.target : null;
     const code = target?.closest(".code.selectable");
-    const side = target?.closest<HTMLElement>(".half")?.dataset.side;
-    if (!event.shiftKey) {
-      // Keep the browser’s selection anchor mounted when the user jumps before Shift-clicking.
-      mouseCopyBlock = target?.closest<HTMLElement>(".lazy")?.dataset.block;
-      mouseCopyStart = code && (side === "left" || side === "right") ? { code, side } : null;
+    if (!code) {
+      if (mouseCopyStart) clearMouseAnchor();
+      return;
+    }
+    if (!codeRoots.has(code)) return;
+    if (!event.shiftKey || mouseCopyStart?.code !== code) {
+      const anchor = event.shiftKey ? document.getSelection()?.anchorNode : null;
+      const start = anchor instanceof Element ? anchor : anchor?.parentElement;
+      const origin = start && code.contains(start) ? start : target;
+      const side = origin?.closest<HTMLElement>(".half")?.dataset.side;
+      mouseCopyBlock = origin?.closest<HTMLElement>(".lazy")?.dataset.block;
+      mouseCopyStart = { code, side: side === "left" || side === "right" ? side : undefined };
     }
     selectingWithMouse = true;
     copySelection = null;
@@ -213,29 +271,37 @@
   }
 
   function updateCopySelection() {
-    if (!scope.isActive()) return;
-    if (selectingWithMouse) return;
-    copySelection = null;
-    const selected = selectedCode(true);
-    if (!selected?.text) return;
-    const { rects } = selected;
-    if (!rects.length) return;
-    const left = Math.min(...rects.map((rect) => rect.left));
-    const right = Math.max(...rects.map((rect) => rect.right));
-    const top = Math.min(...rects.map((rect) => rect.top));
-    const bottom = Math.max(...rects.map((rect) => rect.bottom));
-    const gap = 4;
-    const height = 26;
-    const above = top - height - gap;
-    const y = above >= gap ? above : bottom + gap;
-    if (y + height + gap <= innerHeight) {
-      copySelection = { code: selected.code, x: (left + right) / 2, y, text: selected.text };
+    if (!scope.isActive() || !codeRoots.size || selectingWithMouse) return;
+    releaseMouseAnchorOutsideSelection();
+    if (!codeSelection()) {
+      hideCopyButton();
+      return;
     }
+    if (copyFrame) return;
+    copyFrame = requestAnimationFrame(() => {
+      copyFrame = 0;
+      if (!scope.isActive() || selectingWithMouse) return;
+      const selected = codeSelection();
+      const bounds = selected && selectionBounds(selected);
+      copySelection = null;
+      if (!selected || !bounds) return;
+      const { left, right, top, bottom } = bounds;
+      const gap = 4;
+      const height = 26;
+      const above = top - height - gap;
+      const y = above >= gap ? above : bottom + gap;
+      if (y + height + gap <= innerHeight) copySelection = { code: selected.code, x: (left + right) / 2, y };
+    });
+  }
+
+  function hideCopyButton() {
+    if (scope.isActive() && copySelection) copySelection = null;
   }
 
   function copyCode() {
-    if (!copySelection) return;
-    navigator.clipboard.writeText(copySelection.text).then(
+    const selected = copySelection && selectedCode();
+    if (!selected?.text || selected.code !== copySelection?.code) return;
+    navigator.clipboard.writeText(selected.text).then(
       () => confirm.say("Copied selection.", "done"),
       () => confirm.say("Couldn’t copy to the clipboard.", "error"),
     );
@@ -356,33 +422,20 @@
   let showEol = $state<Record<string, boolean>>({});
   /** SVG files shown as code instead of as a picture, by path. */
   let showCode = $state<Record<string, boolean>>({});
-  /** Opened context and old line totals, keyed by the source versions read. */
-  let opened = $state.raw(new Map<string, Known>());
-  let totals = $state.raw(new Map<string, number>());
-  $effect(() => {
-    fileSet;
-    nav.repo;
-    untrack(() => {
-      full = new Map();
-      showEol = {};
-      showCode = {};
-      // Kept for the files shown; none shown is a reload on its way.
-      const keys = new Set(diffs.map(openKey));
-      if (keys.size) {
-        opened = new Map([...opened].filter(([key]) => keys.has(key)));
-        totals = new Map([...totals].filter(([key]) => keys.has(key)));
-      }
-    });
-  });
+  const viewKey = $derived(JSON.stringify([nav.repo, commit, side]));
+  const paths = $derived(diffs.map((diff) => diff.file.path));
+  let previousView: string | undefined;
+  let previousPaths: string[] = [];
   const items = $derived(diffs.map((d) => full.get(d) ?? d));
 
   /** `map[key]`, only when `key` is its own: a file may be called `constructor` or `__proto__`. */
   const own = <T,>(map: Record<string, T>, key: string): T | undefined => (Object.hasOwn(map, key) ? map[key] : undefined);
 
   function showAnyway(diff: FileDiff) {
+    const key = viewKey;
     loadFull?.(diff).then(
       // Only while that diff is still shown: a late answer doesn't bring back an old one.
-      (d) => diffs.includes(diff) && (full = new Map(full).set(diff, d)),
+      (d) => mounted && viewKey === key && diffs.includes(diff) && (full = new Map(full).set(diff, d)),
       // Stopped by a newer one, or as another commit was picked.
       (err) => stopped(err) || confirm.fail(err),
     );
@@ -412,35 +465,13 @@
     return o.dir === splitPath(diff.file.path).dir ? o.name : null;
   }
 
-  /** Folded files, by path. */
+  /** Overrides made by the user. Defaults apply before the first render. */
   let folded = $state<Record<string, boolean>>({});
-  // Another commit starts from the setting; the same files loaded again (the whole-file toggle)
-  // keep what was folded by hand.
-  const fileSet = $derived(diffs.map((d) => d.file.path).join("\n"));
-  let foldedFor = "";
-  $effect(() => {
-    const key = fileSet;
-    prefs.get("oxbow.diff.files");
-    prefs.get("oxbow.diff.foldOver");
-    if (fileFolds || !foldable || !key) return;
-    untrack(() => {
-      // More files of the same commit keep how the ones already shown are folded.
-      const kept = foldedFor && key.startsWith(foldedFor + "\n") ? folded : {};
-      foldedFor = key;
-      // A file shown on its own tab is what was asked for, so it starts open.
-      const many = diffs.length + pending > 1;
-      folded = Object.fromEntries(
-        diffs.map((d) => [d.file.path, own(kept, d.file.path) ?? (!!shut?.(d) || (many && startsFolded(d)))]),
-      );
-    });
-  });
-
-  const isFolded = (diff: FileDiff) => foldable && (fileFolds
-    ? fileFolds.get(diff.file.path) ?? (diffs.length + pending > 1 && startsFolded(diff))
-    : !!own(folded, diff.file.path));
-  const anyExpanded = $derived(fileFolds
-    ? foldable && diffs.some((diff) => !isFolded(diff))
-    : hasExpandedFile(diffs.map((d) => d.file.path), folded, foldable));
+  const isFolded = (diff: FileDiff) => foldable && (
+    (fileFolds ? fileFolds.get(diff.file.path) : own(folded, diff.file.path)) ??
+    (!!shut?.(diff) || (diffs.length + pending > 1 && startsFolded(diff)))
+  );
+  const anyExpanded = $derived(foldable && diffs.some((diff) => !isFolded(diff)));
 
   /** Whether any loaded file in this diff view is currently expanded. */
   export function hasExpanded(): boolean {
@@ -459,7 +490,7 @@
     if (fileFolds) {
       for (const path of paths) fileFolds.set(path, fold);
     } else folded = Object.fromEntries(paths.map((path) => [path, fold]));
-    if (!fold) extra += PORTION;
+    if (!fold && (shown.hidden || shown.cut)) extra += PORTION;
   }
 
   function toggle(diff: FileDiff, event: MouseEvent) {
@@ -471,8 +502,15 @@
   /** While a line's + is held down, dragging over the other lines of its hunk makes the comment
    *  theirs. Lines say which they are in `data-line` ("<hunk>:<index>"): one listener for the
    *  drag, none on each line. */
+  let stopCommentDrag: (() => void) | undefined;
+  onDestroy(() => {
+    if (copyFrame) cancelAnimationFrame(copyFrame);
+    stopCommentDrag?.();
+  });
+
   function plusDown(e: PointerEvent, diff: FileDiff, hunk: Hunk, i: number) {
     if (e.button !== 0 || !notes) return;
+    stopCommentDrag?.();
     // No text selection while the lines are dragged over.
     e.preventDefault();
     notes.start(diff, hunk, i, e.shiftKey);
@@ -482,8 +520,9 @@
     if (!code || part === undefined) return;
     let last = i;
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
       // Let go outside the window: no pointerup came, and the drag is over.
-      if (!(ev.buttons & 1)) return window.removeEventListener("pointermove", move);
+      if (!(ev.buttons & 1)) return stop();
       const line = (ev.target as Element | null)?.closest?.<HTMLElement>("[data-line]");
       if (!line || line.closest(".code") !== code) return;
       const [p, at] = line.dataset.line!.split(":");
@@ -492,8 +531,17 @@
       last = n;
       notes.start(diff, hunk, n, true);
     };
+    const end = (ev: PointerEvent) => { if (ev.pointerId === e.pointerId) stop(); };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      stopCommentDrag = undefined;
+    };
+    stopCommentDrag = stop;
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", () => window.removeEventListener("pointermove", move), { once: true });
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   }
 
   /** Open the working copy. Text opens at its first change or at `line`. */
@@ -502,9 +550,6 @@
     openWorkingFile(diff.file.path, line ?? (first ? editorLine(diff, first) : null));
   }
 
-  /** Whether a line number of the file's new side opens it in the editor there. */
-  const lineOpens = (diff: FileDiff) => openable && diff.file.status !== "deleted" && statusOf(diff.file.path)?.kind === "text";
-
   /** Lines shown past `lineBudget`: each Show More adds a portion, never everything at once. */
   let extra = $state(0);
   const PORTION = 20_000;
@@ -512,13 +557,6 @@
   const FOLDED_LINES = 8;
   /** What a picture costs of the budget, in lines: about the room it takes. */
   const PICTURE_LINES = 24;
-  // Other diffs start from the budget again; more files loaded after the first keep it.
-  const first = $derived(diffs[0]);
-  $effect(() => {
-    first;
-    untrack(() => (extra = 0));
-  });
-
   /** Files to render, cut off once the line budget is spent so huge commits stay responsive. A
    *  file much longer than what is left of the budget is cut too: `cut` is how many lines of
    *  each of its hunks to draw, and `more` how many are left out. */
@@ -537,8 +575,13 @@
       }
       // A card or a picture takes room too: without a cost, a run of them would never spend
       // the budget, and pages would load on and on.
+      const kind = special(diff);
+      if (kind || diff.submodule) {
+        budget -= kind === "image" && !diff.submodule ? PICTURE_LINES : FOLDED_LINES;
+        continue;
+      }
       const drawn = diff.hunks.reduce((n, h) => n + h.lines.length, 0);
-      const total = Math.max(drawn, special(diff) === "image" ? PICTURE_LINES : FOLDED_LINES);
+      const total = Math.max(drawn, FOLDED_LINES);
       if (drawn > budget + CUT_SLACK) {
         let left = budget;
         const lines = diff.hunks.map((h) => {
@@ -574,16 +617,62 @@
 
   /** Filtered context can differ between the two versions. */
   const newContextSource = (diff: FileDiff) => ignoring && diff.old?.kind === "blob" && diff.new?.kind === "blob" ? diff.new : null;
-  const openKey = (diff: FileDiff): string | null =>
-    diff.old ? JSON.stringify([nav.repo, diff.file.path, diff.old, newContextSource(diff)]) : null;
+  const openKeys = new WeakMap<FileDiff, { view: string; ignoring: boolean; key: string }>();
+  let worktreeVersion = 0;
+  function openKey(diff: FileDiff) {
+    if (!diff.old) return null;
+    const view = viewKey;
+    const filtered = ignoring;
+    const cached = openKeys.get(diff);
+    if (cached?.view === view && cached.ignoring === filtered) return cached.key;
+    // Worktree sources have no content ID. A freshly read diff needs freshly read context.
+    const version = diff.old.kind === "worktree" ? ++worktreeVersion : null;
+    const key = JSON.stringify([view, diff.file.path, diff.old, newContextSource(diff), filtered, version]);
+    openKeys.set(diff, { view, ignoring: filtered, key });
+    return key;
+  }
+
+  function contextSlots() {
+    return { opened: reactiveSlot<{ runs: Known; end: number }>(), total: reactiveSlot<number | null>() };
+  }
+
+  const contexts = new Map<string, ReturnType<typeof contextSlots>>();
+  function contextOf(key: string) {
+    let entry = contexts.get(key);
+    if (!entry) contexts.set(key, (entry = contextSlots()));
+    return entry;
+  }
+
+  function contextTotal({ opened, total }: ReturnType<typeof contextSlots>): number | null {
+    // Keep the opened rows and their remaining tail gap in place during a new measurement.
+    return total.value ?? opened.value?.end ?? null;
+  }
+
+  function retainContexts() {
+    const keys = new Set(items.map(openKey));
+    const active = scope.isActive();
+    untrack(() => {
+      // Create slots before file-derived values subscribe to them.
+      for (const key of keys) if (key) contextOf(key);
+      for (const [key, entry] of contexts) {
+        const keep = keys.has(key);
+        if (!keep) {
+          entry.opened.value = undefined;
+          entry.total.value = undefined;
+          contexts.delete(key);
+        } else if (!active) entry.total.value = undefined;
+      }
+    });
+  }
 
   /** What a file draws in order: its hunks, and around them the unchanged lines, folded or
    *  opened. A file cut short by the budget leaves out the lines after its last hunk drawn. */
   function piecesOf(diff: FileDiff, count: number, cut: boolean): Piece[] {
-    const hunks = diff.hunks.slice(0, count);
-    if (whole) return hunks.map((_, h) => ({ kind: "hunk", h }));
+    if (whole) return Array.from({ length: count }, (_, h) => ({ kind: "hunk", h }));
     const key = openKey(diff);
-    return pieces(hunks, (key && opened.get(key)) || [], key && !cut ? (totals.get(key) ?? null) : null);
+    if (!key) return pieces(diff.hunks, [], null, count);
+    const context = contextOf(key);
+    return pieces(diff.hunks, context.opened.value?.runs ?? [], cut ? null : contextTotal(context), count);
   }
 
   const contextReads = new Set<{ diff: FileDiff; key: string; from: number; to: number }>();
@@ -608,57 +697,78 @@
     return { top, bottom: bounds?.bottom ?? innerHeight, scroller: root ?? document.scrollingElement };
   }
 
-  function expandedContextPosition(code: Element, piece: HTMLElement, top: number, scroller: Element) {
+  function restoreContextScroll(scroller: Element, offset: number) {
+    if (!offset) return;
+    cancelDiffEndAnchor(scroller);
+    scroller.scrollTop += offset;
+  }
+
+  function expandedContextPosition(code: Element, piece: HTMLElement, top: number, scroller: Element, hide: boolean) {
     const rowsOfBlock = (block: Element) => block.querySelectorAll<HTMLElement>(":scope > .line, :scope > .row");
-    let line = Number(piece.dataset.contextFrom);
+    const gap = piece.dataset.contextGap;
+    const from = Number(piece.dataset.contextFrom);
+    let line = from;
     let y = piece.getBoundingClientRect().top;
-    if (!piece.hasAttribute("data-context-fold")) {
-      const blocks = [...piece.children];
-      const index = blocks.findIndex((block) => block.getBoundingClientRect().bottom > top);
-      if (index >= 0) {
-        const block = blocks[index];
-        const rows = [...rowsOfBlock(block)];
-        const row = rows.findIndex((node) => node.getBoundingClientRect().bottom > top);
-        line += index * BLOCK + Math.max(0, row);
-        y = (rows[row] ?? block).getBoundingClientRect().top;
+    if (hide) y = Math.max(top, y);
+    else if (!piece.hasAttribute("data-context-fold")) {
+      for (let i = 0; i < piece.children.length; i++) {
+        const block = piece.children[i];
+        if (block.getBoundingClientRect().bottom <= top) continue;
+        const rows = rowsOfBlock(block);
+        let row = 0;
+        while (row < rows.length && rows[row].getBoundingClientRect().bottom <= top) row++;
+        // A comment can cross the viewport edge after the last code row in this block.
+        // Keep that row as a fallback and look for visible code in the next block.
+        const index = rows.length ? Math.min(row, rows.length - 1) : 0;
+        line = from + i * BLOCK + index;
+        y = (rows[index] ?? block).getBoundingClientRect().top;
+        if (!rows.length || row < rows.length) break;
       }
     }
 
     return () => {
-      const expanded = code.querySelector<HTMLElement>(`[data-context-gap="${piece.dataset.contextGap}"]:not([data-context-fold])`);
-      if (!expanded) return;
-      const offset = line - Number(expanded.dataset.contextFrom);
-      const block = expanded.children[Math.floor(offset / BLOCK)];
-      if (!block) return;
-      const at = offset % BLOCK;
-      const row = rowsOfBlock(block)[at];
-      const estimate = block.getBoundingClientRect().top + at * (parseFloat(getComputedStyle(block).lineHeight) || 18);
-      scroller.scrollTop += (row?.getBoundingClientRect().top ?? estimate) - y;
-      if (row) return;
+      for (const target of code.querySelectorAll<HTMLElement>(`:scope > [data-context-gap="${gap}"]`)) {
+        const folded = target.hasAttribute("data-context-fold");
+        if (hide && !folded) continue;
+        const offset = line - Number(target.dataset.contextFrom);
+        if (!hide && (offset < 0 || line > Number(target.dataset.contextTo))) continue;
+        if (folded) {
+          restoreContextScroll(scroller, target.getBoundingClientRect().top - y);
+          return;
+        }
+        const block = target.children[Math.floor(offset / BLOCK)];
+        if (!block) return;
+        const at = offset % BLOCK;
+        const row = rowsOfBlock(block)[at];
+        const estimate = block.getBoundingClientRect().top + at * (parseFloat(getComputedStyle(block).lineHeight) || 18);
+        restoreContextScroll(scroller, (row?.getBoundingClientRect().top ?? estimate) - y);
+        if (row) return;
 
-      // The target may be outside the drawn blocks until the estimated scroll brings it near.
-      const scrollTop = scroller.scrollTop;
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (!block.isConnected || Math.abs(scroller.scrollTop - scrollTop) > 1) return;
-        const drawn = rowsOfBlock(block)[at];
-        if (drawn) scroller.scrollTop += drawn.getBoundingClientRect().top - y;
-      }));
+        // A virtual row may need to be drawn after the estimated scroll brings it near.
+        const scrollTop = scroller.scrollTop;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (!block.isConnected || Math.abs(scroller.scrollTop - scrollTop) > 1) return;
+          const drawn = rowsOfBlock(block)[at];
+          if (drawn) restoreContextScroll(scroller, drawn.getBoundingClientRect().top - y);
+        }));
+        return;
+      }
     };
   }
 
-  function contextPosition(file: HTMLElement, change: "hide" | "gap" | "all", skip?: Element | null) {
+  function contextPosition(file: HTMLElement, hide = false) {
     const { top, bottom, scroller } = contextViewport(file);
     const code = file.querySelector(":scope > .code");
-    for (const child of code?.children ?? []) {
-      if (!(child instanceof HTMLElement) || child === skip || child.classList.contains("hbar")) continue;
+    if (!code || !scroller) return;
+    for (const child of code.children) {
+      if (!(child instanceof HTMLElement) || child.classList.contains("hbar")) continue;
       const bounds = child.getBoundingClientRect();
       if (bounds.bottom <= top || bounds.top >= bottom) continue;
-      const gap = child.dataset.contextGap;
-      if (change === "all" && gap && scroller) return expandedContextPosition(code!, child, top, scroller);
-      const y = change === "hide" && gap ? Math.max(top, bounds.top) : bounds.top;
+      // Disable the bottom hold before a change in content can move it.
+      cancelDiffEndAnchor(scroller, true);
+      if (child.dataset.contextGap) return expandedContextPosition(code, child, top, scroller, hide);
       return () => {
-        const anchor = change === "hide" && gap ? code!.querySelector(`[data-context-fold][data-context-gap="${gap}"]`) : child;
-        if (anchor?.isConnected && scroller) scroller.scrollTop += anchor.getBoundingClientRect().top - y;
+        if (child.isConnected) restoreContextScroll(scroller, child.getBoundingClientRect().top - bounds.top);
       };
     }
   }
@@ -678,47 +788,44 @@
     heading?.focus({ preventScroll: true });
   }
 
-  /** Read a gap, or read to EOF for the file header action. */
+  /** Read a gap, or all gaps between the hunks currently on screen. */
   async function reveal(event: MouseEvent, diff: FileDiff, piece?: FoldedPiece, from = piece?.from ?? 1, to = piece?.to ?? 0xffff_ffff) {
     const button = event.currentTarget as HTMLButtonElement;
     const file = button.closest<HTMLElement>(".file");
-    const bar = button.closest<HTMLElement>("[data-context-fold]");
     const key = openKey(diff);
     if (!key || !diff.old || !file || !canReveal(diff, key)) return;
-    if ([...contextReads].some((read) => read.diff === diff && read.from <= from && read.to >= to)) return;
+    const cut = shown.cut?.diff === diff ? shown.cut : null;
+    const visible = drawnHunks(diff, cut);
+    const newFrom = from + (piece?.shift ?? 0);
+    let newTo = to + (piece?.shift ?? 0);
+    if (!piece && cut) {
+      const gaps = piecesOf(diff, visible, true).filter((part) => part.kind === "folded");
+      const last = gaps.at(-1);
+      if (!last) return;
+      to = last.to;
+      newTo = last.to + last.shift;
+    }
+    for (const read of contextReads) if (read.diff === diff && read.from <= from && read.to >= to) return;
     const read = { diff, key, from, to };
     contextReads.add(read);
     const newSource = newContextSource(diff);
-    const count = to - from + 1;
     try {
       const [before, after] = await Promise.all([
-        api.sourceLines(diff.old, from, count),
-        newSource && api.sourceLines(newSource, from + (piece?.shift ?? 0), count),
+        api.sourceLines(diff.old, from, to - from + 1),
+        newSource && api.sourceLines(newSource, newFrom, newTo - newFrom + 1),
       ]);
       if (!contextReads.has(read) || !canReveal(diff, key)) return;
-      const lines: Known[number]["lines"] = piece && after ? after.lines.map((line, i) => ({
-        ...line,
-        oldText: before.lines[i]?.text !== line.text ? before.lines[i]?.text : undefined,
-      })) : before.lines;
-      if (!piece && after) {
-        // Each gap can have a different offset after an insertion or deletion.
-        for (const gap of pieces(diff.hunks, [], before.total)) {
-          if (gap.kind !== "folded") continue;
-          for (let i = gap.from - 1; i < gap.to; i++) {
-            const line = after.lines[i + gap.shift];
-            const old = before.lines[i];
-            if (line && (line.text !== old.text || line.cr !== old.cr)) {
-              lines[i] = { ...line, oldText: line.text !== old.text ? old.text : undefined };
-            }
-          }
-        }
-      }
-      const keep = contextPosition(file, piece ? "gap" : "all", piece && from > piece.from ? bar : null);
+      const { opened, total } = contextOf(key);
+      const old = opened.value?.runs ?? [];
+      const next = piece
+        ? addKnown(old, from, contextLines(from, piece.shift, before.lines, after?.lines))
+        : mergeKnown(old, readContextGaps(diff.hunks, visible, before, after, !!cut));
+      const keep = contextPosition(file);
       const focused = document.activeElement === button;
       // Measure and restore each update before another completed read can move the same anchor.
       flushSync(() => {
-        opened = new Map(opened).set(key, addKnown(opened.get(key) ?? [], from, lines));
-        totals = new Map(totals).set(key, before.total);
+        opened.value = next.length ? { runs: next, end: before.total } : undefined;
+        total.value = before.total;
       });
       keep?.();
       if (focused && !piece && document.activeElement === document.body) {
@@ -742,11 +849,10 @@
     const button = event.currentTarget as HTMLButtonElement;
     const file = button.closest<HTMLElement>(".file")!;
     const focused = file.contains(document.activeElement);
-    const keep = contextPosition(file, "hide");
+    const keep = contextPosition(file, true);
     for (const read of contextReads) if (read.key === key) contextReads.delete(read);
-    const next = new Map(opened);
-    next.delete(key);
-    flushSync(() => (opened = next));
+    const { opened } = contextOf(key);
+    flushSync(() => { opened.value = undefined; });
     keep?.();
     if (focused && document.activeElement === document.body) {
       const showAll = file.querySelector<HTMLElement>(".show-all");
@@ -760,12 +866,12 @@
   let mounted = true;
   onDestroy(() => { mounted = false; });
   $effect(() => {
-    if (whole) return;
-    const repo = nav.repo;
+    if (whole || !scope.isActive()) return;
     const batch = new Map<string, { source: Source; keys: string[] }>();
     for (const diff of shown.files) {
-      const key = openKey(diff);
-      if (!key || !diff.old || totals.has(key) || measuring.has(key) || isFolded(diff) || special(diff) || !diff.hunks.length) continue;
+      if (isFolded(diff) || special(diff) || diff.submodule || !diff.hunks.length || !diff.old) continue;
+      const key = openKey(diff)!;
+      if (untrack(() => contextOf(key).total.value) !== undefined || measuring.has(key)) continue;
       measuring.add(key);
       const sourceKey = JSON.stringify(diff.old);
       const group = batch.get(sourceKey);
@@ -774,25 +880,22 @@
     }
     if (!batch.size) return;
     const groups = [...batch.values()];
+    const finished = () => { for (const group of groups) for (const key of group.keys) measuring.delete(key); };
     api.sourceTotals(groups.map((group) => group.source)).then(
       (counts) => {
-        if (!mounted || nav.repo !== repo) return;
+        finished();
+        if (!mounted || !scope.isActive()) return;
         const current = new Set(items.map(openKey));
-        const next = new Map(totals);
-        let changed = false;
         groups.forEach((group, i) => {
-          const total = counts[i];
-          if (total == null) return;
-          for (const key of group.keys) if (current.has(key) && !next.has(key)) {
-            next.set(key, total);
-            changed = true;
+          for (const key of group.keys) if (current.has(key)) {
+            const { total } = contextOf(key);
+            if (total.value === undefined) total.value = counts[i] ?? null;
           }
         });
-        if (changed) totals = next;
       },
       // Without its length the lines after the last hunk just stay folded away.
-      () => {},
-    ).finally(() => { for (const group of groups) for (const key of group.keys) measuring.delete(key); });
+      finished,
+    );
   });
 
   /** Starts of the blocks a run of `count` lines is drawn in. */
@@ -819,22 +922,28 @@
   const toggleWhitespace = () => prefs.set("oxbow.diff.ignoreWhitespace", !prefs.get("oxbow.diff.ignoreWhitespace"));
   /** Columns of a file's longest line, so every line of it scrolls the same way under No Wrap.
    *  Walking every line is worth measuring once per file: the diff's lines don't change. */
-  let widths = new WeakMap<object, { tab: number; cols: number }>();
-  function widest(of: object, texts: () => string[]): number {
+  const widths = new WeakMap<object, { tab: number; cols: number }>();
+  function* lineTexts(runs: ReadonlyArray<{ lines: ReadonlyArray<{ text: string; oldText?: string }> }>) {
+    for (const { lines } of runs) for (const line of lines) {
+      yield line.text;
+      if (line.oldText !== undefined) yield line.oldText;
+    }
+  }
+
+  function widest(runs: Parameters<typeof lineTexts>[0]): number {
     const tab = prefs.get("oxbow.text.tabWidth");
-    const had = widths.get(of);
-    if (had && had.tab === tab) return had.cols;
-    const cols = widestLine(texts(), tab);
-    widths.set(of, { tab, cols });
+    const had = widths.get(runs);
+    if (had?.tab === tab) return had.cols;
+    const cols = widestLine(lineTexts(runs), tab);
+    widths.set(runs, { tab, cols });
     return cols;
   }
+
   /** The widest of the hunks' lines and the unchanged lines opened around them. */
-  function columns(diff: FileDiff): number {
-    const key = openKey(diff);
-    const known = !whole && key ? opened.get(key) : undefined;
-    const texts = (line: { text: string; oldText?: string }) => line.oldText === undefined ? [line.text] : [line.text, line.oldText];
-    const cols = widest(diff, () => diff.hunks.flatMap((h) => h.lines.flatMap(texts)));
-    return known ? Math.max(cols, widest(known, () => known.flatMap((run) => run.lines.flatMap(texts)))) : cols;
+  function columns(diff: FileDiff, key: string | null): number {
+    const known = !whole && key ? contextOf(key).opened.value?.runs : undefined;
+    const cols = widest(diff.hunks);
+    return known ? Math.max(cols, widest(known)) : cols;
   }
 
   /** Where changes start among a hunk's lines `start` to `end`, for Next Change. */
@@ -849,87 +958,111 @@
    *  opened by where they start. */
   const partOf = (piece: Piece) => (piece.kind === "hunk" ? piece.h : `x${piece.from}`);
 
-  // The matches counted from the lines, not from what is drawn: a block far from the screen
-  // isn't drawn, and drawing every block with a match would undo drawing only what is seen.
-  const found = $derived.by(() => {
+  // Count matches from the model even when their blocks are not drawn. Cache the count per
+  // file so expanding context in one file does not scan the others again.
+  const needle = $derived(!find || matchCase ? find : find.toLowerCase());
+  const fileHits = new WeakMap<FileDiff, () => FindHits>();
+  function hitsFor(diff: FileDiff) {
+    let get = fileHits.get(diff);
+    if (!get) {
+      const counts = $derived(countFileHits(diff, needle));
+      get = () => counts;
+      fileHits.set(diff, get);
+    }
+    return get();
+  }
+
+  function countFileHits(diff: FileDiff, search: string | null): FindHits {
     const out: FindHits = [];
-    if (!find) return out;
-    for (const diff of shown.files) {
-      if (isFolded(diff) || diff.submodule || special(diff) || diff.hunks.length === 0) continue;
-      const cut = shown.cut?.diff === diff ? shown.cut : null;
-      for (const piece of piecesOf(diff, drawnHunks(diff, cut), !!cut)) {
-        if (piece.kind === "folded") continue;
-        const hunk = piece.kind === "hunk" ? diff.hunks[piece.h] : piece.hunk;
-        const count = cut && piece.kind === "hunk" ? cut.lines[piece.h] : hunk.lines.length;
-        const h = partOf(piece);
-        if (split) {
-          const rows = rowsOf(hunk, count);
-          const hitsOf = (at: number | null, side: "left" | "right") => {
-            if (at === null) return 0;
-            const { text, counted } = splitFindLine(hunk.lines[at], side);
-            return counted ? occurrences(text, find, matchCase).length : 0;
-          };
-          for (const start of blocks(rows.length)) {
-            let n = 0;
-            for (let r = start; r < Math.min(rows.length, start + BLOCK); r++) {
-              const row = rows[r];
-              n += hitsOf(row.left, "left") + hitsOf(row.right, "right");
-            }
-            if (n) out.push({ key: blockKey(diff, h, start), count: n });
-          }
-          continue;
-        }
-        for (const start of blocks(count)) {
+    if (!search || isFolded(diff) || diff.submodule || special(diff) || !diff.hunks.length) return out;
+    const cut = shown.cut?.diff === diff ? shown.cut : null;
+    for (const piece of piecesOf(diff, drawnHunks(diff, cut), !!cut)) {
+      if (piece.kind === "folded") continue;
+      const hunk = piece.kind === "hunk" ? diff.hunks[piece.h] : piece.hunk;
+      const count = cut && piece.kind === "hunk" ? cut.lines[piece.h] : hunk.lines.length;
+      const h = partOf(piece);
+      if (split) {
+        const rows = rowsOf(hunk, count);
+        const hitsOf = (at: number | null, side: "left" | "right") => {
+          if (at === null) return 0;
+          const { text, counted } = splitFindLine(hunk.lines[at], side);
+          return counted ? countOccurrences(text, search, matchCase) : 0;
+        };
+        for (const start of blocks(rows.length)) {
           let n = 0;
-          for (let i = start; i < Math.min(count, start + BLOCK); i++) n += occurrences(hunk.lines[i].text || " ", find, matchCase).length;
+          for (let r = start; r < Math.min(rows.length, start + BLOCK); r++) {
+            const row = rows[r];
+            n += hitsOf(row.left, "left") + hitsOf(row.right, "right");
+          }
           if (n) out.push({ key: blockKey(diff, h, start), count: n });
         }
+        continue;
+      }
+      for (const start of blocks(count)) {
+        let n = 0;
+        for (let i = start; i < Math.min(count, start + BLOCK); i++) n += countOccurrences(hunk.lines[i].text, search, matchCase);
+        if (n) out.push({ key: blockKey(diff, h, start), count: n });
       }
     }
     return out;
-  });
+  }
+
+  const found = $derived(needle ? shown.files.flatMap(hitsFor) : []);
   $effect(() => {
     hits = found;
   });
   /** A file is cut only when this many lines more than the budget allows would be left out. */
   const CUT_SLACK = 500;
 
-  /** Rounded corners for the first and last line of a run of added or removed lines. */
-  function radius(lines: DiffLine[], i: number): string {
-    const line = lines[i];
-    if (line.kind === "context") return "0";
-    const top = i === 0 || lines[i - 1].kind !== line.kind ? 9 : 0;
-    const bottom = i === lines.length - 1 || lines[i + 1].kind !== line.kind ? 9 : 0;
-    return `${top}px ${top}px ${bottom}px ${bottom}px`;
-  }
-
   /** How many of a file's hunks are drawn: all but those a cut leaves out. */
   const drawnHunks = (diff: FileDiff, cut: { lines: number[] } | null) => (cut ? cut.lines.filter((n) => n > 0).length : diff.hunks.length);
 
   /** Digits of the longest line number, so the number columns fit it. */
-  function digits(diff: FileDiff): number {
-    const key = openKey(diff);
+  const maxNumbers = new WeakMap<Hunk[], number>();
+  function digits(diff: FileDiff, key: string | null): number {
+    const context = key && contextOf(key);
     // Lines opened after the last hunk are numbered up to the file's end, on either side.
-    const total = key && opened.has(key) ? (totals.get(key) ?? 0) + Math.max(0, diff.file.additions - diff.file.deletions) : 0;
-    const last = diff.hunks.reduce((n, h) => Math.max(n, h.oldStart + h.oldLines, h.newStart + h.newLines), total);
-    return Math.max(3, String(last).length);
+    const total = context && context.opened.value
+      ? (contextTotal(context) ?? 0) + Math.max(0, diff.file.additions - diff.file.deletions) : 0;
+    let last = maxNumbers.get(diff.hunks);
+    if (last === undefined) {
+      last = diff.hunks.reduce((n, h) => Math.max(n, h.oldStart + h.oldLines, h.newStart + h.newLines), 0);
+      maxNumbers.set(diff.hunks, last);
+    }
+    return Math.max(3, String(Math.max(total, last)).length);
   }
 
-  /** Rounded corners of one side of a Side by Side row, at the ends of a run of its kind. */
-  function sideRadius(lines: DiffLine[], rows: Row[], r: number, side: "left" | "right"): string {
-    const kind = sideKind(lines, rows[r], side);
-    if (kind === "context") return "0";
-    const top = sideKind(lines, rows[r - 1], side) !== kind ? 9 : 0;
-    const bottom = sideKind(lines, rows[r + 1], side) !== kind ? 9 : 0;
-    return `${top}px ${top}px ${bottom}px ${bottom}px`;
-  }
+  $effect.pre(() => {
+    const key = viewKey;
+    const next = paths;
+    const current = new Set(diffs);
+    const same = previousView === key;
+    const extendsPage = same && previousPaths.every((path, i) => path === next[i]);
+    previousView = key;
+    previousPaths = next;
+    untrack(() => {
+      if (!extendsPage) {
+        folded = {};
+        if (!same || !working || !next.length) extra = 0;
+      }
+      if (!same) {
+        full = new Map();
+        showEol = {};
+        showCode = {};
+      } else {
+        if (full.size && [...full.keys()].some((diff) => !current.has(diff))) {
+          full = new Map([...full].filter(([diff]) => current.has(diff)));
+        }
+        if (!extendsPage) {
+          const present = new Set(next);
+          for (const path of Object.keys(showEol)) if (!present.has(path)) delete showEol[path];
+          for (const path of Object.keys(showCode)) if (!present.has(path)) delete showCode[path];
+        }
+      }
+    });
+  });
 
-  function gap(lines: DiffLine[], i: number): number {
-    if (i === 0) return 0;
-    const line = lines[i];
-    const prev = lines[i - 1];
-    return line.kind !== "context" && prev.kind !== line.kind ? 3 : 0;
-  }
+  $effect.pre(retainContexts);
 </script>
 
 {#snippet name(diff: FileDiff)}
@@ -957,7 +1090,7 @@
   {@const whole = tone === "added-whole" || tone === "removed-whole"}
   {@const words = wordHighlight && !whole ? line.words : null}
   {@const ranges = rangesFor(line, side, text)}
-  {@const search = split && !text ? null : find}
+  {@const search = text ? find : null}
   <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
@@ -989,20 +1122,21 @@
 {/snippet}
 
 <!-- The number of a line of the file as it is now: a click opens the file in the editor there. -->
-{#snippet newNo(diff: FileDiff, line: DiffLine)}
+{#snippet newNo(diff: FileDiff, line: DiffLine, openLabel: string | null)}
   {@const no = line.newLine}
   {@const destination = editorLine(diff, line)}
-  {#if no !== null && destination !== null && lineOpens(diff)}
-    <button class="no opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${workingFileAction(statusOf(diff.file.path), !working).label} at line ${destination}`}>{no}</button>
+  {#if no !== null && destination !== null && openLabel}
+    <button class="no opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${openLabel} at line ${destination}`}>{no}</button>
   {:else}
     <span class="no">{no ?? ""}</span>
   {/if}
 {/snippet}
 
 <!-- One side of a Side by Side row: the old line on the left, the new one on the right. -->
-{#snippet half(rangesFor: CodeRanges, diff: FileDiff, hunk: Hunk, h: number | string, rows: Row[], r: number, side: CodeSide, picking: boolean, picked: ReadonlySet<number>, whole: ReadonlySet<DiffLine> | undefined)}
+{#snippet half(rangesFor: CodeRanges, diff: FileDiff, hunk: Hunk, h: number | string, rows: Row[], r: number, side: CodeSide, picking: boolean, picked: ReadonlySet<number>, whole: ReadonlySet<DiffLine> | undefined, openLabel: string | null)}
   {@const at = side === "left" ? rows[r].left : rows[r].right}
   {@const line = at === null ? null : hunk.lines[at]}
+  {@const kind = line?.kind ?? "empty"}
   {@const tone = line ? wholeDiffTone(line.kind, whole?.has(line) ?? false) : "context"}
   {@const on = at !== null && picked.has(at)}
   {@const faded = picked.size > 0 && !!line && line.kind !== "context" && !on}
@@ -1013,14 +1147,15 @@
     class:picking
     class:faded
     class:lit
-    style:border-radius={sideRadius(hunk.lines, rows, r, side)}
+    class:run-top={kind !== "context" && sideKind(hunk.lines, rows[r - 1], side) !== kind}
+    class:run-bottom={kind !== "context" && sideKind(hunk.lines, rows[r + 1], side) !== kind}
     data-line={notes && at !== null ? `${h}:${at}` : undefined}
   >
     {#if line && at !== null && (side === "right" || line.kind === "removed")}{@render plus(diff, hunk, line, at)}{/if}
     {#if picking}
       {#if line && at !== null && line.kind !== "context"}{@render pickBox(hunk, line, at, on)}{:else}<span></span>{/if}
     {/if}
-    {#if side === "right" && line}{@render newNo(diff, line)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
+    {#if side === "right" && line}{@render newNo(diff, line, openLabel)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
       {@render code(rangesFor, diff, line, tone, side, counted, text)}
@@ -1029,7 +1164,7 @@
 {/snippet}
 
 <!-- Diff reads replace the line objects. Keep each block's height while its line count is stable. -->
-{#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, picking: boolean, picked: number[])}
+{#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, picking: boolean, picked: number[], openLabel: string | null)}
   {@const rangesFor = syntax.rangesFor(diff)}
   {@const pickedLines = new Set(picked)}
   {@const whole = wordHighlight ? wholeDiffLines(hunk.lines) : undefined}
@@ -1038,17 +1173,18 @@
     {#each blocks(rows.length) as start (start)}
       {@const end = Math.min(rows.length, start + BLOCK)}
       {@const onDraw = syntaxForBlock(diff, hunk, start, end, rows)}
+      {@const key = blockKey(diff, h, start)}
       <Lazy
         lines={end - start}
-        name={blockKey(diff, h, start)}
-        force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)}
+        name={key}
+        force={focus === key || mouseCopyBlock === key}
         marks={rowMarks(rows, start, end)}
         {onDraw}
       >
-        {#each rows.slice(start, end) as _, j (j)}
+        {#each { length: end - start } as _, j (j)}
           <div class="row">
-            {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, pickedLines, whole)}
-            {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, pickedLines, whole)}
+            {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, pickedLines, whole, openLabel)}
+            {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, pickedLines, whole, openLabel)}
           </div>
           {#if notes}
             {@const row = rows[start + j]}
@@ -1062,9 +1198,12 @@
     {#each blocks(count) as start (start)}
       {@const end = Math.min(count, start + BLOCK)}
       {@const onDraw = syntaxForBlock(diff, hunk, start, end)}
-      <Lazy lines={end - start} name={blockKey(diff, h, start)} force={focus === blockKey(diff, h, start) || mouseCopyBlock === blockKey(diff, h, start)} marks={lineMarks(hunk, start, end)} {onDraw}>
-        {#each hunk.lines.slice(start, end) as line, j (j)}
+      {@const key = blockKey(diff, h, start)}
+      <Lazy lines={end - start} name={key} force={focus === key || mouseCopyBlock === key} marks={lineMarks(hunk, start, end)} {onDraw}>
+        {#each { length: end - start } as _, j (j)}
           {@const i = start + j}
+          {@const line = hunk.lines[i]}
+          {@const runTop = line.kind !== "context" && hunk.lines[i - 1]?.kind !== line.kind}
           {@const on = pickedLines.has(i)}
           {@const faded = pickedLines.size > 0 && line.kind !== "context" && !on}
           {@const lit = !!notes?.lit(diff, line)}
@@ -1074,8 +1213,9 @@
             class:picking
             class:faded
             class:lit
-            style:border-radius={radius(hunk.lines, i)}
-            style:margin-top="{gap(hunk.lines, i)}px"
+            class:run-top={runTop}
+            class:run-bottom={line.kind !== "context" && hunk.lines[i + 1]?.kind !== line.kind}
+            class:run-gap={i > 0 && runTop}
             data-line={notes ? `${h}:${i}` : undefined}
           >
             {@render plus(diff, hunk, line, i)}
@@ -1083,7 +1223,7 @@
               {#if line.kind !== "context"}{@render pickBox(hunk, line, i, on)}{:else}<span></span>{/if}
             {/if}
             <span class="no">{line.oldLine ?? ""}</span>
-            {@render newNo(diff, line)}
+            {@render newNo(diff, line, openLabel)}
             {@render code(rangesFor, diff, line, tone, line.kind === "removed" ? "left" : "right", true, line.text)}
           </div>
           {@render under(diff, line)}
@@ -1098,15 +1238,15 @@
   {@const count = piece.to - piece.from + 1}
   {@const label = `${count.toLocaleString()} unchanged ${count === 1 ? "line" : "lines"}`}
   {#if !diff.old}
-    <button class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} onclick={onToggleWhole} title="Show whole file">
+    <button class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to} onclick={onToggleWhole} title="Show whole file">
       <span aria-hidden="true">⋯</span> {label}
     </button>
   {:else if count <= STEP}
-    <button class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} onclick={(e) => reveal(e, diff, piece)}>
+    <button class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to} onclick={(e) => reveal(e, diff, piece)}>
       <span aria-hidden="true">⋯</span> Show {count.toLocaleString()} {count === 1 ? "Line" : "Lines"}
     </button>
   {:else}
-    <div class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from}>
+    <div class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to}>
       <span class="grow"><span aria-hidden="true">⋯ </span>{label}</span>
       <div class="fold-actions">
         {#if piece.above}
@@ -1130,13 +1270,19 @@
   onmouseupcapture={endMouseSelection}
   onselectionchange={updateCopySelection}
   oncopy={copyWithKeyboard}
-  onscrollcapture={() => (copySelection = null)}
+  onscrollcapture={hideCopyButton}
 />
 <svelte:window
-  onresize={() => (copySelection = null)}
+  onresize={hideCopyButton}
   onblur={() => {
     selectingWithMouse = false;
-    copySelection = null;
+    if (copyFrame) {
+      cancelAnimationFrame(copyFrame);
+      copyFrame = 0;
+    }
+    stopCommentDrag?.();
+    releaseMouseAnchorOutsideSelection();
+    hideCopyButton();
   }}
 />
 
@@ -1198,7 +1344,9 @@
   {@const isShut = isFolded(diff)}
   {@const why = isShut ? foldReason(diff) : null}
   {@const kind = isShut ? null : special(diff)}
-  {@const open = workingFileAction(statusOf(diff.file.path), !working)}
+  {@const status = openable ? statusOf(diff.file.path) : undefined}
+  {@const open = workingFileAction(status, !working)}
+  {@const openLabel = diff.file.status !== "deleted" && status?.kind === "text" ? open.label : null}
   {@const contextKey = openKey(diff)}
   {@const cut = shown.cut?.diff === diff ? shown.cut : null}
   {@const filePieces = isShut || kind || diff.submodule ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut)}
@@ -1226,13 +1374,13 @@
         {/if}
         <div class="file-actions">
         {#if fileActions}{@render fileActions(diff)}{/if}
-        {#if !whole && !isShut && !kind && !diff.submodule && contextKey}
-          {#if (cut ? piecesOf(diff, diff.hunks.length, false) : filePieces).some((piece) => piece.kind === "folded")}
+        {#if !whole && !isShut && !kind && !diff.submodule && diff.hunks.length && contextKey}
+          {#if filePieces.some((piece) => piece.kind === "folded")}
             <button class="toggle context-action show-all" aria-label="Show All" title="Show All" onclick={(e) => reveal(e, diff)}>
               {@render contextIcon(true)}
             </button>
           {/if}
-          {#if opened.get(contextKey)?.length}
+          {#if contextOf(contextKey).opened.value}
             <button class="toggle context-action hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, contextKey)}>
               {@render contextIcon(false)}
             </button>
@@ -1376,31 +1524,33 @@
       <p class="note">
         {#if diff.file.status === "renamed"}
           Renamed without changes.
-        {:else if prefs.get("oxbow.diff.ignoreWhitespace")}
+        {:else if ignoring}
           No changes besides whitespace, which Settings › Diff & Text is set to ignore.
         {:else}
           No changes in content.
         {/if}
       </p>
     {:else}
+      {@const digs = digits(diff, contextKey)}
+      {@const cols = wrap ? null : columns(diff, contextKey)}
       {#if notes?.top}{@render notes.top(diff)}{/if}
       {#key wrap}
-      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digits(diff)} style:--cols={wrap ? null : columns(diff)} use:sideways={wrap ? null : `${textLayout}:${columns(diff)}:${digits(diff)}`}>
+      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${cols}:${digs}`}>
         {#each filePieces as piece (piece.kind === "hunk" ? `h${piece.h}` : `${piece.kind}${piece.from}`)}
           {#if piece.kind === "folded"}
             {@render foldBar(diff, piece)}
           {:else if piece.kind === "shown"}
             <!-- Never picked, but in line with the hunks' lines where those can be. -->
-            <div data-context-gap={piece.gap} data-context-from={piece.from}>
-              {@render hunkLines(diff, piece.hunk, partOf(piece), piece.hunk.lines.length, !!picker && diff.hunks.some((h) => picker.enabled(h)), [])}
+            <div data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.from + piece.hunk.lines.length - 1}>
+              {@render hunkLines(diff, piece.hunk, partOf(piece), piece.hunk.lines.length, !!picker && diff.hunks.some((h) => picker.enabled(h)), [], openLabel)}
             </div>
           {:else}
             {@const hunk = diff.hunks[piece.h]}
             {@const picking = !!picker?.enabled(hunk)}
             {@const picked = picking ? picker!.picked(hunk) : []}
-            <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} data-diff-preview={changePreview(hunk)}>
+            <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} use:previewHunk={hunk}>
             {#if hunkBar}{@render hunkBar(diff, hunk)}{/if}
-            {@render hunkLines(diff, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, picking, picked)}
+            {@render hunkLines(diff, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, picking, picked, openLabel)}
             </div>
           {/if}
         {/each}
@@ -1421,6 +1571,17 @@
 {/if}
 
 <style>
+  .run-top {
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+  }
+  .run-bottom {
+    border-bottom-left-radius: 9px;
+    border-bottom-right-radius: 9px;
+  }
+  .run-gap {
+    margin-top: 3px;
+  }
   .copy-selection {
     --copy-half-width: 72px;
     position: fixed;

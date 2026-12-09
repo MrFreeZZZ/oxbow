@@ -1,4 +1,4 @@
-import { onMount, untrack } from "svelte";
+import { getContext, onMount, setContext, untrack } from "svelte";
 import { createDiffHighlight } from "./diffHighlight";
 import { reactiveSlot } from "./syntaxSlot.svelte";
 import { nearNow, observeNear, scrollerOf } from "./Lazy.svelte";
@@ -6,7 +6,17 @@ import type { RepoScope } from "./repoScope";
 import type { FileDiff } from "./types";
 import { diffSyntaxTheme } from "./prefs.svelte";
 
+const key = Symbol("diff highlighting");
+
+export function provideDiffHighlight(scope: RepoScope) {
+  setContext(key, createRepoDiffHighlight(scope));
+}
+
 export function diffHighlight(scope: RepoScope) {
+  return getContext<ReturnType<typeof createRepoDiffHighlight>>(key) ?? createRepoDiffHighlight(scope);
+}
+
+function createRepoDiffHighlight(scope: RepoScope) {
   const syntax = createDiffHighlight(scope.api.sourceBytes, { slot: reactiveSlot });
   const scrollers = new Map<Element, { users: number; stop: () => void }>();
   let repo = scope.nav.repo;
@@ -62,14 +72,15 @@ export function diffHighlight(scope: RepoScope) {
       const root = scrollerOf(node);
       return untrack(() => {
         const update = (near: boolean) => syntax.attach(node, { ...shown, near });
-        update(nearNow(node, root));
-        const stop = observeNear(node, root, update);
+        // Lazy draws ahead of the viewport, but offscreen files must not crowd visible files out of the tab cache.
+        update(nearNow(node, root, 0));
+        const stop = observeNear(node, root, update, 0);
         const stopScroll = root && watchScroll(root);
         return {
           update(next: typeof shown) {
             if (next.diff === shown.diff && next.split === shown.split) return;
             shown = next;
-            untrack(() => update(nearNow(node, root)));
+            untrack(() => update(nearNow(node, root, 0)));
           },
           destroy() {
             stop();

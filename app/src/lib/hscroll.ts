@@ -81,13 +81,15 @@ export function hscroll(code: HTMLElement) {
 
   // Lines drawn as they come near the screen start where the others are.
   const added = new MutationObserver((records) => {
-    for (const record of records) for (const node of record.addedNodes) {
-      if (node.nodeType !== 1) continue;
-      const el = node as HTMLElement;
-      if (el.matches(".text")) pending.add(el);
-      for (const text of el.querySelectorAll<HTMLElement>(".text")) pending.add(text);
+    for (const record of records) {
+      if (record.target instanceof Element && record.target.closest(".text")) continue;
+      for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLElement)) continue;
+        if (node.matches(".text")) pending.add(node);
+        for (const text of node.querySelectorAll<HTMLElement>(".text")) pending.add(text);
+      }
     }
-    schedule();
+    if (pending.size) schedule();
   });
   added.observe(code, { childList: true, subtree: true });
   let width: number | undefined;

@@ -25,6 +25,50 @@ async function until(check: () => boolean) {
 const readTokens: typeof codeSyntaxWorker.read = async (_path, _text, onBlock, { fromBlock = 0 }) =>
   onBlock({ id: 1, block: fromBlock, ranges: Uint32Array.of(0, 3, 0) }) !== false;
 
+test("a full tab cache stops rereading visible sides and resumes when some leave", async () => {
+  let reads = 0;
+  const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, { delayMs: 0, readSyntax: readTokens });
+  const views = Array.from({ length: 14 }, (_, i) => ({
+    diff: diffOf(blob(`old-${i}`), blob(`new-${i}`), `file-${i}.ts`),
+    split: true, near: true,
+  }));
+  syntax.theme("oxbow/light");
+  syntax.active(true);
+  try {
+    for (const shown of views) {
+      syntax.attach(shown, shown);
+      syntax.need(shown.diff, true, { left: [1, 1], right: [1, 1] });
+    }
+    await until(() => reads >= 28);
+    await new Promise(resolve => setTimeout(resolve, 70));
+    assert.equal(reads, 28, "when visible sides fill the cache, do not evict them just to reread them");
+    const waiting = views.at(-1)!;
+    const ranges = syntax.rangesFor(waiting.diff);
+    assert.equal(ranges(line, "right", "let").length, 0);
+    for (const shown of views.slice(0, 2)) syntax.attach(shown, { ...shown, near: false });
+    await until(() => ranges(line, "right", "let").length === 1);
+    assert.ok(reads <= 32, "only the sides waiting for room need to be read again");
+  } finally { syntax.active(false); }
+});
+
+test("byte-blocked highlighting retries when retained source text expires", async () => {
+  const syntax = createDiffHighlight(async () => encode("let"), { cacheBytes: 748, delayMs: 0, readSyntax: readTokens });
+  const diffs = Array.from({ length: 5 }, (_, i) => diffOf(null, blob(`source-${i}`)));
+  const ranges = diffs.map((diff) => syntax.rangesFor(diff));
+  syntax.theme("oxbow/light");
+  syntax.active(true);
+  try {
+    for (const diff of diffs) {
+      syntax.attach(diff, { diff, split: false, near: true });
+      syntax.need(diff, false, { right: [1, 1] });
+    }
+    const colored = () => ranges.filter((get) => get(line, "right", "let").length).length;
+    await until(() => colored() === 4);
+    await new Promise(resolve => setTimeout(resolve, 1010));
+    await until(() => colored() === 5);
+  } finally { syntax.active(false); }
+});
+
 test("theme switches reuse immutable inputs, ignore obsolete blocks and skip an equivalent theme", async () => {
   let reads = 0;
   const jobs: { theme?: string; signal: AbortSignal; finish: () => void }[] = [];

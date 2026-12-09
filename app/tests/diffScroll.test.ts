@@ -106,6 +106,24 @@ test("an explicit jump releases only its diff's bottom hold and can reach the en
   anchor.cancel();
 });
 
+test("expanding context at the bottom preserves the viewport until the new end is reached", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = { clientHeight: 100, scrollHeight: 500, scrollTop: 400 } as HTMLElement;
+  const anchor = diffEndAnchor(root);
+  anchor.sync();
+  cancelDiffEndAnchor(root, true);
+  Object.assign(root, { scrollHeight: 900 });
+  anchor.sync(400);
+  t.mock.timers.tick(350);
+  assert.equal(root.scrollTop, 400);
+  root.scrollTop = 800;
+  anchor.sync();
+  root.scrollTop = 700;
+  anchor.sync();
+  assert.equal(root.scrollTop, 800);
+  anchor.destroy();
+});
+
 test("isFileHeaderStuck tracks when an expanded file header is pinned inside its range", () => {
   assert.equal(isFileHeaderStuck(0, 100, 500, 37), false);
   assert.equal(isFileHeaderStuck(100, 100, 500, 37), false);

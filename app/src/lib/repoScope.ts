@@ -3,6 +3,7 @@ import { api, apiForSession, type RepoSessionId } from "./api";
 import { Activity } from "./activity.svelte";
 import { ConfirmState, confirm } from "./confirm.svelte";
 import { DraftSaves } from "./draftSaves";
+import { provideDiffHighlight } from "./diffHighlight.svelte";
 import type { OutputLine } from "./types";
 import { draftSaves } from "./conflictDrafts";
 import { GitHubState, github } from "./github.svelte";
@@ -10,6 +11,7 @@ import { KeptScreens } from "./kept";
 import { Lens, lens } from "./lens.svelte";
 import { LfsState, lfs } from "./lfs.svelte";
 import { Nav, nav } from "./nav.svelte";
+import { provideWorkingFileStatuses } from "./openFile.svelte";
 import { OplogState, oplog } from "./oplog.svelte";
 import { Search, search } from "./search.svelte";
 import { Start, start } from "./start.svelte";
@@ -57,6 +59,8 @@ let legacy: RepoScope | undefined;
 
 export function provideRepoScope(scope: RepoScope) {
   setContext(key, scope);
+  provideDiffHighlight(scope);
+  provideWorkingFileStatuses(scope);
 }
 
 export function useRepoScope(): RepoScope {
