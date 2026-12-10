@@ -266,7 +266,7 @@
       case "fetch-event": activity.onFetch(event.payload); break;
       case "clone-line": scope.clone.line?.(event.payload); break;
       case "outside-change":
-        for (const refresh of scope.filesChanged) refresh();
+        if (!event.payload.refsOnly) for (const refresh of scope.filesChanged) refresh();
         void loader.outsideChanged(event.payload);
         break;
       case "repo-touched": void refresh(); break;
@@ -1845,9 +1845,9 @@
         return;
       }
     }
-    // Commits made outside the app since the last reload belong in the sheet.
+    // Read the latest remote context. Pull and Push also need a fresh working copy for their sheets.
     const opened = repo;
-    await (kind === "fetch" ? refresh() : loader.refreshForSync());
+    await (kind === "fetch" ? refreshQuietly() : loader.refreshForSync());
     if (queuedId !== undefined && !activity.queuedReady(queuedId)) return;
     if (!opened || repo !== opened || !remoteCtx) {
       if (queuedId !== undefined) activity.unqueue(queuedId);

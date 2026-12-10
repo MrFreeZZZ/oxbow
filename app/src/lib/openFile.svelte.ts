@@ -5,6 +5,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { menuIcons, type MenuEntry } from "./Menu.svelte";
 import { keepWorkingFileStatuses, loadWorkingFileStatuses, workingFileAction, type WorkingFileStatus } from "./openFile";
 import { repoWorkOnFocus } from "./tabWork";
+import type { OutsideChange } from "./types";
 
 export function openWorkingFile(scope: RepoScope, path: string, line: number | null = null) {
   return scope.api.openWorkingFile(path, line).catch((err) => scope.confirm.fail(err));
@@ -31,7 +32,9 @@ function createWorkingFileStatuses(scope: RepoScope) {
   let failure = $state<WorkingFileStatus>();
   onMount(() => {
     const refresh = () => version++;
-    const stop = scope.id === null ? getCurrentWindow().listen("outside-change", refresh).catch(() => {}) : null;
+    const stop = scope.id === null ? getCurrentWindow().listen<OutsideChange>("outside-change", ({ payload }) => {
+      if (!payload.refsOnly) refresh();
+    }).catch(() => {}) : null;
     scope.filesChanged.add(refresh);
     const onFocus = () => { if (repoWorkOnFocus(scope.isActive())) refresh(); };
     window.addEventListener("focus", onFocus);

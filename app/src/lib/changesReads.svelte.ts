@@ -65,7 +65,9 @@ export class ChangesReads {
   get reading() { return this.#reading; }
   #pendingFiles = $state.raw<{ tree: WorkingTree; reading: number | null } | null>(null);
   loaded: Promise<void> = Promise.resolve();
-  #loading: { snapshot: number; revision: number } | null = null;
+  /** The current request, kept after success so a History refresh can reuse it. */
+  #request: { snapshot: number; revision: number; count: boolean } | null = null;
+  #inFlightSnapshot: number | null = null;
   #load = 0;
   #countLoad = 0;
   #asked: Ask | null = null;
@@ -92,18 +94,25 @@ export class ChangesReads {
 
   /** Show the files of the reload, `given` as reading `snapshot`, or read them when it has none. */
   load(given: WorkingTree | null, snapshot: number, deferCounts = false, filesReady?: (next: WorkingTree) => void, revision = 0) {
-    const sameSnapshot = this.#loading?.snapshot === snapshot;
-    if (sameSnapshot && this.#loading?.revision === revision) return this.loaded;
+    if (this.#request?.snapshot === snapshot && this.#request.revision === revision) {
+      if (!deferCounts) {
+        this.#request.count = true;
+        if (this.#inFlightSnapshot === null) this.count();
+      }
+      return this.loaded;
+    }
     const mine = ++this.#load;
-    this.#loading = { snapshot, revision };
+    const request = this.#request = { snapshot, revision, count: !deferCounts };
     const read = () => {
-      if (mine === this.#load) return this.#loadFiles(mine, given, snapshot, deferCounts, filesReady);
+      if (mine === this.#load) return this.#loadFiles(mine, given, request, filesReady);
     };
     // A full refresh must see changes made while this snapshot's earlier list read was in flight.
-    return this.loaded = sameSnapshot ? this.loaded.then(read) : this.#loadFiles(mine, given, snapshot, deferCounts, filesReady);
+    return this.loaded = this.#inFlightSnapshot === snapshot ? this.loaded.then(read) : this.#loadFiles(mine, given, request, filesReady);
   }
 
-  async #loadFiles(mine: number, given: WorkingTree | null, snapshot: number, deferCounts: boolean, filesReady?: (next: WorkingTree) => void) {
+  async #loadFiles(mine: number, given: WorkingTree | null, request: { snapshot: number; count: boolean }, filesReady?: (next: WorkingTree) => void) {
+    const { snapshot } = request;
+    this.#inFlightSnapshot = snapshot;
     this.#pendingFiles = null;
     try {
       const read = given ? snapshot : null;
@@ -125,14 +134,18 @@ export class ChangesReads {
       this.tree = next;
       this.lists = found;
       this.error = listsError;
+      if (listsError !== null) this.#request = null;
       this.#listed(next);
       this.snapshot = snapshot;
-      if (!deferCounts) this.count();
+      if (request.count) this.count();
     } catch (err) {
-      if (mine === this.#load && !stopped(err)) this.error = String(err);
+      if (mine === this.#load) {
+        this.#request = null;
+        if (!stopped(err)) this.error = String(err);
+      }
     } finally {
       if (mine === this.#load) {
-        this.#loading = null;
+        this.#inFlightSnapshot = null;
         this.#pendingFiles = null;
       }
     }
@@ -266,7 +279,8 @@ export class ChangesReads {
   /** The panel closes: its reads stop, their answers would go nowhere. */
   stop() {
     this.#load++;
-    this.#loading = null;
+    this.#request = null;
+    this.#inFlightSnapshot = null;
     this.#pendingFiles = null;
     this.#start(null);
     this.api.stopReads(this.sectionOf ? [this.sectionOf.lane] : Object.values(LANES)).catch(() => {});

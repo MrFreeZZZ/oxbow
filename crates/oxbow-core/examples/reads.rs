@@ -103,7 +103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 all.push(first.all);
                 size = serde_json::to_vec(&first.history)?.len();
                 // The changed lines, which the window asks for once the history shows.
-                if let Some(mut tree) = first.history.changes.clone().filter(|t| !t.counted) {
+                if let Some(tree) = first.history.changes.as_ref().filter(|t| !t.counted) {
+                    let mut tree = (**tree).clone();
                     let start = Instant::now();
                     repo.count_lines(&mut tree)?;
                     counted.push(start.elapsed());

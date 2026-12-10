@@ -144,6 +144,21 @@ const failed = (part: ReadProblem["part"]): ReadProblem => ({ part, error: "`git
   assert.deepEqual(reloadNews(at(2), stashed), { text: "1 stash", partial: false });
 }
 
+// A ref-only reply can omit the working files even when the graph rows changed.
+{
+  const file = (path: string) => ({ path, oldPath: null, status: "modified" as const, additions: 1, deletions: 1, binary: false });
+  const tree = { staged: [], unstaged: [file("first.txt")], conflicted: [], counted: true };
+  const shown = history([], { rows: [], pieces: [], stashes: [], snapshot: 8, changes: tree });
+  const refsOnly = { ...shown, changes: null };
+  assert.equal(withRows(refsOnly, shown).changes, tree);
+  assert.equal(withRows({ ...refsOnly, snapshot: 9 }, shown).changes, null);
+  assert.equal(withRows({ ...refsOnly, problems: [failed("changes")] }, shown).changes, null);
+
+  const unopened = { ...tree, get unstaged(): never { throw new Error("should reuse the working snapshot"); } };
+  assert.equal(reloadNews(shown, { ...shown, changes: unopened }).text, "Nothing new");
+  assert.equal(reloadNews(shown, { ...shown, snapshot: 9, changes: { ...tree, unstaged: [file("other.txt")] } }).text, "Uncommitted changes updated");
+}
+
 // A reload that found the commits as they were sends only the row of uncommitted changes; one
 // that found some of them moved says where the known rows stand between the new ones.
 {

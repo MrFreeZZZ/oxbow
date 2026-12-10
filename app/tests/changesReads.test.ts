@@ -132,6 +132,37 @@ test("adopting a working snapshot again reuses its in-flight lists and diff", as
   await adopted;
 });
 
+test("a History refresh with the same snapshot keeps the ready changelists and diff", async () => {
+  const { state, reads } = setup();
+  const files = tree("file.txt");
+  const first = state.load(files, 2);
+  reads[0].resolve(lists("current"));
+  await first;
+
+  assert.equal(state.load(files, 2), first);
+  assert.equal(reads.length, 1);
+  assert.equal(state.loads, 1);
+});
+
+for (const inFlight of [true, false]) {
+  test(`reusing a ${inFlight ? "pending" : "ready"} snapshot can request deferred counts`, async () => {
+    const { state, reads, counts } = setup();
+    const files = tree("file.txt", false);
+    const first = state.load(files, 2, true);
+    if (!inFlight) {
+      reads[0].resolve(lists("current"));
+      await first;
+      assert.equal(counts.length, 0);
+    }
+    assert.equal(state.load(files, 2, false), first);
+    if (inFlight) reads[0].resolve(lists("current"));
+    await first;
+    assert.equal(counts.length, 1);
+    assert.equal(reads.length, 1);
+    counts[0].resolve(tree("file.txt"));
+  });
+}
+
 test("refresh queues one new changelist read behind an in-flight read of the same snapshot", async () => {
   const { state, reads } = setup();
   const files = tree("file.txt");
@@ -268,13 +299,14 @@ for (const fails of [false, true]) {
   assert.equal(s.state.error, null);
 }
 
-// A newer load with the same snapshot still supersedes older counts; closing drops late answers.
+// An explicit refresh with the same snapshot supersedes older counts; closing drops late answers.
 {
   const s = setup();
   const first = s.state.load(tree("old.txt", false), 1);
   s.reads[0].resolve(lists("old")); await first;
   const fresh = tree("fresh.txt");
-  const next = s.state.load(fresh, 1);
+  const next = s.state.load(fresh, 1, false, undefined, 1);
+  assert.equal(s.reads.length, 2, "an explicit refresh starts immediately after a completed read");
   s.reads[1].resolve(lists("new")); await next;
   s.counts[0].resolve(tree("old.txt")); await turn();
   assert.deepEqual(s.state.tree, fresh);

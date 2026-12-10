@@ -375,6 +375,7 @@ fn watch_repo(app: AppHandle, address: Address, repo: Repo) {
             let change = OutsideChange {
                 git: changed.git,
                 files: changed.files,
+                refs_only: changed.refs_only,
                 at: changed.at,
                 window,
             };
@@ -394,6 +395,7 @@ fn watch_repo(app: AppHandle, address: Address, repo: Repo) {
 pub(crate) struct OutsideChange {
     git: bool,
     files: bool,
+    refs_only: bool,
     /// When the last of it happened, in milliseconds since 1970.
     at: u64,
     /// The folder name of the repository's other window that changed it; none for a terminal
@@ -413,6 +415,7 @@ pub(crate) fn tell_others(app: &AppHandle, session: &Session, repo: &Repo, addre
     let change = OutsideChange {
         git: true,
         files: true,
+        refs_only: false,
         at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64),

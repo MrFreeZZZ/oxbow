@@ -12,7 +12,7 @@ use oxbow_core::{
 use serde::Serialize;
 use tauri::State;
 
-use crate::session::{IndexChanges, RepoRequest, Session, at, current, current_full, read};
+use crate::session::{RepoRequest, Session, WorkingChanges, at, current, current_full, read};
 use crate::{CommandResult, open_in};
 
 /// Bytes of one side of a picture read at most to preview it.
@@ -160,7 +160,7 @@ pub(crate) async fn working_tree(window: RepoRequest, session: State<'_, Session
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkingSnapshot {
     snapshot: u64,
-    changes: WorkingTree,
+    changes: Arc<WorkingTree>,
     changes_stamp: String,
 }
 
@@ -181,15 +181,16 @@ pub(crate) async fn working_snapshot(
         })
     })
     .await?;
+    let changes = Arc::new(changes);
+    let kept = WorkingChanges {
+        snapshot,
+        changes: changes.clone(),
+        stamp: stamp.clone(),
+        head,
+        summary: changes.as_ref().into(),
+    };
     session
-        .slot(&window, |slot| {
-            slot.keep_index_changes(IndexChanges {
-                snapshot,
-                changes: Arc::new(changes.clone()),
-                stamp: stamp.clone(),
-                head,
-            })
-        })
+        .slot(&window, |slot| slot.keep_index_changes(kept))
         .filter(|kept| *kept)
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
     Ok(WorkingSnapshot {
@@ -208,14 +209,14 @@ pub(crate) async fn working_counts(
     session: State<'_, Session>,
     snapshot: u64,
     lane: Option<String>,
-) -> CommandResult<Option<WorkingTree>> {
+) -> CommandResult<Option<Arc<WorkingTree>>> {
     let repo = current(&session, &window)?;
     let kept = |slot: &mut crate::session::Slot| slot.working_snapshot(snapshot);
     let Some(tree) = session.slot(&window, kept).flatten() else {
         return Ok(None);
     };
     if tree.counted {
-        return Ok(Some((*tree).clone()));
+        return Ok(Some(tree));
     }
     let cancel = session.lane(&window, lane);
     let counted = read(&window, at(&repo), "Count the changed lines", move || {
@@ -227,17 +228,9 @@ pub(crate) async fn working_counts(
     // Kept for the diffs of the same reading, and for the next reload while nothing changes.
     let counted = Arc::new(counted);
     session
-        .slot(&window, |slot| {
-            if let Some(index) = slot.index_changes.as_mut().filter(|index| index.snapshot == snapshot) {
-                index.changes = counted.clone();
-            }
-            if slot.changes.as_ref().is_some_and(|(number, _)| *number == snapshot) {
-                slot.changes = Some((snapshot, counted.clone()));
-                slot.history.keep_counts(&counted);
-            }
-        })
+        .slot(&window, |slot| slot.keep_working_counts(snapshot, &counted))
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
-    Ok(Some((*counted).clone()))
+    Ok(Some(counted))
 }
 
 #[tauri::command]

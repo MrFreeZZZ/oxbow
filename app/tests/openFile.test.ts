@@ -1,8 +1,56 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { test } from "node:test";
+import ts from "typescript";
 import {
   keepWorkingFileStatuses, loadWorkingFileStatuses, openInFileManagerLabel, workingFileAction, type WorkingFileStatus,
 } from "../src/lib/openFile.ts";
+
+test("refs-only notifications keep working file statuses in the main and auxiliary windows", async () => {
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const source = fs.readFileSync(new URL("../src/lib/openFile.svelte.ts", import.meta.url), "utf8");
+  const code = ts.transpile(app.slice(app.indexOf("export function notice("), app.indexOf("  export function changedOutside("))
+    .replace("export ", "") + source.slice(source.indexOf("function createWorkingFileStatuses("), source.indexOf("/** Probe afresh")),
+    { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
+  for (const id of [1, null]) {
+    const effects: (() => void)[] = [];
+    let listener: (event: unknown) => void = () => {};
+    let calls = 0;
+    let historyUpdates = 0;
+    const scope = {
+      id, filesChanged: new Set(), isActive: () => true, nav: { repo: "repo" },
+      api: { workingFileStatuses: async () => { calls++; return [{ kind: "text" }]; } },
+    };
+    const state = Object.assign((value: unknown) => value, { raw: (value: unknown) => value });
+    const globals = {
+      scope, loader: { outsideChanged: () => historyUpdates++ }, SvelteSet: Set, $state: state,
+      $effect: (effect: () => void) => effects.push(effect), onMount: (mount: () => void) => mount(),
+      window: { addEventListener: () => {} }, repoWorkOnFocus: (active: boolean) => active,
+      untrack: (read: () => unknown) => read(),
+      getCurrentWindow: () => ({ listen: async (_name: string, handler: typeof listener) => { listener = handler; } }),
+      keepWorkingFileStatuses, loadWorkingFileStatuses,
+    };
+    const { notice, createWorkingFileStatuses } = Function(...Object.keys(globals),
+      `${code}; return { notice, createWorkingFileStatuses };`)(...Object.values(globals));
+    const files = createWorkingFileStatuses(scope);
+    files.consumers.add(() => ["a.txt"]);
+    const flush = async () => {
+      for (const effect of effects) effect();
+      await new Promise<void>((done) => setImmediate(done));
+    };
+    const dispatch = (refsOnly: boolean) => (id === null ? listener : notice)({
+      event: "outside-change", payload: { git: true, files: !refsOnly, refsOnly },
+    });
+    await flush();
+    dispatch(true);
+    await flush();
+    assert.equal(calls, 1);
+    assert.equal(historyUpdates, id === null ? 0 : 1);
+    dispatch(false);
+    await flush();
+    assert.equal(calls, 2);
+  }
+});
 
 test("an unresolved working copy offers no app, and an absent copy gives its reason", () => {
   assert.deepEqual(workingFileAction(undefined, false), {

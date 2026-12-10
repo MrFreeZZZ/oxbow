@@ -143,6 +143,7 @@ export class HistoryLoader {
 
   /** The repository opened with `next`: shown, and Undo and LFS read for it. */
   opened(next: History) {
+    this.#all = false;
     this.#take(next, null, this.#worktreeRevision);
     this.version++;
     this.#indexSinceOplog = false;
@@ -239,7 +240,7 @@ export class HistoryLoader {
     this.#all = false;
     this.#readSince = Date.now();
     try {
-      const next = withRows(await this.scope.api.history(this.#limit, null, shown?.key ?? null, this.focusOnly, quiet), shown);
+      const next = withRows(await this.scope.api.history(this.#limit, null, shown?.key ?? null, this.focusOnly, quiet, shown?.snapshot), shown);
       // Another repository was opened meanwhile: this answer may come from the old one.
       if (!session.tickets.current(mine) || session.loading) return;
       if (!this.#take(next, shown, revision)) return;
@@ -329,7 +330,7 @@ export class HistoryLoader {
    *  or what is staged moving goes to Activity. The selection and the scrolled-to commit stay. */
   async outsideChanged(change: OutsideChange) {
     if (!this.#session.repo || !this.history) return;
-    if (this.#readSince <= change.at) {
+    if (!change.refsOnly && this.#readSince <= change.at) {
       this.#invalidateWorktree(this.#worktreePhase === "ready" || this.#worktreePhase === "outside" ? "outside" : "loading");
     }
     // This window's own action and the reload after it go first: what they changed is no news.
@@ -338,7 +339,13 @@ export class HistoryLoader {
     if (this.#readSince > change.at) return;
     if (document.visibilityState === "hidden") {
       const unseen = this.#unseen;
-      this.#unseen = unseen ? { git: unseen.git || change.git, files: unseen.files || change.files, at: Math.max(unseen.at, change.at), window: change.window ?? unseen.window } : change;
+      this.#unseen = unseen ? {
+        git: unseen.git || change.git,
+        files: unseen.files || change.files,
+        refsOnly: Boolean(unseen.refsOnly && change.refsOnly),
+        at: Math.max(unseen.at, change.at),
+        window: change.window ?? unseen.window,
+      } : change;
       return;
     }
     const before = this.history;

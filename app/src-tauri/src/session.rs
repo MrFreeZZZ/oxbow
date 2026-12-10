@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oxbow_core::console;
+use oxbow_core::history::WorktreeSummary;
 use oxbow_core::{
     CommitDetail, DiffOptions, DiffPage, FileDiff, FolderCache, History, HistoryCache, Repo, Submodule, WorkingTree,
     Worktree,
@@ -257,11 +258,11 @@ pub(crate) struct Slot {
     /// Number of the read whose answer `history`, `changes` and `folders` hold.
     history_kept: u64,
     /// The working tree read with the last history, by number, for the Changes panel's diffs.
-    pub(crate) changes: Option<(u64, Arc<WorkingTree>)>,
+    pub(crate) changes: Option<WorkingChanges>,
     /// The Changes panel can read ahead of a slow or paged History request after an index edit.
-    pub(crate) index_changes: Option<IndexChanges>,
+    pub(crate) index_changes: Option<WorkingChanges>,
     /// The worktrees and submodules the last history listed, whose folders `folder_states` reads.
-    pub(crate) folders: Arc<(Vec<Worktree>, Vec<Submodule>)>,
+    pub(crate) folders: HistoryFolders,
     /// What those folders had when last read.
     pub(crate) folder_cache: FolderCache,
     /// Stop of the read running in each lane (a search, the commit panel's diff): a newer read
@@ -273,17 +274,21 @@ pub(crate) struct Slot {
     pub(crate) watch: Option<oxbow_core::Watch>,
 }
 
+pub(crate) type HistoryFolders = Arc<(Vec<Worktree>, Vec<Submodule>)>;
+
 enum UndoWarmup {
     Waiting,
     Running(Arc<AtomicBool>),
     Done,
 }
 
-pub(crate) struct IndexChanges {
+#[derive(Clone)]
+pub(crate) struct WorkingChanges {
     pub(crate) snapshot: u64,
     pub(crate) changes: Arc<WorkingTree>,
     pub(crate) stamp: String,
     pub(crate) head: Option<String>,
+    pub(crate) summary: WorktreeSummary,
 }
 
 impl Slot {
@@ -350,9 +355,10 @@ impl Slot {
     pub(crate) fn keep_history(
         &mut self,
         number: u64,
-        cache: HistoryCache,
+        mut cache: HistoryCache,
         history: &mut History,
         snapshot: u64,
+        folders: HistoryFolders,
     ) -> bool {
         if number <= self.history_kept {
             return false;
@@ -372,36 +378,49 @@ impl Slot {
                     && index.head == history.head.commit
                     && index.stamp == history.changes_stamp)
         });
-        self.changes = if let Some(index) = index {
+        if let Some(index) = index {
             history.unchanged &= history.changes_stamp == index.stamp;
             history.snapshot = index.snapshot;
-            history.changes = Some((*index.changes).clone());
+            history.changes = Some(index.changes.clone());
             history.changes_stamp = index.stamp.clone();
             if let Some(worktree) = history.rows.first_mut().and_then(|row| row.worktree.as_mut()) {
-                *worktree = index.changes.as_ref().into();
+                *worktree = index.summary;
             }
             history
                 .problems
                 .retain(|problem| problem.part != oxbow_core::history::ReadPart::Changes);
-            Some((index.snapshot, index.changes.clone()))
-        } else if let Some(kept) = self.changes.clone().filter(|_| history.unchanged) {
-            history.snapshot = kept.0;
-            Some(kept)
+            cache.keep_counts(&index.changes, &index.stamp, index.head.as_deref());
+            self.changes = Some(index.clone());
+        } else if let Some(kept) = self.changes.as_ref().filter(|kept| {
+            history.may_keep_changes
+                && history.changes.is_some()
+                && kept.head == history.head.commit
+                && kept.stamp == history.changes_stamp
+        }) {
+            history.snapshot = kept.snapshot;
+            history.changes = Some(kept.changes.clone());
+            cache.keep_counts(&kept.changes, &kept.stamp, kept.head.as_deref());
         } else {
             history.snapshot = snapshot;
-            history.changes.clone().map(|tree| (snapshot, Arc::new(tree)))
-        };
+            self.changes = history.changes.as_ref().map(|tree| WorkingChanges {
+                snapshot,
+                changes: tree.clone(),
+                stamp: history.changes_stamp.clone(),
+                head: history.head.commit.clone(),
+                summary: history.rows.first().and_then(|row| row.worktree).unwrap_or_default(),
+            });
+        }
         if followed_index_read {
             self.index_changes = None;
         }
         self.history_kept = number;
         self.history = cache;
-        self.folders = Arc::new((history.worktrees.clone(), history.submodules.clone()));
+        self.folders = folders;
         true
     }
 
-    pub(crate) fn keep_index_changes(&mut self, index: IndexChanges) -> bool {
-        if self.changes.as_ref().is_some_and(|(id, _)| *id > index.snapshot)
+    pub(crate) fn keep_index_changes(&mut self, index: WorkingChanges) -> bool {
+        if self.changes.as_ref().is_some_and(|kept| kept.snapshot > index.snapshot)
             || self
                 .index_changes
                 .as_ref()
@@ -419,8 +438,18 @@ impl Slot {
         }
         self.changes
             .as_ref()
-            .filter(|(id, _)| *id == snapshot)
-            .map(|(_, tree)| tree.clone())
+            .filter(|kept| kept.snapshot == snapshot)
+            .map(|kept| kept.changes.clone())
+    }
+
+    pub(crate) fn keep_working_counts(&mut self, snapshot: u64, counted: &Arc<WorkingTree>) {
+        if let Some(index) = self.index_changes.as_mut().filter(|index| index.snapshot == snapshot) {
+            index.changes = counted.clone();
+        }
+        if let Some(kept) = self.changes.as_mut().filter(|kept| kept.snapshot == snapshot) {
+            kept.changes = counted.clone();
+            self.history.keep_counts(counted, &kept.stamp, kept.head.as_deref());
+        }
     }
 
     /// Stop every read running for this window: its repository changed, or it closed.
@@ -857,7 +886,7 @@ impl Session {
                 .index_changes
                 .as_ref()
                 .map(|index| &index.changes)
-                .or_else(|| slot.changes.as_ref().map(|(_, changes)| changes));
+                .or_else(|| slot.changes.as_ref().map(|kept| &kept.changes));
             if slot.undo_warmup.is_none()
                 && changes.is_some_and(|tree| tree.unstaged.len() >= oxbow_core::oplog::MIN_COLD_EDITS)
             {
@@ -1696,7 +1725,59 @@ mod tests {
             .history_with(&HistoryOptions::default(), &mut cache, None)
             .unwrap();
         meanwhile(slot);
-        slot.keep_history(number, cache, &mut history, number);
+        keep_history(slot, number, cache, &mut history, number);
+    }
+
+    fn keep_history(slot: &mut Slot, number: u64, cache: HistoryCache, history: &mut History, snapshot: u64) -> bool {
+        let folders = Arc::new((history.worktrees.clone(), history.submodules.clone()));
+        slot.keep_history(number, cache, history, snapshot, folders)
+    }
+
+    #[test]
+    fn quiet_remote_ref_update_keeps_the_working_snapshot() {
+        let repo = repo("remote-refs");
+        std::fs::write(repo.workdir().join("a.txt"), "edited\n").unwrap();
+        let mut slot = Slot::default();
+        slot.open(repo.clone());
+        let read = |slot: &mut Slot, quiet: bool, seen: Option<u64>, worktree_seen: Option<u64>| {
+            let (_, number) = slot.start_history();
+            let mut cache = slot.history.clone();
+            let options = HistoryOptions {
+                quiet,
+                seen,
+                worktree_seen,
+                ..HistoryOptions::default()
+            };
+            let mut history = repo.history_with(&options, &mut cache, None).unwrap();
+            assert!(keep_history(slot, number, cache, &mut history, number));
+            history
+        };
+        let first = read(&mut slot, false, None, None);
+        let mut counted = (**first.changes.as_ref().unwrap()).clone();
+        repo.count_lines(&mut counted).unwrap();
+        let counted = Arc::new(counted);
+        slot.keep_working_counts(first.snapshot, &counted);
+        let unchanged = read(&mut slot, true, Some(1), Some(1));
+        repo.run(&oxbow_core::cli::GitCommand::new([
+            "update-ref",
+            "refs/remotes/origin/main",
+            "HEAD",
+        ]))
+        .unwrap();
+        let fetched = read(&mut slot, true, Some(2), Some(1));
+        std::fs::write(repo.workdir().join("a.txt"), "another edit\n").unwrap();
+        let edited = read(&mut slot, true, Some(3), Some(2));
+        let explicit = read(&mut slot, false, Some(3), Some(2));
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
+
+        assert!(fetched.refs.iter().any(|reference| reference.name == "origin/main"));
+        assert!(!fetched.unchanged);
+        assert_eq!(unchanged.snapshot, first.snapshot);
+        assert_eq!(fetched.snapshot, first.snapshot);
+        assert!(Arc::ptr_eq(fetched.changes.as_ref().unwrap(), &counted));
+        assert_ne!(edited.snapshot, fetched.snapshot);
+        assert!(!edited.changes.as_ref().unwrap().counted);
+        assert_ne!(explicit.snapshot, edited.snapshot);
     }
 
     #[test]
@@ -1718,15 +1799,16 @@ mod tests {
         for (snapshot, unchanged) in [(1, false), (3, true)] {
             let mut slot = Slot::default();
             let (_, number) = slot.start_history();
-            assert!(slot.keep_index_changes(IndexChanges {
+            assert!(slot.keep_index_changes(WorkingChanges {
                 snapshot: 2,
                 changes: changes.clone(),
                 stamp: stamp.clone(),
                 head: head.clone(),
+                summary: changes.as_ref().into(),
             }));
             let mut history = before.clone();
             history.unchanged = unchanged;
-            assert!(slot.keep_history(number, cache.clone(), &mut history, snapshot));
+            assert!(keep_history(&mut slot, number, cache.clone(), &mut history, snapshot));
             assert_eq!(history.snapshot, 2);
             assert_eq!(history.changes_stamp, stamp);
             let worktree = history.rows[0].worktree.as_ref().unwrap();
@@ -1741,29 +1823,72 @@ mod tests {
 
         let mut slot = Slot::default();
         let (_, number) = slot.start_history();
-        assert!(slot.keep_index_changes(IndexChanges {
+        assert!(slot.keep_index_changes(WorkingChanges {
             snapshot: 2,
+            summary: changes.as_ref().into(),
             changes,
             stamp,
             head,
         }));
-        assert!(slot.keep_history(number, cache, &mut clean, 1));
+        assert!(keep_history(&mut slot, number, cache, &mut clean, 1));
         assert_eq!(clean.snapshot, 1);
         assert!(clean.changes.unwrap().is_empty());
         assert!(slot.working_snapshot(2).is_some());
     }
 
     #[test]
+    fn adopting_counted_index_files_warms_the_history_cache() {
+        let repo = repo("counted-index");
+        std::fs::write(repo.workdir().join("a.txt"), "edited\n").unwrap();
+        repo.run(&oxbow_core::cli::GitCommand::new(["add", "--", "a.txt"]))
+            .unwrap();
+        let mut slot = Slot::default();
+        slot.open(repo.clone());
+        let mut cache = HistoryCache::default();
+        let options = HistoryOptions {
+            seen: Some(1),
+            ..HistoryOptions::default()
+        };
+        let mut history = repo.history_with(&options, &mut cache, None).unwrap();
+        let changes = history.changes.as_ref().unwrap();
+        let mut counted = (**changes).clone();
+        repo.count_lines(&mut counted).unwrap();
+        let counted = Arc::new(counted);
+        assert!(slot.keep_index_changes(WorkingChanges {
+            snapshot: 1,
+            changes: changes.clone(),
+            stamp: history.changes_stamp.clone(),
+            head: history.head.commit.clone(),
+            summary: changes.as_ref().into(),
+        }));
+        slot.keep_working_counts(1, &counted);
+        let (_, number) = slot.start_history();
+        assert!(keep_history(&mut slot, number, cache, &mut history, 2));
+        assert_eq!(history.snapshot, 1);
+        assert!(Arc::ptr_eq(history.changes.as_ref().unwrap(), &counted));
+        let quiet = repo
+            .history_with(
+                &HistoryOptions { quiet: true, ..options },
+                &mut slot.history,
+                Some(&history.key),
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(quiet.changes.as_ref().unwrap(), &counted));
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
+    }
+
+    #[test]
     fn an_older_index_read_cannot_replace_files_kept_by_history_or_another_index_read() {
         let changes = Arc::new(WorkingTree::default());
-        let index = |snapshot| IndexChanges {
+        let index = |snapshot| WorkingChanges {
             snapshot,
             changes: changes.clone(),
             stamp: String::new(),
             head: None,
+            summary: WorktreeSummary::default(),
         };
         let mut slot = Slot {
-            changes: Some((2, changes.clone())),
+            changes: Some(index(2)),
             ..Slot::default()
         };
         assert!(!slot.keep_index_changes(index(1)));
@@ -2518,9 +2643,9 @@ mod tests {
         // A reload starts while the one before it is still reading, and ends first.
         read_history(&mut slot, |slot| {
             read_history(slot, |_| {});
-            newer = slot.changes.as_ref().unwrap().0;
+            newer = slot.changes.as_ref().unwrap().snapshot;
         });
-        assert_eq!(slot.changes.as_ref().unwrap().0, newer);
+        assert_eq!(slot.changes.as_ref().unwrap().snapshot, newer);
         // The window opens the same repository again: a read started before keeps nothing.
         read_history(&mut slot, |slot| slot.open(a.clone()));
         assert!(slot.history.is_empty() && slot.changes.is_none());

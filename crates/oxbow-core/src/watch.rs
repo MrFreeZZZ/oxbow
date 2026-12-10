@@ -45,6 +45,8 @@ pub struct Changed {
     pub git: bool,
     /// Files in the working copy, or what is ignored.
     pub files: bool,
+    /// Only refs moved. History checks HEAD itself before reusing the working files.
+    pub refs_only: bool,
     /// When the last of it happened, in milliseconds since 1970: a reload begun after it
     /// already sees it.
     pub at: u64,
@@ -57,7 +59,13 @@ pub struct Watch {
     /// for the system's watches leaves its files to the window coming back to the front.
     pub files: bool,
     /// Changes noticed so far, see [`Watch::seen`].
-    seen: Arc<AtomicU64>,
+    counters: Arc<WatchCounters>,
+}
+
+#[derive(Default)]
+struct WatchCounters {
+    seen: AtomicU64,
+    worktree_seen: AtomicU64,
 }
 
 impl Watch {
@@ -65,7 +73,12 @@ impl Watch {
     /// counted as they come, before they are told; `None` when it doesn't watch the files. A
     /// rewritten index isn't counted: whether it stages anything else is for the reader to tell.
     pub fn seen(&self) -> Option<u64> {
-        self.files.then(|| self.seen.load(Ordering::SeqCst))
+        self.files.then(|| self.counters.seen.load(Ordering::Acquire))
+    }
+
+    /// Changes that can affect the working files, apart from HEAD and the index.
+    pub fn worktree_seen(&self) -> Option<u64> {
+        self.files.then(|| self.counters.worktree_seen.load(Ordering::Acquire))
     }
 }
 
@@ -73,6 +86,7 @@ impl Watch {
 #[derive(Debug, PartialEq, Eq)]
 enum Kind {
     Git,
+    Refs,
     /// An index: it counts only when what it stages changed.
     Index,
     Files,
@@ -112,9 +126,8 @@ impl Repo {
                     .map_err(|err| Error::Git(err.to_string()))?;
             }
         }
-        let counted = Arc::new(AtomicU64::new(0));
         let mut seen = Seen::new(self, &workdir, &git_dirs);
-        seen.counted = counted.clone();
+        let counters = seen.counters.clone();
         // Without the files watched there are no saves to keep.
         seen.keeper = if files { localhistory::keeper(self) } else { None };
         std::thread::Builder::new()
@@ -124,7 +137,7 @@ impl Repo {
         Ok(Watch {
             _watcher: watcher,
             files,
-            seen: counted,
+            counters,
         })
     }
 }
@@ -136,7 +149,7 @@ struct Seen {
     /// What each index staged when last looked at.
     indexes: HashMap<PathBuf, u64>,
     /// Changes noticed, for [`Watch::seen`].
-    counted: Arc<AtomicU64>,
+    counters: Arc<WatchCounters>,
     /// Where the files that changed go to be kept.
     keeper: Option<Arc<Keeper>>,
 }
@@ -148,6 +161,7 @@ struct Batch {
     last: Option<Instant>,
     at: u64,
     git: bool,
+    refs: bool,
     files: bool,
     indexes: Vec<PathBuf>,
     /// The files of the working copy that changed, in it, for Local History.
@@ -162,7 +176,7 @@ impl Seen {
             repo: repo.clone(),
             roots: Roots::new(workdir, git_dirs),
             indexes: HashMap::new(),
-            counted: Arc::default(),
+            counters: Arc::default(),
             keeper: None,
         };
         // What the index stages now, so that the first reload's rewrite of it counts for nothing.
@@ -188,13 +202,14 @@ impl Seen {
                     if matches!(event.kind, EventKind::Access(_)) {
                         continue;
                     }
-                    let (mut noted, mut counts) = (false, false);
+                    let (mut noted, mut counts, mut worktree) = (false, false, false);
                     for path in &event.paths {
                         let kind = match self.roots.kind(path) {
                             Kind::Files if batch.ignored(&local, &mut excludes, &self.roots, path) => Kind::Nothing,
                             kind => kind,
                         };
-                        counts |= matches!(kind, Kind::Git | Kind::Files);
+                        counts |= matches!(kind, Kind::Git | Kind::Refs | Kind::Files);
+                        worktree |= matches!(kind, Kind::Git | Kind::Files);
                         if kind == Kind::Files {
                             crate::commit::forget_file_lines(path);
                             if self.keeper.is_some() {
@@ -204,8 +219,11 @@ impl Seen {
                         noted |= batch.note(kind, path);
                     }
                     // Counted before it is told: a reload beginning after this sees it.
+                    if worktree {
+                        self.counters.worktree_seen.fetch_add(1, Ordering::Release);
+                    }
                     if counts {
-                        self.counted.fetch_add(1, Ordering::SeqCst);
+                        self.counters.seen.fetch_add(1, Ordering::Release);
                     }
                     if noted {
                         batch.touch();
@@ -213,7 +231,8 @@ impl Seen {
                 }
                 // The system lost track, e.g. too many changes at once: anything may have changed.
                 Ok(Err(_)) => {
-                    self.counted.fetch_add(1, Ordering::SeqCst);
+                    self.counters.worktree_seen.fetch_add(1, Ordering::Release);
+                    self.counters.seen.fetch_add(1, Ordering::Release);
                     batch.git = true;
                     batch.files = true;
                     batch.touch();
@@ -221,23 +240,33 @@ impl Seen {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let done = std::mem::take(&mut batch);
                     excludes = None;
-                    let git = done.git || done.indexes.iter().any(|index| self.restaged(index));
+                    let change = self.finish_batch(&done);
                     if let Some(keeper) = &self.keeper
                         && !done.saved.is_empty()
                     {
                         keeper.tell(done.saved);
                     }
-                    if git || done.files {
-                        on_change(Changed {
-                            git,
-                            files: done.files,
-                            at: done.at,
-                        });
+                    if let Some(change) = change {
+                        on_change(change);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+
+    fn finish_batch(&mut self, batch: &Batch) -> Option<Changed> {
+        let mut restaged = false;
+        for index in &batch.indexes {
+            restaged |= self.restaged(index);
+        }
+        let git = batch.git || batch.refs || restaged;
+        (git || batch.files).then_some(Changed {
+            git,
+            files: batch.files,
+            refs_only: batch.refs && !batch.git && !batch.files && !restaged,
+            at: batch.at,
+        })
     }
 
     /// Whether the index at `path` stages something else than when last looked at.
@@ -270,11 +299,76 @@ pub(crate) fn staged(path: &Path, hash: gix::hash::Kind) -> Option<u64> {
     Some(hasher.finish())
 }
 
+/// Avoid reopening the index on a history read while Git's index file stays the same.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct StagedCache(Option<Arc<CachedIndex>>);
+
+#[derive(Debug)]
+struct CachedIndex {
+    path: PathBuf,
+    hash: gix::hash::Kind,
+    metadata: IndexMetadata,
+    staged: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct IndexMetadata {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: SystemTime,
+}
+
+impl IndexMetadata {
+    fn read(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(windows)]
+            created: metadata.created().ok()?,
+        })
+    }
+}
+
+impl StagedCache {
+    pub(crate) fn read(&mut self, path: &Path, hash: gix::hash::Kind) -> Option<u64> {
+        let metadata = IndexMetadata::read(path);
+        if let Some(cached) = &self.0
+            && cached.path == path
+            && cached.hash == hash
+            && metadata.as_ref() == Some(&cached.metadata)
+        {
+            return Some(cached.staged);
+        }
+        let staged = staged(path, hash);
+        // The index may have been replaced while reading it. Don't cache that result.
+        self.0 = metadata
+            .zip(staged)
+            .filter(|(before, _)| IndexMetadata::read(path).as_ref() == Some(before))
+            .map(|(metadata, staged)| {
+                Arc::new(CachedIndex {
+                    path: path.to_path_buf(),
+                    hash,
+                    metadata,
+                    staged,
+                })
+            });
+        staged
+    }
+}
+
 impl Batch {
     /// When the batch is to be told, if it has anything.
     fn due(&self) -> Option<Instant> {
         let (first, last) = (self.first?, self.last?);
-        let quiet = if self.files && !self.git && self.indexes.is_empty() {
+        let quiet = if self.files && !self.git && !self.refs && self.indexes.is_empty() {
             QUIET_FILES
         } else {
             QUIET_GIT
@@ -286,6 +380,7 @@ impl Batch {
     fn note(&mut self, kind: Kind, path: &Path) -> bool {
         match kind {
             Kind::Git => self.git = true,
+            Kind::Refs => self.refs = true,
             Kind::Files => self.files = true,
             Kind::Index => {
                 if !self.indexes.iter().any(|p| p == path) {
@@ -447,38 +542,53 @@ impl Roots {
 
 /// What a path in a Git folder is: `relative` to that folder.
 fn git_kind(relative: &Path) -> Kind {
-    let parts: Vec<&str> = relative
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(part) => part.to_str(),
-            _ => None,
-        })
-        .collect();
-    let Some(name) = parts.last() else {
-        return Kind::Nothing;
-    };
-    if name.ends_with(".lock") {
+    if relative.extension().is_some_and(|ext| ext == "lock") || relative.file_name().is_some_and(|name| name == ".lock")
+    {
         return Kind::Nothing;
     }
-    match parts.as_slice() {
-        // Another worktree's Git folder, or a submodule's: its HEAD and what it stages.
-        ["worktrees", _, rest @ ..] if !rest.is_empty() => git_kind(&rest.iter().collect::<PathBuf>()),
-        ["modules", .., "HEAD"] => Kind::Git,
-        ["modules", .., "index"] => Kind::Index,
-        // A commit in a submodule moves its branch, not its HEAD: the folder shows other commits.
-        ["modules", rest @ ..] if rest.contains(&"refs") || rest.last() == Some(&"packed-refs") => Kind::Git,
-        ["modules", ..] => Kind::Nothing,
-        ["index"] => Kind::Index,
-        // The Operation Log's own ref moves with every step Oxbow writes down, staging too.
-        ["refs", "oxbow"] | ["refs", "oxbow", "oplog"] => Kind::Nothing,
-        ["refs", ..] | ["logs", "refs", "stash"] => Kind::Git,
-        ["rebase-merge", ..] | ["rebase-apply", ..] | ["sequencer", ..] => Kind::Git,
-        ["info", "exclude"] => Kind::Files,
-        [name] if matches!(*name, "HEAD" | "packed-refs" | "config" | "config.worktree" | "shallow") => Kind::Git,
+    let mut parts = relative.components().filter_map(|c| match c {
+        Component::Normal(part) => Some(part),
+        _ => None,
+    });
+    // Linked worktrees have their own Git folder under worktrees/<name>/.
+    let first = loop {
+        match parts.next().and_then(|part| part.to_str()) {
+            Some("worktrees") => {
+                parts.next();
+            }
+            other => break other,
+        }
+    };
+    match (first, parts.next()) {
+        (Some("modules"), Some(second)) => {
+            let mut rest = std::iter::once(second).chain(parts);
+            match rest.clone().last().and_then(|part| part.to_str()) {
+                Some("index") => Kind::Index,
+                Some("HEAD" | "packed-refs") => Kind::Git,
+                _ if rest.any(|part| part == "refs") => Kind::Git,
+                _ => Kind::Nothing,
+            }
+        }
+        (Some("index"), None) => Kind::Index,
+        (Some("refs" | "packed-refs"), None) => Kind::Refs,
+        (Some("refs"), Some(name)) => match name.to_str() {
+            Some("remotes" | "tags") => Kind::Refs,
+            // The Operation Log's own ref moves with every step Oxbow writes down.
+            Some("oxbow") if parts.next().is_none_or(|part| part == "oplog") && parts.next().is_none() => Kind::Nothing,
+            _ => Kind::Git,
+        },
+        (Some("logs"), Some(name))
+            if name == "refs" && parts.next().is_some_and(|part| part == "stash") && parts.next().is_none() =>
+        {
+            Kind::Git
+        }
+        (Some("rebase-merge" | "rebase-apply" | "sequencer"), _) => Kind::Git,
+        (Some("info"), Some(name)) if name == "exclude" && parts.next().is_none() => Kind::Files,
+        (Some("HEAD" | "config" | "config.worktree" | "shallow"), None) => Kind::Git,
         // MERGE_HEAD, CHERRY_PICK_HEAD and the like say an operation is under way; FETCH_HEAD and
         // ORIG_HEAD come with changes told otherwise.
-        [name] if name.ends_with("_HEAD") && !matches!(*name, "FETCH_HEAD" | "ORIG_HEAD") => Kind::Git,
-        [name] if name.starts_with("BISECT_") => Kind::Git,
+        (Some(name), None) if name.ends_with("_HEAD") && !matches!(name, "FETCH_HEAD" | "ORIG_HEAD") => Kind::Git,
+        (Some(name), None) if name.starts_with("BISECT_") => Kind::Git,
         _ => Kind::Nothing,
     }
 }
@@ -521,6 +631,8 @@ mod tests {
         assert_eq!(kind("refs/oxbow/oplog"), Kind::Nothing);
         assert_eq!(kind("refs/oxbow"), Kind::Nothing);
         assert_eq!(kind("refs/oxbow/pull/7/head"), Kind::Git);
+        assert_eq!(kind("refs/remotes/origin/main"), Kind::Refs);
+        assert_eq!(kind("packed-refs"), Kind::Refs);
         assert_eq!(kind("MERGE_HEAD"), Kind::Git);
         assert_eq!(kind("FETCH_HEAD"), Kind::Nothing);
         assert_eq!(kind("COMMIT_EDITMSG"), Kind::Nothing);
@@ -528,6 +640,8 @@ mod tests {
         assert_eq!(kind("worktrees/feature/HEAD"), Kind::Git);
         assert_eq!(kind("worktrees/feature/index"), Kind::Index);
         assert_eq!(kind("worktrees/feature/logs/HEAD"), Kind::Nothing);
+        assert_eq!(kind("worktrees/feature/refs/remotes/origin/main"), Kind::Refs);
+        assert_eq!(kind("worktrees/feature/refs/remotes/origin/main.lock"), Kind::Nothing);
         assert_eq!(kind("modules/lib/HEAD"), Kind::Git);
         assert_eq!(kind("modules/lib/objects/pack/x"), Kind::Nothing);
         assert_eq!(kind("modules/lib/refs/heads/main"), Kind::Git);
@@ -536,6 +650,103 @@ mod tests {
         assert_eq!(kind("info/exclude"), Kind::Files);
         assert_eq!(kind("config.worktree"), Kind::Git);
         assert_eq!(kind("worktrees/feature/config.worktree"), Kind::Git);
+    }
+
+    fn indexed_repo() -> (tempfile::TempDir, Repo) {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let repo = Repo::open(dir.path()).unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a\nb\nc\n").unwrap();
+        repo.run(&crate::cli::GitCommand::new(["add", "--", "a.txt"])).unwrap();
+        (dir, repo)
+    }
+
+    #[test]
+    fn unchanged_index_metadata_reuses_the_fingerprint_until_staging_changes() {
+        let (dir, repo) = indexed_repo();
+        let path = repo.local().index_path();
+        let hash = repo.local().object_hash();
+        let mut cache = StagedCache::default();
+        let original = cache.read(&path, hash).unwrap();
+        let stored = cache.0.clone().unwrap();
+        assert_eq!(cache.read(&path, hash), Some(original));
+        assert!(Arc::ptr_eq(cache.0.as_ref().unwrap(), &stored));
+
+        // Change just the blob staged for the same path, leaving the working file as it was.
+        std::fs::write(dir.path().join("part"), "a\nchanged\nc\n").unwrap();
+        let blob = repo
+            .run(&crate::cli::GitCommand::new(["hash-object", "-w", "part"]))
+            .unwrap();
+        let entry = format!("100644,{},a.txt", blob.stdout.trim());
+        repo.run(&crate::cli::GitCommand::new(["update-index", "--cacheinfo", &entry]))
+            .unwrap();
+        assert_ne!(cache.read(&path, hash), Some(original));
+        assert!(!Arc::ptr_eq(cache.0.as_ref().unwrap(), &stored));
+    }
+
+    #[test]
+    fn watch_batches_distinguish_refs_from_changes_to_files_and_the_index() {
+        let (dir, repo) = indexed_repo();
+        let git_dir = dir.path().join(".git");
+        let index = git_dir.join("index");
+        let other_index = git_dir.join("second-index");
+        std::fs::copy(&index, &other_index).unwrap();
+        let mut seen = Seen::new(&repo, dir.path(), &[git_dir]);
+        assert!(seen.restaged(&other_index));
+        let refs = || Batch {
+            refs: true,
+            ..Batch::default()
+        };
+        assert!(seen.finish_batch(&refs()).unwrap().refs_only);
+        assert!(!seen.finish_batch(&Batch { files: true, ..refs() }).unwrap().refs_only);
+        assert!(!seen.finish_batch(&Batch { git: true, ..refs() }).unwrap().refs_only);
+
+        let stage = |text| {
+            std::fs::write(dir.path().join("a.txt"), text).unwrap();
+            repo.run(&crate::cli::GitCommand::new(["add", "--", "a.txt"])).unwrap();
+            std::fs::copy(&index, &other_index).unwrap();
+        };
+        stage("new content with HEAD update\n");
+        let indexes = vec![index.clone(), other_index.clone()];
+        assert!(
+            !seen
+                .finish_batch(&Batch {
+                    git: true,
+                    indexes: indexes.clone(),
+                    ..Batch::default()
+                })
+                .unwrap()
+                .refs_only
+        );
+
+        // Both index fingerprints were updated despite the HEAD change.
+        assert!(
+            seen.finish_batch(&Batch {
+                indexes: indexes.clone(),
+                ..refs()
+            })
+            .unwrap()
+            .refs_only
+        );
+        stage("content staged during Fetch\n");
+        assert!(
+            !seen
+                .finish_batch(&Batch {
+                    indexes: indexes.clone(),
+                    ..refs()
+                })
+                .unwrap()
+                .refs_only
+        );
+        // Neither the first changed index nor other Git activity skips the remaining indexes.
+        assert!(seen.finish_batch(&Batch { indexes, ..refs() }).unwrap().refs_only);
     }
 
     #[cfg(unix)]

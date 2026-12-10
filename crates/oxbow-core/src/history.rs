@@ -51,9 +51,11 @@ pub struct HistoryOptions {
     /// How many changes the window's watch had noticed when this read began
     /// ([`crate::Watch::seen`]); `None` without a watch of the files.
     pub seen: Option<u64>,
+    /// The watch count with ref updates excluded. Without it, use the whole watch count.
+    pub worktree_seen: Option<u64>,
     /// Nothing was done here since the last read, so only changes the watch notices can have
     /// happened: e.g. the window came back to the front. What git said of the uncommitted
-    /// changes is then taken again while `seen`, `HEAD` and what is staged stay the same.
+    /// changes is then taken again while the working copy, HEAD and what is staged stay the same.
     pub quiet: bool,
 }
 
@@ -64,6 +66,7 @@ impl Default for HistoryOptions {
             until: None,
             focus: false,
             seen: None,
+            worktree_seen: None,
             quiet: false,
         }
     }
@@ -130,11 +133,14 @@ pub struct History {
     /// The uncommitted changes the row of uncommitted changes counts; `None` when git could not
     /// list them, and `problems` says why: the row is still there, with no counts. The Changes
     /// panel shows these, so a reload asks git for them once.
-    pub changes: Option<WorkingTree>,
+    pub changes: Option<Arc<WorkingTree>>,
     /// Stands for the files on disk of `changes`, by size and modification time, and what is
     /// staged: an edit that keeps the line counts, or a part of a file staged, still changes it.
     /// For Reload to tell whether anything changed.
     pub changes_stamp: String,
+    /// The app can reuse its working snapshot if the stamp and HEAD still match.
+    #[serde(skip)]
+    pub may_keep_changes: bool,
     /// Which reading of `changes` this is, for diffs of the same files: set by the app, 0 here.
     pub snapshot: u64,
     /// Stands for what the commit rows were built from: the same key, the same rows.
@@ -223,7 +229,7 @@ pub struct HistoryRow {
 /// Id of the history row that stands for the uncommitted changes.
 pub const WORKTREE_ID: &str = "worktree";
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeSummary {
     /// Files with any change.
@@ -492,7 +498,8 @@ impl<'repo> Resumed<'repo> {
 pub struct HistoryCache {
     last: Option<(u64, Arc<Rows>)>,
     asked: Asked,
-    walked: Walked,
+    walked: Arc<Walked>,
+    index: crate::watch::StagedCache,
 }
 
 /// What the last read asked git, each with a key for what the answer depends on: the next read
@@ -500,15 +507,24 @@ pub struct HistoryCache {
 #[derive(Debug, Default, Clone)]
 struct Asked {
     /// The upstreams of the local branches, by the refs and the settings.
-    tracking: Option<(u64, HashMap<String, Tracking>)>,
+    tracking: Option<(u64, Arc<HashMap<String, Tracking>>)>,
     /// git's list of the worktrees, by the refs and their records in `.git/worktrees`.
-    worktrees: Option<(u64, Vec<Worktree>)>,
+    worktrees: Option<(u64, Arc<Vec<Worktree>>)>,
     /// The uncommitted changes, by what the watch noticed, `HEAD` and what is staged.
-    changes: Option<(u64, WorkingTree)>,
+    changes: Option<Arc<CachedChanges>>,
     /// The upstream of the checked-out branch once old versions of commits it rewrote were
     /// looked for, by its upstream and what the watch noticed: the reflogs it reads move with
     /// the refs.
     rewrite: Option<(u64, Option<Tracking>)>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedChanges {
+    key: u64,
+    tree: Arc<WorkingTree>,
+    stamp: String,
+    head: Option<String>,
+    summary: WorktreeSummary,
 }
 
 impl HistoryCache {
@@ -519,27 +535,33 @@ impl HistoryCache {
 
     /// `counted`, the files of the last read with their lines counted, for the next read to
     /// take while nothing changes, unless that read already lists other files.
-    pub fn keep_counts(&mut self, counted: &WorkingTree) {
-        if let Some((_, tree)) = &mut self.asked.changes
-            && same_files(tree, counted)
+    pub fn keep_counts(&mut self, counted: &Arc<WorkingTree>, stamp: &str, head: Option<&str>) {
+        if let Some(cached) = &mut self.asked.changes
+            && counted.counted
+            && !Arc::ptr_eq(&cached.tree, counted)
+            && cached.stamp == stamp
+            && cached.head.as_deref() == head
+            && same_files(&cached.tree, counted)
         {
-            *tree = counted.clone();
+            Arc::make_mut(cached).tree = counted.clone();
         }
     }
 }
 
 /// Whether `a` and `b` list the same files with the same statuses.
 fn same_files(a: &WorkingTree, b: &WorkingTree) -> bool {
-    let sides = |t: &WorkingTree| [t.staged.len(), t.unstaged.len(), t.conflicted.len()];
-    let files = |t: &WorkingTree| {
-        t.staged
-            .iter()
-            .chain(&t.unstaged)
-            .chain(&t.conflicted)
-            .map(|f| (f.path.clone(), f.status))
-            .collect::<Vec<_>>()
-    };
-    sides(a) == sides(b) && files(a) == files(b)
+    [
+        (&a.staged, &b.staged),
+        (&a.unstaged, &b.unstaged),
+        (&a.conflicted, &b.conflicted),
+    ]
+    .into_iter()
+    .all(|(a, b)| {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(a, b)| a.path == b.path && a.old_path == b.old_path && a.status == b.status)
+    })
 }
 
 /// The part of [`History`] that comes from walking the commits.
@@ -606,7 +628,7 @@ fn rows_key(
 /// What the row of uncommitted changes says: the operation under way and the file counts.
 fn fill_worktree_row(
     row: &mut HistoryRow,
-    tree: Option<&WorkingTree>,
+    summary: Option<WorktreeSummary>,
     operation: Option<&Operation>,
     branch: Option<&str>,
 ) {
@@ -625,17 +647,10 @@ fn fill_worktree_row(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     row.graph.branch = branch.map(str::to_owned);
-    row.worktree = Some(match tree {
-        Some(tree) => WorktreeSummary::from(tree),
-        None => WorktreeSummary {
-            files: 0,
-            staged: 0,
-            unstaged: 0,
-            untracked: 0,
-            conflicted: 0,
-            unknown: true,
-        },
-    });
+    row.worktree = Some(summary.unwrap_or(WorktreeSummary {
+        unknown: true,
+        ..Default::default()
+    }));
 }
 
 impl Repo {
@@ -650,12 +665,16 @@ impl Repo {
     fn files_stamp(&self, tree: &WorkingTree, staged: Option<u64>) -> String {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut path = self.workdir().to_path_buf();
         // Staging part of a file changes no file on disk, nor the list of files.
         staged.hash(&mut hasher);
         for side in [&tree.staged, &tree.unstaged, &tree.conflicted] {
             side.len().hash(&mut hasher);
             for file in side {
-                let meta = std::fs::symlink_metadata(self.workdir().join(&file.path)).ok();
+                path.clear();
+                path.push(self.workdir());
+                path.push(&file.path);
+                let meta = std::fs::symlink_metadata(&path).ok();
                 (
                     &file.path,
                     &file.old_path,
@@ -829,17 +848,17 @@ impl Repo {
                 taken += 1;
                 Ok(upstreams.clone())
             }
-            _ => self.branch_tracking(),
+            _ => self.branch_tracking().map(Arc::new),
         };
         if let Ok(upstreams) = &tracked {
             asked.tracking = Some((tracking_key, upstreams.clone()));
         }
-        let mut upstreams = tracked.unwrap_or_else(|err| {
+        let upstreams = tracked.unwrap_or_else(|err| {
             note(ReadPart::Tracking, err);
-            HashMap::new()
+            Arc::default()
         });
         for r in refs.iter_mut().filter(|r| r.kind == RefKind::Local) {
-            r.tracking = upstreams.remove(&r.name);
+            r.tracking = upstreams.get(&r.name).cloned();
         }
         let targets = Self::read_fetch_targets(&repo, self.workdir(), None, true);
         let remotes: Vec<_> = targets.iter().map(|target| target.name().to_owned()).collect();
@@ -860,35 +879,63 @@ impl Repo {
                 taken += 1;
                 Ok(list.clone())
             }
-            _ => self.listed_worktrees(),
+            _ => self.listed_worktrees().map(Arc::new),
         };
         if let Ok(list) = &listed {
             asked.worktrees = Some((worktrees_key, list.clone()));
         }
-        let worktrees = listed.map(|list| self.place_worktrees(list)).unwrap_or_else(|err| {
-            note(ReadPart::Worktrees, err);
-            Vec::new()
-        });
+        let worktrees = listed
+            .map(|list| self.place_worktrees((*list).clone()))
+            .unwrap_or_else(|err| {
+                note(ReadPart::Worktrees, err);
+                Vec::new()
+            });
         let submodules = self.submodule_list().unwrap_or_else(|err| {
             note(ReadPart::Submodules, err);
             Vec::new()
         });
         // Uncommitted changes get a row of their own on top. When `git status` fails the row
         // stays, saying the changes aren't known, rather than looking clean.
-        let staged = crate::watch::staged(&repo.index_path(), repo.object_hash());
-        let changes_key = options.seen.map(|seen| keyed(&(seen, &head.commit, staged)));
-        let changes = match &cache.asked.changes {
-            Some((key, tree)) if quiet && Some(*key) == changes_key => {
-                taken += 1;
-                Ok(tree.clone())
+        let staged = cache.index.read(&repo.index_path(), repo.object_hash());
+        let changes_key = options
+            .worktree_seen
+            .or(options.seen)
+            .map(|seen| keyed(&(seen, &head.branch, &head.commit, staged)));
+        // The first read may have started before the watch was ready. Read the files in that
+        // case too, and let the app keep the snapshot only if the fresh result still matches.
+        let previous = cache.asked.changes.as_ref();
+        let reused = previous.filter(|cached| {
+            quiet && Some(cached.key) == changes_key && self.files_stamp(&cached.tree, staged) == cached.stamp
+        });
+        let may_keep_changes = quiet && (previous.is_none() || reused.is_some());
+        let (changes, changes_stamp, worktree_summary) = if let Some(cached) = reused {
+            taken += 1;
+            asked.changes = Some(cached.clone());
+            (Some(cached.tree.clone()), cached.stamp.clone(), Some(cached.summary))
+        } else {
+            // Read fresh status if disk metadata changed before the watch saw it.
+            match self.working_files_passive() {
+                Ok(tree) => {
+                    let stamp = self.files_stamp(&tree, staged);
+                    let summary = WorktreeSummary::from(&tree);
+                    let tree = Arc::new(tree);
+                    asked.changes = changes_key.map(|key| {
+                        Arc::new(CachedChanges {
+                            key,
+                            tree: tree.clone(),
+                            stamp: stamp.clone(),
+                            head: head.commit.clone(),
+                            summary,
+                        })
+                    });
+                    (Some(tree), stamp, Some(summary))
+                }
+                Err(err) => {
+                    note(ReadPart::Changes, err);
+                    (None, String::new(), None)
+                }
             }
-            // The files alone: their lines are counted after, see `Repo::count_lines`.
-            _ => self.working_files_passive(),
         };
-        if let (Ok(tree), Some(key)) = (&changes, changes_key) {
-            asked.changes = Some((key, tree.clone()));
-        }
-        let changes = changes.map_err(|err| note(ReadPart::Changes, err)).ok();
         let dirty = changes.as_ref().is_none_or(|tree| !tree.is_empty());
         let production = self.production_setting();
         let shallow = repo.is_shallow().map_err(Error::git)?;
@@ -924,7 +971,7 @@ impl Repo {
                     dirty,
                     production.as_deref(),
                     previous.as_deref(),
-                    (&mut cache.walked, boundary),
+                    (Arc::make_mut(&mut cache.walked), boundary),
                 )?);
                 if let Some((last, rows)) = last
                     && known == Some(format!("{last:016x}").as_str())
@@ -953,7 +1000,7 @@ impl Repo {
             built.rows.clone()
         };
         if let Some(row) = rows.first_mut().filter(|r| r.worktree.is_some()) {
-            fill_worktree_row(row, changes.as_ref(), operation.as_ref(), head.branch.as_deref());
+            fill_worktree_row(row, worktree_summary, operation.as_ref(), head.branch.as_deref());
         }
 
         let previous_branch = head.branch.is_none().then(|| self.previous_branch(&refs)).flatten();
@@ -1018,9 +1065,8 @@ impl Repo {
             truncated: built.truncated,
             loaded: built.loaded,
             shallow,
-            changes_stamp: changes
-                .as_ref()
-                .map_or_else(String::new, |tree| self.files_stamp(tree, staged)),
+            changes_stamp,
+            may_keep_changes,
             changes,
             snapshot: 0,
             key: key_text,

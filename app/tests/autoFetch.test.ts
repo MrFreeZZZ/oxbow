@@ -99,6 +99,7 @@ function setup(fetch: (auto: boolean) => Promise<FetchReply>, timeOrigin = perfo
     prefs: { get: () => false },
     pullRequest: ({ remote }: { remote: string }, { mode }: { mode: string }) => ({ kind: "pull", remote, mode }),
     pushRequest: ({ remote }: { remote: string }) => ({ kind: "push", remote }),
+    fetchRequest: ({ remote }: { remote: string }) => ({ kind: "fetch", remote }),
     confirm: {
       say: () => calls.push("notice"),
       run: async (request: SyncRequest) => {
@@ -127,6 +128,15 @@ function setup(fetch: (auto: boolean) => Promise<FetchReply>, timeOrigin = perfo
     },
   };
 }
+
+test("manual Fetch refreshes remote context without forcing a working copy reload", async () => {
+  const { calls, sync } = setup(async () => ({ updated: 0, gaveWay: false, remote: "origin" }));
+  const running = sync("fetch");
+  await Promise.resolve();
+  assert.equal(calls[0], "refresh");
+  await running;
+  assert.deepEqual(calls, ["refresh", "confirm:fetch"]);
+});
 
 test("a skipped timer tick leaves Activity and remote tags alone", async () => {
   let reply: FetchReply = { retryAfterMs: null };
@@ -418,7 +428,7 @@ const firstPage = {
 } as History & { remote: string };
 
 function historyLoader(
-  history: (limit: number) => Promise<typeof firstPage>,
+  history: (limit: number, until: string | null, key: string | null, focus: boolean, quiet: boolean) => Promise<typeof firstPage>,
   reloaded = (_next: typeof firstPage) => {},
   workingSnapshot?: () => Promise<Pick<History, "snapshot" | "changes" | "changesStamp">>,
 ) {
@@ -450,7 +460,40 @@ function historyLoader(
   };
   const loader = new HistoryLoader(globals, session, reloaded) as import("../src/lib/historyLoad.svelte.ts").HistoryLoader;
   loader.opened(firstPage);
-  return { loader, session, confirm: globals.confirm, get oplogLoads() { return oplogLoads; } };
+  return { loader, session, confirm: globals.confirm, document: globals.document, get oplogLoads() { return oplogLoads; } };
+}
+
+test("a remote refs notification keeps the status ready while refreshing History", async () => {
+  const next = Promise.withResolvers<typeof firstPage>();
+  const { loader } = historyLoader((_limit, _until, _key, _focus, quiet) => {
+    assert.equal(quiet, true);
+    return next.promise;
+  });
+  const update = loader.outsideChanged({ git: true, files: false, refsOnly: true, at: Date.now(), window: null });
+  assert.equal(loader.changesPhase, "ready");
+  assert.equal(loader.refreshing, true);
+  next.resolve({ ...firstPage, key: "after-fetch" });
+  await update;
+  assert.equal(loader.history?.key, "after-fetch");
+});
+
+for (const refsOnly of [true, false]) {
+  test(`hidden refs notifications keep a ${refsOnly ? "refs-only" : "working copy"} refresh on return`, async () => {
+    const next = Promise.withResolvers<typeof firstPage>();
+    const { loader, document } = historyLoader(() => next.promise);
+    document.visibilityState = "hidden";
+    await loader.outsideChanged({ git: true, files: false, refsOnly: true, at: 1, window: null });
+    await loader.outsideChanged({ git: true, files: !refsOnly, refsOnly, at: 2, window: null });
+    assert.equal(loader.unseen, true);
+    document.visibilityState = "visible";
+    loader.showsAgain();
+    assert.equal(loader.unseen, false);
+    assert.equal(loader.checkingOutsideChanges, !refsOnly);
+    assert.equal(loader.changesPhase, refsOnly ? "ready" : "loading");
+    next.resolve(firstPage);
+    await loader.refreshQuietly();
+    assert.equal(loader.changesPhase, "ready");
+  });
 }
 
 test("a late checkout notification keeps the last clean status until the new read", async ({ mock }) => {

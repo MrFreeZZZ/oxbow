@@ -1094,6 +1094,8 @@ export interface OutsideChange {
   git: boolean;
   /** Files in the working copy, or what is ignored. */
   files: boolean;
+  /** Only refs moved. */
+  refsOnly?: boolean;
   /** When the last of it happened, in milliseconds since the epoch. */
   at: number;
   /** The folder name of the repository's other window that changed it; null for a terminal or an editor. */

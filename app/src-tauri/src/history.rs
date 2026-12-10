@@ -20,20 +20,22 @@ pub(crate) async fn history(
     known: Option<String>,
     focus: Option<bool>,
     quiet: Option<bool>,
+    known_snapshot: Option<u64>,
     lane: Option<String>,
 ) -> CommandResult<History> {
     let snapshot = session.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
     // Taken together: a repository opened in between must not get this one's answer. What the
     // watch noticed is counted before the read begins: a change after it is told again.
-    let (repo, number, seen, mut cache, cancel) = session
+    let (repo, number, seen, worktree_seen, mut cache, cancel) = session
         .slot(&window, |slot| {
             let (repo, number) = slot.start_history();
             let seen = slot.watch.as_ref().and_then(oxbow_core::Watch::seen);
+            let worktree_seen = slot.watch.as_ref().and_then(oxbow_core::Watch::worktree_seen);
             let cancel = match lane {
                 Some(lane) => slot.lane(lane),
                 None => slot.close_cancel.clone(),
             };
-            (repo, number, seen, slot.history.clone(), cancel)
+            (repo, number, seen, worktree_seen, slot.history.clone(), cancel)
         })
         .ok_or("No repository is open")?;
     let repo = repo.ok_or("No repository is open")?;
@@ -50,6 +52,7 @@ pub(crate) async fn history(
         until,
         focus: focus.unwrap_or(false),
         seen,
+        worktree_seen,
         quiet: quiet.unwrap_or(false),
     };
     let title = if cache.is_empty() {
@@ -66,11 +69,17 @@ pub(crate) async fn history(
     .await?;
     // The diffs the Changes panel asks for next are of these files; when nothing changed, the
     // panel keeps the reading it has.
+    let folders = Arc::new((history.worktrees.clone(), history.submodules.clone()));
     session
-        .slot(&window, |slot| slot.keep_history(number, cache, &mut history, snapshot))
+        .slot(&window, |slot| {
+            slot.keep_history(number, cache, &mut history, snapshot, folders)
+        })
         .filter(|kept| *kept)
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
     session.queue_undo_warmup(&window);
+    if known_snapshot == Some(history.snapshot) {
+        history.changes = None;
+    }
     Ok(history)
 }
 
