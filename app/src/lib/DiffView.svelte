@@ -59,7 +59,7 @@
   import { BIG_FILE } from "./lfs.svelte";
   import { bytes, imageType, isSvg } from "./unusual";
   import { hscroll, widestLine } from "./hscroll";
-  import { cancelDiffEndAnchor, previewHunk } from "./diffScroll";
+  import { cancelDiffEndAnchor, placeDiffOverlay, previewHunk } from "./diffScroll";
   import { menuIcons } from "./Menu.svelte";
 
   const scope = useRepoScope();
@@ -426,6 +426,7 @@
   const paths = $derived(diffs.map((diff) => diff.file.path));
   let previousView: string | undefined;
   let previousPaths: string[] = [];
+  let previousFoldable: boolean | undefined;
   const items = $derived(diffs.map((d) => full.get(d) ?? d));
 
   /** `map[key]`, only when `key` is its own: a file may be called `constructor` or `__proto__`. */
@@ -467,8 +468,10 @@
 
   /** Overrides made by the user. Defaults apply before the first render. */
   let folded = $state<Record<string, boolean>>({});
+  // A bulk choice applies to files that have yet to arrive from the next page, too.
+  let allFolded = $state<boolean>();
   const isFolded = (diff: FileDiff) => foldable && (
-    (fileFolds ? fileFolds.get(diff.file.path) : own(folded, diff.file.path)) ??
+    (fileFolds ? fileFolds.get(diff.file.path) : own(folded, diff.file.path) ?? allFolded) ??
     (!!shut?.(diff) || (diffs.length + pending > 1 && startsFolded(diff)))
   );
   const anyExpanded = $derived(foldable && diffs.some((diff) => !isFolded(diff)));
@@ -486,11 +489,14 @@
 
   /** Fold or unfold every file, from the file list's buttons or ⌥-click on a chevron. */
   export function setAll(fold: boolean) {
-    const paths = foldPaths ?? diffs.map((d) => d.file.path);
     if (fileFolds) {
+      const paths = foldPaths ?? diffs.map((d) => d.file.path);
       for (const path of paths) fileFolds.set(path, fold);
-    } else folded = Object.fromEntries(paths.map((path) => [path, fold]));
-    if (!fold && (shown.hidden || shown.cut)) extra += PORTION;
+    } else {
+      folded = {};
+    }
+    allFolded = fold;
+    if (fold) extra = 0;
   }
 
   function toggle(diff: FileDiff, event: MouseEvent) {
@@ -565,11 +571,13 @@
     let budget = lineBudget + extra;
     const files: FileDiff[] = [];
     let cut: Cut | null = null;
+    let foldedCount = 0;
     for (const diff of items) {
       if (budget <= 0) break;
       files.push(diff);
       // A folded file draws only its header.
       if (isFolded(diff)) {
+        foldedCount++;
         budget -= FOLDED_LINES;
         continue;
       }
@@ -595,20 +603,25 @@
       }
       budget -= total;
     }
-    return { files, hidden: items.length - files.length, cut, left: budget };
+    return { files, hidden: items.length - files.length, cut, left: budget, foldedCount };
   });
 
   const statusOf = watchWorkingFiles(() => openable ? shown.files.filter((d) => !d.file.submodule).map((d) => d.file.path) : []);
 
-  // Files still to load while the budget isn't spent, e.g. as the first ones start folded.
+  // A few folded headers can precede the first code. Stop after a run of them because pages
+  // still load full hunks, even when only their headers will be drawn.
+  const MAX_AUTO_FOLDED_FILES = 8;
   $effect(() => {
-    if (pending > 0 && shown.hidden === 0 && !shown.cut && shown.left > 0) untrack(() => onMore?.());
+    if (pending === 0 || shown.hidden || shown.cut || shown.left <= 0) return;
+    const collapseMode = foldable && (allFolded ?? (prefs.get("oxbow.diff.files") === "collapsed"));
+    if (!collapseMode && shown.foldedCount < MAX_AUTO_FOLDED_FILES) untrack(() => onMore?.());
   });
 
   /** More files: the ones loaded but not shown, then more of the ones still to load. */
   function moreFiles() {
-    extra += PORTION;
-    if (shown.hidden === 0) onMore?.();
+    const { hidden, left } = shown;
+    if (hidden || left <= 0) extra += PORTION;
+    if (!hidden) onMore?.();
   }
 
   /** Lines one click opens over or under a hunk. */
@@ -632,14 +645,14 @@
     return key;
   }
 
-  function contextSlots() {
-    return { opened: reactiveSlot<{ runs: Known; end: number }>(), total: reactiveSlot<number | null>() };
+  function contextSlots(path: string) {
+    return { path, opened: reactiveSlot<{ runs: Known; end: number }>(), total: reactiveSlot<number | null>() };
   }
 
   const contexts = new Map<string, ReturnType<typeof contextSlots>>();
-  function contextOf(key: string) {
+  function contextOf(key: string, path: string) {
     let entry = contexts.get(key);
-    if (!entry) contexts.set(key, (entry = contextSlots()));
+    if (!entry) contexts.set(key, (entry = contextSlots(path)));
     return entry;
   }
 
@@ -648,12 +661,19 @@
     return total.value ?? opened.value?.end ?? null;
   }
 
+  function currentContextKeys(diffs: FileDiff[]) {
+    const paths = new Set(Array.from(contexts.values(), ({ path }) => path));
+    return new Set(diffs.filter(({ file }) => paths.has(file.path)).map(openKey));
+  }
+
   function retainContexts() {
-    const keys = new Set(items.map(openKey));
+    const diffs = items;
     const active = scope.isActive();
+    viewKey;
+    ignoring;
     untrack(() => {
-      // Create slots before file-derived values subscribe to them.
-      for (const key of keys) if (key) contextOf(key);
+      if (!contexts.size) return;
+      const keys = currentContextKeys(diffs);
       for (const [key, entry] of contexts) {
         const keep = keys.has(key);
         if (!keep) {
@@ -671,7 +691,7 @@
     if (whole) return Array.from({ length: count }, (_, h) => ({ kind: "hunk", h }));
     const key = openKey(diff);
     if (!key) return pieces(diff.hunks, [], null, count);
-    const context = contextOf(key);
+    const context = contextOf(key, diff.file.path);
     return pieces(diff.hunks, context.opened.value?.runs ?? [], cut ? null : contextTotal(context), count);
   }
 
@@ -815,7 +835,7 @@
         newSource && api.sourceLines(newSource, newFrom, newTo - newFrom + 1),
       ]);
       if (!contextReads.has(read) || !canReveal(diff, key)) return;
-      const { opened, total } = contextOf(key);
+      const { opened, total } = contextOf(key, diff.file.path);
       const old = opened.value?.runs ?? [];
       const next = piece
         ? addKnown(old, from, contextLines(from, piece.shift, before.lines, after?.lines))
@@ -851,7 +871,9 @@
     const focused = file.contains(document.activeElement);
     const keep = contextPosition(file, true);
     for (const read of contextReads) if (read.key === key) contextReads.delete(read);
-    const { opened } = contextOf(key);
+    const context = contexts.get(key);
+    if (!context) return;
+    const { opened } = context;
     flushSync(() => { opened.value = undefined; });
     keep?.();
     if (focused && document.activeElement === document.body) {
@@ -865,13 +887,16 @@
   const measuring = new Set<string>();
   let mounted = true;
   onDestroy(() => { mounted = false; });
-  $effect(() => {
-    if (whole || !scope.isActive()) return;
+  // The rendered pieces must subscribe to existing slots on their first read.
+  function prepareContexts() {
+    if (whole) return;
+    const active = scope.isActive();
     const batch = new Map<string, { source: Source; keys: string[] }>();
     for (const diff of shown.files) {
       if (isFolded(diff) || special(diff) || diff.submodule || !diff.hunks.length || !diff.old) continue;
       const key = openKey(diff)!;
-      if (untrack(() => contextOf(key).total.value) !== undefined || measuring.has(key)) continue;
+      const { total } = contextOf(key, diff.file.path);
+      if (!active || untrack(() => total.value) !== undefined || measuring.has(key)) continue;
       measuring.add(key);
       const sourceKey = JSON.stringify(diff.old);
       const group = batch.get(sourceKey);
@@ -885,18 +910,18 @@
       (counts) => {
         finished();
         if (!mounted || !scope.isActive()) return;
-        const current = new Set(items.map(openKey));
+        const current = currentContextKeys(items);
         groups.forEach((group, i) => {
-          for (const key of group.keys) if (current.has(key)) {
-            const { total } = contextOf(key);
-            if (total.value === undefined) total.value = counts[i] ?? null;
+          for (const key of group.keys) {
+            const total = contexts.get(key)?.total;
+            if (total && current.has(key) && total.value === undefined) total.value = counts[i] ?? null;
           }
         });
       },
       // Without its length the lines after the last hunk just stay folded away.
       finished,
     );
-  });
+  }
 
   /** Starts of the blocks a run of `count` lines is drawn in. */
   function blocks(count: number): number[] {
@@ -941,7 +966,7 @@
 
   /** The widest of the hunks' lines and the unchanged lines opened around them. */
   function columns(diff: FileDiff, key: string | null): number {
-    const known = !whole && key ? contextOf(key).opened.value?.runs : undefined;
+    const known = key ? contextOf(key, diff.file.path).opened.value?.runs : undefined;
     const cols = widest(diff.hunks);
     return known ? Math.max(cols, widest(known)) : cols;
   }
@@ -1020,7 +1045,7 @@
   /** Digits of the longest line number, so the number columns fit it. */
   const maxNumbers = new WeakMap<Hunk[], number>();
   function digits(diff: FileDiff, key: string | null): number {
-    const context = key && contextOf(key);
+    const context = key && contextOf(key, diff.file.path);
     // Lines opened after the last hunk are numbered up to the file's end, on either side.
     const total = context && context.opened.value
       ? (contextTotal(context) ?? 0) + Math.max(0, diff.file.additions - diff.file.deletions) : 0;
@@ -1037,13 +1062,16 @@
     const next = paths;
     const current = new Set(diffs);
     const same = previousView === key;
-    const extendsPage = same && previousPaths.every((path, i) => path === next[i]);
+    const sameMode = previousFoldable === foldable;
+    const extendsPage = same && sameMode && previousPaths.every((path, i) => path === next[i]);
     previousView = key;
     previousPaths = next;
+    previousFoldable = foldable;
     untrack(() => {
       if (!extendsPage) {
         folded = {};
-        if (!same || !working || !next.length) extra = 0;
+        allFolded = undefined;
+        if (!same || !sameMode || !working || !next.length) extra = 0;
       }
       if (!same) {
         full = new Map();
@@ -1063,6 +1091,7 @@
   });
 
   $effect.pre(retainContexts);
+  $effect.pre(prepareContexts);
 </script>
 
 {#snippet name(diff: FileDiff)}
@@ -1287,16 +1316,20 @@
 />
 
 {#if copySelection}
-  <button
-    class="button small copy-selection"
-    style:--selection-center="{copySelection.x}px"
-    style:top="{copySelection.y}px"
-    onmousedown={(event) => event.preventDefault()}
-    onclick={copyCode}
-  >
-    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.copy} /></svg>
-    Copy to clipboard
-  </button>
+  <!-- Keep the branch's DOM range in the scroller when the button moves outside it. -->
+  <span style:display="contents">
+    <button
+      class="button small copy-selection"
+      use:placeDiffOverlay
+      style:--selection-center="{copySelection.x}px"
+      style:top="{copySelection.y}px"
+      onmousedown={(event) => event.preventDefault()}
+      onclick={copyCode}
+    >
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.copy} /></svg>
+      Copy to clipboard
+    </button>
+  </span>
 {/if}
 
 {#snippet fileHeading(diff: FileDiff, isShut: boolean, why: string | null)}
@@ -1340,22 +1373,23 @@
   </svg>
 {/snippet}
 
-{#each shown.files as diff (diff.file.path)}
+{#each shown.files as diff, index (diff.file.path)}
   {@const isShut = isFolded(diff)}
   {@const why = isShut ? foldReason(diff) : null}
   {@const kind = isShut ? null : special(diff)}
   {@const status = openable ? statusOf(diff.file.path) : undefined}
   {@const open = workingFileAction(status, !working)}
   {@const openLabel = diff.file.status !== "deleted" && status?.kind === "text" ? open.label : null}
-  {@const contextKey = openKey(diff)}
+  {@const contextKey = !whole && !isShut && !kind && !diff.submodule && diff.hunks.length ? openKey(diff) : null}
   {@const cut = shown.cut?.diff === diff ? shown.cut : null}
-  {@const filePieces = isShut || kind || diff.submodule ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut)}
-  <section class="file" class:shut={isShut} class:compact={compactFileHeaders} data-path={diff.file.path}>
+  {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut)}
+  <section class="file" class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="bar"
+        class:foldable
         style:--lane={lane(color)}
         style:--name={plate(color)}
         oncontextmenu={onFileMenu ? (e) => onFileMenu(e, diff) : undefined}
@@ -1374,13 +1408,13 @@
         {/if}
         <div class="file-actions">
         {#if fileActions}{@render fileActions(diff)}{/if}
-        {#if !whole && !isShut && !kind && !diff.submodule && diff.hunks.length && contextKey}
+        {#if contextKey}
           {#if filePieces.some((piece) => piece.kind === "folded")}
             <button class="toggle context-action show-all" aria-label="Show All" title="Show All" onclick={(e) => reveal(e, diff)}>
               {@render contextIcon(true)}
             </button>
           {/if}
-          {#if contextOf(contextKey).opened.value}
+          {#if contextOf(contextKey, diff.file.path).opened.value}
             <button class="toggle context-action hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, contextKey)}>
               {@render contextIcon(false)}
             </button>
@@ -1605,13 +1639,13 @@
   .file.compact:first-of-type {
     margin-top: var(--diff-first-file-top, var(--space-2));
   }
-  .file.compact:has(+ .file.compact) {
+  .file.compact.next-file {
     padding-bottom: 0;
   }
-  .file.compact:not(.shut):not(:has(+ .file.compact)) {
+  .file.compact:not(.shut):not(.next-file) {
     padding-bottom: var(--diff-last-file-bottom, var(--space-4));
   }
-  .file.compact:not(.shut):has(+ .file.compact) {
+  .file.compact.next-file:not(.shut) {
     margin-bottom: 14px;
   }
   .file-toggle {
@@ -1666,6 +1700,10 @@
     background: var(--surface-sticky);
     container-type: inline-size;
   }
+  .file.shut > header {
+    position: static;
+    container-type: normal;
+  }
   .file.compact > header {
     padding: 0 0 1px;
   }
@@ -1711,7 +1749,7 @@
     transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     font-size: var(--text-small);
   }
-  .bar:has(> .file-toggle) {
+  .bar.foldable {
     --file-status-offset: calc(var(--file-bar-inset) - var(--file-toggle-overlap) + 2 * var(--space-1) + var(--file-chevron-width));
   }
   .file.shut > header .bar {

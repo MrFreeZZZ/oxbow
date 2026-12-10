@@ -45,7 +45,7 @@ export class ChangesReads {
   snapshot = $state<number | null>(null);
   /** The diffs in the diff column, and what they were read for. While a new read is pending,
    *  the column keeps the old diffs in place. */
-  diffs = $state<FileDiff[]>([]);
+  diffs = $state.raw<FileDiff[]>([]);
   diffsOf = $state<Shown | null>(null);
   #diffResult = $state.raw<{ round: number; ready: boolean } | null>(null);
   /** The first page for the current working changes has finished, including a stopped read. */

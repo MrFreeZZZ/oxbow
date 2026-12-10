@@ -103,8 +103,8 @@
   /** Rows of the Summary's file list drawn at first, and more on each request. */
   const LIST_STEP = 300;
 
-  let detail = $state<CommitDetail | null>(null);
-  let diffs = $state<FileDiff[]>([]);
+  let detail = $state.raw<CommitDetail | null>(null);
+  let diffs = $state.raw<FileDiff[]>([]);
   let summary = $state.raw<DiffPage | null>(null);
   let summaryKey = "";
   let shownTab = $state<string | null>(null);
@@ -112,7 +112,7 @@
   /** Summary's first page of diffs for a commit, whose files the counted list then skips. */
   let firstPage: { id: string; files: Promise<FileChange[]> } | null = null;
   /** The files of that first page, with their counts. */
-  let firstFiles = $state<Map<string, FileChange>>(new Map());
+  let firstFiles = $state.raw<Map<string, FileChange>>(new Map());
   let loadingMore = $state(false);
   /** Rows of the Summary's file list drawn: a commit of thousands of files draws the rest on request. */
   let listed = $state(LIST_STEP);
@@ -569,7 +569,7 @@
         {/if}
         <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
       </div>
-      <div class="scroll" bind:this={scroller} use:diffScroll={color}>
+      <div class="scroll diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
         {#if error}
           <p class="error" role="alert">{error}</p>
         {/if}

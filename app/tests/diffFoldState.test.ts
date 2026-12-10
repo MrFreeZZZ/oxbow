@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
+import { compileModule } from "svelte/compiler";
+import * as runtime from "svelte/internal/client";
+import ts from "typescript";
 import {
   hasExpandedFile,
   needsScrollToSection,
@@ -24,6 +27,75 @@ test("hasExpandedFile reports whether at least one loaded file is expanded", () 
 test("nextFoldAll collapses when expanded and expands when collapsed", () => {
   assert.equal(nextFoldAll(true), true);
   assert.equal(nextFoldAll(false), false);
+});
+
+test("bulk folds apply to incoming files and only collapse resets the rendering budget", () => {
+  const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
+  const override = view.slice(view.indexOf("  /** Overrides made by the user."), view.indexOf("  function toggle(diff:"));
+  const body = ts.transpile(override.replaceAll("export function", "function"));
+  const folds = Function("$state", "$derived", "own", `
+    let extra = 0;
+    const PORTION = 20_000, shown = { hidden: 1 }, foldable = true, pending = 1;
+    const diffs = [{ file: { path: "first" } }], fileFolds = undefined, shut = undefined;
+    const startsFolded = () => false;
+    ${body}
+    return { setAll, fold, isFolded, budget: () => extra, addBudget: () => extra += PORTION };
+  `)((value?: unknown) => value, (value: unknown) => value, (record: Record<string, boolean>, path: string) =>
+    Object.hasOwn(record, path) ? record[path] : undefined);
+  const incoming = { file: { path: "constructor" } };
+  folds.setAll(true);
+  assert.equal(folds.isFolded(incoming), true);
+  folds.fold("constructor", false);
+  assert.equal(folds.isFolded(incoming), false);
+  folds.setAll(false);
+  folds.setAll(false);
+  assert.equal(folds.budget(), 0);
+  folds.addBudget();
+  folds.setAll(false);
+  assert.equal(folds.budget(), 20_000);
+  folds.setAll(true);
+  assert.equal(folds.budget(), 0);
+  assert.equal(folds.isFolded(incoming), true);
+});
+
+test("switching from one file to all changes resets folding and budget but keeps file state", (t) => {
+  const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
+  const identity = view.slice(view.indexOf("  const viewKey"), view.indexOf("  const items"));
+  const reset = view.slice(view.indexOf("  $effect.pre(() => {\n    const key = viewKey"), view.indexOf("  $effect.pre(retainContexts)"));
+  const source = ts.transpile(`
+    function mount() {
+      const nav = { repo: "repo" }, commit = "commit", side = "unstaged", working = true;
+      const first = { file: { path: "first" } }, second = { file: { path: "second" } };
+      let diffs = $state.raw([first]), foldable = $state(false);
+      let folded = $state({}), allFolded = $state(undefined), extra = $state(0);
+      let full = $state.raw(new Map()), showEol = $state({}), showCode = $state({});
+      ${identity}
+      ${reset}
+      return {
+        seed: () => {
+          extra = 20_000;
+          folded = { first: true };
+          allFolded = true;
+          full = new Map([[first, first]]);
+          showEol = { first: true };
+          showCode = { first: true };
+        },
+        showAll: () => { foldable = true; diffs = [first, second]; },
+        state: () => ({ viewKey, extra, folded: { ...folded }, allFolded, full: full.has(first), eol: showEol.first, code: showCode.first }),
+      };
+    }
+  `, { target: ts.ScriptTarget.ES2022 });
+  const compiled = compileModule(source, { filename: "diffFoldState.svelte.js", generate: "client" }).js.code
+    .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+  const mount = Function("$", "untrack", `${compiled}; return mount;`)(runtime, runtime.untrack);
+  let state!: ReturnType<typeof mount>;
+  t.after(runtime.effect_root(() => { state = mount(); }));
+  runtime.flush();
+  state.seed();
+  const { viewKey } = state.state();
+  state.showAll();
+  runtime.flush();
+  assert.deepEqual(state.state(), { viewKey, extra: 0, folded: {}, allFolded: undefined, full: true, eol: true, code: true });
 });
 
 test("diff headings always show All Changes, section headers, and FoldAll buttons", () => {
@@ -63,9 +135,12 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   assert.match(diffView, /\.file\.compact:first-of-type\s*\{\s*margin-top:\s*var\(--diff-first-file-top,\s*var\(--space-2\)\);\s*\}/);
   assert.match(diffView, /\.file\.compact\s*>\s*header\s*\{\s*padding:\s*0 0 1px;\s*\}/);
   assert.match(diffView, /\.file\.compact:not\(\.shut\)\s*>\s*header\s*\{\s*padding:\s*0 0 3px;\s*\}/);
-  assert.match(diffView, /\.file\.compact:has\(\+ \.file\.compact\)\s*\{\s*padding-bottom:\s*0;\s*\}/);
-  assert.match(diffView, /\.file\.compact:not\(\.shut\):not\(:has\(\+ \.file\.compact\)\)\s*\{\s*padding-bottom:\s*var\(--diff-last-file-bottom,\s*var\(--space-4\)\);\s*\}/);
-  assert.match(diffView, /\.file\.compact:not\(\.shut\):has\(\+ \.file\.compact\)\s*\{\s*margin-bottom:\s*14px;\s*\}/);
+  assert.match(diffView, /\.file\.compact\.next-file\s*\{\s*padding-bottom:\s*0;\s*\}/);
+  assert.match(diffView, /\.file\.compact:not\(\.shut\):not\(\.next-file\)\s*\{\s*padding-bottom:\s*var\(--diff-last-file-bottom,\s*var\(--space-4\)\);\s*\}/);
+  assert.match(diffView, /\.file\.compact\.next-file:not\(\.shut\)\s*\{\s*margin-bottom:\s*14px;\s*\}/);
+  assert.match(diffView, /\.file\.shut\s*>\s*header\s*\{\s*position:\s*static;\s*container-type:\s*normal;\s*\}/);
+  assert.match(diffView, /\.bar\.foldable\s*\{/);
+  assert.doesNotMatch(diffView, /:has\(\+ \.file\.compact\)/);
   assert.match(diffView, /\.bar\s*\{[\s\S]*--diff-bar-fill[\s\S]*--diff-bar-border[\s\S]*box-shadow:\s*inset 3px 0 0 var\(--lane\);/);
   assert.match(diffView, /\.file\.shut\s*>\s*header \.bar\s*\{[\s\S]*--diff-bar-shut-fill[\s\S]*--diff-bar-shut-border[\s\S]*--diff-bar-shut-stripe/);
   assert.doesNotMatch(diffView, /--bar-fg/);

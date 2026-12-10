@@ -70,9 +70,9 @@
   let comparing = $state(false);
   const loading = $derived(fetching || comparing);
   let whole = $state(wholeByDefault());
-  let diffs = $state<FileDiff[]>([]);
+  let diffs = $state.raw<FileDiff[]>([]);
   let next = $state<number | null>(null);
-  let counts = $state<FileChange[] | null>(null);
+  let counts = $state.raw<FileChange[] | null>(null);
   let filter = $state("");
   let picked = $state<string | null>(null);
   let diffView = $state<DiffView>();
@@ -479,7 +479,7 @@
       {/each}
     </div>
   </div>
-  <div class="diff" bind:this={scroller} use:diffScroll={color}>
+  <div class="diff diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
     {#if reviewed}
       <div class="pushed">
         <svg class="icon" viewBox="0 0 16 16"><path d="M8 13V3.5M4.5 7 8 3.5 11.5 7" /></svg>

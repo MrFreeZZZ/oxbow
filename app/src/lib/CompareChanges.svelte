@@ -45,17 +45,17 @@
 
   let tab = $state<string | null>(null);
   let whole = $state(wholeByDefault());
-  let diffs = $state<FileDiff[]>([]);
+  let diffs = $state.raw<FileDiff[]>([]);
   let shownTab = $state<string | null>(null);
-  let summary = $state<DiffPage | null>(null);
+  let summary = $state.raw<DiffPage | null>(null);
   let summaryKey = "";
   let summaryFor: Comparison | undefined;
   let request = 0;
   let loadingMore = $state(false);
   /** The files with their line counts, once counted, and what they were counted for. */
-  let counted = $state<{ key: string; files: FileChange[]; from: number } | null>(null);
+  let counted = $state.raw<{ key: string; files: FileChange[]; from: number } | null>(null);
   /** The files of Summary's first page, counted by their diffs, and what they were read for. */
-  let firstFiles = $state<{ key: string; files: Map<string, FileChange> }>({ key: "", files: new Map() });
+  let firstFiles = $state.raw<{ key: string; files: Map<string, FileChange> }>({ key: "", files: new Map() });
   let error = $state<string | null>(null);
 
   /** What the counts are for: the two sides and the settings that change them. */

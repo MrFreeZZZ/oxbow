@@ -134,7 +134,7 @@
       {#if onFold}<FoldAll {onFold} />{/if}
       <DiffTools {whole} {onToggleWhole} />
     </div>
-    <div class="scroll" bind:this={scroller} use:diffScroll={color}>
+    <div class="scroll diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
       {@render children()}
     </div>
   </div>

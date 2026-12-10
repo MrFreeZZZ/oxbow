@@ -197,7 +197,7 @@
   }
   /** Lines picked in one hunk, with the one clicked last for Shift-click. */
   let sel = $state.raw<{ hunk: Hunk; lines: number[]; anchor: number } | null>(null);
-  let menu = $state<{ x: number; y: number; alignRight?: boolean; owner?: string; path?: string; entries: MenuEntry[]; label: string } | null>(null);
+  let menu = $state<{ x: number; y: number; alignRight?: boolean; owner?: string; path?: string; stageDiff?: Shown; entries: MenuEntry[]; label: string } | null>(null);
   let diffScroller = $state<HTMLDivElement>();
 
   const staged = $derived(tree?.staged ?? []);
@@ -989,8 +989,14 @@
   const modClick = navigator.platform.startsWith("Mac") ? "⌘-click" : "Ctrl-click";
 
   $effect(() => {
-    if (!scope.isActive()) menu = null;
+    const stageDiff = menu?.stageDiff;
+    if (!scope.isActive() || stageDiff && (!mainDiff || lastOpen || !sameShown(stageDiff, shown) || !sameShown(stageDiff, diffsOf))) menu = null;
   });
+
+  function openStageMenu(x: number, y: number, entries: MenuEntry[]) {
+    if (diffsOf?.kind !== "file" || !sameShown(diffsOf, shown)) return;
+    menu = { x, y, entries, label: "Stage menu", stageDiff: diffsOf };
+  }
 
   function openFileMenu(event: MouseEvent, file: FileChange, group: List | "conflicted", folderFiles?: FileChange[]) {
     event.preventDefault();
@@ -1204,7 +1210,7 @@
   let lastOpen = $state<string | null>(null);
   const toolbarFile = $derived(!lastOpen && shown?.kind === "file" ? shown : null);
   const toolbarSide = $derived(lastOpen ? "staged" : shown?.side ?? "unstaged");
-  let lastDiffs = $state<FileDiff[]>([]);
+  let lastDiffs = $state.raw<FileDiff[]>([]);
   $effect(() => {
     const id = amending;
     lastFiles = [];
@@ -1297,7 +1303,7 @@
   });
   const diffProps = $derived({
     color, counted: tree?.counted !== false, staged, tracked, untracked, conflicted, stagedByPath,
-    picker, onShow: show, onResolve, unstage, stageAndNext,
+    picker, onShow: show, onResolve, unstage, stageAndNext, onStageMenu: openStageMenu,
     hunkChip: lists?.lists.length ? hunkChip : null, onHunkChip: openHunkMenu,
   });
 </script>
@@ -1431,7 +1437,7 @@
           <FoldAll onFold={foldAllSections} disabled={totalLoadedSectionDiffs === 0} />
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
         </div>
-        <div class="all-diffs" bind:this={allDiffsScroller} use:diffScroll={color}>
+        <div class="all-diffs diff-paint-contained" bind:this={allDiffsScroller} use:diffScroll={color}>
           {#if error}<p class="empty" role="alert">{error}</p>{/if}
           {#if amending}
             <div class="wide-amend">

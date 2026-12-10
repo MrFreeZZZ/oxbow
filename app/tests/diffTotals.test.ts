@@ -5,60 +5,112 @@ import { test } from "node:test";
 import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import { contextLines, type Known } from "../src/lib/diffRows.ts";
+import { contextLines, pieces, type Known, type Piece } from "../src/lib/diffRows.ts";
 
 const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
 const effect = view.slice(view.indexOf("  // How long each file drawn is,"), view.indexOf("  /** Starts of the blocks"));
-const key = view.slice(view.indexOf("  const newContextSource"), view.indexOf("  /** What a file draws"));
+const key = view.slice(view.indexOf("  const newContextSource"), view.indexOf("  const contextReads"));
+const contextStart = view.indexOf("  $effect.pre(retainContexts)");
+const contextEffects = view.slice(contextStart, view.indexOf("</script>", contextStart));
 const source = `
-  let items = $state.raw([]);
+  let items = $state.raw(initial);
+  let visible = $state.raw(undefined);
   let whole = $state(false);
   let active = $state(true);
   const scope = { isActive: () => active };
   const viewKey = $derived(nav.repo);
   const ignoring = false;
-  const shown = $derived({ files: items });
+  const shown = $derived({ files: visible ?? items });
   ${key}
-  $effect.pre(retainContexts);
+  const drawn = $derived(shown.files[0] ? piecesOf(shown.files[0], 1, false) : []);
   ${effect}
+  ${contextEffects}
   return {
     set: (files) => items = files,
+    setVisible: (files) => visible = files,
     totals: () => [...contexts.values()].map(({ total }) => total.value).filter((value) => value !== undefined),
-    context: (diff) => contextOf(openKey(diff)),
-    effectiveTotal: (diff) => contextTotal(contextOf(openKey(diff))),
+    drawn: () => drawn,
+    context: (diff) => contexts.get(openKey(diff)),
+    contextCount: () => contexts.size,
+    hasKey: (file) => openKeys.has(file),
+    effectiveTotal: (diff) => contextTotal(contexts.get(openKey(diff))),
     active: (value) => active = value,
   };
 `;
-const compiled = compileModule(ts.transpile(`function start() { ${source} }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "totals.svelte.js", generate: "client" }).js.code
+const compiled = compileModule(ts.transpile(`function start(initial) { ${source} }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "totals.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
 function diff(path: string, id = path, extra = {}) {
   return { file: { path }, old: { kind: "blob", id }, hunks: [{}], ...extra };
 }
-function fixture() {
+function fixture(render = false, initial: unknown[] = []) {
   const calls: { sources: unknown[]; resolve: (counts: (number | null)[]) => void; reject: (reason: unknown) => void }[] = [];
   const repo = runtime.state("first");
   const nav = { get repo() { return runtime.get(repo); }, set repo(value: string) { runtime.set(repo, value); } };
   let destroy!: () => void;
-  const start = Function("$", "api", "nav", "onDestroy", "isFolded", "special", "untrack", "reactiveSlot", `${compiled}; return start;`)(runtime,
+  const start = Function("$", "api", "nav", "onDestroy", "isFolded", "special", "untrack", "reactiveSlot", "pieces", `${compiled}; return start;`)(runtime,
     { sourceTotals: (sources: unknown[]) => new Promise((resolve, reject) => calls.push({ sources, resolve, reject })) },
     nav, (callback: () => void) => { destroy = callback; }, (diff: any) => !!diff.folded, (diff: any) => !!diff.special,
     runtime.untrack, () => {
       const state = runtime.state<number | null | undefined>(undefined);
       return { get value() { return runtime.get(state); }, set value(next) { runtime.set(state, next); } };
-    });
+    }, pieces);
   let state!: {
     set: (files: unknown[]) => void;
+    setVisible: (files: unknown[]) => void;
     totals: () => (number | null)[];
+    drawn: () => Piece[];
     context: (file: unknown) => { opened: { value?: { runs: Known; end: number } }; total: { value?: number | null } };
+    contextCount: () => number;
+    hasKey: (file: unknown) => boolean;
     effectiveTotal: (file: unknown) => number | null;
     active: (value: boolean) => void;
   };
-  const stop = runtime.effect_root(() => { state = start(); });
+  const stop = runtime.effect_root(() => {
+    state = start(initial);
+    if (render) runtime.render_effect(() => { state.drawn(); });
+  });
   runtime.flush();
   return { calls, nav, state, stop() { destroy(); stop(); } };
 }
 async function settle() { await new Promise<void>((resolve) => setImmediate(resolve)); runtime.flush(); }
+
+test("the first render tracks a file's lazily created context", async (t) => {
+  const file = diff("file", "blob", { hunks: [{ lines: [{ oldLine: 3, newLine: 3 }] }] });
+  const f = fixture(true, [file]);
+  t.after(f.stop);
+  runtime.flush();
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["folded", "hunk"]);
+
+  f.calls[0].resolve([5]);
+  await settle();
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["folded", "hunk", "folded"]);
+
+  f.state.context(file).opened.value = { runs: [{ start: 1, lines: contextLines(1, 0, ["line"]) }], end: 5 };
+  runtime.flush();
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["shown", "folded", "hunk", "folded"]);
+});
+
+test("folded, special and undrawn files do not acquire context slots or source keys", async () => {
+  const f = fixture();
+  try {
+    const text = diff("text");
+    const folded = diff("folded", "folded", { folded: true });
+    const binary = diff("image", "image", { special: true });
+    const pending = diff("pending");
+    f.state.setVisible([text, folded, binary]);
+    f.state.set([text, folded, binary, pending]);
+    runtime.flush();
+    assert.equal(f.state.contextCount(), 1);
+    assert.equal(f.state.hasKey(folded), false);
+    assert.equal(f.state.hasKey(binary), false);
+    assert.equal(f.state.hasKey(pending), false);
+    f.calls[0].resolve([40]);
+    await settle();
+    assert.deepEqual(f.state.totals(), [40]);
+    assert.equal(f.state.hasKey(pending), false);
+  } finally { f.stop(); }
+});
 
 test("totals use one IPC per batch, deduplicate sources and preserve per-file failures", async () => {
   const f = fixture();
