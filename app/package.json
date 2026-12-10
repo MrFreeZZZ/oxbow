@@ -16,10 +16,12 @@
     "@codemirror/language": "~6.13.1",
     "@codemirror/state": "~6.7.6",
     "@codemirror/view": "~6.44.2",
+    "@shikijs/engine-javascript": "~4.6.1",
+    "@shikijs/langs": "~4.6.1",
+    "@shikijs/primitive": "~4.6.1",
     "@tauri-apps/api": "~2.13.0",
     "@tauri-apps/plugin-dialog": "~2.9.0",
-    "highlight.js": "~11.12.0",
-    "material-icon-theme": "5.40.0"
+    "material-icon-theme": "5.41.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
@@ -28,10 +30,10 @@
     "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6.0.3",
-    "vite": "^8.4.1"
+    "vite": "^8.4.2"
   },
   "engines": {
-    "node": ">=26.14.0",
+    "node": ">=26.15.0",
     "npm": ">=12.2.3"
   },
   "packageManager": "npm@12.2.3"

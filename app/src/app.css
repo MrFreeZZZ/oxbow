@@ -6,48 +6,60 @@
 
 :root {
   color-scheme: light dark;
-  --win: #ffffff;
-  /* Structural surfaces can reveal the single window image; controls and sheets stay solid. */
+  --window-base: #ffffff;
+  --win: var(--theme-window, var(--window-base));
+  /* Structural surfaces can reveal the single window image. */
   --surface-main: var(--win);
   --surface-side: var(--side);
+  --surface-toolbar: var(--win);
   --surface-graph: var(--graph-bg);
   --surface-code: var(--code-bg, transparent);
+  --text-diff-surface: var(--code-bg, var(--win));
   --surface-sticky: var(--win);
   --window-background-brightness: 1;
   --window-background-filter: none;
   /* Laid over a button's own color on hover and while pressed. */
   --hover-wash: rgba(0, 0, 0, 0.065);
+  --button-hover-strength: 6.5%;
   /* A list row under the pointer, such as a commit in the history. */
-  --row-hover: rgba(0, 0, 0, 0.035);
+  --row-hover: var(--theme-list-hover, rgba(0, 0, 0, 0.035));
   --press-wash: rgba(0, 0, 0, 0.1);
-  /* The graph sits on its own warm tint, apart from the white commit panel. */
-  --graph-bg: #f7f6f2;
-  --side: rgba(243, 243, 246, 0.96);
-  --side-border: rgba(0, 0, 0, 0.06);
+  --button-press-strength: 10%;
+  --side-base: #f3f3f6;
+  --side: color-mix(in srgb, var(--theme-sidebar, var(--side-base)) var(--side-opacity, 96%), transparent);
+  --side-border: var(--theme-sidebar-border, rgba(0, 0, 0, 0.06));
   --panel-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
   /* The sidebar slid in over a narrow window. */
   --overlay-shadow: 8px 0 24px rgba(0, 0, 0, 0.12);
-  --glass: rgba(255, 255, 255, 0.92);
-  --glass-border: rgba(0, 0, 0, 0.08);
+  --glass-base: #ffffff;
+  --glass: color-mix(in srgb, var(--theme-raised, var(--glass-base)) var(--glass-opacity, 92%), transparent);
+  --glass-border: var(--theme-widget-border, rgba(0, 0, 0, 0.08));
   --glass-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 4px 14px rgba(0, 0, 0, 0.06);
-  --text: #1d1d1f;
-  --text2: #6e6e73;
-  --icon: #4f4f55;
+  --text: var(--theme-text, #1d1d1f);
+  --text2: var(--theme-text2, #6e6e73);
+  --icon: var(--theme-icon, #4f4f55);
   --code: #24292f;
-  --sep: rgba(0, 0, 0, 0.08);
-  --side-sel: rgba(0, 0, 0, 0.07);
+  --sep: var(--theme-separator, rgba(0, 0, 0, 0.08));
+  --side-sel-base: rgba(0, 0, 0, 0.07);
+  --side-sel: var(--theme-list-selection, var(--side-sel-base));
   /* A selected row in a list that doesn't have the focus, or in a window in the background. */
-  --sel-idle: rgba(0, 0, 0, 0.11);
+  --sel-idle: var(--theme-list-selection, rgba(0, 0, 0, 0.11));
   --field: rgba(0, 0, 0, 0.045);
+  --field-bg: var(--theme-input-bg, var(--field));
+  --field-focus-bg: var(--theme-input-bg, var(--win));
+  --field-ink: var(--theme-input-fg, var(--text));
+  --field-border: var(--theme-input-border, var(--sep));
+  --search-field-border: var(--theme-input-border, transparent);
   /* Action buttons, checks, toggles and focus rings: the muted steel of the main trunk, not system blue.
      Links keep --accent-text. */
   --accent: #4a6680;
   /* A quiet Steel button, such as Stage next to the one filled Commit: a soft tint, darker text. */
   --accent-quiet: rgba(74, 102, 128, 0.14);
   --accent-ink: #3b5266;
-  --accent-text: #0066cc;
+  --accent-text: var(--theme-link, #0066cc);
+  --focus-color: var(--theme-focus, var(--accent));
   /* Floating "Top" jump buttons in History and Diff: quiet Steel, subdued at rest. */
-  --top-bg: color-mix(in srgb, var(--accent) 14%, var(--win));
+  --top-bg: color-mix(in srgb, var(--accent) 14%, var(--window-base));
   --top-border: color-mix(in srgb, var(--accent) 28%, transparent);
   --top-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(74, 102, 128, 0.12);
   --top-icon: var(--accent);
@@ -73,31 +85,14 @@
     transparent 85%
   );
   --update-focus: #2aabee;
-  --green: #1a7f37;
-  --red: #c4282c;
+  --green: var(--theme-added, #1a7f37);
+  --red: var(--theme-removed, #c4282c);
   --lead-in: #bcc0c7;
 
-  /* Branch palette 1-7, muted: no red or pink (removed lines), no green (added lines), no yellow (tags),
-     no two colors of nearly the same hue. 10 is the stash grey, 11 the grey of commits on no branch. */
-  --lane-0: #4a6680;
-  --lane-1: #487e79;
-  --lane-2: #77bbc3;
-  --lane-3: #4d90ac;
-  --lane-4: #64619b;
-  --lane-5: #77546f;
-  --lane-6: #cc986e;
-  --lane-7: #846047;
+  /* The selected palette supplies slots 0–7. Stash and detached HEAD have independent grays. */
   --lane-10: #9b9ea4;
   --lane-11-base: #8a8f98;
   --lane-11: var(--lane-11-base);
-  --plate-0: #3b5266;
-  --plate-1: #04534e;
-  --plate-2: #0b5158;
-  --plate-3: #064f67;
-  --plate-4: #43388a;
-  --plate-5: #68305d;
-  --plate-6: #6a3a07;
-  --plate-7: #6d3705;
   --plate-10: #5c6168;
   --plate-11: #4a4f57;
   /* Author avatars: the original palette, apart from the branch palette chosen in Settings. */
@@ -126,9 +121,15 @@
   --diff-sticky-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
 
   --dim: rgba(0, 0, 0, 0.16);
-  --sheet: rgba(252, 252, 253, 0.98);
+  --sheet-base: #fcfcfd;
+  --sheet: color-mix(in srgb, var(--theme-raised, var(--sheet-base)) var(--sheet-opacity, 98%), transparent);
+  --menu-bg: var(--theme-menu-bg, var(--sheet));
+  --menu-fg: var(--theme-menu-fg, var(--text));
+  --menu-border: var(--theme-menu-border, var(--glass-border));
+  --menu-selection: var(--theme-menu-selection, var(--side-sel-base));
+  --menu-backdrop: var(--theme-menu-backdrop, blur(30px) saturate(1.8));
   /* Terminal block of the confirmation sheet: a light terminal on the graph's warm paper. */
-  --term: #f7f6f2;
+  --term: var(--theme-terminal-bg, #f7f6f2);
   --term-bar: #efeee9;
   --term-border: rgba(0, 0, 0, 0.08);
   --term-shadow: none;
@@ -141,14 +142,15 @@
   --term-flag: #a0582a;
   --term-sha: #2b7a72;
   --term-str: #3f7a34;
-  --term-text: #3a3a3c;
+  --term-text: var(--theme-terminal-fg, #3a3a3c);
   --term-out: #48484c;
   --term-err: #c4282c;
   --term-hint: #8a6400;
   --term-ok: #1a7f37;
   --danger: #c4282c;
+  --danger-button-bg: #c4282c;
   --danger-soft: rgba(196, 40, 44, 0.1);
-  --orange: #a35400;
+  --orange: var(--theme-warning, #a35400);
   --orange-soft: rgba(240, 122, 16, 0.12);
   --green-soft: rgba(26, 127, 55, 0.12);
   --red-soft: rgba(196, 40, 44, 0.1);
@@ -177,7 +179,7 @@
   --switch-off: rgba(0, 0, 0, 0.16);
   /* Settings: grouped rows and their controls. */
   --panel: rgba(0, 0, 0, 0.028);
-  --panel-border: rgba(0, 0, 0, 0.06);
+  --panel-border: var(--theme-panel-border, rgba(0, 0, 0, 0.06));
   --slider-thumb: #fff;
   --ctrl-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   --hunk-bg: #f1f4f9;
@@ -224,7 +226,7 @@
   --shadow-pop: 0 12px 36px rgba(0, 0, 0, 0.2);
   --shadow-sheet: 0 24px 60px rgba(0, 0, 0, 0.28);
   /* The one focus ring of fields: a soft Steel halo around the box. Buttons draw it as an outline. */
-  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--focus-color) 40%, transparent);
 
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
   --mono: "SF Mono", ui-monospace, Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
@@ -248,59 +250,43 @@
   --window-background-brightness: 0.55;
   --window-background-filter: brightness(var(--window-background-brightness)) saturate(0.85);
   color-scheme: dark;
-  --win: #1e1e21;
+  --window-base: #1e1e21;
   --hover-wash: rgba(255, 255, 255, 0.08);
-  --row-hover: rgba(255, 255, 255, 0.045);
+  --button-hover-strength: 8%;
+  --row-hover: var(--theme-list-hover, rgba(255, 255, 255, 0.045));
   --press-wash: rgba(255, 255, 255, 0.14);
-  /* Oxbow's warm paper, mostly neutral in the dark (darkPaper in branchPalettes.ts). */
-  --graph-bg: color-mix(in srgb, #252422 30%, #222225);
-  --side: rgba(44, 44, 48, 0.96);
-  --side-border: rgba(255, 255, 255, 0.07);
+  --button-press-strength: 14%;
+  --side-base: #2c2c30;
+  --side-border: var(--theme-sidebar-border, rgba(255, 255, 255, 0.07));
   --panel-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
   --overlay-shadow: 8px 0 28px rgba(0, 0, 0, 0.5);
-  --glass: rgba(56, 56, 60, 0.92);
-  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-base: #38383c;
+  --glass-border: var(--theme-widget-border, rgba(255, 255, 255, 0.1));
   --glass-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 4px 14px rgba(0, 0, 0, 0.3);
-  --text: #f2f2f7;
-  --text2: #a1a1a8;
-  --icon: #c7c7ce;
+  --text: var(--theme-text, #f2f2f7);
+  --text2: var(--theme-text2, #a1a1a8);
+  --icon: var(--theme-icon, #c7c7ce);
   --code: #e6edf3;
-  --sep: rgba(255, 255, 255, 0.08);
-  --side-sel: rgba(255, 255, 255, 0.1);
-  --sel-idle: rgba(255, 255, 255, 0.18);
+  --sep: var(--theme-separator, rgba(255, 255, 255, 0.08));
+  --side-sel-base: rgba(255, 255, 255, 0.1);
+  --sel-idle: var(--theme-list-selection, rgba(255, 255, 255, 0.18));
   --field: rgba(255, 255, 255, 0.07);
   --accent: #5d7c99;
   --accent-quiet: rgba(148, 178, 204, 0.16);
   --accent-ink: #a9c4dc;
-  --accent-text: #5ab0ff;
-  --top-bg: color-mix(in srgb, #94b2cc 18%, var(--win));
+  --accent-text: var(--theme-link, #5ab0ff);
+  --top-bg: color-mix(in srgb, #94b2cc 18%, var(--window-base));
   --top-border: color-mix(in srgb, #94b2cc 32%, transparent);
   --top-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.28);
   --top-icon: #94b2cc;
   --update-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.26), 0 1px 4px rgba(0, 0, 0, 0.35);
   --update-shadow-hover: inset 0 0.5px 0 rgba(255, 255, 255, 0.34), 0 2px 7px rgba(34, 158, 217, 0.4);
-  --green: #56d364;
-  --red: #ff7b72;
+  --green: var(--theme-added, #56d364);
+  --red: var(--theme-removed, #ff7b72);
   --lead-in: #5c5f66;
 
-  --lane-0: #94b2cc;
-  --lane-1: #5d938e;
-  --lane-2: #8dd2da;
-  --lane-3: #63a6c2;
-  --lane-4: #7875b1;
-  --lane-5: #8c6884;
-  --lane-6: #e3ae83;
-  --lane-7: #99745b;
   --lane-10: #8f949b;
   --lane-11-base: #9ea3ab;
-  --plate-0: #94b2cc;
-  --plate-1: #96d9d3;
-  --plate-2: #93d8e0;
-  --plate-3: #9ad4ee;
-  --plate-4: #c5c5f7;
-  --plate-5: #e8badd;
-  --plate-6: #edc09d;
-  --plate-7: #efbf9f;
   --plate-10: #bcc1c8;
   --plate-11: #c7cbd1;
   /* Author avatars, dark. */
@@ -327,8 +313,8 @@
   --diff-sticky-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
 
   --dim: rgba(0, 0, 0, 0.35);
-  --sheet: rgba(44, 44, 48, 0.98);
-  --term: #141416;
+  --sheet-base: #2c2c30;
+  --term: var(--theme-terminal-bg, #141416);
   --term-bar: #1d1d20;
   --term-border: rgba(255, 255, 255, 0.07);
   --term-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.4);
@@ -341,14 +327,14 @@
   --term-flag: #e6b08a;
   --term-sha: #7fd1c4;
   --term-str: #a9d59a;
-  --term-text: #e6e6ea;
+  --term-text: var(--theme-terminal-fg, #e6e6ea);
   --term-out: #c7c7cc;
   --term-err: #ff8a80;
   --term-hint: #d9b26a;
   --term-ok: #8fd19e;
   --danger: #d9534f;
   --danger-soft: rgba(255, 123, 114, 0.16);
-  --orange: #ffb340;
+  --orange: var(--theme-warning, #ffb340);
   --orange-soft: rgba(255, 159, 10, 0.16);
   --green-soft: rgba(46, 160, 67, 0.2);
   --red-soft: rgba(248, 81, 73, 0.2);
@@ -371,7 +357,7 @@
   --toast-error-soft: rgba(248, 81, 73, 0.22);
   --switch-off: rgba(255, 255, 255, 0.22);
   --panel: rgba(255, 255, 255, 0.04);
-  --panel-border: rgba(255, 255, 255, 0.07);
+  --panel-border: var(--theme-panel-border, rgba(255, 255, 255, 0.07));
   --ctrl-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   --slider-thumb: rgba(255, 255, 255, 0.2);
   --hunk-bg: rgba(110, 150, 220, 0.12);
@@ -602,7 +588,8 @@ button {
     nav .item:not(.current),
     nav .repo
   ):not(:disabled):hover {
-  background-image: linear-gradient(var(--hover-wash), var(--hover-wash));
+  --wash: var(--button-hover-wash, var(--hover-wash));
+  background-image: linear-gradient(var(--wash), var(--wash));
 }
 :root
   button:is(
@@ -634,12 +621,13 @@ button {
     nav .item,
     nav .repo
   ):not(:disabled):active {
-  background-image: linear-gradient(var(--press-wash), var(--press-wash));
+  --wash: var(--button-press-wash, var(--press-wash));
+  background-image: linear-gradient(var(--wash), var(--wash));
 }
 
 button:focus-visible,
 button.key-focus {
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--focus-color);
   outline-offset: var(--button-focus-offset, -1px);
 }
 
@@ -671,6 +659,29 @@ button.top.key-focus {
 button.top:focus-visible,
 button.top.key-focus {
   outline-offset: 2px;
+}
+
+.bar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-s);
+  color: var(--text2);
+}
+.bar-button:hover:not(:disabled) {
+  background: var(--field);
+  color: var(--text);
+}
+.bar-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.bar-button .icon {
+  width: 15px;
+  height: 15px;
 }
 
 .toolbar-control {
@@ -756,40 +767,49 @@ button.top.key-focus {
   font-size: var(--text-small);
 }
 .button.primary {
-  background: var(--accent);
-  color: #fff;
+  background: var(--theme-button-bg, var(--accent));
+  color: var(--theme-button-fg, #fff);
   font-weight: 600;
 }
+.button.primary:not(.danger, .update-cta) {
+  --button-hover-wash: color-mix(in srgb, var(--theme-button-wash) var(--button-hover-strength), transparent);
+  --button-press-wash: color-mix(in srgb, var(--theme-button-wash) var(--button-press-strength), transparent);
+}
 .button.primary.danger {
-  background: var(--danger);
+  background: var(--danger-button-bg);
+  color: #fff;
 }
 .button.primary.update-cta {
+  --update-wash: transparent;
+  --update-button-shadow: var(--update-shadow);
   position: relative;
   overflow: hidden;
   isolation: isolate;
   background: var(--update-bg);
+  color: #fff;
   background-size: 240% 100%;
   background-position: 0% 50%;
-  box-shadow: var(--update-shadow);
+  box-shadow: inset 0 0 0 100px var(--update-wash), var(--update-button-shadow);
   text-shadow: var(--update-text-shadow);
   animation: update-cta-flow 4.5s ease-in-out infinite;
-  transition: filter 0.15s ease, box-shadow 0.15s ease;
+  transition: box-shadow 0.15s ease;
 }
 .button.primary.update-cta::after {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: 0 -100%;
   background: var(--update-sheen);
-  transform: translateX(-140%);
+  background-repeat: no-repeat;
+  background-size: calc(100% / 3) 100%;
   animation: update-cta-sheen 3.6s ease-in-out infinite;
   pointer-events: none;
 }
 .button.primary.update-cta:not(:disabled):hover {
-  filter: brightness(1.06);
-  box-shadow: var(--update-shadow-hover);
+  --update-wash: rgb(255 255 255 / 6%);
+  --update-button-shadow: var(--update-shadow-hover);
 }
 .button.primary.update-cta:not(:disabled):active {
-  filter: brightness(0.92);
+  --update-wash: rgb(0 0 0 / 8%);
 }
 .button.primary.update-cta:focus-visible,
 .button.primary.update-cta.key-focus {
@@ -802,8 +822,9 @@ button.top.key-focus {
   100% { background-position: 0% 50%; }
 }
 @keyframes update-cta-sheen {
-  0%, 48% { transform: translateX(-140%); }
-  82%, 100% { transform: translateX(140%); }
+  /* Travel outside the button edges without animating geometry or promoting a transform layer. */
+  0%, 48% { background-position: -20% 50%; }
+  82%, 100% { background-position: 120% 50%; }
 }
 .button.quiet {
   background: var(--accent-quiet);
@@ -854,69 +875,66 @@ button.top.key-focus {
   -webkit-user-select: text;
 }
 
-/* Recompute ink in each sample so it can use its own contrast with the same palette. */
-:root, .theme-sample {
+/* Apply the selected palette to the code ink. */
+:root {
+  --theme-com: var(--palette-com);
+  --code-dim: var(--palette-dim);
   --code-fg: var(--theme-fg, var(--code));
-  --syn-com: var(--theme-com);
-  --syn-kw: var(--theme-kw);
-  --syn-str: var(--theme-str);
-  --syn-type: var(--theme-type);
-  --syn-fn: var(--theme-fn);
-  --syn-num: var(--theme-num);
-  --contrast-pole: var(--code-contrast-pole, 0);
-  --contrast-level: var(--code-contrast, 0);
-  /* Taper the increase at the high end to keep syntax colors distinct. */
-  --contrast-strength: calc(var(--contrast-level) / (1 + var(--contrast-level) * 0.01));
-  --contrast-ink: oklch(var(--contrast-pole) 0 0) calc(var(--contrast-strength) * 1.5%);
-  --syntax-lift: calc(var(--contrast-strength) * 0.0096);
-  --syntax-ink: oklch(var(--contrast-pole) 0 0) calc(var(--syntax-lift) * 100%);
 }
 
-@supports (color: color-mix(in oklab, oklch(0 0 0), white)) {
-  :root, .theme-sample {
-    --code-fg: color-mix(in oklab, var(--theme-fg, var(--code)), var(--contrast-ink));
-    --syn-com: color-mix(in oklab, var(--theme-com), var(--contrast-ink));
-    --syn-kw: color-mix(in oklab, var(--theme-kw), var(--syntax-ink));
-    --syn-str: color-mix(in oklab, var(--theme-str), var(--syntax-ink));
-    --syn-type: color-mix(in oklab, var(--theme-type), var(--syntax-ink));
-    --syn-fn: color-mix(in oklab, var(--theme-fn), var(--syntax-ink));
-    --syn-num: color-mix(in oklab, var(--theme-num), var(--syntax-ink));
-  }
+/* Syntax tokens inherit the current theme and the optional fade of their diff row. */
+.syn-kw { --syntax-color: var(--theme-kw); }
+.syn-str { --syntax-color: var(--theme-str); }
+.syn-type { --syntax-color: var(--theme-type); }
+.syn-fn { --syntax-color: var(--theme-fn); }
+.syn-num { --syntax-color: var(--theme-num); }
+.syn-com { --syntax-color: var(--theme-com); font-style: italic; }
+.diff-row .syn-com { --syntax-color: var(--palette-com); }
+.syntax-token { color: var(--syntax-color); }
+
+.diff-row {
+  --line-ink: var(--code-fg);
+  --line-no: var(--diff-number);
+}
+.diff-row.faded {
+  --line-ink: color-mix(in srgb, var(--code-fg) 70%, transparent);
+  --line-no: color-mix(in srgb, var(--diff-number) 70%, transparent);
+}
+.diff-row.faded .syntax-token {
+  color: color-mix(in srgb, var(--syntax-color) 70%, transparent);
+}
+.diff-row-added-whole:not(.lit) {
+  --whole-diff-layer: linear-gradient(var(--diff-add-word), var(--diff-add-word));
+  --diff-found-bg: transparent;
+}
+.diff-row-removed-whole:not(.lit) {
+  --whole-diff-layer: linear-gradient(var(--diff-del-word), var(--diff-del-word));
+  --diff-found-bg: transparent;
 }
 
-/* Preserve the palette's hues while moving lightness away from the code background. */
-@supports (color: hsl(from red h calc(s * 1.2) calc(l * 0.8))) {
-  :root, .theme-sample {
-    --syntax-vividness: calc(var(--contrast-strength) * 0.006 * (1 - var(--contrast-pole)));
-    --syntax-saturation: calc(s + (100 - s) * var(--syntax-vividness));
-    --syntax-lightness: calc(l + (100 * var(--contrast-pole) - l) * var(--syntax-lift));
-    --syn-kw: hsl(from var(--theme-kw) h var(--syntax-saturation) var(--syntax-lightness));
-    --syn-str: hsl(from var(--theme-str) h var(--syntax-saturation) var(--syntax-lightness));
-    --syn-type: hsl(from var(--theme-type) h var(--syntax-saturation) var(--syntax-lightness));
-    --syn-fn: hsl(from var(--theme-fn) h var(--syntax-saturation) var(--syntax-lightness));
-    --syn-num: hsl(from var(--theme-num) h var(--syntax-saturation) var(--syntax-lightness));
-  }
+.diff-ink {
+  -webkit-text-stroke: 0.18px currentColor;
 }
+.diff-font-italic { font-style: italic; }
+.diff-font-bold { font-weight: bold; }
+.diff-font-decoration-1 { text-decoration-line: underline; }
+.diff-font-decoration-2 { text-decoration-line: line-through; }
+.diff-font-decoration-3 { text-decoration-line: underline line-through; }
 
-/* Syntax colors of code views, from the code theme (themes.ts). */
-.syn-kw {
-  color: var(--syn-kw);
+.diff-fragment-probe {
+  position: fixed;
+  visibility: hidden;
+  pointer-events: none;
+  font: var(--code-size) / var(--code-line) var(--code-font);
 }
-.syn-str {
-  color: var(--syn-str);
-}
-.syn-type {
-  color: var(--syn-type);
-}
-.syn-fn {
-  color: var(--syn-fn);
-}
-.syn-num {
-  color: var(--syn-num);
-}
-.syn-com {
-  color: var(--syn-com);
-  font-style: italic;
+.diff-fragment {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  border-radius: var(--radius-s);
+  padding-block: max(0px, var(--diff-band-top, 0px)) max(0px, var(--diff-band-bottom, 0px));
+  background: linear-gradient(var(--diff-band), var(--diff-band))
+    left max(0px, calc(-1 * var(--diff-band-top, 0px))) / 100% var(--code-line) no-repeat;
+  --diff-found-bg: transparent;
 }
 
 /* What the system asks for in Accessibility › Display. Reduce Motion stops movement but keeps
@@ -943,15 +961,10 @@ button.top.key-focus {
 /* Reduce Transparency (data-transparency, set in prefs.svelte.ts from the system): glass turns
    solid and nothing blurs what is behind it. */
 :root[data-transparency="reduce"] {
-  --glass: #ffffff;
-  --side: #f3f3f6;
-  --sheet: #fcfcfd;
+  --glass-opacity: 100%;
+  --side-opacity: 100%;
+  --sheet-opacity: 100%;
   --top-opacity: 1;
-}
-:root[data-transparency="reduce"][data-theme="dark"] {
-  --glass: #38383c;
-  --side: #2c2c30;
-  --sheet: #2c2c30;
 }
 :root[data-transparency="reduce"] * {
   -webkit-backdrop-filter: none !important;
@@ -967,6 +980,13 @@ button.top.key-focus {
   --glass-border: rgba(0, 0, 0, 0.4);
   --panel-border: rgba(0, 0, 0, 0.24);
   --field: rgba(0, 0, 0, 0.08);
+  --field-bg: var(--field);
+  --field-focus-bg: var(--field-bg);
+  --field-ink: var(--text);
+  --field-border: var(--sep);
+  --search-field-border: var(--field-border);
+  --menu-border: var(--glass-border);
+  --focus-color: var(--accent);
   --focus-ring: 0 0 0 2px var(--accent);
   --button-focus-offset: -2px;
   --top-border: color-mix(in srgb, var(--accent) 56%, transparent);
@@ -1055,15 +1075,20 @@ button.top.key-focus {
   --surface-side: transparent;
   --surface-graph: transparent;
   --surface-sticky: transparent;
-  --text2: color-mix(in srgb, var(--text) 90%, var(--win));
-}
-:root[data-background="on"][data-background-code="opaque"] {
-  --surface-code: var(--code-bg, var(--win));
-}
-:root[data-background="on"][data-background-code="blend"]:not([data-transparency="reduce"]):not([data-contrast="more"]) {
-  --surface-code: color-mix(in srgb, var(--code-bg, var(--win)) 60%, transparent);
+  --text2: color-mix(in srgb, var(--text) 90%, var(--window-base));
+  --surface-code: color-mix(in srgb, var(--code-bg, var(--window-base)) 60%, transparent);
+  --text-diff-surface: var(--surface-code);
   --code-dim: var(--text2);
   --theme-com: var(--text2);
+}
+/* The photo contrast bounds for the graph and diff use this neutral underlay. */
+:root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]),
+:root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) body {
+  background: var(--window-base);
+}
+:root[data-theme="dark"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) {
+  /* Keep the capsule tint readable over the combined photo and selection tint. */
+  --tint-label: 10%;
 }
 :root[data-transparency="reduce"] #window-background,
 :root[data-contrast="more"] #window-background { display: none; }
@@ -1071,7 +1096,7 @@ button.top.key-focus {
 /* Paint the same viewport-aligned photograph over the scrolling lines. Scroll handlers
    cannot keep a changing clip in sync with WebKit's asynchronous scrolling. */
 :root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .background-sticky {
-  background: var(--win);
+  background: var(--window-base);
   isolation: isolate;
 }
 :root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .background-sticky::before {

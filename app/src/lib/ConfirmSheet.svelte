@@ -17,6 +17,7 @@
   import { type TipId } from "./tips.svelte";
   import { bytes } from "./unusual";
   import { errorLine } from "./reads";
+  import { commandForCopy, stdinPaths, visiblePath } from "./term";
   import type { Action, NotKept } from "./types";
 
   const scope = useRepoScope();
@@ -42,6 +43,7 @@
 
   let copied = $state(false);
   let goButton = $state<HTMLButtonElement>();
+  let consoleButton = $state<HTMLButtonElement>();
   let fieldsBox = $state<HTMLDivElement>();
   let linesBox = $state<HTMLDivElement>();
   let toastEl = $state<HTMLDivElement>();
@@ -108,6 +110,8 @@
   /** A commit message: Return makes a new line, so the action runs with ⌘Return. */
   const multiline = $derived(!!request?.fields?.some((f) => f.text?.multiline));
   const recovery = $derived(failed ? confirm.recovery : null);
+  const consoleTarget = $derived(failed ? confirm.failure?.console : undefined);
+  const recoveryAction = $derived(recovery?.button ?? recovery?.act);
   // What the sheet says: the request, or after a failure the way out of it.
   const shown = $derived.by(() => {
     if (!request) return null;
@@ -274,7 +278,7 @@
 
   async function copy() {
     const commands = failed ? confirm.recoveryCommands : confirm.commands;
-    await navigator.clipboard.writeText(commands.map((c) => c.display).join("\n")).catch(() => {});
+    await navigator.clipboard.writeText(commands.map(commandForCopy).join("\n")).catch(() => {});
     copied = true;
     setTimeout(() => (copied = false), 1500);
   }
@@ -296,7 +300,9 @@
       !(event.target instanceof HTMLButtonElement) &&
       !colorInput &&
       // Return makes a new line in a message; ⌘Return runs the action.
-      !(event.target instanceof HTMLTextAreaElement && !event.metaKey && !event.ctrlKey)
+      !(!event.metaKey && !event.ctrlKey && (
+        event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.closest(".script-editor"))
+      ))
     ) {
       event.preventDefault();
       confirm.go();
@@ -315,7 +321,9 @@
   $effect(() => {
     // A closed sheet forgets, so the same sheet opened again gets the focus again.
     if (!request) focusedFor = null;
-    const key = request && (confirm.phase === "ask" || recovery?.button) ? `${confirm.phase}:${request.title}` : null;
+    const key = request && (confirm.phase === "ask" || recoveryAction || consoleTarget)
+      ? `${confirm.phase}:${request.title}:${consoleTarget?.id ?? ""}`
+      : null;
     if (!scope.isActive()) { focusedFor = null; return; }
     if (!key || key === focusedFor) return;
     // A disabled primary button can't take focus. Wait for the plan if there's no text field.
@@ -328,7 +336,7 @@
       if (confirm.phase === "ask" && textBox) {
         textBox.focus();
         textBox.select();
-      } else goButton?.focus();
+      } else (goButton ?? consoleButton)?.focus();
     });
   });
 
@@ -371,7 +379,7 @@
             <span class="body">
               {#each shown.body as part, i (i)}
                 {#if typeof part === "string"}{part}{:else if "branch" in part}<span class="chip" style:background={tint(part.color, "label")} style:color={plate(part.color)}>{part.branch}</span
-                  >{:else if "code" in part}<span class="chip mono">{part.code}</span>{:else}<span class="quote">“{part.quote}”</span>{/if}
+                  >{:else if "code" in part}<span class="chip mono" class:lock-path={!!confirm.failure?.indexLock}>{part.code}</span>{:else}<span class="quote">“{part.quote}”</span>{/if}
               {/each}
             </span>
           {/if}
@@ -412,6 +420,30 @@
                       oninput={(event) => confirm.change(color.edit(event.currentTarget.value))}
                     />
                   </div>
+                {:else if field.text && field.text.codePath !== undefined}
+                  {@const text = field.text}
+                  {#snippet scriptFallback(loading: boolean)}
+                    <textarea
+                      class="text multiline script-fallback"
+                      value={text.value}
+                      placeholder={text.placeholder}
+                      aria-label={field.label}
+                      disabled={loading}
+                      spellcheck="false"
+                      autocorrect="off"
+                      autocapitalize="off"
+                      rows="4"
+                      oninput={(e) => confirm.edit(text.edit(e.currentTarget.value))}
+                    ></textarea>
+                    <span class="field-note" role="status">{loading ? "Loading editor…" : "Syntax highlighting is unavailable. You can still edit the script."}</span>
+                  {/snippet}
+                  {#await import("./ScriptEditor.svelte")}
+                    {@render scriptFallback(true)}
+                  {:then { default: ScriptEditor }}
+                    <ScriptEditor path={field.text.codePath} value={text.value} label={field.label} placeholder={text.placeholder} onedit={(value) => confirm.edit(text.edit(value))} />
+                  {:catch}
+                    {@render scriptFallback(false)}
+                  {/await}
                 {:else if field.text?.multiline}
                   {@const text = field.text}
                   <textarea
@@ -493,7 +525,7 @@
             {/if}
             <div class="part">
               <span class="part-words"><span class="part-name" class:mono={!item.words} title={item.name}>{item.name}</span></span>
-              <span class="part-state">{item.meta}</span>
+              <span class="part-state" class:code={item.code}>{item.meta}</span>
             </div>
           {/each}
         </div>
@@ -612,7 +644,7 @@
 
       <!-- With "Show the git command" off, the commands stay out of the question; git's output
            still shows once it runs. -->
-      {#if (confirm.phase !== "ask" || (confirm.commands.length > 0 && prefs.get("oxbow.confirm.showCommand"))) && !(request.local && !request.local.commands.length)}
+      {#if confirm.failure?.kind !== "commitIdentity" && (confirm.phase !== "ask" || (confirm.commands.length > 0 && prefs.get("oxbow.confirm.showCommand"))) && !(request.local && !request.local.commands.length)}
       <div class="term" aria-label="Git command">
         <div class="bar">
           <span class="light"></span><span class="light"></span><span class="light"></span>
@@ -625,17 +657,22 @@
         <div class="lines mono selectable" bind:this={linesBox} aria-live="polite">
           {#if confirm.phase === "ask"}
             {#each confirm.commands as command, i (i)}
+              {@const paths = stdinPaths(command)}
               {#if stepPlaces.starts.has(i) && stepLines.length}
                 {@const n = stepPlaces.starts.get(i)!}
                 <div class="comment step-head">{`# ${n + 1} · ${stepLines[n]?.head ?? ""}`}</div>
               {/if}
               {#if command.before}{@render prompt(command.before)}{/if}
-              {#if command.input}
+              {#if command.input && !paths}
                 <div class="comment"># Oxbow writes a patch with just these lines and feeds it on stdin:</div>
                 {#each patchLines(command.input) as line, k (k)}<div class="patch {line.kind}">{line.text}</div>{/each}
               {/if}
               {@render prompt(command.display, stepPlaces.branches[i] ?? branch)}
-              {#if command.comment}<div class="comment"># {command.comment}</div>{/if}
+              {#if paths}
+                <div class="comment"># {paths.length.toLocaleString("en-US")} {paths.length === 1 ? "path" : "paths"} on stdin</div>
+                {#each paths.slice(0, 4) as path, k (k)}<div class="stdin-path">{visiblePath(path)}</div>{/each}
+                {#if paths.length > 4}<div class="comment"># … {(paths.length - 4).toLocaleString("en-US")} more {paths.length === 5 ? "path" : "paths"}</div>{/if}
+              {:else if command.comment}<div class="comment"># {command.comment}</div>{/if}
               {#if command.todo}
                 <div class="comment"># Oxbow hands git this todo list instead of opening an editor:</div>
                 {#each todoLines(command.todo) as line, k (k)}<div class="todo {line.kind}"><span class="todo-word">{line.word}</span>{line.rest}</div>{/each}
@@ -690,6 +727,9 @@
           {/if}
           {#if failed}
             <button class="button" onclick={() => confirm.cancel()} title={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
+            {#if consoleTarget}
+              <button class="button" class:primary={!recoveryAction} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
+            {/if}
             {#if recovery?.button}
               <button class="button primary" class:danger={recovery.button.danger} bind:this={goButton} onclick={() => confirm.recover()}>{recovery.button.label}</button>
             {:else if recovery?.act}
@@ -818,6 +858,10 @@
     font-weight: 400;
     font-size: var(--text-small);
   }
+  .chip.lock-path {
+    padding: 0;
+    background: transparent;
+  }
   .quote {
     font-weight: 600;
   }
@@ -885,6 +929,12 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--term-dim);
+  }
+  .stdin-path {
+    padding-left: 16px;
+    color: var(--term-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .patch.at {
     color: var(--term-hint);
@@ -996,6 +1046,16 @@
     line-height: 1.4;
     resize: vertical;
   }
+  .text.script-fallback {
+    height: calc(4 * var(--code-line) + 14px);
+    font: var(--code-size)/var(--code-line) var(--code-font);
+    background: var(--code-bg, var(--win));
+  }
+  .text.script-fallback:disabled {
+    background: var(--field);
+    color: var(--text2);
+    opacity: 1;
+  }
   .text:focus {
     border-color: var(--accent);
     box-shadow: var(--focus-ring);
@@ -1050,6 +1110,13 @@
   .part + .part,
   .part + .part-group {
     border-top: 0.5px solid var(--sep);
+  }
+  .part-state.code {
+    font-family: var(--mono);
+    color: var(--text);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
   /* "3 commits", then "4 files": a heading over each group of the list. */
   .part-group {
@@ -1593,7 +1660,7 @@
     font-size: var(--text-caption);
     font-weight: 700;
     background: color-mix(in srgb, var(--accent) 14%, transparent);
-    color: var(--plate-0);
+    color: var(--plate-0, var(--accent-ink));
   }
   .step-words {
     min-width: 0;

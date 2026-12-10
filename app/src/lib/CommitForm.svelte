@@ -7,7 +7,7 @@
   import { tick } from "svelte";
   import { commitRecovery } from "./changes";
   import { commitFooterText, conflictStatus, NO_COMMIT_FILES } from "./changesView";
-  import type { Draft } from "./commitDrafts.svelte";
+  import { initializeTemplate, unchangedTemplate, type Draft } from "./commitDrafts.svelte";
   import { type Part } from "./confirm.svelte";
   import { lane, plate, tint } from "./format";
   import { shortcut } from "./keys";
@@ -80,6 +80,13 @@
   let closedButton = $state<HTMLButtonElement>();
   let closedStatus = $state<HTMLSpanElement>();
 
+  $effect(() => {
+    let live = true;
+    const own = draft;
+    void initializeTemplate(own, api.commitTemplate, () => live && formOpen && !empty && scope.isActive() && own === draft);
+    return () => { live = false; };
+  });
+
   export async function openForm(select = false) {
     const opening = !formOpen;
     formOpen = true;
@@ -101,7 +108,10 @@
   const targetFiles = $derived(target ? (listFiles.find((g) => g.list.id === target.id)?.files ?? []) : []);
   // A list deleted, or committed and gone, gives Commit back to the staged changes.
   $effect(() => {
-    if (draft.changelist && lists && !lists.some((l) => l.id === draft.changelist)) draft.changelist = null;
+    if (draft.changelist && lists && !lists.some((l) => l.id === draft.changelist)) {
+      changeHistoryTarget();
+      draft.changelist = null;
+    }
   });
 
   /** Commit takes changelist `id` (null: the staged changes). An empty summary gets the list's
@@ -113,6 +123,8 @@
     const before = own.changelist ? lists?.find((l) => l.id === own.changelist)?.name : undefined;
     const named = !!before && own.summary === before && !own.description.trim();
     const name = id ? lists?.find((l) => l.id === id)?.name : undefined;
+    if (name && !own.amend) discardUnchangedTemplate();
+    if (changed) changeHistoryTarget();
     own.changelist = id;
     if (!own.amend && name && (named || !own.summary.trim())) own.summary = name;
     else if (named) own.summary = "";
@@ -130,6 +142,8 @@
 
   function pickEmpty() {
     if (draft.amend) turnOffAmend();
+    discardUnchangedTemplate();
+    changeHistoryTarget();
     draft.changelist = null;
     empty = true;
   }
@@ -175,10 +189,20 @@
   const summary = $derived(oneLine(draft.summary));
   const subject = $derived(summary.trim());
   const message = $derived([subject, draft.description.trim()].filter(Boolean).join("\n\n"));
+  const templateNeedsEdit = $derived(unchangedTemplate(draft, message));
+  const templateHint = "Edit the template to write your commit message.";
+
+  function discardUnchangedTemplate() {
+    if (!templateNeedsEdit) return;
+    draft.summary = "";
+    draft.description = "";
+    draft.template = null;
+  }
+
   const emptyBlocked = $derived(operationInProgress || conflicted.length > 0);
   const stagedOverlap = $derived(target ? stagedPathInList(staged, targetFiles) : undefined);
   const canCommit = $derived(
-    !blockCommit && !!subject && conflicted.length === 0 &&
+    !blockCommit && !!subject && !templateNeedsEdit && conflicted.length === 0 &&
       (empty ? !emptyBlocked : (target ? targetFiles.length > 0 && !stagedOverlap : staged.length > 0 || (draft.amend && !!head)) && (!draft.amend || head?.id === draft.amendOn)),
   );
   let summaryBox = $state<HTMLTextAreaElement>();
@@ -206,6 +230,7 @@
       const pool = tracked.length ? tracked : untracked;
       return { text: "Nothing staged yet", fix: { label: pool.length === 1 ? "Stage 1 File" : `Stage All ${pool.length} Files`, run: () => stage(pool) } };
     }
+    if (templateNeedsEdit) return { text: templateHint };
     if (!subject && !summaryFocused) {
       return { text: missingSummary, fix: { label: "Write It", run: () => summaryBox?.focus() } };
     }
@@ -226,6 +251,7 @@
 
   async function commit() {
     if (!canCommit) return;
+    const own = draft;
     const list = target;
     const files = empty ? 0 : list ? targetFiles.length : staged.length;
     const pushed = draft.amend && head && !head.unpushed;
@@ -256,16 +282,18 @@
       action,
     });
     if (done) {
-      draft.summary = "";
-      draft.description = "";
-      draft.amend = false;
-      draft.amendOn = null;
-      draft.prefilled = "";
-      draft.changelist = null;
+      own.summary = "";
+      own.description = "";
+      own.amend = false;
+      own.amendOn = null;
+      own.prefilled = "";
+      own.changelist = null;
+      own.template = null;
+      own.templateChecked = false;
+      if (own !== draft) return;
       empty = false;
       // The new commit is the newest message.
-      messages = null;
-      shownAt = -1;
+      resetMessageHistory();
       if (compact) void collapseForm();
       onChanged();
     }
@@ -288,12 +316,14 @@
   async function toggleAmend() {
     if (draft.amend) return turnOffAmend();
     if (!head) return;
+    discardUnchangedTemplate();
+    changeHistoryTarget();
     const own = draft;
     own.amend = true;
     own.amendOn = head.id;
     if (!own.summary.trim() && !own.description.trim()) {
       const detail = await api.commitDetail(head.id).catch(() => null);
-      if (detail && own.amend && own.amendOn === detail.id && !own.summary.trim()) {
+      if (detail && own.amend && own.amendOn === detail.id && !own.summary.trim() && !own.description.trim()) {
         own.summary = oneLine(detail.summary);
         own.description = detail.body;
         own.prefilled = [own.summary.trim(), own.description.trim()].filter(Boolean).join("\n\n");
@@ -333,6 +363,7 @@
   });
 
   function onSummaryInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
+    draft.templateChecked = true;
     const box = event.currentTarget;
     if (event instanceof InputEvent && event.isComposing) {
       fitText(box);
@@ -376,31 +407,76 @@
 
   /** Your latest commit messages, read on the first ↑, and which one the box shows (-1: none). */
   let messages: string[] | null = null;
+  let messagesLoading: Promise<string[]> | null = null;
   let shownAt = -1;
+  const blankMessage = { summary: "", description: "" };
+  let beforeHistory = blankMessage;
+  let historyVersion = 0;
+
+  function resetHistoryPosition() {
+    historyVersion++;
+    shownAt = -1;
+    beforeHistory = blankMessage;
+  }
+
+  function resetMessageHistory() {
+    resetHistoryPosition();
+    messages = null;
+    messagesLoading = null;
+  }
+
+  $effect(() => {
+    draft;
+    return resetMessageHistory;
+  });
+
+  function changeHistoryTarget() {
+    if (beforeHistory !== blankMessage) draft.template = null;
+    resetHistoryPosition();
+  }
+
+  function historyShowsTemplate() {
+    return templateNeedsEdit && !browsing(messages ?? [], shownAt, draft);
+  }
+
   function onSummaryKey(event: KeyboardEvent) {
     onCommitKey(event);
     const by = pressed("previousMessage", event) ? 1 : pressed("nextMessage", event) ? -1 : 0;
+    if (by === -1 && shownAt === -1) return;
     // Amend starts from the last commit's message, which these keys would replace.
-    if (!by || event.isComposing || event.keyCode === 229 || draft.amend || !browsing(messages ?? [], shownAt, draft)) return;
+    if (!by || event.isComposing || event.keyCode === 229 || draft.amend || !browsing(messages ?? [], shownAt, historyShowsTemplate() ? blankMessage : draft)) return;
     event.preventDefault();
     const own = draft;
+    const version = historyVersion;
+    own.templateChecked = true;
     const step = (list: string[]) => {
-      const next = stepMessage(list, shownAt, by, own);
-      if (next === null || own !== draft) return;
+      if (own !== draft || own.amend || version !== historyVersion) return;
+      const template = historyShowsTemplate();
+      const next = stepMessage(list, shownAt, by, template ? blankMessage : own);
+      if (next === null) return;
+      if (template) beforeHistory = { summary: own.summary, description: own.description };
+      else if (!own.summary.trim() && !own.description.trim()) beforeHistory = blankMessage;
       shownAt = next;
-      const shown = next === -1 ? { summary: "", description: "" } : splitMessage(list[next]);
+      const shown = next === -1 ? beforeHistory : splitMessage(list[next]);
+      if (next === -1) beforeHistory = blankMessage;
       own.summary = shown.summary;
       own.description = shown.description;
     };
     if (messages) step(messages);
-    else
-      api.recentMessages().then(
+    else {
+      const request = messagesLoading ??= api.recentMessages();
+      void request.then(
         (list) => {
-          messages = list;
+          if (own !== draft) return;
+          if (messagesLoading === request) {
+            messages = list;
+            messagesLoading = null;
+          }
           step(list);
         },
-        () => {},
+        () => { if (messagesLoading === request) messagesLoading = null; },
       );
+    }
   }
 
 </script>
@@ -472,6 +548,7 @@
         bind:this={descBox}
         bind:clientWidth={descWidth}
         bind:value={draft.description}
+        oninput={() => { draft.templateChecked = true; }}
         onkeydown={onCommitKey}
       ></textarea>
     </div>

@@ -2,7 +2,7 @@
 // rows, and a row's control and where its value lives.
 
 import type { MenuEntry } from "./Menu.svelte";
-import type { PrefKey } from "./prefs.svelte";
+import type { GroupResetKeys, PrefKey } from "./prefs.svelte";
 import type { ShortcutId } from "./shortcuts";
 import type { ConfigScope } from "./types";
 
@@ -13,18 +13,27 @@ export type Value = string | number | boolean;
 export type Option = { value: Value; label: string };
 export type Text = string | (() => string);
 
-export type PrefGroup = { kind: "prefGroup"; keys: readonly [PrefKey, ...PrefKey[]]; resetWarning?: string };
+export type PrefGroup = { kind: "prefGroup"; keys: readonly [PrefKey, ...PrefKey[]]; retiredKeys?: readonly string[]; resetWarning?: string };
+
+export function groupResetKeys(group: PrefGroup): GroupResetKeys {
+  return group.retiredKeys ? [...group.keys, ...group.retiredKeys] : group.keys;
+}
 
 /** Where a row's or group's value lives, for its gear menu. */
 export type Setting =
-  | { kind: "pref"; key: PrefKey; resetWithGroup?: boolean }
+  | { kind: "pref"; key: PrefKey | (() => PrefKey); resetWithGroup?: boolean }
   | PrefGroup
   | { kind: "git"; scope: ConfigScope; keys: string[]; commands: () => string[]; reset: () => Promise<void> };
+
+export function prefKey(key: PrefKey | (() => PrefKey)): PrefKey {
+  return typeof key === "function" ? key() : key;
+}
 
 export type Control =
   | { type: "range"; min: number; max: number; step: number; get: () => number; set: (value: number) => void; commit?: () => void; suffix?: string }
   | { type: "value"; text: Text }
   | { type: "seg" | "popup"; options: () => Option[]; get: () => Value; set: (value: Value) => void }
+  | { type: "menu"; value: () => string; entries: () => MenuEntry[]; step: (direction: -1 | 1) => void }
   | { type: "switch"; get: () => boolean; set: (on: boolean) => void }
   /** A value with Edit, which turns it into a text box. */
   | { type: "edit"; get: () => string; shown?: () => string; placeholder?: string; save: (value: string) => void }
@@ -60,7 +69,7 @@ export type Group = {
   foot?: Text;
   rows: Row[];
   setting?: PrefGroup;
-  preview?: "theme" | "branches" | "diff" | "console" | "background";
+  preview?: "diff" | "console" | "background";
   detail?: "updates" | "shortcutSearch";
 };
 export type Section = {
@@ -86,9 +95,14 @@ export function withCurrent(options: Option[], current: Value): Option[] {
   return at < 0 ? [...options, extra] : [...options.slice(0, at), extra, ...options.slice(at)];
 }
 
-export function stepPopup(options: Option[], index: number, event: KeyboardEvent): Option | undefined {
+export function popupArrowStep(event: KeyboardEvent): -1 | 1 | undefined {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
   event.preventDefault();
-  return options[index + (event.key === "ArrowUp" ? -1 : 1)];
+  return event.key === "ArrowUp" ? -1 : 1;
+}
+
+export function stepPopup(options: Option[], index: number, event: KeyboardEvent): Option | undefined {
+  const step = popupArrowStep(event);
+  if (step) return options[index + step];
 }

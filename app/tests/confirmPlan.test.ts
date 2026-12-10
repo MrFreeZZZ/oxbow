@@ -6,7 +6,9 @@ import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { addLine, cutLine } from "../src/lib/liveLines.ts";
 import type { Request, confirm } from "../src/lib/confirm.svelte.ts";
-import type { Action, Plan } from "../src/lib/types.ts";
+import type { Action, Failure, Plan } from "../src/lib/types.ts";
+import type { RepoScope } from "../src/lib/repoScope.ts";
+import type { ConsoleReference } from "../src/lib/console.ts";
 
 const source = fs.readFileSync(new URL("../src/lib/confirm.svelte.ts", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
@@ -17,6 +19,8 @@ function fixture() {
   const plans = new Map<string, ReturnType<typeof Promise.withResolvers<Plan>>>();
   const performed: Action[] = [];
   const execution = Promise.withResolvers<string>();
+  const openedSettings: string[] = [];
+  const openedConsole: ConsoleReference[] = [];
   const globals = {
     $: runtime,
     getCurrentWindow: () => ({ listen: async () => () => {} }),
@@ -34,6 +38,8 @@ function fixture() {
         performed.push(action);
         return execution.promise;
       },
+      openSettings: async (section: string) => { openedSettings.push(section); },
+      openConsole: async (target: ConsoleReference) => { openedConsole.push(target); },
     },
   };
   const sheet: typeof confirm = Function(...Object.keys(globals), `${compiled}; return confirm;`)(...Object.values(globals));
@@ -42,7 +48,7 @@ function fixture() {
     plans.get(name)!.resolve({ commands: [{ display, args: [], comment: null, input: null, before: null, todo: null }], notKept: [] });
     await Promise.resolve();
   };
-  return { sheet, plans, performed, execution, reply };
+  return { sheet, plans, performed, execution, reply, openedSettings, openedConsole };
 }
 
 const rename = (to: string): Request => ({
@@ -145,6 +151,52 @@ test("a failure of the current Git plan uses the existing error sheet", async (t
   assert.match(sheet.lines[0].text, /plan failed/);
   sheet.go();
   assert.equal(performed.length, 0);
+  sheet.cancel();
+  assert.equal(await done, false);
+});
+
+test("a commit without an identity offers the repository identity settings", async () => {
+  const { sheet, execution, performed, openedSettings } = fixture();
+  const action: Action = { kind: "commit", message: "Save work", amend: false };
+  const done = sheet.run({ title: "Commit?", body: [], button: "Commit", icon: "commit", action });
+  await Promise.resolve();
+  const failure: Failure = { kind: "commitIdentity", output: "Author identity unknown", incoming: [], remoteTip: null, hook: null };
+  execution.reject(failure);
+  await Promise.resolve();
+  assert.equal(sheet.phase, "failed");
+  assert.equal(sheet.recovery?.title, "Set your Git identity");
+  assert.deepEqual(sheet.lines, []);
+  await sheet.act();
+  assert.deepEqual(openedSettings, ["repository-identity"]);
+  assert.deepEqual(performed, [action]);
+  assert.equal(await done, false);
+});
+
+test("a pull with multiple rebase targets keeps Git output and opens the exact Console entry", async () => {
+  const remote = fs.readFileSync(new URL("../src/lib/remote.ts", import.meta.url), "utf8")
+    .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const pullRequest: typeof import("../src/lib/remote.ts").pullRequest = Function(
+    ts.transpile(remote, { target: ts.ScriptTarget.ES2022 }) + "; return pullRequest;",
+  )();
+  const request = pullRequest({} as RepoScope, {
+    branch: "main", color: 0, remote: "origin", remotes: ["origin"], unpushed: [],
+    tracking: { remote: "origin", branch: "main", ahead: 1, behind: 1, gone: false, rewritten: null, replay: null },
+  });
+  const { sheet, execution, openedConsole } = fixture();
+  const done = sheet.run(request);
+  await Promise.resolve();
+  const console = { log: "journal", id: 8, time: 12 };
+  const failure: Failure = { kind: "pullMultipleBranches", output: "fatal: Cannot rebase onto multiple branches.", incoming: [], remoteTip: null, hook: null, console };
+  execution.reject(failure);
+  await Promise.resolve();
+  assert.equal(sheet.phase, "failed");
+  assert.equal(sheet.recovery?.title, "Pull couldn’t rebase");
+  assert.match(sheet.recovery?.body.join("") ?? "", /FETCH_HEAD/);
+  assert.equal(sheet.recovery?.button, undefined);
+  assert.equal(sheet.lines[0].text, failure.output);
+  await sheet.openConsole();
+  assert.deepEqual(openedConsole, [console]);
+  assert.equal(sheet.phase, "failed");
   sheet.cancel();
   assert.equal(await done, false);
 });

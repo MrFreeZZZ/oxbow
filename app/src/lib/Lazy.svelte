@@ -11,13 +11,13 @@
 
   /** Each block's call for whether it is near the visible part. */
   const watchers = new WeakMap<Element, (near: boolean) => void>();
-  const observers = new WeakMap<Element, IntersectionObserver>();
-  let windowObserver: IntersectionObserver | null = null;
+  const observers = new WeakMap<Element, Map<number, IntersectionObserver>>();
+  const windowObservers = new Map<number, IntersectionObserver>();
   /** Height of a line in each scrolling list, for the boxes of blocks not drawn yet. */
   const lineHeights = new WeakMap<Element, number>();
 
   /** The element `el` scrolls in, or null for the window. */
-  function scrollerOf(el: Element): Element | null {
+  export function scrollerOf(el: Element): Element | null {
     for (let up = el.parentElement; up; up = up.parentElement) {
       const overflow = getComputedStyle(up).overflowY;
       if (overflow === "auto" || overflow === "scroll") return up;
@@ -25,17 +25,18 @@
     return null;
   }
 
-  function observerOf(root: Element | null): IntersectionObserver {
-    let observer = root ? observers.get(root) : windowObserver;
+  function observerOf(root: Element | null, ahead: number): IntersectionObserver {
+    const byMargin = root ? observers.get(root) ?? new Map<number, IntersectionObserver>() : windowObservers;
+    if (root) observers.set(root, byMargin);
+    let observer = byMargin.get(ahead);
     if (!observer) {
       observer = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) watchers.get(entry.target)?.(entry.isIntersecting);
         },
-        { root, rootMargin: `${AHEAD}px 0px` },
+        { root, rootMargin: `${ahead}px 0px` },
       );
-      if (root) observers.set(root, observer);
-      else windowObserver = observer;
+      byMargin.set(ahead, observer);
       // A block that sat at the top of the list must not move the code on screen when it is drawn.
       if (root instanceof HTMLElement) root.style.overflowAnchor = "none";
     }
@@ -43,10 +44,21 @@
   }
 
   /** Whether `el` is within reach of the visible part of `root`, measured now. */
-  function nearNow(el: Element, root: Element | null): boolean {
+  export function nearNow(el: Element, root: Element | null, ahead = AHEAD): boolean {
     const box = el.getBoundingClientRect();
     const view = root ? root.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
-    return box.bottom >= view.top - AHEAD && box.top <= view.bottom + AHEAD;
+    if (!ahead && (view.top === view.bottom || !box.height)) return false;
+    return box.bottom >= view.top - ahead && box.top <= view.bottom + ahead;
+  }
+
+  export function observeNear(el: Element, root: Element | null, onNear: (near: boolean) => void, ahead = AHEAD) {
+    const observer = observerOf(root, ahead);
+    watchers.set(el, onNear);
+    observer.observe(el);
+    return () => {
+      observer.unobserve(el);
+      watchers.delete(el);
+    };
   }
 
   /** Blocks with matches of Find in file, in order, and how many each has. */
@@ -61,19 +73,7 @@
     return null;
   }
 
-  /** The matches drawn in `el`, in order, each the spans it was cut into by the colors. */
-  export function matchesIn(el: Element): HTMLElement[][] {
-    const out: HTMLElement[][] = [];
-    let line: Element | null = null;
-    let hit: string | null = null;
-    for (const span of el.querySelectorAll<HTMLElement>(".found")) {
-      if (span.parentElement === line && span.dataset.hit === hit) out[out.length - 1].push(span);
-      else out.push([span]);
-      line = span.parentElement;
-      hit = span.dataset.hit ?? null;
-    }
-    return out;
-  }
+  export { matchesIn } from "./diffRows";
 
   /** Whether the user has text selected inside `el`: its lines stay, or copying would lose them. */
   function holdsSelection(el: Element): boolean {
@@ -83,7 +83,7 @@
 </script>
 
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
 
   let {
     lines,
@@ -91,6 +91,7 @@
     force = false,
     name,
     marks = [],
+    onDraw,
     children,
   }: {
     /** Lines in the block, for its height before it is drawn. */
@@ -103,6 +104,7 @@
     name?: string;
     /** Rows of the block where a change starts, for Next Change to step to them drawn or not. */
     marks?: number[];
+    onDraw?: () => void | (() => void);
     children: Snippet;
   } = $props();
 
@@ -113,6 +115,9 @@
   /** Height the block had when last drawn. */
   let height = $state<number | null>(null);
   const live = $derived(near || force);
+  $effect(() => {
+    if (live && onDraw) return untrack(onDraw);
+  });
 
   // Lines about to go: their height keeps their place.
   let drawn = false;
@@ -120,10 +125,13 @@
     const now = live;
     if (drawn && !now && box) {
       const measured = box.offsetHeight;
-      // Flush the reserved height before removing rows so WebKit cannot clamp scrolling.
-      box.style.height = `${measured}px`;
-      box.getBoundingClientRect();
-      height = measured;
+      // A hidden repository tab has no layout. Keep the last height or the line estimate.
+      if (measured > 0) {
+        // Flush the reserved height before removing rows so WebKit cannot clamp scrolling.
+        box.style.height = `${measured}px`;
+        box.getBoundingClientRect();
+        height = measured;
+      }
     }
     drawn = now;
   });
@@ -146,11 +154,17 @@
     }
     // Measured at once, so the first frame already has the lines on screen.
     near = nearNow(el, root);
-    const observer = observerOf(root);
-    watchers.set(el, (now) => {
+    const release = () => {
+      if (holdsSelection(el)) return;
+      document.removeEventListener("selectionchange", release);
+      near = false;
+    };
+    const stop = observeNear(el, root, (now) => {
+      if (now) document.removeEventListener("selectionchange", release);
       if (now === near) return;
       if (!now) {
-        if (!holdsSelection(el)) near = false;
+        if (holdsSelection(el)) document.addEventListener("selectionchange", release);
+        else release();
         return;
       }
       const before = el.offsetHeight;
@@ -162,10 +176,9 @@
         if (grew && root && !(root instanceof HTMLElement && root.dataset.scrollingToTop === "1") && el.getBoundingClientRect().top < root.getBoundingClientRect().top) root.scrollTop += grew;
       });
     });
-    observer.observe(el);
     return () => {
-      observer.unobserve(el);
-      watchers.delete(el);
+      stop();
+      document.removeEventListener("selectionchange", release);
     };
   });
 

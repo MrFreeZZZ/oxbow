@@ -16,6 +16,7 @@ function fixture() {
     extent = 1200;
     classList = { contains: (name: string) => name === "text" };
     matches(name: string) { return name === ".text"; }
+    closest(name: string) { return this.matches(name) ? this : null; }
     querySelectorAll() { return []; }
     get scrollWidth() { reads++; return this.extent; }
     get clientWidth() { reads++; return this.width; }
@@ -31,8 +32,10 @@ function fixture() {
     addEventListener: (name: string, callback: (event: any) => void) => listeners.set(name, callback),
     removeEventListener: (name: string) => listeners.delete(name),
   };
-  const saved = Object.fromEntries(["MutationObserver", "ResizeObserver", "requestAnimationFrame", "cancelAnimationFrame"].map((key) => [key, (globalThis as any)[key]]));
+  const saved = Object.fromEntries(["Element", "HTMLElement", "MutationObserver", "ResizeObserver", "requestAnimationFrame", "cancelAnimationFrame"].map((key) => [key, (globalThis as any)[key]]));
   Object.assign(globalThis, {
+    Element: Text,
+    HTMLElement: Text,
     MutationObserver: class { constructor(callback: typeof mutation) { mutation = callback; } observe() {} disconnect() {} },
     ResizeObserver: class { constructor(callback: typeof resize) { resize = callback; } observe() {} disconnect() {} },
     requestAnimationFrame: (callback: () => void) => { frames.set(++seq, callback); return seq; },
@@ -46,6 +49,7 @@ function fixture() {
     get barWidth() { return barWidth; },
     get pending() { return frames.size; },
     add() { const text = new Text(); texts.push(text); mutation([{ addedNodes: [text] }]); return text; },
+    paint(text: Text) { mutation([{ target: text, addedNodes: [new Text()] }]); },
     remove(text: Text) { texts = texts.filter((item) => item !== text); mutation([{ addedNodes: [], removedNodes: [text] }]); },
     resize(width: number) { texts.forEach((text) => text.width = width); resize([{ target: code, contentRect: { width } }]); },
     restore() { action.destroy(); Object.assign(globalThis, saved); },
@@ -57,6 +61,8 @@ test("No Wrap measures added lines once and keeps the offset when blocks leave",
   try {
     f.flush();
     const initial = f.reads;
+    f.paint(f.texts[0]);
+    assert.equal(f.pending, 0, "syntax tokens do not schedule geometry reads");
     f.listeners.get("wheel")!({ deltaX: 300, deltaY: 0, preventDefault() {} });
     const added = f.add();
     f.add();

@@ -11,7 +11,6 @@ pub(crate) fn show_about(app: &tauri::AppHandle) -> crate::CommandResult<()> {
         .inner_size(400.0, 380.0)
         .resizable(false)
         .maximizable(false)
-        .theme(crate::preferences::appearance(&crate::preferences::read_settings(app)))
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(22.0, 30.0))

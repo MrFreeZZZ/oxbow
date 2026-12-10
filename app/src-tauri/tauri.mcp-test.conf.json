@@ -1,0 +1,28 @@
+{
+  "productName": "Oxbow MCP Test",
+  "identifier": "app.oxbow.tauri-mcp-test",
+  "app": {
+    "withGlobalTauri": true,
+    "security": {
+      "capabilities": [
+        "default",
+        {
+          "identifier": "mcp-test",
+          "windows": ["*"],
+          "permissions": ["mcp-bridge:default"]
+        }
+      ],
+      "csp": {
+        "default-src": "'self'",
+        "script-src": [
+          "'self'",
+          "'sha256-I2KxjlB5CwmlQpAHy3zK6NyrHfAaPWmXq7urP+/ohLg='",
+          "'sha256-vXUd8s5GSSlU84IcKr7S7vffIvy5O4IE9H8gAMNa4mc='",
+          "'sha256-cQGLaRfL2yJTFcl00hVBOR06Onzih8e+LdaGvVXr/ws='"
+        ],
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: https://avatars.githubusercontent.com"
+      }
+    }
+  }
+}

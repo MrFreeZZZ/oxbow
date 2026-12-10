@@ -127,6 +127,21 @@ export interface RemoteFetch {
   time: number | null;
 }
 
+export interface TagDifference {
+  name: string;
+  localId: string;
+  remoteId: string;
+}
+
+export interface TagComparison {
+  remote: string;
+  target: string | null;
+  checkedAt: number | null;
+  stale: boolean;
+  differences: TagDifference[];
+  unknown: string[];
+}
+
 export interface History {
   head: HeadInfo;
   trunk: string | null;
@@ -152,9 +167,11 @@ export interface History {
   refs: RefInfo[];
   /** Tags the default remote doesn’t have yet, as far as Oxbow knows. */
   localTags: string[];
+  tagComparison: TagComparison | null;
   remotes: string[];
   /** When each remote was last fetched, in the order of `remotes`. */
   fetched: RemoteFetch[];
+  fetchTargets: string[];
   tracking: Tracking | null;
   defaultRemote: string | null;
   stashes: StashInfo[];
@@ -713,6 +730,7 @@ export type Action =
   | { kind: "pushTags"; remote: string; names: string[] }
   | { kind: "deleteTag"; name: string; remote: string | null }
   | { kind: "fetchTags"; remote: string }
+  | { kind: "useRemoteTag"; name: string; remote: string; target: string; localId: string; remoteId: string; temporary: string }
   | { kind: "unshallow"; remote: string }
   /** Back to before step `id` of the Operation Log, or right after it with `after`. */
   | { kind: "restore"; id: string; after: boolean }
@@ -734,7 +752,7 @@ export type Action =
   /** `commit`: the commit under test when null. */
   | { kind: "bisectMark"; mark: BisectMark; commit: string | null }
   | { kind: "bisectReset" }
-  | { kind: "worktreeAdd"; path: string; branch: string; create: boolean; start: string | null }
+  | { kind: "worktreeAdd"; path: string; branch: string; create: boolean; start: string | null; copy?: { source: string; paths: string[] } }
   | { kind: "worktreeRemove"; path: string; force: boolean; stash: boolean }
   | { kind: "worktreeLock"; path: string; reason: string | null }
   | { kind: "worktreeUnlock"; path: string }
@@ -1025,6 +1043,11 @@ export interface ConflictFile {
   worktree?: string | null;
 }
 
+export interface ConflictSource {
+  text: string;
+  lines: number[];
+}
+
 /** The merge tool git opens, from merge.guitool or merge.tool. */
 export interface MergeTool {
   name: string;
@@ -1055,6 +1078,8 @@ export type ActionEvent =
   | { kind: "notLogged"; reason: string }
   /** Another window of the repository is changing it: this starts once `title` there is done. */
   | { kind: "waiting"; title: string; window: string }
+  | { kind: "autoFetchResumed"; targets: string[] }
+  | { kind: "fetchTargets"; targets: string[] }
   /** The action goes over these one at a time, e.g. Update All over the submodules: one that fails doesn't stop the others. */
   | { kind: "parts"; names: string[] }
   /** One of the parts started or ended; a failed one has git's `error`, and `inner` names the
@@ -1069,6 +1094,8 @@ export interface OutsideChange {
   git: boolean;
   /** Files in the working copy, or what is ignored. */
   files: boolean;
+  /** Only refs moved. */
+  refsOnly?: boolean;
   /** When the last of it happened, in milliseconds since the epoch. */
   at: number;
   /** The folder name of the repository's other window that changed it; null for a terminal or an editor. */
@@ -1079,14 +1106,17 @@ export type FailureKind =
   | "secrets"
   /** A check before commit failed; nothing was committed. */
   | "check"
+  | "commitIdentity"
   | "rejected"
   | "staleLease"
   | "auth"
   | "network"
   | "hook"
   | "conflict"
+  | "pullMultipleBranches"
   | "localChanges"
   | "notMerged"
+  | "indexLock"
   | "cancelled"
   | "changed"
   | "stashKept"
@@ -1119,6 +1149,10 @@ export interface Failure {
   /** For a rejected push of commits rewritten here: tracking after the fetch, with the lease
    *  and what others pushed on top of the old versions. */
   tracking?: Tracking | null;
+  /** The grouped action in Console, only when it was written to its journal. */
+  console?: import("./console").ConsoleReference;
+  /** The index lock path named in Git's error. */
+  indexLock?: string;
 }
 
 /** An added line of a commit that looks like it holds a secret. */
@@ -2162,6 +2196,8 @@ export interface InterSection {
   kind: "metadata" | "message" | "file";
   /** The file's path, with git's note such as "(new)"; empty for the message and the author. */
   title: string;
+  /** The Before patch's file header if it differs from the After patch's header. */
+  beforeTitle?: string;
   changed: boolean;
   lines: InterLine[];
 }

@@ -1,20 +1,22 @@
 <script lang="ts">
-  // One shared file of the repository, in Settings › Repository Files. As in settings.json, the
-  // text box draws only the caret and selection and a painted copy under it underlines what is
-  // wrong; the gray notes beside each line say what it matches. The core checks the text as it
-  // is typed, and errors keep it from being saved.
-
+  import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+  import { Annotation, Compartment, EditorState, RangeSetBuilder, StateEffect, Transaction } from "@codemirror/state";
+  import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, lineNumbers, type ViewUpdate } from "@codemirror/view";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { useRepoScope } from "./repoScope";
-  import { onDestroy } from "svelte";
+  import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
+  import { syntaxLanguage } from "./browseCodeSyntax";
+  import { syntaxClass } from "./syntaxPaint";
   import { stopped } from "./api";
   import { keys } from "./keys";
-  import { applyFix, banner, drawnLines, lineStart, mergedCheck, messageParts, notesByLine, paintLine, problemsByLine, status } from "./repoFiles";
+  import { prefs } from "./prefs.svelte";
+  import { applyFix, banner, drawnLines, mergedCheck, messageParts, notesByLine, paintLine, problemsByLine, status } from "./repoFiles";
   import { loadRepoFiles, repoFiles, untrack as untrackInRepo } from "./repoFileState.svelte";
   import type { FileCheck, FileProblem, RepoFileKind, RepoFileText } from "./types";
 
   const scope = useRepoScope();
   const { api } = scope;
-  const untrack = untrackInRepo.bind(null, scope);
+  const stopTracking = untrackInRepo.bind(null, scope);
 
   let { kind, gitlab }: { kind: RepoFileKind; gitlab: boolean } = $props();
 
@@ -25,8 +27,15 @@
   let saved = $state("");
   let checked = $state<FileCheck>({ problems: [], notes: [] });
   let error = $state<string | null>(null);
-  let editor = $state<HTMLTextAreaElement>();
-  let scroll = $state({ top: 0, left: 0 });
+  let host: HTMLDivElement;
+  let editor = $state.raw<EditorView>();
+  let synced = "";
+  let noteRows = $state<HTMLDivElement>();
+  const drawn = $state({ from: 0, to: 0 });
+  const syntax = new Compartment();
+  const access = new Compartment();
+  const checkedText = StateEffect.define<{ check: FileCheck; fallback: boolean }>();
+  const externalText = Annotation.define<boolean>();
   /** The problem last gone to, highlighted in the list. */
   let current = $state<FileProblem | null>(null);
   /** Something else changed the file since it was opened here: what is on disk now, nothing
@@ -42,21 +51,30 @@
   const exists = $derived(file?.exists ?? false);
   const dirty = $derived(!!file && (text !== saved || !exists));
   const errors = $derived(checked.problems.filter((p) => p.level === "error").length);
-  const lines = $derived(text.split("\n").map((line) => line.replace(/\r$/, "")));
   const notes = $derived(notesByLine(checked.notes));
-  const problemsAt = $derived(problemsByLine(checked.problems));
-  /** Height of a line and of the text box, for the lines drawn: a long file draws only the
-   *  blocks of lines near what is on screen. */
-  let lineHeight = $state(0);
+  const lineHeight = $derived(Math.round(prefs.get("oxbow.text.fontSize") * prefs.get("oxbow.text.lineHeight")));
   let boxHeight = $state(0);
-  const drawn = $derived(drawnLines(scroll.top, boxHeight, lineHeight, lines.length));
-  $effect(() => {
-    if (editor) lineHeight = parseFloat(getComputedStyle(editor).lineHeight) || 0;
-  });
   const uncommitted = $derived(repoFiles.list?.files.find((f) => f.kind === kind)?.uncommitted ?? false);
   const bar = $derived(readOnly ? null : status(checked.problems, dirty, exists, uncommitted));
   /** A new file whose starter brings lines of its own, not only comments. */
-  const suggested = $derived(!exists && kind === "mailmap" && lines.some((l) => l.trim() && !l.startsWith("#")));
+  const suggested = $derived(!exists && kind === "mailmap" && /^(?!#)[^\n]*\S[^\n]*$/m.test(text));
+
+  function positionNotes(view: EditorView) {
+    if (!noteRows || !notes.size) return;
+    const top = view.scrollDOM.scrollTop;
+    noteRows.style.transform = `translateY(${-top}px)`;
+    const next = drawnLines(top, boxHeight, lineHeight, view.state.doc.lines);
+    if (drawn.from !== next.from) drawn.from = next.from;
+    if (drawn.to !== next.to) drawn.to = next.to;
+  }
+
+  $effect(() => {
+    const view = editor;
+    if (!view || !notes.size || !noteRows) return;
+    boxHeight;
+    lineHeight;
+    untrack(() => positionNotes(view));
+  });
 
   open();
 
@@ -64,6 +82,127 @@
     gone = true;
     clearTimeout(timer);
     api.stopReads([LANE]).catch(() => {});
+  });
+
+  const underlines = ViewPlugin.fromClass(class {
+    problems = problemsByLine([]);
+    fallback = false;
+    decorations = Decoration.none;
+    constructor(view: EditorView) {
+      this.paint(view);
+    }
+    update(update: ViewUpdate) {
+      let changed = false;
+      for (const transaction of update.transactions) {
+        for (const effect of transaction.effects) {
+          if (!effect.is(checkedText)) continue;
+          this.problems = problemsByLine(effect.value.check.problems);
+          this.fallback = effect.value.fallback;
+          changed = true;
+        }
+      }
+      if (changed || update.docChanged || update.viewportChanged) this.paint(update.view);
+    }
+    paint(view: EditorView) {
+      if (!this.problems.size && !this.fallback) {
+        this.decorations = Decoration.none;
+        return;
+      }
+      const marks = new RangeSetBuilder<Decoration>();
+      let drawnLine = 0;
+      for (const { from, to } of view.visibleRanges) {
+        for (let at = from; at <= to; ) {
+          const line = view.state.doc.lineAt(at);
+          at = line.to + 1;
+          if (drawnLine === line.number) continue;
+          drawnLine = line.number;
+          const problems = this.problems.get(line.number);
+          if (!this.fallback && !problems) continue;
+          let offset = line.from;
+          for (const piece of paintLine(kind, line.text, problems ?? [])) {
+            const end = offset + piece.text.length;
+            const classes = [
+              piece.comment && this.fallback ? syntaxClass({ role: "com" }) : "",
+              piece.level === "error" ? "bad" : piece.level === "warn" ? "odd" : "",
+            ].filter(Boolean).join(" ");
+            if (classes) marks.add(offset, end, Decoration.mark({ class: classes }));
+            offset = end;
+          }
+        }
+      }
+      this.decorations = marks.finish();
+    }
+  }, { decorations: (plugin) => plugin.decorations });
+
+  const contentAccess = (locked: boolean) => [
+    EditorState.readOnly.of(locked),
+    EditorView.editable.of(!locked),
+    EditorView.contentAttributes.of(locked ? { tabindex: "0", "aria-readonly": "true" } : {}),
+  ];
+
+  onMount(() => {
+    synced = text;
+    const view = new EditorView({
+      parent: host,
+      doc: text,
+      extensions: [
+        codeEditorTheme,
+        syntax.of(codeEditorSyntax(file?.path ?? "")),
+        access.of(contentAccess(!file || !!readOnly)),
+        lineNumbers(),
+        drawSelection(),
+        history(),
+        EditorState.tabSize.of(4),
+        EditorView.contentAttributes.of(() => ({
+          "aria-label": file?.path ?? "File",
+          "aria-invalid": String(errors > 0),
+          spellcheck: "false", autocorrect: "off", autocapitalize: "off",
+        })),
+        keymap.of([{ key: "Mod-s", run: () => { void save(); return true; } }, ...historyKeymap, ...defaultKeymap]),
+        EditorView.domEventHandlers({
+          scroll: (_event, view) => { positionNotes(view); },
+        }),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged) return;
+          positionNotes(update.view);
+          if (update.transactions.some((tr) => tr.annotation(externalText))) return;
+          text = synced = update.state.doc.toString();
+          edited();
+        }),
+        underlines,
+      ],
+    });
+    editor = view;
+    return () => { editor = undefined; view.destroy(); };
+  });
+
+  function showText(next: string, undoable = false) {
+    if (!editor || next === synced) return;
+    const doc = editor.state.toText(next);
+    synced = next;
+    if (doc.eq(editor.state.doc)) return;
+    editor.dispatch({
+      changes: { from: 0, to: editor.state.doc.length, insert: doc },
+      annotations: [externalText.of(true), Transaction.addToHistory.of(undoable)],
+    });
+  }
+
+  $effect(() => {
+    const next = text;
+    if (next === synced) return;
+    untrack(() => showText(next));
+  });
+
+  const codePath = $derived(file?.path ?? "");
+  const locked = $derived(!file || !!readOnly);
+  $effect(() => {
+    editor?.dispatch({ effects: access.reconfigure(contentAccess(locked)) });
+  });
+  $effect(() => {
+    editor?.dispatch({ effects: syntax.reconfigure(codeEditorSyntax(codePath)) });
+  });
+  $effect(() => {
+    editor?.dispatch({ effects: checkedText.of({ check: checked, fallback: !syntaxLanguage(codePath) }) });
   });
 
   // Back from another app: a file changed there is taken in when nothing is typed here, and
@@ -165,13 +304,12 @@
   /** Select the part a problem is about. */
   function goTo(problem: FileProblem) {
     current = problem;
-    if (!editor || problem.line === 0) return;
-    const start = lineStart(text, problem.line);
+    if (!editor || problem.line < 1 || problem.line > editor.state.doc.lines) return;
+    const line = editor.state.doc.line(problem.line);
+    const anchor = Math.min(line.from + problem.from, line.to);
+    const head = Math.min(line.from + Math.max(problem.from, problem.to), line.to);
+    editor.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(anchor, { y: "nearest", yMargin: 24 }) });
     editor.focus();
-    editor.setSelectionRange(start + problem.from, start + Math.max(problem.from, problem.to));
-    const height = parseFloat(getComputedStyle(editor).lineHeight) || 20;
-    const y = (problem.line - 1) * height;
-    if (y < editor.scrollTop || y > editor.scrollTop + editor.clientHeight - 2 * height) editor.scrollTop = Math.max(0, y - 3 * height);
   }
 
   async function fix(problem: FileProblem) {
@@ -179,10 +317,11 @@
     if (!how) return;
     if (how.kind === "replace") {
       text = applyFix(text, how);
+      showText(text, true);
       edited();
       return;
     }
-    await untrack(how.paths);
+    await stopTracking(how.paths);
     await loadRepoFiles();
     await check(true);
   }
@@ -258,56 +397,19 @@
     <p class="banner">{banner(kind, gitlab)}</p>
   {/if}
 
-  <div class="code">
-    <div class="gutter" aria-hidden="true">
-      <div style:transform="translateY({-scroll.top}px)">
-        <div style:height="{drawn.from * lineHeight}px"></div>
-        {#each lines.slice(drawn.from, drawn.to) as _, k (drawn.from + k)}
-          <div class="no">{drawn.from + k + 1}</div>
-        {/each}
+  <div class="code selectable" bind:clientHeight={boxHeight}>
+    <div class="editor-host" bind:this={host}></div>
+    {#if notes.size}
+      <div class="notes" aria-hidden="true">
+        <div class="note-rows" bind:this={noteRows}>
+          {#each { length: drawn.to - drawn.from } as _, k (drawn.from + k)}
+            {@const line = drawn.from + k}
+            {@const note = notes.get(line + 1)}
+            {#if note}<div class="note {note.level ?? ''}" style:top="{line * lineHeight}px">{note.text}</div>{/if}
+          {/each}
+        </div>
       </div>
-    </div>
-    <div class="painted" aria-hidden="true">
-      <div style:transform="translate({-scroll.left}px, {-scroll.top}px)">
-        <div style:height="{drawn.from * lineHeight}px"></div>
-        {#each lines.slice(drawn.from, drawn.to) as line, k (drawn.from + k)}
-          {@const here = problemsAt.get(drawn.from + k + 1) ?? []}
-          <div class="ln">
-            {#if line === ""}{" "}{:else}{#each paintLine(kind, line, here) as piece, j (j)}<span class:com={piece.comment} class:bad={piece.level === "error"} class:odd={piece.level === "warn"}>{piece.text}</span>{/each}{/if}
-          </div>
-        {/each}
-      </div>
-    </div>
-    <div class="notes" aria-hidden="true">
-      <div style:transform="translateY({-scroll.top}px)">
-        <div style:height="{drawn.from * lineHeight}px"></div>
-        {#each lines.slice(drawn.from, drawn.to) as _, k (drawn.from + k)}
-          {@const note = notes.get(drawn.from + k + 1)}
-          <div class="note {note?.level ?? ''}">{note?.text ?? ""}</div>
-        {/each}
-      </div>
-    </div>
-    <textarea
-      class="editor"
-      bind:this={editor}
-      bind:value={text}
-      readonly={!!readOnly}
-      spellcheck="false"
-      wrap="off"
-      autocapitalize="off"
-      autocomplete="off"
-      aria-label={file?.path ?? "File"}
-      aria-invalid={errors > 0}
-      bind:clientHeight={boxHeight}
-      oninput={edited}
-      onscroll={(event) => (scroll = { top: event.currentTarget.scrollTop, left: event.currentTarget.scrollLeft })}
-      onkeydown={(event) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-          event.preventDefault();
-          save();
-        }
-      }}
-    ></textarea>
+    {/if}
   </div>
 
   {#if checked.problems.length}
@@ -394,10 +496,7 @@
     font-size: var(--text-caption);
   }
 
-  /* The text box over three painted layers: line numbers, the text with its underlines, and
-     the notes, each moved with the box's scroll. */
   .code {
-    --gutter: 44px;
     position: relative;
     flex-grow: 1;
     min-height: 120px;
@@ -405,9 +504,6 @@
     border: 0.5px solid var(--panel-border);
     background: var(--code-bg, var(--win));
     overflow: hidden;
-    font-family: var(--code-font);
-    font-size: var(--code-size);
-    line-height: var(--code-line);
   }
 
   .code:focus-within {
@@ -415,56 +511,35 @@
     box-shadow: var(--focus-ring);
   }
 
-  .gutter,
-  .painted,
+  .editor-host {
+    position: absolute;
+    inset: 0;
+  }
+
   .notes {
     position: absolute;
-    top: 0;
-    bottom: 0;
+    inset: 0 0 0 50%;
     overflow: hidden;
     padding: 10px 0;
     pointer-events: none;
-  }
-
-  .gutter {
-    left: 0;
-    width: var(--gutter);
-  }
-
-  .no {
-    padding-right: 12px;
-    text-align: right;
-    color: var(--code-ln, var(--text2));
-    opacity: 0.8;
-  }
-
-  .painted {
-    left: var(--gutter);
-    right: 0;
-    padding-left: 0;
-    color: var(--code-fg, var(--code));
-  }
-
-  .ln {
-    white-space: pre;
-    tab-size: 4;
-  }
-
-  .notes {
-    right: 0;
-    left: 50%;
     text-align: right;
   }
 
   .note {
+    position: absolute;
+    inset-inline: 0;
     height: var(--code-line);
     padding: 0 12px 0 16px;
     font-family: var(--font);
     font-size: var(--text-caption);
-    color: var(--code-ln, var(--text2));
+    color: var(--text2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .note-rows {
+    position: relative;
   }
 
   .note.warn {
@@ -475,42 +550,8 @@
     color: var(--danger);
   }
 
-  .editor {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    padding: 10px 12px 10px var(--gutter);
-    border: 0;
-    resize: none;
-    background: transparent;
-    color: transparent;
-    caret-color: var(--code-fg, var(--code));
-    font: inherit;
-    line-height: inherit;
-    letter-spacing: 0;
-    tab-size: 4;
-    white-space: pre;
-    overflow: auto;
-    outline: 0;
-    box-shadow: none;
-    user-select: text;
-    -webkit-user-select: text;
-  }
-
-  .editor::selection {
-    background: color-mix(in srgb, var(--accent) 28%, transparent);
-    color: transparent;
-  }
-
-  .com {
-    color: var(--syn-com, var(--text2));
-    font-style: italic;
-  }
-
-  .bad,
-  .odd {
+  .code :global(.bad),
+  .code :global(.odd) {
     text-decoration-line: underline;
     text-decoration-style: wavy;
     text-decoration-thickness: 1px;
@@ -518,11 +559,11 @@
     text-decoration-skip-ink: none;
   }
 
-  .bad {
+  .code :global(.bad) {
     text-decoration-color: var(--danger);
   }
 
-  .odd {
+  .code :global(.odd) {
     text-decoration-color: var(--orange);
   }
 

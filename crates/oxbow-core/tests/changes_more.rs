@@ -311,7 +311,7 @@ fn a_failing_pre_commit_hook_is_told_apart_and_can_be_skipped() {
     };
     assert_eq!(
         repo.plan(&skip).unwrap().commands[0].display(),
-        "git commit --no-verify -m 'Change a'"
+        "git -c user.useConfigOnly=true commit --no-verify -m 'Change a'"
     );
     repo.perform(&skip).unwrap();
     assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "Change a");

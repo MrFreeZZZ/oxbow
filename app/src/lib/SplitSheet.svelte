@@ -181,7 +181,7 @@
         <div class="diff" use:diffScroll={color}>
           {#if current}
             {#if byLine(current)}
-              <DiffView diffs={[current]} {color} whole={false} onToggleWhole={() => {}} {picker} {hunkBar} openable={false} history={false} tools={false} />
+              <DiffView diffs={[current]} {color} whole={false} onToggleWhole={() => {}} {picker} {hunkBar} openable={false} history={false} tools={false} solid />
             {:else}
               <div class="whole">
                 <span>{current.file.binary ? "A binary file" : current.tooLarge ? "Too many changed lines to pick one by one" : current.file.status === "deleted" ? "The commit deletes this file" : "A link or a submodule"}: it goes into the new commit whole, or stays.</span>

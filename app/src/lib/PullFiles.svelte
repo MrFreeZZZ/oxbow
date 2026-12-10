@@ -9,7 +9,7 @@
 
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
-  import { diffScroll } from "./diffScroll";
+  import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
   import FileFilter from "./FileFilter.svelte";
   // The Files tab of a pull request: what it changes since it split from its base, as GitHub
   // shows it, fetched here and read like any diff. Each file has a Viewed box, kept on GitHub:
@@ -295,7 +295,9 @@
     requestAnimationFrame(() => {
       if (!current?.()) return;
       const section = scroller?.querySelector<HTMLElement>(`section[data-path="${CSS.escape(path)}"]`);
-      section?.scrollIntoView({ block: "start" });
+      if (!section) return;
+      cancelDiffEndAnchor(scroller);
+      section.scrollIntoView({ block: "start" });
     });
   }
 

@@ -8,8 +8,9 @@
 //! process run outside any scope gets an entry of its own, so nothing goes unlogged.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
-use std::io::Write;
+use std::collections::{HashMap, VecDeque, hash_map::RandomState};
+use std::hash::BuildHasher;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -60,13 +61,22 @@ pub struct Entry {
     /// Read with gitoxide inside Oxbow, which starts no git process.
     #[serde(default)]
     pub gitoxide: bool,
-    /// What a read found, e.g. "refs 41 · commits 1 240 · status 0 changes".
+    /// What a read found, or extra diagnostics for the action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub commands: Vec<Ran>,
     /// Still running: only in the live updates, never in the log.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub running: bool,
+}
+
+/// A precise address for an entry in this app session, independent of the selected worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryReference {
+    pub log: String,
+    pub id: u64,
+    pub time: i64,
 }
 
 /// One process of an entry.
@@ -191,7 +201,7 @@ impl Helpers {
     }
 }
 
-type Listener = Box<dyn Fn(Option<&Path>, &Entry) + Send + Sync>;
+type Listener = Box<dyn Fn(Option<&Path>, Option<&Path>, &Entry) + Send + Sync>;
 
 static LISTENER: RwLock<Option<Listener>> = RwLock::new(None);
 /// Where the log of what runs outside any repository goes, e.g. `git config --global`.
@@ -200,13 +210,13 @@ static OUTSIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
 type Running = (Option<PathBuf>, Entry);
 /// The entries still running: a window that opens meanwhile shows them too.
 static RUNNING: LazyLock<Mutex<HashMap<u64, Running>>> = LazyLock::new(Default::default);
-/// Lines in each log file, once counted; also what keeps two threads from writing one at once.
-static LINES: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
+/// Counts in recent logs; also what keeps two threads from writing one at once.
+static LINES: LazyLock<Mutex<VecDeque<CountedLog>>> = LazyLock::new(Default::default);
+const KEPT_COUNTS: usize = 128;
 static NEXT_ID: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(now_ms().max(0) as u64 * 1000));
 
-/// Tell `listener` of every entry as it is filled and once it is done, with the working tree of
-/// its repository: the Console window follows them.
-pub fn set_listener(listener: impl Fn(Option<&Path>, &Entry) + Send + Sync + 'static) {
+/// Tell `listener` of each new or changed entry, with its working tree and resolved log path.
+pub fn set_listener(listener: impl Fn(Option<&Path>, Option<&Path>, &Entry) + Send + Sync + 'static) {
     *LISTENER.write().expect("console listener lock") = Some(Box::new(listener));
 }
 
@@ -224,8 +234,18 @@ pub fn scope<T, E>(
     title: impl Into<String>,
     f: impl FnOnce() -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
+    scope_with_reference(repo, kind, title, f).0
+}
+
+/// As [`scope`], returning the address of a failed entry once it has been written to its log.
+pub fn scope_with_reference<T, E>(
+    repo: Option<&Path>,
+    kind: EntryKind,
+    title: impl Into<String>,
+    f: impl FnOnce() -> std::result::Result<T, E>,
+) -> (std::result::Result<T, E>, Option<EntryReference>) {
     if OPEN.with(|open| open.borrow().is_some()) {
-        return f();
+        return (f(), None);
     }
     OPEN.with(|open| {
         *open.borrow_mut() = Some(Open {
@@ -259,17 +279,24 @@ pub fn scope<T, E>(
         ..
     }) = open
     else {
-        return result;
+        return (result, None);
     };
     running_done(entry.id);
     entry.millis = elapsed_ms(started);
     entry.running = false;
     entry.stopped = entry.commands.iter().any(|c| c.stopped);
     entry.failed = result.is_err() && !entry.stopped;
-    if !entry.commands.is_empty() || entry.gitoxide {
-        finish(repo.as_deref(), &entry);
-    }
-    result
+    let reference = if !entry.commands.is_empty() || entry.gitoxide {
+        let file = finish(repo.as_deref(), &entry);
+        file.filter(|_| entry.failed).map(|file| EntryReference {
+            log: log_key(&file),
+            id: entry.id,
+            time: entry.time,
+        })
+    } else {
+        None
+    };
+    (result, reference)
 }
 
 /// Run `f` as the action's own commands: what its sheet shows, with their output in full.
@@ -324,6 +351,15 @@ pub fn read_note(note: impl Into<String>) {
     OPEN.with(|open| {
         if let Some(open) = open.borrow_mut().as_mut() {
             open.entry.gitoxide = true;
+            open.entry.note = Some(note.into());
+        }
+    });
+}
+
+/// Attach diagnostics to the current entry without marking it as a gitoxide read.
+pub fn note(note: impl Into<String>) {
+    OPEN.with(|open| {
+        if let Some(open) = open.borrow_mut().as_mut() {
             open.entry.note = Some(note.into());
         }
     });
@@ -489,17 +525,16 @@ fn read_by_oxbow(ran: Ran) -> Entry {
 }
 
 /// Write `entry` to its log and tell the listener.
-fn finish(repo: Option<&Path>, entry: &Entry) {
+fn finish(repo: Option<&Path>, entry: &Entry) -> Option<PathBuf> {
     let file = repo.and_then(log_file);
     let (shown, file) = match file {
         Some(file) => (repo, Some(file)),
         None => (None, outside_file()),
     };
-    if let Some(file) = file {
-        // The log is a convenience: a folder that can't be written never stops the work.
-        let _ = append(&file, entry);
-    }
-    tell(shown, entry);
+    // The log is a convenience: a folder that can't be written never stops the work.
+    let written = file.as_deref().is_some_and(|file| append(file, entry).is_ok());
+    tell(shown, file.as_deref(), entry);
+    file.filter(|_| written)
 }
 
 /// Tell the listener of `entry`, still running, and keep it for [`running`].
@@ -507,41 +542,48 @@ fn tell_running(repo: Option<&Path>, log: Option<PathBuf>, entry: &Entry) {
     RUNNING
         .lock()
         .expect("console running lock")
-        .insert(entry.id, (log, entry.clone()));
-    tell(repo, entry);
+        .insert(entry.id, (log.clone(), entry.clone()));
+    tell(repo, log.as_deref(), entry);
 }
 
 fn running_done(id: u64) {
     RUNNING.lock().expect("console running lock").remove(&id);
 }
 
-/// The entries of the log of `dir` (see [`log_of`]) still running, oldest first: they are in
-/// the log only once they are done.
-pub fn running(dir: Option<&Path>) -> Vec<Entry> {
-    let log = log_of(dir);
+/// Entries still running for this log file, oldest first. They are saved when they finish.
+pub fn running(file: &Path) -> Vec<Entry> {
     let mut list: Vec<Entry> = RUNNING
         .lock()
         .expect("console running lock")
         .values()
-        .filter(|(of, _)| *of == log)
+        .filter(|(of, _)| of.as_deref() == Some(file))
         .map(|(_, entry)| entry.clone())
         .collect();
     list.sort_by_key(|e| e.time);
     list
 }
 
-fn tell(repo: Option<&Path>, entry: &Entry) {
+/// Whether any entry is still running in this log.
+pub fn has_running(file: &Path) -> bool {
+    RUNNING
+        .lock()
+        .expect("console running lock")
+        .values()
+        .any(|(of, _)| of.as_deref() == Some(file))
+}
+
+fn tell(repo: Option<&Path>, log: Option<&Path>, entry: &Entry) {
     OBSERVER.with(|slot| {
         if let Some(observer) = slot.borrow().as_ref() {
             observer(entry);
         }
     });
     if let Some(listener) = LISTENER.read().expect("console listener lock").as_ref() {
-        listener(repo, entry);
+        listener(repo, log, entry);
     }
 }
 
-fn outside_file() -> Option<PathBuf> {
+pub fn outside_file() -> Option<PathBuf> {
     OUTSIDE
         .read()
         .expect("console folder lock")
@@ -553,6 +595,12 @@ fn outside_file() -> Option<PathBuf> {
 /// worktrees of one repository give the same one, so it tells their logs apart from others.
 pub fn log_of(dir: Option<&Path>) -> Option<PathBuf> {
     dir.and_then(log_file).or_else(outside_file)
+}
+
+/// The UI compares journal keys without passing log file paths back to the backend.
+pub fn log_key(file: &Path) -> String {
+    static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    format!("{:016x}", KEYS.hash_one(file))
 }
 
 /// The log file of the repository whose working tree (or git folder) is `dir`: in its git
@@ -585,9 +633,8 @@ fn append(file: &Path, entry: &Entry) -> std::io::Result<()> {
     let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
     line.push('\n');
     let mut counts = LINES.lock().expect("console lines lock");
-    let count = counts
-        .entry(file.to_path_buf())
-        .or_insert_with(|| std::fs::read_to_string(file).map_or(0, |text| text.lines().count()));
+    let stamp = log_stamp(file);
+    let mut count = cached_count(&counts, file, stamp).unwrap_or_else(|| count_log(file));
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -596,13 +643,104 @@ fn append(file: &Path, entry: &Entry) -> std::io::Result<()> {
         .append(true)
         .open(file)?
         .write_all(line.as_bytes())?;
-    *count += 1;
-    if *count > KEEP + SLACK {
+    count.lines += 1;
+    count.add(entry.kind);
+    if count.lines > KEEP + SLACK {
         let kept = trimmed(read_all(file));
         write_all(file, &kept)?;
-        *count = kept.len();
+        count = Count {
+            lines: kept.len(),
+            ..Count::default()
+        };
+        for entry in kept {
+            count.add(entry.kind);
+        }
     }
+    cache_count(&mut counts, file, log_stamp(file), count);
     Ok(())
+}
+
+#[derive(Clone, Copy, Default)]
+struct Count {
+    lines: usize,
+    reads: usize,
+    actions: usize,
+}
+
+impl Count {
+    fn add(&mut self, kind: EntryKind) {
+        match kind {
+            EntryKind::Read => self.reads += 1,
+            EntryKind::Action | EntryKind::Background => self.actions += 1,
+        }
+    }
+
+    fn kept(self) -> usize {
+        KEEP.min(self.actions + self.reads.min(KEEP_READS))
+    }
+}
+
+type LogStamp = (SystemTime, u64);
+type CountedLog = (PathBuf, LogStamp, Count);
+
+fn log_stamp(file: &Path) -> Option<LogStamp> {
+    let meta = file.metadata().ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn cached_count(counts: &VecDeque<CountedLog>, file: &Path, stamp: Option<LogStamp>) -> Option<Count> {
+    let stamp = stamp?;
+    counts
+        .iter()
+        .find(|(path, at, _)| path == file && *at == stamp)
+        .map(|row| row.2)
+}
+
+fn cache_count(counts: &mut VecDeque<CountedLog>, file: &Path, stamp: Option<LogStamp>, count: Count) {
+    let Some(stamp) = stamp else { return };
+    counts.retain(|(path, _, _)| path != file);
+    if counts.len() == KEPT_COUNTS {
+        counts.pop_front();
+    }
+    counts.push_back((file.to_path_buf(), stamp, count));
+}
+
+fn count_log(file: &Path) -> Count {
+    #[derive(Deserialize)]
+    struct Header {
+        kind: EntryKind,
+    }
+    let mut count = Count::default();
+    let Ok(file) = std::fs::File::open(file) else {
+        return count;
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    while let Ok(1..) = reader.read_until(b'\n', &mut line) {
+        count.lines += 1;
+        if let Ok(header) = serde_json::from_slice::<Header>(&line) {
+            count.add(header.kind);
+        }
+        line.clear();
+    }
+    count
+}
+
+/// Count the completed entries the Console will show, without loading their command output.
+pub fn entry_count(file: &Path) -> usize {
+    let stamp = log_stamp(file);
+    if stamp.is_none() {
+        return 0;
+    }
+    if let Some(count) = cached_count(&LINES.lock().expect("console lines lock"), file, stamp) {
+        return count.kept();
+    }
+    let count = count_log(file);
+    let mut counts = LINES.lock().expect("console lines lock");
+    if stamp == log_stamp(file) {
+        cache_count(&mut counts, file, stamp, count);
+    }
+    count.kept()
 }
 
 fn read_all(file: &Path) -> Vec<Entry> {
@@ -654,11 +792,13 @@ pub fn entries(dir: Option<&Path>) -> Vec<Entry> {
         Some(dir) => log_file(dir),
         None => outside_file(),
     };
-    let Some(file) = file else {
-        return Vec::new();
-    };
+    file.as_deref().map_or_else(Vec::new, entries_in)
+}
+
+/// The completed entries at an already resolved log path, oldest first.
+pub fn entries_in(file: &Path) -> Vec<Entry> {
     let _lock = LINES.lock().expect("console lines lock");
-    trimmed(read_all(&file))
+    trimmed(read_all(file))
 }
 
 /// Forget the log of the repository at `dir` (none: of what ran outside any repository).
@@ -667,12 +807,14 @@ pub fn clear(dir: Option<&Path>) -> std::io::Result<()> {
         Some(dir) => log_file(dir),
         None => outside_file(),
     };
-    let Some(file) = file else {
-        return Ok(());
-    };
+    file.as_deref().map_or(Ok(()), clear_in)
+}
+
+/// Forget an already resolved log file.
+pub fn clear_in(file: &Path) -> std::io::Result<()> {
     let mut counts = LINES.lock().expect("console lines lock");
-    counts.remove(&file);
-    match std::fs::remove_file(&file) {
+    counts.retain(|(path, _, _)| path != file);
+    match std::fs::remove_file(file) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
         _ => Ok(()),
     }
@@ -1138,6 +1280,26 @@ mod tests {
     }
 
     #[test]
+    fn counting_matches_history_after_append_compaction_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let file = log_file(dir.path()).unwrap();
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+        let rows: Vec<_> = (0..1050)
+            .map(|n| entry(if n < 50 { EntryKind::Action } else { EntryKind::Read }, n))
+            .collect();
+        write_all(&file, &rows).unwrap();
+        assert_eq!(entry_count(&file), 350);
+        for n in 1050..1102 {
+            append(&file, &entry(EntryKind::Action, n)).unwrap();
+        }
+        assert_eq!(entry_count(&file), 402);
+        assert_eq!(entry_count(&file), entries(Some(dir.path())).len());
+        clear(Some(dir.path())).unwrap();
+        assert_eq!(entry_count(&file), 0);
+    }
+
+    #[test]
     fn worktrees_of_a_repository_share_one_log() {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
@@ -1175,7 +1337,7 @@ mod tests {
             .status()
             .unwrap();
         let repo = crate::Repo::open(dir.path()).unwrap();
-        let result: Result<(), ()> = scope(Some(dir.path()), EntryKind::Action, "Commit", || {
+        let (result, reference) = scope_with_reference::<(), _>(Some(dir.path()), EntryKind::Action, "Commit", || {
             role("snapshot for Undo", || {
                 let _ = repo.run(&crate::GitCommand::new(["write-tree"]));
             });
@@ -1184,6 +1346,7 @@ mod tests {
                 let _ = repo.run(&crate::GitCommand::new(["status", "--short"]));
                 let _ = repo.run(&crate::GitCommand::new(["no-such-command"]));
             });
+            note("A diagnostic from Git.");
             Err(())
         });
         assert!(result.is_err());
@@ -1191,8 +1354,18 @@ mod tests {
         assert_eq!(log.len(), 1);
         let e = &log[0];
         assert!(e.failed && e.title == "Commit" && e.kind == EntryKind::Action);
+        assert_eq!(e.note.as_deref(), Some("A diagnostic from Git."));
+        assert!(!e.gitoxide);
         let roles: Vec<Option<&str>> = e.commands.iter().map(|c| c.role.as_deref()).collect();
         assert_eq!(roles, [Some("snapshot for Undo"), Some("check"), None, None]);
+        assert_eq!(
+            reference,
+            Some(EntryReference {
+                log: log_key(&log_file(dir.path()).unwrap()),
+                id: e.id,
+                time: e.time,
+            })
+        );
         assert_eq!(e.commands[1].output[0].text, ".git");
         assert_eq!(e.commands[2].code, Some(0));
         assert_eq!(e.commands[3].code, Some(1));
@@ -1202,6 +1375,8 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert_eq!(log[1].commands.len(), 1);
         assert_eq!(log[1].kind, EntryKind::Read);
+        let (_, empty) = scope_with_reference::<(), _>(Some(dir.path()), EntryKind::Action, "Commit", || Err(()));
+        assert!(empty.is_none());
         clear(Some(dir.path())).unwrap();
         assert!(entries(Some(dir.path())).is_empty());
     }

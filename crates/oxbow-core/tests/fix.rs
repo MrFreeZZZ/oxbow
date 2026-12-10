@@ -699,6 +699,56 @@ fn a_staged_file_out_of_the_way_is_put_aside_and_comes_back_staged() {
     assert_eq!(fx.git(&["status", "--porcelain"]), "M  notes.txt");
 }
 
+#[cfg(unix)]
+#[test]
+fn abort_changes_back_to_the_starting_branch_when_the_index_lock_keeps_the_stash() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fx = Fixture::new();
+    let (_, tip) = conflicting_move(&mut fx);
+    fx.write("notes.txt", "staged\n");
+    fx.git(&["add", "notes.txt"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = fix(
+        &repo,
+        Fix::MoveCommits {
+            count: 1,
+            to: "feature".into(),
+            create: false,
+        },
+    );
+    let error = repo.perform(&action).unwrap_err();
+    assert_eq!(
+        repo.explain_failure(&action, &error).kind,
+        oxbow_core::FailureKind::Conflict
+    );
+    assert_eq!(fx.git(&["branch", "--show-current"]), "feature");
+
+    // Let cherry-pick --abort and switch finish, then block only the last stash pop.
+    fx.git(&["config", "core.hooksPath", ".git/hooks"]);
+    fx.write(
+        ".git/hooks/post-checkout",
+        "#!/bin/sh\nif [ \"$(git branch --show-current)\" = main ]; then\n  printf 'fixture lock' > .git/index.lock\nfi\n",
+    );
+    let hook = fx.path().join(".git/hooks/post-checkout");
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = repo.reopen().unwrap();
+    let error = repo.perform(&Action::Abort).unwrap_err();
+
+    assert_eq!(fx.git(&["branch", "--show-current"]), "main");
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), tip);
+    assert_eq!(fx.git(&["show", "stash@{0}^2:notes.txt"]), "staged");
+    assert_eq!(read(&fx, ".git/index.lock").as_deref(), Some("fixture lock"));
+    let failure = repo.explain_failure(&Action::Abort, &error);
+    assert_eq!(failure.kind, oxbow_core::FailureKind::StashKept);
+    let git_dir = fx.path().join(".git").canonicalize().unwrap();
+    let lock = git_dir.join("index.lock");
+    assert_eq!(failure.index_lock.as_deref().map(String::as_str), lock.to_str());
+    assert!(failure.output.contains("Unable to create"), "{}", failure.output);
+    assert!(failure.output.contains(lock.to_str().unwrap()), "{}", failure.output);
+    assert!(failure.output.contains("File exists"), "{}", failure.output);
+}
+
 #[test]
 fn staged_changes_the_revert_moved_from_under_stay_in_the_stash() {
     let mut fx = Fixture::new();

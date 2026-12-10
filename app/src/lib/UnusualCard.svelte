@@ -49,9 +49,10 @@
 
   const openCopy = () => openWorkingFile(file.path);
 
+  const sameBlob = $derived(diff.old?.kind === "blob" && diff.new?.kind === "blob" && diff.old.id === diff.new.id);
   const binaryLines = $derived<TermLine[]>([
     ...(command ? [{ kind: "cmd" as const, text: command }] : []),
-    { kind: "out", text: `Binary files ${file.oldSize === undefined ? "/dev/null" : `a/${file.oldPath ?? file.path}`} and ${file.newSize === undefined ? "/dev/null" : `b/${file.path}`} differ` },
+    { kind: "out", text: sameBlob ? "No changes in content." : `Binary files ${file.oldSize === undefined ? "/dev/null" : `a/${file.oldPath ?? file.path}`} and ${file.newSize === undefined ? "/dev/null" : `b/${file.path}`} differ` },
   ]);
 
   const modeTitle = $derived.by(() => {

@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { test } from "node:test";
+import { compileModule } from "svelte/compiler";
+import * as runtime from "svelte/internal/client";
 import ts from "typescript";
 import { hasWork, makeDraft, readDraft, takeDraft, type DraftState } from "../src/lib/drafts.ts";
-import { workingText } from "../src/lib/conflicts.ts";
+import { linesOf, workingText } from "../src/lib/conflicts.ts";
+import { EMPTY_RANGES, syntaxLanguage } from "../src/lib/browseCodeSyntax.ts";
+import { indexedSyntaxLines, indexedSyntaxText, lineSyntaxRanges, syntaxBlockOf } from "../src/lib/syntaxViewport.ts";
 import type { ConflictFile } from "../src/lib/types.ts";
 
 function deferred<T>() { let resolve!: (v: T) => void, reject!: (e: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
@@ -20,7 +25,7 @@ function loader(state = takeDraft(null, "merge", ["a.txt"])) {
     let {choices, texts, stages, results, old} = state;
     let openTicket = 0, current = null, file = null, error = null;
     let at = -1, reach = null, leaving = false, fresh = null, comparing = false, draftAt = 1000;
-    const textBox = null, writeResult = () => {};
+    const flushEditors = () => {}, writeResult = () => {}, inlineBoxes = [];
     ${js}
     return { open, get current() { return current; }, get file() { return file; }, get error() { return error; },
       get state() { return {...state, choices, texts, stages, results, old}; } };
@@ -64,3 +69,143 @@ for (const resolved of [false, true]) {
   assert.equal(l.value.file?.stages ?? null, resolved ? null : "new");
   assert.equal(l.value.current, resolved ? null : "a.txt");
 }
+
+test("conflict syntax keeps a matching result while editing and reloads current sides after reactivation", async () => {
+  const view = fs.readFileSync(new URL("../src/lib/ConflictsView.svelte", import.meta.url), "utf8");
+  const loadSides = view.slice(view.indexOf("  type SideSyntax"), view.indexOf("  function drawSide("));
+  const script = view.slice(view.indexOf("  type ResultSyntax"), view.indexOf("  function drawResult("));
+  const ranges = view.slice(view.indexOf("  function resultRanges("), view.indexOf("  /** Tints of the text"));
+  const file = {
+    path: "conflict.ts", stages: "index", base: true, ours: true, theirs: true, text: true,
+    chunks: [{ kind: "same", lines: ["let keep"] }, { kind: "conflict", ours: ["let old"], theirs: ["var new"], base: [] }],
+  };
+  type Source = { text: string; lines: number[] };
+  const requests: { wanted: boolean[]; data: ReturnType<typeof deferred<[null, Source, Source]>> }[] = [];
+  const sources = (label: string): [null, Source, Source] => [
+    null, { text: `side ours ${label}`, lines: [1] }, { text: `side theirs ${label}`, lines: [1] },
+  ];
+  const api = { conflictSyntax(path: string, version: string, wanted: boolean[]) {
+    assert.equal(path, "conflict.ts");
+    assert.equal(version, "index");
+    const data = deferred<[null, Source, Source]>();
+    requests.push({ data, wanted });
+    return data.promise;
+  } };
+  const old = Uint32Array.of(0, 3, 0, 9, 12, 0);
+  const runs: { theme: string; inherit: unknown; settled: boolean; disposed: boolean; ready: () => void }[] = [];
+  const sideRuns: { disposed: boolean; theme: string }[] = [];
+  const syntaxLayer = (_path: string, source: NonNullable<ReturnType<typeof indexedSyntaxLines>>, theme: string, _delay: number, inherit: unknown, ready: () => void) => {
+    source.prefix(source.lines);
+    if (source.text.startsWith("side ")) {
+      const current = { disposed: false, theme };
+      sideRuns.push(current);
+      return { source, viewport: { dispose: () => { current.disposed = true; }, setTheme: (theme: string) => { current.theme = theme; } } };
+    }
+    const run = { theme, inherit, settled: false, disposed: false, ready };
+    runs.push(run);
+    const first = runs.length === 1;
+    return {
+      source,
+      ranges: () => !run.disposed && first ? old : undefined,
+      viewport: {
+        setTheme: (theme: string) => { run.theme = theme; },
+        checkpoint: (through: number) => ({ id: 1, through }),
+        snapshot: () => first ? () => old : undefined,
+        settled: () => run.settled,
+        dispose: () => { run.disposed = true; },
+      },
+    };
+  };
+  const js = ts.transpile(`
+    function mount() {
+      const syntaxStages = ["base", "ours", "theirs"];
+      const showBase = false;
+      const starts = [1, 2];
+      const sides = { left: "ours", right: "theirs" };
+      let picked = $state.raw(["left"]);
+      let active = $state(true);
+      let theme = $state("ayu/light");
+      const diffSyntaxTheme = () => theme;
+      const asText = false, comparing = false;
+      const scope = { isActive: () => active };
+      ${loadSides}
+      ${script}
+      ${ranges}
+      return {
+        resultRanges,
+        theme: (value) => { theme = value; },
+        change: (choice) => { picked = [choice]; },
+        show: (value) => { active = value; },
+        get sideLoad() { return sideLoad; },
+        get highlighted() { return highlightedSides; },
+        get current() { return resultCode; },
+        get previous() { return previousResult; },
+      };
+    }
+  `, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
+  const compiled = compileModule(js, { filename: "conflictResult.svelte.js" }).js.code
+    .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+  let dispose = () => {};
+  const create = Function("$", "api", "file", "indexedSyntaxLines", "indexedSyntaxText", "syntaxLanguage", "linesOf", "syntaxBlockOf", "syntaxLayer",
+    "lineSyntaxRanges", "EMPTY_RANGES", "untrack", "tick", "onDestroy", `${compiled}; return mount;`)(
+    runtime, api, file, indexedSyntaxLines, indexedSyntaxText, syntaxLanguage, linesOf, syntaxBlockOf, syntaxLayer, lineSyntaxRanges,
+    EMPTY_RANGES, runtime.untrack, async () => {}, (callback: () => void) => { dispose = callback; },
+  );
+  let state!: ReturnType<typeof create>;
+  const close = runtime.effect_root(() => { state = create(); });
+  try {
+    runtime.flush();
+    assert.equal(state.resultRanges("let old", 1, 0).length, 1);
+    assert.deepEqual(requests[0].wanted, [false, true, true]);
+    const initialLoad = state.sideLoad;
+    requests[0].data.resolve(sources("initial"));
+    await Promise.resolve();
+    assert.equal(state.highlighted.ours.source.text, "side ours initial");
+    state.change("right");
+    runtime.flush();
+    assert.equal(runs[0].disposed, true);
+    assert.deepEqual(runs[1].inherit, { id: 1, through: 0 });
+    assert.equal(state.resultRanges("let keep", 0, 0).length, 1);
+    assert.equal(state.resultRanges("var new", 1, 0).length, 0);
+
+    runs[1].settled = true;
+    runs[1].ready();
+    await Promise.resolve();
+    assert.equal(state.previous, undefined);
+
+    state.show(false);
+    runtime.flush();
+    assert.equal(runs[1].disposed, true);
+    assert.equal(state.current, undefined);
+    assert.equal(initialLoad.alive, false);
+    assert.equal(state.sideLoad, undefined);
+    assert.deepEqual(state.highlighted, {});
+    assert.ok(sideRuns.every(({ disposed }) => disposed));
+
+    state.show(true);
+    runtime.flush();
+    assert.equal(state.current.source.text, "let keep\nvar new\n");
+    assert.deepEqual(requests[1].wanted, [false, true, true]);
+    state.show(false);
+    runtime.flush();
+    state.show(true);
+    runtime.flush();
+    requests[1].data.resolve(sources("obsolete"));
+    await Promise.resolve();
+    assert.deepEqual(state.highlighted, {});
+    requests[2].data.resolve(sources("current"));
+    await Promise.resolve();
+    assert.equal(state.highlighted.ours.source.text, "side ours current");
+    assert.equal(state.highlighted.theirs.source.text, "side theirs current");
+    const beforeTheme = state.current;
+    const beforeSides = state.highlighted;
+    const count = requests.length;
+    state.theme("ayu/dark");
+    runtime.flush();
+    assert.equal(requests.length, count, "retokenization must not reload the conflict from Git");
+    assert.equal(state.current, beforeTheme);
+    assert.equal(state.highlighted, beforeSides);
+    assert.equal(runs.at(-1)?.theme, "ayu/dark");
+    assert.ok(sideRuns.slice(-2).every(({ theme }) => theme === "ayu/dark"));
+  } finally { close(); dispose(); }
+});

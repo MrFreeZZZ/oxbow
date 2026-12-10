@@ -1,7 +1,8 @@
 import { isMerged, mergeConflict, mergedDecision, mergeSimple, simpleCount } from "../src/lib/conflicts.ts";
-import { fileText, joinLines, kindOf, markedText, markerRoles, markerStarts, openMarkers, resultBlocks, resultStarts, sideBlocks, sideItems, splitLines, stepIndex, strayMarkers, toResolution, type Sides } from "../src/lib/conflicts.ts";
+import { clearConflictScans, fileText, joinLines, kindOf, markedText, markerRoles, markerStarts, maskConflictMarkers, openMarkers, resultBlocks, resultStarts, sideBlocks, sideItems, splitLines, stepIndex, strayMarkers, toResolution, type Sides } from "../src/lib/conflicts.ts";
 import type { Chunk, ConflictFile } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
+import { Text } from "@codemirror/state";
 
 // A merge: main brings in feature; on the screen feature is left, main (yours) right.
 const sides: Sides = { left: "theirs", right: "ours", leftLabel: "feature", rightLabel: "main" };
@@ -11,6 +12,31 @@ const chunks: Chunk[] = [
   { kind: "same", lines: ["three"] },
   { kind: "conflict", ours: ["4"], base: ["four"], theirs: [] },
 ];
+
+{
+  const rows = ["=======", "<<<<<<< left", "const value = '😀';", "||||||| base", "old", "=======", "right", ">>>>>>> right", ""];
+  const doc = Text.of(rows);
+  const expected = rows.map((line, i) => [1, 3, 5, 7].includes(i) ? " ".repeat(line.length) : line);
+  const prefix = maskConflictMarkers(doc);
+  assert.equal(prefix(doc.length), expected.join("\n"));
+  assert.equal(prefix(doc.line(2).from + 4), "=======\n    ");
+  const unmarked = "const plain = true;\n";
+  const plainDoc = Text.of(unmarked.split("\n"));
+  assert.equal(maskConflictMarkers(plainDoc)(plainDoc.length), unmarked);
+  const roles = markerRoles(unmarked);
+  assert.equal(markerRoles(unmarked), roles);
+  clearConflictScans();
+  assert.notEqual(markerRoles(unmarked), roles);
+}
+
+// Closing markers can change the worker input far before the edited line.
+{
+  const rows = ["<<<<<<< left", ...Array(256).fill("a"), "=======", "b", ">>>>>>> right"];
+  const closed = Text.of(rows);
+  const open = Text.of(rows.slice(0, -1));
+  assert.equal(maskConflictMarkers(closed)(closed.line(2).to), " ".repeat(rows[0].length) + "\na");
+  assert.equal(maskConflictMarkers(open)(open.line(2).to), rows[0] + "\na");
+}
 
 // An empty box is no lines; a box with one empty line can't be told from it, and goes too.
 {

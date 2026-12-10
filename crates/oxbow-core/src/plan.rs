@@ -87,7 +87,22 @@ impl Repo {
         };
         let mut steps = Vec::new();
         let commands = match action {
-            Action::Stage { paths: p } => vec![paths(&["add"], p).comment("add the files to the next commit")],
+            Action::Stage { paths: p } => {
+                if p.iter().any(|path| path.contains('\0')) {
+                    return Err(Error::Git("a path cannot contain a NUL byte".into()));
+                }
+                let add = if !p.is_empty() && config::git_at_least(2, 25) {
+                    let mut input = String::with_capacity(p.iter().map(|path| path.len() + ":(literal)\0".len()).sum());
+                    for path in p {
+                        input.push_str(&literal(path));
+                        input.push('\0');
+                    }
+                    GitCommand::new(["add", "--pathspec-from-file=-", "--pathspec-file-nul"]).input(input)
+                } else {
+                    paths(&["add"], p)
+                };
+                vec![add.comment("add the files to the next commit")]
+            }
             Action::Unstage { paths: p } => {
                 if self.head()?.commit.is_some() {
                     // A rename is a deletion of the old path too: unstage both halves.
@@ -207,7 +222,7 @@ impl Repo {
                 if *empty && (*amend || changelist.is_some()) {
                     return Err(Error::Git("a commit without changes can't amend or take a changelist".into()));
                 }
-                let mut args = vec!["commit".to_owned()];
+                let mut args = ["-c", crate::perform::COMMIT_IDENTITY_CONFIG, "commit"].map(str::to_owned).to_vec();
                 if *empty {
                     args.extend(["--allow-empty".to_owned(), "--only".to_owned()]);
                 }
@@ -549,11 +564,7 @@ impl Repo {
                 "stage the reviewed result of {path}; unchanged working text is not rewritten"
             ))],
             Action::ResolveWorking { path, stages } => {
-                let file = self.conflict_file(path)?;
-                if file.stages != *stages {
-                    return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
-                }
-                if file.link {
+                if self.verify_conflict(path, Some(stages))? {
                     return Err(Error::Git("resolve symbolic links and submodules by taking a side".into()));
                 }
                 vec![GitCommand::new(["add", "--", &literal(path)]).comment("stage the reviewed working file or its deletion without rewriting it")]
@@ -708,6 +719,7 @@ impl Repo {
             Action::PushTags { remote, names } => vec![tags::push_command(remote, names)],
             Action::DeleteTag { name, remote } => tags::plan_delete(name, remote.as_deref()),
             Action::FetchTags { remote } => tags::plan_fetch(remote),
+            Action::UseRemoteTag { .. } => self.plan_remote_tag(action)?,
             Action::Unshallow { remote } => vec![
                 GitCommand::new(["fetch", "--unshallow", remote.as_str()])
                     .comment("--unshallow: fetch the commits a shallow clone left out")
@@ -762,6 +774,7 @@ impl Repo {
                 branch,
                 create,
                 start,
+                ..
             } => self.plan_worktree_add(path, branch, *create, start.as_deref()),
             Action::WorktreeRemove { path, force, stash } => self.plan_worktree_remove(path, *force, *stash)?,
             Action::WorktreeLock { path, reason } => self.plan_worktree_lock(path, reason.as_deref()),

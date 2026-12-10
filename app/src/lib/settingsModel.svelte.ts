@@ -12,6 +12,7 @@ export const model = $state({
   /** The window's search, over every section. */
   query: "",
   loading: false,
+  worktreeFilesSaving: false,
   git: null as GitSettings | null,
   repo: null as RepoSettings | null,
   /** Who is signed in to GitHub. */

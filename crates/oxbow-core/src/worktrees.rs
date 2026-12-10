@@ -14,6 +14,9 @@ use crate::cli::GitCommand;
 use crate::error::Result;
 use crate::repo::{Repo, branch_label};
 
+mod copy;
+pub use copy::{WORKTREE_FILES_CONFIG, WorktreeCopy, validate_worktree_files};
+
 /// One working folder of the repository.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

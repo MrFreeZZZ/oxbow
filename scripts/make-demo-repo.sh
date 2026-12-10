@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Creates a small repository with branches, merges, tags and unpushed work,
 # similar to the History design, for trying Oxbow out:
-#   scripts/make-demo-repo.sh /tmp/acme-api && cargo tauri dev -- -- /tmp/acme-api
+#   scripts/make-demo-repo.sh /tmp/acme-api && node scripts/tauri-mcp.mjs build
 set -euo pipefail
 
 dest=${1:?usage: make-demo-repo.sh <folder>}

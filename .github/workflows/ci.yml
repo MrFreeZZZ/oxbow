@@ -56,7 +56,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Resolve package targets for a manual build
@@ -78,7 +78,7 @@ jobs:
       # Known vulnerabilities in what the app is built from: RustSec for Cargo.lock, npm's
       # advisories for package-lock.json. Warnings (unmaintained crates of Tauri's Linux side)
       # and low npm findings in build tools don't fail it; a vulnerability does.
-      - uses: taiki-e/install-action@v2.90.13
+      - uses: taiki-e/install-action@v2.90.17
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -110,7 +110,7 @@ jobs:
           key: package-check-${{ matrix.target }}
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install Linux packaging dependencies
@@ -150,6 +150,11 @@ jobs:
       - name: Test empty commits with Git for Windows
         if: runner.os == 'Windows'
         run: cargo test -p oxbow-core --test worktree empty_commit
+      - name: Test linked worktrees and Clone paths with Git for Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo test -p oxbow-core --test worktrees
+          cargo test -p oxbow-app clone_matches_only_live_exact_fetch_urls_and_deduplicates_paths
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: package-check-${{ matrix.platform }}
@@ -171,7 +176,7 @@ jobs:
           key: tests
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: npm
           cache-dependency-path: app/package-lock.json
       - name: Install npm

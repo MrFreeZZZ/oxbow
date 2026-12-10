@@ -159,7 +159,8 @@ export function reloadNews(before: History, after: History): { text: string; par
   if (!failed(after).includes("changes")) {
     if (failed(before).includes("changes") || files(after) !== files(before)) parts.push(count(files(after)));
     // The same number of files can still be other files, or other edits in them.
-    else if (changesKey(after) !== changesKey(before) || after.changesStamp !== before.changesStamp) parts.push("Uncommitted changes updated");
+    else if ((!after.snapshot || after.snapshot !== before.snapshot) &&
+      (after.changesStamp !== before.changesStamp || !sameChanges(after.changes, before.changes))) parts.push("Uncommitted changes updated");
   }
   if (after.stashes.length !== before.stashes.length) parts.push(`${after.stashes.length} ${after.stashes.length === 1 ? "stash" : "stashes"}`);
   else if (after.stashes.map((s) => s.id).join() !== before.stashes.map((s) => s.id).join()) parts.push("Stashes changed");
@@ -170,11 +171,15 @@ export function reloadNews(before: History, after: History): { text: string; par
 
 /** Which files are changed, staged or not. Staging part of a file changes no file and no list:
  *  `changesStamp` has what is staged. Not the line counts, which come after the list. */
-function changesKey(h: History): string {
-  const c = h.changes;
-  if (!c) return "";
-  const side = (name: string, files: FileChange[]) => files.map((f) => `${name} ${f.status} ${f.path}`);
-  return [...side("s", c.staged), ...side("u", c.unstaged), ...side("c", c.conflicted)].join("\n");
+function sameChanges(a: History["changes"], b: History["changes"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) {
+    const files = a ?? b;
+    return !files || !files.staged.length && !files.unstaged.length && !files.conflicted.length;
+  }
+  const sameFiles = (left: FileChange[], right: FileChange[]) => left.length === right.length &&
+    left.every((file, i) => file.path === right[i].path && file.oldPath === right[i].oldPath && file.status === right[i].status);
+  return sameFiles(a.staged, b.staged) && sameFiles(a.unstaged, b.unstaged) && sameFiles(a.conflicted, b.conflicted);
 }
 
 /** `next` with the commit rows it left out because `shown`, the history it was asked with, has
@@ -182,6 +187,9 @@ function changesKey(h: History): string {
  *  Otherwise `pieces` say which of `shown`'s rows stand where, between the new ones. */
 export function withRows(next: History, shown: History | null): History {
   if (!shown) return next;
+  // The backend can omit files the caller already has, while sending fresh refs and rows.
+  if (!next.changes && next.snapshot && next.snapshot === shown.snapshot &&
+    !next.problems.some(({ part }) => part === "changes")) next = { ...next, changes: shown.changes };
   if (next.same) {
     const commits = shown.rows[0]?.worktree ? shown.rows.slice(1) : shown.rows;
     return { ...next, rows: [...next.rows, ...commits], runs: shown.runs, leadIns: shown.leadIns };

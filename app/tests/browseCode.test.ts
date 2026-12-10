@@ -1,0 +1,420 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { registerHooks } from "node:module";
+import { browseText } from "../src/lib/browseTree.ts";
+import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
+import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
+import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
+import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
+import { themeInk } from "../src/lib/syntaxPaint.ts";
+import diffSyntaxColors from "../src/lib/diffSyntaxColors.json" with { type: "json" };
+
+test("the shared Shiki worker keeps document context and replaces obsolete requests", { timeout: 5000 }, async (t) => {
+  // The token assertions exercise grammar state, independently of time spent descheduled under load.
+  t.mock.timers.enable({ apis: ["Date"] });
+  t.mock.method(performance, "now", () => 0);
+  const blocks = new Map<number, SyntaxBlock[]>();
+  const done = new Map<number, () => void>();
+  const failed = new Set<number>();
+  const restarted = new Set<number>();
+  let onBlock: ((block: SyntaxBlock) => void) | undefined;
+  let idleId = 0;
+  let turns = 0;
+  const idleTasks = new Map<number, () => void>();
+  const worker = {
+    setTimeout(callback: () => void, delay: number) {
+      assert.equal(delay, 20_000);
+      idleTasks.set(++idleId, callback);
+      return idleId;
+    },
+    clearTimeout(id: number) { idleTasks.delete(id); },
+    MessageChannel: class {
+      port1: { onmessage?: () => void } = {};
+      port2 = { postMessage: () => { turns++; queueMicrotask(() => this.port1.onmessage?.()); } };
+    },
+    onmessage: (_event: { data: SyntaxWorkerInput }) => {},
+    postMessage: (result: SyntaxMessage) => {
+      if ("block" in result) {
+        blocks.get(result.id)?.push(result);
+        onBlock?.(result);
+      } else {
+        if ("failed" in result) failed.add(result.id);
+        if ("restart" in result) restarted.add(result.id);
+        done.get(result.id)?.();
+      }
+    },
+  };
+  const global = Object.assign(globalThis, { self: worker });
+  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number, inherit?: SyntaxCheckpoint, theme?: string, skipBrackets?: boolean, checkpoint?: SyntaxBlock["checkpoint"]) => {
+    const received: SyntaxBlock[] = [];
+    blocks.set(id, received);
+    const complete = new Promise<void>((resolve) => done.set(id, resolve));
+    worker.onmessage({ data: { id, path, text, maxLine, fromBlock, resume, inherit, theme, skipBrackets, checkpoint } });
+    return { received, complete };
+  };
+
+  try {
+    await import("../src/lib/browseCode.worker.ts");
+    worker.onmessage({ data: { ink: diffSyntaxColors } });
+    const first = ["/*", ...Array<string>(SYNTAX_BLOCK_LINES - 1).fill("a comment")].join("\n");
+    const lastLine = "\tstill a comment 😀";
+    const code = 'export const greeting = "after 🐱";';
+    const document = browseText(`${first}\r\n${lastLine}\r\n*/\r\n${code}\r\n`);
+    const browse = start(1, "example.ts", document);
+    await browse.complete;
+    const run = codeRun({ start: 1, text: document })!;
+    for (const { block, ranges } of browse.received) run.blocks[block].value = packDiffRanges(ranges);
+    const comment = syntaxRoles.indexOf("com");
+    assert.deepEqual([...browse.received[1].ranges.slice(0, 3)], [first.length + 1, first.length + 1 + lastLine.length, comment]);
+    assert.deepEqual(codeAt([run], SYNTAX_BLOCK_LINES + 1, lastLine), [{ from: 0, to: lastLine.length, role: "com" }]);
+
+    const rendered = codeAt([run], SYNTAX_BLOCK_LINES + 3, code);
+    assert.deepEqual(rendered.filter(({ role }) => role === "str").map(({ from, to }) => code.slice(from, to)), ['"after 🐱"']);
+
+    const obsolete = start(2, "example.ts", document);
+    const replacement = start(3, "renamed.rs", "let n = 2;");
+    await replacement.complete;
+    assert.deepEqual(obsolete.received, []);
+    assert.deepEqual(Array.from(replacement.received[0].ranges.slice(0, 3)), [0, 3, syntaxRoles.indexOf("kw")]);
+
+    const cancellation = new Promise<void>((resolve) => done.set(21, resolve));
+    onBlock = ({ id }) => { if (id === 20) worker.onmessage({ data: { id: 21, cancel: true } }); };
+    const cancelled = start(20, "example.ts", document);
+    await cancellation;
+    onBlock = undefined;
+
+    const again = start(4, "example.ts", document);
+    await again.complete;
+    assert.deepEqual(cancelled.received.map(({ block }) => block), [0]);
+    assert.deepEqual(again.received.map(({ ranges }) => ranges), browse.received.map(({ ranges }) => ranges));
+
+    const rust = 'use oxbow_core::{DiffOptions};\nconst THEME_KEY: &str = "{word}";\n// {comment}';
+    const themed = start(40, "example.rs", rust, undefined, undefined, undefined, undefined, "atom-one/dark");
+    await themed.complete;
+    const themedRanges = syntaxRanges(themed.received[0].ranges, 0, rust.length);
+    const colorAt = (offset: number) => {
+      const style = themedRanges.find(({ from, to }) => from <= offset && to > offset)?.style;
+      return style === undefined ? undefined : themeInk(style);
+    };
+    assert.equal(colorAt(rust.indexOf("DiffOptions")), "#56B6C2");
+    assert.equal(colorAt(rust.indexOf("THEME_KEY")), "#D19A66");
+    assert.equal(colorAt(rust.indexOf("{DiffOptions")), "#FFD700");
+    assert.equal(colorAt(rust.indexOf("{word")), "#98C379");
+    assert.equal(colorAt(rust.indexOf("{comment")), "#5C6370");
+    const doc = themedRanges.find(({ from, to }) => from <= rust.indexOf("{comment") && to > rust.indexOf("{comment"));
+    assert.ok(doc!.style! <= diffSyntaxColors.length * themedSyntaxStyle + 15, "comments carry only palette and font bits");
+    assert.equal(doc!.style! & 15, 1, "the font flags from Atom One Dark stay in the low nibble");
+
+    for (const [id, look, commentColor] of [[48, "light", "#6E7781"], [49, "dark", "#8B949E"]] as const) {
+      const request = start(id, "example.rs", rust, undefined, undefined, undefined, undefined, `vscode-2026/${look}`);
+      await request.complete;
+      const offset = rust.indexOf("{comment");
+      const range = syntaxRanges(request.received[0].ranges, 0, rust.length).find(({ from, to }) => from <= offset && to > offset);
+      assert.equal(themeInk(range!.style!), commentColor);
+    }
+
+    const plainTheme = registerHooks({
+      load(url, context, next) {
+        if (!url.endsWith("/noctis-light.json")) return next(url, context);
+        return { shortCircuit: true, format: "json", source: JSON.stringify({
+          fg: "#202020", bg: "#FFFFFF", brackets: [],
+          settings: [{ scope: "comment", settings: { foreground: "#202020" } }],
+        }) };
+      },
+    });
+    try {
+      const plain = start(53, "comment.rs", "// normal foreground", undefined, undefined, undefined, undefined, "noctis/light");
+      await plain.complete;
+      assert.deepEqual([...plain.received[0].ranges], [], "unstyled foreground comments don't need a span");
+    } finally { plainTheme.deregister(); }
+
+    const nesting = "(((((((7))))))))";
+    const brackets = start(43, "example.rs", nesting, undefined, undefined, undefined, undefined, "atom-one/dark");
+    await brackets.complete;
+    const bracketInks = syntaxRanges(brackets.received[0].ranges, 0, nesting.length).map(({ style }) => themeInk(style!));
+    assert.deepEqual(bracketInks.slice(0, 7), ["#FFD700", "#DA70D6", "#179FFF", "#FFD700", "#DA70D6", "#179FFF", "#FFD700"]);
+    assert.equal(bracketInks.at(-1), "#FF1212CC");
+    const noBrackets = start(44, "example.rs", nesting, undefined, undefined, undefined, undefined, "atom-one/dark", true);
+    await noBrackets.complete;
+    assert.deepEqual(syntaxRanges(noBrackets.received[0].ranges, 0, nesting.length).map(({ from, to }) => nesting.slice(from, to)), ["7"]);
+
+    const boundary = "/* 🐱 */" + "(".repeat(7) + "\n".repeat(SYNTAX_BLOCK_LINES) + ")";
+    const bracketPrefix = start(45, "example.rs", boundary, SYNTAX_BLOCK_LINES, 0, 104, undefined, "atom-one/dark");
+    await bracketPrefix.complete;
+    const bracketCheckpoint = bracketPrefix.received[0].checkpoint!;
+    const bracketTail = start(52, "example.rs", boundary.slice(bracketCheckpoint.offset), SYNTAX_BLOCK_LINES + 1, 1, 104,
+      undefined, "atom-one/dark", undefined, bracketCheckpoint);
+    await bracketTail.complete;
+    assert.deepEqual(bracketTail.received.map(({ block }) => block), [1]);
+    const closing = bracketTail.received[0].ranges;
+    assert.deepEqual([...closing.slice(0, 2)], [boundary.length - 1, boundary.length], "delta offsets stay absolute after UTF-16 text");
+    assert.equal(themeInk(closing[2]), "#FFD700", "the checkpoint brackets are still balanced across the delta");
+    const newTheme = start(46, "example.rs", boundary, undefined, 1, 104, undefined, "oxbow/light");
+    await newTheme.complete;
+    const nextBlock = newTheme.received.find(({ block }) => block === 1)!;
+    assert.equal(themeInk(nextBlock.ranges[2]), "#0431FA", "theme switch replays bracket context with the new palette");
+    const hook = registerHooks({
+      resolve(specifier, context, next) {
+        if (specifier.endsWith("/nightowl-dark.json")) throw Error("test: theme asset unavailable");
+        if (specifier === "@shikijs/langs/go") throw Error("test: grammar module unavailable");
+        return next(specifier, context);
+      },
+    });
+    try {
+      await start(47, "example.rs", rust, undefined, undefined, undefined, undefined, "nightowl/dark").complete;
+      assert.ok(failed.has(47), "a missing theme invalidates the worker");
+      const grammar = start(54, "example.go", "func main() {}");
+      await grammar.complete;
+      assert.ok(failed.has(54), "a missing grammar invalidates the worker");
+      assert.deepEqual(grammar.received, []);
+    } finally {
+      hook.deregister();
+    }
+    const skippedLine = "fn f() { // " + "x".repeat(2000) + "\n}";
+    const skipped = start(42, "example.rs", skippedLine, undefined, undefined, undefined, undefined, "atom-one/dark");
+    await skipped.complete;
+    const afterSkip = syntaxRanges(skipped.received[0].ranges, skippedLine.length - 1, skippedLine.length);
+    assert.ok(afterSkip.every(({ style }) => style === undefined || themeInk(style) !== "#FF1212CC"), "a skipped line invalidates bracket pairing");
+    const plainRust = start(41, "example.rs", rust);
+    await plainRust.complete;
+    assert.deepEqual(syntaxRanges(plainRust.received[0].ranges, 0, rust.length).find(({ from }) => from === rust.indexOf("DiffOptions")), {
+      from: rust.indexOf("DiffOptions"), to: rust.indexOf("DiffOptions") + "DiffOptions".length, role: "type",
+    });
+    const prefix = start(5, "example.ts", document, SYNTAX_BLOCK_LINES, 0, 100);
+    await prefix.complete;
+    assert.equal(prefix.received.length, 1);
+    const expanded = start(6, "example.ts", document, SYNTAX_BLOCK_LINES + 1, 1);
+    await expanded.complete;
+    assert.deepEqual(expanded.received.map(({ ranges }) => [...ranges]), [
+      [first.length + 1, first.length + 1 + lastLine.length, comment],
+    ]);
+    const beforeResume = turns;
+    const resumed = start(10, "example.ts", document, SYNTAX_BLOCK_LINES + 1, 1, 100);
+    await resumed.complete;
+    const checkpoint = prefix.received[0].checkpoint!;
+    assert.deepEqual(checkpoint, { block: 1, offset: first.length + 1 });
+    const tail = start(50, "example.ts", document.slice(checkpoint.offset), SYNTAX_BLOCK_LINES + 1, 1, 100,
+      undefined, undefined, undefined, checkpoint);
+    await tail.complete;
+    assert.deepEqual(tail.received.map(({ ranges }) => ranges), resumed.received.map(({ ranges }) => ranges));
+    assert.deepEqual(tail.received.map(({ block }) => block), [1]);
+    assert.deepEqual(resumed.received.map(({ block, ranges }) => [block, [...ranges]]), [
+      [1, [first.length + 1, first.length + 1 + lastLine.length, comment]],
+    ]);
+    assert.equal(turns, beforeResume);
+    const changed = start(11, "example.ts", first + '\nnew comment\n', SYNTAX_BLOCK_LINES + 1, 1, 101, { id: 100, through: 1 });
+    await changed.complete;
+    assert.deepEqual([...changed.received[0].ranges], [first.length + 1, first.length + 12, comment]);
+    assert.equal(turns, beforeResume);
+    const outside = start(12, "example.ts", first.replace("/*", "//") + '\nconst n = 1;\n', SYNTAX_BLOCK_LINES + 1, 1, 102, { id: 101, through: 0 });
+    await outside.complete;
+    assert.equal(outside.received.at(-1)?.ranges[2], syntaxRoles.indexOf("kw"));
+    assert.ok(turns > beforeResume);
+    const beforeIdle = turns;
+    assert.equal(idleTasks.size, 1);
+    idleTasks.get(idleId)!();
+    const expired = start(51, "example.ts", document.slice(checkpoint.offset), SYNTAX_BLOCK_LINES + 1, 1, 100,
+      undefined, undefined, undefined, checkpoint);
+    await expired.complete;
+    assert.equal(restarted.has(51), true);
+    assert.deepEqual(expired.received, []);
+
+    const afterIdle = start(18, "example.ts", document, SYNTAX_BLOCK_LINES + 1, 1, 100);
+    await afterIdle.complete;
+    assert.deepEqual(afterIdle.received.map(({ ranges }) => [...ranges]), [[first.length + 1, first.length + 1 + lastLine.length, comment]]);
+    assert.equal(turns, beforeIdle + 1);
+    const plainBlock = start(11, "example.ts", " ".repeat(2000));
+    await plainBlock.complete;
+    assert.deepEqual([...plainBlock.received[0].ranges], []);
+    for (const [id, path] of [[12, "empty.ts"], [13, "unknown.data"]] as const) {
+      const empty = start(id, path, "");
+      await empty.complete;
+      assert.deepEqual(empty.received, []);
+    }
+
+    // Rust is already loaded by the replacement request above.
+    for (const [id, word] of [[30, "10"], [31, "30"]] as const) {
+      const sample = [...previewAbove, previewChange.before + word + previewChange.after, ...previewBelow];
+      const file = start(id, "config.rs", sample.join("\n") + "\n");
+      await file.complete;
+      let offset = 0;
+      assert.deepEqual(sample.map((text) => {
+        const ranges = syntaxRanges(file.received[0].ranges, offset, offset + text.length);
+        offset += text.length + 1;
+        return ranges;
+      }), diffPreviewRanges);
+    }
+  } finally {
+    Reflect.deleteProperty(global, "self");
+  }
+});
+
+test("the theme dictionary fits in the worker's signed color table", () => {
+  assert.ok(diffSyntaxColors.length < 2047);
+});
+
+test("the worker client stays warm while idle and recovers after a timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const workers: FakeWorker[] = [];
+  class FakeWorker {
+    onmessage: ((event: { data: SyntaxMessage }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    sent: SyntaxRequest[] = [];
+    ink?: readonly string[];
+    stopped = false;
+    constructor() { workers.push(this); }
+    postMessage(data: SyntaxWorkerInput) {
+      if ("ink" in data) this.ink = data.ink;
+      else {
+        assert.equal(this.ink, diffSyntaxColors);
+        this.sent.push(data);
+      }
+    }
+    terminate() { this.stopped = true; }
+  }
+  t.after(() => { Reflect.deleteProperty(globalThis, "Worker"); });
+  Object.assign(globalThis, { Worker: FakeWorker });
+  const syntax = createSyntaxWorker(50);
+  const blocks: number[] = [];
+  const read = (signal: AbortSignal, budgetMs?: number) =>
+    syntax.read("example.ts", "let a = 1", (block) => { blocks.push(block.id); }, { signal, budgetMs });
+  const noSignal = new AbortController().signal;
+  assert.equal(await syntax.read("LICENSE", "text", () => {}, { signal: noSignal }), false);
+  assert.equal(await syntax.read("example.ts", "", () => {}, { signal: noSignal }), false);
+  assert.equal(workers.length, 0);
+
+  const cancelled = new AbortController();
+  const nearDeadline = read(cancelled.signal);
+  const firstWorker = workers[0];
+  t.mock.timers.tick(49);
+  cancelled.abort();
+  t.mock.timers.tick(2);
+  assert.equal(firstWorker.stopped, false, "cancellation gets its own watchdog window");
+  firstWorker.onmessage!({ data: { id: firstWorker.sent.at(-1)!.id, done: true } });
+  assert.equal(await nearDeadline, false);
+  const generations: number[] = [];
+  const text = "a".repeat(1024);
+  const initial = syntax.read("example.ts", text, () => {}, { signal: noSignal, resume: 42 });
+  const first = firstWorker.sent.at(-1)!;
+  const checkpoint = { block: 1, offset: 1024 };
+  firstWorker.onmessage!({ data: { id: first.id, block: 0, ranges: new Uint32Array(), checkpoint } });
+  firstWorker.onmessage!({ data: { id: first.id, done: true } });
+  assert.equal(await initial, true);
+  const resumed = syntax.read("example.ts", text + "tail beyond the window", () => {}, {
+    signal: noSignal, resume: 42, fromBlock: 1, endOffset: text.length + 4,
+    onGeneration: (generation) => { generations.push(generation); },
+  });
+  const delta = firstWorker.sent.at(-1)!;
+  assert.ok("text" in delta);
+  assert.equal(delta.text, "tail");
+  assert.deepEqual(delta.checkpoint, checkpoint);
+  firstWorker.onmessage!({ data: { id: delta.id, restart: true } });
+  const full = firstWorker.sent.at(-1)!;
+  assert.ok("text" in full);
+  assert.equal(full.text, text + "tail");
+  assert.equal(full.checkpoint, undefined);
+  assert.equal(generations.length, 2);
+  assert.ok(generations[1] > generations[0]);
+  firstWorker.onmessage!({ data: { id: full.id, done: true } });
+  assert.equal(await resumed, true);
+
+  firstWorker.sent.length = 0;
+
+  const old = new AbortController();
+  const obsolete = read(old.signal);
+  const worker = workers[0];
+  const queued = worker.onmessage!;
+  const soft = read(noSignal, 5);
+  assert.equal(worker.sent.length, 1);
+  old.abort();
+  assert.equal(await obsolete, false);
+  assert.equal(worker.sent.length, 2);
+  queued({ data: { id: worker.sent[0].id, block: 0, ranges: Uint32Array.of(0, 3, 0) } });
+  assert.deepEqual(blocks, []);
+  worker.onmessage!({ data: { id: worker.sent[1].id, done: true } });
+  t.mock.timers.tick(5);
+  assert.equal(await soft, false);
+  worker.onmessage!({ data: { id: worker.sent.at(-1)!.id, done: true } });
+  t.mock.timers.tick(60_000);
+  assert.equal(worker.stopped, false);
+
+  const slow = read(noSignal);
+  assert.equal(workers.length, 1);
+  t.mock.timers.tick(50);
+  assert.equal(await slow, false);
+  assert.equal(worker.stopped, true);
+
+  const other = read(noSignal);
+  const next = workers[1];
+  const id = next.sent[0].id;
+  t.mock.timers.tick(40);
+  next.onmessage!({ data: { id, block: 0, ranges: new Uint32Array() } });
+  t.mock.timers.tick(40);
+  assert.equal(next.stopped, false);
+  next.onmessage!({ data: { id, block: 1, ranges: Uint32Array.of(0, 3, 0) } });
+  next.onmessage!({ data: { id, done: true } });
+  assert.equal(await other, true);
+  assert.deepEqual(blocks, [id, id]);
+  t.mock.timers.tick(60_000);
+  assert.equal(next.stopped, false);
+  const warm = read(noSignal);
+  assert.equal(workers.length, 2);
+  next.onmessage!({ data: { id: next.sent.at(-1)!.id, done: true } });
+  assert.equal(await warm, true);
+
+  const hung = read(noSignal, 5);
+  const queuedAfterDeadline = read(noSignal);
+  const sentBeforeTimeout = next.sent.length;
+  t.mock.timers.tick(5);
+  assert.equal(await hung, false);
+  assert.equal(next.stopped, false);
+  assert.equal(next.sent.length, sentBeforeTimeout + 1);
+  t.mock.timers.tick(50);
+  assert.equal(next.stopped, true);
+  const restarted = workers[2];
+  restarted.onmessage!({ data: { id: restarted.sent[0].id, done: true } });
+  assert.equal(await queuedAfterDeadline, true);
+
+  const broken = read(noSignal);
+  restarted.onerror!();
+  assert.equal(await broken, false);
+  assert.equal(restarted.stopped, true);
+  const recovered = read(noSignal);
+  const healthy = workers[3];
+  healthy.onmessage!({ data: { id: healthy.sent[0].id, done: true } });
+  assert.equal(await recovered, true);
+
+  const languages = ["a.rs", "a.css", "a.sh", "a.py", "a.go", "a.c", "a.java", "a.rb"];
+  for (const path of languages) {
+    const request = syntax.read(path, "value", () => {}, { signal: noSignal });
+    const current = workers.at(-1)!;
+    current.onmessage!({ data: { id: current.sent.at(-1)!.id, done: true } });
+    assert.equal(await request, true);
+  }
+  assert.equal(healthy.stopped, true);
+  assert.equal(workers.length, 5);
+
+  const themedRead = (theme: string) => syntax.read("example.ts", "value", () => {}, { signal: noSignal, theme });
+  const firstThemeWorker = workers.at(-1)!;
+  for (const theme of ["github/light", "github/dark", "atom-one/light", "atom-one/dark", "estuary/light"]) {
+    const request = themedRead(theme);
+    const current = workers.at(-1)!;
+    current.onmessage!({ data: { id: current.sent.at(-1)!.id, done: true } });
+    assert.equal(await request, true);
+  }
+  assert.equal(firstThemeWorker.stopped, false);
+  const overflow = themedRead("dracula/dark");
+  assert.equal(firstThemeWorker.stopped, false, "unknown themes don't load a theme into Shiki");
+  firstThemeWorker.onmessage!({ data: { id: firstThemeWorker.sent.at(-1)!.id, done: true } });
+  assert.equal(await overflow, true);
+  const fifth = themedRead("material/dark");
+  assert.equal(firstThemeWorker.stopped, true, "the fifth imported theme starts a fresh worker");
+  const themeWorker = workers.at(-1)!;
+  themeWorker.onmessage!({ data: { id: themeWorker.sent.at(-1)!.id, failed: true } });
+  assert.equal(await fifth, false);
+  assert.equal(themeWorker.stopped, true, "a failed dynamic import must not poison the next job");
+  const retried = themedRead("material/dark");
+  const retryWorker = workers.at(-1)!;
+  retryWorker.onmessage!({ data: { id: retryWorker.sent.at(-1)!.id, done: true } });
+  assert.equal(await retried, true);
+});

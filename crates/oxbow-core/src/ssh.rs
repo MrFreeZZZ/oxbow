@@ -332,7 +332,38 @@ pub fn interactive(command: GitCommand) -> GitCommand {
         .env("GIT_ASKPASS", askpass.clone())
         .env("SSH_ASKPASS", askpass)
         .env("SSH_ASKPASS_REQUIRE", "force")
-        .env("DISPLAY", std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into()))
+}
+
+/// Git tries its credential helpers, GIT_ASKPASS and core.askPass before SSH_ASKPASS.
+/// For Clone supply only that last fallback, and leave the command's quiet limit alone.
+pub(crate) fn clone_askpass(command: GitCommand) -> GitCommand {
+    if std::env::var_os("SSH_ASKPASS").is_some()
+        || cfg!(target_os = "linux")
+            && ((std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none())
+                || ["zenity", "kdialog"]
+                    .iter()
+                    .all(|name| crate::config::find_on_path(name).is_none()))
+    {
+        return command;
+    }
+    let Some(askpass) = askpass() else {
+        return command;
+    };
+    let mut command = command.env("SSH_ASKPASS", askpass.display().to_string());
+    if std::env::var_os("SSH_ASKPASS_REQUIRE").is_none() {
+        command = command.env("SSH_ASKPASS_REQUIRE", "force");
+    }
+    command
+}
+
+/// A URL probe or scheduled fetch has nobody waiting to answer a prompt.
+pub(crate) fn noninteractive(command: GitCommand) -> GitCommand {
+    command
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GCM_INTERACTIVE", "false")
 }
 
 /// The public half of `key`, to paste into the server's settings.
@@ -382,6 +413,20 @@ exit 1
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_ssh_does_not_set_display() {
+        let command = interactive(GitCommand::new(["fetch"]));
+        if !cfg!(windows) {
+            assert!(
+                command
+                    .env
+                    .iter()
+                    .any(|(key, value)| key == "SSH_ASKPASS_REQUIRE" && value == "force")
+            );
+        }
+        assert!(command.env.iter().all(|(key, _)| key != "DISPLAY"));
+    }
 
     #[test]
     fn ssh_addresses_are_read_in_both_forms() {

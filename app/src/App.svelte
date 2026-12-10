@@ -1,12 +1,12 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { settings, type RepoNotice } from "./lib/api";
-  import { resizeSplitter } from "./lib/resizeSplitter";
   import { WORKTREE_ID, type Gone, type History, type HistoryRow, type ReadPart, type RecentRepo, type ReflogEntry, type RepoSummary } from "./lib/types";
   import { RepoSession } from "./lib/repoSession.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
+  import CollapseFilesButton from "./lib/CollapseFilesButton.svelte";
   import { shouldCloseHistoryFiles, type HistoryFilesViewport } from "./lib/historyFiles";
   import GraphLegend from "./lib/GraphLegend.svelte";
   import { GRAPH_FIRST_LANE_X, focusedView } from "./lib/graph";
@@ -35,7 +35,7 @@
   import { fetchRequest as fetchRequestInRepo, pullRequest as pullRequestInRepo, pushRequest as pushRequestInRepo, syncBlock, unshallowRequest as unshallowRequestInRepo, type RemoteContext, type SyncFix } from "./lib/remote";
   import SyncButtons from "./lib/SyncButtons.svelte";
   import Welcome from "./lib/Welcome.svelte";
-  import { detailsChrome, noteDetailsChromeEdit } from "./lib/detailsChrome.svelte";
+  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome } from "./lib/detailsChrome.svelte";
   import { DETAILS_PANEL_MIN } from "./lib/detailsChrome";
   import { useRepoScope } from "./lib/repoScope";
   import { repoTabDigit } from "./lib/repoTabNumbers";
@@ -124,7 +124,7 @@
   import { keyFocus, stepperOf } from "./lib/tabs";
   import { Lazy } from "./lib/lazyScreen.svelte";
   import TrustSheet from "./lib/TrustSheet.svelte";
-  import { commitMenu as commitMenuOfInRepo } from "./lib/commitMenu";
+  import { browseCommitLabel, commitMenu as commitMenuOfInRepo } from "./lib/commitMenu";
   import { splitRequest as splitRequestInRepo } from "./lib/stack";
   import RestrictedBadge from "./lib/RestrictedBadge.svelte";
   import WindowTitle from "./lib/WindowTitle.svelte";
@@ -200,6 +200,10 @@
   const loader = session.loader;
   const repo = $derived(session.repo);
   const history = $derived(loader.history);
+  $effect(() => {
+    const targets = history?.fetchTargets;
+    if (targets) untrack(() => activity.reconcileFetchPauses(targets));
+  });
   let worktreeCounts = $state.raw<{ reading: number; counts: WorktreeCounts } | null>(null);
   const showEditorButton = $derived(prefs.get("oxbow.windows.showOpenInEditor"));
   const editorButtonOff = $derived(folderEditorName === null && !prefs.get("oxbow.openIn.editor"));
@@ -262,7 +266,7 @@
       case "fetch-event": activity.onFetch(event.payload); break;
       case "clone-line": scope.clone.line?.(event.payload); break;
       case "outside-change":
-        for (const refresh of scope.filesChanged) refresh();
+        if (!event.payload.refsOnly) for (const refresh of scope.filesChanged) refresh();
         void loader.outsideChanged(event.payload);
         break;
       case "repo-touched": void refresh(); break;
@@ -388,6 +392,7 @@
   /** The details panel can take any width that leaves the graph 360 px. */
   const GRAPH_MIN = 360;
   const PANEL_MIN = DETAILS_PANEL_MIN;
+  const panelMaxWidth = `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`;
   const SIDEBAR = 280;
   const SETTINGS_ICON =
     "M12.78 6.52L14.44 6.56L14.44 9.44L12.78 9.48L12.42 10.33L13.57 11.54L11.54 13.57L10.33 12.42L9.48 12.78L9.44 14.44L6.56 14.44L6.52 12.78L5.67 12.42L4.46 13.57L2.43 11.54L3.58 10.33L3.22 9.48L1.56 9.44L1.56 6.56L3.22 6.52L3.58 5.67L2.43 4.46L4.46 2.43L5.67 3.58L6.52 3.22L6.56 1.56L9.44 1.56L9.48 3.22L10.33 3.58L11.54 2.43L13.57 4.46L12.42 5.67zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4";
@@ -1367,7 +1372,7 @@
     if (h.stashes.length) add("goToStash", () => openObjects("stashes"));
     // The commit picked in History, or the one HEAD is on.
     const browseRow = selectedRow && !selectedRow.worktree ? selectedRow : headRow;
-    if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseRow.labels.find((l) => l.kind === "local" || l.kind === "tag")?.name ?? null));
+    if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseCommitLabel(browseRow)));
     if (h.worktrees.length > 1) add("openWorktree", () => openObjects("worktrees"));
     if (h.submodules.length) add("openSubmodule", () => openObjects("submodules"));
     add("find", () => findInHistory());
@@ -1840,9 +1845,9 @@
         return;
       }
     }
-    // Commits made outside the app since the last reload belong in the sheet.
+    // Read the latest remote context. Pull and Push also need a fresh working copy for their sheets.
     const opened = repo;
-    await (kind === "fetch" ? refresh() : loader.refreshForSync());
+    await (kind === "fetch" ? refreshQuietly() : loader.refreshForSync());
     if (queuedId !== undefined && !activity.queuedReady(queuedId)) return;
     if (!opened || repo !== opened || !remoteCtx) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
@@ -1907,14 +1912,14 @@
   }
 
   /** Fetch in the background; one someone asked for says how it went. */
-  async function backgroundFetch(auto: boolean) {
-    const target = auto ? null : fetchTarget();
+  async function backgroundFetch(auto: boolean, only?: string, expectedTarget?: string) {
+    const target = auto ? null : only ? { remote: only, label: only } : fetchTarget();
     if (!auto && !target) return;
     const opened = repo;
-    const result = await activity.fetch(target?.remote ?? null, auto);
+    const result = await activity.fetch(target?.remote ?? null, auto, expectedTarget);
     if (typeof result !== "boolean") return result.retryAfterMs;
     if (!result || repo !== opened) return;
-    await api.refreshRemoteTags().catch(() => false);
+    await api.refreshRemoteTags(auto).catch(() => false);
     if (repo !== opened) return;
     await refreshQuietly();
     if (target && repo === opened) confirm.say(activity.recent[0]?.sub === "Nothing new" ? `Fetched ${target.label}. Nothing new.` : `Fetched ${target.label}.`, "done");
@@ -1923,9 +1928,11 @@
   /** Fix… of a failed fetch in Activity: the sheet with the way out, e.g. Add Key to Agent. */
   async function fixFetch(item: ActivityItem) {
     activity.open = false;
-    const target = fetchTarget();
+    const remote = item.pausedRemote;
+    const target = remote ? { remote, label: remote } : fetchTarget();
     if (!remoteCtx || !item.failure || !target) return;
-    const ok = await confirm.show(fetchRequest(remoteCtx), item.failure, item.lines);
+    const ctx = remote ? { ...remoteCtx, remote, remotes: [remote] } : remoteCtx;
+    const ok = await confirm.show(fetchRequest(ctx), item.failure, item.lines);
     const ran = confirm.ran;
     await refresh();
     if (!ok) return;
@@ -1941,7 +1948,7 @@
   /** Ask the remote which tags it has, so the ones it lacks show as local; quiet when offline. */
   async function checkRemoteTags() {
     if (!history?.remotes.length) return;
-    if (await api.refreshRemoteTags().catch(() => false)) await refreshQuietly();
+    if (await api.refreshRemoteTags().catch(() => true)) await refreshQuietly();
   }
 
   // Background fetch, from Settings › Git › Fetch: keeps ahead/behind counts current. It skips a
@@ -2193,14 +2200,8 @@
   function startResize(event: PointerEvent) {
     // From the width it shows, which a narrow window may have cut down from the one saved.
     const startWidth = shownPanelWidth;
-    resizeSplitter(event, (delta) => {
-      // Saved without the hidden sidebar's room, so the graph keeps its width when the sidebar comes back.
-      const width = Math.max(Math.min(Math.max(startWidth - delta, PANEL_MIN), panelMax) - panelBonus, PANEL_MIN);
-      noteDetailsChromeEdit();
-      detailsChrome.panelWidth = width;
-    }, () => {
-      if (detailsChrome.panelWidth !== null) api.setSetting(settings.detailsWidth, Math.round(detailsChrome.panelWidth)).catch(() => {});
-    });
+    // Saved without the hidden sidebar's room, so the graph keeps its width when the sidebar comes back.
+    resizeDetailsChrome(event, (delta) => Math.max(Math.min(Math.max(startWidth - delta, PANEL_MIN), panelMax) - panelBonus, PANEL_MIN));
   }
 
   $effect(() => {
@@ -2519,7 +2520,7 @@
               bind:why
               onSync={(kind) => sync(kind)}
               onFixFetch={fixFetch}
-              onRetryFetch={() => backgroundFetch(false)}
+              onRetryFetch={(item) => backgroundFetch(false, item.pausedRemote, item.pausedTarget)}
               onReload={reload}
               onFix={fixSync}
             />
@@ -2667,6 +2668,9 @@
             copy={copyText}
             onPath={(path) => browsing && (browsing = { ...browsing, path })}
             {version}
+            panelWidth={shownPanelWidth}
+            {panelMaxWidth}
+            onGrip={startResize}
           />
         {/key}
       {:else if view === "compare"}
@@ -2777,10 +2781,7 @@
                 <div class="graph-tools">
                   {#if !found?.only}<GraphLegend {history} shown={graphHistory!} onShow={jump} />{/if}
                   {#if showInlineFiles}
-                    <button class="bar-button" aria-label="Collapse All File Lists" title="Collapse All File Lists"
-                      disabled={!list?.hasOpenFiles()} onclick={() => openFiles.clear()}>
-                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3" /></svg>
-                    </button>
+                    <CollapseFilesButton label="Collapse All File Lists" disabled={!list?.hasOpenFiles()} onclick={() => openFiles.clear()} />
                     <FileListMode />
                   {/if}
                 </div>
@@ -2825,7 +2826,7 @@
         {#if !detailsChrome.detailsHidden || showInlineFiles}
         <aside class="panel" class:details-hidden={detailsChrome.detailsHidden}
           style:width={expanded ? null : `${shownPanelWidth}px`}
-          style:max-width={expanded ? null : `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`}
+          style:max-width={expanded ? null : panelMaxWidth}
           aria-label="Commit details">
           {#if !expanded}
             <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
@@ -3218,6 +3219,7 @@
      the search give way, rather than anything covering a button. */
   header {
     position: relative;
+    background: var(--surface-main);
     height: 56px;
     display: flex;
     align-items: center;
@@ -3399,6 +3401,7 @@
   }
   /* The graph, the details and the status line have no frames of their own: hairlines part them. */
   .history {
+    --changes-action-bg: transparent;
     flex-grow: 1;
     min-width: 0;
     border-top: 1px solid var(--sep);
@@ -3553,28 +3556,6 @@
     align-items: center;
     flex-shrink: 0;
     gap: 2px;
-  }
-  .bar-button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-s);
-    color: var(--text2);
-  }
-  .bar-button:hover:not(:disabled) {
-    background: var(--field);
-    color: var(--text);
-  }
-  .bar-button:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-  .bar-button .icon {
-    width: 15px;
-    height: 15px;
   }
   .bar-button .pane-fill {
     fill: currentColor;

@@ -12,25 +12,60 @@ use oxbow_core::{
 use serde::Serialize;
 use tauri::State;
 
-use crate::session::{IndexChanges, RepoRequest, Session, at, current, current_full, read};
+use crate::session::{RepoRequest, Session, WorkingChanges, at, current, current_full, read};
 use crate::{CommandResult, open_in};
 
 /// Bytes of one side of a picture read at most to preview it.
 const MAX_PREVIEW_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The bytes of one side of a file diff, to show an image.
+fn read_preview(repo: &oxbow_core::Repo, source: &Source, max_bytes: Option<u64>) -> oxbow_core::Result<Vec<u8>> {
+    repo.read_source_within(source, max_bytes.unwrap_or(MAX_PREVIEW_BYTES).min(MAX_PREVIEW_BYTES))
+}
+
+/// The bytes of one side of a file diff, for an image or a bounded code preview.
 #[tauri::command]
 pub(crate) async fn source_bytes(
     window: RepoRequest,
     session: State<'_, Session>,
     source: Source,
+    max_bytes: Option<u64>,
 ) -> CommandResult<tauri::ipc::Response> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Read a file", move || {
-        repo.read_source_within(&source, MAX_PREVIEW_BYTES)
+        read_preview(&repo, &source, max_bytes)
     })
     .await
     .map(tauri::ipc::Response::new)
+}
+
+#[cfg(test)]
+#[test]
+fn source_preview_honors_both_the_requested_limit_and_the_backend_limit() {
+    let fixture = oxbow_core::cli::private_temp_folder("oxbow-preview-limit-").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("init")
+            .current_dir(fixture.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let repo = oxbow_core::Repo::open(fixture.path()).unwrap();
+    let file = std::fs::File::create(fixture.path().join("preview")).unwrap();
+    let source = Source::Worktree { path: "preview".into() };
+    file.set_len(MAX_PREVIEW_BYTES + 1).unwrap();
+    for max in [None, Some(u64::MAX)] {
+        assert!(
+            read_preview(&repo, &source, max)
+                .unwrap_err()
+                .to_string()
+                .contains("big to preview")
+        );
+    }
+    file.set_len(16).unwrap();
+    assert!(read_preview(&repo, &source, Some(15)).is_err());
+    assert_eq!(read_preview(&repo, &source, Some(16)).unwrap(), vec![0; 16]);
 }
 
 /// Lines of one side of a file diff and how many it has, for the unchanged lines between hunks.
@@ -125,7 +160,7 @@ pub(crate) async fn working_tree(window: RepoRequest, session: State<'_, Session
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkingSnapshot {
     snapshot: u64,
-    changes: WorkingTree,
+    changes: Arc<WorkingTree>,
     changes_stamp: String,
 }
 
@@ -140,21 +175,22 @@ pub(crate) async fn working_snapshot(
     let cancel = session.lane(&window, Some("changes-snapshot".to_owned()));
     let (changes, stamp, head) = read(&window, at(&repo), "Read the changes after staging", move || {
         oxbow_core::cli::stoppable(&cancel, || {
-            let changes = repo.working_files()?;
+            let changes = repo.working_files_passive()?;
             let stamp = repo.working_changes_stamp(&changes);
             Ok((changes, stamp, repo.head()?.commit))
         })
     })
     .await?;
+    let changes = Arc::new(changes);
+    let kept = WorkingChanges {
+        snapshot,
+        changes: changes.clone(),
+        stamp: stamp.clone(),
+        head,
+        summary: changes.as_ref().into(),
+    };
     session
-        .slot(&window, |slot| {
-            slot.keep_index_changes(IndexChanges {
-                snapshot,
-                changes: Arc::new(changes.clone()),
-                stamp: stamp.clone(),
-                head,
-            })
-        })
+        .slot(&window, |slot| slot.keep_index_changes(kept))
         .filter(|kept| *kept)
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
     Ok(WorkingSnapshot {
@@ -173,14 +209,14 @@ pub(crate) async fn working_counts(
     session: State<'_, Session>,
     snapshot: u64,
     lane: Option<String>,
-) -> CommandResult<Option<WorkingTree>> {
+) -> CommandResult<Option<Arc<WorkingTree>>> {
     let repo = current(&session, &window)?;
     let kept = |slot: &mut crate::session::Slot| slot.working_snapshot(snapshot);
     let Some(tree) = session.slot(&window, kept).flatten() else {
         return Ok(None);
     };
     if tree.counted {
-        return Ok(Some((*tree).clone()));
+        return Ok(Some(tree));
     }
     let cancel = session.lane(&window, lane);
     let counted = read(&window, at(&repo), "Count the changed lines", move || {
@@ -192,17 +228,9 @@ pub(crate) async fn working_counts(
     // Kept for the diffs of the same reading, and for the next reload while nothing changes.
     let counted = Arc::new(counted);
     session
-        .slot(&window, |slot| {
-            if let Some(index) = slot.index_changes.as_mut().filter(|index| index.snapshot == snapshot) {
-                index.changes = counted.clone();
-            }
-            if slot.changes.as_ref().is_some_and(|(number, _)| *number == snapshot) {
-                slot.changes = Some((snapshot, counted.clone()));
-                slot.history.keep_counts(&counted);
-            }
-        })
+        .slot(&window, |slot| slot.keep_working_counts(snapshot, &counted))
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
-    Ok(Some((*counted).clone()))
+    Ok(Some(counted))
 }
 
 #[tauri::command]
@@ -297,7 +325,7 @@ pub(crate) async fn working_diff_page(
         let tree = match tree {
             Some(tree) => tree,
             None if snapshot.is_some() => return Err(oxbow_core::Error::Cancelled),
-            None => Arc::new(repo.working_files()?),
+            None => Arc::new(repo.working_files_passive()?),
         };
         repo.working_diff_page(&tree, &paths, side, whole_file, from, budget, &cancel)
     })
@@ -324,7 +352,7 @@ pub(crate) async fn changelists(
         let tree = match tree {
             Some(tree) => tree,
             None if snapshot.is_some() => return Err(oxbow_core::Error::Cancelled),
-            None => Arc::new(repo.working_files()?),
+            None => Arc::new(repo.working_files_passive()?),
         };
         repo.changelists(&tree)
     })

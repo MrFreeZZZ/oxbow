@@ -3,6 +3,7 @@
 // different lines), the whole result as text with git's markers around the conflicts still open,
 // and what kind of conflict a file has.
 
+import type { Text } from "@codemirror/state";
 import type { Chunk, ConflictFile, ConflictSide, Pick, Resolution } from "./types";
 
 /** Left is the side brought in, right the user's own work, as on the screen. */
@@ -232,14 +233,20 @@ export function markerRoles(text: string): Role[] {
 
 type Scan = { lines: string[]; roles: Role[]; starts: number[] };
 
-/** The last texts scanned: a long file's text is asked about several times for each key typed,
- *  and by the file list, so each is read once. */
+/** The current large result is queried by several parts of the screen on each edit. */
 const scans: { text: string; found: Scan }[] = [];
+const LARGE_SCAN = 256 * 1024;
+
+export function clearConflictScans() {
+  scans.length = 0;
+}
 
 function scanned(text: string): Scan {
   const hit = scans.find((s) => s.text === text);
   if (hit) return hit.found;
   const found = scan(text);
+  if (text.length > LARGE_SCAN) clearConflictScans();
+  else if (scans[0]?.text.length > LARGE_SCAN) return found;
   scans.unshift({ text, found });
   if (scans.length > 4) scans.pop();
   return found;
@@ -300,6 +307,28 @@ export function resultOf(file: ConflictFile, decisions: Decision[], text: { text
 const MARKS = [OPEN, BASE, MIDDLE, CLOSE] as const;
 /** Which of git's markers a line looks like, if any. */
 export const markOf = (line: string) => MARKS.find((m) => marker(line, m)) ?? null;
+
+/** Keep marker offsets and mask only the prefix the worker requests. */
+export function maskConflictMarkers(doc: Text): (end: number) => string {
+  const { roles, starts } = scanned(doc.toString());
+  if (!starts.length) return (end) => doc.sliceString(0, end);
+  const markers: { from: number; to: number }[] = [];
+  for (let i = starts[0]; i < roles.length; i++) {
+    if (roles[i] !== "marker") continue;
+    const { from, to } = doc.line(i + 1);
+    markers.push({ from, to });
+  }
+  return (end) => {
+    const parts: string[] = [];
+    let at = 0;
+    for (const { from, to } of markers) {
+      if (from >= end) break;
+      parts.push(doc.sliceString(at, from), " ".repeat(Math.min(end, to) - from));
+      at = Math.min(end, to);
+    }
+    return parts.length ? parts.join("") + doc.sliceString(at, end) : doc.sliceString(0, end);
+  };
+}
 
 /** Lines that look like git's markers but are not part of a whole conflict, such as what is
  *  left of a block when one of its markers was deleted: more of them than the file's own

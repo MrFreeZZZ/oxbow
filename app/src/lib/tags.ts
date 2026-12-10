@@ -5,7 +5,7 @@ import type { RepoScope } from "./repoScope";
 
 import type { Part, Request } from "./confirm.svelte";
 import type { BranchContext } from "./branches";
-import type { Action, HistoryRow } from "./types";
+import type { Action, History, HistoryRow } from "./types";
 import { shortId } from "./format";
 import { remoteTrouble } from "./remote";
 
@@ -22,6 +22,43 @@ const tagNames = (ctx: BranchContext) => ctx.history.refs.filter((r) => r.kind =
 
 /** Tags the default remote doesn't have yet. */
 export const isLocalTag = (ctx: BranchContext, name: string) => ctx.history.localTags.includes(name);
+
+export function useRemoteTagRequest(scope: RepoScope, history: History, name: string): Request | null {
+  const comparison = history.tagComparison;
+  const difference = comparison?.differences.find((tag) => tag.name === name);
+  if (!comparison?.target || comparison.stale || !difference) return null;
+  const { remote, target } = comparison;
+  return {
+    title: "Use remote tag",
+    body: ["Replace ", { code: name }, " with the tag from ", { code: remote }, "?"],
+    icon: "tag",
+    button: "Use Remote Tag",
+    always: true,
+    note: "You can undo this in Operation Log.",
+    list: [
+      { name: "Local tag", words: true, meta: difference.localId, code: true },
+      { name: "Remote tag", words: true, meta: difference.remoteId, code: true },
+    ],
+    done: `Updated ${name} from ${remote}.`,
+    action: {
+      kind: "useRemoteTag", name, remote, target, localId: difference.localId, remoteId: difference.remoteId,
+      temporary: crypto.randomUUID(),
+    },
+    replan: async () => {
+      await scope.api.refreshRemoteTags();
+      const fresh = await scope.api.history(1);
+      const request = useRemoteTagRequest(scope, fresh, name);
+      return request ? { ...request, title: "Review updated tag comparison" } : {
+        title: "The tag comparison changed",
+        body: [`There is no confirmed difference to replace for ${name}.`],
+        icon: "tag",
+        button: "Use Remote Tag",
+        always: true,
+        invalid: "A confirmed difference is required.",
+      };
+    },
+  };
+}
 
 function nameProblem(ctx: BranchContext, name: string): string | null {
   if (!name) return "Type a name for the tag.";

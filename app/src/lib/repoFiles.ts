@@ -113,6 +113,7 @@ export function isComment(kind: RepoFileKind, line: string): boolean {
 /** A line cut where problems start and end; an error's underline wins over a warning's. */
 export function paintLine(kind: RepoFileKind, line: string, problems: FileProblem[]): Piece[] {
   const comment = isComment(kind, line);
+  if (!problems.length) return line.length ? [{ text: line, level: null, comment }] : [];
   const cuts = new Set([0, line.length]);
   const marks = problems.filter((p) => p.to > p.from).map((p) => ({ from: Math.min(p.from, line.length), to: Math.min(p.to, line.length), level: p.level }));
   for (const m of marks) cuts.add(m.from).add(m.to);

@@ -25,6 +25,7 @@ pub(crate) const UNDO_SNAPSHOT: &str = "snapshot for Undo";
 
 /// A `.gitignore` bigger than this isn't added to: it is read whole and written back.
 pub(crate) const MAX_GITIGNORE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const COMMIT_IDENTITY_CONFIG: &str = "user.useConfigOnly=true";
 
 impl Repo {
     /// Run `action`. Returns what the last command printed.
@@ -83,13 +84,13 @@ impl Repo {
             self.plan(action)?;
         }
         if let Action::Resolve { path, stages, .. } = action {
-            let file = self.conflict_file(path)?;
-            if stages.as_ref().is_some_and(|expected| expected != &file.stages) {
-                return Err(Error::Git(format!("{path} changed since it was shown; open it again")));
-            }
+            self.verify_conflict(path, stages.as_deref())?;
         }
         if matches!(action, Action::Commit { empty: true, .. }) {
             self.check_empty_commit_state(&self.plan(action)?.commands[0])?;
+        }
+        if let Action::Commit { amend, .. } = action {
+            self.check_commit_identity(*amend, cancel)?;
         }
         // A commit the secrets check stops never starts: nothing runs, nothing to undo.
         if let Action::Commit {
@@ -118,6 +119,16 @@ impl Repo {
         // Then the checks before commit; one that fails stops it the same way.
         if let Action::Commit { skip_checks: false, .. } | Action::AddToCommit { skip_checks: false, .. } = action {
             self.run_commit_checks(on_event, cancel)?;
+        }
+        if let Action::WorktreeAdd {
+            path,
+            branch,
+            copy: Some(copy),
+            ..
+        } = action
+        {
+            let added = self.perform_unlogged(action, on_event, cancel);
+            return self.copy_to_new_worktree(path, branch, copy, added, on_event, cancel);
         }
         // Loading a key or saving patches changes nothing in the repository. A worktree is a folder: undoing the
         // branch a new one made would pull it from under that folder, and a removed one's files
@@ -163,7 +174,8 @@ impl Repo {
         // Stop while it is saved ends the step here: nothing has been written yet. Always read
         // whole, staging too: the watch hears of a file saved a moment ago only later, so no
         // count of what it heard says the files are still as a step before had them.
-        let required = !without_undo && !matches!(action, Action::Fetch { .. });
+        let required =
+            matches!(action, Action::UseRemoteTag { .. }) || (!without_undo && !matches!(action, Action::Fetch { .. }));
         let before = match crate::console::role(UNDO_SNAPSHOT, || crate::cli::stoppable(cancel, || self.snapshot())) {
             Ok(before) => Some(before),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -172,6 +184,28 @@ impl Repo {
         };
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
+        }
+        if let Action::UseRemoteTag {
+            name,
+            local_id,
+            remote_id,
+            ..
+        } = action
+        {
+            let before = before.expect("a tag replacement requires an Undo snapshot");
+            if !before.tag_is(name, local_id) {
+                return Err(crate::tags::tag_changed());
+            }
+            let output = self.use_remote_tag(action, on_event, cancel)?;
+            let recorded = crate::console::role(UNDO_SNAPSHOT, || {
+                crate::cli::unstoppable(|| self.record(action, &before, &before.with_tag(name, remote_id), false))
+            });
+            if let Err(err) = recorded {
+                on_event(ActionEvent::NotLogged {
+                    reason: err.to_string(),
+                });
+            }
+            return Ok(output);
         }
         if let Action::Restore { id, .. } = action {
             self.prepare_restore(id)?;
@@ -281,7 +315,7 @@ impl Repo {
         &self,
         action: &Action,
         on_event: &mut dyn FnMut(ActionEvent),
-        cancel: &AtomicBool,
+        cancel: &Arc<AtomicBool>,
     ) -> Result<String> {
         if let Action::Commit { message, .. } | Action::Reword { message, .. } = action
             && message.trim().is_empty()
@@ -361,6 +395,7 @@ impl Repo {
                     Action::Continue { .. } | Action::Skip if self.has_fix_rest() => Some(None),
                     _ => None,
                 };
+                let tag_target_before = self.tag_mutation_target(action);
                 let commands = self.plan(action)?.commands;
                 for (at, command) in commands.iter().enumerate() {
                     if let Some((ancestor, of)) = &command.only_if_ancestor
@@ -407,21 +442,38 @@ impl Repo {
                     on_event(ActionEvent::Command {
                         display: command.display(),
                     });
-                    // A patch Oxbow made, e.g. one file's change in a commit, goes in on stdin.
-                    let ran = crate::console::main(|| match &command.input {
-                        Some(input) => self.run_with_input(&command, Some(input.as_bytes())),
-                        None => self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel),
+                    let is_pull = command.args.first().is_some_and(|arg| arg == "pull")
+                        && command.args.get(1).is_some_and(|arg| arg == "--rebase");
+                    let git_dir = is_pull.then(|| self.git_dir());
+                    let before_pull = git_dir.as_deref().map(crate::remote::fetch_head_diagnostics);
+                    // Patches and path lists both go in on stdin and share the action's Stop.
+                    let ran = crate::console::main(|| {
+                        if command.input.is_some() {
+                            self.run_cancellable(&command, cancel)
+                        } else {
+                            self.run_streaming(&command, &mut |line| on_event(ActionEvent::Line(line)), cancel)
+                        }
                     });
-                    // The files a fix or a bisect put aside whose staged changes no longer fit:
-                    // git changed nothing and kept the stash. Say so rather than bring them back
-                    // unstaged.
-                    if ran.is_err()
+                    if let (Some(git_dir), Some(before), Err(error)) = (git_dir, before_pull, &ran)
+                        && crate::remote::pull_multiple_branches(error)
+                    {
+                        let after = crate::remote::fetch_head_diagnostics(&git_dir);
+                        crate::console::note(format!("FETCH_HEAD before: {before}.\nFETCH_HEAD after: {after}."));
+                    }
+                    // This is the last step. Earlier changes stand and the stash keeps what
+                    // git couldn't bring back as it was.
+                    if let Err(error) = &ran
                         && command
                             .args
                             .starts_with(&["stash".to_owned(), "pop".to_owned(), "--index".to_owned()])
                         && (fix_start.is_some() || matches!(action, Action::Abort | Action::BisectReset))
                         && self.conflicted_paths().is_ok_and(|p| p.is_empty())
                     {
+                        if let Error::Command { output, .. } = error
+                            && self.repo_index_lock(error).is_some()
+                        {
+                            return Err(Error::StashKeptByIndexLock(output.clone()));
+                        }
                         return Err(Error::StashKept);
                     }
                     // A squash stopped on conflicts, or merged and left to its commit, which can
@@ -484,7 +536,7 @@ impl Repo {
                 if pending {
                     self.forget_apply();
                 }
-                self.after_tags(action);
+                self.after_tags(action, tag_target_before.as_deref());
                 return Ok(last);
             }
         };
@@ -497,6 +549,89 @@ impl Repo {
         });
         let out = crate::console::main(|| self.run_with_input(&command, Some(patch.as_bytes())))?;
         Ok(out.stdout)
+    }
+
+    fn check_commit_identity(&self, amend: bool, cancel: &AtomicBool) -> Result<()> {
+        if !amend && self.explicit_commit_identity(cancel)? {
+            return Ok(());
+        }
+        if !amend {
+            self.check_git_identity("GIT_AUTHOR_IDENT", cancel)?;
+        }
+        self.check_git_identity("GIT_COMMITTER_IDENT", cancel)
+    }
+
+    fn explicit_commit_identity(&self, cancel: &AtomicBool) -> Result<bool> {
+        // Unlike a single-variable probe, `git var -l` happily prints inferred identities.
+        // Read both explicit identities with one Git config query; unusual values get strict probes.
+        if ["GIT_CONFIG", "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some())
+        {
+            return Ok(false);
+        }
+        let command = GitCommand::new([
+            "config",
+            "--includes",
+            "--null",
+            "--get-regexp",
+            r"^(user|author|committer)\.(name|email)$",
+        ]);
+        let stdout = match crate::console::role("check Git identity", || {
+            crate::console::without_output(|| self.run_cancellable(&command, cancel))
+        }) {
+            Ok(out) => out.stdout,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => return Ok(false),
+        };
+        let Some(values) = stdout
+            .split_terminator('\0')
+            .map(|row| row.split_once('\n'))
+            .collect::<Option<std::collections::BTreeMap<_, _>>>()
+        else {
+            return Ok(false);
+        };
+        let explicit = |env: &str, personal: &str, default: &str| match std::env::var(env) {
+            Ok(value) => value.chars().any(|c| c.is_alphanumeric()),
+            Err(std::env::VarError::NotPresent) => values
+                .get(personal)
+                .or_else(|| values.get(default))
+                .is_some_and(|value| value.chars().any(|c| c.is_alphanumeric())),
+            Err(std::env::VarError::NotUnicode(_)) => false,
+        };
+        Ok(explicit("GIT_AUTHOR_NAME", "author.name", "user.name")
+            && explicit("GIT_AUTHOR_EMAIL", "author.email", "user.email")
+            && explicit("GIT_COMMITTER_NAME", "committer.name", "user.name")
+            && explicit("GIT_COMMITTER_EMAIL", "committer.email", "user.email"))
+    }
+
+    fn check_git_identity(&self, identity: &str, cancel: &AtomicBool) -> Result<()> {
+        let command = GitCommand::new(["-c", COMMIT_IDENTITY_CONFIG, "var", identity]).env("LC_ALL", "C");
+        let output = crate::console::role("check Git identity", || {
+            crate::console::without_output(|| self.run_cancellable(&command, cancel))
+        });
+        match output {
+            Ok(out) => {
+                let identity = out
+                    .stdout
+                    .rsplit_once(" <")
+                    .and_then(|(name, rest)| rest.split_once('>').map(|(email, _)| (name.trim(), email.trim())));
+                if identity.is_some_and(|(name, email)| !name.is_empty() && !email.is_empty()) {
+                    Ok(())
+                } else {
+                    Err(Error::CommitIdentity)
+                }
+            }
+            Err(Error::Command { ref output, .. })
+                if output.contains("identity unknown")
+                    || output.contains("auto-detection is disabled")
+                    || output.contains("empty ident name") =>
+            {
+                Err(Error::CommitIdentity)
+            }
+            Err(err @ Error::Command { .. }) => Err(Error::git(err)),
+            Err(err) => Err(err),
+        }
     }
 
     fn check_empty_commit_state(&self, command: &GitCommand) -> Result<()> {

@@ -111,15 +111,24 @@ impl Repo {
     /// thousands of edited files, counting their lines takes ten times as long as listing them.
     /// [`Repo::count_lines`] counts them after.
     pub fn working_files(&self) -> Result<WorkingTree> {
-        self.working_files_at(None)
+        self.working_files_at(None, false)
     }
 
-    fn working_files_at(&self, path: Option<&str>) -> Result<WorkingTree> {
+    /// List the same files without refreshing the index on disk during a passive read.
+    pub fn working_files_passive(&self) -> Result<WorkingTree> {
+        self.working_files_at(None, true)
+    }
+
+    fn working_files_at(&self, path: Option<&str>, passive: bool) -> Result<WorkingTree> {
         let path = path.map(literal);
         let args = ["status", "--porcelain=v2", "-z", "--untracked-files=all"]
             .into_iter()
             .chain(path.as_deref().into_iter().flat_map(|path| ["--", path]));
-        let out = self.run(&GitCommand::new(args))?;
+        let mut command = GitCommand::new(args);
+        if passive {
+            command = command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        let out = self.run(&command)?;
         Ok(parse_status(&out.stdout))
     }
 
@@ -781,7 +790,7 @@ impl Repo {
         lines: Option<&[usize]>,
         forward: bool,
     ) -> Result<String> {
-        let tree = self.working_files_at(Some(path))?;
+        let tree = self.working_files_at(Some(path), false)?;
         let list = match side {
             Side::Staged => &tree.staged,
             Side::Unstaged => &tree.unstaged,

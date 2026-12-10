@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
+import ts from "typescript";
+import { compileModule } from "svelte/compiler";
+import * as runtime from "svelte/internal/client";
+import { resizeSplitter } from "../src/lib/resizeSplitter.ts";
 import {
   applyDetailsChrome,
   CHANGES_EXPANDED_KEY,
@@ -46,4 +50,117 @@ test("the repository window keeps a single details panel", () => {
   assert.doesNotMatch(app, /let panelWidth = \$state/);
   assert.doesNotMatch(app, /let detailsHidden = \$state/);
   assert.doesNotMatch(app, /let changesExpanded = \$state/);
+});
+
+async function resizeFixture() {
+  const script = fs.readFileSync(new URL("../src/lib/detailsChrome.svelte.ts", import.meta.url), "utf8")
+    .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const js = compileModule(ts.transpile(script, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), {
+    filename: "detailsChrome.svelte.js", generate: "client",
+  }).js.code.replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+  const listeners = new Map<string, (event: { payload: unknown }) => void>();
+  const writes: { key: string; value: unknown; result: ReturnType<typeof Promise.withResolvers<number>> }[] = [];
+  const settings = { detailsWidth: DETAILS_WIDTH_KEY, detailsHidden: DETAILS_HIDDEN_KEY, changesExpanded: CHANGES_EXPANDED_KEY };
+  const api = {
+    getSetting: async (key: string) => key === DETAILS_WIDTH_KEY ? 420 : null,
+    setSetting: (key: string, value: unknown) => {
+      const result = Promise.withResolvers<number>();
+      writes.push({ key, value, result });
+      return result.promise;
+    },
+  };
+  const load = Function("$", "api", "settings", "listen", "applyDetailsChrome", "detailsChromeEqual", "resizeSplitter",
+    `${js}; return { detailsChrome, loadDetailsChrome, resizeDetailsChrome };`)(
+    runtime, api, settings, async (event: string, handler: (event: { payload: unknown }) => void) => listeners.set(event, handler),
+    applyDetailsChrome, detailsChromeEqual, resizeSplitter,
+  );
+  await load.loadDetailsChrome();
+  assert.equal(load.detailsChrome.panelWidth, 420);
+
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const from = app.indexOf("  function startResize(");
+  const resize = ts.transpile(app.slice(from, app.indexOf("  $effect", from)), { target: ts.ScriptTarget.ES2022 });
+  const start = Function("shownPanelWidth", "PANEL_MIN", "panelMax", "panelBonus", "resizeDetailsChrome", `${resize}; return startResize;`)(
+    420, DETAILS_PANEL_MIN, 600, 0, load.resizeDetailsChrome,
+  );
+  const target = Object.assign(new EventTarget(), {
+    ownerDocument: new EventTarget(),
+    setPointerCapture() {}, setAttribute() {}, removeAttribute() {},
+  });
+  const emit = (event: string, clientX = 0) => {
+    target.dispatchEvent(Object.assign(new Event(event), { pointerId: 1, clientX }));
+  };
+  const snapshot = (width: number, revision: number) => listeners.get("settings-replaced")!({
+    payload: { values: { [DETAILS_WIDTH_KEY]: width, [CHANGES_EXPANDED_KEY]: true }, revision, problem: null },
+  });
+
+  const changed = (width: number, revision: number) => listeners.get("settings-changed")!({
+    payload: { key: DETAILS_WIDTH_KEY, value: width, revision },
+  });
+  const drag = (clientX: number) => {
+    start({ button: 0, isPrimary: true, clientX: 100, currentTarget: target, pointerId: 1 });
+    emit("pointermove", clientX);
+  };
+  return { chrome: load.detailsChrome as DetailsChrome, drag, snapshot, changed, release: () => emit("pointerup"), writes };
+}
+
+test("a settings snapshot during dragging keeps the details width that release saves", async () => {
+  const panel = await resizeFixture();
+  panel.drag(40);
+  assert.equal(panel.chrome.panelWidth, 480);
+  panel.snapshot(420, 1);
+  assert.equal(panel.chrome.panelWidth, 480);
+  assert.equal(panel.chrome.changesExpanded, true);
+  panel.release();
+  assert.equal(panel.writes[0].key, DETAILS_WIDTH_KEY);
+  assert.equal(panel.writes[0].value, 480);
+  panel.writes[0].result.resolve(2);
+  await Promise.resolve();
+  panel.snapshot(520, 3);
+  assert.equal(panel.chrome.panelWidth, 520, "snapshots still apply after the drag ends");
+});
+
+test("a rejected width restores the newest confirmed width that arrived during the drag", async () => {
+  const panel = await resizeFixture();
+  panel.drag(40);
+  panel.changed(430, 2);
+  panel.snapshot(420, 1);
+  assert.equal(panel.chrome.panelWidth, 480);
+  panel.release();
+  panel.writes[0].result.reject(new Error("Disk full"));
+  await Promise.resolve();
+  assert.equal(panel.chrome.panelWidth, 430);
+});
+
+test("failed width writes cannot undo a later drag or a later confirmed width", async () => {
+  const panel = await resizeFixture();
+  panel.drag(40);
+  panel.changed(430, 1);
+  panel.release();
+
+  panel.drag(10);
+  panel.writes[0].result.reject(new Error("First write failed"));
+  await Promise.resolve();
+  assert.equal(panel.chrome.panelWidth, 510);
+  panel.release();
+
+  panel.changed(460, 2);
+  panel.writes[1].result.reject(new Error("Second write failed"));
+  await Promise.resolve();
+  assert.equal(panel.chrome.panelWidth, 460);
+});
+
+test("a failed second drag can restore the first write acknowledged without a settings event", async () => {
+  const panel = await resizeFixture();
+  panel.drag(40);
+  panel.release();
+  panel.drag(10);
+  panel.release();
+
+  panel.writes[0].result.resolve(1);
+  await Promise.resolve();
+  assert.equal(panel.chrome.panelWidth, 510);
+  panel.writes[1].result.reject(new Error("Second write failed"));
+  await Promise.resolve();
+  assert.equal(panel.chrome.panelWidth, 480);
 });

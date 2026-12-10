@@ -32,12 +32,13 @@
     onclick={(e) => { keysTo(e, ".gname"); events.selectAll(); }} />
   <button class="chev" aria-expanded={expanded} aria-label={foldLabel}
     title={foldDisabled ? "Shown while the filter is on" : foldLabel} disabled={foldDisabled} onclick={events.toggle}>
-    <svg class="chevron" class:open={expanded} viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" /></svg>
+    <svg class="chevron" class:open={expanded} viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
   </button>
   <button class="gname diff-list-row-control" onkeydown={events.keyDown} onkeyup={events.keyUp} onclick={events.open}
     aria-current={selected ? "true" : undefined} aria-expanded={expanded} title={showTitle}>
+    <span class="gtitle" class:cltitle={!!changelist} style:color={plate(color)}>{name}</span>
     {#if changelist}<svg class="icon clmark" style:color={plate(color)} viewBox="0 0 16 16"><path d="M3 3.5h10v9.5l-5-2.6L3 13z" /></svg>{/if}
-    <span class="gtitle" class:cltitle={!!changelist} style:color={plate(color)}>{name}</span><span class="n">{needle ? `${files.length} of ${total}` : total}</span>
+    <span class="n">{needle ? `${files.length} of ${total}` : total}</span>
     {#if changelist && active}<span class="active" title="New changes go here: files that start changing join this list">Active</span>{/if}
   </button>
   {#if picked.length}
@@ -77,7 +78,9 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 4px;
+    margin-inline-start: -0.5px;
+    padding: 0;
+    padding-inline-end: 4px;
     font: inherit;
     letter-spacing: inherit;
     text-transform: inherit;
@@ -151,18 +154,14 @@
     position: relative;
   }
   .chevron {
-    width: 10px;
-    height: 10px;
+    width: 14px;
+    height: 14px;
     flex-shrink: 0;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+    transform: translateX(-1px) rotate(0deg);
     transition: transform 0.15s;
   }
   .chevron.open {
-    transform: rotate(90deg);
+    transform: translateX(0) rotate(90deg);
   }
   .discard {
     position: absolute;
@@ -183,7 +182,7 @@
   }
   .discard:focus-visible {
     opacity: 1;
-    background: var(--win);
+    background: var(--changes-action-bg, var(--win));
   }
   .discard:hover {
     color: var(--red);
@@ -196,7 +195,7 @@
   }
   .discard.held:hover,
   .discard.held:focus-visible {
-    background: var(--win);
+    background: var(--changes-action-bg, var(--win));
   }
   @container (max-width: 300px) {
     .ghead .word {

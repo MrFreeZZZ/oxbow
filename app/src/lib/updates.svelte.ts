@@ -103,4 +103,5 @@ listen<UpdateStatus>("updates-changed", (event) => { updates.status = event.payl
 listen<{ key: string }>("settings-changed", (event) => {
   if (event.payload.key === "oxbow.updates.channel") void updates.refresh();
 }).catch(() => {});
+listen("settings-replaced", () => { void updates.refresh(); }).catch(() => {});
 void updates.refresh();

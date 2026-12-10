@@ -312,7 +312,7 @@ pub(crate) async fn open_commit_summary(
         .inner_size(760.0, 520.0)
         .min_inner_size(480.0, 320.0)
         .resizable(true)
-        .theme(crate::preferences::appearance(&crate::preferences::read_settings(&app)));
+        .theme(crate::preferences::new_window_appearance(&app));
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)

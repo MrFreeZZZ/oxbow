@@ -6,11 +6,14 @@
 //! own settings, set once for the whole process.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use gix::bstr::ByteSlice;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::GitCommand;
@@ -381,7 +384,7 @@ fn parse_remotes(out: &str) -> Vec<RemoteInfo> {
         let remote = &mut remotes[index];
         if push {
             remote.push_url = url.to_owned();
-        } else if remote.fetch_url.is_empty() {
+        } else if url.is_empty() || remote.fetch_url.is_empty() {
             remote.fetch_url = url.to_owned();
         }
     }
@@ -414,6 +417,11 @@ impl Repo {
 
     /// Set a value in the repository's `.git/config`, or remove it.
     pub fn set_local_config(&self, key: &str, value: Option<&str>) -> Result<()> {
+        if key.eq_ignore_ascii_case(crate::worktrees::WORKTREE_FILES_CONFIG)
+            && let Some(value) = value
+        {
+            crate::worktrees::validate_worktree_files(value)?;
+        }
         match self.run(&config_command(ConfigScope::Local, key, value)) {
             Err(Error::Command { code: Some(5), .. }) if value.is_none() => Ok(()),
             other => other.map(|_| ()),
@@ -425,6 +433,96 @@ impl Repo {
         self.run(&GitCommand::new(["config", "--get", key]))
             .ok()
             .map(|out| out.stdout.trim().to_owned())
+    }
+
+    /// The commit message template of this worktree, cleaned as text for the commit form.
+    pub fn commit_template(&self) -> Option<String> {
+        // A restricted repository's config can point outside the checkout, including via an include.
+        if crate::trust::is_restricted(self.workdir()) {
+            return None;
+        }
+        crate::console::without_output(|| {
+            let config = GitCommand::new([
+                "config",
+                "--includes",
+                "--null",
+                "--get-regexp",
+                r"^(commit\.template|core\.(commentchar|commentstring))$",
+            ]);
+            let output = self.spawn(&config, None).ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let mut path = b"".as_slice();
+            let mut home = None;
+            let mut expand_with_git = false;
+            let mut modern = (b"#".as_slice(), false);
+            let mut legacy = modern;
+
+            // Later values win across scopes and includes. Git still validates earlier values.
+            for record in output.stdout.strip_suffix(b"\0")?.split(|&b| b == 0) {
+                let mut fields = record.splitn(2, |&b| b == b'\n');
+                match fields.next()? {
+                    b"commit.template" => {
+                        path = fields.next()?;
+                        if template_home_suffix(path).is_some() {
+                            home = std::env::var_os("HOME");
+                            expand_with_git |= home.is_none();
+                        } else {
+                            expand_with_git |= path.starts_with(b"~") || path.starts_with(b"%(prefix)/");
+                        }
+                    }
+                    key @ (b"core.commentchar" | b"core.commentstring") => {
+                        let prefix = fields.next().unwrap_or_default();
+                        let invalid = prefix.is_empty() || prefix.contains(&b'\n');
+                        modern = (prefix, modern.1 || invalid);
+                        if key == b"core.commentchar" {
+                            let too_long = prefix.len() > 1 && !prefix.eq_ignore_ascii_case(b"auto");
+                            legacy = (prefix, legacy.1 || invalid || too_long);
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            if path.is_empty() {
+                return None;
+            }
+            // Before 2.45 Git knew only single-byte commentChar and auto.
+            let (prefix, invalid_prefix) = if modern != legacy && !git_at_least(2, 45) {
+                legacy
+            } else {
+                modern
+            };
+            if invalid_prefix {
+                return None;
+            }
+            // `auto` chooses a marker absent from the template, so keep its literal comments.
+            let prefix = (!prefix.eq_ignore_ascii_case(b"auto")).then_some(prefix);
+            let path = if expand_with_git {
+                // Keep Git's installation prefix and account lookup, including earlier values.
+                let config = GitCommand::new([
+                    "config",
+                    "--includes",
+                    "--null",
+                    "--type=path",
+                    "--get",
+                    "commit.template",
+                ]);
+                let expanded = self.spawn(&config, None).ok()?;
+                let path = expanded.stdout.strip_suffix(b"\0")?;
+                if !expanded.status.success() || path.is_empty() {
+                    return None;
+                }
+                self.workdir().join(template_path_bytes(path)?)
+            } else if let Some(suffix) = template_home_suffix(path) {
+                let mut expanded = home?;
+                expanded.push(template_path_bytes(suffix)?);
+                self.workdir().join(expanded)
+            } else {
+                self.workdir().join(template_path_bytes(path)?)
+            };
+            clean_commit_template(&read_commit_template(&path)?, prefix)
+        })
     }
 
     /// A boolean the way git reads it, `None` when it is not set.
@@ -446,6 +544,48 @@ impl Repo {
         Ok(parse_remotes(&out.stdout))
     }
 
+    /// Compare the configured fetch addresses without contacting any remote or keeping its URLs in Console.
+    pub fn matches_fetch_url(&self, url: &str, cancel: &AtomicBool) -> bool {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let repo = self.local();
+        let config = repo.config_snapshot();
+        // Keep Git's includeIf semantics even when the version of gix lacks a condition.
+        if config.plumbing().sections_by_name("includeIf").is_none() {
+            let mut fetch_urls = BTreeMap::new();
+            for section in config.plumbing().sections_by_name("remote").into_iter().flatten() {
+                let Some(name) = section.header().subsection_name() else {
+                    continue;
+                };
+                let first = fetch_urls.entry(name.to_owned()).or_insert(None);
+                for value in section.values("url") {
+                    if value.is_empty() {
+                        *first = None;
+                    } else if first.is_none() {
+                        *first = Some(value);
+                    }
+                }
+            }
+            return !cancel.load(Ordering::Relaxed)
+                && fetch_urls
+                    .values()
+                    .flatten()
+                    .any(|value| value.trim() == url.as_bytes());
+        }
+        let out = crate::console::without_output(|| {
+            self.run_cancellable(
+                &GitCommand::new(["config", "--null", "--get-regexp", r"^remote\..*\.url$"]),
+                cancel,
+            )
+        });
+        out.is_ok_and(|out| {
+            parse_remotes(&out.stdout)
+                .iter()
+                .any(|remote| remote.fetch_url.trim() == url)
+        })
+    }
+
     /// How much room the repository's objects take, and what Git LFS tracks.
     pub fn storage(&self) -> Result<Storage> {
         let out = self.run(&GitCommand::new(["count-objects", "-v"]))?;
@@ -463,6 +603,83 @@ impl Repo {
             lfs_patterns: lfs_patterns(self.workdir()),
         })
     }
+}
+
+fn template_home_suffix(path: &[u8]) -> Option<&[u8]> {
+    let suffix = path.strip_prefix(b"~")?;
+    (suffix.is_empty() || suffix.starts_with(b"/")).then_some(suffix)
+}
+
+fn template_path_bytes(path: &[u8]) -> Option<&OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(OsStr::from_bytes(path))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(path).ok().map(OsStr::new)
+    }
+}
+
+fn read_commit_template(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 64 * 1024;
+    let seen = path.metadata().ok()?;
+    if !seen.is_file() || seen.len() > LIMIT {
+        return None;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || opened.len() > LIMIT {
+        return None;
+    }
+    let mut contents = Vec::with_capacity(opened.len() as usize);
+    file.take(LIMIT + 1).read_to_end(&mut contents).ok()?;
+    if contents.len() > LIMIT as usize {
+        return None;
+    }
+    String::from_utf8(contents).ok()
+}
+
+fn clean_commit_template(contents: &str, prefix: Option<&[u8]>) -> Option<String> {
+    let mut text = String::with_capacity(contents.len() + 1);
+    let mut leading_comment = false;
+    let mut blank = false;
+    for line in contents.split_terminator('\n') {
+        let mut end = 0;
+        for (index, c) in line.char_indices() {
+            if c.is_control() && !matches!(c, '\t' | '\r') {
+                return None;
+            }
+            if !c.is_ascii_whitespace() {
+                end = index + c.len_utf8();
+            }
+        }
+        if prefix.is_some_and(|p| line.as_bytes().starts_with(p)) {
+            if text.is_empty() && end != 0 {
+                // Only a blank after the final instruction block leaves the summary empty.
+                leading_comment = true;
+                blank = false;
+            }
+        } else if end == 0 {
+            blank = true;
+        } else {
+            if blank && (leading_comment || !text.is_empty()) {
+                text.push('\n');
+            }
+            text.push_str(&line[..end]);
+            text.push('\n');
+            blank = false;
+        }
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 /// `true`, `yes`, `on` and non-zero numbers are true to git.

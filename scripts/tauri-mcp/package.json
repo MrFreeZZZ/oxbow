@@ -1,0 +1,7 @@
+{
+  "name": "oxbow-local-tauri-mcp",
+  "private": true,
+  "devDependencies": {
+    "@hypothesi/tauri-mcp-server": "0.13.3"
+  }
+}

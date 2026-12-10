@@ -17,6 +17,121 @@ fn undo_last(repo: &Repo) {
 }
 
 #[test]
+fn stage_selection_and_undo_preserve_the_other_files_and_index() {
+    let mut fx = Fixture::new();
+    fx.write("already staged", "base\n");
+    fx.commit("deleted", "base\n", "Start");
+    fx.write("already staged", "index\n");
+    fx.git(&["add", "already staged"]);
+    fx.write("already staged", "worktree\n");
+    let before = fx.git(&["ls-files", "--stage", "-z"]);
+    std::fs::remove_file(fx.path().join("deleted")).unwrap();
+    let mut paths = vec!["-dash", "[draft].txt", "a space", "apostrophe's"];
+    if cfg!(unix) {
+        paths.push("line\nbreak");
+    }
+    for path in paths.iter().copied().chain(["d.txt", "unselected"]) {
+        fx.write(path, "new\n");
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(
+        repo.perform(&Action::Stage {
+            paths: vec!["-dash\0unselected".into()]
+        })
+        .is_err()
+    );
+    assert_eq!(fx.git(&["ls-files", "--stage", "-z"]), before);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = repo.perform_with(
+        &Action::Stage {
+            paths: vec!["-dash".into()],
+        },
+        &mut |event| {
+            if matches!(event, oxbow_core::ActionEvent::Command { .. }) {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+        &cancel,
+    );
+    assert!(matches!(stopped, Err(oxbow_core::Error::Cancelled)));
+    assert_eq!(fx.git(&["ls-files", "--stage", "-z"]), before);
+
+    for selection in [Vec::new(), paths.iter().copied().chain(["deleted"]).collect()] {
+        repo.perform(&Action::Stage {
+            paths: selection.iter().map(|path| (*path).to_owned()).collect(),
+        })
+        .unwrap();
+        let changes = fx.git(&["diff", "--cached", "--name-only", "-z"]);
+        let mut expected = selection;
+        expected.push("already staged");
+        expected.sort_unstable();
+        assert_eq!(changes.trim_end_matches('\0').split('\0').collect::<Vec<_>>(), expected);
+    }
+    undo_last(&repo);
+    assert_eq!(fx.git(&["ls-files", "--stage", "-z"]), before);
+    for path in paths.into_iter().chain(["d.txt", "unselected"]) {
+        assert_eq!(read(&fx, path).as_deref(), Some("new\n"));
+    }
+    assert_eq!(read(&fx, "already staged").as_deref(), Some("worktree\n"));
+    assert!(read(&fx, "deleted").is_none());
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn stage_more_paths_than_the_command_line_can_hold_with_undo() {
+    let mut fx = Fixture::new();
+    fx.commit("already staged", "base\n", "Start");
+    fx.write("already staged", "index\n");
+    fx.git(&["add", "already staged"]);
+    fx.write("not selected", "outside the selection\n");
+    let before = fx.git(&["ls-files", "--stage", "-z"]);
+    let count = if cfg!(windows) { 350 } else { 6_003 };
+    let padding = "a".repeat(if cfg!(windows) { 100 } else { 185 });
+    let paths: Vec<_> = (0..count)
+        .map(|n| {
+            let path = format!("selected/{n:04}-{padding}");
+            fx.write(&path, "selected\n");
+            path
+        })
+        .collect();
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::Stage { paths: paths.clone() };
+    oxbow_core::console::scope(
+        Some(fx.path()),
+        oxbow_core::console::EntryKind::Action,
+        "Stage files",
+        || repo.perform(&action),
+    )
+    .unwrap();
+    let entries = oxbow_core::console::entries(Some(fx.path()));
+    let own: Vec<_> = entries
+        .last()
+        .unwrap()
+        .commands
+        .iter()
+        .filter(|command| command.role.is_none())
+        .map(|command| command.display.as_str())
+        .collect();
+    assert_eq!(own, ["git add --pathspec-from-file=- --pathspec-file-nul"]);
+    let changes = fx.git(&["diff", "--cached", "--name-only", "-z"]);
+    assert_eq!(
+        changes.trim_end_matches('\0').split('\0').collect::<Vec<_>>(),
+        std::iter::once("already staged")
+            .chain(paths.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(repo.operation_log().unwrap().len(), 1);
+    undo_last(&repo);
+    assert_eq!(fx.git(&["ls-files", "--stage", "-z"]), before);
+    assert!(
+        paths
+            .iter()
+            .all(|path| read(&fx, path).as_deref() == Some("selected\n"))
+    );
+    assert_eq!(read(&fx, "not selected").as_deref(), Some("outside the selection\n"));
+}
+
+#[test]
 fn undo_restores_the_state_before_an_empty_commit() {
     for unborn in [false, true] {
         let mut fx = Fixture::new();
@@ -514,6 +629,144 @@ fn a_reused_snapshot_index_checks_external_file_and_index_changes() {
         .unwrap();
     assert_eq!(read(&fx, "file-050").as_deref(), Some("new!\n"));
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
+fn commit_requires_git_identity_before_saving_undo() {
+    const CHILD: &str = "OXBOW_TEST_COMMIT_IDENTITY";
+    let mode = std::env::var(CHILD);
+    if mode.is_err() {
+        let config = tempfile::tempdir().unwrap();
+        for mode in ["defaults", "environment"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "commit_requires_git_identity_before_saving_undo"])
+                .env(CHILD, mode)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", config.path().join(mode))
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_AUTHOR_NAME")
+                .env_remove("GIT_AUTHOR_EMAIL")
+                .env_remove("GIT_COMMITTER_NAME")
+                .env_remove("GIT_COMMITTER_EMAIL")
+                .env("EMAIL", "inferred@example.com");
+            if mode == "environment" {
+                child
+                    .env("GIT_AUTHOR_NAME", "Environment Author")
+                    .env("GIT_AUTHOR_EMAIL", "author@example.com")
+                    .env("GIT_COMMITTER_NAME", "Environment Committer")
+                    .env("GIT_COMMITTER_EMAIL", "committer@example.com");
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        }
+        return;
+    }
+
+    let mut fx = Fixture::new();
+    fx.git(&["config", "--unset", "user.name"]);
+    fx.git(&["config", "--unset", "user.email"]);
+    fx.write("a.txt", "a\n");
+    fx.git(&["add", "a.txt"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::Commit {
+        message: "First commit".into(),
+        amend: false,
+        empty: false,
+        no_verify: false,
+        allow_secrets: false,
+        skip_checks: false,
+        sign_off: false,
+        changelist: None,
+    };
+    if mode.as_deref() == Ok("environment") {
+        repo.perform(&action).unwrap();
+        assert_eq!(
+            fx.git(&["show", "-s", "--format=%an <%ae> %cn <%ce>"]),
+            "Environment Author <author@example.com> Environment Committer <committer@example.com>"
+        );
+        return;
+    }
+    let error = repo.perform(&action).unwrap_err();
+    let failure = serde_json::to_value(repo.explain_failure(&action, &error)).unwrap();
+    assert_eq!(failure["kind"], "commitIdentity");
+    assert!(repo.head().unwrap().commit.is_none());
+    assert!(repo.operation_log().unwrap().is_empty());
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "a.txt");
+
+    fx.git(&["config", "user.name", "Local Author"]);
+    fx.git(&["config", "user.email", ""]);
+    assert!(matches!(repo.perform(&action), Err(oxbow_core::Error::CommitIdentity)));
+    assert!(repo.operation_log().unwrap().is_empty());
+    fx.git(&["config", "user.email", "local@example.com"]);
+    let config_file = fx.path().join(".git/config");
+    let config = std::fs::read_to_string(&config_file).unwrap();
+    std::fs::write(&config_file, format!("{config}\n[user]\nname\n")).unwrap();
+    let invalid = oxbow_core::console::scope(
+        Some(fx.path()),
+        oxbow_core::console::EntryKind::Action,
+        "Reject valueless identity",
+        || repo.perform(&action),
+    );
+    assert!(invalid.is_err());
+    let log = oxbow_core::console::entries(Some(fx.path()));
+    let checked = log
+        .iter()
+        .find(|entry| entry.title == "Reject valueless identity")
+        .unwrap();
+    assert!(
+        checked
+            .commands
+            .iter()
+            .any(|command| command.display.contains("var GIT_AUTHOR_IDENT"))
+    );
+    assert!(repo.operation_log().unwrap().is_empty());
+    std::fs::write(config_file, config).unwrap();
+    repo.perform(&action).unwrap();
+    let first_author = fx.git(&["show", "-s", "--format=%an <%ae>"]);
+    assert_eq!(first_author, "Local Author <local@example.com>");
+
+    fx.git(&["config", "--unset", "user.name"]);
+    fx.git(&["config", "--unset", "user.email"]);
+    fx.git(&["config", "committer.name", "Local Committer"]);
+    fx.git(&["config", "committer.email", "committer@example.com"]);
+    let mut amendment = action.clone();
+    if let Action::Commit { amend, .. } = &mut amendment {
+        *amend = true;
+    }
+    repo.perform(&amendment).unwrap();
+    assert_eq!(fx.git(&["show", "-s", "--format=%an <%ae>"]), first_author);
+    assert_eq!(
+        fx.git(&["show", "-s", "--format=%cn <%ce>"]),
+        "Local Committer <committer@example.com>"
+    );
+
+    fx.git(&["config", "--unset", "committer.name"]);
+    fx.git(&["config", "--unset", "committer.email"]);
+    let global = std::path::PathBuf::from(std::env::var_os("GIT_CONFIG_GLOBAL").unwrap());
+    std::fs::write(&global, "[user]\nname = Global User\nemail = global@example.com\n").unwrap();
+    fx.write("a.txt", "global\n");
+    fx.git(&["add", "a.txt"]);
+    repo.perform(&action).unwrap();
+    assert_eq!(
+        fx.git(&["show", "-s", "--format=%an <%ae>"]),
+        "Global User <global@example.com>"
+    );
+
+    std::fs::write(&global, "[includeIf \"onbranch:main\"]\npath = identity\n").unwrap();
+    std::fs::write(
+        global.with_file_name("identity"),
+        "[user]\nname = Included User\nemail = included@example.com\n",
+    )
+    .unwrap();
+    fx.write("a.txt", "conditional\n");
+    fx.git(&["add", "a.txt"]);
+    repo.perform(&action).unwrap();
+    assert_eq!(
+        fx.git(&["show", "-s", "--format=%an <%ae>"]),
+        "Included User <included@example.com>"
+    );
 }
 
 #[test]

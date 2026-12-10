@@ -12,20 +12,27 @@
   // fast as a short one.
 
   import { useRepoScope } from "./repoScope";
+  import { reactiveSlot } from "./syntaxSlot.svelte";
   import TipCard from "./TipCard.svelte";
   import EditBox from "./EditBox.svelte";
   import Lazy, { BLOCK } from "./Lazy.svelte";
-  import { onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { type Request } from "./confirm.svelte";
-  import { prefs } from "./prefs.svelte";
+  import { diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { syntaxClass } from "./syntaxPaint";
+  import { EMPTY_RANGES, SYNTAX_BLOCK_LINES, syntaxLanguage, type CodeRange, type SyntaxCheckpoint } from "./browseCodeSyntax";
+  import { indexedSyntaxLines, indexedSyntaxText, lineSyntaxRanges, syntaxBlockOf, syntaxViewport } from "./syntaxViewport";
+  import { paintWithSyntax } from "./syntax";
   import { hasWork, makeDraft, mergedCount, readDraft, takeDraft, type Draft, type DraftState, type DraftText, type OldDraft } from "./drafts";
   import {
     conflictSteps,
+    clearConflictScans,
     joinLines,
     KEPT_CONFLICTS,
     kindOf,
     linesOf,
     markOf,
+    maskConflictMarkers,
     fileText,
     isMerged,
     mergeConflict,
@@ -141,6 +148,12 @@
   let openTicket = 0;
   let work = $state<HTMLElement>();
   let textBox = $state<ReturnType<typeof EditBox>>();
+  const inlineBoxes: (ReturnType<typeof EditBox> | undefined)[] = [];
+
+  function flushEditors() {
+    textBox?.flush();
+    for (const box of inlineBoxes) box?.flush();
+  }
 
   // On top the side being brought in, on the right of it the user's own work.
   const leftSide = $derived<ConflictSide>(op.yours === "ours" ? "theirs" : "ours");
@@ -183,7 +196,7 @@
 
   async function reload() {
     const ticket = ++reloadTicket;
-    textBox?.flush();
+    flushEditors();
     try {
       const next = await api.workingTree();
       if (ticket !== reloadTicket) return;
@@ -242,10 +255,11 @@
   const conflictedNow = () => tree?.conflicted.map((f) => f.path) ?? [];
 
   async function open(path: string | null, again = false) {
-    textBox?.flush();
+    flushEditors();
     writeResult();
     const ticket = ++openTicket;
     if (!again || path !== current) {
+      if (path !== current) inlineBoxes.length = 0;
       at = -1;
       reach = null;
       leaving = false;
@@ -269,6 +283,7 @@
       const was = stages.get(path);
       stages.set(path, next.stages);
       if (was !== undefined && was !== next.stages) {
+        inlineBoxes.length = 0;
         if (hasWork(choices.get(path), texts.get(path))) {
           old = new Map(old).set(path, { path, result: results.get(path) ?? texts.get(path)?.text ?? "", savedAt: draftAt || Date.now() });
         }
@@ -339,6 +354,7 @@
       window.removeEventListener("beforeunload", flush);
       writeResult();
       flush();
+      queueMicrotask(clearConflictScans);
     };
   });
 
@@ -450,6 +466,7 @@
   }
 
   function startText() {
+    flushEditors();
     if (!current || !file?.text) return;
     const text = fileText(file.chunks, picked, sides, showBase, file.openEnd);
     texts = new Map(texts).set(current, { text, start: text, stray: strayMarkers(text, file.chunks) });
@@ -457,6 +474,7 @@
   }
 
   function stopText() {
+    textBox?.flush();
     if (!asText) return;
     if (!leaving && (asText.text !== asText.start || asText.text === file?.worktree)) {
       leaving = true;
@@ -575,6 +593,205 @@
   const rightBlocks = $derived(sideBlocks(rightItems, BLOCK));
   const baseBlocks = $derived(sideBlocks(baseItems, BLOCK));
 
+  const syntaxStages = ["base", "ours", "theirs"] as const;
+  type Stage = typeof syntaxStages[number];
+  type IndexedSource = NonNullable<ReturnType<typeof indexedSyntaxText>>;
+
+  function syntaxLayer(path: string, source: IndexedSource, theme: string, delay = 0, inherit?: SyntaxCheckpoint, onSettled?: () => void) {
+    const slots = new Map<number, ReturnType<typeof reactiveSlot<Uint32Array>>>();
+    const viewport = syntaxViewport(path, source, (block) => {
+      const current = slots.get(block);
+      if (current) current.value = viewport.ranges(block);
+    }, { delay, inherit, onSettled, theme });
+    return {
+      source,
+      viewport,
+      ranges(block: number) {
+        let current = slots.get(block);
+        if (!current) {
+          current = reactiveSlot();
+          current.value = viewport.ranges(block);
+          slots.set(block, current);
+        }
+        return current.value;
+      },
+    };
+  }
+  type SyntaxLayer = ReturnType<typeof syntaxLayer>;
+  type SideSyntax = SyntaxLayer & { lines: number[] };
+  type SideLoad = { key: string; snapshot: ConflictFile; requested: Set<Stage>; alive: boolean };
+  let sideLoad = $state.raw<SideLoad>();
+  let highlightedSides = $state.raw<Partial<Record<Stage, SideSyntax>>>({});
+  const syntaxKey = $derived(file ? file.path + "\0" + file.stages : "");
+  const syntaxPathFor = (file: ConflictFile, stage: Stage) =>
+    file.renamed && file.renamed.side !== stage ? file.renamed.from : file.path;
+
+  async function loadSides(load: SideLoad, withBase: boolean) {
+    const { snapshot, requested } = load;
+    const wanted: [boolean, boolean, boolean] = [false, false, false];
+    syntaxStages.forEach((stage, i) => {
+      if ((stage === "base" && !withBase) || !snapshot[stage] || requested.has(stage) || !syntaxLanguage(syntaxPathFor(snapshot, stage))) return;
+      wanted[i] = true;
+      requested.add(stage);
+    });
+    if (!wanted.includes(true)) return;
+    try {
+      const sources = await api.conflictSyntax(snapshot.path, snapshot.stages, wanted);
+      if (!load.alive) return;
+      const next = { ...highlightedSides };
+      const theme = diffSyntaxTheme();
+      syntaxStages.forEach((stage, i) => {
+        const data = sources[i];
+        const source = data && indexedSyntaxText(data.text);
+        if (source && data) next[stage] = { ...syntaxLayer(syntaxPathFor(snapshot, stage), source, theme), lines: data.lines };
+      });
+      highlightedSides = next;
+    } catch {
+      // A newer conflict or an unreadable source leaves its text available.
+    }
+  }
+
+  $effect(() => {
+    const key = syntaxKey;
+    const snapshot = untrack(() => file);
+    if (!scope.isActive() || !key || !snapshot?.chunks.length || !snapshot.text) return;
+    const load: SideLoad = { key, snapshot, requested: new Set(), alive: true };
+    sideLoad = load;
+    void loadSides(load, untrack(() => showBase));
+    return () => {
+      load.alive = false;
+      for (const stage of Object.values(highlightedSides)) stage.viewport.dispose();
+      highlightedSides = {};
+      sideLoad = undefined;
+    };
+  });
+
+  $effect(() => {
+    const load = sideLoad;
+    if (showBase && load?.key === syntaxKey) void loadSides(load, true);
+  });
+
+  function drawSide(syntax: SideSyntax, items: SideItem[], part: Block) {
+    return () => {
+      const blocks = new Set<number>();
+      for (let i = part.start; i < part.end; i++) {
+        const item = items[i];
+        if (item.kind !== "line") continue;
+        const line = syntax.lines[item.no - 1];
+        if (line) blocks.add(syntaxBlockOf(line));
+      }
+      return syntax.viewport.draw([...blocks]);
+    };
+  }
+
+  function sideRanges(syntax: SideSyntax | undefined, number: number, shown: string): readonly CodeRange[] {
+    const ranges = syntax?.ranges(syntaxBlockOf(number));
+    return syntax && ranges ? lineSyntaxRanges(syntax.source, ranges, number, shown, true) : EMPTY_RANGES;
+  }
+
+  type ResultSyntax = SyntaxLayer & { key: string; starts: number[]; choices: Decision[]; left: ConflictSide };
+  let resultCode = $state.raw<ResultSyntax>();
+  let previousResult = $state.raw<Pick<ResultSyntax, "key" | "source" | "starts"> & { ranges: SyntaxLayer["ranges"] }>();
+  const showResultCode = $derived(!asText && !comparing);
+  $effect(() => {
+    const key = syntaxKey;
+    const choices = picked;
+    const order = sides;
+    const first = starts;
+    const snapshot = untrack(() => file);
+    const current = untrack(() => resultCode);
+    const enabled = scope.isActive() && showResultCode;
+    let inherit: SyntaxCheckpoint | undefined;
+    if (current) {
+      if (enabled && snapshot && current.key === key && current.left === order.left) {
+        let conflict = 0;
+        const changed = snapshot.chunks.findIndex((chunk) => {
+          if (chunk.kind === "same") return false;
+          const index = conflict++;
+          return current.choices[index] !== choices[index];
+        });
+        if (changed === -1) return;
+        inherit = current.viewport.checkpoint(syntaxBlockOf(current.starts[changed]));
+      }
+      const ranges = enabled ? current.viewport.snapshot() : undefined;
+      if (ranges && current.key === key) previousResult = { key, ranges, source: current.source, starts: current.starts };
+      current.viewport.dispose();
+    }
+    if (untrack(() => previousResult?.key) !== key) previousResult = undefined;
+    if (!snapshot || !enabled || !syntaxLanguage(snapshot.path)) {
+      resultCode = undefined;
+      previousResult = undefined;
+      return;
+    }
+    let conflict = 0;
+    const source = indexedSyntaxLines(snapshot.chunks.map((chunk) =>
+      chunk.kind === "same" ? chunk.lines : linesOf(chunk, choices[conflict++] ?? null, order) ?? []));
+    if (!source) {
+      resultCode = undefined;
+      previousResult = undefined;
+      return;
+    }
+    const releasePrevious = () => {
+      if (!previousResult) return;
+      // Lazy blocks register their requests during the same render.
+      void tick().then(() => {
+        if (resultCode === next && next.viewport.settled()) previousResult = undefined;
+      });
+    };
+    const next: ResultSyntax = {
+      ...syntaxLayer(snapshot.path, source, untrack(diffSyntaxTheme), current ? 140 : 0, inherit, releasePrevious),
+      key, starts: first, choices, left: order.left,
+    };
+    resultCode = next;
+    releasePrevious();
+  });
+
+  $effect(() => {
+    const theme = diffSyntaxTheme();
+    untrack(() => {
+      previousResult = undefined;
+      for (const side of Object.values(highlightedSides)) side.viewport.setTheme(theme);
+      resultCode?.viewport.setTheme(theme);
+    });
+  });
+
+  onDestroy(() => {
+    resultCode?.viewport.dispose();
+    previousResult = undefined;
+  });
+
+  function drawResult(syntax: ResultSyntax, part: ResultBlock) {
+    return () => {
+      const blocks = new Set<number>();
+      for (const piece of part.pieces) {
+        const start = syntax.starts[piece.ci];
+        for (let line = start + piece.from, end = start + piece.to; line < end; ) {
+          const block = syntaxBlockOf(line);
+          blocks.add(block);
+          line = (block + 1) * SYNTAX_BLOCK_LINES + 1;
+        }
+      }
+      return syntax.viewport.draw([...blocks]);
+    };
+  }
+
+  function resultRanges(text: string, chunk: number, offset: number) {
+    const live = resultCode;
+    if (live?.key === syntaxKey) {
+      const line = live.starts[chunk] + offset;
+      const ranges = live.ranges(syntaxBlockOf(line));
+      if (ranges) return lineSyntaxRanges(live.source, ranges, line, text);
+    }
+    const previous = previousResult;
+    if (previous?.key === syntaxKey) {
+      const line = previous.starts[chunk] + offset;
+      if (line >= (previous.starts[chunk + 1] ?? previous.source.lines + 1)) return EMPTY_RANGES;
+      const ranges = previous.ranges(syntaxBlockOf(line));
+      if (ranges) return lineSyntaxRanges(previous.source, ranges, line, text);
+    }
+    return EMPTY_RANGES;
+  }
+
   /** Tints of the text: git's markers orange, each side's lines in its branch color. */
   const roles = $derived(asText ? markerRoles(asText.text) : []);
   const textTint = (i: number, line: string) => {
@@ -599,7 +816,7 @@
   };
 
   function markResolved() {
-    textBox?.flush();
+    flushEditors();
     if (!current || !file || open_ || waiting) return;
     const name = splitPath(current).name;
     const request = {
@@ -718,7 +935,7 @@
   /** Open the file in the merge tool; git waits for it to quit, then the screen reloads. */
   async function openTool() {
     if (!current || !tool || toolWhy || waiting) return;
-    textBox?.flush();
+    flushEditors();
     const path = current;
     const expected = file!.stages;
     const name = splitPath(path).name;
@@ -762,10 +979,27 @@
     comparing = false;
   }
 
+  function typedBlock(snapshot: ConflictFile, k: number, value: string) {
+    const choice = picked[k];
+    if (file?.path !== snapshot.path || file.stages !== snapshot.stages || !choice || typeof choice !== "object" || isMerged(choice)) return;
+    decide(k, { lines: splitLines(value) });
+  }
+
   const radius = (edge: string | null) => (edge === "both" ? "9px" : edge === "top" ? "9px 9px 0 0" : edge === "bottom" ? "0 0 9px 9px" : "0");
 </script>
 
-{#snippet sidePane(items: SideItem[], parts: Block[], label: string, note: string, color: number, choice: Choice | null)}
+{#snippet ink(text: string, ranges: readonly CodeRange[])}
+  {#each paintWithSyntax(text, null, ranges, null, false) as piece, k (k)}
+    {@const color = syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}
+  {/each}
+{/snippet}
+
+{#snippet resultInk(text: string, chunk: number, offset: number)}
+  {@render ink(text, resultRanges(text, chunk, offset))}
+{/snippet}
+
+{#snippet sidePane(items: SideItem[], parts: Block[], label: string, note: string, color: number, choice: Choice | null, stage: Stage)}
+  {@const syntax = sideLoad?.key === syntaxKey ? highlightedSides[stage] : undefined}
   <section class="pane" aria-label="{label}’s version">
     <header class="pane-head">
       <span class="cap" style:background={tint(color, "label")} style:color={plate(color)}>{label}</span>
@@ -773,9 +1007,9 @@
     </header>
     <div class="code side mono selectable">
       {#each parts as part (part.start)}
-        <Lazy lines={part.rows} of={items} force={reach !== null && part.first <= reach && reach <= part.last}>
+        <Lazy lines={part.rows} of={items} force={reach !== null && part.first <= reach && reach <= part.last} onDraw={syntax && drawSide(syntax, items, part)}>
           {#each items.slice(part.start, part.end) as item, j (j)}
-            {@render sideItem(item, label, color, choice)}
+            {@render sideItem(item, label, color, choice, syntax)}
           {/each}
         </Lazy>
       {/each}
@@ -783,7 +1017,7 @@
   </section>
 {/snippet}
 
-{#snippet sideItem(item: SideItem, label: string, color: number, choice: Choice | null)}
+{#snippet sideItem(item: SideItem, label: string, color: number, choice: Choice | null, syntax: SideSyntax | undefined)}
         {#if item.kind === "head"}
           {@const decision = picked[item.k] ?? null}
           {@const chosen = choice !== null && (decision === choice || decision === "both")}
@@ -807,8 +1041,9 @@
         {:else if item.kind === "fold"}
           <div class="fold">⋯ {item.count} unchanged {item.count === 1 ? "line" : "lines"}</div>
         {:else}
+          {@const sourceLine = syntax?.lines[item.no - 1] ?? item.no}
           <div class="line" class:inblock={item.k !== null} class:end={item.end} style:background={item.k !== null ? tint(color, "soft") : undefined}>
-            <span class="no">{item.no}</span><span class="text">{item.text}</span>
+            <span class="no">{sourceLine || ""}</span><span class="text">{@render ink(item.text, sideRanges(syntax, sourceLine, item.text))}</span>
           </div>
         {/if}
 {/snippet}
@@ -819,7 +1054,7 @@
   {@const first = starts[piece.ci] + piece.from}
   {#if chunk.kind === "same"}
     {#each chunk.lines.slice(piece.from, piece.to) as text, j (j)}
-      <div class="line"><span class="no">{first + j}</span><span class="text">{text}</span></div>
+      <div class="line"><span class="no">{first + j}</span><span class="text">{@render resultInk(text, piece.ci, piece.from + j)}</span></div>
     {/each}
   {:else}
     {@const k = piece.k}
@@ -847,23 +1082,26 @@
       {/if}
       {#each (mergedRows[k] ?? choice.lines.map((text) => ({ text, from: null, edge: null }))).slice(piece.from, piece.to) as line, j (j)}
         <div class="line picked automerged" style:background={line.from ? tint(colorFor(line.from), "bar") : undefined} style:border-radius={radius(line.edge)}>
-          <span class="no">{first + j}</span><span class="text">{line.text}</span>
+          <span class="no">{first + j}</span><span class="text">{@render resultInk(line.text, piece.ci, piece.from + j)}</span>
         </div>
       {/each}
     {:else if piece.head && choice && typeof choice === "object"}
       {@const value = joinLines(choice.lines)}
+      {@const snapshot = file!}
       <div class="bar" class:current={at === k} data-conflict={k}>
         <span>Conflict {k + 1}: typed by you{value === "" ? " · no lines, the conflict goes" : ""}</span>
         <button class="undo" onclick={() => decide(k, null)}>Undo</button>
       </div>
       <div class="typed">
         <EditBox
+          path={snapshot.path}
           {value}
           first={starts[piece.ci]}
           tintOf={() => "color-mix(in srgb, var(--accent) 9%, transparent)"}
           label="Conflict {k + 1} of {name}"
           focus={fresh === k}
-          onedit={(typed) => decide(k, { lines: splitLines(typed) })}
+          onedit={(typed) => typedBlock(snapshot, k, typed)}
+          bind:this={inlineBoxes[k]}
         />
       </div>
     {:else if choice && typeof choice !== "object"}
@@ -876,7 +1114,7 @@
       {/if}
       {#each pickedLines(chunk, choice).slice(piece.from, piece.to) as line, j (j)}
         <div class="line picked" style:background={tint(colorFor(line.from), "bar")} style:border-radius={radius(line.edge)}>
-          <span class="no">{first + j}</span><span class="text">{line.text}</span>
+          <span class="no">{first + j}</span><span class="text">{@render resultInk(line.text, piece.ci, piece.from + j)}</span>
         </div>
       {/each}
     {/if}
@@ -996,10 +1234,10 @@
         {#key `${current}:${file.stages}`}
           <div class="sides">
             {#if showBase}
-              {@render sidePane(baseItems, baseBlocks, "Common ancestor", "Before both changes", NO_BRANCH_COLOR, null)}
+              {@render sidePane(baseItems, baseBlocks, "Common ancestor", "Before both changes", NO_BRANCH_COLOR, null, "base")}
             {/if}
-            {@render sidePane(leftItems, leftBlocks, leftLabel, leftNote, leftColor, "left")}
-            {@render sidePane(rightItems, rightBlocks, rightLabel, rightNote, rightColor, "right")}
+            {@render sidePane(leftItems, leftBlocks, leftLabel, leftNote, leftColor, "left", leftSide)}
+            {@render sidePane(rightItems, rightBlocks, rightLabel, rightNote, rightColor, "right", rightSide)}
           </div>
           <section class="pane result" aria-label="Result">
             <header class="pane-head">
@@ -1092,10 +1330,10 @@
                   <p class="placeholder">An empty file: every line was taken out.</p>
                 {/each}
               {:else if asText}
-                <EditBox value={asText.text} tintOf={textTint} label="The whole result of {p.name}" onedit={typedText} bind:this={textBox} />
+                <EditBox path={file.path} value={asText.text} syntaxText={maskConflictMarkers} tintOf={textTint} label="The whole result of {p.name}" onedit={typedText} bind:this={textBox} />
               {:else}
                 {#each resultParts as part, b (b)}
-                  <Lazy lines={partRows(part)} of={resultParts} force={keepDrawn(part)}>
+                  <Lazy lines={partRows(part)} of={resultParts} force={keepDrawn(part)} onDraw={resultCode?.key === syntaxKey ? drawResult(resultCode, part) : undefined}>
                     {#each part.pieces as piece (`${piece.ci}:${piece.from}`)}
                       {@render resultPiece(piece, p.name)}
                     {/each}
@@ -1332,7 +1570,8 @@
     font-size: var(--code-size);
     line-height: var(--code-line);
     tab-size: var(--tab);
-    color: var(--code);
+    color: var(--code-fg, var(--code));
+    background: var(--surface-code);
   }
   .line {
     display: grid;
@@ -1341,8 +1580,7 @@
   /* Side panes are narrow: lines scroll sideways instead of wrapping. */
 
   .no {
-    color: var(--text2);
-    opacity: 0.7;
+    color: var(--diff-number);
     text-align: right;
     padding-right: 10px;
     user-select: none;

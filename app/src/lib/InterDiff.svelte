@@ -3,10 +3,26 @@
   // version's change on the left, the new one's on the right. A line's tint is what the commit
   // does to it, as in any diff; the Steel bar marks the lines the two versions don't share.
 
-  import type { InterLine, InterSection } from "./types";
-  import { interRows, sameFiles, wordDiff, type WordPiece } from "./series";
+  import { untrack } from "svelte";
+  import { EMPTY_RANGES, syntaxLanguage } from "./browseCodeSyntax";
+  import { interRows, sameFiles, seriesSyntaxPaths, wordDiff, type WordPiece } from "./series";
+  import { seriesHighlight } from "./seriesHighlight";
+  import { observeNear, scrollerOf } from "./Lazy.svelte";
   import { splitPath } from "./format";
-  import { prefs } from "./prefs.svelte";
+  import { diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { syntaxThemeKey } from "./diffSyntaxThemes";
+  import { diffInkRow, trackDiffBands, wholeDiffTone } from "./diffInk.svelte";
+  import { syntaxClass } from "./syntaxPaint";
+  import { wholeChangeLines } from "./diffRows";
+  import { useRepoScope } from "./repoScope";
+  import { paintWithSyntax, wordRuns, type Piece } from "./syntax";
+  import { reactiveSlot } from "./syntaxSlot.svelte";
+  import type { InterLine, InterSection } from "./types";
+
+  const scope = useRepoScope();
+  const selectedTheme = $derived(syntaxThemeKey(diffSyntaxTheme()));
+  const wordHighlight = $derived(prefs.get("oxbow.diff.wordHighlight"));
+  type SeriesRanges = ReturnType<typeof seriesHighlight>["ranges"];
 
   let {
     sections,
@@ -19,26 +35,112 @@
     after: string;
   } = $props();
 
-  const shown = $derived(sections.filter((s) => s.changed || s.kind === "message"));
+  trackDiffBands();
+  const hasSyntax = ({ parent, result }: ReturnType<typeof seriesSyntaxPaths>["old"]) =>
+    !!(syntaxLanguage(parent) || syntaxLanguage(result));
+  const shown = $derived(sections.filter((s) => s.changed || s.kind === "message").map((section) => {
+    const paths = seriesSyntaxPaths(section);
+    const old = section.kind === "file" && hasSyntax(paths.old);
+    const next = section.kind === "file" && hasSyntax(paths.new);
+    const whole = section.kind === "file" ? {
+      old: wholeChangeLines(section.lines.filter(line => line.outer !== "new"), line => line.inner),
+      new: wholeChangeLines(section.lines.filter(line => line.outer !== "old"), line => line.inner),
+    } : undefined;
+    return {
+      section, paths, whole, old, new: next, rows: interRows(section.lines),
+      syntax: old || next ? reactiveSlot<{ theme: string | undefined; ranges: SeriesRanges }>() : undefined,
+    };
+  }));
   const same = $derived(sameFiles(sections));
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
 
-  /** The words of each side of a row, the ones the other side lacks marked. */
-  function pieces(left: InterLine | null, right: InterLine | null): [WordPiece[], WordPiece[]] {
-    const whole = (line: InterLine | null): WordPiece[] => (line ? [{ text: line.text || " ", changed: false }] : []);
-    if (!left || !right || left === right || left.outer === "both") return [whole(left), whole(right)];
-    return wordDiff(left.text, right.text);
+  function pieces(left: InterLine | null, right: InterLine | null): [WordPiece[] | null, WordPiece[] | null] {
+    if (!left || !right || left === right || left.outer === "both") return [null, null];
+    const [old, next] = wordDiff(left.text, right.text);
+    return [old.some((w) => w.changed) ? old : null, next.some((w) => w.changed) ? next : null];
   }
 
   const title = (s: InterSection) => (s.kind === "message" ? "Message" : s.kind === "metadata" ? "Author" : s.title);
   /** git's note on a file's section, e.g. "(new)", kept apart from its path. */
   const note = (s: InterSection) => /\s(\([^)]*\))$/.exec(s.title)?.[1] ?? "";
   const path = (s: InterSection) => s.title.replace(/\s\([^)]*\)$/, "");
+
+  type Card = typeof shown[number];
+  const pending = new Set<Card>();
+  const nearby = new Set<Card>();
+  let active: { card: Card; request: AbortController } | undefined;
+
+  function startNext() {
+    if (active) return;
+    const card = pending.values().next().value;
+    if (!card?.syntax) return;
+    pending.delete(card);
+    const request = new AbortController();
+    active = { card, request };
+    const theme = untrack(() => selectedTheme);
+    const coloring = seriesHighlight(card.section.lines, card.paths, reactiveSlot, { theme });
+    card.syntax.value = { theme, ranges: coloring.ranges };
+    void coloring.load(request.signal).finally(() => {
+      active = undefined;
+      startNext();
+    });
+  }
+
+  let coloringTheme = untrack(() => selectedTheme);
+  $effect(() => {
+    if (selectedTheme === coloringTheme) return;
+    coloringTheme = selectedTheme;
+    untrack(() => {
+      active?.request.abort();
+      pending.clear();
+      for (const card of nearby) {
+        card.syntax!.value = undefined;
+        pending.add(card);
+      }
+      startNext();
+    });
+  });
+
+  function watch(card: Card) {
+    return (el: Element) => {
+      if (!card.syntax || !scope.isActive()) return;
+      const clear = () => {
+        nearby.delete(card);
+        pending.delete(card);
+        if (active?.card === card) active.request.abort();
+        card.syntax!.value = undefined;
+      };
+      const stop = observeNear(el, scrollerOf(el), (near) => {
+        if (near === nearby.has(card)) return;
+        if (near) {
+          nearby.add(card);
+          pending.add(card);
+          startNext();
+        } else clear();
+      });
+      return () => {
+        stop();
+        clear();
+      };
+    };
+  }
 </script>
 
-{#snippet half(line: InterLine | null, words: WordPiece[], prose: boolean)}
-  <div class="half {line ? `k-${line.inner}` : 'empty'}" class:differs={line && line.outer !== "both"} class:prose>
-    {#if line}<span class="text">{#each words as w, i (i)}<span class:word={w.changed}>{w.text}</span>{/each}</span>{/if}
+{#snippet ink(parts: Piece[], prose: boolean)}
+  {#each parts as piece, i (i)}{@const color = prose ? undefined : syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+{/snippet}
+
+{#snippet half(line: InterLine | null, words: WordPiece[] | null, prose: boolean, card: Card, side: "old" | "new")}
+  {@const tone = line?.inner === "added" || line?.inner === "removed"
+    ? wholeDiffTone(line.inner, wordHighlight && (card.whole?.[side].has(line) ?? false)) : line?.outer !== "both" ? "series" : "context"}
+  {@const code = !!line && !prose && line.inner !== "hunk" && line.inner !== "text"}
+  <div class="half {line ? `k-${line.inner}` : 'empty'} {code ? diffInkRow(tone) : ''}" class:differs={line && line.outer !== "both"} class:prose>
+    {#if line}
+      {@const syntax = card.syntax?.value}
+      {@const ranges = syntax && syntax.theme === selectedTheme && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
+        ? syntax.ranges(line, side) : EMPTY_RANGES}
+      <span class="text" class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, prose)}</span>{:else}{@render ink(run.parts, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), prose)}{:else}{line.text || " "}{/if}</span>
+    {/if}
   </div>
 {/snippet}
 
@@ -47,9 +149,10 @@
     <span>Before <span class="mono">{before}</span></span>
     <span>After <span class="mono">{after}</span></span>
   </div>
-  {#each shown as s, i (i)}
+  {#each shown as card (card.section)}
+    {@const s = card.section}
     {@const prose = s.kind !== "file"}
-    <section class="card" aria-label={title(s)}>
+    <section class="card" aria-label={title(s)} {@attach watch(card)}>
       <div class="card-head">
         {#if s.kind === "file"}
           {@const parts = splitPath(path(s))}
@@ -66,14 +169,14 @@
         {#if !s.changed}<span class="note">Same in both</span>{/if}
       </div>
       <div class="rows" class:code={!prose}>
-        {#each interRows(s.lines) as row, j (j)}
+        {#each card.rows as row, j (j)}
           {#if row.kind === "across"}
             <div class="across">{row.line.inner === "gap" ? "⋯" : `⋯ ${row.line.text}`}</div>
           {:else}
             {@const [left, right] = pieces(row.left, row.right)}
             <div class="row">
-              {@render half(row.left, left, prose)}
-              {@render half(row.right, right, prose)}
+              {@render half(row.left, left, prose, card, "old")}
+              {@render half(row.right, right, prose, card, "new")}
             </div>
           {/if}
         {/each}
@@ -126,6 +229,7 @@
     border-radius: var(--radius-l);
     overflow: hidden;
     background: var(--code-bg, var(--win));
+    isolation: isolate;
   }
   .card-head {
     display: flex;
@@ -174,6 +278,7 @@
     font-family: var(--code-font);
     font-size: var(--code-size);
     line-height: var(--code-line);
+    tab-size: var(--tab);
     color: var(--code-fg, var(--code));
   }
   .row {
@@ -182,19 +287,22 @@
     column-gap: 4px;
   }
   .half {
-    position: relative;
+    --diff-band: color-mix(in srgb, var(--accent) 22%, transparent);
     padding: 0 10px 0 12px;
     min-width: 0;
   }
+  .text.diff-ink { color: var(--line-ink, var(--code-fg, var(--code))); }
   .text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   .half.k-added {
-    background: var(--add);
+    --diff-band: var(--diff-add-word, var(--add-word));
+    background: var(--whole-diff-layer, none) var(--diff-add, var(--add));
   }
   .half.k-removed {
-    background: var(--del);
+    --diff-band: var(--diff-del-word, var(--del-word));
+    background: var(--whole-diff-layer, none) var(--diff-del, var(--del));
   }
   .half.k-hunk,
   .half.k-text:not(.prose) {
@@ -205,6 +313,9 @@
     background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--text2) 10%, transparent) 6px 7px);
   }
   /* A line only one version has: a Steel bar at its edge, its own words in a soft capsule. */
+  .half.differs {
+    position: relative;
+  }
   .half.differs::before {
     content: "";
     position: absolute;
@@ -222,7 +333,7 @@
   .word {
     border-radius: var(--radius-s);
     padding: 1px 0;
-    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    background: var(--diff-band);
   }
   .across {
     margin: 4px 0;
@@ -267,9 +378,9 @@
     background: var(--accent);
   }
   .key.add {
-    background: var(--add-word);
+    background: var(--diff-add-word, var(--add-word));
   }
   .key.del {
-    background: var(--del-word);
+    background: var(--diff-del-word, var(--del-word));
   }
 </style>

@@ -40,7 +40,7 @@ mod build_identity;
 
 use tauri::{Emitter, Manager};
 
-use crate::preferences::{apply_settings, read_settings, show_settings};
+use crate::preferences::{apply_settings, read_settings};
 use crate::session::Session;
 
 type CommandResult<T> = Result<T, String>;
@@ -56,7 +56,31 @@ fn main() {
         );
         return;
     }
+    #[cfg(feature = "tauri-mcp-test")]
+    let context = {
+        let mut context = context;
+        if let Some(profile) = std::env::var_os("OXBOW_MCP_SMOKE_PROFILE") {
+            let profile = std::path::PathBuf::from(profile);
+            assert!(
+                profile.is_absolute() && profile.is_dir(),
+                "The smoke profile must be an existing absolute directory"
+            );
+            let app = &mut context.config_mut().app;
+            app.app_directories_override = Some(tauri::utils::config::AppDirectoriesOverride::Root(profile));
+            // Repository tabs can also be restored from WebView local storage.
+            for window in &mut app.windows {
+                window.incognito = true;
+            }
+        }
+        context
+    };
     let builder = tauri::Builder::default();
+    #[cfg(feature = "tauri-mcp-test")]
+    let builder = builder.plugin(
+        tauri_plugin_mcp_bridge::Builder::new()
+            .bind_address("127.0.0.1")
+            .build(),
+    );
     // Other systems have no menu bar; the window's own ⌘, / Ctrl+, opens Settings there.
     #[cfg(target_os = "macos")]
     let builder = builder.menu(windows::app_menu);
@@ -71,6 +95,7 @@ fn main() {
         .manage(user_command_window::CommandWindows::default())
         .manage(commit_summary_window::SummaryWindows::default())
         .manage(overview::OverviewRuns::default())
+        .manage(console_window::ConsoleRequests::default())
         .manage(menu::MenuState::default())
         .manage(updates::UpdateChecks::default())
         .manage(accounts::Accounts::default())
@@ -95,6 +120,9 @@ fn main() {
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
+                    if label == "console" {
+                        window.state::<console_window::ConsoleRequests>().clear_pending();
+                    }
                     if label == "settings" {
                         updates::settings_closed(window.app_handle());
                     }
@@ -120,7 +148,10 @@ fn main() {
                 return;
             }
             if event.id() == "settings" {
-                let _ = show_settings(app);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = preferences::show_settings_at(&app, None).await;
+                });
             }
             #[cfg(target_os = "macos")]
             if event.id() == "about" {
@@ -128,7 +159,10 @@ fn main() {
             }
             #[cfg(target_os = "macos")]
             if event.id() == "check-updates" {
-                let _ = updates::show_updates(app);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = updates::show_updates(&app).await;
+                });
             }
             let focused = app.state::<Session>().focused.lock().expect("session lock").clone();
             menu::picked(app, event.id().as_ref(), focused);
@@ -150,6 +184,7 @@ fn main() {
                 .lock()
                 .expect("session lock")
                 .set_tabs_disabled(!tab_settings::enabled(&settings));
+            preferences::initialize_look(&session, &settings);
             apply_settings(handle, &session, &settings, true);
             accounts::lend_to_git(handle);
             gitlab_accounts::lend_to_git(handle);
@@ -181,6 +216,9 @@ fn main() {
             trusted::untrust_repo,
             repos::initial_repo,
             recent::recent_repos,
+            recent::clone_matches_for_url,
+            recent::cancel_clone_matches,
+            recent::revalidate_clone_match,
             overview::repository_overview,
             overview::cancel_repository_overview,
             recent::forget_repo,
@@ -218,6 +256,7 @@ fn main() {
             history::compare_diff_page,
             history::compare_counts,
             history::file_history,
+            history::file_history_compare,
             history::blame,
             history::line_history,
             history::file_pickaxe,
@@ -251,6 +290,7 @@ fn main() {
             working::patch_preview,
             working::patch_range,
             conflicts::conflict_file,
+            conflicts::conflict_syntax,
             conflicts::merge_tool,
             conflicts::open_merge_tool,
             conflicts::conflict_draft,
@@ -276,11 +316,14 @@ fn main() {
             preferences::set_settings_key,
             menu::set_menu,
             git_config::git_settings,
+            git_config::commit_template,
             git_config::repo_settings,
             git_config::repository_remotes,
+            git_config::worktree_copy_files,
             git_config::set_git_config,
             git_config::set_commit_checks,
             user_commands::run_user_command,
+            user_commands::user_command_shell,
             user_command_window::user_command_state,
             repo_files::repo_files,
             repo_files::repo_file_text,
@@ -330,6 +373,7 @@ fn main() {
             commit_summary_window::commit_summary_state,
             commit_summary_window::open_summary_commit_link,
             console_window::open_console,
+            console_window::console_take_reveal,
             console_window::console_repos,
             console_window::console_entries,
             console_window::console_clear,

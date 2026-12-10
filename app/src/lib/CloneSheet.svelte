@@ -12,6 +12,7 @@
   import TermBlock, { type TermLine } from "./TermBlock.svelte";
   import WhyNote from "./WhyNote.svelte";
   import { tilde } from "./term";
+  import type { CloneMatch } from "./api";
   import type { OutputLine, RemoteProbe } from "./types";
 
   const scope = useRepoScope();
@@ -34,12 +35,17 @@
   let output = $state<OutputLine[]>([]);
   let failure = $state("");
   let urlInput = $state<HTMLInputElement>();
+  let matches = $state.raw<CloneMatch[]>([]);
+  let matchError = $state("");
+  let opening = $state.raw<CloneMatch | null>(null);
 
   const info = $derived(start.info);
   const home = $derived(info?.home ?? "");
 
   $effect(() => {
     if (!start.info) start.loadInfo();
+  });
+  $effect(() => {
     urlInput?.focus();
   });
 
@@ -64,24 +70,78 @@
       return;
     }
     probe = { state: "checking" };
+    let live = true;
     const timer = setTimeout(() => {
       api.probeRemote(u).then(
         (result) => {
-          if (url.trim() === u) probe = { state: "ok", result };
+          if (live && url.trim() === u) probe = { state: "ok", result };
         },
         (err) => {
-          if (url.trim() === u) probe = { state: "error", error: gitMessage(String(err)) };
+          if (live && url.trim() === u) probe = { state: "error", error: gitMessage(String(err)) };
         },
       );
     }, 500);
-    return () => clearTimeout(timer);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   });
+
+  $effect(() => {
+    const u = url.trim();
+    if (!u || phase === "running") return;
+    let live = true;
+    let id: string | null = null;
+    const timer = setTimeout(() => {
+      id = crypto.randomUUID();
+      api.cloneMatchesForUrl(u, id).then(
+        (found) => {
+          id = null;
+          if (live && url.trim() === u) matches = found;
+        },
+        () => { id = null; },
+      );
+    }, 180);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      if (id) void api.cancelCloneMatches(id).catch(() => {});
+    };
+  });
+
+  function changeUrl(value: string) {
+    if (value.trim() !== url.trim()) {
+      matches = [];
+      matchError = "";
+      opening = null;
+    }
+    url = value;
+  }
+
+  async function openExisting(match: CloneMatch) {
+    if (opening || phase === "running") return;
+    opening = match;
+    matchError = "";
+    const path = await api.revalidateCloneMatch(match.path, url.trim()).catch(() => null);
+    if (opening !== match) return;
+    opening = null;
+    if (!scope.isActive()) return;
+    if (path) {
+      onDone(path);
+    } else {
+      matches = matches.filter((entry) => entry.path !== match.path);
+      matchError = "This repository is no longer available at the selected path.";
+      urlInput?.focus();
+    }
+  }
 
   $effect(() => {
     const path = target;
     if (!path) return;
     api.folderState(path).then((state) => {
       if (target === path) folder = state;
+    }, () => {
+      if (target === path) folder = "missing";
     });
   });
 
@@ -169,8 +229,10 @@
   const isSubmodule = $derived(!!cloningInto && !!target && cloningInto !== target && cloningInto !== name.trim());
 
   async function go() {
-    if (invalid || phase === "running") return;
+    if (invalid || phase === "running" || opening) return;
     phase = "running";
+    matches = [];
+    matchError = "";
     output = [];
     failure = "";
     cloningInto = "";
@@ -197,7 +259,10 @@
 
   function close() {
     if (phase === "running") api.stopAction();
-    else onClose();
+    else {
+      opening = null;
+      onClose();
+    }
   }
 
   function onKey(event: KeyboardEvent) {
@@ -239,7 +304,8 @@
         <input
           class="mono"
           bind:this={urlInput}
-          bind:value={url}
+          value={url}
+          oninput={(event) => changeUrl(event.currentTarget.value)}
           placeholder="git@github.com:owner/repo.git"
           aria-label="Repository URL"
           spellcheck="false"
@@ -273,6 +339,26 @@
         </div>
       {/if}
     </div>
+
+    {#if phase !== "running" && matches.length}
+      <div class="group" role="group" aria-label="Existing repositories">
+        <span class="label" aria-hidden="true">Existing repositories</span>
+        <div class="matches">
+          {#each matches as match (match.path)}
+            <div class="match">
+              <svg class="icon folder" viewBox="0 0 16 16"><path d="M1.5 4.5a1 1 0 0 1 1-1H6l1.5 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" /></svg>
+              <span class="match-place">
+                <strong>{match.name}</strong>
+                <span class="match-path mono" title={match.path}>{tilde(match.path, home)}</span>
+              </span>
+              {#if match.alreadyOpen}<span class="match-open">Already open</span>{/if}
+              <button class="button small" aria-label={`Open Existing: ${match.path}`} onclick={() => openExisting(match)} disabled={!!opening}>Open Existing</button>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
+    {#if matchError && phase !== "running"}<div class="failed" role="alert">{matchError}</div>{/if}
 
     <div class="group">
       <span class="label">Clone to</span>
@@ -353,8 +439,8 @@
       {#if phase === "running"}
         <button class="button" onclick={() => api.stopAction()}>Cancel</button>
       {:else}
-        <button class="button" onclick={onClose}>Cancel</button>
-        <button class="button primary" onclick={go} disabled={!!invalid} title={invalid ?? undefined}>{phase === "failed" ? "Try Again" : "Clone"}</button>
+        <button class="button" onclick={close}>Cancel</button>
+        <button class="button primary" onclick={go} disabled={!!invalid || !!opening} title={invalid ?? undefined}>{phase === "failed" ? "Try Again" : "Clone"}</button>
       {/if}
     </div>
   </div>
@@ -406,6 +492,39 @@
     font-size: var(--text-caption);
     font-weight: 600;
     color: var(--text2);
+  }
+  .matches {
+    max-height: 152px;
+    overflow: auto;
+    padding: 0 var(--space-2);
+    border: 0.5px solid var(--panel-border);
+    border-radius: var(--radius-l);
+    background: var(--panel);
+  }
+  .match {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 38px;
+  }
+  .match + .match {
+    border-top: 0.5px solid var(--sep);
+  }
+  .match-place {
+    flex: 1;
+    min-width: 0;
+  }
+  .match-place strong,
+  .match-path {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .match-path,
+  .match-open {
+    color: var(--text2);
+    font-size: var(--text-caption);
   }
   .row {
     display: flex;

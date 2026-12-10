@@ -5,11 +5,16 @@
 # Mac checklist in docs/testing/acceptance.md covers the rest.
 #   scripts/acceptance.sh                  build the app, then run every scenario
 #   scripts/acceptance.sh staging two      only the scenarios whose name has one of these words
-#   OXBOW_APP=target/release/oxbow scripts/acceptance.sh    use a build already made
+#   OXBOW_LOCAL_MCP=1 scripts/acceptance.sh  build and check a local app through Tauri MCP
 # Prints one line a scenario; logs and a picture of each failure go to target/acceptance/.
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+local_mcp=${OXBOW_LOCAL_MCP:-0}
+if [ "$local_mcp" = 1 ] && command -v node >/dev/null; then
+  node "$root/scripts/tauri-mcp.mjs" require-server
+fi
+
 out="$root/target/acceptance"
 rm -rf "$out"
 mkdir -p "$out"
@@ -18,20 +23,33 @@ missing=()
 for tool in tauri-driver WebKitWebDriver Xvfb node git; do
   command -v "$tool" >/dev/null || missing+=("$tool")
 done
+app=${OXBOW_APP:-}
+if [ -z "$app" ]; then
+  command -v npx >/dev/null || missing+=(npx)
+fi
 if [ ${#missing[@]} -gt 0 ]; then
   echo "acceptance: missing ${missing[*]}." >&2
   echo "  sudo apt-get install webkit2gtk-driver xvfb; cargo install tauri-driver --locked" >&2
   exit 2
 fi
 
-app=${OXBOW_APP:-}
 if [ -z "$app" ]; then
   echo "acceptance: building the app (log: target/acceptance/build.log)…"
-  if ! (cd "$root/app" && npx tauri build --no-bundle) >"$out/build.log" 2>&1; then
+  target="$root/target"
+  args=(--no-bundle)
+  if [ "$local_mcp" = 1 ]; then
+    target="$root/target/tauri-mcp-acceptance"
+    args+=(--features tauri-mcp-test --config "$root/app/src-tauri/tauri.mcp-test.conf.json")
+  fi
+  if ! (
+    cd "$root/app" || exit
+    if [ "$local_mcp" = 1 ]; then export CARGO_TARGET_DIR="$target"; fi
+    npx tauri build "${args[@]}"
+  ) >"$out/build.log" 2>&1; then
     tail -n 20 "$out/build.log" >&2
     exit 1
   fi
-  app="$root/target/release/oxbow"
+  app="$target/release/oxbow"
 fi
 app=$(cd "$(dirname "$app")" && pwd)/$(basename "$app")
 

@@ -32,7 +32,7 @@
   import { branchMergeRequest as branchMergeRequestInRepo, gitlabOf, signedInTo as signedInToInRepo } from "./mergeRequest";
   import { savePatchesRequest as savePatchesRequestInRepo } from "./patches";
   import { stashMenu as stashMenuInRepo } from "./stash";
-  import { deleteTagRequest as deleteTagRequestInRepo, fetchTagsRequest as fetchTagsRequestInRepo, isLocalTag, newTagRequest as newTagRequestInRepo, pushTagsRequest as pushTagsRequestInRepo } from "./tags";
+  import { deleteTagRequest as deleteTagRequestInRepo, fetchTagsRequest as fetchTagsRequestInRepo, isLocalTag, newTagRequest as newTagRequestInRepo, pushTagsRequest as pushTagsRequestInRepo, useRemoteTagRequest } from "./tags";
   import { downloadRequest as downloadRequestInRepo, installRequest, patternNote, pruneRequest, lfsTrackRequest, untrackRequest } from "./lfs.svelte";
   import { bytes } from "./unusual";
   import type { LfsPattern, ReadPart, RecentRepo, RemoteInfo, Submodule, Worktree } from "./types";
@@ -219,6 +219,9 @@
       .map((r) => ({ ref: r, time: rowOf.get(r.target)?.time ?? 0 }))
       .sort((a, b) => b.time - a.time || b.ref.name.localeCompare(a.ref.name)),
   );
+  const differentTags = $derived(new Set(history.tagComparison?.differences.map(({ name }) => name)));
+  const localTags = $derived(new Set(history.localTags));
+  const unknownTags = $derived(new Set(history.tagComparison?.unknown));
 
   /** Stashes, newest first. */
   const stashes = $derived(
@@ -509,7 +512,20 @@
   /** The right-click menu of a tag. */
   function tagMenu(event: MouseEvent, ref: RefInfo) {
     const row = rowOf.get(ref.target);
-    const entries: MenuEntry[] = [{ kind: "header", label: ref.name }];
+    const comparison = history.tagComparison;
+    const difference = comparison?.differences.find((tag) => tag.name === ref.name);
+    const entries: MenuEntry[] = [{ kind: "header", label: difference ? `${ref.name} · differs from ${comparison!.remote}` : ref.name }];
+    if (difference && comparison) {
+      if (comparison.stale) {
+        entries.push({ kind: "note", label: "Last comparison. Fetch to confirm the remote tag again." });
+        entries.push({ kind: "note", label: `Local ${difference.localId}\nRemote ${difference.remoteId}` });
+      } else {
+        entries.push({ kind: "item", label: "Use Remote Tag…", icon: menuIcons.fetch, run: () => {
+          const request = useRemoteTagRequest(scope, history, ref.name);
+          if (request) run(request);
+        } });
+      }
+    }
     if (row && row.id !== history.head.commit) {
       entries.push({ kind: "item", label: "Check Out", icon: menuIcons.checkout, run: () => run(detachRequest(ctx, row, ref.name)) });
       entries.push({ kind: "note", label: "HEAD goes to the tagged commit, on no branch." });
@@ -1121,6 +1137,7 @@
           </button>
         {/snippet}
         {#each shown("tags", tags) as t (t.ref.name)}
+          {@const comparison = history.tagComparison}
           <button
             class="item"
             data-ref={t.ref.name}
@@ -1133,7 +1150,13 @@
           >
             <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
             <span class="grow ellipsis">{t.ref.name}</span>
-            {#if history.localTags.includes(t.ref.name)}<span class="meta" title="Not on {history.defaultRemote} yet">local</span>{/if}
+            {#if comparison && differentTags.has(t.ref.name)}
+              <span class="meta warn" title={comparison.stale ? `Last comparison with ${comparison.remote}` : `Differs from ${comparison.remote}`}>differs</span>
+            {:else if localTags.has(t.ref.name)}
+              <span class="meta" title={comparison?.stale ? `Local at the last comparison with ${comparison.remote}` : `Not on ${history.defaultRemote} yet`}>local</span>
+            {:else if unknownTags.has(t.ref.name)}
+              <span class="meta" title="Remote tag object not yet confirmed">unknown</span>
+            {/if}
           </button>
         {/each}
         {@render more("tags", tags)}

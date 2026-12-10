@@ -3,6 +3,7 @@
 
 mod build_identity;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -37,7 +38,58 @@ fn built_at(secs: i64) -> String {
     )
 }
 
+fn generate_code_theme_ids() {
+    let path = "../code-theme-sources.json";
+    let default_path = "../code-theme-default.json";
+    println!("cargo:rerun-if-changed={path}");
+    println!("cargo:rerun-if-changed={default_path}");
+    let default_id: String = serde_json::from_slice(&std::fs::read(default_path).expect("read default code theme"))
+        .expect("parse default code theme");
+    let sources: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(path).expect("read code theme sources"))
+            .expect("parse code theme sources");
+    let mut variants = BTreeSet::new();
+    for source in &sources {
+        let id = source["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .expect("code theme ID");
+        let look = source["look"]
+            .as_str()
+            .filter(|look| matches!(*look, "light" | "dark"))
+            .expect("code theme look");
+        assert!(variants.insert((id, look)), "duplicate code theme source {id}/{look}");
+    }
+    for look in ["light", "dark"] {
+        assert!(
+            variants.contains(&(default_id.as_str(), look)),
+            "missing default code theme {default_id}/{look}"
+        );
+    }
+    // Estuary Light is local and has no upstream source record.
+    variants.insert(("estuary", "light"));
+    let mut ids = variants
+        .into_iter()
+        .map(|(id, look)| format!("{id}/{look}"))
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    let default_light = format!("{default_id}/light");
+    let default_dark = format!("{default_id}/dark");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
+    std::fs::write(
+        out.join("code_theme_ids.rs"),
+        format!(
+            "const CODE_THEME_IDS: &[&str] = &{ids:?};\n\
+             const DEFAULT_CODE_THEME_ID: &str = {default_id:?};\n\
+             const DEFAULT_LIGHT_THEME: &str = {default_light:?};\n\
+             const DEFAULT_DARK_THEME: &str = {default_dark:?};\n"
+        ),
+    )
+    .expect("write code theme IDs");
+}
+
 fn main() {
+    generate_code_theme_ids();
     // Again when the checked-out commit changes, not on every build.
     if let Some(dir) = git(&["rev-parse", "--git-dir"]) {
         let dir = Path::new(&dir);
@@ -71,6 +123,23 @@ fn main() {
         .unwrap_or(&config["version"])
         .as_str()
         .expect("Tauri version is a string");
+    if std::env::var_os("CARGO_FEATURE_TAURI_MCP_TEST").is_some() {
+        for key in ["CI", "GITHUB_ACTIONS"] {
+            println!("cargo:rerun-if-env-changed={key}");
+            assert!(
+                std::env::var_os(key)
+                    .is_none_or(|value| value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false")),
+                "Tauri MCP cannot be enabled in CI ({key})"
+            );
+        }
+        assert!(
+            matches!(
+                override_config["identifier"].as_str(),
+                Some("app.oxbow.tauri-mcp-test" | "app.oxbow.updater-test")
+            ),
+            "Tauri MCP requires an isolated local test identifier"
+        );
+    }
     if std::env::var_os("CARGO_FEATURE_UPDATER_TEST").is_some() {
         assert_eq!(
             override_config["identifier"], "app.oxbow.updater-test",

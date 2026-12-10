@@ -166,12 +166,12 @@
   .file:hover .discard,
   .discard:focus-visible {
     opacity: 1;
-    background: var(--win);
+    background: var(--changes-action-bg, var(--win));
     pointer-events: auto;
   }
   .can-stage:is(:hover, :has(:focus-visible)) .row-actions button {
     opacity: 1;
-    background: var(--win);
+    background: var(--changes-action-bg, var(--win));
     pointer-events: auto;
   }
   .can-stage:is(:hover, :has(:focus-visible)) .stage-action:disabled {

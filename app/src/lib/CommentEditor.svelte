@@ -2,6 +2,7 @@
   // Writing a comment or a reply: it goes into the review, or to GitHub at once. On new lines,
   // Suggest Change writes the lines it is on as a suggestion, to edit into what they should be.
   import { onMount, tick } from "svelte";
+  import { cancelDiffEndAnchor } from "./diffScroll";
   import { insertBlock } from "./suggestion";
 
   let {
@@ -32,8 +33,10 @@
   let box = $state<HTMLTextAreaElement>();
   // Focused where it is: a focus that scrolls would jump the diff away from the line.
   onMount(() => {
-    box?.focus({ preventScroll: true });
-    box?.scrollIntoView({ block: "nearest" });
+    if (!box) return;
+    box.focus({ preventScroll: true });
+    cancelDiffEndAnchor(box.closest(".diff-scroll"));
+    box.scrollIntoView({ block: "nearest" });
   });
   const empty = $derived(!value.trim());
 

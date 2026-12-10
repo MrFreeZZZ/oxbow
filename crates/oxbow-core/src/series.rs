@@ -80,6 +80,9 @@ pub struct InterSection {
     pub kind: SectionKind,
     /// The file's path for a file, with git's note such as "(new)"; empty otherwise.
     pub title: String,
+    /// The Before patch's file header if it differs from the After patch's header.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_title: Option<String>,
     /// Some line differs between the versions.
     pub changed: bool,
     pub lines: Vec<InterLine>,
@@ -616,14 +619,20 @@ fn parse_body(lines: &[&str]) -> Vec<InterSection> {
                 ),
             };
             match sections.last_mut() {
-                Some(last) if last.kind == kind && last.title == title => last.lines.push(InterLine {
-                    outer: Outer::Both,
-                    inner: Inner::Gap,
-                    text: String::new(),
-                }),
+                Some(last)
+                    if last.kind == kind
+                        && (last.title == title || last.before_title.as_deref() == Some(title.as_str())) =>
+                {
+                    last.lines.push(InterLine {
+                        outer: Outer::Both,
+                        inner: Inner::Gap,
+                        text: String::new(),
+                    })
+                }
                 _ => sections.push(InterSection {
                     kind,
                     title,
+                    before_title: None,
                     changed: false,
                     lines: Vec::new(),
                 }),
@@ -657,6 +666,9 @@ fn parse_body(lines: &[&str]) -> Vec<InterSection> {
             let renamed = previous_header == Some(Outer::Old) && outer == Outer::New;
             match sections.last_mut() {
                 Some(last) if renamed => {
+                    if last.kind == SectionKind::File && kind == SectionKind::File && last.title != title {
+                        last.before_title = Some(last.title.clone());
+                    }
                     last.title = title;
                     last.changed = true;
                 }
@@ -668,6 +680,7 @@ fn parse_body(lines: &[&str]) -> Vec<InterSection> {
                 _ => sections.push(InterSection {
                     kind,
                     title,
+                    before_title: None,
                     changed: outer != Outer::Both,
                     lines: Vec::new(),
                 }),
@@ -855,6 +868,24 @@ mod tests {
         let gaps = sections[0].lines.iter().filter(|l| l.inner == Inner::Gap).count();
         assert_eq!(gaps, 1);
         assert_eq!(sections[0].lines.last().unwrap().outer, Outer::Old);
+    }
+
+    #[test]
+    fn both_patch_titles_survive_a_gap_after_a_rename() {
+        let sections = parse_body(&[
+            "    - ## src/a.rs => src/a.ts ##",
+            "    + ## src/a.rs => src/a.js ##",
+            "    -+let before = /ab+c/i;",
+            "    ++let after = /ab+c/i;",
+            "    @@ src/a.rs => src/a.ts",
+            "    -+let before_again = /x/i;",
+            "    ++let after_again = /x/i;",
+        ]);
+        assert_eq!(sections.len(), 1);
+        let file = serde_json::to_value(&sections[0]).unwrap();
+        assert_eq!(file["title"], "src/a.rs => src/a.js");
+        assert_eq!(file["beforeTitle"], "src/a.rs => src/a.ts");
+        assert_eq!(sections[0].lines[2].inner, Inner::Gap);
     }
 
     #[test]

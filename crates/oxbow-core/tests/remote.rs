@@ -3,8 +3,181 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use oxbow_core::console::{self, EntryKind};
 use oxbow_core::{Action, ActionEvent, FailureKind, PullMode, Repo};
 use support::Fixture;
+
+#[test]
+fn an_index_lock_identifies_each_worktree_without_changing_its_index_or_lock() {
+    let mut fixture = Fixture::new();
+    fixture.commit("a.txt", "one", "Init");
+    let linked = tempfile::tempdir().unwrap();
+    let worktree = linked.path().join("linked");
+    fixture.git(&["worktree", "add", "-b", "linked", worktree.to_str().unwrap()]);
+
+    let mut targets = Vec::new();
+    for path in [fixture.path(), worktree.as_path(), worktree.as_path()] {
+        let repo = Repo::open(path).unwrap();
+        let index = repo
+            .run(&oxbow_core::GitCommand::new([
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "index",
+            ]))
+            .unwrap()
+            .stdout;
+        let index = std::path::Path::new(index.trim());
+        let lock = index.with_extension("lock");
+        std::fs::write(&lock, b"owned by another Git process").unwrap();
+        std::fs::write(path.join("a.txt"), b"two").unwrap();
+        let original = std::fs::read(index).unwrap();
+        let action = Action::Stage {
+            paths: vec!["a.txt".into()],
+        };
+        let (result, target) =
+            console::scope_with_reference(Some(path), EntryKind::Action, "Stage File", || repo.perform(&action));
+        targets.push(target.unwrap());
+        let err = result.unwrap_err();
+        let failure = serde_json::to_value(repo.explain_failure(&action, &err)).unwrap();
+        assert_eq!(failure["kind"], "indexLock", "{err}");
+        assert_eq!(failure["indexLock"], lock.to_str().unwrap());
+        assert_eq!(std::fs::read(index).unwrap(), original);
+        assert_eq!(std::fs::read(&lock).unwrap(), b"owned by another Git process");
+    }
+    let log = console::log_key(&console::log_file(fixture.path()).unwrap());
+    let saved = console::entries(Some(worktree.as_path()));
+    for target in &targets {
+        assert_eq!(target.log, log);
+        let entry = saved
+            .iter()
+            .find(|entry| entry.id == target.id && entry.time == target.time)
+            .unwrap();
+        assert_eq!(entry.title, "Stage File");
+        assert!(entry.failed);
+    }
+    assert_ne!(targets[1].id, targets[2].id);
+    console::clear(Some(fixture.path())).unwrap();
+    assert!(console::entries(Some(worktree.as_path())).is_empty());
+}
+
+#[test]
+fn another_git_lock_keeps_its_own_diagnostic() {
+    let fixture = Fixture::new();
+    let repo = Repo::open(fixture.path()).unwrap();
+    let output = "error: could not lock ref 'refs/heads/index': Unable to create '/repo/.git/refs/heads/index.lock': File exists.";
+    let action = Action::Stage {
+        paths: vec!["a.txt".into()],
+    };
+    let err = oxbow_core::Error::Command {
+        command: "git update-ref".into(),
+        code: Some(128),
+        output: output.into(),
+    };
+    let failure = serde_json::to_value(repo.explain_failure(&action, &err)).unwrap();
+    assert_eq!(failure["kind"], "other");
+    assert!(failure.get("indexLock").is_none());
+    assert_eq!(failure["output"], output);
+}
+
+#[test]
+fn an_index_lock_in_another_directory_gets_no_index_lock_recovery() {
+    let fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    let err = oxbow_core::Error::Command {
+        command: "git add".into(),
+        code: Some(128),
+        output: "fatal: Unable to create 'unrelated/index.lock': File exists.".into(),
+    };
+    let failure = repo.explain_failure(
+        &Action::Stage {
+            paths: vec!["file".into()],
+        },
+        &err,
+    );
+    assert_eq!(failure.kind, FailureKind::Other);
+    assert!(failure.index_lock.is_none());
+}
+
+#[test]
+fn fetch_credential_failure_distinguishes_ssh_auth_from_remote_denial() {
+    let mut fx = Fixture::new();
+    fx.git(&["remote", "add", "origin", "git@example.test:project"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let plan = repo.auto_fetch().unwrap();
+    let failed = |output: &str| oxbow_core::Error::Command {
+        command: "git fetch origin".into(),
+        code: Some(128),
+        output: output.into(),
+    };
+    let ssh = failed("git@example.test: Permission denied (publickey).");
+    assert_eq!(plan.credential_failure(&ssh).unwrap().name(), "origin");
+    assert!(
+        plan.credential_failure(&failed("remote: git@example.test: Permission denied (publickey)."))
+            .is_none()
+    );
+}
+
+#[test]
+fn timer_auth_failure_is_attributed_only_to_a_single_failed_remote() {
+    let address = support::server(vec![
+        ("/private/", "401 credentials required"),
+        ("/forbidden/", "403 forbidden"),
+    ]);
+    let mut source = Fixture::new();
+    source.commit("a.txt", "one", "Init");
+    let mut local = Fixture::new();
+    local.git(&["config", "credential.helper", ""]);
+    local.git(&["remote", "add", "origin", &format!("{address}/private")]);
+    local.git(&["remote", "add", "my-origin", source.path().to_str().unwrap()]);
+    let repo = Repo::open(local.path()).unwrap();
+    let plan = repo.auto_fetch().unwrap();
+    let error = repo.run(&plan.command).unwrap_err();
+    assert_eq!(
+        plan.credential_failure(&error).map(|target| target.name()),
+        Some("origin"),
+        "{error}"
+    );
+    assert_eq!(
+        oxbow_core::remote::successful_fetch_targets(&plan.targets, Some(&error))
+            .iter()
+            .map(|target| target.name())
+            .collect::<Vec<_>>(),
+        ["my-origin"]
+    );
+
+    let filtered = repo.auto_fetch_matching(|target| target.name() != "origin").unwrap();
+    assert!(filtered.command.args.ends_with(&["--".into(), "my-origin".into()]));
+    assert_eq!(filtered.targets.len(), 1);
+    repo.run(&filtered.command).unwrap();
+    assert!(local.git(&["rev-parse", "refs/remotes/my-origin/main"]).len() == 40);
+
+    local.git(&["remote", "add", "other", &format!("{address}/missing")]);
+    let repo = repo.reopen().unwrap();
+    let plan = repo.auto_fetch().unwrap();
+    let error = repo.run(&plan.command).unwrap_err();
+    assert!(plan.credential_failure(&error).is_none(), "{error}");
+
+    local.git(&["remote", "set-url", "origin", &format!("{address}/forbidden")]);
+    let repo = repo.reopen().unwrap();
+    let plan = repo.auto_fetch_matching(|target| target.name() == "origin").unwrap();
+    let error = repo.run(&plan.command).unwrap_err();
+    assert!(plan.credential_failure(&error).is_none(), "{error}");
+    for output in [
+        "Host key verification failed.",
+        "Connection timed out",
+        "Oxbow stopped it: timed out.",
+    ] {
+        assert!(
+            plan.credential_failure(&oxbow_core::Error::Command {
+                command: plan.command.display(),
+                code: Some(128),
+                output: output.into(),
+            })
+            .is_none()
+        );
+    }
+}
 
 #[test]
 fn timer_fetch_uses_the_selected_remotes_even_if_more_are_added_before_git_runs() {
@@ -79,6 +252,21 @@ fn fetch_targets_follow_the_worktrees_remote_configuration() {
     ]);
     assert_eq!(origin_url(), "https://example.invalid/two");
     assert!(all != origin_targets());
+    let main_id = all[0].pause_id();
+    let linked_id = origin_targets()[0].pause_id();
+    assert_ne!(linked_id, main_id);
+    git(&[
+        "config",
+        "--worktree",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/heads/topic:refs/remotes/origin/special",
+    ]);
+    assert_ne!(origin_targets()[0].pause_id(), linked_id);
+    assert_eq!(
+        repo.reopen().unwrap().fetch_targets(Some("origin"))[0].pause_id(),
+        main_id
+    );
 }
 
 /// A bare repository standing in for GitHub, and two clones of it: ours and a teammate's.
@@ -132,6 +320,108 @@ fn push(set_upstream: bool) -> Action {
         submodules: false,
         merge_request: None,
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn pull_logs_fetch_head_when_git_refuses_two_rebase_targets() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    const CHILD: &str = "OXBOW_TEST_PULL_MULTIPLE_TARGETS";
+    if let Some(wrapper) = std::env::var_os(CHILD) {
+        let mut team = Team::new();
+        team.kirill.commit("theirs", "remote\n", "Remote update");
+        team.kirill.git(&["push", "origin", "main"]);
+        team.kirill.git(&["checkout", "-qb", "peer"]);
+        team.kirill.commit("peer", "other\n", "Other branch");
+        team.kirill.git(&["push", "origin", "peer"]);
+        team.me.git(&["config", "pull.rebase", "true"]);
+        team.me.git(&["fetch", "origin", "main"]);
+        team.me.git(&["checkout", "-qb", "linked-base"]);
+        let linked = team.me.path().parent().unwrap().join("linked");
+        team.me
+            .git(&["worktree", "add", "-qb", "linked", linked.to_str().unwrap(), "main"]);
+        let marker = linked.join(".extra-target");
+        oxbow_core::config::set_git_program(Some(wrapper.into()));
+        let repo = Repo::open(&linked).unwrap();
+        let base = repo.head().unwrap().commit;
+        let pull = Action::Pull {
+            remote: "origin".into(),
+            branch: "main".into(),
+            fetch_first: false,
+            submodules: false,
+            mode: Some(PullMode::Rebase),
+        };
+        let pull_and_push = Action::PullAndPush {
+            remote: "origin".into(),
+            branch: "linked".into(),
+            upstream: "main".into(),
+            no_verify: false,
+        };
+        for action in [&pull, &pull_and_push] {
+            std::fs::write(&marker, "").unwrap();
+            let failure = oxbow_core::console::scope(
+                Some(&linked),
+                oxbow_core::console::EntryKind::Action,
+                "Pull fixture",
+                || {
+                    repo.perform(action)
+                        .map_err(|error| Box::new(repo.explain_failure(action, &error)))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(serde_json::to_value(failure.kind).unwrap(), "pullMultipleBranches");
+            assert!(failure.output.contains("Cannot rebase onto multiple branches."));
+            assert_eq!(repo.head().unwrap().commit, base);
+            let entries = oxbow_core::console::entries(Some(&linked));
+            let entry = entries.last().unwrap();
+            let note = entry.note.as_deref().unwrap();
+            assert!(!entry.gitoxide);
+            assert!(note.starts_with("FETCH_HEAD before:"), "{note}");
+            assert!(
+                note.contains("FETCH_HEAD after:") && note.contains("2 merge targets"),
+                "{note}"
+            );
+            assert!(!note.contains("acme.git") && !note.contains("refs/heads"), "{note}");
+            let own: Vec<_> = entry.commands.iter().filter(|command| command.role.is_none()).collect();
+            assert_eq!(own.len(), 1);
+            assert!(own[0].display.starts_with("git pull --rebase "));
+        }
+        std::fs::remove_file(marker).unwrap();
+        repo.perform(&pull).unwrap();
+        assert_ne!(repo.head().unwrap().commit, base);
+        let id = repo.operation_log().unwrap()[0].id.clone();
+        repo.perform(&Action::Restore { id, after: false }).unwrap();
+        assert_eq!(repo.head().unwrap().commit, base);
+        repo.perform(&pull_and_push).unwrap();
+        assert_ne!(repo.head().unwrap().commit, base);
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = dir.path().join("git");
+    let real = oxbow_core::config::find_on_path("git").unwrap();
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+shift 2
+if [ "$1" = pull ] && [ -f .extra-target ]; then
+    exec "$OXBOW_TEST_REAL_GIT" "$@" refs/heads/peer
+fi
+exec "$OXBOW_TEST_REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "pull_logs_fetch_head_when_git_refuses_two_rebase_targets"])
+        .env(CHILD, wrapper)
+        .env("OXBOW_TEST_REAL_GIT", real)
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
 #[test]

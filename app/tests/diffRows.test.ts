@@ -1,12 +1,61 @@
-import { addKnown, blockText, changeStarts, changedRow, pairRows, pieces, sideKind, spans, splitFindLine, stepChange } from "../src/lib/diffRows.ts";
-import { occurrences, paint } from "../src/lib/syntax.ts";
+import { addKnown, blockText, changeStarts, changedRow, contextLines, matchesIn, pairRows, pieces, readContextGaps, sideKind, spans, splitFindLine, stepChange, wholeChangeLines, wholeDiffLines } from "../src/lib/diffRows.ts";
+import { occurrences, paintWithSyntax, wordRuns } from "../src/lib/syntax.ts";
 import type { DiffLine, Hunk } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
+import { test } from "node:test";
+
+test("Find groups colored fragments by line and hit", () => {
+  const firstLine = {};
+  const secondLine = {};
+  const fragment = {};
+  const span = (line: object, parent: object, hit: string) => ({
+    parentElement: parent,
+    dataset: { hit },
+    closest(selector: string) {
+      assert.equal(selector, ".selection-text");
+      return line;
+    },
+  });
+  const start = span(firstLine, firstLine, "0");
+  const inside = span(firstLine, fragment, "0");
+  const next = span(firstLine, fragment, "1");
+  const second = span(secondLine, secondLine, "1");
+  const block = { querySelectorAll: (selector: string) => {
+    assert.equal(selector, ".found");
+    return [start, inside, next, second];
+  } };
+  assert.deepEqual(matchesIn(block as unknown as Element), [[start, inside], [next], [second]]);
+});
 
 const line = (kind: DiffLine["kind"], text = ""): DiffLine => ({ kind, oldLine: null, newLine: null, text, words: null });
 const c = line("context");
 const r = line("removed");
 const a = line("added");
+
+{
+  const text = "taxis_idin gap config.CURRENT_SERVER";
+  const pieces = paintWithSyntax(text, [
+    { text: "taxis_id", changed: true }, { text: "in", changed: true },
+    { text: " gap ", changed: false }, { text: "config.CURRENT_SERVER", changed: true },
+  ], [{ from: 8, to: 10, role: "kw" }, { from: 22, to: 36, role: "type" }], "id", true);
+  const runs = wordRuns(pieces);
+  assert.deepEqual(runs.map(({ word, parts }) => [word, parts.map(part => part.text).join("")]), [
+    [true, "taxis_idin"], [false, " gap "], [true, "config.CURRENT_SERVER"],
+  ]);
+  assert.deepEqual(runs.flatMap(run => run.parts), pieces, "syntax and Find pieces stay individually addressable");
+}
+
+// A change block can be one-sided even with context, and an unequal replacement still has two sides.
+{
+  const lines = [
+    line("added", "new"), line("added"), line("context"), line("removed", "before"),
+    line("added", "after"), line("added", "more"), line("context"), line("removed", "old"),
+  ];
+  assert.deepEqual([...wholeChangeLines(lines, row => row.kind)], [lines[0], lines[1], lines[7]]);
+  assert.deepEqual([...wholeDiffLines(lines)], [lines[0], lines[1], lines[7]]);
+  assert.equal(wholeDiffLines(lines), wholeDiffLines(lines), "repeated rendering reuses the set for this hunk");
+  assert.notEqual(wholeDiffLines(lines.slice()), wholeDiffLines(lines), "replacement hunks have their own set");
+}
 
 // Counted highlights follow the rows, left before right, with identical context counted once.
 {
@@ -34,7 +83,7 @@ const a = line("added");
         const { text, counted: primary } = splitFindLine(lines[at], side);
         const key = (hit: number) => `${index}:${side}:${hit}`;
         if (primary) counted.push(...occurrences(text, find).map((_, hit) => key(hit)));
-        const hits = new Set(paint(text, lines[at].words, null, find).flatMap((piece) => piece.hit === undefined ? [] : [key(piece.hit)]));
+        const hits = new Set(paintWithSyntax(text, lines[at].words, [], find, true).flatMap((piece) => piece.hit === undefined ? [] : [key(piece.hit)]));
         (primary ? highlighted : uncounted).push(...hits);
       }
     }
@@ -159,9 +208,16 @@ const a = line("added");
   assert.deepEqual(kinds(pieces(hunks, [], 30)), ["folded 1-3 below", "h0", "folded 7-19 above below", "h1", "folded 23-30 above"]);
 
   const lines = (n: number) => Array.from({ length: n }, (_, i) => ({ text: `l${i}` }));
+  const source = { lines: lines(24), total: 30 };
+  const all = readContextGaps(hunks, hunks.length, source, { lines: lines(30), total: 30 }, false);
+  assert.deepEqual(all.map((run) => [run.start, run.lines.length]), [[1, 3], [7, 13], [23, 2]]);
+  assert.deepEqual([all[1].lines[0].text, all[1].lines[0].oldText], ["l7", "l6"]);
+  const opened = pieces(hunks, all, source.total)[2];
+  assert.ok(opened.kind === "shown" && opened.hunk.lines === all[1].lines, "rendering reuses the cached gap rows");
+  assert.deepEqual(readContextGaps(hunks, 1, source, null, true).map((run) => run.start), [1]);
   // Opened under the first hunk and over the second; the rest of the run stays folded.
-  let known = addKnown([], 7, lines(3));
-  known = addKnown(known, 17, lines(3));
+  let known = addKnown([], 7, contextLines(7, 1, lines(3)));
+  known = addKnown(known, 17, contextLines(17, 1, lines(3)));
   const ps = pieces(hunks, known, 30);
   assert.deepEqual(kinds(ps), ["folded 1-3 below", "h0", "shown 7-9", "folded 10-16 above below", "shown 17-19", "h1", "folded 23-30 above"]);
   // All pieces of the same gap point back to its original fold when it closes.
@@ -173,11 +229,15 @@ const a = line("added");
   const again = pieces(hunks, known, 30)[2];
   assert.equal(again.kind === "shown" && ps[2].kind === "shown" && again.hunk === ps[2].hunk, true);
   // Runs that meet become one; overlapping ones keep each line once.
-  known = addKnown(known, 9, lines(10));
+  known = addKnown(known, 9, contextLines(9, 1, lines(10)));
   assert.deepEqual(known.map((r) => [r.start, r.lines.length]), [[7, 13]]);
   assert.deepEqual(kinds(pieces(hunks, known, 30)), ["folded 1-3 below", "h0", "shown 7-19", "h1", "folded 23-30 above"]);
+  const mixed = addKnown(addKnown([], 7, contextLines(7, 1, lines(2))), 9, contextLines(9, 2, lines(2)));
+  const shifted = pieces(hunks, mixed, 30)[2];
+  assert.ok(shifted.kind === "shown");
+  assert.deepEqual(shifted.hunk.lines.map((line) => line.newLine), [8, 9, 10, 11]);
   // A run read under the last hunk, with the file ending after it.
-  assert.deepEqual(kinds(pieces(hunks, addKnown(known, 23, lines(8)), 30)).slice(-2), ["h1", "shown 23-30"]);
+  assert.deepEqual(kinds(pieces(hunks, addKnown(known, 23, contextLines(23, 0, lines(8))), 30)).slice(-2), ["h1", "shown 23-30"]);
   assert.deepEqual(pieces([], [], 10), []);
 }
 

@@ -611,6 +611,15 @@ function noVerifyRequest(scope: RepoScope, ctx: RemoteContext, action: Action & 
 }
 
 function conflict(failure: Failure, mode: PullSetup["mode"] = "rebase"): Recovery | null {
+  if (failure.kind === "pullMultipleBranches") {
+    return {
+      title: "Pull couldn’t rebase",
+      body: ["Git found more than one branch to rebase onto. See View → Console for FETCH_HEAD details."],
+      icon: "pull",
+      tone: "warn",
+      note: "",
+    };
+  }
   return stoppedOnConflicts(failure, "pull", mode === "merge" ? "commit the merge." : "continue the rebase.");
 }
 

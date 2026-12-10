@@ -16,6 +16,8 @@ import { tokenExpiry } from "./gitlab";
 import { settingsTag } from "./trust";
 import { checkCommands, checkProblem, checkSub, movedCheck, withCheck } from "./commitChecks";
 import { matching, PROTECTED_KEY, protectedProblem, protectedValue } from "./protect";
+import { REPOSITORY_IDENTITY_GROUP } from "./settingsNavigation";
+import { worktreeFilesGroup } from "./settingsWorktrees";
 import type { CommitCheck, GitLabAccount, RemoteInfo } from "./types";
 
 // GitHub: who is signed in, and the sign-in sheet.
@@ -372,7 +374,7 @@ async function checkSecretsOff() {
 export const accountsSection: Section = {
   id: "accounts",
   label: "Accounts",
-  color: "var(--lane-0)",
+  color: "var(--section-blue)",
   icon: "M8 8a2.6 2.6 0 1 0 0-5.2a2.6 2.6 0 1 0 0 5.2M3 13.8c.6-2.6 2.6-3.6 5-3.6s4.4 1 5 3.6",
   groups: () => [
     {
@@ -669,6 +671,7 @@ export const repoSection: Section = {
     return [
       {
         title: "Identity",
+        id: REPOSITORY_IDENTITY_GROUP,
         rows: [
           {
             id: "git:local:identity",
@@ -704,6 +707,7 @@ export const repoSection: Section = {
           { ...gitEdit("local", "user.email", "Email", { shown: () => config("local", "user.email") ?? "", placeholder: "you@work.example" }), off: () => !ownIdentity() },
         ],
       },
+      worktreeFilesGroup(r),
       {
         title: "Remotes",
         rows: [

@@ -6,12 +6,12 @@ import { BRANCH_PALETTES, branchPaletteById } from "./branchPalettes";
 import { confirm, type Request } from "./confirm.svelte";
 import { shortcut } from "./keys";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, notificationPreviewText, type NotificationPosition, type NotificationStyle } from "./notifications";
-import { prefs } from "./prefs.svelte";
+import { activeCodeThemeSetting, effectiveCodeTheme, prefs, selectCodeTheme, stepCodeTheme } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
 import { model, prefRow } from "./settingsModel.svelte";
 import { REPOSITORY_TAB_TAGS_GROUP } from "./settingsNavigation";
-import { GEAR, opts, type Control, type Group, type Option, type Section } from "./settingsRows";
-import { themeById } from "./themes";
+import { GEAR, opts, type Group, type Option, type Section } from "./settingsRows";
+import { codeThemeEntries, compareThemeNames } from "./themes";
 import { tips, TIP_COUNT } from "./tips.svelte";
 import type { OpenApp } from "./types";
 import { channelDescription, installedVersion, updateChannels } from "./updates";
@@ -164,24 +164,20 @@ export const recoveryGroups = (): Group[] => [
   },
 ];
 
-export const themeSection = (textContrast: Extract<Control, { type: "range" }>): Section => ({
+const branchPaletteOptions = BRANCH_PALETTES
+  .map((palette) => ({ value: palette.id, label: palette.name }))
+  .sort((a, b) => compareThemeNames(a.label, b.label));
+
+export const themeSection: Section = {
   id: "theme",
   label: "Appearance",
   color: "var(--section-pink)",
   icon: "M8 1.8a6.2 6.2 0 1 0 0 12.4c1 0 1.4-.6 1.4-1.3 0-.9-.8-1.2-.8-2s.7-1.3 1.6-1.3h1.4a2.6 2.6 0 0 0 2.6-2.6C14.2 4.2 11.4 1.8 8 1.8M4.9 7.3v.1M6.9 4.7v.1M9.9 4.7v.1",
   groups: () => {
-    const theme = themeById(prefs.get("oxbow.theme"));
     return [
       {
         title: "Interface",
         rows: [
-          prefRow("oxbow.appearance", "Appearance", "seg", {
-            options: () => [
-              { value: "system", label: "System" },
-              { value: "light", label: "Light" },
-              { value: "dark", label: "Dark" },
-            ],
-          }),
           prefRow("oxbow.history.rowStyle", "History rows", "seg", {
             sub: "Two lines show branch labels, author and time under the message",
             options: () => [
@@ -223,6 +219,67 @@ export const themeSection = (textContrast: Extract<Control, { type: "range" }>):
         ],
       },
       {
+        title: "Code theme",
+        setting: {
+          kind: "prefGroup", keys: ["oxbow.theme.detectSystem", "oxbow.theme.manual", "oxbow.theme.light", "oxbow.theme.dark"],
+          retiredKeys: ["oxbow.theme.variant", "oxbow.theme.textContrast"],
+        },
+        rows: [
+          prefRow("oxbow.theme.detectSystem", "Detect system color mode", "switch", {
+            setting: { kind: "pref", key: "oxbow.theme.detectSystem", resetWithGroup: true },
+            off: () => prefs.pending("oxbow.theme.detectSystem"),
+          }),
+          {
+            id: "theme",
+            label: "Theme",
+            setting: { kind: "pref", key: activeCodeThemeSetting, resetWithGroup: true },
+            off: () => prefs.pending("oxbow.theme.detectSystem"),
+            control: {
+              type: "menu",
+              value: () => effectiveCodeTheme().name,
+              entries: () => codeThemeEntries(effectiveCodeTheme(), selectCodeTheme),
+              step: stepCodeTheme,
+            },
+          },
+        ],
+      },
+      {
+        title: "Branches & graph",
+        foot: "Branch names pick their color. Set the production branch per repository in This Repository.",
+        rows: [
+          prefRow("oxbow.branchPalette", "Branch palette", "popup", {
+            stepPopupWithArrows: true,
+            sub: () => branchPaletteById(prefs.get("oxbow.branchPalette")).note,
+            options: () => branchPaletteOptions,
+          }),
+        ],
+      },
+      {
+        id: REPOSITORY_TAB_TAGS_GROUP,
+        title: "Repository Tab Tags",
+        setting: {
+          kind: "prefGroup", keys: [TAB_TAG_STYLE_KEY, TAB_TAG_COLOR_KEY],
+          resetWarning: "Your custom tag names and colors will be removed.",
+        },
+        rows: REPOSITORY_TAB_TAGS.map(({ id }) => {
+          const style = prefs.repositoryTabTagStyle(id);
+          return {
+            id: `repository-tab-tag:${id}`,
+            label: style.label,
+            swatch: style.color,
+            control: {
+              type: "button",
+              label: "Edit…",
+              ariaLabel: `Edit ${style.label} Tag`,
+              run: (event) => {
+                event.currentTarget.focus();
+                void confirm.run(tabTagRequest(id, style.label, style));
+              },
+            },
+          };
+        }),
+      },
+      {
         title: "Background",
         setting: { kind: "prefGroup", keys: ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] },
         preview: "background",
@@ -253,69 +310,9 @@ export const themeSection = (textContrast: Extract<Control, { type: "range" }>):
           },
         ],
       },
-      {
-        title: "Code theme",
-        setting: { kind: "prefGroup", keys: ["oxbow.theme", "oxbow.theme.variant", "oxbow.theme.textContrast"] },
-        preview: "theme",
-        rows: [
-          prefRow("oxbow.theme.variant", "Variant", "seg", {
-            setting: { kind: "pref", key: "oxbow.theme.variant", resetWithGroup: true },
-            sub: () => (theme.light && theme.dark ? "Auto follows Appearance above" : `${theme.name} has only a ${theme.dark ? "dark" : "light"} version, so it is used in both`),
-            off: () => !(theme.light && theme.dark),
-            options: () => [
-              { value: "auto", label: "Auto" },
-              { value: "light", label: "Light" },
-              { value: "dark", label: "Dark" },
-            ],
-          }),
-          {
-            id: "oxbow.theme.textContrast",
-            label: "Text contrast",
-            setting: { kind: "pref", key: "oxbow.theme.textContrast", resetWithGroup: true },
-            control: textContrast,
-          },
-        ],
-      },
-      {
-        title: "Branches & graph",
-        preview: "branches",
-        foot: "Light and dark follow Appearance above. Branch names pick their color; the production branch is set per repository in This Repository.",
-        rows: [
-          prefRow("oxbow.branchPalette", "Branch palette", "popup", {
-            stepPopupWithArrows: true,
-            sub: () => branchPaletteById(prefs.get("oxbow.branchPalette")).note,
-            options: () => BRANCH_PALETTES.map((palette) => ({ value: palette.id, label: palette.name })),
-          }),
-        ],
-      },
-      {
-        id: REPOSITORY_TAB_TAGS_GROUP,
-        title: "Repository Tab Tags",
-        setting: {
-          kind: "prefGroup", keys: [TAB_TAG_STYLE_KEY, TAB_TAG_COLOR_KEY],
-          resetWarning: "Your custom tag names and colors will be removed.",
-        },
-        rows: REPOSITORY_TAB_TAGS.map(({ id }) => {
-          const style = prefs.repositoryTabTagStyle(id);
-          return {
-            id: `repository-tab-tag:${id}`,
-            label: style.label,
-            swatch: style.color,
-            control: {
-              type: "button",
-              label: "Edit…",
-              ariaLabel: `Edit ${style.label} Tag`,
-              run: (event) => {
-                event.currentTarget.focus();
-                void confirm.run(tabTagRequest(id, style.label, style));
-              },
-            },
-          };
-        }),
-      },
     ];
   },
-});
+};
 
 export const diffSection: Section = {
   id: "diff",

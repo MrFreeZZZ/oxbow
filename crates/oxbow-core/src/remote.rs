@@ -1,7 +1,10 @@
 //! Talking to remotes: where the checked-out branch is tracked, and what went wrong when a
 //! fetch, pull or push failed.
 
-use std::path::PathBuf;
+use std::hash::{Hash, Hasher};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use gix::bstr::ByteSlice;
 use serde::Serialize;
@@ -20,6 +23,31 @@ pub struct FetchTarget {
     refspecs: Vec<gix::refspec::RefSpec>,
 }
 
+impl FetchTarget {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Only for matching pause notices during this app process.
+    pub fn pause_id(&self) -> String {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hash);
+        format!("{:016x}", hash.finish())
+    }
+
+    pub(crate) fn tag_target(&self, workdir: &Path) -> Option<String> {
+        let url = self.url.as_ref()?;
+        let address = url.to_bstring();
+        let mut hash = gix::hash::hasher(gix::hash::Kind::Sha1);
+        hash.update(address.as_ref());
+        if self.local_path.is_some() && gix::path::from_bstr(url.path.as_bstr()).is_ok_and(|path| !path.is_absolute()) {
+            hash.update(workdir.as_os_str().as_encoded_bytes());
+        }
+        Some(hash.try_finalize().expect("SHA-1 is available").to_string())
+    }
+}
+
+#[derive(PartialEq, Eq)]
 pub struct AutoFetchPlan {
     pub targets: Vec<FetchTarget>,
     /// The one configured remote, or None for an all-remotes fetch.
@@ -27,16 +55,117 @@ pub struct AutoFetchPlan {
     pub command: GitCommand,
 }
 
+impl AutoFetchPlan {
+    pub fn credential_failure(&self, error: &Error) -> Option<&FetchTarget> {
+        let output = fetch_error_output(error)?;
+        if output.contains("Host key verification failed") || output.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+        {
+            return None;
+        }
+        let credential = output.lines().any(|line| {
+            line.starts_with("fatal: Authentication failed for ")
+                || line.starts_with("fatal: could not read Username for ")
+                || line.starts_with("fatal: could not read Password for ")
+                || (line.starts_with("fatal: unable to access ")
+                    && line.ends_with("The requested URL returned error: 401"))
+                || line.split_once(": Permission denied (").is_some_and(|(host, methods)| {
+                    !host.starts_with("remote: ")
+                        && host.contains('@')
+                        && methods.ends_with(").")
+                        && methods.contains("publickey")
+                })
+        });
+        if !credential {
+            return None;
+        }
+        if let [target] = self.targets.as_slice() {
+            return Some(target);
+        }
+        let failed = failed_fetch_children(output, &self.targets)?;
+        match failed.as_slice() {
+            [target] => Some(target),
+            _ => None,
+        }
+    }
+}
+
+fn fetch_error_output(error: &Error) -> Option<&str> {
+    let Error::Command {
+        code: Some(1 | 128),
+        output,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    (!output.contains("Oxbow stopped it:")).then_some(output)
+}
+
+/// Git prints these exact summaries for failed children of --multiple/--all. Child
+/// stderr may interleave, so individual lines cannot be paired with names in order.
+fn failed_fetch_children<'a>(output: &str, targets: &'a [FetchTarget]) -> Option<Vec<&'a FetchTarget>> {
+    let mut failed = Vec::new();
+    for name in output
+        .lines()
+        .filter_map(|line| line.strip_prefix("error: could not fetch "))
+    {
+        let target = targets.iter().find(|target| target.name() == name)?;
+        if failed.contains(&target) {
+            return None;
+        }
+        failed.push(target);
+    }
+    (!failed.is_empty()).then_some(failed)
+}
+
+pub fn successful_fetch_targets<'a>(targets: &'a [FetchTarget], error: Option<&Error>) -> Vec<&'a FetchTarget> {
+    let Some(error) = error else {
+        return targets.iter().collect();
+    };
+    fetch_error_output(error)
+        .and_then(|output| failed_fetch_children(output, targets))
+        .map_or_else(Vec::new, |failed| {
+            targets.iter().filter(|target| !failed.contains(target)).collect()
+        })
+}
+
 impl Repo {
+    pub(crate) fn repo_index_lock<'a>(&self, error: &'a Error) -> Option<&'a str> {
+        let lock = index_lock_path(error)?;
+        let expected = self.git_path("index").ok()?.with_added_extension("lock");
+        let reported = self.workdir().join(lock);
+        let same = reported == expected
+            || reported.file_name() == expected.file_name()
+                && reported
+                    .parent()
+                    .zip(expected.parent())
+                    .is_some_and(|(reported, expected)| {
+                        reported
+                            .canonicalize()
+                            .ok()
+                            .zip(expected.canonicalize().ok())
+                            .is_some_and(|(reported, expected)| reported == expected)
+                    });
+        same.then_some(lock)
+    }
+
     /// Resolve the timer's targets and command from this snapshot of the repository config.
     pub fn auto_fetch(&self) -> Option<AutoFetchPlan> {
+        self.auto_fetch_matching(|_| true)
+    }
+
+    pub fn auto_fetch_matching(&self, include: impl FnMut(&FetchTarget) -> bool) -> Option<AutoFetchPlan> {
         let remotes = self.remotes();
         let remote = match remotes.as_slice() {
             [] => return None,
             [remote] => Some(remote.clone()),
             _ => None,
         };
-        let targets = self.fetch_targets(remote.as_deref());
+        let targets: Vec<_> = self
+            .fetch_targets(remote.as_deref())
+            .into_iter()
+            .filter(include)
+            .collect();
         if targets.is_empty() {
             return None;
         }
@@ -47,26 +176,50 @@ impl Repo {
             command.args.extend(["--multiple".into(), "--".into()]);
             command.args.extend(targets.iter().map(|target| target.name.clone()));
             command.comment = None;
+        } else {
+            command.args.insert(command.args.len() - 1, "--".into());
         }
         Some(AutoFetchPlan {
             targets,
             remote,
-            command,
+            command: crate::ssh::noninteractive(command).env("LC_ALL", "C"),
         })
     }
 
     /// Normalize an explicit remote and an all-remotes fetch to comparable target lists.
     pub fn fetch_targets(&self, remote: Option<&str>) -> Vec<FetchTarget> {
+        self.fetch_targets_for(remote, false)
+    }
+
+    pub fn all_fetch_targets(&self) -> Vec<FetchTarget> {
+        self.fetch_targets_for(None, true)
+    }
+
+    /// Settings changes can retire a pause even if nothing is fetched.
+    pub fn fetch_target_ids(&self) -> Vec<String> {
+        self.all_fetch_targets().iter().map(FetchTarget::pause_id).collect()
+    }
+
+    fn fetch_targets_for(&self, remote: Option<&str>, include_skipped: bool) -> Vec<FetchTarget> {
         let repo = self.local();
+        Self::read_fetch_targets(&repo, self.workdir(), remote, include_skipped)
+    }
+
+    pub(crate) fn read_fetch_targets(
+        repo: &gix::Repository,
+        workdir: &Path,
+        remote: Option<&str>,
+        include_skipped: bool,
+    ) -> Vec<FetchTarget> {
         let config = repo.config_snapshot();
         let names = match remote {
             Some(name) => vec![name.to_owned()],
-            None => self.remotes(),
+            None => repo.remote_names().iter().map(|name| name.to_string()).collect(),
         };
         names
             .into_iter()
             .filter(|name| {
-                if remote.is_some() {
+                if remote.is_some() || include_skipped {
                     return true;
                 }
                 // Git uses whichever spelling of this setting occurs last.
@@ -100,7 +253,7 @@ impl Repo {
                     .filter(|url| url.scheme == gix::url::Scheme::File && url.host.is_none())
                     .and_then(|url| gix::path::from_bstr(url.path.as_bstr()).ok())
                     .map(|path| {
-                        let path = self.workdir().join(path);
+                        let path = workdir.join(path);
                         path.canonicalize().unwrap_or(path)
                     });
                 let refspecs = found
@@ -168,19 +321,25 @@ pub enum FailureKind {
     Hook,
     /// A pull stopped on conflicts.
     Conflict,
+    /// Git found more than one FETCH_HEAD merge target while pulling with rebase.
+    PullMultipleBranches,
     /// Switching branches would overwrite uncommitted changes.
     LocalChanges,
     /// `git branch -d` refused: the branch has commits that are not merged.
     NotMerged,
+    /// Git reported that it could not acquire the index lock.
+    IndexLock,
     /// The user pressed Stop.
     Cancelled,
     /// The secrets check found what looks like a password or key in the staged lines.
     Secrets,
     /// A check before commit failed.
     Check,
+    /// Git could not resolve the identity for a commit.
+    CommitIdentity,
     /// The repository changed since the action was planned, so nothing ran.
     Changed,
-    /// A fix ran, but the files it put aside stay in the stash: their staged changes no longer fit.
+    /// The steps ran, but the files put aside could not be brought back from the stash.
     StashKept,
     /// The snapshot for Undo couldn't be taken, so nothing ran.
     NoUndo,
@@ -226,6 +385,10 @@ pub struct Failure {
     /// with the lease to use and what others pushed on top of the old versions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracking: Option<Box<Tracking>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub console: Option<Box<crate::console::EntryReference>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_lock: Option<Box<String>>,
 }
 
 impl Repo {
@@ -240,6 +403,10 @@ impl Repo {
         );
         let pre_push = pushing && self.has_pre_push_hook();
         let mut kind = classify_failure(error, pre_push);
+        let index_lock = self.repo_index_lock(error);
+        if kind == FailureKind::IndexLock && index_lock.is_none() {
+            kind = FailureKind::Other;
+        }
         // git's words depend on its language; files left in conflict don't.
         if kind == FailureKind::Other && self.conflicted_paths().is_ok_and(|p| !p.is_empty()) {
             kind = FailureKind::Conflict;
@@ -262,7 +429,7 @@ impl Repo {
             }
         }
         let output = match error {
-            Error::Command { output, .. } => output.trim().to_owned(),
+            Error::Command { output, .. } | Error::StashKeptByIndexLock(output) => output.trim().to_owned(),
             // Nothing ran: the sheet lists the lines instead.
             Error::Secrets(_) => String::new(),
             // The end of what the check printed; git did not run.
@@ -287,6 +454,8 @@ impl Repo {
                 _ => None,
             },
             tracking: None,
+            console: None,
+            index_lock: index_lock.map(|path| Box::new(crate::console::mask(path))),
         };
         if kind == FailureKind::Auth
             && let Some(remote) = self.remote_of(action)
@@ -323,6 +492,7 @@ impl Repo {
             | Action::ReplayAndPush { remote, .. }
             | Action::PushTags { remote, .. }
             | Action::FetchTags { remote }
+            | Action::UseRemoteTag { remote, .. }
             | Action::Unshallow { remote }
             | Action::PushBranches { remote, .. }
             | Action::PullRequestMerged { remote, .. }
@@ -820,13 +990,18 @@ pub fn is_ref_update(line: &str) -> bool {
 
 /// Sort a failure by what git printed.
 pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
+    if pull_multiple_branches(error) {
+        return FailureKind::PullMultipleBranches;
+    }
     let output = match error {
+        Error::Command { .. } if index_lock_path(error).is_some() => return FailureKind::IndexLock,
         Error::Command { output, .. } => output,
         Error::Cancelled => return FailureKind::Cancelled,
         Error::Secrets(_) => return FailureKind::Secrets,
         Error::Check(_) => return FailureKind::Check,
+        Error::CommitIdentity => return FailureKind::CommitIdentity,
         Error::Changed(_) => return FailureKind::Changed,
-        Error::StashKept => return FailureKind::StashKept,
+        Error::StashKept | Error::StashKeptByIndexLock(_) => return FailureKind::StashKept,
         Error::NoUndo(_) => return FailureKind::NoUndo,
         Error::PartlyDone { .. } => return FailureKind::PartlyDone,
         _ => return FailureKind::Other,
@@ -870,9 +1045,163 @@ pub fn classify_failure(error: &Error, pushing_with_hook: bool) -> FailureKind {
     }
 }
 
+pub(crate) fn index_lock_path(error: &Error) -> Option<&str> {
+    let output = match error {
+        Error::Command { output, .. } | Error::StashKeptByIndexLock(output) => output,
+        _ => return None,
+    };
+    output.lines().find_map(|line| {
+        let line = line.trim();
+        let diagnostic = line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: "))?;
+        let (path, _) = diagnostic.strip_prefix("Unable to create '")?.rsplit_once("': ")?;
+        (Path::new(path).file_name()?.to_str()? == "index.lock").then_some(path)
+    })
+}
+
+pub(crate) fn pull_multiple_branches(error: &Error) -> bool {
+    matches!(error, Error::Command { command, output, .. }
+        if command.starts_with("git pull --rebase ")
+            && output.lines().any(|line| line.trim() == "fatal: Cannot rebase onto multiple branches."))
+}
+
+/// Read only bounded, non-identifying metadata from this worktree's FETCH_HEAD.
+pub(crate) fn fetch_head_diagnostics(git_dir: &Path) -> String {
+    const LIMIT: usize = 64 * 1024;
+    let path = git_dir.join("FETCH_HEAD");
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return "missing".into(),
+        _ => return "unreadable".into(),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let Ok(mut file) = options.open(path) else {
+        return "unreadable".into();
+    };
+    let Ok(meta) = file.metadata() else {
+        return "unreadable".into();
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return "unreadable".into();
+        }
+    }
+    if !meta.is_file() {
+        return "unreadable".into();
+    }
+    let mut bytes = Vec::new();
+    if (&mut file).take(LIMIT as u64).read_to_end(&mut bytes).is_err() {
+        return "unreadable".into();
+    }
+    let truncated = meta.len() > LIMIT as u64
+        || (bytes.len() == LIMIT && file.metadata().is_ok_and(|meta| meta.len() > LIMIT as u64));
+    if truncated && !bytes.ends_with(b"\n") {
+        bytes.truncate(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |end| end + 1));
+    }
+    // Git skips lines without an object ID, and IDs followed by the not-for-merge marker.
+    let targets = bytes
+        .split(|&b| b == b'\n')
+        .filter(|line| {
+            line.get(..40).is_some_and(|id| id.iter().all(u8::is_ascii_hexdigit))
+                && !line[40..].starts_with(b"\tnot-for-merge\t")
+        })
+        .count();
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|time| i64::try_from(time.as_secs()).ok())
+        .map_or_else(
+            || "unknown".into(),
+            |seconds| gix::date::Time::new(seconds, 0).format_or_unix(gix::date::time::format::ISO8601_STRICT),
+        );
+    let suffix = if truncated { " (first 64 KiB; truncated)" } else { "" };
+    let target_word = if targets == 1 { "target" } else { "targets" };
+    format!(
+        "{} B, mtime {modified}, {targets} merge {target_word}{suffix}",
+        meta.len()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiple_rebase_targets_are_classified_only_from_the_pull_command() {
+        let failure = |command: &str, output: &str| Error::Command {
+            command: command.into(),
+            code: Some(128),
+            output: output.into(),
+        };
+        let pull = "git pull --rebase --autostash origin refs/heads/main";
+        let signature = "fatal: Cannot rebase onto multiple branches.";
+        assert_eq!(
+            classify_failure(&failure(pull, signature), true),
+            FailureKind::PullMultipleBranches
+        );
+        assert_eq!(
+            classify_failure(&failure("git push origin main", signature), true),
+            FailureKind::Hook
+        );
+        assert_eq!(
+            classify_failure(&failure("git fetch origin", signature), false),
+            FailureKind::Other
+        );
+        assert_eq!(
+            classify_failure(&failure(pull, "fatal: Délai de connexion dépassé."), false),
+            FailureKind::Other
+        );
+        assert_eq!(
+            classify_failure(&failure(pull, "fatal: unable to access 'origin'"), false),
+            FailureKind::Network
+        );
+        assert_eq!(
+            classify_failure(&failure(pull, "CONFLICT (content): Edit"), false),
+            FailureKind::Conflict
+        );
+    }
+
+    #[test]
+    fn fetch_head_diagnostics_count_only_complete_merge_targets_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(fetch_head_diagnostics(dir.path()), "missing");
+        let path = dir.path().join("FETCH_HEAD");
+        let id = "a".repeat(40);
+        let contents = format!(
+            "{id}\t\tsecret-url\n{id}\tnot-for-merge\tsecret-url\n{bad}\n{id}\t\t{long}\n",
+            bad = "x".repeat(45),
+            long = "x".repeat(64 * 1024)
+        );
+        std::fs::write(&path, &contents).unwrap();
+        let details = fetch_head_diagnostics(dir.path());
+        assert!(
+            details.starts_with(&format!("{} B, mtime ", contents.len())),
+            "{details}"
+        );
+        assert!(
+            details.ends_with("1 merge target (first 64 KiB; truncated)"),
+            "{details}"
+        );
+        assert!(!details.contains("secret-url"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(path).unwrap();
+        assert_eq!(fetch_head_diagnostics(dir.path()), "unreadable");
+    }
 
     fn failed(output: &str) -> Error {
         Error::Command {

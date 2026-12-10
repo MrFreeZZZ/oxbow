@@ -3,13 +3,20 @@
   // front («…/lib/») when the row is too narrow. The row's tooltip gives the whole path.
   import { splitPath } from "./format";
 
-  let { path, folders = true, grow = true, nameFirst = false, strong = false }: { path: string; folders?: boolean; grow?: boolean; nameFirst?: boolean; strong?: boolean } = $props();
+  let { path, folders = true, grow = true, nameFirst = false, strong = false, oldName = null }: {
+    path: string;
+    folders?: boolean;
+    grow?: boolean;
+    nameFirst?: boolean;
+    strong?: boolean;
+    oldName?: string | null;
+  } = $props();
   const p = $derived(splitPath(path));
 </script>
 
 <span class="path-name" class:grow class:nameFirst>
   <!-- Right to left so the ellipsis cuts the start; the marks keep the slashes where they are. -->
-  {#if folders && p.dir}<span class="dir">{`‎${p.dir}‎`}</span>{/if}<span class="file" class:strong>{p.name}</span>
+  {#if folders && p.dir}<span class="dir">{`‎${p.dir}‎`}</span>{/if}<span class="file" class:strong>{#if oldName}{oldName}<span class="arrow">{" → "}</span>{/if}{p.name}</span>
 </span>
 
 <style>
@@ -31,6 +38,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     direction: rtl;
+  }
+  .dir,
+  .arrow {
     color: var(--text2);
     font-weight: 400;
   }

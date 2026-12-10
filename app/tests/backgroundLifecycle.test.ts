@@ -5,7 +5,7 @@ import { test } from "node:test";
 import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import { backgroundType } from "../src/lib/background.ts";
+import { backgroundOpacity, backgroundType } from "../src/lib/background.ts";
 import { MAX_PIXELS, pictureSize, Urls, inTurn } from "../src/lib/pictures.ts";
 
 const source = fs.readFileSync(new URL("../src/lib/background.svelte.ts", import.meta.url), "utf8")
@@ -244,4 +244,52 @@ test("a failed decode is reported by the rendering window and releases its URL",
     assert.equal(f.background.url, "");
     assert.ok(f.events.some((event: { name: string; payload: { problem?: string } }) => event.name === "background-status" && event.payload.problem?.includes("Decode failed")));
   } finally { f.stop(); }
+});
+
+test("an intensity drag only writes opacity, and clearing the URL removes the background image", () => {
+  const component = fs.readFileSync(new URL("../src/lib/WindowBackground.svelte", import.meta.url), "utf8");
+  const script = component.slice(component.indexOf(">") + 1, component.indexOf("</script>"))
+    .replace(/^\s*import .*;$/gm, "");
+  const js = compileModule(`function mount() {${script}}`, { filename: "windowBackground.svelte.js" }).js.code
+    .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+  const intensity = runtime.state(25);
+  const url = runtime.state("spring.webp");
+  const background = { get url() { return runtime.get(url); }, position: "center" };
+  const windowPhoto = { opacity: 0 };
+  const writes: string[] = [];
+  const dataset = new Proxy({}, {
+    set(target, property, value) { writes.push(String(property)); return Reflect.set(target, property, value); },
+    deleteProperty(target, property) { writes.push(String(property)); return Reflect.deleteProperty(target, property); },
+  });
+  const document = { documentElement: { dataset, style: {
+    setProperty(property: string) { writes.push(property); },
+    removeProperty(property: string) { writes.push(`remove:${property}`); },
+  } } };
+  let destroy = () => {};
+  const mount = Function("$", "background", "backgroundIntensity", "backgroundOpacity", "document", "effectiveLook",
+    "followBackground", "onDestroy", "windowPhoto", `${js}; return mount;`)(
+    runtime, background, { get value() { return runtime.get(intensity); } }, backgroundOpacity, document,
+    () => "light", () => {}, (callback: () => void) => { destroy = callback; }, windowPhoto,
+  );
+  const close = runtime.effect_root(mount);
+  try {
+    runtime.flush();
+    assert.deepEqual(dataset, { background: "on" });
+    writes.length = 0;
+    runtime.set(intensity, 50);
+    runtime.flush();
+    assert.deepEqual(writes, ["--window-background-opacity"]);
+    assert.equal(windowPhoto.opacity, backgroundOpacity(50, false));
+
+    runtime.set(intensity, 0);
+    runtime.flush();
+    assert.deepEqual(dataset, {});
+    assert.equal(windowPhoto.opacity, 0);
+    assert.ok(!writes.includes("remove:--window-background-image"), "zero intensity keeps the decoded photo");
+
+    writes.length = 0;
+    runtime.set(url, "");
+    runtime.flush();
+    assert.deepEqual(writes, ["remove:--window-background-image"]);
+  } finally { close(); destroy(); }
 });

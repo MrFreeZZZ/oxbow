@@ -197,7 +197,7 @@
     display: flex;
     flex-direction: column;
     border-radius: var(--radius-xl);
-    background: color-mix(in srgb, var(--win) 97%, transparent);
+    background: var(--sheet);
     -webkit-backdrop-filter: blur(30px) saturate(1.8);
     backdrop-filter: blur(30px) saturate(1.8);
     border: 0.5px solid var(--glass-border);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
-  import { diffScroll } from "./diffScroll";
+  import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
   // File History: the commits that changed one file, across renames, with either what each one
   // changed (Changes) or who last changed every line (Blame). A line number shows every commit
   // that changed that line (git log -L).
@@ -8,15 +8,19 @@
   import { tick, untrack } from "svelte";
   import { stopped } from "./api";
   import { FindQuery } from "./findQuery.svelte";
+  import { EMPTY_RANGES, SYNTAX_BLOCK_LINES, syntaxLanguage } from "./browseCodeSyntax";
+  import { blameHighlight } from "./blameHighlight";
+  import { reactiveSlot } from "./syntaxSlot.svelte";
   import { ancestors } from "./commits";
-  import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
+  import { diffSyntaxTheme, diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
+  import { syntaxClass } from "./syntaxPaint";
   import type { Blame, FileCommit, FileDiff, FileHistory, History, HistoryRow, LocalVersion } from "./types";
   import { initials, lane, person, relativeTime, shortId, splitPath, tint } from "./format";
-  import { languageOf, occurrences, paint } from "./syntax";
+  import { occurrences, paintWithSyntax } from "./syntax";
   import DiffView from "./DiffView.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
-  import { commitFileEntries as commitFileEntriesInRepo } from "./changesMenu";
+  import { commitFileEntries as commitFileEntriesInRepo, openMenuWithKey } from "./changesMenu";
   import Lazy, { BLOCK, matchesIn, placeOf, type FindHits } from "./Lazy.svelte";
   import LocalVersionView from "./LocalVersionView.svelte";
   import { countsOf, keyOf, NEWEST_SAVED, whenSaved } from "./localHistory";
@@ -59,7 +63,7 @@
   let showElsewhere = $state(false);
   /** Blame's revision: HEAD, or a commit (Blame Before / Blame Here), and the file's path there. */
   let at = $state<{ rev: string; path: string } | null>(null);
-  let blame = $state<Blame | null>(null);
+  let blameCode = $state.raw<ReturnType<typeof blameHighlight> | undefined>();
   let blameError = $state<string | null>(null);
   /** A line picked for its history, and the commits that changed it. */
   let line = $state<{ no: number; ids: string[] } | null>(null);
@@ -86,7 +90,10 @@
   // Changes or Blame shows its own again.
   $effect(() => {
     mode;
-    untrack(() => (comparing = null));
+    untrack(() => {
+      comparing = null;
+      closeVersionComparison();
+    });
   });
   const all = $derived(file ? [...(showElsewhere ? file.elsewhere : []), ...file.commits] : []);
   const byId = $derived(new Map(all.map((c) => [c.id, c])));
@@ -109,6 +116,13 @@
       (h) => {
         if (!current) return;
         file = h;
+        if (compareSelection) {
+          const id = compareSelection.id;
+          const onBranch = h.commits.find((c) => c.id === id);
+          compareSelection = onBranch ?? h.elsewhere.find((c) => c.id === id) ?? null;
+          if (compareSelection && !onBranch) showElsewhere = true;
+        }
+        menu = null;
         if (!selected || (!h.commits.some((c) => c.id === selected) && !h.elsewhere.some((c) => c.id === selected))) {
           const wanted = start && (h.commits.some((c) => c.id === start) || h.elsewhere.some((c) => c.id === start)) ? start : h.commits[0]?.id ?? null;
           if (wanted && h.elsewhere.some((c) => c.id === wanted)) showElsewhere = true;
@@ -159,6 +173,7 @@
     savedPick = v;
     savedComparing = compare;
     comparing = null;
+    closeVersionComparison();
   }
 
   // Another file starts over at HEAD.
@@ -177,6 +192,7 @@
     const goal = nav.file;
     if (!goal || goal.path !== path) return;
     untrack(() => {
+      closeVersionComparison();
       if (goal.commit && file) {
         if (file.elsewhere.some((c) => c.id === goal.commit)) showElsewhere = true;
         if (byId.has(goal.commit)) selected = goal.commit;
@@ -201,29 +217,78 @@
     nav.fileHere = { path, commit: selected, at: at ? { ...at } : null, line: line?.no ?? null, seq: brought };
   });
 
+  let loadedBlame = $state.raw<{ key: string; data: Blame } | null>(null);
+  const blameSpaces = $derived(prefs.get("oxbow.blame.ignoreWhitespace"));
+  const skipRevs = $derived(prefs.get("oxbow.blame.ignoreRevs"));
+  const blameOptions = $derived({ ignoreWhitespace: blameSpaces, ignoreRevs: skipRevs });
+  const blameKey = $derived(JSON.stringify([nav.repo, blameAt.path, blameAt.rev, blameAt.rev === "HEAD" ? headCommit : null, blameOptions]));
+  const blame = $derived(loadedBlame?.key === blameKey ? loadedBlame.data : null);
+
+  function clearBlame() {
+    loadedBlame = null;
+    // Drop the derived value even if the Blame pane stopped reading it.
+    untrack(() => blame);
+  }
+
   $effect(() => {
-    if (mode !== "blame") return;
+    if (mode !== "blame" || !scope.isActive()) {
+      if (mode !== "blame" || untrack(() => loadedBlame?.key) !== blameKey) clearBlame();
+      blameCode = undefined;
+      void api.stopReads([BLAME]).catch(() => {});
+      return;
+    }
     const target = blameAt;
-    // A commit's blame never changes; HEAD's does once HEAD moves.
-    if (target.rev === "HEAD") headCommit;
-    const options = { ignoreWhitespace: prefs.get("oxbow.blame.ignoreWhitespace"), ignoreRevs: prefs.get("oxbow.blame.ignoreRevs") };
-    let current = true;
+    const options = blameOptions;
+    const key = blameKey;
+    const request = new AbortController();
+    let frame = 0;
+    let syntax: ReturnType<typeof blameHighlight> | undefined;
     blameError = null;
-    api.blame(target.path, target.rev, options, BLAME).then(
-      (b) => {
-        if (current) blame = b;
-      },
-      (err) => {
-        if (!current || stopped(err)) return;
-        blame = null;
-        blameError = String(err);
-      },
-    );
-    return () => { current = false; };
+    const current = () => !request.signal.aborted && mode === "blame" && scope.isActive() && key === blameKey;
+    function showCode(b: Blame) {
+      if (b.lines.length && syntaxLanguage(b.path)) {
+        syntax = blameHighlight(b, (block) => {
+          const row = matchLine;
+          if (!row || Math.floor((row - 1) / SYNTAX_BLOCK_LINES) !== block) return;
+          void tick().then(() => {
+            if (!request.signal.aborted && matchLine === row) markMatch(placeOf(hits, shownAt));
+          });
+        }, { slot: reactiveSlot, theme: untrack(diffSyntaxTheme) });
+        // Lazy collects visible ranges first. Index them after the plain text paints.
+        frame = requestAnimationFrame(syntax.enable);
+      }
+      blameCode = syntax;
+    }
+    const cached = untrack(() => blame);
+    if (cached) showCode(cached);
+    else {
+      clearBlame();
+      blameCode = undefined;
+      api.blame(target.path, target.rev, options, BLAME).then(
+        (b) => {
+          if (!current()) return;
+          showCode(b);
+          loadedBlame = { key, data: b };
+        },
+        (err) => {
+          if (current() && !stopped(err)) blameError = String(err);
+        },
+      );
+    }
+    return () => {
+      request.abort();
+      cancelAnimationFrame(frame);
+      syntax?.dispose();
+    };
   });
 
   $effect(() => {
-    if (mode !== "changes" || !pick) return;
+    const theme = diffSyntaxTheme();
+    blameCode?.setTheme(theme);
+  });
+
+  $effect(() => {
+    if (mode !== "changes" || !pick || versionComparison) return;
     const commit = pick;
     const wholeFile = whole;
     diffSettings();
@@ -237,9 +302,6 @@
     );
   });
 
-  const blameSpaces = $derived(prefs.get("oxbow.blame.ignoreWhitespace"));
-  const skipRevs = $derived(prefs.get("oxbow.blame.ignoreRevs"));
-
   /** Lanes of this view's reads: a newer read in a lane stops the older one. */
   const DIFF = "history-diff";
   const FULL = "history-full";
@@ -247,9 +309,10 @@
   const BLAME = "history-blame";
   const LINE = "history-line";
   const PICKAXE = "history-pickaxe";
+  const VERSIONS = "history-versions";
   // Its reads stop when it closes, and Show Diff Anyway's when another commit is picked.
   $effect(() => () => {
-    api.stopReads([DIFF, FULL, LOG, BLAME, LINE, PICKAXE]).catch(() => {});
+    api.stopReads([DIFF, FULL, LOG, BLAME, LINE, PICKAXE, VERSIONS]).catch(() => {});
   });
   $effect(() => {
     selected;
@@ -262,26 +325,34 @@
     requestAnimationFrame(() => list?.querySelector<HTMLElement>(".commit.on")?.scrollIntoView({ block: "nearest" }));
   });
 
-  // Blame lines in runs of the same commit, with how old each commit is.
-  const blocks = $derived.by(() => {
-    if (!blame) return [];
-    const out: { commit: number; from: number; lines: { no: number; text: string }[] }[] = [];
-    blame.lines.forEach((l, i) => {
-      const last = out[out.length - 1];
-      if (last && last.commit === l.commit) last.lines.push({ no: i + 1, text: l.text });
-      else out.push({ commit: l.commit, from: i + 1, lines: [{ no: i + 1, text: l.text }] });
-    });
-    return out;
+  // Blame lines in runs of the same commit. `from` is the first line number (one-based).
+  type Run = { commit: number; from: number; count: number };
+  const blameIndex = $derived.by(() => {
+    const runs: Run[] = [];
+    const counts = new Map<string, number>();
+    if (blame) {
+      const { lines, commits } = blame;
+      for (let from = 0; from < lines.length;) {
+        const commit = lines[from].commit;
+        let to = from + 1;
+        while (to < lines.length && lines[to].commit === commit) to++;
+        const count = to - from;
+        runs.push({ commit, from: from + 1, count });
+        const id = commits[commit].id;
+        counts.set(id, (counts.get(id) ?? 0) + count);
+        from = to;
+      }
+    }
+    return { runs, counts };
   });
-  type Run = (typeof blocks)[number];
   /** Runs drawn together, near the visible part only: a few short ones make up a group of about
    *  a block's lines, and a long one is a group of its own, its lines drawn a block at a time. */
   const groups = $derived.by(() => {
     const out: { runs: Run[]; lines: number; long: boolean }[] = [];
     let open: (typeof out)[number] | null = null;
-    for (const run of blocks) {
-      if (run.lines.length > BLOCK) {
-        out.push({ runs: [run], lines: run.lines.length, long: true });
+    for (const run of blameIndex.runs) {
+      if (run.count > BLOCK) {
+        out.push({ runs: [run], lines: run.count, long: true });
         open = null;
         continue;
       }
@@ -290,7 +361,7 @@
         out.push(open);
       }
       open.runs.push(run);
-      open.lines += run.lines.length;
+      open.lines += run.count;
     }
     return out;
   });
@@ -303,13 +374,15 @@
   }
 
   const ages = $derived.by(() => {
-    const times = blame?.commits.map((c) => c.time) ?? [];
-    const min = Math.min(...times);
-    const max = Math.max(...times);
+    let min = Infinity;
+    let max = -Infinity;
+    for (const { time } of blame?.commits ?? []) {
+      if (time < min) min = time;
+      if (time > max) max = time;
+    }
     return (time: number) => (max > min ? 0.2 + (0.8 * (time - min)) / (max - min) : 1);
   });
-  const linesHere = $derived(blame && selected ? blame.lines.filter((l) => blame!.commits[l.commit].id === selected).length : 0);
-  const language = $derived(languageOf(path));
+  const linesHere = $derived(selected ? (blameIndex.counts.get(selected) ?? 0) : 0);
 
   function colorOfCommit(id: string): number {
     return lookup(id)?.graph.color ?? 0;
@@ -319,6 +392,7 @@
     selected = id;
     comparing = null;
     savedPick = null;
+    closeVersionComparison();
   }
 
   /** Blame as of the commit before this one: who wrote the lines it changed. */
@@ -366,6 +440,108 @@
   let menu = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
   /** Compare with Working Copy: a commit's file beside the file on disk, in place of the diff. */
   let comparing = $state<FileCommit | null>(null);
+  let compareSelection = $state.raw<FileCommit | null>(null);
+  type VersionPair = { left: FileCommit; right: FileCommit };
+  let versionComparison = $state.raw<VersionPair | null>(null);
+  let versionDiffs = $state.raw<FileDiff[]>([]);
+  let versionError = $state<string | null>(null);
+  let closeButton = $state<HTMLButtonElement>();
+  let stopButton = $state<HTMLButtonElement>();
+
+  function readVersions(pair: VersionPair, wholeFile: boolean, full = false) {
+    const side = (c: FileCommit) => ({ commit: c.id, path: c.path });
+    return api.fileHistoryCompare(side(pair.left), side(pair.right), wholeFile, full, VERSIONS);
+  }
+
+  function compareVersions(right: FileCommit) {
+    if (!compareSelection || compareSelection.id === right.id) return;
+    const pair = { left: compareSelection, right };
+    // Let the new request in VERSIONS stop any older one in the same lane.
+    selected = right.id;
+    comparing = null;
+    savedPick = null;
+    versionDiffs = [];
+    versionError = null;
+    versionComparison = pair;
+    void tick().then(() => {
+      if (scope.isActive() && versionComparison === pair) (stopButton ?? closeButton)?.focus();
+    });
+  }
+
+  function focusCommit(id: string | null) {
+    void tick().then(() => {
+      if (!id || !scope.isActive() || versionComparison || !list) return;
+      (list.querySelector<HTMLButtonElement>(`[data-file-commit="${CSS.escape(id)}"]`) ??
+        list.querySelector<HTMLButtonElement>(".commit.on"))?.focus();
+    });
+  }
+
+  function closeVersionComparison(restoreFocus = false) {
+    if (!versionComparison) return;
+    versionComparison = null;
+    versionDiffs = [];
+    api.stopReads([VERSIONS]).catch(() => {});
+    if (restoreFocus) focusCommit(selected);
+  }
+
+  $effect(() => {
+    if (scope.isActive()) return;
+    untrack(() => {
+      compareSelection = null;
+      menu = null;
+      closeVersionComparison();
+    });
+  });
+
+  $effect(() => {
+    const pair = versionComparison;
+    if (!pair || !scope.isActive()) return;
+    const wholeFile = whole;
+    const settings = diffSettings();
+    let active = true;
+    const current = () => active && scope.isActive() && versionComparison === pair && wholeFile === whole && settings === diffSettings();
+    versionDiffs = [];
+    versionError = null;
+    const finished = () => {
+      if (document.activeElement === stopButton) void tick().then(() => current() && closeButton?.focus());
+    };
+    void readVersions(pair, wholeFile).then(
+      (diff) => {
+        if (!current()) return;
+        finished();
+        versionDiffs = [diff];
+      },
+      (err) => {
+        if (!current()) return;
+        if (stopped(err)) closeVersionComparison(true);
+        else {
+          finished();
+          versionError = `Couldn’t read this version: ${String(err)}`;
+        }
+      },
+    );
+    return () => { active = false; };
+  });
+
+  async function loadFullComparison(pair: VersionPair, diff: FileDiff) {
+    const wholeFile = whole;
+    const settings = diffSettings();
+    const current = () => versionComparison === pair && versionDiffs.includes(diff) && scope.isActive() && wholeFile === whole && settings === diffSettings();
+    try {
+      const full = await readVersions(pair, wholeFile, true);
+      if (current()) return full;
+    } catch (err) {
+      if (current()) throw err;
+    }
+    throw "stopped";
+  }
+
+  function closeComparisonWithEscape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || !scope.isActive() || !versionComparison || menu || nav.quickOpen || confirm.request) return;
+    event.preventDefault();
+    closeVersionComparison(true);
+  }
+
   const outsideHistory = (c: FileCommit) => !!file?.elsewhere.some((e) => e.id === c.id);
   function inHead(c: FileCommit): boolean | null {
     if (!base) return !outsideHistory(c);
@@ -375,6 +551,14 @@
   function changeMenu(event: MouseEvent, c: FileCommit) {
     event.preventDefault();
     const entries: MenuEntry[] = [{ kind: "header", label: `${splitPath(c.path).name} in ${shortId(c.id)}` }];
+    entries.push(
+      { kind: "item", label: "Select for Compare", icon: menuIcons.compare, run: () => {
+        compareSelection = c;
+        closeVersionComparison();
+        focusCommit(c.id);
+      } },
+      { kind: "item", label: "Compare with Selected", icon: menuIcons.compare, off: !compareSelection || compareSelection.id === c.id, run: () => compareVersions(c) },
+    );
     entries.push(...commitFileEntries(c, c.id, { summary: c.summary, inHead: inHead(c), compare: () => (select(c.id), (comparing = c)) }));
     if (c.status !== "deleted") entries.push({ kind: "item", label: "Browse Files at This Commit", icon: menuIcons.folder, run: () => nav.openBrowse(c.id, null, c.path) });
     entries.push({ kind: "sep" }, { kind: "item", label: "Copy SHA", icon: menuIcons.copy, run: () => copy(c.id) });
@@ -444,23 +628,30 @@
   const blameHits = $derived.by(() => {
     const out: FindHits = [];
     if (!find || !blame) return out;
+    const { lines } = blame;
     const matchCase = query.value.matchCase;
-    const count = (lines: { text: string }[]) => lines.reduce((n, l) => n + occurrences(l.text || " ", find, matchCase).length, 0);
+    const count = (from: number, length: number) => {
+      let total = 0;
+      for (let i = from - 1; i < from - 1 + length; i++) {
+        total += occurrences(lines[i].text || " ", find, matchCase).length;
+      }
+      return total;
+    };
     for (const group of groups) {
       const first = group.runs[0];
       if (group.long) {
-        for (const start of starts(first.lines.length)) {
-          const n = count(first.lines.slice(start, start + BLOCK));
+        for (const start of starts(first.count)) {
+          const n = count(first.from + start, Math.min(BLOCK, first.count - start));
           if (n) out.push({ key: `${first.from}:${start}`, count: n });
         }
       } else {
-        const n = group.runs.reduce((k, r) => k + count(r.lines), 0);
+        const n = count(first.from, group.lines);
         if (n) out.push({ key: `${first.from}`, count: n });
       }
     }
     return out;
   });
-  const hits = $derived(mode === "changes" ? diffHits : blameHits);
+  const hits = $derived(versionComparison || mode === "changes" ? diffHits : blameHits);
   /** The block with the current match. */
   let focus = $state<string | null>(null);
   let findKey = "";
@@ -471,7 +662,7 @@
 
   $effect(() => {
     const key = `${find}\u0000${query.value.matchCase}\u0000${mode}\u0000${path}`;
-    const shown = mode === "changes" ? diffs : blame;
+    const shown = versionComparison ? versionDiffs : mode === "changes" ? diffs : blame;
     const count = hits.reduce((n, h) => n + h.count, 0);
     untrack(() => {
       const fresh = key !== findKey || shown !== findShown;
@@ -512,17 +703,24 @@
     focus = place?.key ?? null;
     const call = ++showing;
     tick().then(() => {
-      if (call !== showing || !main) return;
-      main.querySelectorAll(".found.current").forEach((el) => el.classList.remove("current"));
-      const block = place && main.querySelector(`[data-block="${CSS.escape(place.key)}"]`);
-      const match = block ? matchesIn(block)[place.nth] : undefined;
-      if (!match) return;
-      match.forEach((el) => el.classList.add("current"));
-      if (scroll || scrollDue) {
+      if (call !== showing) return;
+      const match = markMatch(place);
+      if (match && (scroll || scrollDue)) {
         scrollDue = false;
+        cancelDiffEndAnchor(match[0].closest(".diff-scroll"));
         match[0].scrollIntoView({ block: "center", inline: "nearest" });
       }
     });
+  }
+
+  let matchLine = 0;
+  function markMatch(place: ReturnType<typeof placeOf>) {
+    main?.querySelectorAll(".found.current").forEach((el) => el.classList.remove("current"));
+    const block = place && main?.querySelector(`[data-block="${CSS.escape(place.key)}"]`);
+    const match = block ? matchesIn(block)[place.nth] : undefined;
+    match?.forEach((el) => el.classList.add("current"));
+    matchLine = Number(match?.[0].closest("[data-blame-line]")?.getAttribute("data-blame-line") ?? 0);
+    return match;
   }
 
   // The commits that added or removed the text, asked of git a moment after typing stops.
@@ -549,11 +747,13 @@
   const renamedAt = (c: FileCommit) => c.oldPath && (c.status === "renamed" || c.status === "copied");
 </script>
 
-{#snippet rows(lines: { no: number; text: string }[])}
-  {#each lines as l (l.no)}
-    <div class="row">
-      <button class="no" class:picked={line?.no === l.no} onclick={() => lineHistory(l.no)} title="Every change to line {l.no}">{l.no}</button>
-      <span class="text">{#each paint(l.text || " ", null, language, find || null, query.value.matchCase) as piece, k (k)}<span class:found={piece.found} data-hit={piece.hit} class={piece.role ? `syn-${piece.role}` : undefined}>{piece.text}</span>{/each}</span>
+{#snippet rows(from: number, count: number)}
+  {#each { length: count } as _, i (from + i)}
+    {@const no = from + i}
+    {@const text = blame!.lines[no - 1].text}
+    <div class="row" data-blame-line={no}>
+      <button class="no" class:picked={line?.no === no} onclick={() => lineHistory(no)} title="Every change to line {no}">{no}</button>
+      <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
 {/snippet}
@@ -572,12 +772,13 @@
     </button>
     <div class="rows">
       {#if long}
-        {#each starts(block.lines.length) as start (start)}
-          {@const part = block.lines.slice(start, start + BLOCK)}
-          <Lazy lines={part.length} of={part[0]} name={`${block.from}:${start}`} force={focus === `${block.from}:${start}`}>{@render rows(part)}</Lazy>
+        {#each starts(block.count) as start (start)}
+          {@const from = block.from + start}
+          {@const count = Math.min(BLOCK, block.count - start)}
+          <Lazy lines={count} of={block} name={`${block.from}:${start}`} force={focus === `${block.from}:${start}`} onDraw={blameCode?.draw(from, count)}>{@render rows(from, count)}</Lazy>
         {/each}
       {:else}
-        {@render rows(block.lines)}
+        {@render rows(block.from, block.count)}
       {/if}
     </div>
   </div>
@@ -600,10 +801,17 @@
 {#snippet commitRow(c: FileCommit, other: boolean)}
   {@const color = colorOfCommit(c.id)}
   {@const dim = (!!line && !line.ids.includes(c.id)) || (!!finding && !finding.ids.includes(c.id))}
-  <button class="commit" class:on={selected === c.id && !savedPick} class:dim class:other style:--lane={lane(color)} style:--sel={tint(color)} onclick={() => select(c.id)} oncontextmenu={(e) => changeMenu(e, c)}>
+  <button class="commit" data-file-commit={c.id} class:on={selected === c.id && !savedPick} class:dim class:other style:--lane={lane(color)} style:--sel={tint(color)} aria-haspopup="menu" onclick={() => select(c.id)} oncontextmenu={(e) => changeMenu(e, c)} onkeydown={openMenuWithKey}>
     <span class="rail"><span class="dot" class:hollow={other}></span></span>
     <span class="lines">
-      <span class="summary">{c.summary}</span>
+      <span class="summary-line">
+        <span class="summary">{c.summary}</span>
+        {#if compareSelection?.id === c.id}
+          <svg class="icon compare-mark" viewBox="0 0 16 16" role="img" aria-label="Selected for Compare">
+            <title>Selected for Compare</title><path d={menuIcons.compare} />
+          </svg>
+        {/if}
+      </span>
       <span class="byline">{c.authorName} · {relativeTime(c.time)}{#if other && lookup(c.id)?.graph.branch} · on {lookup(c.id)?.graph.branch}{/if}</span>
     </span>
     <span class="stats">
@@ -618,6 +826,20 @@
     </div>
   {/if}
 {/snippet}
+
+{#snippet versionSide(c: FileCommit, label: string, missing: boolean)}
+  <div class="version-side">
+    <span class="byline">{label} · <span class="mono" title={c.id}>{shortId(c.id)}</span></span>
+    <span class="mono version-path" title={c.path}>{c.path}</span>
+    {#if c.status === "deleted"}
+      <span class="byline">Deleted in this commit</span>
+    {:else if missing}
+      <span class="byline">File absent in this commit</span>
+    {/if}
+  </div>
+{/snippet}
+
+<svelte:window onkeydown={closeComparisonWithEscape} />
 
 <div class="screen">
   <section class="side" aria-label="Commits that changed the file">
@@ -672,11 +894,47 @@
     {/if}
   </section>
 
-  <section class="main" bind:this={main} aria-label={savedPick ? "Saved version" : comparing ? "Compare with Working Copy" : mode === "blame" ? "Blame" : "Changes"}>
+  <section class="main" bind:this={main} aria-label={savedPick ? "Saved version" : comparing ? "Compare with Working Copy" : versionComparison ? "Compare Versions" : mode === "blame" ? "Blame" : "Changes"}>
     {#if savedPick}
       <LocalVersionView version={savedPick} color={colorOfCommit(headCommit ?? "")} reload={version} bind:comparing={savedComparing} />
     {:else if comparing}
       <WorkingCopyPanel commit={comparing.id} summary={comparing.summary} file={comparing} color={colorOfCommit(comparing.id)} {version} onClose={() => (comparing = null)} />
+    {:else if versionComparison}
+      {@const pair = versionComparison}
+      {@const color = colorOfCommit(pair.right.id)}
+      <div class="head">
+        <span class="who title">Compare Versions</span>
+        <button class="button" bind:this={closeButton} onclick={() => closeVersionComparison(true)}>Close Comparison</button>
+      </div>
+      {#if versionError}
+        <p class="error" role="alert">{versionError}</p>
+      {:else if versionDiffs.length}
+        {@const diff = versionDiffs[0]}
+        <div class="version-sides">
+          {@render versionSide(pair.left, "Left", !diff.old)}
+          {@render versionSide(pair.right, "Right", !diff.new)}
+        </div>
+        <div class="scroll" use:diffScroll={color}>
+          <DiffView
+            diffs={versionDiffs}
+            {color}
+            {whole}
+            openable={false}
+            history={false}
+            find={find || null}
+            matchCase={query.value.matchCase}
+            {focus}
+            bind:hits={diffHits}
+            onToggleWhole={() => (whole = !whole)}
+            loadFull={(diff) => loadFullComparison(pair, diff)}
+          />
+        </div>
+      {:else}
+        <div class="head">
+          <span class="who byline" role="status">Reading the two versions…</span>
+          <button class="button" bind:this={stopButton} onclick={() => closeVersionComparison(true)}>Stop</button>
+        </div>
+      {/if}
     {:else if mode === "changes"}
       {#if pick}
         {@const color = colorOfCommit(pick.id)}
@@ -687,7 +945,7 @@
             <span class="byline">{pick.authorName} · {relativeTime(pick.time)} · <button class="mono link" onclick={() => copy(pick.id)} title="Copy the SHA">{shortId(pick.id)}</button></span>
           </span>
           <button class="button" onclick={() => blameHere(pick)} disabled={pick.status === "deleted"}>Blame Here</button>
-          <button class="button more" onclick={(e) => changeMenu(e, pick)} aria-label="More for this change" title="Revert, Cherry-Pick, Take This Version, Compare with Working Copy">
+          <button class="button more" onclick={(e) => changeMenu(e, pick)} aria-label="More for this change" title="File actions">
             <svg class="icon" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" /></svg>
           </button>
         </div>
@@ -699,6 +957,7 @@
             {diffs}
             {color}
             {whole}
+            commit={pick.id}
             history={false}
             find={find || null}
             matchCase={query.value.matchCase}
@@ -717,7 +976,7 @@
           <span class="avatar" style:background={person(pick.authorEmail)}>{initials(pick.authorName)}</span>
           <span class="who">
             <span class="title">{pick.summary}</span>
-            <span class="byline">{pick.authorName} · {relativeTime(pick.time)} · {shortId(pick.id)} · {linesHere} {linesHere === 1 ? "line" : "lines"} here</span>
+            <span class="byline">{pick.authorName} · {relativeTime(pick.time)} · {shortId(pick.id)}{#if blame}{" · "}{linesHere} {linesHere === 1 ? "line" : "lines"} here{/if}</span>
           </span>
           <button class="button" onclick={() => (nav.fileMode = "changes")}>Changes</button>
           {#if !inRevision(pick)}
@@ -779,7 +1038,7 @@
             {#if group.long}
               {@render run(group.runs[0], true)}
             {:else}
-              <Lazy lines={group.lines} of={group.runs[0]} name={`${group.runs[0].from}`} force={focus === `${group.runs[0].from}`}>
+              <Lazy lines={group.lines} of={group.runs[0]} name={`${group.runs[0].from}`} force={focus === `${group.runs[0].from}`} onDraw={blameCode?.draw(group.runs[0].from, group.lines)}>
                 {#each group.runs as block (block.from)}{@render run(block, false)}{/each}
               </Lazy>
             {/if}
@@ -987,6 +1246,17 @@
     flex-direction: column;
     gap: 2px;
   }
+  .summary-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .compare-mark {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    color: var(--accent-text);
+  }
   .summary,
   .title {
     white-space: nowrap;
@@ -1065,6 +1335,27 @@
     padding: var(--space-3) var(--space-4);
     border-bottom: 1px solid var(--sep);
     flex-shrink: 0;
+  }
+  .version-sides {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex-shrink: 0;
+  }
+  .version-side {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-1);
+    padding: var(--space-2) var(--space-4);
+  }
+  .version-side + .version-side {
+    border-left: 1px solid var(--sep);
+  }
+  .version-path {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .avatar,
   .mini {
@@ -1299,8 +1590,7 @@
     grid-template-columns: max(44px, calc(var(--digits, 4) * 1ch + 20px)) 1fr;
   }
   .no {
-    /* A theme's own line number color, or the comment color softened. */
-    color: var(--code-ln, color-mix(in srgb, var(--code-dim, var(--text2)) 70%, transparent));
+    color: var(--diff-number);
     text-align: right;
     padding-right: 12px;
     font: inherit;

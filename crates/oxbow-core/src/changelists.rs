@@ -889,15 +889,12 @@ impl Repo {
         let result = (|| {
             for command in commands {
                 let own = command.env.iter().any(|(k, _)| k == "GIT_INDEX_FILE");
-                if !own || command.args.first().is_some_and(|a| a == "commit") {
+                if !own || command.subcommand() == Some("commit") {
                     continue;
                 }
                 let mut command = command.clone();
                 command.env = vec![("GIT_INDEX_FILE".to_owned(), scratch.clone())];
-                match &command.input {
-                    Some(input) => self.run_with_input(&command, Some(input.as_bytes()))?,
-                    None => self.run(&command)?,
-                };
+                self.run(&command)?;
             }
             self.staged_secrets_with_index(&scratch)
         })();

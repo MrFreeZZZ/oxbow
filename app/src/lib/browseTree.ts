@@ -79,9 +79,7 @@ export function leftOf(row: TreeRow, open: Set<string>): { close: string } | { g
   return up ? { go: up } : null;
 }
 
-/** The lines of a file's text, without the empty one after its last line end. */
-export function linesOf(text: string): string[] {
-  const lines = text.split("\n");
-  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-  return lines.map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+/** Remove the newline after the last drawn line, and keep CodeMirror's line offsets in LF. */
+export function browseText(text: string): string {
+  return text.replace(/\r(?=\n|$)/g, "").replace(/\n$/, "");
 }

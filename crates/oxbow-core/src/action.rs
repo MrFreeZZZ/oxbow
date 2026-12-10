@@ -422,6 +422,15 @@ pub enum Action {
     FetchTags {
         remote: String,
     },
+    /// Replace one local tag with the exact object confirmed in the comparison.
+    UseRemoteTag {
+        name: String,
+        remote: String,
+        target: String,
+        local_id: String,
+        remote_id: String,
+        temporary: String,
+    },
     /// Download the rest of the history of a shallow clone from `remote`.
     Unshallow {
         remote: String,
@@ -521,6 +530,8 @@ pub enum Action {
         create: bool,
         #[serde(default)]
         start: Option<String>,
+        #[serde(default)]
+        copy: Option<crate::worktrees::WorktreeCopy>,
     },
     /// Delete the worktree at `path`, its folder too. `force` throws its uncommitted changes
     /// away; `stash` puts them in the stash first instead.
@@ -606,6 +617,10 @@ pub enum ActionEvent {
     /// Another window of the repository is changing it: this waits until `title` there is done.
     /// `window` is that window's folder name.
     Waiting { title: String, window: String },
+    /// A manual Fetch confirmed these previously paused targets.
+    AutoFetchResumed { targets: Vec<String> },
+    /// Effective target IDs read at the beginning of a fetch attempt, even if it is skipped.
+    FetchTargets { targets: Vec<String> },
     /// The action goes over these one at a time, e.g. Update All over the submodules; said
     /// before the first starts. One that fails doesn't stop the others.
     Parts { names: Vec<String> },

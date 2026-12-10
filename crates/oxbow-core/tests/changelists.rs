@@ -77,6 +77,31 @@ fn run_keys(repo: &Repo, path: &str) -> Vec<String> {
 }
 
 #[test]
+fn changelist_secret_check_never_runs_the_prefixed_commit() {
+    let (mut fx, repo) = setup();
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    fx.write("b.txt", concat!("TOKEN=ghp_", "R8mZ2kQx7Lp4Wn9Vb3Tc6Yd1Hf5Gt0Js8Ka2\n"));
+    let id = create(&repo, "Credentials", &["b.txt"]);
+    let mut action = commit_list(&id, "A commit from the list");
+    assert!(repo.plan(&action).unwrap().commands.iter().any(|command| {
+        command
+            .args
+            .starts_with(&["-c".into(), "user.useConfigOnly=true".into(), "commit".into()])
+    }));
+    assert!(matches!(repo.perform(&action), Err(oxbow_core::Error::Secrets(_))));
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+    assert!(repo.operation_log().unwrap().is_empty());
+    assert_eq!(paths_of(&read(&repo), &id), ["b.txt"]);
+    fx.write("b.txt", "Regular content\n");
+    if let Action::Commit { message, .. } = &mut action {
+        *message = "Commit without secrets".into();
+    }
+    repo.perform(&action).unwrap();
+    assert_eq!(fx.git(&["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(repo.operation_log().unwrap().len(), 1);
+}
+
+#[test]
 fn no_lists_no_file() {
     let (fx, repo) = setup();
     fx.write("b.txt", "b2\n");
@@ -340,7 +365,7 @@ fn a_list_is_committed_alone() {
             "git read-tree HEAD",
             "git add -A -- b.txt new.txt",
             "git apply --cached -",
-            "git commit -m 'Fix the login'",
+            "git -c user.useConfigOnly=true commit -m 'Fix the login'",
             "git reset -q -- b.txt new.txt a.txt",
         ]
     );

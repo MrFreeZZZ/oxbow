@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { test } from "node:test";
+import ts from "typescript";
+import { compile } from "svelte/compiler";
+import * as runtime from "svelte/internal/server";
+import { render } from "svelte/server";
+import { shellSyntaxPath } from "../src/lib/browseCodeSyntax.ts";
+import { commandsProblem, type UserCommand } from "../src/lib/userCommands.ts";
+import type { Request } from "../src/lib/confirm.svelte.ts";
+import type { GroupResetKeys } from "../src/lib/prefs.svelte.ts";
+
+function moduleOf(name: string) {
+  const src = fs.readFileSync(new URL(`../src/lib/${name}.ts`, import.meta.url), "utf8")
+    .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  return ts.transpile(src, { target: ts.ScriptTarget.ES2022 });
+}
+
+test("the temporary script field stays out of the tab order until it can accept edits", () => {
+  const sheet = fs.readFileSync(new URL("../src/lib/ConfirmSheet.svelte", import.meta.url), "utf8");
+  const fallback = sheet.match(/\{#snippet scriptFallback\(loading: boolean\)\}([\s\S]*?)\{\/snippet\}/)?.[1];
+  assert.ok(fallback);
+  const source = `<script>
+    let { loading } = $props();
+    const text = { value: "cargo test" }, field = { label: "Script" };
+  </script>${fallback}`;
+  const module = compile(source, { generate: "server" }).js.code
+    .replace(/^import .*;\n/gm, "").replace("export default function", "return function");
+  const Component = Function("$", module)(runtime);
+  const pending = render(Component, { props: { loading: true } }).body;
+  assert.match(pending, /<textarea[^>]*\bdisabled(?:[=\s>])/);
+  assert.match(pending, /cargo test/);
+  const failed = render(Component, { props: { loading: false } }).body;
+  assert.doesNotMatch(failed, /<textarea[^>]*\bdisabled(?:[=\s>])/);
+});
+
+test("Custom Commands validates, saves and reorders commands through Settings rows", async () => {
+  const existing: UserCommand = { id: "build", name: "Build", script: "cargo build", repository: "" };
+  let list = [existing];
+  let opened: Request | undefined;
+  let shellReads = 0;
+  const receive = (next: Request) => { opened = next; };
+  const save = async (key: string, value: UserCommand[]) => {
+    assert.equal(key, "oxbow.commands");
+    list = value;
+  };
+  const commandsSection: typeof import("../src/lib/settingsCommands.ts").commandsSection = Function(
+    "confirm", "prefs", "api", "shellSyntaxPath", "menuIcons", "commandsProblem", moduleOf("settingsCommands") + "; return commandsSection;",
+  )({ run: receive }, { get: () => list, set: save, save }, { userCommandShell: async () => { shellReads++; return "zsh"; } }, shellSyntaxPath, {}, commandsProblem);
+  const rows = () => commandsSection.groups()[0].rows;
+  const open = async (index: number) => {
+    opened = undefined;
+    const control = rows().at(index)?.control;
+    assert.ok(control?.type === "button");
+    await control.run({} as Parameters<typeof control.run>[0]);
+    assert.ok(opened);
+    return opened as Request;
+  };
+  const field = (request: Request, label: string) => request.fields!.find((item) => item.label === label)!.text!;
+
+  const adding = await open(-1);
+  assert.equal(adding.invalid, "Type a name");
+  const named = field(adding, "Name").edit("  Test  ");
+  assert.equal(named.invalid, "Type a script");
+  assert.equal(field(named, "Script").codePath, shellSyntaxPath("zsh"));
+  const scripted = field(named, "Script").edit("cargo test\n");
+  const ready = field(scripted, "Repository").edit("  /repos/example  ");
+  assert.equal(ready.invalid, null);
+  await ready.local!.run();
+  const [build, added] = list;
+  assert.equal(build, existing);
+  assert.deepEqual(added, { id: added.id, name: "Test", script: "cargo test\n", repository: "/repos/example" });
+  assert.match(added.id, /^[\w-]+$/);
+
+  const edit = await open(1);
+  assert.equal(shellReads, 1);
+  const menu = (index: number, label: string) => rows()[index].more?.().find((item) => item.kind === "item" && item.label === label);
+  const move = menu(1, "Move Up");
+  assert.ok(move?.kind === "item");
+  await move.run();
+  assert.deepEqual(list.map((item) => item.id), [added.id, existing.id]);
+  const remove = menu(0, "Remove Command");
+  assert.ok(remove?.kind === "item");
+  await remove.run();
+  await assert.rejects(edit.local!.run(), /command was removed/);
+  assert.deepEqual(list, [existing]);
+});
+
+test("Settings reset waits for confirmation and offers the same reset again on failure", async () => {
+  let opened: Request | undefined;
+  const order: unknown[] = [];
+  let fails = true;
+  const confirm = { request: null as Request | null, run: (next: Request) => { opened = next; } };
+  const reset: typeof import("../src/lib/settingsReset.ts").confirmSettingReset = Function(
+    "confirm", "prefs", moduleOf("settingsReset") + "; return confirmSettingReset;",
+  )(confirm, { saveGroupReset: async (keys: GroupResetKeys) => { order.push(keys); if (fails) throw new Error("Disk full"); } });
+  const keys = ["oxbow.theme", "oxbow.theme.variant"] as const;
+  reset(keys, "Code theme", "Reset the code theme?", () => order.push("before"));
+  assert.ok(opened?.always && opened.danger);
+  assert.deepEqual(order, []);
+  confirm.request = opened;
+  reset(["oxbow.commands"], "Commands", "Remove all commands?");
+  assert.equal(opened.title, "Reset Code theme?");
+  await assert.rejects(opened.local!.run(), /Disk full/);
+  const recovery = opened.recover?.({ kind: "other", output: "Disk full", incoming: [], remoteTip: null, hook: null });
+  assert.deepEqual(recovery?.body, ["Disk full"]);
+  const retry = await recovery?.alt?.request();
+  assert.equal(retry, opened);
+  fails = false;
+  assert.equal(await retry!.local!.run(), "Code theme reset to defaults.");
+  assert.deepEqual(order, ["before", keys, "before", keys]);
+});
+
+test("an open settings gear menu copies the current theme slot", () => {
+  const component = fs.readFileSync(new URL("../src/lib/SettingsWindow.svelte", import.meta.url), "utf8");
+  const source = component.slice(component.indexOf("  function menuEntries("), component.indexOf("  }", component.indexOf("return [...entries, ...more];")) + 3);
+  const helpers = moduleOf("settingsRows");
+  const copied: string[] = [];
+  let active: "oxbow.theme.light" | "oxbow.theme.dark" = "oxbow.theme.light";
+  const values = { "oxbow.theme.light": "ayu/light", "oxbow.theme.dark": "github/dark" };
+  const makeEntries = Function("prefs", "copy", "menuIcons", "openJson",
+    helpers + ts.transpile(source) + "; return menuEntries;",
+  )({ get: (key: keyof typeof values) => values[key] }, (_: string, value: string) => copied.push(value), {}, () => {});
+  const entries = makeEntries({
+    id: "theme",
+    label: "Theme",
+    setting: { kind: "pref", key: () => active, resetWithGroup: true },
+  });
+  active = "oxbow.theme.dark";
+  entries.find(({ label }: { label: string }) => label === "Copy Setting ID").run();
+  entries.find(({ label }: { label: string }) => label === "Copy Setting as JSON").run();
+  assert.deepEqual(copied, ["oxbow.theme.dark", '"oxbow.theme.dark": "github/dark"']);
+});

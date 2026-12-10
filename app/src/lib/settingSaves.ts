@@ -8,17 +8,6 @@ export function isNewer(revisions: Record<string, number>, loaded: number, key: 
   return revision > Math.max(revisions[key] ?? -1, loaded);
 }
 
-/** The values after loading `values`, read at change `revision`: a key changed since keeps the
- *  value it has now. */
-export function loadedOver(now: Record<string, unknown>, revisions: Record<string, number>, revision: number, values: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const key of new Set([...Object.keys(now), ...Object.keys(values)])) {
-    const value = (revisions[key] ?? -1) > revision ? now[key] : values[key];
-    if (value !== undefined) out[key] = value;
-  }
-  return out;
-}
-
 /** Runs the saves of each key one after another, in the order they were made. A save that a
  *  newer one of the same key replaced before its turn is skipped and resolves to `skipped`. */
 export class SaveQueue {

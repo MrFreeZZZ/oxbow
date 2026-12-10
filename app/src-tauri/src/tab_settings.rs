@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 use crate::{CommandResult, repos, session::Session};
 
@@ -108,15 +108,20 @@ pub(crate) fn repo_tabs_ready(
 }
 
 /// All settings writers hold settings_writes, including while this waits for acknowledgements.
-pub(crate) async fn persist(
+pub(crate) async fn persist<W>(
     app: &AppHandle,
     session: &Session,
     enabled: bool,
-    write: impl FnOnce() -> CommandResult<()>,
-) -> CommandResult<()> {
+    stage: impl FnOnce() -> CommandResult<W> + Send + 'static,
+) -> CommandResult<()>
+where
+    W: FnOnce() -> CommandResult<()> + Send + 'static,
+{
     let current = !session.repositories.lock().expect("session lock").tabs_disabled;
     if current == enabled {
-        return write();
+        return tokio::task::spawn_blocking(move || stage()?())
+            .await
+            .map_err(|err| err.to_string())?;
     }
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
     let changed = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -180,7 +185,16 @@ pub(crate) async fn persist(
     .await
     .map_err(|_| "A repository window didn’t finish checking its drafts. Try again.")??;
 
-    session.commit_tab_mode(enabled, &closing, &ids, write)?;
+    let app = app.clone();
+    let retiring = ids.clone();
+    tokio::task::spawn_blocking(move || {
+        let publish = stage()?;
+        // Only publish the staged file while holding the repository lock.
+        app.state::<Session>()
+            .commit_tab_mode(enabled, &closing, &retiring, publish)
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     transition.closed = ids;
     Ok(())
 }

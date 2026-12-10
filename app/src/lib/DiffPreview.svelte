@@ -2,29 +2,48 @@
   // The Diff & Text preview: a small change drawn with the same code styles as the real diffs,
   // in the layout, context lines and word highlighting chosen above it.
 
-  import { prefs } from "./prefs.svelte";
+  import { EMPTY_RANGES } from "./browseCodeSyntax";
+  import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "./diffPreviewSample";
+  import { diffSyntaxTheme, prefs } from "./prefs.svelte";
+  import { diffInkRow, trackDiffBands } from "./diffInk.svelte";
+  import { syntaxClass } from "./syntaxPaint";
+  import { syntaxThemeKey } from "./diffSyntaxThemes";
+  import { readSyntaxLines, type SyntaxLineRanges } from "./syntaxViewport";
+  import { paintWithSyntax, wordRuns, type Piece } from "./syntax";
 
   type Line = { kind: "ctx" | "add" | "del" | "fold"; old?: number; new?: number; before: string; word?: string; after?: string };
+  const first = 19;
+  const change = first + previewAbove.length;
+  const above = previewAbove.map((text, i): [number, string] => [first + i, text]);
+  const below = previewBelow.map((text, i): [number, string] => [change + 1 + i, text]);
+  const deleted: Line = { kind: "del", old: change, word: "10", ...previewChange };
+  const added: Line = { kind: "add", new: change, word: "30", ...previewChange };
+  const lineText = (line: Line) => line.before + (line.word ?? "") + (line.after ?? "");
+  trackDiffBands();
+  const wordsOn = $derived(prefs.get("oxbow.diff.wordHighlight"));
+  const tone = (line: Line) => line.kind === "add" ? "added" : line.kind === "del" ? "removed" : "context";
+  const selectedTheme = $derived(syntaxThemeKey(diffSyntaxTheme()));
+  let syntax = $state<{ theme: string | undefined; ranges: SyntaxLineRanges }>();
+  $effect(() => {
+    const theme = selectedTheme;
+    const request = new AbortController();
+    syntax = undefined;
+    void readSyntaxLines("config.rs", [...previewAbove, lineText(deleted), ...previewBelow], request.signal, 2000, (_block, ranges) => {
+      syntax = { theme, ranges };
+    }, undefined, theme);
+    return () => request.abort();
+  });
+
   const preview = $derived.by((): Line[] => {
     const full = prefs.get("oxbow.diff.view") === "full";
     const context = full ? 3 : Math.min(3, prefs.get("oxbow.diff.contextLines"));
-    const above: [number, string][] = [
-      [19, "\tfn default() -> Self {"],
-      [20, "\t\tSelf {"],
-      [21, "\t\t\trequest_timeout: Duration::from_secs(10),"],
-    ];
-    const below: [number, string][] = [
-      [23, "\t\t\tretries: 2,"],
-      [24, "\t\t}"],
-      [25, "\t}"],
-    ];
     const ctx = ([n, line]: [number, string]): Line => ({ kind: "ctx", old: n, new: n, before: line });
     const fold = (n: number): Line => ({ kind: "fold", before: `⋯  ${n} unchanged lines` });
     return [
       ...(full ? [] : [fold(18 + 3 - context)]),
       ...above.slice(3 - context).map(ctx),
-      { kind: "del", old: 22, before: "\t\t\tlogin_timeout: Duration::from_secs(", word: "10", after: ")," },
-      { kind: "add", new: 22, before: "\t\t\tlogin_timeout: Duration::from_secs(", word: "30", after: ")," },
+      deleted,
+      added,
       ...below.slice(0, context).map(ctx),
       ...(full ? [] : [fold(9 + 3 - context)]),
     ];
@@ -41,9 +60,28 @@
     }
     return rows;
   });
+
+  function pieces(line: Line) {
+    const words = wordsOn && line.word ? [
+      { text: line.before, changed: false },
+      { text: line.word, changed: true },
+      { text: line.after ?? "", changed: false },
+    ] : null;
+    const index = (line.old ?? line.new!) - first;
+    const ranges = (syntax && syntax.theme === selectedTheme ? syntax.ranges(index) : undefined) ?? diffPreviewRanges[index];
+    return paintWithSyntax(lineText(line), words, ranges ?? EMPTY_RANGES, null, false);
+  }
 </script>
 
-<div class="preview" class:words={prefs.get("oxbow.diff.wordHighlight")}>
+{#snippet sourcePieces(parts: Piece[])}
+  {#each parts as piece, i (i)}{@const color = syntaxClass(piece)}{#if color}<span class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+{/snippet}
+
+{#snippet source(line: Line)}
+  <span class="src diff-ink">{#each wordRuns(pieces(line)) as run, i (i)}{#if run.word}<span class="diff-fragment">{@render sourcePieces(run.parts)}</span>{:else}{@render sourcePieces(run.parts)}{/if}{/each}</span>
+{/snippet}
+
+<div class="preview">
   {#if prefs.get("oxbow.diff.layout") === "split"}
     {#each previewRows as row, i (i)}
       {#if row.fold}
@@ -52,9 +90,9 @@
         <div class="pair">
           {#each [row.left, row.right] as line, s (s)}
             {#if line}
-              <div class="line half {line.kind}" class:first={line.kind !== "ctx"} class:last={line.kind !== "ctx"}>
+              <div class="line half {line.kind} {diffInkRow(tone(line))}" class:first={line.kind !== "ctx"} class:last={line.kind !== "ctx"}>
                 <span class="n">{(s === 0 ? line.old : line.new) ?? ""}</span>
-                <span class="src">{line.before}{#if line.word}<span class="word">{line.word}</span>{line.after}{/if}</span>
+                {@render source(line)}
               </div>
             {:else}
               <div class="line half"></div>
@@ -65,13 +103,13 @@
     {/each}
   {:else}
   {#each preview as line, i (i)}
-    <div class="line {line.kind}" class:first={line.kind !== preview[i - 1]?.kind} class:last={line.kind !== preview[i + 1]?.kind}>
+    <div class="line {line.kind} {line.kind === "fold" ? "" : diffInkRow(tone(line))}" class:first={line.kind !== preview[i - 1]?.kind} class:last={line.kind !== preview[i + 1]?.kind}>
       {#if line.kind === "fold"}
         <span class="fold">{line.before}</span>
       {:else}
         <span class="n">{line.old ?? ""}</span>
         <span class="n">{line.new ?? ""}</span>
-        <span class="src">{line.before}{#if line.word}<span class="word">{line.word}</span>{line.after}{/if}</span>
+        {@render source(line)}
       {/if}
     </div>
   {/each}
@@ -86,6 +124,7 @@
     padding: 6px 0 8px;
     font-family: var(--code-font);
     font-size: var(--code-size);
+    line-height: var(--code-line);
     tab-size: var(--tab);
     color: var(--code-fg, var(--code));
     overflow: hidden;
@@ -103,11 +142,13 @@
   }
 
   .line.add {
-    background: var(--add);
+    --diff-band: var(--diff-add-word, var(--add-word));
+    background: var(--diff-add, var(--add));
   }
 
   .line.del {
-    background: var(--del);
+    --diff-band: var(--diff-del-word, var(--del-word));
+    background: var(--diff-del, var(--del));
   }
 
   .line.add.first,
@@ -173,7 +214,7 @@
   .n {
     width: 30px;
     text-align: right;
-    color: var(--code-ln, color-mix(in srgb, var(--code-dim, var(--text2)) 70%, transparent));
+    color: var(--line-no, var(--text2));
     flex-shrink: 0;
   }
 
@@ -183,19 +224,8 @@
   }
 
   .src {
+    color: var(--line-ink, var(--code-fg, var(--code)));
     white-space: pre;
   }
 
-  .words .add .word {
-    background: var(--add-word);
-  }
-
-  .words .del .word {
-    background: var(--del-word);
-  }
-
-  .words .word {
-    border-radius: var(--radius-s);
-    padding: 0 2px;
-  }
 </style>

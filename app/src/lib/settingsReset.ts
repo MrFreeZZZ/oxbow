@@ -1,8 +1,7 @@
 import { confirm, type Request } from "./confirm.svelte";
-import { prefs } from "./prefs.svelte";
-import type { PrefGroup } from "./settingsRows";
+import { prefs, type GroupResetKeys } from "./prefs.svelte";
 
-export function confirmSettingReset(keys: PrefGroup["keys"], label: string, warning: string) {
+export function confirmSettingReset(keys: GroupResetKeys, label: string, warning: string, beforeReset?: () => void) {
   if (confirm.request) return;
   const request: Request = {
     title: `Reset ${label}?`,
@@ -15,6 +14,7 @@ export function confirmSettingReset(keys: PrefGroup["keys"], label: string, warn
     local: {
       commands: [],
       run: async () => {
+        beforeReset?.();
         await prefs.saveGroupReset(keys);
         return `${label} reset to defaults.`;
       },

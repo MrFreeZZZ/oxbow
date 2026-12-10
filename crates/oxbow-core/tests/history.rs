@@ -1076,14 +1076,38 @@ fn the_changes_come_with_the_history_before_their_lines_are_counted() {
     assert_eq!(listed.unstaged[0].additions, 0);
 
     // Counted after, they are what the next quiet read gives while nothing changes.
-    let mut counted = listed.clone();
+    let mut counted = (*listed).clone();
     repo.count_lines(&mut counted).unwrap();
     assert!(counted.counted);
     assert_eq!((counted.unstaged[0].additions, counted.unstaged[0].deletions), (2, 2));
-    cache.keep_counts(&counted);
+    let counted = std::sync::Arc::new(counted);
+    cache.keep_counts(&counted, &first.changes_stamp, first.head.commit.as_deref());
+    cache.keep_counts(&listed, &first.changes_stamp, first.head.commit.as_deref());
+    let mut different_status = (*counted).clone();
+    different_status.unstaged[0].status = oxbow_core::FileStatus::Deleted;
+    cache.keep_counts(
+        &std::sync::Arc::new(different_status),
+        &first.changes_stamp,
+        first.head.commit.as_deref(),
+    );
     let quiet = read(&mut cache, true);
     assert_eq!(quiet.reads, Vec::<String>::new());
-    assert!(quiet.changes.as_ref().unwrap().counted);
+    assert!(std::sync::Arc::ptr_eq(quiet.changes.as_ref().unwrap(), &counted));
+
+    // The disk changed before the watcher reported it. Status and line counts need fresh data.
+    fx.write("a.txt", "a different edit before the watcher runs\n");
+    let edited = read(&mut cache, true);
+    assert!(asked(&edited, "status"));
+    assert!(!edited.may_keep_changes);
+    assert!(!edited.changes.as_ref().unwrap().counted);
+    assert_ne!(edited.changes_stamp, quiet.changes_stamp);
+    std::fs::remove_file(fx.path().join("a.txt")).unwrap();
+    let deleted = read(&mut cache, true);
+    assert_eq!(
+        deleted.changes.as_ref().unwrap().unstaged[0].status,
+        oxbow_core::FileStatus::Deleted
+    );
+    fx.write("a.txt", "1\nx\n3\n4\n5\n6\ny\n8\n");
 
     // Staging a part of the file instead of another changes no file and no list: the stamp
     // still tells.

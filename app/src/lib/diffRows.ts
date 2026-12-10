@@ -2,7 +2,8 @@
 // opened a few at a time, and stepping from change to change in whatever diff is on screen,
 // drawn or not.
 
-import type { DiffLine, Hunk, SourceLine } from "./types";
+import { cancelDiffEndAnchor } from "./diffScroll.ts";
+import type { DiffLine, Hunk, SourceLine, SourceLines } from "./types";
 
 /** A row of Side by Side: the line on the old side and the line on the new side, by index in
  *  the hunk. An unchanged line is on both sides; null leaves that side empty. */
@@ -59,8 +60,48 @@ export function splitFindLine(line: DiffLine, side: "left" | "right"): { text: s
   return { text, counted: side === "right" || line.kind !== "context" || text !== line.text };
 }
 
+/** The matches drawn in `el`, in order, each the spans it was cut into by the colors. */
+export function matchesIn(el: Element): HTMLElement[][] {
+  const out: HTMLElement[][] = [];
+  let line: Element | null = null;
+  let hit: string | null = null;
+  for (const span of el.querySelectorAll<HTMLElement>(".found")) {
+    const owner = span.closest(".selection-text") ?? span.parentElement;
+    if (owner === line && span.dataset.hit === hit) out[out.length - 1].push(span);
+    else out.push([span]);
+    line = owner;
+    hit = span.dataset.hit ?? null;
+  }
+  return out;
+}
+
 /** Context lines share an index even when their whitespace differs. */
 export const changedRow = (row: Row) => row.left !== row.right;
+
+/** VS Code paints the fragment layer across one-sided change blocks, including blank lines. */
+export function wholeChangeLines<T>(lines: readonly T[], kindOf: (line: T) => string): ReadonlySet<T> {
+  const whole = new Set<T>();
+  const changed = (kind: string) => kind === "added" || kind === "removed";
+  for (let i = 0; i < lines.length;) {
+    const kind = kindOf(lines[i]);
+    const start = i++;
+    if (!changed(kind)) continue;
+    let mixed = false;
+    while (i < lines.length && changed(kindOf(lines[i]))) {
+      if (kindOf(lines[i++]) !== kind) mixed = true;
+    }
+    if (!mixed) for (let at = start; at < i; at++) whole.add(lines[at]);
+  }
+  return whole;
+}
+
+const wholeByLines = new WeakMap<readonly DiffLine[], ReadonlySet<DiffLine>>();
+
+export function wholeDiffLines(lines: readonly DiffLine[]): ReadonlySet<DiffLine> {
+  let whole = wholeByLines.get(lines);
+  if (!whole) wholeByLines.set(lines, (whole = wholeChangeLines(lines, line => line.kind)));
+  return whole;
+}
 
 /** Where changes start among items `start` to `end`, counted from `start`: an item that changes
  *  right after one that doesn't, or first in its hunk. */
@@ -114,13 +155,28 @@ export function spans(hunks: Hunk[]): Span[] {
 
 /** Unchanged lines read so far, from the old side: runs in order, none touching another, each
  *  from its first line's number. */
-type ContextLine = SourceLine & Pick<DiffLine, "oldText">;
-export type Known = { start: number; lines: ContextLine[] }[];
+export type Known = { start: number; lines: DiffLine[] }[];
+
+export function contextLines(from: number, shift: number, before: SourceLine[], after?: SourceLine[]): DiffLine[] {
+  return before.map((old, i) => {
+    const newer = after?.[i];
+    const line = newer ?? old;
+    const oldLine = from + i;
+    return {
+      ...line, kind: "context", oldLine, newLine: oldLine + shift, words: null,
+      oldText: newer && newer.text !== old.text ? old.text : undefined,
+    };
+  });
+}
 
 /** `known` with `lines` from line `start` added. */
-export function addKnown(known: Known, start: number, lines: ContextLine[]): Known {
-  if (!lines.length) return known;
-  const runs = [...known, { start, lines }].sort((a, b) => a.start - b.start);
+export function addKnown(known: Known, start: number, lines: DiffLine[]): Known {
+  return lines.length ? mergeKnown(known, [{ start, lines }]) : known;
+}
+
+export function mergeKnown(known: Known, more: Known): Known {
+  if (!more.length) return known;
+  const runs = [...known, ...more].sort((a, b) => a.start - b.start);
   const out: Known = [];
   for (const run of runs) {
     const last = out[out.length - 1];
@@ -143,7 +199,7 @@ export type Piece =
   | { kind: "shown"; gap: number; from: number; hunk: Hunk }
   | { kind: "folded"; gap: number; from: number; to: number; shift: number; above: boolean; below: boolean };
 
-const shownHunks = new WeakMap<SourceLine[], Map<string, Hunk>>();
+const shownHunks = new WeakMap<DiffLine[], Map<string, Hunk>>();
 
 /** Lines `from` to `to` of a run read, as a hunk of unchanged lines, made once for each. */
 function shownHunk(run: Known[number], from: number, to: number, shift: number): Hunk {
@@ -152,10 +208,11 @@ function shownHunk(run: Known[number], from: number, to: number, shift: number):
   const key = `${from}:${to}:${shift}`;
   let hunk = byRange.get(key);
   if (!hunk) {
-    const lines: DiffLine[] = [];
-    for (let n = from; n <= to; n++) {
-      const line = run.lines[n - run.start];
-      lines.push({ ...line, kind: "context", oldLine: n, newLine: n + shift, words: null });
+    let lines = from === run.start && to - from + 1 === run.lines.length
+      ? run.lines : run.lines.slice(from - run.start, to - run.start + 1);
+    // A refreshed diff can merge runs opened with different new-side offsets.
+    if (lines.some((line, i) => line.newLine !== from + shift + i)) {
+      lines = lines.map((line, i) => line.newLine === from + shift + i ? line : { ...line, newLine: from + shift + i });
     }
     hunk = { header: "", oldStart: from, oldLines: to - from + 1, newStart: from + shift, newLines: to - from + 1, lines };
     byRange.set(key, hunk);
@@ -165,12 +222,16 @@ function shownHunk(run: Known[number], from: number, to: number, shift: number):
 
 /** The pieces of a diff with these hunks, as much of the old side as is `known`, and its
  *  `total` lines: unknown leaves out the lines after the last hunk. */
-export function pieces(hunks: Hunk[], known: Known, total: number | null): Piece[] {
-  if (!hunks.length) return [];
-  const at = spans(hunks);
+const hunkSpans = new WeakMap<Hunk[], Span[]>();
+
+export function pieces(hunks: Hunk[], known: Known, total: number | null, count = hunks.length): Piece[] {
+  if (!count) return [];
+  let at = hunkSpans.get(hunks);
+  if (!at) hunkSpans.set(hunks, (at = spans(hunks)));
   const out: Piece[] = [];
-  for (let g = 0; g <= hunks.length; g++) {
-    const last = g === hunks.length;
+  let firstRun = 0;
+  for (let g = 0; g <= count; g++) {
+    const last = g === count;
     const from = g === 0 ? 1 : at[g - 1].oldHi + 1;
     const to = last ? total : at[g].oldLo;
     if (to !== null && to >= from) {
@@ -179,9 +240,14 @@ export function pieces(hunks: Hunk[], known: Known, total: number | null): Piece
       const fold = (end: number) => {
         if (end >= n) out.push({ kind: "folded", gap: from, from: n, to: end, shift, above: n > 1, below: !last || end < to });
       };
-      for (const run of known) {
+      for (let i = firstRun; i < known.length; i++) {
+        const run = known[i];
         const runEnd = run.start + run.lines.length - 1;
-        if (runEnd < n || run.start > to) continue;
+        if (runEnd < n) {
+          firstRun = i + 1;
+          continue;
+        }
+        if (run.start > to) break;
         fold(Math.min(to, run.start - 1));
         const end = Math.min(to, runEnd);
         const start = Math.max(n, run.start);
@@ -193,6 +259,19 @@ export function pieces(hunks: Hunk[], known: Known, total: number | null): Piece
     if (!last) out.push({ kind: "hunk", h: g });
   }
   return out;
+}
+
+/** Retain only the lines between hunks, using each gap's offset on the new side. */
+export function readContextGaps(hunks: Hunk[], count: number, before: SourceLines, after: SourceLines | null, cut: boolean): Known {
+  const known: Known = [];
+  for (const gap of pieces(hunks, [], cut ? null : before.total, count)) {
+    if (gap.kind !== "folded") continue;
+    const old = before.lines.slice(gap.from - 1, gap.to);
+    if (!old.length) continue;
+    const newer = after?.lines.slice(gap.from - 1 + gap.shift, gap.to + gap.shift);
+    known.push({ start: gap.from, lines: contextLines(gap.from, gap.shift, old, newer) });
+  }
+  return known;
 }
 
 /** How far below the top of its list the change stepped to sits: clear of a file's sticky bar. */
@@ -244,6 +323,7 @@ export function stepChange(by: 1 | -1): boolean {
       : by > 0
         ? (marks.find((m) => top(m.block, m.at) > line + 4) ?? marks[0])
         : ([...marks].reverse().find((m) => top(m.block, m.at) < line - 4) ?? marks[marks.length - 1]);
+  cancelDiffEndAnchor(scroller);
   scroller.scrollTop += top(target.block, target.at) - line;
   const remember = () => lastStep.set(scroller, { block: target.block, at: target.at, scrollTop: scroller.scrollTop });
   remember();
@@ -253,7 +333,10 @@ export function stepChange(by: 1 | -1): boolean {
     requestAnimationFrame(() => {
       if (lastStep.get(scroller)?.block !== target.block || lastStep.get(scroller)?.at !== target.at) return;
       const off = top(target.block, target.at) - line;
-      if (Math.abs(off) > 1) scroller.scrollTop += off;
+      if (Math.abs(off) > 1) {
+        cancelDiffEndAnchor(scroller);
+        scroller.scrollTop += off;
+      }
       remember();
     }),
   );

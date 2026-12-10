@@ -97,6 +97,8 @@ export interface Request {
   resolveConflicts?: boolean;
   /** The way out when the action fails. */
   recover?: (failure: Failure) => Recovery | null;
+  /** Refresh a changed comparison before asking again. */
+  replan?: () => Promise<Request>;
   /** The message shown after it succeeded, from what git printed, e.g. the link GitLab gave. */
   said?: (output: string) => string;
   /** What Oxbow does once the action succeeded, e.g. open the new worktree's window; `output` is
@@ -127,6 +129,7 @@ export interface ListItem {
   name: string;
   meta: string;
   words?: boolean;
+  code?: boolean;
   group?: string;
 }
 
@@ -175,7 +178,7 @@ export interface Field {
   /** `multiline` for a commit message: Return makes a new line, ⌘Return runs the action. */
   /** `focus` puts the cursor in it when it appears, e.g. the search box Other… opens. */
   /** `prefixes` supplies the prefix picker. `branchRefs` enables existing branch suggestions. */
-  text?: { value: string; placeholder?: string; multiline?: boolean; focus?: boolean; prefixes?: BranchPrefix[]; branchRefs?: RefInfo[]; edit: (value: string) => Request };
+  text?: { value: string; placeholder?: string; multiline?: boolean; codePath?: string; focus?: boolean; prefixes?: BranchPrefix[]; branchRefs?: RefInfo[]; edit: (value: string) => Request };
   color?: { value: string; edit: (value: string) => Request };
   /** `off` says why a chip can't be picked. */
   chips?: { label: string; on: boolean; mono?: boolean; off?: string; pick: () => Request | Promise<Request> }[];
@@ -196,7 +199,7 @@ export interface Recovery {
   button?: { label: string; action: Action; status: string; done?: string; danger?: boolean; next?: Step; recover?: (failure: Failure) => Recovery | null; withoutUndo?: boolean };
   /** A button that does something besides git, e.g. Copy Public Key, then closes the sheet
    *  with its message. */
-  act?: { label: string; run: () => Promise<string> };
+  act?: { label: string; run: () => Promise<string | void> };
   /** What Oxbow ran to find out why, shown under git's output. */
   checked?: TermLine[];
   /** The lines the secrets check stopped a commit on, listed above the commands. */
@@ -466,7 +469,17 @@ export class ConfirmState {
     try {
       const said = await act.run();
       this.#finish(false);
-      this.#showToast(said, null, "done");
+      if (said) this.#showToast(said, null, "done");
+    } catch (err) {
+      this.#showToast(String(err), null, "error");
+    }
+  }
+
+  async openConsole() {
+    const target = this.failure?.console;
+    if (this.phase !== "failed" || !target) return;
+    try {
+      await this.api.openConsole(target);
     } catch (err) {
       this.#showToast(String(err), null, "error");
     }
@@ -585,6 +598,16 @@ export class ConfirmState {
       else if (done) this.#showToast(done, undo ?? (await this.#undoFromLog(action, started)), "done");
     } catch (err) {
       const failure = toFailure(err);
+      const replan = this.request?.replan;
+      if (failure.kind === "changed" && replan) {
+        try {
+          await this.#ask(await replan());
+          return;
+        } catch (refreshError) {
+          this.#fail({ ...failure, output: `${failure.output}\n${errorLine(String(refreshError))}` });
+          return;
+        }
+      }
       if (failure.kind === "conflict" && this.request?.resolveConflicts) {
         this.#finish(false);
         this.#showToast("Stopped on conflicts, as expected. Pick what goes into each file.", null, "warn");
@@ -621,7 +644,8 @@ export class ConfirmState {
     const mine = this.#resetPlanning();
     this.failure = failure;
     // Why Undo isn't ready, in one line, is in the sheet's words already: not again under them.
-    const said = failure.kind === "noUndo" && !failure.output.trim().includes("\n");
+    const said = failure.kind === "commitIdentity"
+      || (failure.kind === "noUndo" && this.#running?.action.kind !== "useRemoteTag" && !failure.output.trim().includes("\n"));
     if (failure.output && !said && this.lines.every((line) => line.kind === "cmd" || line.kind === "hint")) {
       const lines = [...this.lines];
       for (const text of failure.output.split("\n")) addLine(lines, { kind: lineKind(text, true), text }, cutLine);
@@ -630,7 +654,36 @@ export class ConfirmState {
     // It ran part way and stopped: what it changed isn't in the Operation Log either.
     if (this.#notLogged !== null) this.lines.push({ kind: "hint", text: `Oxbow couldn’t write this step to the Operation Log, so Undo can’t take back what it changed: ${errorLine(this.#notLogged)}` });
     const running = this.#running;
-    this.recovery = failure.kind === "noUndo" && running ? noUndoRecovery(running, failure) : ((this.#recover ?? this.request?.recover)?.(failure) ?? null);
+    if (failure.kind === "commitIdentity") {
+      this.recovery = {
+        title: "Set your Git identity",
+        body: ["Git needs a name and email to commit in this repository. Open Git Settings to update them."],
+        icon: "warn",
+        tone: "err",
+        act: { label: "Open Git Settings…", run: () => this.api.openSettings("repository-identity") },
+        note: "",
+      };
+    } else if (failure.indexLock && (failure.kind === "indexLock" || failure.kind === "stashKept")) {
+      const kept = failure.kind === "stashKept";
+      const after = failure.output.includes("': File exists.") ? "Once the lock is released" : "After resolving the lock error";
+      this.recovery = {
+        title: kept ? "Your files wait in the stash" : "Git couldn’t lock the index",
+        body: [
+          ...(kept ? ["The earlier steps ran. Your uncommitted changes are still in the stash. "] : []),
+          "Git couldn’t acquire the index lock at ",
+          { code: failure.indexLock },
+          kept ? `. ${after}, apply the stash in Stashes to bring them back.` : `. ${after}, try the action again.`,
+        ],
+        icon: "warn",
+        tone: kept ? "warn" : "err",
+        close: kept ? "OK" : undefined,
+        note: "",
+      };
+    } else {
+      this.recovery = failure.kind === "noUndo" && running && running.action.kind !== "useRemoteTag"
+        ? noUndoRecovery(running, failure)
+        : ((this.#recover ?? this.request?.recover)?.(failure) ?? null);
+    }
     this.recoveryCommands = [];
     this.quiet = false;
     this.phase = "failed";
@@ -647,6 +700,7 @@ export class ConfirmState {
   }
 
   onEvent(event: ActionEvent) {
+    if (event.kind === "autoFetchResumed" || event.kind === "fetchTargets") return;
     if (this.phase !== "running") return;
     if (event.kind === "notLogged") {
       this.#notLogged = event.reason;
