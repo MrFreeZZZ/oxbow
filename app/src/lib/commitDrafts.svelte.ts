@@ -111,7 +111,7 @@ export async function initializeTemplate(draft: Draft, read: () => Promise<strin
   draft.templateChecked = true;
   if (!template) return;
   const { summary, description } = splitMessage(template);
-  if (!summary) return;
+  if (!summary && !description) return;
   draft.summary = summary.replace(/[\u2028\u2029]+/g, " ");
   draft.description = description;
   draft.template = comparableMessage([draft.summary, description.trim()].filter(Boolean).join("\n\n"));

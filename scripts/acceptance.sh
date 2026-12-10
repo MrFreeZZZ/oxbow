@@ -9,7 +9,12 @@
 # Prints one line a scenario; logs and a picture of each failure go to target/acceptance/.
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+local_mcp=${OXBOW_LOCAL_MCP:-0}
+if [ "$local_mcp" = 1 ] && command -v node >/dev/null; then
+  node "$root/scripts/tauri-mcp.mjs" require-server
+fi
+
 out="$root/target/acceptance"
 rm -rf "$out"
 mkdir -p "$out"
@@ -18,8 +23,8 @@ missing=()
 for tool in tauri-driver WebKitWebDriver Xvfb node git; do
   command -v "$tool" >/dev/null || missing+=("$tool")
 done
-local_mcp=${OXBOW_LOCAL_MCP:-0}
-if [ "$local_mcp" = 1 ]; then
+app=${OXBOW_APP:-}
+if [ -z "$app" ]; then
   command -v npx >/dev/null || missing+=(npx)
 fi
 if [ ${#missing[@]} -gt 0 ]; then
@@ -28,7 +33,6 @@ if [ ${#missing[@]} -gt 0 ]; then
   exit 2
 fi
 
-app=${OXBOW_APP:-}
 if [ -z "$app" ]; then
   echo "acceptance: building the app (log: target/acceptance/build.log)…"
   target="$root/target"
@@ -66,9 +70,6 @@ if [ -z "${DISPLAY:-}" ]; then
   sleep 1
 fi
 
-if [ "$local_mcp" = 1 ]; then
-  export npm_config_cache="${npm_config_cache:-$HOME/.npm}"
-fi
 export HOME="$home/home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"

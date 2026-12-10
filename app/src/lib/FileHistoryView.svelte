@@ -63,8 +63,6 @@
   let showElsewhere = $state(false);
   /** Blame's revision: HEAD, or a commit (Blame Before / Blame Here), and the file's path there. */
   let at = $state<{ rev: string; path: string } | null>(null);
-  let blame = $state.raw<Blame | null>(null);
-  let blameKey = "";
   let blameCode = $state.raw<ReturnType<typeof blameHighlight> | undefined>();
   let blameError = $state<string | null>(null);
   /** A line picked for its history, and the commits that changed it. */
@@ -219,25 +217,35 @@
     nav.fileHere = { path, commit: selected, at: at ? { ...at } : null, line: line?.no ?? null, seq: brought };
   });
 
+  let loadedBlame = $state.raw<{ key: string; data: Blame } | null>(null);
+  const blameSpaces = $derived(prefs.get("oxbow.blame.ignoreWhitespace"));
+  const skipRevs = $derived(prefs.get("oxbow.blame.ignoreRevs"));
+  const blameOptions = $derived({ ignoreWhitespace: blameSpaces, ignoreRevs: skipRevs });
+  const blameKey = $derived(JSON.stringify([nav.repo, blameAt.path, blameAt.rev, blameAt.rev === "HEAD" ? headCommit : null, blameOptions]));
+  const blame = $derived(loadedBlame?.key === blameKey ? loadedBlame.data : null);
+
+  function clearBlame() {
+    loadedBlame = null;
+    // Drop the derived value even if the Blame pane stopped reading it.
+    untrack(() => blame);
+  }
+
   $effect(() => {
     if (mode !== "blame" || !scope.isActive()) {
-      if (mode !== "blame") {
-        blame = null;
-        blameKey = "";
-      }
+      if (mode !== "blame" || untrack(() => loadedBlame?.key) !== blameKey) clearBlame();
       blameCode = undefined;
       void api.stopReads([BLAME]).catch(() => {});
       return;
     }
     const target = blameAt;
-    const options = { ignoreWhitespace: prefs.get("oxbow.blame.ignoreWhitespace"), ignoreRevs: prefs.get("oxbow.blame.ignoreRevs") };
-    const key = JSON.stringify([nav.repo, target.path, target.rev, target.rev === "HEAD" ? headCommit : null, options]);
+    const options = blameOptions;
+    const key = blameKey;
     const request = new AbortController();
     let frame = 0;
     let syntax: ReturnType<typeof blameHighlight> | undefined;
     blameError = null;
-    function showBlame(b: Blame) {
-      if (request.signal.aborted) return;
+    const current = () => !request.signal.aborted && mode === "blame" && scope.isActive() && key === blameKey;
+    function showCode(b: Blame) {
       if (b.lines.length && syntaxLanguage(b.path)) {
         syntax = blameHighlight(b, (block) => {
           const row = matchLine;
@@ -250,19 +258,23 @@
         frame = requestAnimationFrame(syntax.enable);
       }
       blameCode = syntax;
-      blame = b;
-      blameKey = key;
     }
-    const cached = untrack(() => blameKey === key ? blame : null);
-    if (cached) showBlame(cached);
-    else api.blame(target.path, target.rev, options, BLAME).then(showBlame,
-      (err) => {
-        if (request.signal.aborted || stopped(err)) return;
-        blameCode = undefined;
-        blame = null;
-        blameError = String(err);
-      },
-    );
+    const cached = untrack(() => blame);
+    if (cached) showCode(cached);
+    else {
+      clearBlame();
+      blameCode = undefined;
+      api.blame(target.path, target.rev, options, BLAME).then(
+        (b) => {
+          if (!current()) return;
+          showCode(b);
+          loadedBlame = { key, data: b };
+        },
+        (err) => {
+          if (current() && !stopped(err)) blameError = String(err);
+        },
+      );
+    }
     return () => {
       request.abort();
       cancelAnimationFrame(frame);
@@ -290,9 +302,6 @@
     );
   });
 
-  const blameSpaces = $derived(prefs.get("oxbow.blame.ignoreWhitespace"));
-  const skipRevs = $derived(prefs.get("oxbow.blame.ignoreRevs"));
-
   /** Lanes of this view's reads: a newer read in a lane stops the older one. */
   const DIFF = "history-diff";
   const FULL = "history-full";
@@ -316,26 +325,34 @@
     requestAnimationFrame(() => list?.querySelector<HTMLElement>(".commit.on")?.scrollIntoView({ block: "nearest" }));
   });
 
-  // Blame lines in runs of the same commit, with how old each commit is.
-  const blocks = $derived.by(() => {
-    if (!blame) return [];
-    const out: { commit: number; from: number; lines: { no: number; text: string }[] }[] = [];
-    blame.lines.forEach((l, i) => {
-      const last = out[out.length - 1];
-      if (last && last.commit === l.commit) last.lines.push({ no: i + 1, text: l.text });
-      else out.push({ commit: l.commit, from: i + 1, lines: [{ no: i + 1, text: l.text }] });
-    });
-    return out;
+  // Blame lines in runs of the same commit. `from` is the first line number (one-based).
+  type Run = { commit: number; from: number; count: number };
+  const blameIndex = $derived.by(() => {
+    const runs: Run[] = [];
+    const counts = new Map<string, number>();
+    if (blame) {
+      const { lines, commits } = blame;
+      for (let from = 0; from < lines.length;) {
+        const commit = lines[from].commit;
+        let to = from + 1;
+        while (to < lines.length && lines[to].commit === commit) to++;
+        const count = to - from;
+        runs.push({ commit, from: from + 1, count });
+        const id = commits[commit].id;
+        counts.set(id, (counts.get(id) ?? 0) + count);
+        from = to;
+      }
+    }
+    return { runs, counts };
   });
-  type Run = (typeof blocks)[number];
   /** Runs drawn together, near the visible part only: a few short ones make up a group of about
    *  a block's lines, and a long one is a group of its own, its lines drawn a block at a time. */
   const groups = $derived.by(() => {
     const out: { runs: Run[]; lines: number; long: boolean }[] = [];
     let open: (typeof out)[number] | null = null;
-    for (const run of blocks) {
-      if (run.lines.length > BLOCK) {
-        out.push({ runs: [run], lines: run.lines.length, long: true });
+    for (const run of blameIndex.runs) {
+      if (run.count > BLOCK) {
+        out.push({ runs: [run], lines: run.count, long: true });
         open = null;
         continue;
       }
@@ -344,7 +361,7 @@
         out.push(open);
       }
       open.runs.push(run);
-      open.lines += run.lines.length;
+      open.lines += run.count;
     }
     return out;
   });
@@ -357,12 +374,15 @@
   }
 
   const ages = $derived.by(() => {
-    const times = blame?.commits.map((c) => c.time) ?? [];
-    const min = Math.min(...times);
-    const max = Math.max(...times);
+    let min = Infinity;
+    let max = -Infinity;
+    for (const { time } of blame?.commits ?? []) {
+      if (time < min) min = time;
+      if (time > max) max = time;
+    }
     return (time: number) => (max > min ? 0.2 + (0.8 * (time - min)) / (max - min) : 1);
   });
-  const linesHere = $derived(blame && selected ? blame.lines.filter((l) => blame!.commits[l.commit].id === selected).length : 0);
+  const linesHere = $derived(selected ? (blameIndex.counts.get(selected) ?? 0) : 0);
 
   function colorOfCommit(id: string): number {
     return lookup(id)?.graph.color ?? 0;
@@ -608,17 +628,24 @@
   const blameHits = $derived.by(() => {
     const out: FindHits = [];
     if (!find || !blame) return out;
+    const { lines } = blame;
     const matchCase = query.value.matchCase;
-    const count = (lines: { text: string }[]) => lines.reduce((n, l) => n + occurrences(l.text || " ", find, matchCase).length, 0);
+    const count = (from: number, length: number) => {
+      let total = 0;
+      for (let i = from - 1; i < from - 1 + length; i++) {
+        total += occurrences(lines[i].text || " ", find, matchCase).length;
+      }
+      return total;
+    };
     for (const group of groups) {
       const first = group.runs[0];
       if (group.long) {
-        for (const start of starts(first.lines.length)) {
-          const n = count(first.lines.slice(start, start + BLOCK));
+        for (const start of starts(first.count)) {
+          const n = count(first.from + start, Math.min(BLOCK, first.count - start));
           if (n) out.push({ key: `${first.from}:${start}`, count: n });
         }
       } else {
-        const n = group.runs.reduce((k, r) => k + count(r.lines), 0);
+        const n = count(first.from, group.lines);
         if (n) out.push({ key: `${first.from}`, count: n });
       }
     }
@@ -720,11 +747,13 @@
   const renamedAt = (c: FileCommit) => c.oldPath && (c.status === "renamed" || c.status === "copied");
 </script>
 
-{#snippet rows(lines: { no: number; text: string }[])}
-  {#each lines as l (l.no)}
-    <div class="row" data-blame-line={l.no}>
-      <button class="no" class:picked={line?.no === l.no} onclick={() => lineHistory(l.no)} title="Every change to line {l.no}">{l.no}</button>
-      <span class="text">{#each paintWithSyntax(l.text || " ", null, blameCode?.ranges(l.no, l.text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
+{#snippet rows(from: number, count: number)}
+  {#each { length: count } as _, i (from + i)}
+    {@const no = from + i}
+    {@const text = blame!.lines[no - 1].text}
+    <div class="row" data-blame-line={no}>
+      <button class="no" class:picked={line?.no === no} onclick={() => lineHistory(no)} title="Every change to line {no}">{no}</button>
+      <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
 {/snippet}
@@ -743,12 +772,13 @@
     </button>
     <div class="rows">
       {#if long}
-        {#each starts(block.lines.length) as start (start)}
-          {@const part = block.lines.slice(start, start + BLOCK)}
-          <Lazy lines={part.length} of={part[0]} name={`${block.from}:${start}`} force={focus === `${block.from}:${start}`} onDraw={blameCode?.draw(part[0].no, part.length)}>{@render rows(part)}</Lazy>
+        {#each starts(block.count) as start (start)}
+          {@const from = block.from + start}
+          {@const count = Math.min(BLOCK, block.count - start)}
+          <Lazy lines={count} of={block} name={`${block.from}:${start}`} force={focus === `${block.from}:${start}`} onDraw={blameCode?.draw(from, count)}>{@render rows(from, count)}</Lazy>
         {/each}
       {:else}
-        {@render rows(block.lines)}
+        {@render rows(block.from, block.count)}
       {/if}
     </div>
   </div>
@@ -946,7 +976,7 @@
           <span class="avatar" style:background={person(pick.authorEmail)}>{initials(pick.authorName)}</span>
           <span class="who">
             <span class="title">{pick.summary}</span>
-            <span class="byline">{pick.authorName} · {relativeTime(pick.time)} · {shortId(pick.id)} · {linesHere} {linesHere === 1 ? "line" : "lines"} here</span>
+            <span class="byline">{pick.authorName} · {relativeTime(pick.time)} · {shortId(pick.id)}{#if blame}{" · "}{linesHere} {linesHere === 1 ? "line" : "lines"} here{/if}</span>
           </span>
           <button class="button" onclick={() => (nav.fileMode = "changes")}>Changes</button>
           {#if !inRevision(pick)}

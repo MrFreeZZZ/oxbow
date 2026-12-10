@@ -7,7 +7,8 @@ import * as runtime from "svelte/internal/client";
 import { blameHighlight } from "../src/lib/blameHighlight.ts";
 import { EMPTY_RANGES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, syntaxRoles } from "../src/lib/browseCodeSyntax.ts";
 import type { codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
-import type { Blame } from "../src/lib/types.ts";
+import { occurrences } from "../src/lib/syntax.ts";
+import type { Blame, BlameOptions } from "../src/lib/types.ts";
 
 test("Blame reads only drawn blocks and retries a distant block after a budget expires", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -194,30 +195,76 @@ test("Blame switches theme without rebuilding the text index or dropping visible
   syntax.dispose();
 });
 
-test("File History applies the latest theme to a pending Blame without another Git request", async () => {
+function fileHistoryBlame(svelte = runtime) {
   const view = readFileSync(new URL("../src/lib/FileHistoryView.svelte", import.meta.url), "utf8");
-  const section = view.slice(
-    view.indexOf('  $effect(() => {\n    if (mode !== "blame"'),
-    view.indexOf('  $effect(() => {\n    if (mode !== "changes"'),
+  const between = (start: string, end: string) => {
+    const from = view.indexOf(start);
+    assert.ok(from >= 0, `FileHistoryView is missing the start anchor ${JSON.stringify(start)}`);
+    const to = view.indexOf(end, from + start.length);
+    assert.ok(to >= 0, `FileHistoryView is missing the end anchor ${JSON.stringify(end)} after ${JSON.stringify(start)}`);
+    return view.slice(from, to);
+  };
+  const reads = between(
+    "  let loadedBlame =",
+    '  $effect(() => {\n    if (mode !== "changes"',
   );
+  const ranges = between("  // Blame lines in runs", "  function colorOfCommit(");
+  const search = between("  const blameHits =", "  const hits =");
   const code = ts.transpile(`
     function setup(api, blameHighlight) {
       let theme = $state("ayu/light");
       let blameCode = $state.raw();
-      let blame, blameKey, blameError;
-      const mode = "blame", blameAt = { path: "demo.py", rev: "HEAD" }, headCommit = "head";
-      const DIFF = "diff", BLAME = "blame", nav = { repo: "project" }, scope = { isActive: () => true };
-      const prefs = { get: () => false };
+      let blameError;
+      let blameAt = $state({ path: "demo.py", rev: "HEAD" });
+      let active = $state(true);
+      let selected = $state(null);
+      let ignoreWhitespace = $state(false);
+      let find = $state("");
+      let mode = $state("blame");
+      const headCommit = "head";
+      const BLAME = "blame", BLOCK = 64, nav = { repo: "project" }, scope = { isActive: () => active };
+      const prefs = { get: (name) => name === "oxbow.blame.ignoreWhitespace" && ignoreWhitespace };
       const diffSyntaxTheme = () => theme;
-      ${section}
-      return (value) => { theme = value; };
+      const query = { value: { matchCase: false } };
+      ${reads}
+      ${ranges}
+      ${search}
+      return {
+        setTheme(value) { theme = value; },
+        setPath(path) { blameAt.path = path; },
+        setActive(value) { active = value; },
+        setMode(value) { mode = value; },
+        isBlame: () => mode === "blame",
+        ignoreWhitespace() { ignoreWhitespace = true; },
+        setSelected(value) { selected = value; },
+        setFind(value) { find = value; },
+        shown: () => blame,
+        cached: () => loadedBlame,
+        groups: () => groups,
+        linesHere: () => linesHere,
+        ageAt: (time) => ages(time),
+        hits: () => blameHits,
+      };
     }
   `, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
   const js = compileModule(code, { filename: "blameTheme.svelte.js" }).js.code
     .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
-  const setup = Function("$", "untrack", "syntaxLanguage", "reactiveSlot", "requestAnimationFrame", "cancelAnimationFrame",
-    `${js}; return setup;`)(runtime, runtime.untrack, () => "python", null, () => 1, () => {});
-  const pending = Promise.withResolvers<{ path: string; lines: string[] }>();
+  return Function("$", "untrack", "syntaxLanguage", "reactiveSlot", "requestAnimationFrame", "cancelAnimationFrame", "occurrences",
+    `${js}; return setup;`)(svelte, runtime.untrack, () => "python", null, () => 1, () => {}, occurrences);
+}
+
+function blameFile(path = "demo.py"): Blame {
+  return {
+    rev: "HEAD", path, command: "", cut: false, ignoreRevs: null,
+    commits: [{ id: "a", summary: "", authorName: "", authorEmail: "", time: 100, path, boundary: false }],
+    lines: [{ text: path, commit: 0 }],
+  };
+}
+const plainSyntax = () => ({ enable() {}, dispose() {}, setTheme() {} });
+
+test("File History applies the latest theme to a pending Blame without another Git request", async () => {
+  const setup = fileHistoryBlame();
+  const pending = Promise.withResolvers<Blame>();
   let gitRequests = 0;
   let readers = 0;
   const colors: string[] = [];
@@ -232,14 +279,14 @@ test("File History applies the latest theme to a pending Blame without another G
           if (next !== colors.at(-1)) colors.push(next);
         } };
       },
-    );
+    ).setTheme;
   });
   try {
     runtime.flush();
     set("ayu/dark");
     runtime.flush();
     assert.equal(gitRequests, 1);
-    pending.resolve({ path: "demo.py", lines: ["a"] });
+    pending.resolve(blameFile());
     await pending.promise;
     runtime.flush();
     assert.deepEqual(colors, ["ayu/dark"]);
@@ -248,5 +295,225 @@ test("File History applies the latest theme to a pending Blame without another G
     assert.deepEqual(colors, ["ayu/dark", "ayu/light"]);
     assert.equal(readers, 1);
     assert.equal(gitRequests, 1);
+  } finally { close(); }
+});
+
+test("File History releases previous Blame before a different file or option loads", async () => {
+  const setup = fileHistoryBlame();
+  const sources = ["demo.py", "second.py", "third.py", "third.py"].map(blameFile);
+  const requests = sources.map(() => Promise.withResolvers<Blame>());
+  let index = 0;
+  let view: ReturnType<typeof setup>;
+  const close = runtime.effect_root(() => {
+    view = setup({
+      blame(_path: string, _rev: string, options: BlameOptions) {
+        assert.equal(runtime.untrack(() => view.cached()), null, "drop the old payload before calling the API");
+        assert.equal(options.ignoreWhitespace, index === 3);
+        return requests[index++].promise;
+      },
+    }, plainSyntax);
+  });
+  try {
+    runtime.flush();
+    requests[0].resolve(sources[0]);
+    await requests[0].promise;
+    runtime.flush();
+    assert.equal(view!.shown(), sources[0]);
+    view!.setPath("second.py");
+    runtime.flush();
+    assert.equal(view!.shown(), null);
+    view!.setPath("third.py");
+    runtime.flush();
+    requests[1].resolve(sources[1]);
+    await requests[1].promise;
+    runtime.flush();
+    assert.equal(view!.shown(), null, "a superseded read stays hidden");
+    assert.equal(view!.cached(), null, "a superseded read cannot populate the cache");
+    requests[2].resolve(sources[2]);
+    await requests[2].promise;
+    runtime.flush();
+    assert.equal(view!.shown(), sources[2]);
+    view!.ignoreWhitespace();
+    runtime.flush();
+    assert.equal(view!.cached(), null);
+    requests[3].resolve(sources[3]);
+    await requests[3].promise;
+    runtime.flush();
+    assert.equal(view!.shown(), sources[3]);
+  } finally { close(); }
+});
+
+test("File History reuses the same Blame cache after activation", async () => {
+  const setup = fileHistoryBlame();
+  const source = blameFile();
+  let requests = 0;
+  let stopped = 0;
+  let disposed = 0;
+  let view: ReturnType<typeof setup>;
+  const close = runtime.effect_root(() => {
+    view = setup({
+      blame() {
+        requests++;
+        return Promise.resolve(source);
+      },
+      async stopReads() { stopped++; },
+    }, () => ({ ...plainSyntax(), dispose() { disposed++; } }));
+  });
+  try {
+    runtime.flush();
+    await Promise.resolve();
+    const cached = view!.cached();
+    assert.equal(cached.data, source);
+    view!.setActive(false);
+    runtime.flush();
+    assert.equal(disposed, 1);
+    assert.equal(stopped, 1);
+    assert.equal(view!.cached(), cached);
+    view!.setActive(true);
+    runtime.flush();
+    assert.equal(requests, 1);
+    assert.equal(view!.cached(), cached);
+  } finally { close(); }
+});
+
+test("File History clears a Blame whose options change on a hidden tab", async () => {
+  const setup = fileHistoryBlame();
+  const source = blameFile();
+  const seen: BlameOptions[] = [];
+  let view: ReturnType<typeof setup>;
+  const close = runtime.effect_root(() => {
+    view = setup({
+      blame(_path: string, _rev: string, options: BlameOptions) {
+        seen.push(options);
+        return Promise.resolve(source);
+      },
+      async stopReads() {},
+    }, plainSyntax);
+  });
+  try {
+    runtime.flush();
+    await Promise.resolve();
+    assert.equal(view!.cached().data, source);
+    view!.setActive(false);
+    runtime.flush();
+    view!.ignoreWhitespace();
+    runtime.flush();
+    assert.equal(seen.length, 1, "an inactive tab does not request Blame");
+    assert.equal(view!.cached(), null, "an inactive tab drops the payload as soon as its key changes");
+    view!.setActive(true);
+    runtime.flush();
+    assert.deepEqual(seen, [
+      { ignoreWhitespace: false, ignoreRevs: false },
+      { ignoreWhitespace: true, ignoreRevs: false },
+    ]);
+  } finally { close(); }
+});
+
+test("Changes mode releases Blame after the pane stops reading it", async () => {
+  const signals: { v: unknown }[] = [];
+  const setup = fileHistoryBlame({ ...runtime, derived(read) {
+    const signal = runtime.derived(read);
+    signals.push(signal);
+    return signal;
+  } });
+  const source = blameFile();
+  let view: ReturnType<typeof setup>;
+  const close = runtime.effect_root(() => {
+    view = setup({ blame: () => Promise.resolve(source), async stopReads() {} }, plainSyntax);
+    runtime.render_effect(() => { if (view.isBlame()) view.shown(); });
+  });
+  try {
+    runtime.flush();
+    await Promise.resolve();
+    runtime.flush();
+    assert.equal(view!.cached().data, source);
+    view!.setMode("changes");
+    runtime.flush();
+    assert.equal(view!.cached(), null);
+    assert(!signals.some((signal) => signal.v === source), "a derived signal still owns the old payload");
+  } finally { close(); }
+});
+
+test("File History rejects a superseded Blame before the load effect reruns", async () => {
+  const setup = fileHistoryBlame();
+  const pending = Promise.withResolvers<Blame>();
+  const next = Promise.withResolvers<Blame>();
+  let requests = 0;
+  const shown: string[] = [];
+  let view: ReturnType<typeof setup>;
+  const close = runtime.effect_root(() => {
+    view = setup({ blame: () => (requests++ === 0 ? pending.promise : next.promise) }, (source: Blame) => {
+      shown.push(source.path);
+      return plainSyntax();
+    });
+  });
+  try {
+    runtime.flush();
+    pending.resolve(blameFile());
+    view!.setPath("second.py");
+    await pending.promise;
+    runtime.flush();
+    next.resolve(blameFile("second.py"));
+    await next.promise;
+    assert.deepEqual(shown, ["second.py"]);
+  } finally { close(); }
+});
+
+test("File History counts lines across nonadjacent runs without scanning on selection", async () => {
+  const setup = fileHistoryBlame();
+  const source = blameFile();
+  source.commits.push({ ...source.commits[0], id: "b" }, { ...source.commits[0], id: "c" });
+  let indexed = 0;
+  const hits = new Map([[0, "hit"], [2, "hit hit"], [66, "hit"], [68, "HIT"], [69, "hit"]]);
+  source.lines = Array.from({ length: 70 }, (_, i) => ({
+    text: hits.get(i) ?? "",
+    get commit() { indexed++; return i < 2 || i === 68 ? 0 : i < 68 ? 1 : 2; },
+  }));
+  let view: ReturnType<typeof setup>;
+  const close = runtime.effect_root(() => {
+    view = setup({ blame: () => Promise.resolve(source) }, plainSyntax);
+  });
+  try {
+    runtime.flush();
+    await Promise.resolve();
+    view!.setSelected("a");
+    assert.equal(view!.linesHere(), 3);
+    const reads = indexed;
+    view!.setSelected("b");
+    assert.equal(view!.linesHere(), 66);
+    view!.setSelected("outside");
+    assert.equal(view!.linesHere(), 0);
+    assert.equal(indexed, reads);
+    assert.deepEqual(view!.groups(), [
+      { runs: [{ commit: 0, from: 1, count: 2 }], lines: 2, long: false },
+      { runs: [{ commit: 1, from: 3, count: 66 }], lines: 66, long: true },
+      { runs: [{ commit: 0, from: 69, count: 1 }, { commit: 2, from: 70, count: 1 }], lines: 2, long: false },
+    ]);
+    view!.setFind("hit");
+    assert.deepEqual(view!.hits(), [
+      { key: "1", count: 1 },
+      { key: "3:0", count: 2 },
+      { key: "3:64", count: 1 },
+      { key: "69", count: 2 },
+    ]);
+  } finally { close(); }
+});
+
+test("File History computes the age range for a large Blame", async () => {
+  const setup = fileHistoryBlame();
+  const source = blameFile();
+  const [first] = source.commits;
+  source.commits = Array(150_000).fill(first);
+  source.commits[15_000] = { ...first, time: 200 };
+  source.commits[130_000] = { ...first, time: 50 };
+  let view: ReturnType<typeof setup>;
+  const close = runtime.effect_root(() => {
+    view = setup({ blame: () => Promise.resolve(source) }, plainSyntax);
+  });
+  try {
+    runtime.flush();
+    await Promise.resolve();
+    assert.equal(view!.ageAt(50), 0.2);
+    assert.equal(view!.ageAt(200), 1);
   } finally { close(); }
 });

@@ -6,6 +6,7 @@
 //! own settings, set once for the whole process.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -445,52 +446,82 @@ impl Repo {
                 "config",
                 "--includes",
                 "--null",
-                "--type=path",
-                "--get",
-                "commit.template",
+                "--get-regexp",
+                r"^(commit\.template|core\.(commentchar|commentstring))$",
             ]);
             let output = self.spawn(&config, None).ok()?;
-            let path = output
-                .stdout
-                .strip_suffix(b"\0")
-                .filter(|p| output.status.success() && !p.is_empty())?;
-            #[cfg(unix)]
-            let path = {
-                use std::os::unix::ffi::OsStrExt;
-                std::ffi::OsStr::from_bytes(path)
-            };
-            #[cfg(not(unix))]
-            let path = std::str::from_utf8(path).ok()?;
-            let contents = read_commit_template(&self.workdir().join(path))?;
+            if !output.status.success() {
+                return None;
+            }
+            let mut path = b"".as_slice();
+            let mut home = None;
+            let mut expand_with_git = false;
+            let mut modern = (b"#".as_slice(), false);
+            let mut legacy = modern;
 
-            // `auto` in git commit chooses a marker absent from the message already on disk.
-            // `stripspace --strip-comments` by itself uses `#` in that case.
-            let fresh = self.reopen().ok()?;
-            let repo = fresh.local();
-            let config = repo.config_snapshot();
-            let auto = config
-                .plumbing()
-                .sections_by_name("core")
-                .into_iter()
-                .flatten()
-                .filter(|section| section.header().subsection_name().is_none())
-                .filter_map(|section| {
-                    let key = section
-                        .value_names()
-                        .filter(|key| {
-                            key.eq_ignore_ascii_case("commentchar")
-                                || (key.eq_ignore_ascii_case("commentstring") && git_at_least(2, 45))
-                        })
-                        .last()?;
-                    Some(section.value(key).is_some_and(|value| value.as_slice() == b"auto"))
-                });
-            let clean = if auto.last() == Some(true) {
-                GitCommand::new(["stripspace"])
+            // Later values win across scopes and includes. Git still validates earlier values.
+            for record in output.stdout.strip_suffix(b"\0")?.split(|&b| b == 0) {
+                let mut fields = record.splitn(2, |&b| b == b'\n');
+                match fields.next()? {
+                    b"commit.template" => {
+                        path = fields.next()?;
+                        if template_home_suffix(path).is_some() {
+                            home = std::env::var_os("HOME");
+                            expand_with_git |= home.is_none();
+                        } else {
+                            expand_with_git |= path.starts_with(b"~") || path.starts_with(b"%(prefix)/");
+                        }
+                    }
+                    key @ (b"core.commentchar" | b"core.commentstring") => {
+                        let prefix = fields.next().unwrap_or_default();
+                        let invalid = prefix.is_empty() || prefix.contains(&b'\n');
+                        modern = (prefix, modern.1 || invalid);
+                        if key == b"core.commentchar" {
+                            let too_long = prefix.len() > 1 && !prefix.eq_ignore_ascii_case(b"auto");
+                            legacy = (prefix, legacy.1 || invalid || too_long);
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            if path.is_empty() {
+                return None;
+            }
+            // Before 2.45 Git knew only single-byte commentChar and auto.
+            let (prefix, invalid_prefix) = if modern != legacy && !git_at_least(2, 45) {
+                legacy
             } else {
-                GitCommand::new(["stripspace", "--strip-comments"])
+                modern
             };
-            let text = self.run_with_input(&clean, Some(&contents)).ok()?.stdout;
-            (!text.is_empty()).then_some(text)
+            if invalid_prefix {
+                return None;
+            }
+            // `auto` chooses a marker absent from the template, so keep its literal comments.
+            let prefix = (!prefix.eq_ignore_ascii_case(b"auto")).then_some(prefix);
+            let path = if expand_with_git {
+                // Keep Git's installation prefix and account lookup, including earlier values.
+                let config = GitCommand::new([
+                    "config",
+                    "--includes",
+                    "--null",
+                    "--type=path",
+                    "--get",
+                    "commit.template",
+                ]);
+                let expanded = self.spawn(&config, None).ok()?;
+                let path = expanded.stdout.strip_suffix(b"\0")?;
+                if !expanded.status.success() || path.is_empty() {
+                    return None;
+                }
+                self.workdir().join(template_path_bytes(path)?)
+            } else if let Some(suffix) = template_home_suffix(path) {
+                let mut expanded = home?;
+                expanded.push(template_path_bytes(suffix)?);
+                self.workdir().join(expanded)
+            } else {
+                self.workdir().join(template_path_bytes(path)?)
+            };
+            clean_commit_template(&read_commit_template(&path)?, prefix)
         })
     }
 
@@ -574,7 +605,24 @@ impl Repo {
     }
 }
 
-fn read_commit_template(path: &Path) -> Option<Vec<u8>> {
+fn template_home_suffix(path: &[u8]) -> Option<&[u8]> {
+    let suffix = path.strip_prefix(b"~")?;
+    (suffix.is_empty() || suffix.starts_with(b"/")).then_some(suffix)
+}
+
+fn template_path_bytes(path: &[u8]) -> Option<&OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(OsStr::from_bytes(path))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(path).ok().map(OsStr::new)
+    }
+}
+
+fn read_commit_template(path: &Path) -> Option<String> {
     const LIMIT: u64 = 64 * 1024;
     let seen = path.metadata().ok()?;
     if !seen.is_file() || seen.len() > LIMIT {
@@ -592,13 +640,46 @@ fn read_commit_template(path: &Path) -> Option<Vec<u8>> {
     if !opened.is_file() || opened.len() > LIMIT {
         return None;
     }
-    let mut contents = Vec::new();
+    let mut contents = Vec::with_capacity(opened.len() as usize);
     file.take(LIMIT + 1).read_to_end(&mut contents).ok()?;
     if contents.len() > LIMIT as usize {
         return None;
     }
-    let text = std::str::from_utf8(&contents).ok()?;
-    (!text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))).then_some(contents)
+    String::from_utf8(contents).ok()
+}
+
+fn clean_commit_template(contents: &str, prefix: Option<&[u8]>) -> Option<String> {
+    let mut text = String::with_capacity(contents.len() + 1);
+    let mut leading_comment = false;
+    let mut blank = false;
+    for line in contents.split_terminator('\n') {
+        let mut end = 0;
+        for (index, c) in line.char_indices() {
+            if c.is_control() && !matches!(c, '\t' | '\r') {
+                return None;
+            }
+            if !c.is_ascii_whitespace() {
+                end = index + c.len_utf8();
+            }
+        }
+        if prefix.is_some_and(|p| line.as_bytes().starts_with(p)) {
+            if text.is_empty() && end != 0 {
+                // Only a blank after the final instruction block leaves the summary empty.
+                leading_comment = true;
+                blank = false;
+            }
+        } else if end == 0 {
+            blank = true;
+        } else {
+            if blank && (leading_comment || !text.is_empty()) {
+                text.push('\n');
+            }
+            text.push_str(&line[..end]);
+            text.push('\n');
+            blank = false;
+        }
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 /// `true`, `yes`, `on` and non-zero numbers are true to git.

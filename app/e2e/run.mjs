@@ -5,7 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { assertMcpPortAvailable, checkTauriMcp, mcpTestIdentifier } from "../../scripts/tauri-mcp.mjs";
+import { assertMcpPortAvailable, checkTauriMcp, mcpTestIdentifier, requireMcpServer } from "../../scripts/tauri-mcp.mjs";
 import { App } from "./driver.mjs";
 import { SCENARIOS } from "./scenarios.mjs";
 import { SPEED } from "./speed.mjs";
@@ -35,6 +35,7 @@ if (words[0] === "--speed") {
 const chosen = (perf ? SPEED : SCENARIOS).filter((s) => !words.length || words.some((w) => s.name.includes(w)));
 let failed = 0;
 if (localMcp) {
+  requireMcpServer();
   await assertMcpPortAvailable();
   const app = await App.start(binary);
   try {

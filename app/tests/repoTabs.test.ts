@@ -977,6 +977,18 @@ test("a missing template leaves no stored draft and can be added before the next
   }
 });
 
+test("a template with no summary still fills the description", async () => {
+  const { draftFor, initializeTemplate, unchangedTemplate, saveDraft, storage } = draftStore();
+  const draft = draftFor("/repo");
+  const body = "Explain why.\n\nList the checks.";
+  await initializeTemplate(draft, async () => `\n\n${body}\n`, () => true);
+  assert.equal(draft.summary, "");
+  assert.equal(draft.description, body);
+  assert(unchangedTemplate(draft, body));
+  saveDraft("/repo", draft);
+  assert(unchangedTemplate(draftStore(storage).draftFor("/repo"), body));
+});
+
 test("a late template leaves manual input, Amend, Changelist and other worktrees alone", async () => {
   const { draftFor, initializeTemplate } = draftStore();
   const active = draftFor("/common/active");

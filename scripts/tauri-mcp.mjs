@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,8 +13,25 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 export const mcpConfig = join(root, 'app/src-tauri/tauri.mcp-test.conf.json');
 const config = JSON.parse(readFileSync(mcpConfig));
 export const mcpTestIdentifier = config.identifier;
+const mcpDirectory = join(root, 'scripts/tauri-mcp');
+const mcpPackage = '@hypothesi/tauri-mcp-server';
 const host = '127.0.0.1';
 const port = 9223;
+
+export function requireMcpServer() {
+  const { devDependencies } = JSON.parse(readFileSync(join(mcpDirectory, 'package.json')));
+  const version = devDependencies[mcpPackage];
+  const installed = join(mcpDirectory, 'node_modules', mcpPackage);
+  const entry = join(installed, 'dist/index.js');
+  try {
+    const manifest = JSON.parse(readFileSync(join(installed, 'package.json')));
+    if (manifest.version !== version) throw new Error(`Found MCP server ${manifest.version}, expected ${version}.`);
+    if (!statSync(entry).isFile()) throw new Error(`The MCP server entry is not a file: ${entry}`);
+  } catch (cause) {
+    throw new Error('Install the pinned local MCP server with npm ci --prefix scripts/tauri-mcp.', { cause });
+  }
+  return entry;
+}
 
 async function bridgeListening() {
   const socket = connect({ host, port });
@@ -34,14 +51,15 @@ export async function assertMcpPortAvailable() {
 }
 
 export async function checkTauriMcp({ identifier = mcpTestIdentifier, version, screenshot, expectWelcome = false } = {}) {
+  const mcpServer = requireMcpServer();
   const deadline = Date.now() + 15_000;
   while (!(await bridgeListening())) {
     if (Date.now() >= deadline) throw new Error(`Tauri MCP bridge did not start at ${host}:${port}`);
     await delay(250);
   }
 
-  const server = spawn('npx', ['--yes', '@hypothesi/tauri-mcp-server@0.13.3'], {
-    shell: process.platform === 'win32', stdio: ['pipe', 'pipe', 'inherit'], timeout: 45_000,
+  const server = spawn(process.execPath, [mcpServer], {
+    stdio: ['pipe', 'pipe', 'inherit'], timeout: 45_000,
   });
   await once(server, 'spawn');
   const stream = createInterface({ input: server.stdout });
@@ -96,9 +114,12 @@ export async function checkTauriMcp({ identifier = mcpTestIdentifier, version, s
 
 if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   const [command, screenshot] = process.argv.slice(2);
-  if (command === 'check') {
+  if (command === 'require-server') {
+    requireMcpServer();
+  } else if (command === 'check') {
     await checkTauriMcp({ screenshot: screenshot && resolve(screenshot) });
   } else if (command === 'build') {
+    requireMcpServer();
     await assertMcpPortAvailable();
     const mac = process.platform === 'darwin';
     const target = join(root, 'target/tauri-mcp');
@@ -125,6 +146,6 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
       rmSync(profile, { recursive: true, force: true });
     }
   } else {
-    throw new Error('Usage: node scripts/tauri-mcp.mjs build | check [screenshot.png]');
+    throw new Error('Usage: node scripts/tauri-mcp.mjs build | check [screenshot.png] | require-server');
   }
 }

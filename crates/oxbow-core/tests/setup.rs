@@ -221,6 +221,8 @@ case "$1" in
     test -x "$SSH_ASKPASS" && test "$SSH_ASKPASS_REQUIRE" = force &&
       test "$GIT_ASKPASS" = /test-credential ||
       { echo 'clone did not keep Git askpass and add SSH askpass' >&2; exit 97; }
+    test -z "${DISPLAY+x}" ||
+      { echo 'clone set DISPLAY for askpass' >&2; exit 97; }
     shift
     for path do :; done
     mkdir -p "$path/.git"
@@ -244,6 +246,7 @@ exec "$OXBOW_TEST_REAL_GIT" "$@"
         .env(CHILD, dir.path())
         .env("OXBOW_TEST_REAL_GIT", real)
         .env("GIT_ASKPASS", "/test-credential")
+        .env_remove("DISPLAY")
         .env_remove("SSH_ASKPASS")
         .env_remove("SSH_ASKPASS_REQUIRE")
         .output()

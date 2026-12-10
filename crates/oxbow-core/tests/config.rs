@@ -31,18 +31,167 @@ fn commit_template_uses_effective_config_of_the_active_worktree() {
     fx.git(&["config", "commit.template", "template"]);
     fx.git(&["config", "core.commentChar", ";"]);
     fx.git(&["config", "includeIf.onbranch:topic.path", "included"]);
-    fx.write(".git/included", "[commit]\n\ttemplate = worktree template\n");
+    fx.write(
+        ".git/included",
+        "[commit]\n\ttemplate = worktree template\n[core]\n\tcommentChar = !\n",
+    );
     let side = fx.path().join("side");
     fx.git(&["worktree", "add", "-qb", "topic", side.to_str().unwrap()]);
-    fx.write("side/worktree template", "; comment\nSide subject\n\nSide details\n");
+    fx.write("side/worktree template", "! Write a summary\n\nSide details\n");
 
     let main = Repo::open(fx.path()).unwrap();
     let side = Repo::open(side).unwrap();
     assert_eq!(main.commit_template().as_deref(), Some("Main subject\n\nDetails\n"));
-    assert_eq!(
-        side.commit_template().as_deref(),
-        Some("Side subject\n\nSide details\n")
+    assert_eq!(side.commit_template().as_deref(), Some("\nSide details\n"));
+}
+
+#[test]
+fn commit_template_keeps_the_blank_summary_after_stripping_comments() {
+    let mut fx = Fixture::new();
+    fx.git(&["config", "commit.template", "template"]);
+    fx.git(&["config", "core.commentChar", ";"]);
+    fx.write(
+        "template",
+        "; Write a summary\r\n\r\nDescribe why.  \r\n\r\nList the checks.\r\n",
     );
+    let repo = Repo::open(fx.path()).unwrap();
+    assert_eq!(
+        repo.commit_template().as_deref(),
+        Some("\nDescribe why.\n\nList the checks.\n")
+    );
+}
+
+#[test]
+fn blanks_between_initial_comment_blocks_do_not_leave_the_summary_empty() {
+    let mut fx = Fixture::new();
+    fx.git(&["config", "commit.template", "template"]);
+    fx.git(&["config", "core.commentChar", "#"]);
+    let repo = Repo::open(fx.path()).unwrap();
+
+    for (contents, expected) in [
+        (
+            "# Header guidelines\n\n# Ticket format\nPROJ-123: fix bug",
+            "PROJ-123: fix bug\n",
+        ),
+        ("# Header guidelines\n\n# Ticket format\n\t \nBody", "\nBody\n"),
+    ] {
+        fx.write("template", contents);
+        assert_eq!(repo.commit_template().as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn commit_template_uses_one_git_process_for_an_ordinary_path_and_prefix() {
+    let mut fx = Fixture::new();
+    fx.git(&["config", "commit.template", "template"]);
+    fx.git(&["config", "core.commentChar", ";"]);
+    fx.write("template", "; Instructions\nSubject\n");
+    let repo = Repo::open(fx.path()).unwrap();
+
+    let template = console::scope(
+        Some(fx.path()),
+        console::EntryKind::Action,
+        "Read Commit Template",
+        || Ok::<_, oxbow_core::Error>(repo.commit_template()),
+    )
+    .unwrap();
+    assert_eq!(template.as_deref(), Some("Subject\n"));
+    let entries = console::entries(Some(fx.path()));
+    let entry = entries
+        .iter()
+        .find(|entry| entry.title == "Read Commit Template")
+        .unwrap();
+    assert_eq!(entry.commands.len(), 1);
+}
+
+#[test]
+fn commit_template_rejects_empty_valueless_and_multiline_comment_prefixes() {
+    let mut fx = Fixture::new();
+    fx.git(&["config", "commit.template", "template"]);
+    fx.write("template", "# Instructions\nSubject\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let config_file = fx.path().join(".git/config");
+    let config = std::fs::read_to_string(&config_file).unwrap();
+
+    for entry in ["\tcommentChar\n", "\tcommentChar =\n", "\tcommentChar = \"#\\n!\"\n"] {
+        std::fs::write(&config_file, format!("{config}\n[core]\n{entry}")).unwrap();
+        assert_eq!(repo.commit_template(), None);
+        fx.git(&["config", "--add", "core.commentChar", "#"]);
+        assert_eq!(repo.commit_template(), None);
+        fx.git(&["config", "--add", "core.commentChar", "auto"]);
+        assert_eq!(repo.commit_template(), None);
+    }
+}
+
+#[test]
+fn commit_template_strips_ascii_whitespace_with_a_whitespace_comment_prefix() {
+    let mut fx = Fixture::new();
+    fx.git(&["config", "commit.template", "template"]);
+    fx.git(&["config", "core.commentChar", " "]);
+    let repo = Repo::open(fx.path()).unwrap();
+
+    fx.write(
+        "template",
+        " \r\n\t \r\nSubject\u{a0}\t\r\n Keep out\r\nDetail \t\r\n\r\n",
+    );
+    assert_eq!(repo.commit_template().as_deref(), Some("Subject\u{a0}\nDetail\n"));
+    fx.write("template", " Instructions\r\n\t\r\n \r\nBody");
+    assert_eq!(repo.commit_template().as_deref(), Some("\nBody\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_template_reads_paths_with_line_breaks_and_raw_bytes() {
+    use std::ffi::OsStr;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut fx = Fixture::new();
+    fx.git(&["config", "core.commentChar", "#"]);
+    #[cfg(target_os = "linux")]
+    let file_name = OsStr::from_bytes(b"commit-template-\xff\nsecond");
+    #[cfg(not(target_os = "linux"))]
+    let file_name = OsStr::new("commit-template\nsecond");
+    std::fs::write(fx.path().join(file_name), "Subject\n").unwrap();
+    let output = std::process::Command::new("git")
+        .args(["config", "commit.template"])
+        .arg(file_name)
+        .current_dir(fx.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let repo = Repo::open(fx.path()).unwrap();
+    assert_eq!(repo.commit_template().as_deref(), Some("Subject\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_template_uses_git_for_named_home_and_installation_paths() {
+    let account = std::process::Command::new("id").arg("-un").output().unwrap();
+    assert!(account.status.success());
+    let account = std::str::from_utf8(&account.stdout).unwrap().trim();
+    let named_home = format!("~{account}/");
+    let mut fx = Fixture::new();
+    fx.git(&["config", "core.commentChar", "#"]);
+    fx.write("template", "Subject\n");
+    let repo = Repo::open(fx.path()).unwrap();
+
+    for token in [named_home.as_str(), "%(prefix)/"] {
+        let value = format!("commit.template={token}");
+        let expanded = fx.git(&["-c", &value, "config", "--type=path", "--get", "commit.template"]);
+        let base = std::path::Path::new(&expanded);
+        let path = if base.is_absolute() {
+            let back_to_root = "../".repeat(base.canonicalize().unwrap().components().count() - 1);
+            let target = fx.path().join("template");
+            format!("{token}{back_to_root}{}", target.strip_prefix("/").unwrap().display())
+        } else {
+            let path = format!("{token}template");
+            fx.write(&path, "Subject\n");
+            path
+        };
+        fx.git(&["config", "commit.template", &path]);
+        assert_eq!(repo.commit_template().as_deref(), Some("Subject\n"), "{path}");
+    }
 }
 
 #[test]
@@ -55,6 +204,7 @@ fn commit_template_skips_unusable_files_and_restricted_reads() {
 
     for contents in [
         b"# only an instruction\n".to_vec(),
+        b"\n# Write a summary\n\n# Nothing else yet\n".to_vec(),
         b"\x00binary".to_vec(),
         b"\x07bell".to_vec(),
         b"\x1b[31mcolor".to_vec(),
@@ -101,6 +251,8 @@ fn commit_template_reads_global_config_and_expands_home() {
     let mut fx = Fixture::new();
     let repo = Repo::open(fx.path()).unwrap();
     assert_eq!(repo.commit_template().as_deref(), Some("Global subject\n"));
+    fx.git(&["config", "commit.template", "~//global-template"]);
+    assert_eq!(repo.commit_template().as_deref(), Some("Global subject\n"));
     fx.write("local-template", "Local subject\n");
     fx.git(&["config", "commit.template", "local-template"]);
     assert_eq!(repo.commit_template().as_deref(), Some("Local subject\n"));
@@ -111,11 +263,11 @@ fn auto_comment_character_preserves_lines_already_in_the_template() {
     let mut fx = Fixture::new();
     fx.write("template", "\n# Literal heading\n\nBody\n");
     fx.git(&["config", "commit.template", "template"]);
-    fx.git(&["config", "core.commentChar", "auto"]);
-    assert_eq!(
-        Repo::open(fx.path()).unwrap().commit_template().as_deref(),
-        Some("# Literal heading\n\nBody\n")
-    );
+    let repo = Repo::open(fx.path()).unwrap();
+    for auto in ["auto", "AUTO"] {
+        fx.git(&["config", "core.commentChar", auto]);
+        assert_eq!(repo.commit_template().as_deref(), Some("# Literal heading\n\nBody\n"));
+    }
 }
 
 #[test]
@@ -138,11 +290,18 @@ fn comment_string_overrides_comment_char_and_keeps_config_order() {
     let expected = if supports_alias {
         "# Literal heading\n\nBody\n"
     } else {
-        "Body\n"
+        "\nBody\n"
     };
     assert_eq!(repo.commit_template().as_deref(), Some(expected));
     fx.git(&["config", "--add", "core.commentChar", "#"]);
-    assert_eq!(repo.commit_template().as_deref(), Some("Body\n"));
+    assert_eq!(repo.commit_template().as_deref(), Some("\nBody\n"));
+    if supports_alias {
+        fx.git(&["config", "--add", "core.commentString", "//"]);
+        fx.write("template", "\n// Write a summary\n\n/Body\n");
+        assert_eq!(repo.commit_template().as_deref(), Some("\n/Body\n"));
+        fx.git(&["config", "--add", "core.commentString", ""]);
+        assert_eq!(repo.commit_template(), None);
+    }
 }
 
 #[test]
@@ -153,7 +312,7 @@ fn a_named_core_subsection_does_not_change_commit_template_comments() {
     fx.git(&["config", "core.commentChar", "#"]);
     fx.git(&["config", "core.custom.commentChar", "auto"]);
     let repo = Repo::open(fx.path()).unwrap();
-    assert_eq!(repo.commit_template().as_deref(), Some("Body\n"));
+    assert_eq!(repo.commit_template().as_deref(), Some("\nBody\n"));
 
     fx.git(&["config", "core.commentChar", "auto"]);
     fx.git(&["config", "core.custom.commentChar", "#"]);

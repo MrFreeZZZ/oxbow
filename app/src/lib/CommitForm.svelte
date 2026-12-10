@@ -108,7 +108,10 @@
   const targetFiles = $derived(target ? (listFiles.find((g) => g.list.id === target.id)?.files ?? []) : []);
   // A list deleted, or committed and gone, gives Commit back to the staged changes.
   $effect(() => {
-    if (draft.changelist && lists && !lists.some((l) => l.id === draft.changelist)) draft.changelist = null;
+    if (draft.changelist && lists && !lists.some((l) => l.id === draft.changelist)) {
+      changeHistoryTarget();
+      draft.changelist = null;
+    }
   });
 
   /** Commit takes changelist `id` (null: the staged changes). An empty summary gets the list's
@@ -121,6 +124,7 @@
     const named = !!before && own.summary === before && !own.description.trim();
     const name = id ? lists?.find((l) => l.id === id)?.name : undefined;
     if (name && !own.amend) discardUnchangedTemplate();
+    if (changed) changeHistoryTarget();
     own.changelist = id;
     if (!own.amend && name && (named || !own.summary.trim())) own.summary = name;
     else if (named) own.summary = "";
@@ -139,6 +143,7 @@
   function pickEmpty() {
     if (draft.amend) turnOffAmend();
     discardUnchangedTemplate();
+    changeHistoryTarget();
     draft.changelist = null;
     empty = true;
   }
@@ -288,8 +293,7 @@
       if (own !== draft) return;
       empty = false;
       // The new commit is the newest message.
-      messages = null;
-      shownAt = -1;
+      resetMessageHistory();
       if (compact) void collapseForm();
       onChanged();
     }
@@ -313,6 +317,7 @@
     if (draft.amend) return turnOffAmend();
     if (!head) return;
     discardUnchangedTemplate();
+    changeHistoryTarget();
     const own = draft;
     own.amend = true;
     own.amendOn = head.id;
@@ -402,34 +407,76 @@
 
   /** Your latest commit messages, read on the first ↑, and which one the box shows (-1: none). */
   let messages: string[] | null = null;
+  let messagesLoading: Promise<string[]> | null = null;
   let shownAt = -1;
   const blankMessage = { summary: "", description: "" };
+  let beforeHistory = blankMessage;
+  let historyVersion = 0;
+
+  function resetHistoryPosition() {
+    historyVersion++;
+    shownAt = -1;
+    beforeHistory = blankMessage;
+  }
+
+  function resetMessageHistory() {
+    resetHistoryPosition();
+    messages = null;
+    messagesLoading = null;
+  }
+
+  $effect(() => {
+    draft;
+    return resetMessageHistory;
+  });
+
+  function changeHistoryTarget() {
+    if (beforeHistory !== blankMessage) draft.template = null;
+    resetHistoryPosition();
+  }
+
+  function historyShowsTemplate() {
+    return templateNeedsEdit && !browsing(messages ?? [], shownAt, draft);
+  }
+
   function onSummaryKey(event: KeyboardEvent) {
     onCommitKey(event);
     const by = pressed("previousMessage", event) ? 1 : pressed("nextMessage", event) ? -1 : 0;
+    if (by === -1 && shownAt === -1) return;
     // Amend starts from the last commit's message, which these keys would replace.
-    if (!by || event.isComposing || event.keyCode === 229 || draft.amend || !browsing(messages ?? [], shownAt, templateNeedsEdit ? blankMessage : draft)) return;
+    if (!by || event.isComposing || event.keyCode === 229 || draft.amend || !browsing(messages ?? [], shownAt, historyShowsTemplate() ? blankMessage : draft)) return;
     event.preventDefault();
     const own = draft;
+    const version = historyVersion;
     own.templateChecked = true;
     const step = (list: string[]) => {
-      if (own !== draft || own.amend) return;
-      const next = stepMessage(list, shownAt, by, templateNeedsEdit ? blankMessage : own);
+      if (own !== draft || own.amend || version !== historyVersion) return;
+      const template = historyShowsTemplate();
+      const next = stepMessage(list, shownAt, by, template ? blankMessage : own);
       if (next === null) return;
+      if (template) beforeHistory = { summary: own.summary, description: own.description };
+      else if (!own.summary.trim() && !own.description.trim()) beforeHistory = blankMessage;
       shownAt = next;
-      const shown = next === -1 ? blankMessage : splitMessage(list[next]);
+      const shown = next === -1 ? beforeHistory : splitMessage(list[next]);
+      if (next === -1) beforeHistory = blankMessage;
       own.summary = shown.summary;
       own.description = shown.description;
     };
     if (messages) step(messages);
-    else
-      api.recentMessages().then(
+    else {
+      const request = messagesLoading ??= api.recentMessages();
+      void request.then(
         (list) => {
-          messages = list;
+          if (own !== draft) return;
+          if (messagesLoading === request) {
+            messages = list;
+            messagesLoading = null;
+          }
           step(list);
         },
-        () => {},
+        () => { if (messagesLoading === request) messagesLoading = null; },
       );
+    }
   }
 
 </script>
