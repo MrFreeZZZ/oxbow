@@ -22,30 +22,32 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.png">
-    <img src="docs/images/history-light.png" width="100%" alt="Oxbow History with a commit’s changed files grouped into folders beneath the commit and the selected file’s diff on the right">
+    <img src="docs/images/history-light.png" width="100%" alt="Oxbow History with an expanded commit file tree, its selected file’s diff, and branches that split from and merge back into main">
   </picture>
 </p>
 
-<p align="center"><sub>Open a commit’s file tree right in History. Click a file to see its diff beside the graph.</sub></p>
+<p align="center"><sub>Open a commit’s file tree and click a file to see its diff beside the graph, with branch points and merges still in view.</sub></p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/summer-dark.png">
-    <img src="docs/images/summer-light.png" width="100%" alt="Oxbow Uncommitted changes with unstaged, untracked and staged file lists beside the commit form and diffs over the Summer background">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/autumn-dark.png">
+    <img src="docs/images/autumn-light.png" width="100%" alt="Oxbow with an expanded working copy file list above branch points and merges, beside the commit form and a staged diff over the Autumn background">
   </picture>
 </p>
 
-<p align="center"><sub>Keep the working copy’s file list open while you review diffs and write your commit message. The Summer background is available in Settings → Appearance.</sub></p>
+<p align="center"><sub>Keep staged, unstaged and untracked files in view while you review a diff and write your commit message. The Autumn background is available in Settings → Appearance.</sub></p>
 
 Oxbow brings the commit graph, diffs, code review and recovery into one window. It reads commits and diffs in the app to keep large histories responsive. Fetch, push and rebase use your system Git, SSH and credentials. Oxbow’s trust and hook settings govern when repository hooks can run.
 
 ## Browse changed files right in History
 
-Click a commit or **Uncommitted changes** to see its files right beneath it in the graph. Keep several lists open and jump from a file in one commit to a file in another with a click. The diff follows your selection, and the commit title stays in view as you scroll through its files.
+Click a commit or **Uncommitted changes** to see its files right beneath it in the graph. Keep several lists open and jump from a file in one commit to a file in another with a click. The diff follows your selection. Click a pinned file list header to return to the start of the list and keep the selected file.
 
 In **File List View**, choose **View as List** to scan filenames or **View as Tree** to browse collapsible folders. Use **Filter files** to narrow a long list by filename or path. File icons, change badges and line counts let you see what changed at a glance.
 
 Stage or unstage files from their rows in **Uncommitted changes**. Use **Hide Diff** to give the graph and its file lists the whole width, or **Hide Graph** to focus on the diff. **Collapse All File Lists** folds every open list and keeps the selected diff in view.
+
+Expand unchanged lines around a hunk when you need more context. Use **Show All** in a file’s diff header to reveal its hidden context and keep your place in the diff, or **Hide Unchanged** to fold that context again.
 
 ## What you can do
 
@@ -57,19 +59,23 @@ Right-click a repository tab to color its folder icon. Tags stay with each worki
 
 **Group tabs into projects.** A project is a named run of neighboring repository tabs. Click its label to collapse or expand the group; the strip keeps its height, and an expanded group draws a colored line under its tabs. The color comes from the folder-tag palette, and folder tags stay on the tabs. Right-click the label to rename the project, pick a color, open a repository into it, ungroup the tabs, close it, or delete it. Add a tab from the tab’s menu, or drag it into the group; drag the label to move the whole project. **Close Project** keeps the saved group. Open it again from **Projects** in the repository menu. If it is already open, Oxbow shows the window that has it. Closing the last tab of an open project removes the saved group. One tab belongs to one project, and Oxbow Home stays outside projects.
 
-**Follow the history.** The trunk of the graph is the production branch: `main` or `master`, unless you choose another in **Settings → This Repository → Branches**. The checked-out branch takes the left column down to the commit it forked from, and the trunk stays on the left when that branch is the one checked out. Every other branch keeps its own column and a stable color for as long as its line runs. Yellow is reserved for tags. A thin outer ring in the color of the commit's line marks a merge or a branch point. A commit that is both also has a small light center. Dashed lines show commits the remote does not have yet, with a thin hollow dot for ordinary commits. Compare branches and commits, search history and changed code, and open a file's history or blame. Browse the files at a commit. Back and Forward return you to the same place in History.
+**Follow the history.** The trunk of the graph is the production branch: `main` or `master`, unless you choose another in **Settings → This Repository → Branches**. The checked-out branch takes the left column down to the commit it forked from, and the trunk stays on the left when that branch is the one checked out. Every other branch keeps its own column and a stable color for as long as its line runs. Yellow is reserved for tags. A thin outer ring in the color of the commit's line marks a merge or a branch point. A commit that is both also has a small light center. Dashed lines show commits the remote does not have yet, with a thin hollow dot for ordinary commits. Compare branches and commits or search history and changed code. Back and Forward return you to the same place in History.
 
 The **Branches** sidebar shows how far local branches are ahead of or behind their upstreams. Double-click a local branch to check it out.
 
-**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit. Changelists group files and runs of lines, then commit them from an index of their own. The message draft stays with the working folder. Oxbow checks staged lines for secrets by default and runs the repository’s configured commit checks. View diffs side by side or in one column, see line endings when available, and copy selected code in one click. Oxbow remembers the History layout across tabs and restarts.
+**Trace a file.** Use **Browse Files at This Commit** to open the full tree at a revision, filter it by path and read files with syntax highlighting. Compare a file with the working copy or save a copy of that revision. In **File History**, use **Select for Compare** and **Compare with Selected** to compare two committed versions. **Blame** shows which commit last changed each line.
 
-In **Uncommitted changes**, open the commit form with **Commit…** or its default shortcut, Command+Shift+Enter on macOS and Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes** from **What to commit**. In the full-width diff, review and stage changes by section. Expand unchanged lines and fold them again with **Hide Unchanged**.
+**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit. Changelists group files and runs of lines, then commit them from an index of their own. Start a message from Git’s `commit.template` and return to your draft when you reopen the working folder. Oxbow checks staged lines for secrets by default and runs the repository’s configured commit checks. View diffs side by side or in one column, see line endings when available, and copy selected code in one click. Oxbow remembers the History layout across tabs and restarts.
 
-**Step back.** A confirmation for a risky action explains the effect and shows the exact Git command. The Console and Activity show what ran. The Operation Log records supported local actions and can undo them, including commits, rebases, merges, deleted branches, dropped stashes, hard resets and discards. Lost commits and the other ways back are described below.
+In **Uncommitted changes**, open the commit form with **Commit…** or its default shortcut, Command+Shift+Enter on macOS and Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes** from **What to commit**. In the full-width diff, review and stage changes by section.
+
+**Step back.** A confirmation for a risky action explains the effect and shows the exact Git command. The Console and Activity show what ran. When a Git error offers **Open in Console**, it takes you to the corresponding entry. The Operation Log records supported local actions and can undo them, including commits, rebases, merges, deleted branches, dropped stashes, hard resets and discards. Lost commits and the other ways back are described below.
 
 **Edit a stack.** Branches built one on another are rewritten together. Reorder, reword, edit, squash, fixup or drop commits, move a commit into another branch of the stack, split one commit into two, or move the stack onto the newest commit of the trunk. Before anything runs, Oxbow replays the plan and reports the first conflict, commits that would become empty, and which branches would need a force push. Every branch of the stack moves with its commits.
 
 **Review on GitHub and GitLab.** Sign in to GitHub, or connect GitLab with a personal access token. A pull request and a merge request open on the same screen: the diff, comments, CI status and a draft review. Mark files viewed. Apply Suggestion puts the suggested lines in place of the ones the comment is on.
+
+GitLab integration has automated tests against a local test server. Live GitLab validation is pending.
 
 **Find the breaking commit.** Bisect starts from a commit that worked and one that is broken. Good and Bad narrow the remaining range; Skip moves past a commit you cannot test. Bisect finds the first bad commit, or reports several possible commits if skipped ones prevent a single answer. Git keeps the bisect, so one started in a terminal shows here too.
 
@@ -89,7 +95,7 @@ In **Uncommitted changes**, open the commit form with **Commit…** or its defau
 
 Search Settings to go straight to the control you need. **General** covers startup, repository tabs and updates. Choose your theme, background and branch colors in **Appearance**, then set your diff layout and code font in **Diff & Text**. Remap keyboard shortcuts, pick your editor and terminal, and add commands for tasks you run often. Set defaults for confirmations and recovery, and configure the production branch, protected branches and commit checks for each repository.
 
-Light 2026 and Dark 2026 are the default themes and follow the system appearance. The selected theme colors the window and code surfaces. The history graph shares the sidebar background, while **Branch palette** sets its branch colors. Code views use the original colors and TextMate rules of the selected theme.
+In **Settings → Appearance → Code theme**, keep **Detect system color mode** on to save a separate theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use a single theme regardless of the system mode. The selected theme colors the window and code views. Shiki applies the theme’s syntax colors in diffs, Browse Files, Blame and code editors. The history graph shares the sidebar background, and **Branch palette** sets the colors of the branches.
 
 <p align="center">
   <picture>
@@ -142,9 +148,7 @@ operation metadata or Git's shared rerere cache. The Operation Log can still exp
 copies through **Compare with Now → Browse Saved Files → Save As**. Save a copy before replacing
 current files. Undo and Restore are unavailable while a Git operation is in progress.
 
-Undo history is kept for 30 days by default, or for less if git expires those objects sooner, and the period is configurable. Files Oxbow moves aside stay for 30 days. Local History keeps eligible
-files up to 1 MB for seven days by default, with a 256 MB limit per worktree; its retention period
-is configurable. It captures saves only while the repository is open.
+Undo history is kept for 30 days by default. Git can expire the objects sooner. Files Oxbow moves aside stay for 30 days. Local History keeps eligible files up to 1 MiB for seven days by default, with a 256 MiB limit per worktree. Both history retention periods are configurable. Local History captures saves only while the repository is open.
 
 ## Downloads and updates
 
@@ -158,24 +162,30 @@ Update packages carry a separate signature. In **Settings → General → Update
 
 On macOS Apple Silicon, choose Release or Preview in **Update channel**. **Switch to Release** or **Switch to Preview** installs the latest build from the selected channel after confirmation, even when its version is older than the installed one.
 
-## Development and releases
+## Security
 
-GitLab integration has automated tests against a test server. Live GitLab validation is pending.
+Report vulnerabilities privately using the process in the [security policy](SECURITY.md).
+
+## Development and releases
 
 Development branches start from `preview` and target it with pull requests. `main` is reserved
 for releases. Merge a validated `preview`, `release/*` or `hotfix/*` branch through a pull
-request. Run `git fetch origin` and check out the merged commit. Use
-`node scripts/release.mjs prepare planned` or `node scripts/release.mjs prepare hotfix`
-to calculate the next `vYYYY.N.P` tag from the latest published Release, then tag the commit.
+request. Run `git fetch origin` and check out the merged commit. Authenticate the GitHub CLI (`gh`)
+and run `node scripts/release.mjs prepare planned` or `node scripts/release.mjs prepare hotfix`
+to calculate the next `vYYYY.N.P` tag from the latest published Release. Tag the merged commit
+with the calculated version.
 The version calculation treats the last `v0.1.N` release, `v0.1.750`, as `2026.8.0`.
 Urgent `hotfix/*` branches start from `main`. Merge their fixes back into `preview` as well.
 Keep release merges as merge commits so both long-lived branches retain their shared history.
 The English release notes and changelog require approval before publication. The approved text
 goes in both the GitHub release body and `latest.json`’s `notes` field.
 
-CI checks pull requests and pushes to `main` on Linux. A manual run also builds the macOS app and runs the macOS tests. Pushes to `preview` run Preview, which checks Linux and tests
-macOS once before building and publishing a signed macOS Apple Silicon update.
-A `vYYYY.N.P` tag runs a separate release workflow that checks the tagged commit, builds macOS Apple Silicon and Intel, Linux x64 and Windows x64, and prepares a draft release for review. Release commits must belong to `main`.
+CI checks pull requests and pushes to `main` on Linux. A manual run also builds packages for all
+four release targets and runs the macOS tests. Pushes to `preview` run Preview, which checks Linux
+and tests macOS before building and publishing a signed macOS Apple Silicon update.
+A `vYYYY.N.P` tag runs a separate release workflow that checks the tagged commit, builds macOS
+Apple Silicon and Intel, Linux x64 and Windows x64, and prepares a draft release for review.
+Release commits must belong to `main`.
 
 ## Build from source
 
