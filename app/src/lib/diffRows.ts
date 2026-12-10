@@ -224,7 +224,7 @@ function shownHunk(run: Known[number], from: number, to: number, shift: number):
  *  `total` lines: unknown leaves out the lines after the last hunk. */
 const hunkSpans = new WeakMap<Hunk[], Span[]>();
 
-export function pieces(hunks: Hunk[], known: Known, total: number | null, count = hunks.length): Piece[] {
+export function pieces(hunks: Hunk[], known: Known, total: number | null, count = hunks.length, includeFolded = true): Piece[] {
   if (!count) return [];
   let at = hunkSpans.get(hunks);
   if (!at) hunkSpans.set(hunks, (at = spans(hunks)));
@@ -238,7 +238,7 @@ export function pieces(hunks: Hunk[], known: Known, total: number | null, count 
       const shift = last ? at[g - 1].newHi - at[g - 1].oldHi : at[g].newLo - at[g].oldLo;
       let n = from;
       const fold = (end: number) => {
-        if (end >= n) out.push({ kind: "folded", gap: from, from: n, to: end, shift, above: n > 1, below: !last || end < to });
+        if (includeFolded && end >= n) out.push({ kind: "folded", gap: from, from: n, to: end, shift, above: n > 1, below: !last || end < to });
       };
       for (let i = firstRun; i < known.length; i++) {
         const run = known[i];

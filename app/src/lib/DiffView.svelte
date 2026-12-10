@@ -187,12 +187,11 @@
 
   function copyParts(diff: FileDiff, cut: { lines: number[] } | null) {
     const parts = new Map<string, { hunk: Hunk; count: number }>();
-    for (const piece of piecesOf(diff, drawnHunks(diff, cut), !!cut)) {
-      if (piece.kind === "folded") continue;
-      const hunk = piece.kind === "hunk" ? diff.hunks[piece.h] : piece.hunk;
-      const count = piece.kind === "hunk" && cut ? cut.lines[piece.h] : hunk.lines.length;
-      parts.set(partKey(diff, partOf(piece)), { hunk, count });
-    }
+    const key = !whole && openKey(diff);
+    const opened = key ? contexts.get(key)?.opened.value : undefined;
+    forEachDrawnHunk(diff, cut, opened, (hunk, part, count) => {
+      parts.set(partKey(diff, part), { hunk, count });
+    });
     return parts;
   }
 
@@ -605,6 +604,7 @@
     }
     return { files, hidden: items.length - files.length, cut, left: budget, foldedCount };
   });
+  const shownCut = $derived(shown.cut);
 
   const statusOf = watchWorkingFiles(() => openable ? shown.files.filter((d) => !d.file.submodule).map((d) => d.file.path) : []);
 
@@ -645,20 +645,27 @@
     return key;
   }
 
-  function contextSlots(path: string) {
-    return { path, opened: reactiveSlot<{ runs: Known; end: number }>(), total: reactiveSlot<number | null>() };
+  type OpenedContext = { runs: Known; end: number };
+  function contextSlots(key: string, path: string) {
+    return { key, path, opened: reactiveSlot<OpenedContext>(), total: reactiveSlot<number | null>() };
   }
 
-  const contexts = new Map<string, ReturnType<typeof contextSlots>>();
+  type FileContext = ReturnType<typeof contextSlots>;
+  const contexts = new Map<string, FileContext>();
   function contextOf(key: string, path: string) {
     let entry = contexts.get(key);
-    if (!entry) contexts.set(key, (entry = contextSlots(path)));
+    if (!entry) contexts.set(key, (entry = contextSlots(key, path)));
     return entry;
   }
 
-  function contextTotal({ opened, total }: ReturnType<typeof contextSlots>): number | null {
+  function contextFor(diff: FileDiff): FileContext | null {
+    const key = !whole && openKey(diff);
+    return key ? contextOf(key, diff.file.path) : null;
+  }
+
+  function contextTotal({ opened, total }: FileContext): number | null {
     // Keep the opened rows and their remaining tail gap in place during a new measurement.
-    return total.value ?? opened.value?.end ?? null;
+    return opened.value?.end ?? total.value ?? null;
   }
 
   function currentContextKeys(diffs: FileDiff[]) {
@@ -687,12 +694,29 @@
 
   /** What a file draws in order: its hunks, and around them the unchanged lines, folded or
    *  opened. A file cut short by the budget leaves out the lines after its last hunk drawn. */
-  function piecesOf(diff: FileDiff, count: number, cut: boolean): Piece[] {
+  function piecesOf(diff: FileDiff, count: number, cut: boolean, context: FileContext | null): Piece[] {
     if (whole) return Array.from({ length: count }, (_, h) => ({ kind: "hunk", h }));
-    const key = openKey(diff);
-    if (!key) return pieces(diff.hunks, [], null, count);
-    const context = contextOf(key, diff.file.path);
+    if (!context) return pieces(diff.hunks, [], null, count);
     return pieces(diff.hunks, context.opened.value?.runs ?? [], cut ? null : contextTotal(context), count);
+  }
+
+  /** Visit only code shown in the diff, without building gap controls for Find or Copy. */
+  function forEachDrawnHunk(
+    diff: FileDiff,
+    cut: { lines: number[] } | null,
+    opened: OpenedContext | undefined,
+    visit: (hunk: Hunk, part: number | string, count: number) => void,
+  ) {
+    const count = drawnHunks(diff, cut);
+    const { hunks } = diff;
+    if (!opened) {
+      for (let h = 0; h < count; h++) visit(hunks[h], h, cut?.lines[h] ?? hunks[h].lines.length);
+      return;
+    }
+    for (const piece of pieces(hunks, opened.runs, cut ? null : opened.end, count, false)) {
+      if (piece.kind === "hunk") visit(hunks[piece.h], piece.h, cut?.lines[piece.h] ?? hunks[piece.h].lines.length);
+      else if (piece.kind === "shown") visit(piece.hunk, partOf(piece), piece.hunk.lines.length);
+    }
   }
 
   const contextReads = new Set<{ diff: FileDiff; key: string; from: number; to: number }>();
@@ -814,12 +838,12 @@
     const file = button.closest<HTMLElement>(".file");
     const key = openKey(diff);
     if (!key || !diff.old || !file || !canReveal(diff, key)) return;
-    const cut = shown.cut?.diff === diff ? shown.cut : null;
+    const cut = shownCut?.diff === diff ? shownCut : null;
     const visible = drawnHunks(diff, cut);
     const newFrom = from + (piece?.shift ?? 0);
     let newTo = to + (piece?.shift ?? 0);
     if (!piece && cut) {
-      const gaps = piecesOf(diff, visible, true).filter((part) => part.kind === "folded");
+      const gaps = piecesOf(diff, visible, true, contextOf(key, diff.file.path)).filter((part) => part.kind === "folded");
       const last = gaps.at(-1);
       if (!last) return;
       to = last.to;
@@ -865,15 +889,12 @@
     }
   }
 
-  function hideUnchanged(event: MouseEvent, key: string) {
+  function hideUnchanged(event: MouseEvent, { key, opened }: FileContext) {
     const button = event.currentTarget as HTMLButtonElement;
     const file = button.closest<HTMLElement>(".file")!;
     const focused = file.contains(document.activeElement);
     const keep = contextPosition(file, true);
     for (const read of contextReads) if (read.key === key) contextReads.delete(read);
-    const context = contexts.get(key);
-    if (!context) return;
-    const { opened } = context;
     flushSync(() => { opened.value = undefined; });
     keep?.();
     if (focused && document.activeElement === document.body) {
@@ -887,16 +908,14 @@
   const measuring = new Set<string>();
   let mounted = true;
   onDestroy(() => { mounted = false; });
-  // The rendered pieces must subscribe to existing slots on their first read.
   function prepareContexts() {
-    if (whole) return;
-    const active = scope.isActive();
+    if (whole || !scope.isActive()) return;
     const batch = new Map<string, { source: Source; keys: string[] }>();
     for (const diff of shown.files) {
       if (isFolded(diff) || special(diff) || diff.submodule || !diff.hunks.length || !diff.old) continue;
       const key = openKey(diff)!;
       const { total } = contextOf(key, diff.file.path);
-      if (!active || untrack(() => total.value) !== undefined || measuring.has(key)) continue;
+      if (untrack(() => total.value) !== undefined || measuring.has(key)) continue;
       measuring.add(key);
       const sourceKey = JSON.stringify(diff.old);
       const group = batch.get(sourceKey);
@@ -965,8 +984,8 @@
   }
 
   /** The widest of the hunks' lines and the unchanged lines opened around them. */
-  function columns(diff: FileDiff, key: string | null): number {
-    const known = key ? contextOf(key, diff.file.path).opened.value?.runs : undefined;
+  function columns(diff: FileDiff, context: FileContext | null): number {
+    const known = context?.opened.value?.runs;
     const cols = widest(diff.hunks);
     return known ? Math.max(cols, widest(known)) : cols;
   }
@@ -986,26 +1005,24 @@
   // Count matches from the model even when their blocks are not drawn. Cache the count per
   // file so expanding context in one file does not scan the others again.
   const needle = $derived(!find || matchCase ? find : find.toLowerCase());
+  const searching = $derived(Boolean(needle));
   const fileHits = new WeakMap<FileDiff, () => FindHits>();
-  function hitsFor(diff: FileDiff) {
+  function hitReaderFor(diff: FileDiff) {
     let get = fileHits.get(diff);
     if (!get) {
-      const counts = $derived(countFileHits(diff, needle));
+      const context = $derived(contextFor(diff));
+      const counts = $derived(countFileHits(diff, needle, context));
       get = () => counts;
       fileHits.set(diff, get);
     }
-    return get();
+    return get;
   }
 
-  function countFileHits(diff: FileDiff, search: string | null): FindHits {
+  function countFileHits(diff: FileDiff, search: string | null, context: FileContext | null): FindHits {
     const out: FindHits = [];
-    if (!search || isFolded(diff) || diff.submodule || special(diff) || !diff.hunks.length) return out;
-    const cut = shown.cut?.diff === diff ? shown.cut : null;
-    for (const piece of piecesOf(diff, drawnHunks(diff, cut), !!cut)) {
-      if (piece.kind === "folded") continue;
-      const hunk = piece.kind === "hunk" ? diff.hunks[piece.h] : piece.hunk;
-      const count = cut && piece.kind === "hunk" ? cut.lines[piece.h] : hunk.lines.length;
-      const h = partOf(piece);
+    if (!search) return out;
+    const cut = shownCut?.diff === diff ? shownCut : null;
+    forEachDrawnHunk(diff, cut, context?.opened.value, (hunk, part, count) => {
       if (split) {
         const rows = rowsOf(hunk, count);
         const hitsOf = (at: number | null, side: "left" | "right") => {
@@ -1019,20 +1036,23 @@
             const row = rows[r];
             n += hitsOf(row.left, "left") + hitsOf(row.right, "right");
           }
-          if (n) out.push({ key: blockKey(diff, h, start), count: n });
+          if (n) out.push({ key: blockKey(diff, part, start), count: n });
         }
-        continue;
+        return;
       }
       for (const start of blocks(count)) {
         let n = 0;
         for (let i = start; i < Math.min(count, start + BLOCK); i++) n += countOccurrences(hunk.lines[i].text, search, matchCase);
-        if (n) out.push({ key: blockKey(diff, h, start), count: n });
+        if (n) out.push({ key: blockKey(diff, part, start), count: n });
       }
-    }
+    });
     return out;
   }
 
-  const found = $derived(needle ? shown.files.flatMap(hitsFor) : []);
+  const hitReaders = $derived(searching
+    ? shown.files.filter((diff) => !isFolded(diff) && !diff.submodule && !special(diff) && diff.hunks.length).map(hitReaderFor)
+    : []);
+  const found = $derived(hitReaders.flatMap((read) => read()));
   $effect(() => {
     hits = found;
   });
@@ -1044,11 +1064,10 @@
 
   /** Digits of the longest line number, so the number columns fit it. */
   const maxNumbers = new WeakMap<Hunk[], number>();
-  function digits(diff: FileDiff, key: string | null): number {
-    const context = key && contextOf(key, diff.file.path);
+  function digits(diff: FileDiff, context: FileContext | null): number {
     // Lines opened after the last hunk are numbered up to the file's end, on either side.
-    const total = context && context.opened.value
-      ? (contextTotal(context) ?? 0) + Math.max(0, diff.file.additions - diff.file.deletions) : 0;
+    const opened = context?.opened.value;
+    const total = opened ? opened.end + Math.max(0, diff.file.additions - diff.file.deletions) : 0;
     let last = maxNumbers.get(diff.hunks);
     if (last === undefined) {
       last = diff.hunks.reduce((n, h) => Math.max(n, h.oldStart + h.oldLines, h.newStart + h.newLines), 0);
@@ -1380,9 +1399,10 @@
   {@const status = openable ? statusOf(diff.file.path) : undefined}
   {@const open = workingFileAction(status, !working)}
   {@const openLabel = diff.file.status !== "deleted" && status?.kind === "text" ? open.label : null}
-  {@const contextKey = !whole && !isShut && !kind && !diff.submodule && diff.hunks.length ? openKey(diff) : null}
-  {@const cut = shown.cut?.diff === diff ? shown.cut : null}
-  {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut)}
+  <!-- Svelte observes the slots when the pieces read them from a separate expression. -->
+  {@const fileContext = !whole && !isShut && !kind && !diff.submodule && diff.hunks.length ? contextFor(diff) : null}
+  {@const cut = shownCut?.diff === diff ? shownCut : null}
+  {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext)}
   <section class="file" class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
@@ -1408,14 +1428,14 @@
         {/if}
         <div class="file-actions">
         {#if fileActions}{@render fileActions(diff)}{/if}
-        {#if contextKey}
+        {#if fileContext}
           {#if filePieces.some((piece) => piece.kind === "folded")}
             <button class="toggle context-action show-all" aria-label="Show All" title="Show All" onclick={(e) => reveal(e, diff)}>
               {@render contextIcon(true)}
             </button>
           {/if}
-          {#if contextOf(contextKey, diff.file.path).opened.value}
-            <button class="toggle context-action hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, contextKey)}>
+          {#if fileContext.opened.value}
+            <button class="toggle context-action hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, fileContext)}>
               {@render contextIcon(false)}
             </button>
           {/if}
@@ -1565,8 +1585,8 @@
         {/if}
       </p>
     {:else}
-      {@const digs = digits(diff, contextKey)}
-      {@const cols = wrap ? null : columns(diff, contextKey)}
+      {@const digs = digits(diff, fileContext)}
+      {@const cols = wrap ? null : columns(diff, fileContext)}
       {#if notes?.top}{@render notes.top(diff)}{/if}
       {#key wrap}
       <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${cols}:${digs}`}>
