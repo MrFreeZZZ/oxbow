@@ -1,4 +1,4 @@
-import { addKnown, blockText, changeStarts, changedRow, contextLines, matchesIn, pairRows, pieces, readContextGaps, sideKind, spans, splitFindLine, stepChange, wholeChangeLines, wholeDiffLines } from "../src/lib/diffRows.ts";
+import { addKnown, blockText, changeStarts, changedRow, contextLines, matchesIn, pairRows, pieces, readContextGaps, registerChangeBlock, sideKind, spans, splitFindLine, stepChange, wholeChangeLines, wholeDiffLines } from "../src/lib/diffRows.ts";
 import { occurrences, paintWithSyntax, wordRuns } from "../src/lib/syntax.ts";
 import type { DiffLine, Hunk } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
@@ -145,6 +145,8 @@ const a = line("added");
   // A list 400 high over 1000 of diff, changes at 100, 500 and 990: it scrolls at most to 600.
   const frames: (() => void)[] = [];
   const g = globalThis as Record<string, unknown>;
+  let queries = 0;
+  let blocks: HTMLElement[];
   const scroller = {
     top: 0,
     get scrollTop() {
@@ -153,33 +155,78 @@ const a = line("added");
     set scrollTop(to: number) {
       this.top = Math.max(0, Math.min(600, to));
     },
-    parentElement: null,
     getBoundingClientRect: () => ({ top: 0 }),
+    getClientRects: () => [{}],
+    compareDocumentPosition: () => 4,
+    querySelectorAll: () => { queries++; return blocks; },
     contains: () => false,
   };
-  const at = [100, 500, 990];
-  const block = {
-    dataset: { marks: "0,1,2" },
-    parentElement: scroller,
-    children: at.map((y) => ({ getBoundingClientRect: () => ({ top: y - scroller.top }) })),
-    getClientRects: () => [{}],
-    getBoundingClientRect: () => ({ top: -scroller.top }),
-  };
-  g.document = { querySelectorAll: () => [block], activeElement: null };
-  g.getComputedStyle = (el: unknown) => ({ overflowY: el === scroller ? "auto" : "visible", lineHeight: "18px" });
+  const block = (start: number, end: number, rows: number[]) => ({
+    children: rows.map((y) => ({ getBoundingClientRect: () => ({ top: y - scroller.top }) })),
+    getBoundingClientRect: () => ({ top: start - scroller.top, bottom: end - scroller.top }),
+  }) as unknown as HTMLElement;
+  const first = block(100, 520, [100, 500]);
+  // Its rows are still virtual when the step is chosen.
+  const last = block(990, 1000, []);
+  blocks = [first, last];
+  const root = scroller as unknown as HTMLElement;
+  const releaseFirst = registerChangeBlock(root, first, [0, 1]);
+  const releaseLast = registerChangeBlock(root, last, [0]);
+  g.document = { activeElement: null };
+  g.getComputedStyle = () => ({ lineHeight: "18px" });
   g.requestAnimationFrame = (f: () => void) => frames.push(f);
   const step = (by: 1 | -1) => {
     assert.equal(stepChange(by), true);
     while (frames.length) frames.shift()!();
     return scroller.scrollTop;
   };
-  assert.deepEqual([step(1), step(1), step(1), step(1), step(1)], [36, 436, 600, 36, 436]);
+  assert.equal(step(1), 36);
+  assert.equal(step(1), 436);
+  assert.equal(queries, 1, "another mark in the same block needs no DOM scan");
+  assert.deepEqual([step(1), step(1), step(1)], [600, 36, 436]);
   assert.deepEqual([step(-1), step(-1), step(-1)], [36, 600, 436]);
   // Scrolled by hand, the next step goes by what is on screen again.
   scroller.scrollTop = 0;
   assert.equal(step(1), 36);
   scroller.scrollTop = 450;
   assert.equal(step(1), 600);
+  scroller.scrollTop = 300;
+  assert.equal(step(-1), 36);
+  scroller.scrollTop = 0;
+  assert.equal(step(-1), 600);
+  releaseLast();
+  blocks = [first];
+  assert.equal(step(1), 36);
+
+  const focus = {};
+  const otherBlock = {
+    children: [],
+    getBoundingClientRect: () => ({ top: 100, bottom: 450 }),
+  } as unknown as HTMLElement;
+  const other = {
+    scrollTop: 0,
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top: 0 }),
+    contains: (node: unknown) => node === focus,
+    querySelectorAll: () => [otherBlock],
+  } as unknown as HTMLElement;
+  const releaseOther = registerChangeBlock(other, otherBlock, [1]);
+  g.Node = { DOCUMENT_POSITION_PRECEDING: 2 };
+  g.document = { activeElement: focus };
+  const firstQueries = queries;
+  const firstTop = scroller.top;
+  assert.equal(stepChange(1), true);
+  assert.equal(other.scrollTop, 54, "focus selects the other diff and its virtual mark");
+  assert.equal(queries, firstQueries);
+  assert.equal(scroller.top, firstTop);
+  const row = { getBoundingClientRect: () => ({ top: 140 - other.scrollTop }) };
+  Object.defineProperty(otherBlock, "children", { value: [row, row] });
+  while (frames.length) frames.shift()!();
+  assert.equal(other.scrollTop, 76, "the rendered row corrects the placeholder estimate");
+  releaseOther();
+  releaseFirst();
+  assert.equal(stepChange(1), false);
+  delete g.Node;
   delete g.document;
   delete g.getComputedStyle;
   delete g.requestAnimationFrame;

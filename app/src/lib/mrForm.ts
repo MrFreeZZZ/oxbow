@@ -22,11 +22,25 @@ export const squashChosen = (option: string) => option === "default_on" || optio
 
 /** Labels whose name has `text` in it, the not chosen ones, at most `most`; names that start
  *  with it first. */
-export function matchLabels<L extends { name: string }>(labels: L[], chosen: string[], text: string, most = 8): L[] {
-  const t = text.trim().toLowerCase();
-  const free = labels.filter((l) => !chosen.includes(l.name) && l.name.toLowerCase().includes(t));
-  const starts = (l: L) => (l.name.toLowerCase().startsWith(t) ? 0 : 1);
-  return [...free].sort((a, b) => starts(a) - starts(b)).slice(0, most);
+export function matchLabels<L extends { name: string }>(labels: readonly L[], chosen: readonly string[], text: string, most = 8): L[] {
+  const limit = Math.trunc(most);
+  if (!limit) return [];
+  const cap = limit < 0 ? Infinity : limit;
+  const query = text.trim().toLowerCase();
+  const selected = new Set(chosen);
+  const starts: L[] = [];
+  const contains: L[] = [];
+  for (const label of labels) {
+    if (selected.has(label.name)) continue;
+    const name = label.name.toLowerCase();
+    if (name.startsWith(query)) {
+      starts.push(label);
+      if (starts.length === cap) return starts;
+    } else if (contains.length < cap && name.includes(query)) {
+      contains.push(label);
+    }
+  }
+  return starts.concat(contains).slice(0, limit);
 }
 
 /** The one of `people` the typed text names: by username (with or without `@`), else the only

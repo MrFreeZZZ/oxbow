@@ -17,6 +17,9 @@ test("labels are suggested by what is typed, the chosen ones left out, starts fi
   assert.deepEqual(matchLabels(labels, [], "ui").map((l) => l.name), ["ui", "needs-ui-review"]);
   assert.deepEqual(matchLabels(labels, ["ui"], "ui").map((l) => l.name), ["needs-ui-review"]);
   assert.deepEqual(matchLabels(labels, [], "", 2).map((l) => l.name), ["backend", "ui"]);
+  const mixed = Object.freeze(["Needs UI", "ui tests", "needs-UI-review", "UI Docs", "ui colors"].map(name => ({ name })));
+  assert.deepEqual(matchLabels(mixed, ["ui tests"], " UI ", 3).map(l => l.name), ["UI Docs", "ui colors", "Needs UI"]);
+  assert.deepEqual(matchLabels(mixed, [], "ui", 0), []);
 });
 
 test("a typed name picks its account, or the only one found", () => {

@@ -1170,7 +1170,17 @@
   }
 
   /** Branches, tags and the like named like History's search, offered beside its matches. */
-  const named = $derived(searching && history && search.parsed.mode !== "code" && search.parsed.mode !== "sha" ? namedLike(objectsOf(history), search.parsed.text) : null);
+  const searchObjectsEnabled = $derived.by(() => {
+    if (!searching) return false;
+    const { mode, text } = search.parsed;
+    return mode !== "code" && mode !== "sha" && text.trim().length >= 2;
+  });
+  const searchObjects = $derived(searchObjectsEnabled && history ? objectsOf(history, { rows: rowsById }) : null);
+  const named = $derived(searchObjects ? namedLike(searchObjects, search.parsed.text) : null);
+  $effect(() => {
+    // Keep observing when History unmounts the search bar so both cached values are cleared.
+    named;
+  });
 
   /** What was picked in Go to Branch…: shown in History, its window opened, or checked out. */
   async function actOn(item: ObjectItem, action: ObjectAction) {

@@ -160,7 +160,7 @@ export async function choosePatchFiles(): Promise<string[] | null> {
   if (!picked) return null;
   const paths = Array.isArray(picked) ? picked : [picked];
   // 0001-…, 0002-…: in the order format-patch numbered them.
-  return paths.length ? [...paths].sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true })) : null;
+  return paths.length ? paths.sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true })) : null;
 }
 
 /** Apply Patches: what the files bring and whether it fits, before git am runs. */

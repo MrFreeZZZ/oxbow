@@ -3,12 +3,16 @@ const open: { node: HTMLElement; close: () => void }[] = [];
 
 function onKey(event: KeyboardEvent) {
   if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="menu"]:not([inert] *)')) return;
-  const top = [...open].reverse().find((entry) => !entry.node.closest("[inert]"));
-  const modal = document.querySelector('[aria-modal="true"]:not([inert] *)');
-  if (!top || (modal && !modal.contains(top.node))) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  top.close();
+  for (let i = open.length - 1; i >= 0; i--) {
+    const entry = open[i];
+    if (entry.node.closest("[inert]")) continue;
+    const modal = document.querySelector('[aria-modal="true"]:not([inert] *)');
+    if (modal && !modal.contains(entry.node)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    entry.close();
+    return;
+  }
 }
 
 export function popoverEscape(node: HTMLElement, close: () => void) {

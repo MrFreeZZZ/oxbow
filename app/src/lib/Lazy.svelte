@@ -1,4 +1,6 @@
 <script lang="ts" module>
+  import { scrollerOf } from "./diffRows";
+
   // Rows of a long diff or blame are drawn only near the visible part of the list they scroll
   // in: farther away a block keeps its place with an empty box of its height. Blocks of 64 lines
   // keep the boxes few and the drawing cheap.
@@ -16,14 +18,7 @@
   /** Height of a line in each scrolling list, for the boxes of blocks not drawn yet. */
   const lineHeights = new WeakMap<Element, number>();
 
-  /** The element `el` scrolls in, or null for the window. */
-  export function scrollerOf(el: Element): Element | null {
-    for (let up = el.parentElement; up; up = up.parentElement) {
-      const overflow = getComputedStyle(up).overflowY;
-      if (overflow === "auto" || overflow === "scroll") return up;
-    }
-    return null;
-  }
+  export { scrollerOf };
 
   function observerOf(root: Element | null, ahead: number): IntersectionObserver {
     const byMargin = root ? observers.get(root) ?? new Map<number, IntersectionObserver>() : windowObservers;
@@ -87,6 +82,7 @@
 
 <script lang="ts">
   import { tick, untrack, type Snippet } from "svelte";
+  import { registerChangeBlock } from "./diffRows";
   import { compensateScrollHeight } from "./diffScroll";
 
   let {
@@ -113,7 +109,6 @@
   } = $props();
 
   let box = $state<HTMLDivElement>();
-  let root: Element | null = null;
   let near = $state(false);
   let lineHeight = $state(18);
   /** Height the block had when last drawn. */
@@ -150,8 +145,11 @@
 
   $effect(() => {
     const el = box!;
-    root = scrollerOf(el);
+    const root = scrollerOf(el);
     if (root) {
+      $effect(() => {
+        if (marks.length) return registerChangeBlock(root, el, marks);
+      });
       if (!lineHeights.has(root)) {
         const line = parseFloat(getComputedStyle(el).lineHeight);
         lineHeights.set(root, Number.isFinite(line) && line > 0 ? line : 18);
@@ -193,7 +191,7 @@
   const estimate = $derived(lines * lineHeight);
 </script>
 
-<div bind:this={box} class="lazy" data-block={name} data-marks={marks.length ? marks.join(",") : undefined} style:height={live ? undefined : `${height ?? estimate}px`}>
+<div bind:this={box} class="lazy" data-block={name} data-change-block={marks.length ? "" : undefined} style:height={live ? undefined : `${height ?? estimate}px`}>
   {#if live}{@render children()}{/if}
 </div>
 
