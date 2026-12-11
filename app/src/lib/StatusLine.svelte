@@ -1,7 +1,6 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
-  import { menuIcons } from "./Menu.svelte";
 
   import type { History, ReadPart } from "./types";
   import { failureShort } from "./activity.svelte";
@@ -156,7 +155,7 @@
     {#if unknown || warning}
       <svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8zM8 6.4v3M8 11.2v.1" /></svg>
     {:else if iconOnly}
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.patch} /></svg>
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14 5.3 8 8.6 2 5.3 8 2ZM2 8.2l6 3.3 6-3.3M2 11l6 3.3 6-3.3" /></svg>
     {/if}
     {#if !iconOnly}{label}{:else if showFileCount && !reading && !unknown && changes?.files}{changes.files}{/if}
     <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
@@ -322,6 +321,9 @@
     color: var(--text2);
     font-size: var(--text-small);
     white-space: nowrap;
+  }
+  .status .icon {
+    color: var(--icon);
   }
   .status.open {
     position: relative;
