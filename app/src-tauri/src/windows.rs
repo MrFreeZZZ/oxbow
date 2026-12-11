@@ -126,6 +126,15 @@ pub(crate) fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri
             Some("CmdOrCtrl+Q"),
         )?)?;
     }
+    if let Some(help) = menu.items()?.last().and_then(|item| item.as_submenu().cloned()) {
+        for (id, title) in [
+            ("help-keys", "Keyboard Shortcuts…"),
+            ("help-release-notes", "Release Notes"),
+            ("help-report-bug", "Report a Bug…"),
+        ] {
+            help.append(&tauri::menu::MenuItem::with_id(app, id, title, true, None::<&str>)?)?;
+        }
+    }
     // Oxbow's menus, before the window loads; menu.json can't be broken, a UI test writes it.
     let _ = crate::menu::put_at_start(app, &menu);
     Ok(menu)

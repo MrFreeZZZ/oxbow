@@ -6,6 +6,7 @@ test("first Settings load and an existing window resolve the same destination", 
   const destinations = {
     updates: { section: "general" },
     commands: { section: "commands" },
+    keys: { section: "keys" },
     general: { section: "general" },
     "repository-tab-tags": { section: "theme", group: "repository-tab-tags" },
   };

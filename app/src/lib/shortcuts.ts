@@ -42,6 +42,8 @@ export const COMMANDS = {
   reload: { category: "File", title: "Reload Repository", mac: ["Mod+R"], other: ["F5"] },
   openWorktree: { category: "File", title: "Open Worktree…" },
   openSubmodule: { category: "File", title: "Open Submodule…" },
+  openInFileManager: { category: "File", title: "Open in File Manager" },
+  openInTerminal: { category: "File", title: "Open in Terminal" },
   // Go to File; Go to Symbol in Workspace: here the branches, tags, stashes, worktrees and submodules.
   quickOpen: { category: "Go", title: "Go to File History…", mac: ["Mod+P"], other: ["Mod+P"] },
   goToBranch: { category: "Go", title: "Go to Branch…", mac: ["Mod+T"], other: ["Mod+T"] },

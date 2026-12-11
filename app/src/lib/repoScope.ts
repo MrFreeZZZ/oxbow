@@ -1,4 +1,5 @@
 import { getContext, setContext } from "svelte";
+import { SvelteSet } from "svelte/reactivity";
 import { api, apiForSession, type RepoSessionId } from "./api";
 import { Activity } from "./activity.svelte";
 import { ConfirmState, confirm } from "./confirm.svelte";
@@ -19,13 +20,14 @@ import { Tips, tips } from "./tips.svelte";
 
 export function createRepoScope(id: RepoSessionId | null, isActive: () => boolean) {
   const filesChanged = new Set<() => void>();
+  const fileSteppers = new SvelteSet<Element>();
   const kept = new KeptScreens();
   const clone = { line: null as ((line: OutputLine) => void) | null };
   if (id === null) {
     let activity: Activity | undefined;
     return {
       api, get activity() { return activity ??= new Activity(); },
-      confirm, draftSaves, github, lens, lfs, nav, oplog, search, start, tips, isActive, clone, id, filesChanged, kept,
+      confirm, draftSaves, github, lens, lfs, nav, oplog, search, start, tips, isActive, clone, id, filesChanged, fileSteppers, kept,
     };
   }
   const bound = apiForSession(id);
@@ -47,6 +49,7 @@ export function createRepoScope(id: RepoSessionId | null, isActive: () => boolea
     isActive,
     clone,
     filesChanged,
+    fileSteppers,
     kept,
     id,
   };

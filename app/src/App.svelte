@@ -26,9 +26,11 @@
   import { abortRequest, continueRequest, describe, skipRequest } from "./lib/merge";
   import { applyPatchesRequest as applyPatchesRequestInRepo, choosePatchFiles, savePatchesRequest as savePatchesRequestInRepo, type PatchTarget } from "./lib/patches";
   import { stashRequest } from "./lib/stash";
+  import { openInFileManagerLabel } from "./lib/openFile";
   import { newWorktreeRequest as newWorktreeRequestInRepo } from "./lib/worktrees";
   import StashesView from "./lib/StashesView.svelte";
   import { ancestors } from "./lib/commits";
+  import { patchRange } from "./lib/historyAncestry";
   import { lockedCommit } from "./lib/protect";
   import type { Operation } from "./lib/types";
   import Menu, { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
@@ -817,6 +819,7 @@
     });
   }
   const rowsById = $derived(loader.rowsById);
+  const historyRows = $derived(history?.rows);
   $effect(() => {
     if (!history) return;
     for (const id of openFiles) {
@@ -836,10 +839,9 @@
   const pickedSubmodule = $derived(submoduleSel ? (history?.submodules.find((s) => s.path === submoduleSel) ?? null) : null);
   const pair = $derived.by(() => {
     const other = second ? rowsById.get(second) : undefined;
-    if (!history || !selectedRow || selectedRow.worktree || !other || other.worktree || other.id === selectedRow.id) return null;
+    if (!historyRows || !selectedRow || selectedRow.worktree || !other || other.worktree || other.id === selectedRow.id) return null;
     // Rows are newest first, so the later one in the list is the older commit.
-    const rows = history.rows;
-    return rows.indexOf(other) > rows.indexOf(selectedRow) ? { older: other, newer: selectedRow } : { older: selectedRow, newer: other };
+    return historyRows.indexOf(other) > historyRows.indexOf(selectedRow) ? { older: other, newer: selectedRow } : { older: selectedRow, newer: other };
   });
   /** The details panel shows the working copy. */
   const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
@@ -1124,21 +1126,46 @@
 
   /** What the menu bar shows of this window last, so only changes go to it. */
   let menuShown = "";
+  let menuRevision = 0;
+  const menuAvailability = $derived.by((): Available => new Map(paletteCommands().map((c) => [c.id, c.title])));
   /** The menu bar shows the commands of the window in front (appMenu.ts). */
   function showMenu() {
     if (!mac) return;
+    const revision = ++menuRevision;
     if (!scope.isActive()) {
       menuShown = "";
       return;
     }
-    const available: Available = new Map(paletteCommands().map((c) => [c.id, c.title]));
+    const available = new Map(menuAvailability);
     available.set("palette", undefined);
-    if (history) for (const id of ["findNext", "findPrevious", "nextTab", "previousTab"]) available.set(id, undefined);
-    const menus = menuBar(available, (id) => commandOf(id).title, (id) => bindingsOf(id));
-    const text = JSON.stringify(menus);
-    if (text === menuShown || !document.hasFocus()) return;
-    menuShown = text;
-    api.setMenu(menus).catch(() => {});
+    if (available.has("find")) {
+      available.set("find", menuFindTitle);
+      if (canStepFind) for (const id of ["findNext", "findPrevious"]) available.set(id, undefined);
+    }
+    const inline = selected !== null && openFiles.has(selected);
+    const keys = prefs.get("oxbow.keyboard.shortcuts");
+    // Reading the set's iterator tracks lists that mount after their asynchronous file load.
+    const hasFileSteppers = !scope.fileSteppers.values().next().done;
+    void tick().then(() => {
+      if (revision !== menuRevision || !scope.isActive() || !document.hasFocus()) return;
+      if (available.has("find")) {
+        const files = navigationFiles(inline);
+        if (files && stepperOf(files)) {
+          if (hasFileSteppers && scope.fileSteppers.has(files)) {
+            available.set("nextTab", "Next File");
+            available.set("previousTab", "Previous File");
+          }
+        } else if (detailTabs().length > 1) {
+          available.set("nextTab", undefined);
+          available.set("previousTab", undefined);
+        }
+      }
+      const menus = menuBar(available, (id) => commandOf(id).title, (id) => bindingsOf(id, keys));
+      const text = JSON.stringify(menus);
+      if (text === menuShown) return;
+      menuShown = text;
+      api.setMenu(menus).catch(() => {});
+    });
   }
   $effect(showMenu);
 
@@ -1263,16 +1290,23 @@
     changesPanel?.openCommit();
   }
 
-  /** The next or the previous tab of the details panel, as ⌥⌘→ steps through VS Code's editors. */
-  function stepTab(by: 1 | -1): boolean {
-    if (showConflicts) return false;
-    const files = view === "compare" || view === "stashes" || view === "series"
-      ? document.querySelector("[data-comparison-files]:not([inert] *)")
-      : content?.querySelector("aside.panel [data-comparison-files]") ?? content?.querySelector(".history .inline-files.active [data-steps]")
+  function navigationFiles(inline = selected !== null && openFiles.has(selected)) {
+    if (showConflicts) return null;
+    return view === "compare" || view === "stashes" || view === "series"
+      ? repoWindow?.querySelector("[data-comparison-files]:not([inert] *)")
+      : content?.querySelector("aside.panel [data-comparison-files]") ?? (inline ? content?.querySelector(".history .inline-files.active [data-steps]") : null)
         ?? content?.querySelector("aside.panel [data-steps]");
-    const steps = stepperOf(files);
+  }
+
+  function detailTabs() {
+    return showConflicts ? [] : Array.from(content?.querySelectorAll<HTMLElement>('aside.panel [role="tablist"] [role="tab"]') ?? []);
+  }
+
+  /** The next or the previous file or detail tab, as ⌥⌘→ steps through VS Code's editors. */
+  function stepTab(by: 1 | -1): boolean {
+    const steps = stepperOf(navigationFiles());
     if (steps) return steps(by, true);
-    const tabs = [...(content?.querySelectorAll<HTMLElement>('aside.panel [role="tablist"] [role="tab"]') ?? [])];
+    const tabs = detailTabs();
     if (!tabs.length) return false;
     const focused = document.activeElement && tabs.includes(document.activeElement as HTMLElement);
     // File tabs go by their whole list: of thousands of files only some tabs are drawn.
@@ -1321,6 +1355,26 @@
     resolving = false;
     requestAnimationFrame(() => stashesView?.focusFilter());
   }
+
+  const searchTarget = $derived(!showConflicts && view === "file" ? "file"
+    : !showConflicts && view === "browse" ? "browse"
+    : !showConflicts && view === "stashes" && history?.stashes.length ? "stashes" : "history");
+  const menuFindTitle = $derived(searchTarget === "file" ? "Find in File"
+    : searchTarget === "browse" ? browseView?.findTitle() ?? "Find File"
+    : searchTarget === "stashes" ? "Find in Stashes" : "Find in History");
+
+  function findHere() {
+    if (searchTarget === "file") findField?.focus();
+    else if (searchTarget === "browse") browseView?.focusFind();
+    else if (searchTarget === "stashes") stashesView?.focusFilter();
+    else findInHistory();
+  }
+
+  const canStepFind = $derived.by(() => {
+    if (searchTarget === "file") return !!findField && (nav.found.count > 0 || !!nav.find.text);
+    if (searchTarget === "browse") return browseView?.canStepFind() ?? false;
+    return view === "history" && !showConflicts && matches.length > 0;
+  });
 
   /** Activity, under Fetch: what runs in the background, what failed, and Reload. */
   function showActivity() {
@@ -1377,8 +1431,10 @@
     const h = history;
     const t = h.tracking;
     const busy = !!h.operation || !!h.bisect;
-    add("closeRepo", closeRepo);
+    add("closeRepo", closeRepo, tabStrip ? "Close Repository Tab" : undefined);
     add("reload", () => void reload());
+    add("openInFileManager", () => void api.openInFileManager().catch((err) => confirm.fail(err)), openInFileManagerLabel());
+    add("openInTerminal", () => void api.openInTerminal().catch((err) => confirm.fail(err)));
     add("quickOpen", () => (nav.quickOpen = true));
     add("goToBranch", () => openObjects("branches"));
     if (h.refs.some((r) => r.kind === "tag")) add("goToTag", () => openObjects("tags"));
@@ -1451,7 +1507,7 @@
       const row = selectedRow;
       add("splitCommit", () => openSplit(row));
     }
-    const saving = selectedRow && !selectedRow.worktree && !h.stashes.some((s) => s.id === selectedRow.id) ? patchTarget(selectedRow) : null;
+    const saving = selectedPatchTarget;
     if (saving) add("savePatches", () => void run(savePatchesRequest(saving)), saving.count === 1 && !saving.since ? "Save as Patch…" : undefined);
     if (!busy) add("applyPatches", () => void applyPatches());
     if (operation?.conflicted) add("resolve", () => (resolving = true));
@@ -1550,12 +1606,7 @@
         else openObjects("branches");
         return true;
       case "find":
-        // In File History, ⌘F finds in the file.
-        if (view === "file" && !showConflicts) findField?.focus();
-        else if (view === "browse" && !showConflicts) browseView?.focusFind();
-        // In Stashes, it filters the stashes.
-        else if (view === "stashes" && !showConflicts && history.stashes.length) stashesView?.focusFilter();
-        else findInHistory();
+        findHere();
         return true;
       case "findCode":
         findInHistory("code");
@@ -1723,26 +1774,29 @@
   /** Why no fix can run now: something git is in the middle of comes first. */
   const fixBusy = $derived(operation ? `Finish or abort the ${describe(operation).noun.toLowerCase()} in progress first.` : history?.bisect ? "Finish the bisect first." : null);
 
-  /** The commits Save as Patches writes for `row`: the pair picked with ⌘-click when `row` is
-   *  one of them and the older one is before the newer, else `row` alone. */
+  const pairPatchTarget = $derived.by((): PatchTarget | null => {
+    if (!pair) return null;
+    const { older, newer } = pair;
+    const range = patchRange(rowsById, older, newer);
+    if (!range) return null;
+    return {
+      to: newer.id,
+      ...range,
+      name: newer.labels.find((l) => l.kind === "local")?.name ?? newer.summary,
+      what: ["The commits from ", { code: older.id.slice(0, 7) }, " ", { quote: older.summary }, " to ", { code: newer.id.slice(0, 7) }, " ", { quote: newer.summary }],
+    };
+  });
+
+  /** Use the picked range for either of its endpoints, and a single patch everywhere else. */
   function patchTarget(row: HistoryRow): PatchTarget {
-    if (pair && history && (row.id === pair.older.id || row.id === pair.newer.id)) {
-      const { older, newer } = pair;
-      const since = older.parents[0];
-      if (since && ancestors(history, newer.id).has(older.id)) {
-        const before = ancestors(history, since);
-        const count = [...ancestors(history, newer.id)].filter((id) => !before.has(id) && (rowsById.get(id)?.parents.length ?? 1) < 2).length;
-        return {
-          to: newer.id,
-          since,
-          count,
-          name: newer.labels.find((l) => l.kind === "local")?.name ?? newer.summary,
-          what: ["The commits from ", { code: older.id.slice(0, 7) }, " ", { quote: older.summary }, " to ", { code: newer.id.slice(0, 7) }, " ", { quote: newer.summary }],
-        };
-      }
+    if (pair && (row.id === pair.older.id || row.id === pair.newer.id) && pairPatchTarget) {
+      return pairPatchTarget;
     }
     return { to: row.id, since: null, count: 1, name: row.summary, what: ["Commit ", { code: row.id.slice(0, 7) }, " ", { quote: row.summary }] };
   }
+  const selectedPatchTarget = $derived(
+    selectedRow && !selectedRow.worktree && !history?.stashes.some((s) => s.id === selectedRow.id) ? patchTarget(selectedRow) : null,
+  );
 
   /** Apply Patches: pick the files, then the sheet shows what they bring. */
   async function applyPatches() {
@@ -2155,6 +2209,7 @@
     if (scope.isActive() && launched && !(welcome && (loading || openingPath))) fitWindow(welcome);
   });
 
+  let repoWindow = $state<HTMLDivElement>();
   let content = $state<HTMLDivElement>();
   // The commit list has the keyboard when History opens and nothing else asked for it, so ↑ ↓
   // work at once and the selection shows in its branch color.
@@ -2380,7 +2435,7 @@
     {/if}
   {/snippet}
 {:else}
-  <div class="window" class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
+  <div class="window" bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
     style:--sidebar-width={`${SIDEBAR}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} title={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
       <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></svg>

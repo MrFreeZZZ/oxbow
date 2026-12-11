@@ -420,6 +420,7 @@
   const closedFolders = new SvelteSet<string>();
   const treeRows = $derived(listView.tree ? fileTree(shownFiles, "commit", closedFolders) : []);
   const paths = $derived(listView.tree ? treeRows.flatMap((entry) => entry.kind === "file" ? [entry.file.path] : []) : shownFiles.map((file) => file.path));
+  const canStepFiles = $derived(listView.tree ? treeRows.some((entry) => entry.kind === "file") : shownFiles.length > 0);
   const historyRows = $derived(listView.tree ? [] : shownFiles.map((file) => ({ key: historyFileKey("commit", file.path), file })));
 
   function toggleFolder(key: string) {
@@ -623,7 +624,7 @@
     <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={viewport} bind:this={filesBox}
       data-comparison-files={view ? undefined : ""} aria-label="Changed files"
       style:--history-file-row-height={view ? undefined : `${HISTORY_FILE_ROW}px`}
-      data-steps use:tabStepper={stepFile} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
+      data-steps use:tabStepper={{ step: stepFile, canStep: canStepFiles, available: scope.fileSteppers }} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
       {#if showFileFilter}
         <div class="tools">
           <div class="filter"><FileFilter bind:value={filter} {color} /></div>

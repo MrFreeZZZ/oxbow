@@ -8,6 +8,7 @@
   import { fileListViewport } from "./fileListViewport.svelte";
   import { registerHistoryFiles, revealHistoryFile } from "./historyFiles";
   import { fileTabs, tabStepper } from "./tabs";
+  import { useRepoScope } from "./repoScope";
   import type { FileChange } from "./types";
   import DiffTools from "./DiffTools.svelte";
   import FileBadge from "./FileBadge.svelte";
@@ -34,6 +35,7 @@
     children: Snippet;
   } = $props();
 
+  const { fileSteppers } = useRepoScope();
   const rowHeight = 34;
   const viewport = fileListViewport(rowHeight);
   const statusIcon: Record<string, string> = { added: "A", deleted: "D", modified: "M", renamed: "R", copied: "C" };
@@ -90,7 +92,8 @@
 </script>
 
 <div class="body" class:stacked bind:clientWidth={width}>
-  <div class="files" aria-label="Changed files" data-comparison-files data-steps use:tabStepper={stepFile} style:width={stacked ? undefined : `${filesWidth(width)}px`}>
+  <div class="files" aria-label="Changed files" data-comparison-files data-steps
+    use:tabStepper={{ step: stepFile, canStep: shown.length > 0, available: fileSteppers }} style:width={stacked ? undefined : `${filesWidth(width)}px`}>
     <div class="filter"><FileFilter bind:value={filter} {color} /></div>
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="list" bind:this={list} use:viewport.attach use:registerHistoryFiles={viewport.view}

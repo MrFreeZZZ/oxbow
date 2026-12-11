@@ -16,7 +16,7 @@
    },
    {
     "id": "open",
-    "title": "Open…",
+    "title": "Open Repository…",
     "enabled": false,
     "accelerator": "CmdOrCtrl+O"
    },
@@ -33,21 +33,9 @@
     "accelerator": null
    },
    {
-    "id": "openWorktree",
-    "title": "Open Worktree…",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
     "id": "openSubmodule",
     "title": "Open Submodule…",
     "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "-",
-    "title": "",
-    "enabled": true,
     "accelerator": null
    },
    {
@@ -57,15 +45,15 @@
     "accelerator": "CmdOrCtrl+R"
    },
    {
-    "id": "closeRepo",
-    "title": "Close Repository",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
     "id": "-",
     "title": "",
     "enabled": true,
+    "accelerator": null
+   },
+   {
+    "id": "closeRepo",
+    "title": "Close Repository",
+    "enabled": false,
     "accelerator": null
    }
   ]
@@ -110,7 +98,7 @@
    },
    {
     "id": "repositories",
-    "title": "Show Welcome",
+    "title": "Show Oxbow Home",
     "enabled": false,
     "accelerator": null
    },
@@ -181,40 +169,56 @@
     "accelerator": null
    },
    {
-    "id": "activity",
-    "title": "Show Activity",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "console",
-    "title": "Console",
-    "enabled": false,
-    "accelerator": "CmdOrCtrl+Shift+U"
-   },
-   {
     "id": "-",
     "title": "",
     "enabled": true,
     "accelerator": null
    },
    {
-    "id": "diffLayout",
-    "title": "Toggle Side by Side Diffs",
-    "enabled": false,
-    "accelerator": null
+    "id": "submenu:Diagnostics",
+    "title": "Diagnostics",
+    "enabled": true,
+    "accelerator": null,
+    "items": [
+     {
+      "id": "activity",
+      "title": "Show Activity",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "console",
+      "title": "Console",
+      "enabled": false,
+      "accelerator": "CmdOrCtrl+Shift+U"
+     }
+    ]
    },
    {
-    "id": "wrap",
-    "title": "Toggle Word Wrap",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "whitespace",
-    "title": "Toggle Ignore Whitespace",
-    "enabled": false,
-    "accelerator": null
+    "id": "submenu:Diff",
+    "title": "Diff",
+    "enabled": true,
+    "accelerator": null,
+    "items": [
+     {
+      "id": "diffLayout",
+      "title": "Toggle Side by Side Diffs",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "wrap",
+      "title": "Toggle Word Wrap",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "whitespace",
+      "title": "Toggle Ignore Whitespace",
+      "enabled": false,
+      "accelerator": null
+     }
+    ]
    },
    {
     "id": "-",
@@ -319,33 +323,33 @@
    },
    {
     "id": "nextTab",
-    "title": "Next Tab",
+    "title": "Next Detail Tab",
     "enabled": false,
     "accelerator": "Alt+CmdOrCtrl+Right"
    },
    {
     "id": "previousTab",
-    "title": "Previous Tab",
+    "title": "Previous Detail Tab",
     "enabled": false,
     "accelerator": "Alt+CmdOrCtrl+Left"
-   },
-   {
-    "id": "nextRepoTab",
-    "title": "Next Repository Tab",
-    "enabled": false,
-    "accelerator": "Ctrl+Tab"
-   },
-   {
-    "id": "previousRepoTab",
-    "title": "Previous Repository Tab",
-    "enabled": false,
-    "accelerator": "Ctrl+Shift+Tab"
    }
   ]
  },
  {
   "title": "Repository",
   "items": [
+   {
+    "id": "commit",
+    "title": "Commit…",
+    "enabled": false,
+    "accelerator": "CmdOrCtrl+Shift+Enter"
+   },
+   {
+    "id": "-",
+    "title": "",
+    "enabled": true,
+    "accelerator": null
+   },
    {
     "id": "fetch",
     "title": "Fetch",
@@ -359,16 +363,24 @@
     "accelerator": null
    },
    {
-    "id": "pullRebase",
-    "title": "Pull (Rebase)",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "pullMerge",
-    "title": "Pull (Merge)",
-    "enabled": false,
-    "accelerator": null
+    "id": "submenu:Pull Options",
+    "title": "Pull Options",
+    "enabled": true,
+    "accelerator": null,
+    "items": [
+     {
+      "id": "pullRebase",
+      "title": "Pull (Rebase)",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "pullMerge",
+      "title": "Pull (Merge)",
+      "enabled": false,
+      "accelerator": null
+     }
+    ]
    },
    {
     "id": "push",
@@ -380,55 +392,28 @@
     "id": "publish",
     "title": "Publish Branch…",
     "enabled": false,
-    "accelerator": null
+    "accelerator": null,
+    "hidden": true
    },
    {
-    "id": "publishGitHub",
-    "title": "Publish to GitHub…",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "publishGitLab",
-    "title": "Publish to GitLab…",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "-",
-    "title": "",
+    "id": "submenu:Remotes",
+    "title": "Remotes",
     "enabled": true,
-    "accelerator": null
-   },
-   {
-    "id": "commit",
-    "title": "Commit…",
-    "enabled": false,
-    "accelerator": "CmdOrCtrl+Shift+Enter"
-   },
-   {
-    "id": "newChangelist",
-    "title": "New Changelist…",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "commitChangelist",
-    "title": "Commit Changelist…",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "stash",
-    "title": "Stash",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "stashStaged",
-    "title": "Stash Staged",
-    "enabled": false,
-    "accelerator": null
+    "accelerator": null,
+    "items": [
+     {
+      "id": "publishGitHub",
+      "title": "Publish to GitHub…",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "publishGitLab",
+      "title": "Publish to GitLab…",
+      "enabled": false,
+      "accelerator": null
+     }
+    ]
    },
    {
     "id": "-",
@@ -444,69 +429,155 @@
    },
    {
     "id": "checkout",
-    "title": "Checkout to…",
+    "title": "Switch Branch…",
     "enabled": false,
     "accelerator": null
    },
    {
-    "id": "newWorktree",
-    "title": "New Worktree…",
+    "id": "stash",
+    "title": "Stash",
     "enabled": false,
     "accelerator": null
    },
    {
-    "id": "editStack",
-    "title": "Edit Stack…",
-    "enabled": false,
+    "id": "-",
+    "title": "",
+    "enabled": true,
     "accelerator": null
    },
    {
-    "id": "splitCommit",
-    "title": "Split Commit…",
-    "enabled": false,
+    "id": "submenu:Worktrees",
+    "title": "Worktrees",
+    "enabled": true,
+    "accelerator": null,
+    "items": [
+     {
+      "id": "openWorktree",
+      "title": "Open Worktree…",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "newWorktree",
+      "title": "New Worktree…",
+      "enabled": false,
+      "accelerator": null
+     }
+    ]
+   },
+   {
+    "id": "submenu:Changelists",
+    "title": "Changelists",
+    "enabled": true,
+    "accelerator": null,
+    "items": [
+     {
+      "id": "newChangelist",
+      "title": "New Changelist…",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "commitChangelist",
+      "title": "Commit Changelist…",
+      "enabled": false,
+      "accelerator": null
+     }
+    ]
+   },
+   {
+    "id": "submenu:Patches",
+    "title": "Patches",
+    "enabled": true,
+    "accelerator": null,
+    "items": [
+     {
+      "id": "savePatches",
+      "title": "Save as Patches…",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "applyPatches",
+      "title": "Apply Patches…",
+      "enabled": false,
+      "accelerator": null
+     }
+    ]
+   },
+   {
+    "id": "submenu:History Editing",
+    "title": "History Editing",
+    "enabled": true,
+    "accelerator": null,
+    "items": [
+     {
+      "id": "editStack",
+      "title": "Edit Stack…",
+      "enabled": false,
+      "accelerator": null
+     },
+     {
+      "id": "splitCommit",
+      "title": "Split Commit…",
+      "enabled": false,
+      "accelerator": null
+     }
+    ]
+   },
+   {
+    "id": "-",
+    "title": "",
+    "enabled": true,
     "accelerator": null
    },
    {
     "id": "resolve",
     "title": "Resolve Conflicts",
     "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "applyNonConflicting",
-    "title": "Apply Non-Conflicting Changes in All Files",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "-",
-    "title": "",
-    "enabled": true,
-    "accelerator": null
-   },
-   {
-    "id": "savePatches",
-    "title": "Save as Patches…",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "applyPatches",
-    "title": "Apply Patches…",
-    "enabled": false,
-    "accelerator": null
-   },
-   {
-    "id": "-",
-    "title": "",
-    "enabled": true,
-    "accelerator": null
+    "accelerator": null,
+    "hidden": true
    },
    {
     "id": "fixMistake",
     "title": "Fix a Mistake…",
     "enabled": false,
     "accelerator": "Alt+CmdOrCtrl+Z"
+   },
+   {
+    "id": "-",
+    "title": "",
+    "enabled": true,
+    "accelerator": null
+   },
+   {
+    "id": "openInFileManager",
+    "title": "Open in Finder",
+    "enabled": false,
+    "accelerator": null
+   },
+   {
+    "id": "openInTerminal",
+    "title": "Open in Terminal",
+    "enabled": false,
+    "accelerator": null
+   }
+  ]
+ },
+ {
+  "title": "Window",
+  "items": [
+   {
+    "id": "nextRepoTab",
+    "title": "Next Repository Tab",
+    "enabled": false,
+    "accelerator": "Ctrl+Tab"
+   },
+   {
+    "id": "previousRepoTab",
+    "title": "Previous Repository Tab",
+    "enabled": false,
+    "accelerator": "Ctrl+Shift+Tab"
    }
   ]
  }

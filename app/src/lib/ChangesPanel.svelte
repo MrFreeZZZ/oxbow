@@ -700,6 +700,7 @@
     show(next);
     return true;
   });
+  const canStepFiles = $derived(!!(conflicted.length || tracked.length || grouped.lists.some((group) => group.files.length) || untracked.length || staged.length));
 
   /** The files Stage & Next File goes through: the unstaged edits, each changelist's, then the
    *  new files; each as its list and its path. */
@@ -1561,7 +1562,7 @@
   {#snippet filesPane(view: HistoryFilesViewport)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="files history-file-list" use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
-      data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
+      data-steps use:tabStepper={{ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
       style:--selection-fill={tint(color, "head")} onkeydown={(event) => moveHistoryFileFocus(event, view)}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
       <div class="tools">

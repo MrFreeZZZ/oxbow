@@ -17,6 +17,7 @@ test("auxiliary popovers can use the fallback scope without subscribing to fetch
   const globals = {
     ...Object.fromEntries("api confirm draftSaves github lens lfs nav oplog search start tips".split(" ").map(key => [key, {}])),
     getContext: () => undefined,
+    SvelteSet: Set,
     KeptScreens: class {},
     Activity: class { constructor() { created++; } },
   };

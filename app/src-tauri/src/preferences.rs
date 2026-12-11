@@ -861,7 +861,7 @@ pub(crate) async fn show_settings_at(app: &AppHandle, section: Option<&str>) -> 
     let section = section.filter(|section| {
         matches!(
             *section,
-            "commands" | "updates" | "repository-tab-tags" | "repository-identity"
+            "commands" | "keys" | "updates" | "repository-tab-tags" | "repository-identity"
         )
     });
     let focus = |window: tauri::WebviewWindow| {

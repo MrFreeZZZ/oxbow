@@ -192,6 +192,14 @@
     }
   });
 
+  export function findTitle() {
+    return readerText === null ? "Find File" : "Find in File";
+  }
+
+  export function canStepFind() {
+    return findPending || !!matches?.count;
+  }
+
   export function stepFind(by: 1 | -1) {
     if (findPending) {
       queuedSteps += by;
