@@ -1,26 +1,79 @@
 <script lang="ts">
   import { defaultKeymap } from "@codemirror/commands";
-  import { Compartment, EditorState } from "@codemirror/state";
-  import { EditorView, drawSelection, keymap, lineNumbers } from "@codemirror/view";
+  import { Compartment, EditorSelection, EditorState, StateEffect, StateField } from "@codemirror/state";
+  import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, lineNumbers, type ViewUpdate } from "@codemirror/view";
   import { untrack } from "svelte";
-  import { browseText } from "./browseTree";
+  import { browseLiteral, type BrowseJump, type BrowseMatches } from "./browseTree";
   import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
   import { prefs } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
 
-  let { path, text }: { path: string; text: string | null } = $props();
+  let { path, text, matches, at, jump, scrollToFind }: {
+    path: string;
+    text: string;
+    matches: BrowseMatches | null;
+    at: number;
+    jump: BrowseJump | null;
+    scrollToFind: boolean;
+  } = $props();
   let host = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
   const tabs = new Compartment();
   const scope = useRepoScope();
 
+  const searchHit = Decoration.mark({ class: "browse-find-hit" });
+  const activeHit = Decoration.mark({ class: "browse-find-hit browse-find-active" });
+  const activeLine = Decoration.line({ class: "browse-result-line" });
+  type Hit = { from: number; to: number };
+  type Paint = { matches: BrowseMatches | null; active: Hit | undefined; line: number | undefined; result: Hit | undefined };
+  const show = StateEffect.define<Paint>();
+  const findState = StateField.define({
+    create: (): Paint => ({ matches: null, active: undefined, line: undefined, result: undefined }),
+    update(value, transaction) {
+      for (const effect of transaction.effects) {
+        if (effect.is(show)) return effect.value;
+      }
+      return value;
+    },
+  });
+  const marks = ViewPlugin.fromClass(class {
+    decorations = Decoration.none;
+    constructor(view: EditorView) { this.paint(view); }
+    update(update: ViewUpdate) {
+      if (update.viewportChanged || update.startState.field(findState) !== update.state.field(findState)) this.paint(update.view);
+    }
+    paint(view: EditorView) {
+      const { matches, active, line, result } = view.state.field(findState);
+      const ranges = [];
+      if (line !== undefined && line >= view.viewport.from && line <= view.viewport.to) ranges.push(activeLine.range(line));
+      for (const { from, to } of view.visibleRanges) {
+        if (result && result.from < to && result.to > from) {
+          ranges.push(activeHit.range(Math.max(result.from, from), Math.min(result.to, to)));
+        }
+        let pending: Hit | undefined;
+        if (!matches) continue;
+        for (const hit of matches.between(from, to)) {
+          const current = active && hit.from < active.to && hit.to > active.from;
+          if (!current && pending?.to === hit.from) {
+            pending.to = hit.to;
+            continue;
+          }
+          if (pending) ranges.push(searchHit.range(pending.from, pending.to));
+          pending = current ? undefined : hit;
+          if (current) ranges.push(activeHit.range(hit.from, hit.to));
+        }
+        if (pending) ranges.push(searchHit.range(pending.from, pending.to));
+      }
+      this.decorations = Decoration.set(ranges, true);
+    }
+  }, { decorations: (plugin) => plugin.decorations });
+
   $effect(() => {
-    if (!host || text === null) return;
+    if (!host) return;
     const name = path;
-    const doc = browseText(text);
     const view = new EditorView({
       parent: host,
-      doc,
+      doc: text,
       extensions: [
         codeEditorTheme,
         lineNumbers(),
@@ -32,8 +85,13 @@
         tabs.of(EditorState.tabSize.of(untrack(() => prefs.get("oxbow.text.tabWidth")))),
         EditorState.lineSeparator.of("\n"),
         codeEditorSyntax(name, undefined, scope.isActive),
+        findState,
+        marks,
       ],
     });
+    // CodeMirror seeds the gutter with estimated heights before measuring the mounted view.
+    view.dom.classList.add("browse-measuring");
+    view.requestMeasure({ read: () => null, write: () => view.dom.classList.remove("browse-measuring") });
     editor = view;
 
     return () => {
@@ -46,11 +104,35 @@
     const width = prefs.get("oxbow.text.tabWidth");
     editor?.dispatch({ effects: tabs.reconfigure(EditorState.tabSize.of(width)) });
   });
+
+  let lastView: EditorView | undefined;
+  let lastJump: BrowseJump | null = null;
+  $effect(() => {
+    const view = editor;
+    if (!view) return;
+    const active = matches?.at(at);
+    const doc = view.state.doc;
+    let line: number | undefined;
+    let result: Hit | undefined;
+    if (jump && jump.line >= 1 && jump.line <= doc.lines) {
+      const target = doc.line(jump.line);
+      line = target.from;
+      const match = browseLiteral(jump.query, jump.matchCase).exec(target.text);
+      if (match?.[0]) result = { from: line + match.index, to: line + match.index + match[0].length };
+    }
+    const jumping = line !== undefined && (jump !== lastJump || view !== lastView);
+    const hit = jumping ? result : scrollToFind ? active : undefined;
+    const target = hit ? EditorSelection.range(hit.from, hit.to) : jumping ? line : undefined;
+    lastView = view;
+    lastJump = jump;
+    view.dispatch({ effects: [
+      show.of({ matches, active, line, result }),
+      ...(target !== undefined ? [EditorView.scrollIntoView(target, { y: "center" })] : []),
+    ] });
+  });
 </script>
 
-{#if text !== null}
-  <div class="code selectable" bind:this={host}></div>
-{/if}
+<div class="code selectable" bind:this={host}></div>
 
 <style>
   .code {
@@ -58,4 +140,8 @@
     min-height: 0;
     background: var(--surface-code);
   }
+  .code :global(.browse-measuring .cm-gutters) { visibility: hidden; }
+  .code :global(.browse-find-hit) { background: var(--found-bg); }
+  .code :global(.browse-find-active) { box-shadow: 0 0 0 1px var(--found-ring); }
+  .code :global(.browse-result-line) { background: var(--found-bg); }
 </style>

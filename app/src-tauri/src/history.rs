@@ -452,6 +452,28 @@ pub(crate) async fn files_at(
 }
 
 #[tauri::command]
+pub(crate) async fn search_text_at(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    rev: String,
+    query: String,
+    match_case: bool,
+    after: Option<oxbow_core::browse::BrowseSearchCursor>,
+) -> CommandResult<oxbow_core::browse::BrowseSearchPage> {
+    let (repo, cancel) = session
+        .slot(&window, |slot| {
+            let repo = slot.repo.clone()?;
+            Some((repo, slot.lane("browseContent".into())))
+        })
+        .flatten()
+        .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
+    read(&window, at(&repo), "Search a commit's files", move || {
+        repo.search_text_at(&rev, &query, match_case, after.as_ref(), &cancel)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn file_at(
     window: RepoRequest,
     session: State<'_, Session>,

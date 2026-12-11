@@ -1,14 +1,17 @@
 // The index and every query stay off the window's thread.
-import { FileSearch } from "./browseTree";
+import { FileSearch, type FileSearchCursor } from "./browseTree";
+
+export type FileSearchRequest = { paths?: string[]; query: string; id: number; after: FileSearchCursor | null };
+export type FileSearchResult = { id: number; hits: string[]; next: FileSearchCursor | null };
 
 let index: FileSearch | null = null;
 let latest = 0;
-self.onmessage = (event: MessageEvent<{ paths?: string[]; query: string; id: number }>) => {
-  const { paths, query, id } = event.data;
+self.onmessage = (event: MessageEvent<FileSearchRequest>) => {
+  const { paths, query, id, after } = event.data;
   if (paths) index = new FileSearch(paths);
   latest = id;
   // Let pending input replace an older query before spending time on it.
   setTimeout(() => {
-    if (id === latest) self.postMessage({ id, hits: index?.find(query) ?? [] });
+    if (id === latest && index) self.postMessage({ id, ...index.page(query, 200, after) } satisfies FileSearchResult);
   }, 0);
 };

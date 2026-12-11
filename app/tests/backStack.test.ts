@@ -146,9 +146,10 @@ const walk = (...places: Place[]): Trail => places.reduce((t, p) => visit(t, p),
   assert.equal(detailOfPlace(history("gone"), (id) => rows.get(id), "main"), undefined);
   assert.equal(detailOfPlace({ view: "stack", branch: null }, (id) => rows.get(id), "main"), "main");
   assert.equal(detailOfPlace(file("a.rs"), (id) => rows.get(id), "main"), "a.rs · Blame");
-  // Browse Files: by the branch it was opened from, else the commit; under it the file shown.
-  const browse = (path: string | null, label: string | null = null): Place => ({ view: "browse", rev: "a1b2c3d4e5", label, path });
-  assert.equal(nameOfPlace(browse(null, "main"), pulls), "Files of main");
+  // A ref and the historical commit it names are distinct places on the same SHA.
+  const browse = (path: string | null, label: string | null = null, origin?: "ref"): Place => ({ view: "browse", rev: "a1b2c3d4e5", label, path, origin });
+  assert.equal(nameOfPlace(browse(null, "main"), pulls), "Files at a1b2c3d");
+  assert.equal(nameOfPlace(browse(null, "v1.0", "ref"), pulls), "Files of v1.0");
   assert.equal(nameOfPlace(browse(null), pulls), "Files at a1b2c3d");
   assert.equal(detailOfPlace(browse("src/lib.rs"), (id) => rows.get(id), "main"), "src/lib.rs");
   assert.equal(detailOfPlace({ ...browse(null), rev: "a" }, (id) => rows.get(id), "main"), "Fix login");
@@ -156,6 +157,7 @@ const walk = (...places: Place[]): Trail => places.reduce((t, p) => visit(t, p),
   const t = visit(visit(emptyTrail(), browse("a.rs")), browse("b.rs"));
   assert.deepEqual(t.places, [browse("b.rs")]);
   assert.equal(visit(t, { ...browse(null), rev: "f00" }).places.length, 2);
+  assert.deepEqual(visit(t, browse("a.rs", "v1.0", "ref")).places, [browse("b.rs"), browse("a.rs", "v1.0", "ref")]);
 }
 
 // The visible labels can match while Back and Forward restore different Git refs.

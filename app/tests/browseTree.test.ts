@@ -1,4 +1,4 @@
-import { findFiles, foldersOf, leftOf, browseText, stepRow, treeRows } from "../src/lib/browseTree.ts";
+import { FileSearch, findFiles, foldersOf, leftOf, browseText, stepRow, treeRows } from "../src/lib/browseTree.ts";
 import type { TreeItem } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -64,7 +64,6 @@ test("a file's lines leave out the end of the last one", () => {
 // A broad query keeps the exact name-first and locale order, including ties, while the
 // bounded result omits thousands of additional matches. The same index serves later queries.
 {
-  const { FileSearch } = await import("../src/lib/browseTree.ts");
   const paths = Array.from({ length: 4000 }, (_, i) => `module-${4000 - i}/file-${i}.ts`);
   paths.push("file/other.ts", "FILE.ts", "file.ts", "special/a.ts");
   const index = new FileSearch(paths);
@@ -82,3 +81,22 @@ test("a file's lines leave out the end of the last one", () => {
   assert.deepEqual(index.find("file", 0), []);
   assert.deepEqual(index.find("  "), []);
 }
+
+test("the path filter only offers another page if a further path matches", () => {
+  for (const count of [199, 200, 201, 205]) {
+    const paths = Array.from({ length: count }, (_, i) => `fixtures/file-${String(i).padStart(3, "0")}.toml`);
+    const index = new FileSearch(paths);
+    const first = index.page("file", 200);
+    assert.deepEqual(first.hits, paths.slice(0, 200));
+    assert.equal(first.next !== null, count > 200);
+    if (first.next) assert.deepEqual(index.page("file", 200, first.next), { hits: paths.slice(200), next: null });
+    assert.deepEqual(index.page(paths.at(-1)!, 200), { hits: paths.slice(-1), next: null });
+  }
+});
+
+test("path pagination resumes across the name-first boundary in locale order", () => {
+  const index = new FileSearch(["file/z.txt", "a/file.ts", "file/a.txt", "b/file.rs"]);
+  const first = index.page("file", 2);
+  assert.deepEqual(first.hits, ["a/file.ts", "b/file.rs"]);
+  assert.deepEqual(index.page("file", 2, first.next), { hits: ["file/a.txt", "file/z.txt"], next: null });
+});

@@ -2,6 +2,22 @@
 // file by name, and the steps of the keyboard through the rows.
 import type { TreeItem } from "./types";
 
+export type BrowseLocation = {
+  rev: string;
+  label: string | null;
+  path: string | null;
+  origin?: "commit" | "ref" | "stash";
+  snapshot?: boolean;
+};
+
+export type BrowseJump = { line: number; query: string; matchCase: boolean };
+
+export function browseTitle({ rev, label, origin, snapshot }: Omit<BrowseLocation, "path">): string {
+  return label && (snapshot || origin === "ref" || origin === "stash")
+    ? `Files of ${label}`
+    : `Files at ${rev.slice(0, 7)}`;
+}
+
 /** A row of the tree: an entry and how deep it is. */
 export type TreeRow = { item: TreeItem; depth: number };
 
@@ -23,7 +39,9 @@ export function foldersOf(path: string): string[] {
 }
 
 /** The files whose path has every word of `query`, in that order, case aside: the ones whose
- *  name has the last word first, then by path; at most `limit`. */
+ *  name has the last word first, then by path. */
+export type FileSearchCursor = { pass: number; index: number };
+
 export class FileSearch {
   #paths: { path: string; lower: string; name: string }[];
 
@@ -35,14 +53,19 @@ export class FileSearch {
   }
 
   find(query: string, limit = 200): string[] {
+    return this.page(query, limit).hits;
+  }
+
+  page(query: string, limit: number, after: FileSearchCursor | null = null): { hits: string[]; next: FileSearchCursor | null } {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length || limit <= 0) return [];
     const hits: string[] = [];
-    // Paths are sorted once. Two bounded passes keep the same name-first order without
-    // allocating or sorting every match of a broad query.
-    for (const named of [true, false]) {
-      for (const entry of this.#paths) {
-        if (entry.name.includes(words[words.length - 1]) !== named) continue;
+    if (!words.length || limit <= 0) return { hits, next: null };
+    const last = words[words.length - 1];
+    // The cursor points to the first match left over from the previous page.
+    for (let pass = after?.pass ?? 0; pass < 2; pass++) {
+      for (let index = pass === after?.pass ? after.index : 0; index < this.#paths.length; index++) {
+        const entry = this.#paths[index];
+        if (entry.name.includes(last) !== (pass === 0)) continue;
         let at = 0;
         let ok = true;
         for (const word of words) {
@@ -51,12 +74,12 @@ export class FileSearch {
           at = found + word.length;
         }
         if (ok) {
+          if (hits.length === limit) return { hits, next: { pass, index } };
           hits.push(entry.path);
-          if (hits.length >= limit) return hits;
         }
       }
     }
-    return hits;
+    return { hits, next: null };
   }
 }
 
@@ -82,4 +105,80 @@ export function leftOf(row: TreeRow, open: Set<string>): { close: string } | { g
 /** Remove the newline after the last drawn line, and keep CodeMirror's line offsets in LF. */
 export function browseText(text: string): string {
   return text.replace(/\r(?=\n|$)/g, "").replace(/\n$/, "");
+}
+
+export function browseLiteral(text: string, matchCase: boolean): RegExp {
+  return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), matchCase ? "gu" : "giu");
+}
+
+const MATCH_BLOCK = 128;
+const MATCH_SCAN_BATCH = 256 * 1024;
+type MatchRange = { from: number; to: number };
+export type BrowseMatchIndex = { count: number; blocks: Uint32Array };
+
+/** The worker retains one offset per block and yields so a newer query can stop the scan. */
+export function* scanBrowseMatches(text: string, query: string, matchCase: boolean): Generator<void, BrowseMatchIndex> {
+  const blocks: number[] = [];
+  let count = 0;
+  // On ASCII text a one-character query needs no match objects or Unicode folding.
+  if (query.length === 1 && query.charCodeAt(0) < 128 && !/[^\x00-\x7f]/.test(text)) {
+    const upper = (matchCase ? query : query.toUpperCase()).charCodeAt(0);
+    const lower = (matchCase ? query : query.toLowerCase()).charCodeAt(0);
+    for (let at = 0; at < text.length; at++) {
+      const code = text.charCodeAt(at);
+      if (code === upper || code === lower) {
+        if (count % MATCH_BLOCK === 0) blocks.push(at);
+        count++;
+      }
+      if ((at + 1) % MATCH_SCAN_BATCH === 0) yield;
+    }
+  } else if (query) {
+    const matcher = browseLiteral(query, matchCase);
+    for (let match = matcher.exec(text); match; match = matcher.exec(text)) {
+      if (count % MATCH_BLOCK === 0) blocks.push(match.index);
+      if (++count % MATCH_SCAN_BATCH === 0) yield;
+    }
+  }
+  return { count, blocks: Uint32Array.from(blocks) };
+}
+
+/** Resolve the worker's offsets into ranges for navigation and the editor's viewport. */
+export class BrowseMatches {
+  readonly count: number;
+  #text: string;
+  #matcher: RegExp;
+  #blocks: Uint32Array;
+
+  constructor(text: string, query: string, matchCase: boolean, { count, blocks }: BrowseMatchIndex) {
+    this.#text = text;
+    this.#matcher = browseLiteral(query, matchCase);
+    this.count = count;
+    this.#blocks = blocks;
+  }
+
+  at(index: number): MatchRange | undefined {
+    if (index < 0 || index >= this.count) return;
+    this.#matcher.lastIndex = this.#blocks[Math.floor(index / MATCH_BLOCK)];
+    for (let i = index % MATCH_BLOCK; i > 0; i--) this.#matcher.exec(this.#text);
+    const match = this.#matcher.exec(this.#text)!;
+    return { from: match.index, to: match.index + match[0].length };
+  }
+
+  *between(from: number, to: number): IterableIterator<MatchRange> {
+    if (!this.count || from >= to) return;
+    let lo = 0;
+    let hi = this.#blocks.length;
+    // Start before a match that could overlap the left edge.
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.#blocks[mid] < from) lo = mid + 1;
+      else hi = mid;
+    }
+    const matcher = new RegExp(this.#matcher);
+    matcher.lastIndex = this.#blocks[Math.max(0, lo - 1)];
+    for (let match = matcher.exec(this.#text); match && match.index < to; match = matcher.exec(this.#text)) {
+      const end = match.index + match[0].length;
+      if (end > from) yield { from: Math.max(from, match.index), to: Math.min(to, end) };
+    }
+  }
 }

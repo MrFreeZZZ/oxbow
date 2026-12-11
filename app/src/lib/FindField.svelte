@@ -8,9 +8,16 @@
 
   const scope = useRepoScope();
   const { nav } = scope;
+  type FindModel = {
+    find: typeof nav.find;
+    found: typeof nav.found;
+    pending?: boolean;
+    findStep: (by: 1 | -1) => void | Promise<void>;
+  };
+  let { model = nav }: { model?: FindModel } = $props();
 
   let input = $state<HTMLInputElement>();
-  const active = $derived(!!nav.find.text);
+  const active = $derived(!!model.find.text);
 
   export function focus() {
     input?.focus();
@@ -18,16 +25,16 @@
   }
 
   function clear() {
-    nav.find = { ...nav.find, text: "" };
+    model.find = { ...model.find, text: "" };
   }
 
   function onKey(event: KeyboardEvent) {
     if (event.key === "Enter") {
       event.preventDefault();
-      nav.findStep(event.shiftKey ? -1 : 1);
+      model.findStep(event.shiftKey ? -1 : 1);
     } else if (event.key === "Escape") {
       event.preventDefault();
-      if (nav.find.text) clear();
+      if (model.find.text) clear();
       else input?.blur();
     }
   }
@@ -37,8 +44,8 @@
   <svg class="icon glass" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
   <input
     bind:this={input}
-    value={nav.find.text}
-    oninput={(e) => (nav.find = { ...nav.find, text: e.currentTarget.value })}
+    value={model.find.text}
+    oninput={(e) => (model.find = { ...model.find, text: e.currentTarget.value })}
     onkeydown={onKey}
     placeholder="Find in file"
     spellcheck="false"
@@ -48,18 +55,20 @@
   />
   <button
     class="case"
-    class:on={nav.find.matchCase}
-    onclick={() => (nav.find = { ...nav.find, matchCase: !nav.find.matchCase })}
-    aria-pressed={nav.find.matchCase}
+    class:on={model.find.matchCase}
+    onclick={() => (model.find = { ...model.find, matchCase: !model.find.matchCase })}
+    aria-pressed={model.find.matchCase}
     aria-label="Match case"
-    title={nav.find.matchCase ? "Matching letter case" : "Ignoring letter case"}>Aa</button
+    title={model.find.matchCase ? "Matching letter case" : "Ignoring letter case"}>Aa</button
   >
   {#if active}
-    <span class="place" aria-live="polite">{nav.found.count ? `${nav.found.at + 1} of ${nav.found.count}` : "None"}</span>
-    <button class="arrow" onclick={() => nav.findStep(-1)} disabled={!nav.found.count} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
+    <span class="place" class:pending={model.pending} aria-live="polite" aria-busy={model.pending}>
+      {model.found.count ? `${model.found.at + 1} of ${model.found.count}` : "None"}
+    </span>
+    <button class="arrow" onclick={() => model.findStep(-1)} disabled={!model.found.count} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
       <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 9.5 8 6l3.5 3.5" /></svg>
     </button>
-    <button class="arrow" onclick={() => nav.findStep(1)} disabled={!nav.found.count} aria-label="Next match" title={withKeys("Next Match", "Enter")}>
+    <button class="arrow" onclick={() => model.findStep(1)} disabled={!model.found.count} aria-label="Next match" title={withKeys("Next Match", "Enter")}>
       <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
     </button>
     <button class="clear" onclick={clear} aria-label="Clear">×</button>
@@ -105,6 +114,7 @@
     font-variant-numeric: tabular-nums;
     padding: 0 2px;
   }
+  .place.pending { visibility: hidden; }
   .arrow {
     width: 22px;
     height: 22px;

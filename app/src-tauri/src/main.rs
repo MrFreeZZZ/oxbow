@@ -268,6 +268,7 @@ fn main() {
             history::files,
             history::tree_at,
             history::files_at,
+            history::search_text_at,
             history::file_at,
             history::file_is_binary_at,
             history::save_file_at,

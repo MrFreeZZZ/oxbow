@@ -106,6 +106,8 @@ import type {
   LfsStatus,
   SecretFinding,
   TreeItem,
+  BrowseSearchCursor,
+  BrowseSearchPage,
 } from "./types";
 import type { PullSetup } from "./remote";
 import type { ConsoleEntry, ConsoleReference, ConsoleRepo, ConsoleRepos, ConsoleReveal } from "./console";
@@ -275,6 +277,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   files: () => invoke<string[]>("files"),
   treeAt: (rev: string, dir: string) => invoke<TreeItem[]>("tree_at", { rev, dir }),
   filesAt: (rev: string) => invoke<string[]>("files_at", { rev }),
+  searchTextAt: (rev: string, query: string, matchCase: boolean, after: BrowseSearchCursor | null) =>
+    invoke<BrowseSearchPage>("search_text_at", { rev, query, matchCase, after }),
   fileAt: (rev: string, path: string) => invoke<FileAt>("file_at", { rev, path }),
   fileIsBinaryAt: (rev: string, path: string) => invoke<boolean>("file_is_binary_at", { rev, path }),
   saveFileAt: (rev: string, path: string, to: string) => invoke<void>("save_file_at", { rev, path, to }),

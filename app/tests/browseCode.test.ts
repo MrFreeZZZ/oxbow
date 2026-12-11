@@ -1,13 +1,44 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
-import { browseText } from "../src/lib/browseTree.ts";
+import { BrowseMatches, browseText, scanBrowseMatches } from "../src/lib/browseTree.ts";
 import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
 import { themeInk } from "../src/lib/syntaxPaint.ts";
 import diffSyntaxColors from "../src/lib/diffSyntaxColors.json" with { type: "json" };
+
+function findIn(text: string, query: string, matchCase: boolean) {
+  const scan = scanBrowseMatches(text, query, matchCase);
+  let step = scan.next();
+  while (!step.done) step = scan.next();
+  return new BrowseMatches(text, query, matchCase, step.value);
+}
+
+test("Browse Find uses literal Unicode matches and the document's UTF-16 offsets", () => {
+  const text = browseText("İ😀 K.[x]\r\n\r\nk.[x]\r\nKx");
+  const search = findIn(text, "k.[x]", false);
+  assert.equal(search.count, 2);
+  assert.deepEqual(search.at(0), { from: 4, to: 9 });
+  assert.equal(text.slice(search.at(1)!.from, search.at(1)!.to), "k.[x]");
+  assert.deepEqual([...search.between(5, 8)], [{ from: 5, to: 8 }]);
+  assert.equal(findIn(text, "k.[x]", true).count, 1);
+  assert.deepEqual(findIn(text, "k", false).at(0), { from: 4, to: 5 });
+  assert.equal(findIn(text, "", false).count, 0);
+});
+
+test("Browse Find can step through frequent matches near the preview limit", () => {
+  const length = 8 * 1024 * 1024 - 1;
+  const text = "a".repeat(length);
+  assert.equal(scanBrowseMatches(text, "A", false).next().done, false, "a dense scan yields to newer input");
+  const search = findIn(text, "A", false);
+  assert.equal(search.count, length);
+  assert.deepEqual(search.at(length - 1), { from: length - 1, to: length });
+  assert.deepEqual([...search.between(length - 2, length)], [
+    { from: length - 2, to: length - 1 }, { from: length - 1, to: length },
+  ]);
+});
 
 test("the shared Shiki worker keeps document context and replaces obsolete requests", { timeout: 5000 }, async (t) => {
   // The token assertions exercise grammar state, independently of time spent descheduled under load.

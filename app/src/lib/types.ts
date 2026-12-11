@@ -2251,6 +2251,24 @@ export interface TreeItem {
   size: number;
 }
 
+export interface BrowseSearchLocation {
+  path: string;
+  line: number;
+}
+
+export interface BrowseSearchCursor extends BrowseSearchLocation {
+  byteOffset: number | null;
+}
+
+export interface BrowseSearchHit extends BrowseSearchLocation {
+  preview: string;
+}
+
+export interface BrowseSearchPage {
+  hits: BrowseSearchHit[];
+  next: BrowseSearchCursor | null;
+}
+
 /** A file as a commit has it: its text, unless it is binary or too big to show. */
 export interface FileAt {
   path: string;

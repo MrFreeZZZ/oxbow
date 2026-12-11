@@ -89,6 +89,8 @@
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import FindField from "./lib/FindField.svelte";
+  import type BrowseScreen from "./lib/BrowseView.svelte";
+  import type { BrowseLocation } from "./lib/browseTree";
   import QuickOpen from "./lib/QuickOpen.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import ObjectPicker from "./lib/ObjectPicker.svelte";
@@ -330,6 +332,7 @@
 
   let searchField = $state<SearchField>();
   let findField = $state<FindField>();
+  let browseView = $state<BrowseScreen>();
   let stashesView = $state<StashesView>();
   /** The Conflicts screen is open in place of History. */
   let resolving = $state(false);
@@ -516,13 +519,13 @@
     });
   });
   /** What Browse Files shows: the commit, the branch or tag it was opened from, the file picked. */
-  let browsing = $state<{ rev: string; label: string | null; path: string | null; snapshot?: boolean } | null>(null);
+  let browsing = $state<BrowseLocation | null>(null);
   // Browse Files at This Commit, from a menu anywhere, opens the screen.
   $effect(() => {
     const ask = nav.browse;
     if (!ask) return;
     untrack(() => {
-      browsing = { rev: ask.rev, label: ask.label, path: ask.path, snapshot: ask.snapshot };
+      browsing = { rev: ask.rev, label: ask.label, path: ask.path, snapshot: ask.snapshot, origin: ask.origin };
       view = "browse";
       resolving = false;
     });
@@ -738,7 +741,7 @@
         openStack(p.branch);
         break;
       case "browse":
-        browsing = { rev: p.rev, label: p.label, path: p.path, snapshot: p.snapshot };
+        browsing = { rev: p.rev, label: p.label, path: p.path, snapshot: p.snapshot, origin: p.origin };
         view = "browse";
         break;
     }
@@ -1375,7 +1378,8 @@
     if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseCommitLabel(browseRow)));
     if (h.worktrees.length > 1) add("openWorktree", () => openObjects("worktrees"));
     if (h.submodules.length) add("openSubmodule", () => openObjects("submodules"));
-    add("find", () => findInHistory());
+    add("find", view === "browse" ? () => browseView?.focusFind() : () => findInHistory(),
+      view === "browse" ? "Find in File" : undefined);
     add("findCode", () => findInHistory("code"));
     if (h.stashes.length) add("findStashes", findInStashes, undefined, view === "stashes" ? "find" : undefined);
     add("sidebar", toggleSidebar, sideOut ? "Hide Sidebar" : "Show Sidebar");
@@ -1538,6 +1542,7 @@
       case "find":
         // In File History, ⌘F finds in the file.
         if (view === "file" && !showConflicts) findField?.focus();
+        else if (view === "browse" && !showConflicts) browseView?.focusFind();
         // In Stashes, it filters the stashes.
         else if (view === "stashes" && !showConflicts && history.stashes.length) stashesView?.focusFilter();
         else findInHistory();
@@ -1549,6 +1554,7 @@
       case "findPrevious": {
         const by = id === "findNext" ? 1 : -1;
         if (view === "file" && !showConflicts) nav.findStep(by);
+        else if (view === "browse" && !showConflicts) browseView?.stepFind(by);
         else if (view === "history" && !showConflicts) searchField?.step(by);
         else return false;
         return true;
@@ -2663,8 +2669,10 @@
       {:else if view === "browse" && browsing}
         {#key repo.path}
           <BrowseView.component
+            bind:this={browseView}
             rev={browsing.rev}
             snapshot={browsing.snapshot}
+            origin={browsing.origin}
             label={browsing.label}
             path={browsing.path}
             lookup={(id) => rowsById.get(id)}

@@ -1,25 +1,31 @@
 <script lang="ts">
   import { useRepoScope } from "./repoScope";
   import BrowseCode from "./BrowseCode.svelte";
+  import BrowseCommitSearch from "./BrowseCommitSearch.svelte";
   import CollapseFilesButton from "./CollapseFilesButton.svelte";
   import FileFilter from "./FileFilter.svelte";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
   import FileTreeRow from "./FileTreeRow.svelte";
+  import FindField from "./FindField.svelte";
+  import HistoryFileRows from "./HistoryFileRows.svelte";
   import HistoryIcon from "./HistoryIcon.svelte";
   import PathName from "./PathName.svelte";
-  import { HISTORY_FILE_ROW } from "./historyFiles";
+  import { fileListViewport } from "./fileListViewport.svelte";
+  import { HISTORY_FILE_ROW, registerHistoryFiles, revealHistoryFile } from "./historyFiles";
   // Browse Files at This Commit: the repository as one commit has it, its folders on the left,
   // read one at a time, and the picked file on the right as text or a picture. A file is saved
   // elsewhere as it is there, followed back through File History from that commit, compared
   // with the file on disk, or taken onto disk as it is there.
 
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { save } from "@tauri-apps/plugin-dialog";
-  import type { FileAt, HistoryRow, TreeItem } from "./types";
+  import type { BrowseSearchHit, FileAt, HistoryRow, TreeItem } from "./types";
   import { shortId, splitPath } from "./format";
   import { bytes, imageType } from "./unusual";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
-  import { foldersOf, leftOf, stepRow, treeRows } from "./browseTree";
+  import { BrowseMatches, browseText, foldersOf, leftOf, stepRow, treeRows, type BrowseJump, type BrowseLocation, type FileSearchCursor } from "./browseTree";
+  import type { BrowseFindRequest, BrowseFindResult } from "./browseFind.worker";
+  import type { FileSearchRequest, FileSearchResult } from "./fileSearch.worker";
   import { NEWEST_SAVED } from "./localHistory";
   import { takeVersionRequest, type CommitFile } from "./commitFiles";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
@@ -28,9 +34,9 @@
   const { api, nav, confirm } = scope;
 
   let {
-    rev,
+    rev: requestedRev,
     label = null,
-    path = null,
+    path: requestedPath = null,
     lookup,
     copy,
     onPath,
@@ -39,6 +45,7 @@
     onGrip,
     version = 0,
     snapshot = false,
+    origin = "commit",
   }: {
     /** The commit whose files these are. */
     rev: string;
@@ -57,19 +64,29 @@
     version?: number;
     /** A recovery copy, without commit history or actions that replace working files. */
     snapshot?: boolean;
+    origin?: BrowseLocation["origin"];
   } = $props();
 
+  // Selecting a file replaces the parent's Browse location, even when its revision stays put.
+  const rev = $derived(requestedRev);
+  const path = $derived(requestedPath);
   const row = $derived(lookup(rev));
   /** Each folder's entries once read, by its path ("" for the top). */
   let folders = $state.raw(new Map<string, TreeItem[]>());
   let open = $state.raw(new Set<string>());
   let error = $state<string | null>(null);
   let query = $state("");
-  /** Every file's path, read once a file is looked for by name. */
-  let all = $state.raw<string[] | null>(null);
-  let file = $state.raw<FileAt | null>(null);
+  let mode = $state<"path" | "content">("path");
+  const canSearchContent = $derived(!snapshot && origin !== "stash");
+  const content = $derived(canSearchContent && mode === "content");
+  let contentSearch = $state<BrowseCommitSearch>();
+  let filter = $state<FileFilter>();
+  let fileRead = $state.raw<{ rev: string; value: FileAt } | null>(null);
+  const file = $derived(fileRead?.rev === rev && fileRead.value.path === path ? fileRead.value : null);
   let fileError = $state<string | null>(null);
   let picture = $state<string | null>(null);
+  let readGeneration = 0;
+  let fileGeneration = 0;
   const lineCount = $derived.by(() => {
     const text = file?.text;
     if (text == null) return null;
@@ -79,10 +96,139 @@
   });
   let menu = $state<{ x: number; y: number; label: string; entries: MenuEntry[] } | null>(null);
   let list = $state<HTMLDivElement>();
+  const fileViewport = fileListViewport();
   /** The row the arrows are on: a folder or the file shown. */
   let cursor = $state<string | null>(null);
   /** Compare with Working Copy, of the file shown, in place of its text. */
   let comparing = $state(false);
+  let picked = $state.raw<(BrowseJump & { rev: string; path: string }) | null>(null);
+  const readerText = $derived(file?.text != null && !picture && !comparing ? browseText(file.text) : null);
+  const jump = $derived(picked?.rev === rev && picked.path === path ? picked : null);
+  let findOpen = $state(false);
+  let findField = $state<FindField>();
+  let find = $state({ text: "", matchCase: false });
+  let scrollToFind = $state(true);
+  let position = $state.raw<{ matches: BrowseMatches; at: number } | null>(null);
+  let matches = $state.raw<BrowseMatches | null>(null);
+  let findPending = $state(false);
+  const findDocument = $derived({ rev, path, text: readerText });
+  const findQuery = $derived.by(() => {
+    const doc = findDocument.text;
+    return doc !== null && find.text ? { doc, query: find.text, matchCase: find.matchCase } : null;
+  });
+  let findWorker: { worker: Worker; document: typeof findDocument } | undefined;
+  let completedFind: typeof findQuery = null;
+  let findRequest = 0;
+  let queuedSteps = 0;
+  const atMatch = $derived(position && position.matches === matches ? position.at : 0);
+  const findModel = {
+    get find() { return find; },
+    set find(value) {
+      find = value;
+      position = null;
+      scrollToFind = true;
+    },
+    get found() { return { count: matches?.count ?? 0, at: atMatch }; },
+    get pending() { return findPending; },
+    findStep: stepFind,
+  };
+
+  $effect(() => () => {
+    ++findRequest;
+    findWorker?.worker.terminate();
+  });
+
+  $effect(() => {
+    const source = findDocument;
+    const request = findQuery;
+    const active = scope.isActive();
+    const id = ++findRequest;
+    queuedSteps = 0;
+    if (completedFind !== request) {
+      completedFind = null;
+      matches = null;
+      position = null;
+    }
+    if (findWorker && findWorker.document !== source) {
+      findWorker.worker.terminate();
+      findWorker = undefined;
+    }
+    if (!active || !request || completedFind === request) {
+      if (untrack(() => findPending)) {
+        findWorker?.worker.postMessage({ id, query: "", matchCase: false } satisfies BrowseFindRequest);
+      }
+      findPending = false;
+      return;
+    }
+
+    const { doc, query, matchCase } = request;
+    findPending = true;
+    const current = () => id === findRequest && findQuery === request && scope.isActive();
+    const fail = () => {
+      if (!current()) return;
+      findWorker?.worker.terminate();
+      findWorker = undefined;
+      findPending = false;
+      confirm.say("Couldn’t search the file.", "error");
+    };
+    try {
+      const first = !findWorker;
+      findWorker ??= { worker: new Worker(new URL("./browseFind.worker.ts", import.meta.url), { type: "module" }), document: source };
+      const { worker } = findWorker;
+      worker.onmessage = (event: MessageEvent<BrowseFindResult>) => {
+        if (!current() || event.data.id !== id) return;
+        const found = new BrowseMatches(doc, query, matchCase, event.data);
+        completedFind = request;
+        matches = found;
+        if (found.count && queuedSteps) {
+          position = { matches: found, at: ((queuedSteps % found.count) + found.count) % found.count };
+        }
+        findPending = false;
+      };
+      worker.onerror = fail;
+      worker.postMessage({ id, query, matchCase, ...(first ? { text: doc } : {}) } satisfies BrowseFindRequest);
+    } catch {
+      fail();
+    }
+  });
+
+  export function stepFind(by: 1 | -1) {
+    if (findPending) {
+      queuedSteps += by;
+      scrollToFind = true;
+      return;
+    }
+    if (!matches?.count) return;
+    scrollToFind = true;
+    const at = (atMatch + by + matches.count) % matches.count;
+    position = { matches, at };
+  }
+
+  export function focusFind() {
+    if (readerText === null) {
+      mode = "path";
+      requestAnimationFrame(() => filter?.focus());
+    } else {
+      findOpen = true;
+      requestAnimationFrame(() => findField?.focus());
+    }
+  }
+
+  async function changeMode(value: "path" | "content") {
+    mode = value;
+    await tick();
+    if (content) contentSearch?.focus();
+    else filter?.focus();
+  }
+
+  function pickHit(hit: BrowseSearchHit, query: string, matchCase: boolean) {
+    comparing = false;
+    // An inherited Find query still updates its count and marks after a Content jump.
+    scrollToFind = false;
+    picked = { rev, path: hit.path, line: hit.line, query, matchCase };
+    if (path !== hit.path) onPath(hit.path);
+  }
+
   // Another file or commit shows its text again.
   $effect(() => {
     rev;
@@ -94,57 +240,74 @@
 
   // Another commit starts afresh.
   $effect(() => {
-    const at = rev;
+    rev;
+    ++readGeneration;
     untrack(() => {
       folders = new Map();
       open = new Set();
-      all = null;
       error = null;
-      readFolder(at, "");
+      find = { text: "", matchCase: false };
+      findOpen = false;
+      position = null;
+      picked = null;
     });
+    return () => { ++readGeneration; };
   });
 
-  // The file asked for, read whenever it or the commit changes, with its folders open in the
-  // tree: it may come from a menu elsewhere, or from Back.
+  // The reader can change while the file tree is hidden by the content results.
   $effect(() => {
     const at = rev;
     const wanted = path;
-    untrack(() => {
-      readFile(at, wanted);
-      if (wanted) reveal(wanted);
-    });
+    const generation = ++fileGeneration;
+    untrack(() => void readFile(at, wanted, generation));
+    return () => { ++fileGeneration; };
   });
 
-  async function readFolder(at: string, dir: string) {
-    if (folders.has(dir)) return;
+  $effect(() => {
+    const at = rev;
+    if (!content) untrack(() => void readFolder(at, ""));
+  });
+
+  $effect(() => {
+    rev;
+    const wanted = path;
+    if (wanted && !content) untrack(() => void reveal(wanted));
+  });
+
+  async function readFolder(at: string, dir: string, generation = readGeneration) {
+    const current = () => rev === at && generation === readGeneration;
+    if (!current() || folders.has(dir)) return;
     try {
       const items = await api.treeAt(at, dir);
-      if (rev !== at) return;
+      if (!current()) return;
       folders = new Map(folders).set(dir, items);
     } catch (err) {
-      if (rev === at && !dir) error = String(err);
-      else if (rev === at) confirm.say(String(err), "error");
+      if (!current()) return;
+      if (!dir) error = String(err);
+      else confirm.say(String(err), "error");
     }
   }
 
-  async function readFile(at: string, wanted: string | null) {
+  async function readFile(at: string, wanted: string | null, generation: number) {
+    const current = () => rev === at && path === wanted && generation === fileGeneration;
     if (picture) URL.revokeObjectURL(picture);
     picture = null;
     fileError = null;
-    file = null;
+    fileRead = null;
+    position = null;
     if (!wanted) return;
     try {
       const read = await api.fileAt(at, wanted);
-      if (rev !== at || path !== wanted) return;
-      file = read;
+      if (!current()) return;
+      fileRead = { rev: at, value: read };
       const type = imageType(wanted);
       if (type && (read.binary || type === "image/svg+xml")) {
         const data = await api.sourceBytes({ kind: "blob", id: read.id });
-        if (rev === at && path === wanted) picture = URL.createObjectURL(new Blob([data as BlobPart], { type }));
+        if (current()) picture = URL.createObjectURL(new Blob([data as BlobPart], { type }));
       }
     } catch (err) {
-      if (rev === at && path === wanted) {
-        file = null;
+      if (current()) {
+        fileRead = null;
         fileError = String(err);
       }
     }
@@ -157,13 +320,22 @@
   /** Open the folders a file is in, and show it. */
   async function reveal(target: string) {
     const at = rev;
+    const generation = readGeneration;
     const up = foldersOf(target);
     open = new Set([...open, ...up]);
     cursor = target;
-    for (const dir of up) await readFolder(at, dir);
+    for (const dir of up) {
+      if (content || path !== target) return;
+      await readFolder(at, dir, generation);
+    }
     requestAnimationFrame(() => {
-      if (rev === at && cursor === target) list?.querySelector(`[data-path="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
+      if (!content && rev === at && cursor === target && generation === readGeneration) revealRow(target);
     });
+  }
+
+  function revealRow(target: string) {
+    if (query.trim()) revealHistoryFile(list, target);
+    else list?.querySelector(`[data-path="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
   function toggle(dir: string, on = !open.has(dir)) {
@@ -183,45 +355,84 @@
   function pick(item: TreeItem) {
     cursor = item.path;
     if (item.kind === "folder") toggle(item.path);
-    else if (item.kind !== "submodule") onPath(item.path);
+    else if (item.kind !== "submodule") {
+      picked = null;
+      onPath(item.path);
+    }
   }
 
   const rows = $derived(treeRows(folders, open));
-  let found = $state.raw<string[] | null>(null);
-  let searchWorker: Worker | null = null;
+  let pathsResult = $state.raw<{ rev: string; query: string; rows: { key: string }[]; next: FileSearchCursor | null } | null>(null);
+  const page = $derived(pathsResult?.rev === rev && pathsResult.query === query.trim() ? pathsResult : null);
+  const found = $derived(page?.rows ?? null);
+  let pathError = $state<string | null>(null);
+  let pathBusy = $state(false);
+  let worker: Worker | null = null;
+  let paths: Promise<string[]> | null = null;
   let searchId = 0;
-  $effect(() => {
-    const paths = all;
-    if (!paths) return;
-    const worker = new Worker(new URL("./fileSearch.worker.ts", import.meta.url), { type: "module" });
-    searchWorker = worker;
-    worker.onmessage = (event: MessageEvent<{ id: number; hits: string[] }>) => {
-      if (event.data.id === searchId) found = event.data.hits;
-    };
-    worker.postMessage({ paths, query: untrack(() => query), id: ++searchId });
-    return () => { worker.terminate(); searchWorker = null; };
-  });
-  $effect(() => {
-    const text = query;
-    all;
-    found = text.trim() ? [] : null;
-    const id = ++searchId;
-    if (text.trim()) searchWorker?.postMessage({ query: text, id });
-  });
-  /** The rows the arrows go through: the files found, or the tree. */
-  const order = $derived(found ?? rows.map((r) => r.item.path));
 
-  // Looking for a file by name reads the commit's whole list once.
   $effect(() => {
-    if (!query.trim() || all) return;
-    const at = rev;
-    untrack(() =>
-      api.filesAt(at).then(
-        (paths) => rev === at && (all = paths),
-        (err) => confirm.say(String(err), "error"),
-      ),
-    );
+    rev;
+    return () => {
+      ++searchId;
+      worker?.terminate();
+      worker = null;
+      paths = null;
+    };
   });
+  $effect(() => {
+    const text = query.trim();
+    const at = rev;
+    const suppressed = content;
+    ++searchId;
+    pathsResult = null;
+    pathError = null;
+    pathBusy = false;
+    if (text && !suppressed) untrack(() => void filterPaths(at, text));
+  });
+
+  async function filterPaths(at: string, text: string, after: FileSearchCursor | null = null) {
+    const id = ++searchId;
+    pathBusy = true;
+    pathError = null;
+    const current = () => id === searchId && at === rev && text === query.trim() && !content;
+    const fail = (err: unknown) => {
+      if (!current()) return;
+      pathBusy = false;
+      pathError = String(err);
+      worker?.terminate();
+      worker = null;
+      paths = null;
+    };
+    let listing: Promise<string[]> | null = null;
+    let all: string[] | undefined;
+    try {
+      if (!worker) {
+        listing = paths ??= api.filesAt(at);
+        all = await listing;
+      }
+      if (!current()) return;
+      worker ??= new Worker(new URL("./fileSearch.worker.ts", import.meta.url), { type: "module" });
+      worker.onmessage = (event: MessageEvent<FileSearchResult>) => {
+        if (!current() || event.data.id !== id) return;
+        const added = event.data.hits.map((key) => ({ key }));
+        pathsResult = { rev: at, query: text, rows: after ? [...(found ?? []), ...added] : added, next: event.data.next };
+        pathBusy = false;
+        if (!event.data.next && document.activeElement?.matches(".path-more")) list?.focus({ preventScroll: true });
+      };
+      worker.onerror = (event) => fail(event.message || "Couldn’t filter the files.");
+      worker.postMessage({ ...(all ? { paths: all } : {}), query: text, id, after } satisfies FileSearchRequest);
+    } catch (error) {
+      fail(error);
+    } finally {
+      if (paths === listing) paths = null;
+      listing = null;
+      all = undefined;
+    }
+  }
+
+  /** The rows the arrows go through: the files found, or the tree. */
+  const order = $derived(query.trim() ? found?.map(({ key }) => key) ?? [] : rows.map((r) => r.item.path));
 
   function keydown(e: KeyboardEvent) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -230,9 +441,12 @@
       if (!next) return;
       cursor = next;
       const item = rows.find((r) => r.item.path === next)?.item;
-      if (found || (item && item.kind !== "folder" && item.kind !== "submodule")) onPath(next);
-      requestAnimationFrame(() => list?.querySelector(`[data-path="${CSS.escape(next)}"]`)?.scrollIntoView({ block: "nearest" }));
-    } else if (!found && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+      if (found || (item && item.kind !== "folder" && item.kind !== "submodule")) {
+        picked = null;
+        onPath(next);
+      }
+      requestAnimationFrame(() => revealRow(next));
+    } else if (!query.trim() && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
       const at = rows.find((r) => r.item.path === cursor);
       if (!at) return;
       e.preventDefault();
@@ -243,19 +457,27 @@
       const step = leftOf(at, open);
       if (step && "close" in step) toggle(step.close, false);
       else if (step) cursor = step.go;
-    } else if (e.key === "Enter" && cursor) {
+    } else if (e.key === "Enter" && cursor && !e.defaultPrevented && !(e.target instanceof HTMLButtonElement)) {
+      if (found) {
+        if (order.includes(cursor)) {
+          picked = null;
+          onPath(cursor);
+        }
+        return;
+      }
       const item = rows.find((r) => r.item.path === cursor)?.item;
       if (item) pick(item);
     }
   }
 
   async function saveAs(target: string) {
+    const at = rev;
     const name = splitPath(target).name;
-    const to = await save({ title: `Save ${name} as it is in ${shortId(rev)}`, defaultPath: name });
+    const to = await save({ title: `Save ${name} as it is in ${shortId(at)}`, defaultPath: name });
     if (!to) return;
     try {
-      await api.saveFileAt(rev, target, to);
-      confirm.say(`Saved ${name} of ${shortId(rev)}.`, "done");
+      await api.saveFileAt(at, target, to);
+      confirm.say(`Saved ${name} of ${shortId(at)}.`, "done");
     } catch (err) {
       confirm.say(String(err), "error");
     }
@@ -290,6 +512,16 @@
   }
 
 </script>
+
+{#snippet modeControl()}
+  {#if canSearchContent}
+    <select class="mode toolbar-control toolbar-picker" aria-label="Search mode" value={mode}
+      onchange={(event) => changeMode(event.currentTarget.value === "content" ? "content" : "path")}>
+      <option value="path">Files</option>
+      <option value="content">Content</option>
+    </select>
+  {/if}
+{/snippet}
 
 {#snippet entry(item: TreeItem, depth: number, flat = false)}
   {@const folder = item.kind === "folder"}
@@ -327,37 +559,54 @@
       {#if label}<span class="label" title={label}>{label}</span>{/if}
       <span class="summary" title={row?.summary}>{row?.summary ?? ""}</span>
     </div>
-    <div class="find">
-      <div class="filter"><FileFilter bind:value={query} onkeydown={keydown} color={row?.graph.color} /></div>
-      <CollapseFilesButton label="Collapse All Folders" disabled={!open.size} onclick={collapseFolders} />
-    </div>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="list file-tree history-file-list" bind:this={list} role="tree" aria-label="Folders and files" tabindex="0" onkeydown={keydown}
-      style:--history-file-row-height={`${HISTORY_FILE_ROW}px`}>
-      {#if error}
-        <p class="error" role="alert">{error}</p>
-      {:else if query.trim()}
-        {#if !found}
-          <p class="hint">Listing the files…</p>
-        {:else if !found.length}
-          <p class="hint">No file of {shortId(rev)} has “{query.trim()}” in its path.</p>
-        {:else}
-          {#each found as hit (hit)}
-            {@render entry({ name: splitPath(hit).name, path: hit, kind: "file", size: 0 }, 0, true)}
-          {/each}
+    {#if content}
+      <BrowseCommitSearch bind:this={contentSearch} {rev} picked={jump} onPick={pickHit} {modeControl} />
+    {:else}
+      <div class="find">
+        <div class="filter"><FileFilter bind:this={filter} bind:value={query} onkeydown={keydown} color={row?.graph.color} /></div>
+        {@render modeControl()}
+        <CollapseFilesButton label="Collapse All Folders" disabled={!open.size} onclick={collapseFolders} />
+      </div>
+      <div class="file-scroll" use:fileViewport.attach>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="list file-tree history-file-list" bind:this={list} use:registerHistoryFiles={fileViewport.view} role="tree" aria-label="Folders and files" tabindex="0" onkeydown={keydown}
+          style:--history-file-row-height={`${HISTORY_FILE_ROW}px`}>
+          {#if query.trim()}
+            {#if found?.length}
+              <HistoryFileRows rows={found} view={fileViewport.view}>
+                {#snippet row({ key })}
+                  {@render entry({ name: splitPath(key).name, path: key, kind: "file", size: 0 }, 0, true)}
+                {/snippet}
+              </HistoryFileRows>
+            {:else if pathBusy || !found && !pathError}
+              <p class="hint" role="status">Listing the files…</p>
+            {:else if !pathError}
+              <p class="hint" role="status">No file of {shortId(rev)} has “{query.trim()}” in its path.</p>
+            {/if}
+          {:else if error}
+            <p class="error" role="alert">{error}</p>
+          {:else if !folders.has("")}
+            <p class="hint" role="status">Reading the files…</p>
+          {:else if !rows.length}
+            <p class="hint">This commit has no files.</p>
+          {:else}
+            {#each rows as r (r.item.path)}
+              <FileTreeRow depth={r.depth} folderOpen={r.item.kind === "folder" ? open.has(r.item.path) : undefined}>
+                {@render entry(r.item, r.depth)}
+              </FileTreeRow>
+            {/each}
+          {/if}
+        </div>
+        {#if query.trim() && pathError}
+          <p class="error" role="alert">{pathError}</p>
+          <button class="button small path-more" onclick={() => filterPaths(rev, query.trim(), page?.next)}>Retry</button>
+        {:else if page?.next}
+          <button class="button small path-more" aria-disabled={pathBusy} onclick={() => {
+            if (!pathBusy && page?.next) void filterPaths(rev, query.trim(), page.next);
+          }}>{pathBusy ? "Listing the files…" : "Show More"}</button>
         {/if}
-      {:else if !folders.has("")}
-        <p class="hint">Reading the files…</p>
-      {:else if !rows.length}
-        <p class="hint">This commit has no files.</p>
-      {:else}
-        {#each rows as r (r.item.path)}
-          <FileTreeRow depth={r.depth} folderOpen={r.item.kind === "folder" ? open.has(r.item.path) : undefined}>
-            {@render entry(r.item, r.depth)}
-          </FileTreeRow>
-        {/each}
-      {/if}
-    </div>
+      </div>
+    {/if}
   </section>
 
   <section class="main" style:width={`${panelWidth}px`} style:max-width={panelMaxWidth}
@@ -392,7 +641,12 @@
           </div>
         {/if}
       {/if}
-      <BrowseCode {path} text={picture ? null : file?.text ?? null} />
+      {#if readerText !== null}
+        {#if findOpen}
+          <div class="reader-find"><FindField bind:this={findField} model={findModel} /></div>
+        {/if}
+        <BrowseCode {path} text={readerText} {matches} at={atMatch} {jump} scrollToFind={!jump || scrollToFind} />
+      {/if}
     {:else}
       <p class="hint pad">Pick a file on the left to read it as it is in {shortId(rev)}.</p>
     {/if}
@@ -462,13 +716,25 @@
     flex: 1;
     min-width: 0;
   }
-  .list {
-    --diff-header-height: var(--history-file-row-height);
+  .mode {
+    --toolbar-control-height: 26px;
+    display: block;
+    max-width: 90px;
+    border: 0;
+    padding: 0 5px;
+    font-size: var(--text-caption);
+    color: var(--text);
+  }
+  .file-scroll {
     flex-grow: 1;
     overflow-y: auto;
+  }
+  .list {
+    --diff-header-height: var(--history-file-row-height);
     padding: 0 var(--space-2) var(--space-2) 0;
     outline: none;
   }
+  .path-more { margin: 0 8px 8px; }
   .list:focus-visible .entry.cursor {
     box-shadow: inset 0 0 0 1.5px var(--accent);
   }
@@ -493,6 +759,7 @@
     flex-direction: column;
     min-height: 0;
     border-left: 1px solid var(--sep);
+    container-type: inline-size;
   }
   .head {
     display: flex;
@@ -502,6 +769,18 @@
     border-bottom: 1px solid var(--sep);
     flex-shrink: 0;
     min-width: 0;
+  }
+  .reader-find {
+    display: flex;
+    justify-content: flex-end;
+    padding: 6px var(--space-4);
+    border-bottom: 1px solid var(--sep);
+    flex-shrink: 0;
+  }
+  @container (max-width: 420px) {
+    .head { gap: var(--space-2); padding-inline: var(--space-2); }
+    .muted { display: none; }
+    .reader-find { padding-inline: var(--space-2); }
   }
   .path {
     min-width: 0;

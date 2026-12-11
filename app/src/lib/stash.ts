@@ -213,7 +213,7 @@ export function stashMenu(scope: RepoScope, ctx: BranchContext, stash: StashInfo
   entries.push(
     { kind: "sep" },
     // The files as the stash keeps them: the working copy when it was made.
-    { kind: "item", label: "Browse Files", icon: menuIcons.folder, run: () => scope.nav.openBrowse(stash.id, stashName(stash)) },
+    { kind: "item", label: "Browse Files", icon: menuIcons.folder, run: () => scope.nav.openBrowse(stash.id, stashName(stash), null, { origin: "stash" }) },
     {
       kind: "sub",
       label: "Copy",

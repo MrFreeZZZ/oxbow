@@ -8,7 +8,8 @@ import * as runtime from "svelte/internal/client";
 function load(path: string, name: string) {
   const source = fs.readFileSync(new URL(path, import.meta.url), "utf8").replace(/^export /gm, "");
   const compiled = compileModule(ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: `${name}.svelte.js`, generate: "client" }).js.code
-    .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+    .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "")
+    .replace(/^export \{\};?$/m, "");
   return Function("$", "localStorage", `${compiled}; return ${name};`)(runtime, { getItem: () => null });
 }
 const FindQuery = load("../src/lib/findQuery.svelte.ts", "FindQuery");
