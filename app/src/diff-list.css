@@ -130,12 +130,12 @@
   border-bottom-left-radius: 0;
 }
 
-.inline-files button.diff-list-file:is(:focus-visible, .key-focus) {
+.inline-files button.diff-list-file:is(:focus-visible, .key-focus, [aria-current="true"]:focus) {
   position: relative;
   outline: none;
 }
 
-.inline-files :is(button.diff-list-file, .diff-list-file > button.name):is(:focus-visible, .key-focus)::after {
+.inline-files :is(button.diff-list-file, .diff-list-file > button.name):is(:focus-visible, .key-focus, [aria-current="true"]:focus)::after {
   content: "";
   position: absolute;
   inset: 0 0 0 var(--file-guide-inset);
