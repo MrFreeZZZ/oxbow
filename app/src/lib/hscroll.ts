@@ -14,6 +14,9 @@ export function widestLine(texts: Iterable<string>, tab: number): number {
   return widest;
 }
 
+const resizeListeners = new WeakMap<Element, (width: number) => void>();
+let resizeObserver: ResizeObserver | undefined;
+
 /** Svelte action for a file's code: keeps the `.text` of its lines at one sideways offset, and
  *  sizes its `.hbar`. */
 export function hscroll(code: HTMLElement) {
@@ -23,15 +26,22 @@ export function hscroll(code: HTMLElement) {
   const pending = new Set<HTMLElement>();
   let frame = 0;
   let full = false;
-  const bar = () => code.querySelector<HTMLElement>(":scope > .hbar");
+  let scrollbar: HTMLElement | null = null;
+
+  function bar() {
+    if (scrollbar?.parentElement !== code) scrollbar = code.querySelector<HTMLElement>(":scope > .hbar");
+    return scrollbar;
+  }
+
+  function syncScroll(element: HTMLElement, from: Element | null = null) {
+    if (element !== from && element.scrollLeft !== x) element.scrollLeft = x;
+  }
 
   function move(to: number, from: Element | null) {
     x = Math.max(0, Math.min(range, Math.round(to)));
-    for (const text of code.querySelectorAll<HTMLElement>(".text")) {
-      if (text !== from && text.scrollLeft !== x) text.scrollLeft = x;
-    }
+    for (const text of code.querySelectorAll<HTMLElement>(".text")) syncScroll(text, from);
     const b = bar();
-    if (b && b !== from && b.scrollLeft !== x) b.scrollLeft = x;
+    if (b) syncScroll(b, from);
   }
 
   /** Read new lines once; unloaded blocks must not shrink the file's scrolling range. */
@@ -41,9 +51,9 @@ export function hscroll(code: HTMLElement) {
       measured = new WeakSet();
       range = 0;
     }
-    const texts = full ? code.querySelectorAll<HTMLElement>(".text") : pending;
+    const texts = full ? code.querySelectorAll<HTMLElement>(".text") : [...pending].filter((text) => code.contains(text));
     for (const text of texts) {
-      if (!code.contains(text) || measured.has(text)) continue;
+      if (measured.has(text)) continue;
       range = Math.max(range, text.scrollWidth - text.clientWidth);
       measured.add(text);
     }
@@ -54,7 +64,11 @@ export function hscroll(code: HTMLElement) {
       b.hidden = range === 0;
       (b.firstElementChild as HTMLElement | null)?.style.setProperty("width", `${b.clientWidth + range}px`);
     }
-    move(x, null);
+    const previous = x;
+    x = Math.min(range, x);
+    // New lines start at zero. A full measurement can also clamp every line back to zero.
+    if (previous !== 0) for (const text of texts) syncScroll(text);
+    if (b) syncScroll(b);
   }
 
   function schedule(reset = false) {
@@ -93,8 +107,10 @@ export function hscroll(code: HTMLElement) {
   });
   added.observe(code, { childList: true, subtree: true });
   let width: number | undefined;
-  const resized = new ResizeObserver((entries) => {
-    const next = entries[0]?.contentRect.width;
+  const resized = resizeObserver ??= new ResizeObserver((entries) => {
+    for (const entry of entries) resizeListeners.get(entry.target)?.(entry.contentRect.width);
+  });
+  resizeListeners.set(code, (next) => {
     // Lazy blocks change the height as they mount; only a width change invalidates measurements.
     if (next !== width) {
       width = next;
@@ -115,7 +131,8 @@ export function hscroll(code: HTMLElement) {
       cancelAnimationFrame(frame);
       pending.clear();
       added.disconnect();
-      resized.disconnect();
+      resized.unobserve(code);
+      resizeListeners.delete(code);
       code.removeEventListener("wheel", onWheel);
       code.removeEventListener("scroll", onScroll, true);
     },

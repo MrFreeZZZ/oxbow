@@ -24,6 +24,14 @@ async function until(check: () => boolean) {
 }
 const readTokens: typeof codeSyntaxWorker.read = async (_path, _text, onBlock, { fromBlock = 0 }) =>
   onBlock({ id: 1, block: fromBlock, ranges: Uint32Array.of(0, 3, 0) }) !== false;
+function blockTokens(block: number, count: number, style: number) {
+  const ranges = new Uint32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const offset = (block * SYNTAX_BLOCK_LINES + i) * 4;
+    ranges.set([offset, offset + 3, style], i * 3);
+  }
+  return ranges;
+}
 
 test("a full tab cache stops rereading visible sides and resumes when some leave", async () => {
   let reads = 0;
@@ -35,13 +43,16 @@ test("a full tab cache stops rereading visible sides and resumes when some leave
   syntax.theme("oxbow/light");
   syntax.active(true);
   try {
-    for (const shown of views) {
+    for (const [index, shown] of views.entries()) {
       syntax.attach(shown, shown);
-      syntax.need(shown.diff, true, { left: [1, 1], right: [1, 1] });
+      syntax.need(shown.diff, true, { left: [1, 1], right: [1, 1] }, () => index < 8);
     }
     await until(() => reads >= 28);
-    await new Promise(resolve => setTimeout(resolve, 70));
-    assert.equal(reads, 28, "when visible sides fill the cache, do not evict them just to reread them");
+    for (let i = 0; i < 3; i++) {
+      syntax.scrolled();
+      await new Promise(resolve => setTimeout(resolve, 35));
+      assert.equal(reads, 28, "an unchanged viewport must not reread blocked sides");
+    }
     const waiting = views.at(-1)!;
     const ranges = syntax.rangesFor(waiting.diff);
     assert.equal(ranges(line, "right", "let").length, 0);
@@ -51,8 +62,42 @@ test("a full tab cache stops rereading visible sides and resumes when some leave
   } finally { syntax.active(false); }
 });
 
+test("a budget block belongs to all live views of its blob and expires when the last one leaves", async () => {
+  let reads = 0;
+  const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, { readSyntax: readTokens });
+  const show = (diff: FileDiff) => {
+    syntax.attach(diff, { diff, split: true, near: true });
+    const release = syntax.need(diff, true, { left: [1, 1], right: [1, 1] });
+    return () => { release(); syntax.attach(diff); };
+  };
+  const pinned = Array.from({ length: 12 }, (_, i) => diffOf(blob(`left-${i}`), blob(`right-${i}`), `pinned-${i}.ts`));
+  const shared = () => diffOf(blob("left-shared"), blob("right-shared"), "shared.ts");
+  syntax.active(true);
+  try {
+    const unpin = pinned.map(show);
+    await until(() => reads === 24 && pinned.every(diff => syntax.rangesFor(diff)(line, "left", "let").length));
+
+    const leave = show(shared());
+    await until(() => reads === 26);
+    const leaveAlias = show(shared());
+    leave();
+    await frame();
+    assert.equal(reads, 26, "a second view still owns the blocked source");
+
+    leaveAlias();
+    const reopened = shared();
+    show(reopened);
+    await until(() => reads === 28);
+    assert.equal(syntax.rangesFor(reopened)(line, "right", "let").length, 0);
+
+    unpin[0]();
+    await until(() => syntax.rangesFor(reopened)(line, "left", "let").length === 1);
+    assert.ok(reads <= 30, "the reopened side retries only when cached sides can be evicted");
+  } finally { syntax.active(false); }
+});
+
 test("byte-blocked highlighting retries when retained source text expires", async () => {
-  const syntax = createDiffHighlight(async () => encode("let"), { cacheBytes: 748, delayMs: 0, readSyntax: readTokens });
+  const syntax = createDiffHighlight(async () => encode("let"), { cacheBytes: 748, retainedInputIdleMs: 50, readSyntax: readTokens });
   const diffs = Array.from({ length: 5 }, (_, i) => diffOf(null, blob(`source-${i}`)));
   const ranges = diffs.map((diff) => syntax.rangesFor(diff));
   syntax.theme("oxbow/light");
@@ -64,7 +109,6 @@ test("byte-blocked highlighting retries when retained source text expires", asyn
     }
     const colored = () => ranges.filter((get) => get(line, "right", "let").length).length;
     await until(() => colored() === 4);
-    await new Promise(resolve => setTimeout(resolve, 1010));
     await until(() => colored() === 5);
   } finally { syntax.active(false); }
 });
@@ -97,12 +141,12 @@ test("theme switches reuse immutable inputs, ignore obsolete blocks and skip an 
     assert.equal(jobs.length, 1);
 
     syntax.theme("atom-one/light");
-    assert.equal(ranges(line, "right", "let").length, 0);
+    assert.equal(ranges(line, "right", "let")[0]?.role, "kw");
     await until(() => jobs.length === 2);
     syntax.theme("github/light");
     assert.ok(jobs[1].signal.aborted);
     jobs[1].finish();
-    assert.equal(ranges(line, "right", "let").length, 0);
+    assert.equal(ranges(line, "right", "let")[0]?.role, "kw");
     await until(() => jobs.length === 3);
     jobs[2].finish();
     assert.equal(jobs[2].theme, "github/light");
@@ -148,7 +192,7 @@ test("the current theme colors a shared source read that outlives the input cach
   }
 });
 
-test("the render stops using old ranges as soon as the requested syntax theme changes", async () => {
+test("the render only drops old ranges when the requested theme changes polarity", async () => {
   const syntax = createDiffHighlight(async () => encode("let"), { delayMs: 0, readSyntax: readTokens });
   const diff = diffOf(null, blob("same-source"));
   let selected = "oxbow/light";
@@ -162,8 +206,12 @@ test("the render stops using old ranges as soon as the requested syntax theme ch
     selected = "estuary/light";
     assert.equal(ranges(line, "right", "let").length, 1);
     selected = "github/light";
+    assert.equal(ranges(line, "right", "let").length, 1);
+    syntax.theme(selected);
+    selected = "github/dark";
     assert.deepEqual(ranges(line, "right", "let"), []);
     syntax.theme(selected);
+    assert.deepEqual(ranges(line, "right", "let"), []);
     await until(() => ranges(line, "right", "let").length === 1);
   } finally {
     syntax.active(false);
@@ -173,7 +221,7 @@ test("the render stops using old ranges as soon as the requested syntax theme ch
 test("retained text expires while colored blocks stay cached, and large inputs expire earlier", async () => {
   async function check(text: string, idle: number) {
     let reads = 0;
-    const syntax = createDiffHighlight(async () => { reads++; return encode(text); }, { delayMs: 0, readSyntax: readTokens });
+    const syntax = createDiffHighlight(async () => { reads++; return encode(text); }, { retainedInputIdleMs: 25, readSyntax: readTokens });
     const diff = diffOf(null, blob("same-source"));
     const ranges = syntax.rangesFor(diff);
     syntax.theme("oxbow/light");
@@ -185,13 +233,407 @@ test("retained text expires while colored blocks stay cached, and large inputs e
       await new Promise(resolve => setTimeout(resolve, idle));
       assert.equal(ranges(line, "right", "let").length, 1);
       syntax.theme("github/light");
-      await until(() => ranges(line, "right", "let").length === 1);
-      assert.equal(reads, 2);
+      await until(() => reads === 2);
     } finally {
       syntax.active(false);
     }
   }
-  await Promise.all([check("let", 1050), check("let\n".repeat(34_000), 200)]);
+  await Promise.all([check("let", 180), check("let\n".repeat(34_000), 180)]);
+});
+
+test("theme changes reuse retained blob text after several seconds of idle", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0;
+  const themes: (string | undefined)[] = [];
+  const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, {
+    readSyntax(path, text, onBlock, options) {
+      themes.push(options.theme);
+      return readTokens(path, text, onBlock, options);
+    },
+  });
+  const diff = diffOf(null, blob("retained"));
+  const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+  syntax.theme("ayu/dark");
+  syntax.active(true);
+  try {
+    syntax.attach(diff, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [1, 1] });
+    t.mock.timers.tick(0);
+    await nextTurn();
+    t.mock.timers.tick(6000);
+    syntax.theme("github/dark");
+    t.mock.timers.tick(0);
+    await nextTurn();
+    assert.deepEqual(themes, ["ayu/dark", "github/dark"]);
+    assert.equal(reads, 1);
+    t.mock.timers.tick(10_001);
+    syntax.theme("tokyo/dark");
+    t.mock.timers.tick(0);
+    await nextTurn();
+    assert.deepEqual(themes, ["ayu/dark", "github/dark", "tokyo/dark"]);
+    assert.equal(reads, 2);
+  } finally { syntax.active(false); }
+});
+
+test("a same-look theme replaces each file's blocks as new tokens arrive", async () => {
+  const jobs: { paint: (block: number) => void; done: () => void }[] = [];
+  const second = SYNTAX_BLOCK_LINES + 1;
+  const syntax = createDiffHighlight(async () => encode("let\n".repeat(second)), {
+    readSyntax: (_path, _text, onBlock, { theme, fromBlock }) => new Promise(resolve => jobs.push({
+      paint: (block) => {
+        assert.ok(block >= fromBlock!);
+        const offset = block * SYNTAX_BLOCK_LINES * 4;
+        onBlock({ id: 1, block, ranges: Uint32Array.of(offset, offset + 3, theme === "github/dark" ? 16 : 32) });
+      },
+      done: () => resolve(true),
+    })),
+  });
+  const files = [diffOf(null, blob("one"), "one.ts"), diffOf(null, blob("two"), "two.ts")];
+  const styles = () => files.flatMap(diff => [1, second].map(newLine => syntax.rangesFor(diff)({ ...line, newLine }, "right", "let")[0]?.style));
+  syntax.theme("github/dark");
+  syntax.active(true);
+  try {
+    for (const diff of files) {
+      syntax.attach(diff, { diff, split: false, near: true });
+      syntax.need(diff, false, { right: [1, second] });
+    }
+    for (let i = 0; i < 2; i++) {
+      await until(() => jobs.length > i);
+      jobs[i].paint(0);
+      jobs[i].paint(1);
+      jobs[i].done();
+    }
+    syntax.theme("ayu/dark");
+    assert.deepEqual(styles(), [16, 16, 16, 16]);
+    await until(() => jobs.length === 3);
+    jobs[2].paint(0);
+    assert.deepEqual(styles(), [32, 16, 16, 16]);
+    jobs[2].paint(1);
+    jobs[2].done();
+    await until(() => jobs.length === 4);
+    jobs[3].paint(0);
+    assert.deepEqual(styles(), [32, 32, 32, 16]);
+    jobs[3].paint(1);
+    jobs[3].done();
+    assert.deepEqual(styles(), [32, 32, 32, 32]);
+  } finally { syntax.active(false); }
+});
+
+test("continuous scrolling starts highlighting and leaves an active visible file running", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const job = Promise.withResolvers<boolean>();
+  const signals: AbortSignal[] = [];
+  const syntax = createDiffHighlight(async () => encode("let"), {
+    readSyntax: (_path, _text, _onBlock, { signal }) => {
+      signals.push(signal);
+      return job.promise;
+    },
+  });
+  const diff = diffOf(null, blob("scroll"));
+  syntax.active(true);
+  try {
+    syntax.scrolled();
+    syntax.attach(diff, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [1, 1] });
+    for (let i = 0; i < 20; i++) {
+      syntax.scrolled();
+      t.mock.timers.tick(16);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (i === 0) assert.equal(signals.length, 0);
+      else {
+        assert.equal(signals.length, 1);
+        assert.equal(signals[0].aborted, false);
+      }
+    }
+    syntax.attach(diff, { diff, split: false, near: false });
+    assert.equal(signals[0].aborted, true);
+  } finally { syntax.active(false); job.resolve(false); }
+});
+
+test("viewport blocks and files are highlighted before mounted overscan", async () => {
+  const calls: [string, number][] = [];
+  const syntax = createDiffHighlight(async () => encode("let\n".repeat(3 * SYNTAX_BLOCK_LINES)), {
+    readSyntax: (path, text, onBlock, options) => {
+      calls.push([path, options.fromBlock!]);
+      return readTokens(path, text, onBlock, options);
+    },
+  });
+  try {
+    syntax.active(true);
+    const above = diffOf(null, blob("above"), "above.ts");
+    const visible = diffOf(null, blob("visible"), "visible.ts");
+    for (const diff of [above, visible]) {
+      syntax.attach(diff, { diff, split: false, near: true });
+      syntax.need(diff, false, { right: [1, 64] }, () => false);
+    }
+    syntax.need(visible, false, { right: [513, 576] }, () => true);
+    await until(() => calls.length === 3);
+    assert.deepEqual(calls, [["visible.ts", 2], ["above.ts", 0], ["visible.ts", 0]]);
+  } finally { syntax.active(false); }
+});
+
+test("the next visible file's two reads overlap tokenization and run without a second scheduling delay", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sources = new Map<string, ReturnType<typeof Promise.withResolvers<Uint8Array>>>();
+  const first = Promise.withResolvers<boolean>();
+  const requests: string[] = [];
+  const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+  const syntax = createDiffHighlight((source) => {
+    assert.ok(source.kind === "blob");
+    const pending = Promise.withResolvers<Uint8Array>();
+    sources.set(source.id, pending);
+    return pending.promise;
+  }, {
+    delayMs: 75,
+    readSyntax: (path, text, onBlock, options) => {
+      requests.push(path);
+      return path === "one.ts" ? first.promise : readTokens(path, text, onBlock, options);
+    },
+  });
+  syntax.active(true);
+  try {
+    const one = diffOf(null, blob("one"), "one.ts");
+    const two = diffOf(blob("two-left"), blob("two-right"), "two.ts");
+    one.file.newSize = 3;
+    two.file.oldSize = two.file.newSize = 3;
+    for (const diff of [one, two]) {
+      syntax.attach(diff, { diff, split: true, near: true });
+      syntax.need(diff, true, { right: [1, 1], ...(diff.old && { left: [1, 1] }) });
+    }
+    t.mock.timers.tick(75);
+    assert.deepEqual([...sources.keys()], ["one"]);
+    sources.get("one")!.resolve(encode("let"));
+    await nextTurn();
+    assert.deepEqual(requests, ["one.ts"]);
+    assert.deepEqual([...sources.keys()], ["one", "two-right", "two-left"]);
+    for (const pending of sources.values()) pending.resolve(encode("let"));
+    first.resolve(true);
+    await nextTurn();
+    assert.deepEqual(requests, ["one.ts", "two.ts", "two.ts"]);
+  } finally { syntax.active(false); first.resolve(false); }
+});
+
+test("the side budget discards offscreen old tokens to recolor visible code", async () => {
+  const source = encode("let\n".repeat(640));
+  const syntax = createDiffHighlight(async () => source, {
+    cacheBytes: 16_000,
+    async readSyntax(_path, _text, onBlock, { fromBlock = 0, maxLine, theme }) {
+      for (let block = fromBlock; block < Math.ceil(maxLine! / SYNTAX_BLOCK_LINES); block++) {
+        const count = theme === "github/dark" && block === 2 ? 1 : 120;
+        const ranges = blockTokens(block, count, theme === "github/dark" ? 16 : 32);
+        if (onBlock({ id: 1, block, ranges }) === false) return false;
+      }
+      return true;
+    },
+  });
+  const diff = diffOf(null, blob("budget"));
+  const colors = syntax.rangesFor(diff);
+  const visible = { ...line, newLine: 513 };
+  syntax.theme("github/dark");
+  syntax.active(true);
+  try {
+    syntax.attach(diff, { diff, split: false, near: true });
+    const leave = syntax.need(diff, false, { right: [1, 512] });
+    syntax.need(diff, false, { right: [513, 576] });
+    await until(() => colors(visible, "right", "let")[0]?.style === 16);
+    leave();
+    syntax.theme("tokyo/light");
+    await until(() => colors(visible, "right", "let")[0]?.style === 32);
+  } finally { syntax.active(false); }
+});
+
+test("the total budget reclaims old offscreen tokens from other visible sides", async () => {
+  const source = encode("let\n".repeat(640));
+  for (const nextTheme of ["tokyo/light", "tokyo/dark"]) {
+    const firstRepaint = Promise.withResolvers<boolean>();
+    const continueRepaint = Promise.withResolvers<void>();
+    const files = ["a.ts", "b.ts", "c.ts"].map(path => diffOf(null, blob(path), path));
+    const syntax = createDiffHighlight(async () => source, {
+      cacheBytes: 24_000,
+      async readSyntax(path, _text, onBlock, { fromBlock = 0, maxLine, theme }) {
+        const old = theme === "github/dark";
+        for (let block = fromBlock; block < Math.ceil(maxLine! / SYNTAX_BLOCK_LINES); block++) {
+          const count = block < 2 ? 210 : path === "a.ts" && !old ? 120 : 1;
+          const accepted = onBlock({ id: 1, block, ranges: blockTokens(block, count, old ? 16 : 32) }) !== false;
+          if (!old && path === "a.ts") {
+            firstRepaint.resolve(accepted);
+            await continueRepaint.promise;
+          }
+          if (!accepted) return false;
+        }
+        return true;
+      },
+    });
+    const visible = { ...line, newLine: 513 };
+    const styles = () => files.map(diff => syntax.rangesFor(diff)(visible, "right", "let")[0]?.style);
+    syntax.theme("github/dark");
+    syntax.active(true);
+    try {
+      const release = [];
+      for (const [index, diff] of files.entries()) {
+        syntax.attach(diff, { diff, split: false, near: true });
+        if (index) release.push(syntax.need(diff, false, { right: [1, 512] }));
+        syntax.need(diff, false, { right: [513, 576] });
+      }
+      await until(() => styles().every(style => style === 16));
+      for (const leave of release) leave();
+
+      syntax.theme(nextTheme);
+      assert.equal(await firstRepaint.promise, true);
+      const pending = nextTheme === "tokyo/dark" ? 16 : undefined;
+      assert.deepEqual(styles(), [32, pending, pending]);
+
+      continueRepaint.resolve();
+      await until(() => styles().every(style => style === 32));
+    } finally { continueRepaint.resolve(); syntax.active(false); }
+  }
+});
+
+test("the total byte budget retries a different visible block without retrying the same block on scroll", async () => {
+  const source = encode("let\n".repeat(640));
+  const attempts: { block: number; accepted: boolean }[] = [];
+  const syntax = createDiffHighlight(async () => source, {
+    cacheBytes: 24_000,
+    async readSyntax(path, _text, onBlock, { fromBlock = 0, maxLine }) {
+      for (let block = fromBlock; block < Math.ceil(maxLine! / SYNTAX_BLOCK_LINES); block++) {
+        const count = path !== "a.ts" ? 210 : block === 1 ? 120 : 1;
+        const accepted = onBlock({ id: 1, block, ranges: blockTokens(block, count, 16) }) !== false;
+        if (path === "a.ts") attempts.push({ block, accepted });
+        if (!accepted) return false;
+      }
+      return true;
+    },
+  });
+  const [a, b, c] = ["a.ts", "b.ts", "c.ts"].map(path => diffOf(null, blob(path), path));
+  const colored = (diff: FileDiff, newLine: number) => syntax.rangesFor(diff)({ ...line, newLine }, "right", "let").length;
+  syntax.theme("github/dark");
+  syntax.active(true);
+  try {
+    for (const diff of [a, b, c]) syntax.attach(diff, { diff, split: false, near: true });
+    const leaveFirst = syntax.need(a, false, { right: [1, 1] });
+    syntax.need(b, false, { right: [1, 512] });
+    syntax.need(c, false, { right: [1, 512] });
+    await until(() => !!(colored(a, 1) && colored(b, 257) && colored(c, 257)));
+    leaveFirst();
+
+    const leaveDense = syntax.need(a, false, { right: [257, 257] });
+    await until(() => attempts.length === 2);
+    syntax.scrolled();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.deepEqual(attempts, [{ block: 0, accepted: true }, { block: 1, accepted: false }]);
+
+    leaveDense();
+    syntax.need(a, false, { right: [513, 513] });
+    syntax.scrolled();
+    await until(() => colored(a, 513) === 1);
+    assert.deepEqual(attempts.at(-1), { block: 2, accepted: true });
+    assert.deepEqual([colored(b, 257), colored(c, 257)], [1, 1]);
+  } finally { syntax.active(false); }
+});
+
+test("the total byte budget retries when a different watched side can release old tokens", async () => {
+  const source = encode("let\n".repeat(640));
+  const blocked = Promise.withResolvers<boolean>();
+  const resume = Promise.withResolvers<void>();
+  const syntax = createDiffHighlight(async () => source, {
+    cacheBytes: 24_000,
+    async readSyntax(path, _text, onBlock, { fromBlock = 0, maxLine, theme }) {
+      const old = theme === "github/dark";
+      for (let block = fromBlock; block < Math.ceil(maxLine! / SYNTAX_BLOCK_LINES); block++) {
+        const count = block < 2 ? 210 : path === "a.ts" && !old ? 120 : 1;
+        const accepted = onBlock({ id: 1, block, ranges: blockTokens(block, count, old ? 16 : 32) }) !== false;
+        if (!old && path === "a.ts" && !accepted) {
+          blocked.resolve(accepted);
+          await resume.promise;
+        }
+        if (!accepted) return false;
+      }
+      return true;
+    },
+  });
+  const [a, b, c] = ["a.ts", "b.ts", "c.ts"].map(path => diffOf(null, blob(path), path));
+  const style = (diff: FileDiff) => syntax.rangesFor(diff)({ ...line, newLine: 513 }, "right", "let")[0]?.style;
+  syntax.theme("github/dark");
+  syntax.active(true);
+  try {
+    for (const diff of [a, b, c]) {
+      syntax.attach(diff, { diff, split: false, near: true });
+      syntax.need(diff, false, { right: [513, 576] });
+    }
+    const leaveDonorBlocks = syntax.need(b, false, { right: [1, 512] });
+    syntax.need(c, false, { right: [1, 512] });
+    await until(() => [a, b, c].every(diff => style(diff) === 16));
+    syntax.theme("tokyo/light");
+    assert.equal(await blocked.promise, false);
+    leaveDonorBlocks();
+    resume.resolve();
+    await until(() => [a, b, c].every(diff => style(diff) === 32));
+  } finally { resume.resolve(); syntax.active(false); }
+});
+
+test("a visible request preempts a now offscreen block in the same or another nearby file", async () => {
+  for (const separate of [false, true]) {
+    const calls: { path: string; block: number; signal: AbortSignal; finish: () => void }[] = [];
+    const syntax = createDiffHighlight(async () => encode("let\n".repeat(768)), {
+      readSyntax: (path, _text, _onBlock, { signal, fromBlock = 0 }) => new Promise(resolve => {
+        calls.push({ path, block: fromBlock, signal, finish: () => resolve(true) });
+      }),
+    });
+    const first = diffOf(null, blob("first"), "first.ts");
+    const next = separate ? diffOf(null, blob("next"), "next.ts") : first;
+    let jumped = false;
+    syntax.active(true);
+    try {
+      syntax.attach(first, { diff: first, split: false, near: true });
+      syntax.need(first, false, { right: [1, 64] }, () => !jumped);
+      if (separate) syntax.attach(next, { diff: next, split: false, near: true });
+      syntax.need(next, false, { right: [513, 576] }, () => jumped);
+      await until(() => calls.length === 1);
+      jumped = true;
+      syntax.scrolled();
+      await until(() => calls.length === 2);
+      assert.equal(calls[0].signal.aborted, true);
+      assert.equal(calls[1].path, next.file.path);
+      assert.equal(calls[1].block, 2);
+    } finally { syntax.active(false); calls.forEach(({ finish }) => finish()); }
+  }
+});
+
+test("oversized prefetch reservations are held through cancellation until the input is released", async () => {
+  const source = new Uint8Array(8 * 1024 * 1024).fill(32);
+  source[6] = 10;
+  const reads: string[] = [];
+  const first = Promise.withResolvers<boolean>();
+  const second = Promise.withResolvers<boolean>();
+  const jobs: AbortSignal[] = [];
+  const syntax = createDiffHighlight(async (sourceId) => {
+    assert.ok(sourceId.kind === "blob");
+    reads.push(sourceId.id);
+    return source;
+  }, {
+    readSyntax(path, _text, _accept, options) {
+      jobs.push(options.signal);
+      return path === "one.ts" ? first.promise : second.promise;
+    },
+  });
+  const one = diffOf(blob("old-one"), blob("new-one"), "one.ts");
+  const two = diffOf(blob("old-two"), blob("new-two"), "two.ts");
+  syntax.active(true);
+  try {
+    for (const diff of [one, two]) {
+      syntax.attach(diff, { diff, split: true, near: true });
+      syntax.need(diff, true, { right: [1, 1], left: [1, 1] });
+    }
+    await until(() => jobs.length === 1);
+    assert.deepEqual(reads, ["new-one", "old-one"], "no room for an unknown-sized prefetch");
+    syntax.attach(one);
+    await until(() => jobs[0].aborted && reads.length === 3);
+    assert.equal(reads[2], "new-two");
+    assert.equal(reads.includes("old-two"), false, "canceling a worker still using its text does not release the reservation");
+    first.resolve(false);
+    second.resolve(true);
+    await until(() => reads.includes("old-two"));
+  } finally { syntax.active(false); first.resolve(false); second.resolve(false); }
 });
 
 test("scrolling defers uncached blocks without clearing displayed colors", async () => {

@@ -5,60 +5,299 @@ import { test } from "node:test";
 import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import { contextLines, type Known } from "../src/lib/diffRows.ts";
+import { contextLines, pieces, rowsOf, splitFindLine, type Known, type Piece } from "../src/lib/diffRows.ts";
+import { countOccurrences } from "../src/lib/syntax.ts";
+import type { FindHits } from "../src/lib/Lazy.svelte";
 
 const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
 const effect = view.slice(view.indexOf("  // How long each file drawn is,"), view.indexOf("  /** Starts of the blocks"));
-const key = view.slice(view.indexOf("  const newContextSource"), view.indexOf("  /** What a file draws"));
+const key = view.slice(view.indexOf("  const newContextSource"), view.indexOf("  const contextReads"));
+const contextStart = view.indexOf("  $effect.pre(retainContexts)");
+const contextEffects = view.slice(contextStart, view.indexOf("</script>", contextStart));
+const fileContext = view.match(/\{@const fileContext = ([^}]+)\}/)![1];
+const fileCut = view.match(/\{@const cut = ([^}]+)\}/)![1];
+const filePieces = view.match(/\{@const filePieces = ([^}]+)\}/)![1];
+const copy = view.slice(view.indexOf("  function copyParts"), view.indexOf("  const codeRoots"));
+const blocks = view.slice(view.indexOf("  function blocks"), view.indexOf("  /** Old and new lines next to each other"));
+const findCode = view.slice(view.indexOf("  const partKey"), view.indexOf("  $effect(() => {\n    hits = found;"))
+  .replace("function hitReaderFor(diff: FileDiff) {", 'function hitReaderFor(diff: FileDiff) { record("reader", diff);')
+  .replace(/(function countFileHits\([^\n]+\{)/, '$1 record("scan", diff);');
+const digitsCode = view.slice(view.indexOf("  const maxNumbers"), view.indexOf("  $effect.pre(() => {\n    const key = viewKey"))
+  .replace(/(function digits\([^\n]+\{)/, '$1 record("digits", diff);');
+const drawnHunks = view.match(/  const drawnHunks = [^\n]+/)![0];
+const shownCut = view.match(/  const shownCut = [^\n]+/)![0];
 const source = `
-  let items = $state.raw([]);
+  let items = $state.raw(initial);
+  let visible = $state.raw(undefined);
   let whole = $state(false);
   let active = $state(true);
+  let visibleCut = $state.raw(null);
+  let find = $state(initialFind);
+  let split = $state(false);
+  const matchCase = true;
   const scope = { isActive: () => active };
   const viewKey = $derived(nav.repo);
   const ignoring = false;
-  const shown = $derived({ files: items });
-  ${key}
-  $effect.pre(retainContexts);
+  const shown = $derived({ files: visible ?? items, cut: visibleCut });
+  ${shownCut}
+  ${key.replace("function contextFor(diff: FileDiff): FileContext | null {", 'function contextFor(diff: FileDiff): FileContext | null { record("context", diff);')}
+  ${drawnHunks}
+  ${copy}
+  ${blocks}
+  ${findCode}
+  ${digitsCode}
+  const diff = $derived(shown.files[0]);
+  const isShut = $derived(diff ? isFolded(diff) : false);
+  const kind = $derived(diff ? special(diff) : null);
+  const cut = $derived(${fileCut});
+  const fileContext = $derived(diff ? (${fileContext}) : null);
+  const drawn = $derived(diff ? (${filePieces}) : []);
+  const numberWidth = $derived(diff ? digits(diff, fileContext) : 0);
   ${effect}
+  if (render === "before") renderEffect(() => [drawn, numberWidth]);
+  renderEffect(() => found);
+  ${contextEffects}
   return {
     set: (files) => items = files,
+    setVisible: (files) => visible = files,
+    setCut: (value) => visibleCut = value,
+    search: (value) => find = value,
+    sideBySide: () => split = true,
+    found: () => found,
+    hasReader: (file) => fileHits.has(file),
+    copyParts,
     totals: () => [...contexts.values()].map(({ total }) => total.value).filter((value) => value !== undefined),
-    context: (diff) => contextOf(openKey(diff)),
-    effectiveTotal: (diff) => contextTotal(contextOf(openKey(diff))),
+    drawn: () => drawn,
+    numberWidth: () => numberWidth,
+    context: (diff) => contexts.get(openKey(diff)),
+    contextCount: () => contexts.size,
+    hasKey: (file) => openKeys.has(file),
+    effectiveTotal: (diff) => contextTotal(contexts.get(openKey(diff))),
     active: (value) => active = value,
   };
 `;
-const compiled = compileModule(ts.transpile(`function start() { ${source} }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "totals.svelte.js", generate: "client" }).js.code
+const compiled = compileModule(ts.transpile(`function start(initial, render, initialFind) { ${source} }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "totals.svelte.js", generate: "client" }).js.code
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
 function diff(path: string, id = path, extra = {}) {
-  return { file: { path }, old: { kind: "blob", id }, hunks: [{}], ...extra };
+  return { file: { path, additions: 0, deletions: 0 }, old: { kind: "blob", id }, hunks: [{}], ...extra };
 }
-function fixture() {
+function fixture(render?: "before" | "after", initial: unknown[] = [], initialFind: string | null = null) {
   const calls: { sources: unknown[]; resolve: (counts: (number | null)[]) => void; reject: (reason: unknown) => void }[] = [];
+  const reads = { reader: [] as string[], context: [] as string[], scan: [] as string[], digits: [] as string[], pieces: [] as Piece["kind"][][] };
   const repo = runtime.state("first");
   const nav = { get repo() { return runtime.get(repo); }, set repo(value: string) { runtime.set(repo, value); } };
   let destroy!: () => void;
-  const start = Function("$", "api", "nav", "onDestroy", "isFolded", "special", "untrack", "reactiveSlot", `${compiled}; return start;`)(runtime,
+  const start = Function("$", "api", "nav", "onDestroy", "isFolded", "special", "untrack", "reactiveSlot", "pieces", "renderEffect", "BLOCK",
+    "rowsOf", "splitFindLine", "countOccurrences", "record", `${compiled}; return start;`)(runtime,
     { sourceTotals: (sources: unknown[]) => new Promise((resolve, reject) => calls.push({ sources, resolve, reject })) },
     nav, (callback: () => void) => { destroy = callback; }, (diff: any) => !!diff.folded, (diff: any) => !!diff.special,
     runtime.untrack, () => {
       const state = runtime.state<number | null | undefined>(undefined);
       return { get value() { return runtime.get(state); }, set value(next) { runtime.set(state, next); } };
-    });
+    }, (...args: Parameters<typeof pieces>) => {
+      const result = pieces(...args);
+      reads.pieces.push(result.map(({ kind }) => kind));
+      return result;
+    }, runtime.render_effect, 64, rowsOf, splitFindLine, countOccurrences,
+    (kind: "reader" | "context" | "scan" | "digits", file: ReturnType<typeof diff>) => reads[kind].push(file.file.path));
   let state!: {
     set: (files: unknown[]) => void;
+    setVisible: (files: unknown[]) => void;
+    setCut: (cut: { diff: unknown; lines: number[] } | null) => void;
+    search: (text: string | null) => void;
+    sideBySide: () => void;
+    found: () => FindHits;
+    hasReader: (file: unknown) => boolean;
+    copyParts: (file: unknown, cut: { lines: number[] } | null) => Map<string, { count: number }>;
     totals: () => (number | null)[];
+    drawn: () => Piece[];
+    numberWidth: () => number;
     context: (file: unknown) => { opened: { value?: { runs: Known; end: number } }; total: { value?: number | null } };
+    contextCount: () => number;
+    hasKey: (file: unknown) => boolean;
     effectiveTotal: (file: unknown) => number | null;
     active: (value: boolean) => void;
   };
-  const stop = runtime.effect_root(() => { state = start(); });
+  const stop = runtime.effect_root(() => {
+    state = start(initial, render, initialFind);
+    if (render === "after") runtime.render_effect(() => { state.drawn(); state.numberWidth(); });
+  });
   runtime.flush();
-  return { calls, nav, state, stop() { destroy(); stop(); } };
+  return { calls, reads, nav, state, stop() { destroy(); stop(); } };
 }
 async function settle() { await new Promise<void>((resolve) => setImmediate(resolve)); runtime.flush(); }
+
+test("the first render tracks a file's lazily created context", async (t) => {
+  const file = diff("file", "blob", { hunks: [{ lines: [{ oldLine: 3, newLine: 3 }] }] });
+  const f = fixture("after", [file]);
+  t.after(f.stop);
+  runtime.flush();
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["folded", "hunk"]);
+
+  f.calls[0].resolve([5]);
+  await settle();
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["folded", "hunk", "folded"]);
+
+  f.state.context(file).opened.value = { runs: [{ start: 1, lines: contextLines(1, 0, ["line"]) }], end: 5 };
+  runtime.flush();
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["shown", "folded", "hunk", "folded"]);
+});
+
+test("rendering before totals preparation still updates the gap and the revealed rows", async (t) => {
+  const file = diff("file", "blob", { hunks: [{ lines: [{ oldLine: 3, newLine: 3 }] }] });
+  const f = fixture("before", [file]);
+  t.after(f.stop);
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["folded", "hunk"]);
+
+  f.calls[0].resolve([5]);
+  await settle();
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["folded", "hunk", "folded"]);
+  f.state.context(file).opened.value = {
+    runs: [
+      { start: 1, lines: contextLines(1, 0, ["one", "two"]) },
+      { start: 4, lines: contextLines(4, 0, ["four", "five"]) },
+    ],
+    end: 5,
+  };
+  runtime.flush();
+  assert.deepEqual(f.state.drawn().map(({ kind }) => kind), ["shown", "hunk", "shown"]);
+});
+
+function findFile(path: string) {
+  const lines = contextLines(3, 0, [{ text: "alpha" }, { text: "after" }]);
+  return diff(path, path, {
+    hunks: [{ oldStart: 3, oldLines: 2, newStart: 3, newLines: 2, lines }],
+  });
+}
+
+test("Find subscribes before totals preparation and rescans only for revealed text", async (t) => {
+  const a = findFile("a"), b = findFile("b");
+  const f = fixture(undefined, [a, b], "a");
+  t.after(f.stop);
+  assert.deepEqual(f.state.found(), [{ key: "a:0:0", count: 3 }, { key: "b:0:0", count: 3 }]);
+  assert.deepEqual(f.reads.scan, ["a", "b"]);
+
+  f.calls[0].resolve([8, 8]);
+  await settle();
+  f.state.active(false);
+  runtime.flush();
+  f.state.active(true);
+  runtime.flush();
+  f.calls[1].resolve([8, 8]);
+  await settle();
+  assert.deepEqual(f.reads.scan, ["a", "b"], "length updates do not rescan either file");
+  assert.deepEqual(f.reads.pieces, [], "search closed context by iterating the hunks directly");
+
+  f.state.context(a).opened.value = {
+    runs: [{ start: 5, lines: contextLines(5, 0, [{ text: "atlas" }]) }],
+    end: 8,
+  };
+  runtime.flush();
+  assert.deepEqual(f.state.found(), [
+    { key: "a:0:0", count: 3 }, { key: "a:x5:0", count: 2 }, { key: "b:0:0", count: 3 },
+  ]);
+  assert.deepEqual(f.reads.scan, ["a", "b", "a"]);
+  assert.deepEqual(f.reads.pieces, [["hunk", "shown"]], "search skips allocation of folded pieces");
+});
+
+test("typing in Find reuses readers and context while paging with no cut reuses counts", (t) => {
+  const a = findFile("a"), b = findFile("b"), next = findFile("next");
+  const f = fixture(undefined, [a, b, next], "a");
+  t.after(f.stop);
+  f.state.setVisible([a, b]);
+  runtime.flush();
+  f.reads.reader.length = f.reads.context.length = f.reads.scan.length = 0;
+  f.state.search("al");
+  runtime.flush();
+  assert.deepEqual(f.reads.reader, []);
+  assert.deepEqual(f.reads.context, []);
+  assert.deepEqual(f.reads.scan, ["a", "b"]);
+
+  f.reads.scan.length = 0;
+  f.state.setVisible([a, b, next]);
+  runtime.flush();
+  assert.deepEqual(f.state.found().map(({ key }) => key), ["a:0:0", "b:0:0", "next:0:0"]);
+  assert.deepEqual(f.reads.scan, ["next"], "the same null cut keeps prior counts");
+});
+
+test("Find and Copy omit clipped hunk and context lines in Side by Side", (t) => {
+  const file = findFile("file");
+  const f = fixture(undefined, [file], "after");
+  t.after(f.stop);
+  f.state.sideBySide();
+  const opened = contextLines(5, 0, [{ text: "after" }]);
+  f.state.context(file).opened.value = { runs: [{ start: 5, lines: opened }], end: 8 };
+  runtime.flush();
+  assert.deepEqual(f.state.found(), [{ key: "file:0:0", count: 1 }, { key: "file:x5:0", count: 1 }]);
+
+  const cut = { diff: file, lines: [1] };
+  f.state.setCut(cut);
+  runtime.flush();
+  assert.deepEqual(f.state.found(), []);
+  assert.deepEqual([...f.state.copyParts(file, cut)].map(([key, { count }]) => [key, count]), [["file:0", 1]]);
+});
+
+test("Find creates readers only for expanded text diffs with hunks", (t) => {
+  const text = findFile("text");
+  const excluded = [
+    diff("folded", "folded", { folded: true }),
+    diff("special", "special", { special: true }),
+    diff("submodule", "submodule", { submodule: {} }),
+    diff("empty", "empty", { hunks: [] }),
+  ];
+  const f = fixture(undefined, [text, ...excluded], "a");
+  t.after(f.stop);
+  assert.equal(f.state.hasReader(text), true);
+  for (const file of excluded) assert.equal(f.state.hasReader(file), false, file.file.path);
+  assert.deepEqual(f.reads.reader, ["text"]);
+});
+
+test("background tabs do not prepare new files until activated", (t) => {
+  const f = fixture();
+  t.after(f.stop);
+  const file = diff("file");
+  f.state.active(false);
+  f.state.set([file]);
+  runtime.flush();
+  assert.equal(f.state.contextCount(), 0);
+  assert.equal(f.state.hasKey(file), false);
+  assert.equal(f.calls.length, 0);
+  f.state.active(true);
+  runtime.flush();
+  assert.equal(f.state.contextCount(), 1);
+  assert.deepEqual(f.calls[0].sources, [file.old]);
+});
+
+test("copying from a diff without opened context does not create slots or pieces", (t) => {
+  const f = fixture();
+  t.after(f.stop);
+  const file = findFile("file");
+  assert.deepEqual([...f.state.copyParts(file, null).keys()], ["file:0"]);
+  assert.equal(f.state.contextCount(), 0);
+  assert.deepEqual(f.reads.pieces, []);
+});
+
+test("folded, special and undrawn files do not acquire context slots or source keys", async () => {
+  const f = fixture();
+  try {
+    const text = diff("text");
+    const folded = diff("folded", "folded", { folded: true });
+    const binary = diff("image", "image", { special: true });
+    const pending = diff("pending");
+    f.state.setVisible([text, folded, binary]);
+    f.state.set([text, folded, binary, pending]);
+    runtime.flush();
+    assert.equal(f.state.contextCount(), 1);
+    assert.equal(f.state.hasKey(folded), false);
+    assert.equal(f.state.hasKey(binary), false);
+    assert.equal(f.state.hasKey(pending), false);
+    f.calls[0].resolve([40]);
+    await settle();
+    assert.deepEqual(f.state.totals(), [40]);
+    assert.equal(f.state.hasKey(pending), false);
+  } finally { f.stop(); }
+});
 
 test("totals use one IPC per batch, deduplicate sources and preserve per-file failures", async () => {
   const f = fixture();
@@ -137,27 +376,32 @@ test("totals are freed in the background and re-read for a fresh worktree diff",
 });
 
 test("switching tabs frees totals and keeps opened context for files still in the view", async () => {
-  const f = fixture();
+  const file = findFile("file");
+  const f = fixture("after", [file]);
   try {
-    const file = diff("file");
-    f.state.set([file]);
-    runtime.flush();
     const slots = f.state.context(file);
-    const opened = { runs: [{ start: 40, lines: contextLines(40, 0, [{ text: "revealed tail" }]) }], end: 100 };
+    const lineCount = 1_000;
+    const opened = { runs: [{ start: lineCount, lines: contextLines(lineCount, 0, [{ text: "revealed tail" }]) }], end: lineCount };
     slots.opened.value = opened;
-    f.calls[0].resolve([100]);
+    f.calls[0].resolve([lineCount]);
     await settle();
+    assert.equal(f.state.numberWidth(), 4);
+    const drawn = f.state.drawn();
+    const numberReads = f.reads.digits.length;
     f.state.active(false);
     runtime.flush();
     assert.equal(slots.total.value, undefined);
     assert.equal(slots.opened.value, opened);
-    assert.equal(f.state.effectiveTotal(file), 100, "opened rows and the remaining gap keep their positions");
+    assert.equal(f.state.effectiveTotal(file), lineCount, "opened rows and the remaining gap keep their positions");
     f.state.active(true);
     runtime.flush();
     assert.equal(f.calls.length, 2);
-    f.calls[1].resolve([100]);
+    f.calls[1].resolve([lineCount]);
     await settle();
-    assert.equal(slots.total.value, 100);
+    assert.equal(slots.total.value, lineCount);
+    assert.equal(f.state.drawn(), drawn, "opened pieces survive the totals refresh");
+    assert.equal(f.state.numberWidth(), 4);
+    assert.equal(f.reads.digits.length, numberReads, "line number width does not read the measured total");
     f.state.set([]);
     runtime.flush();
     assert.equal(slots.opened.value, undefined);

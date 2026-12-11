@@ -127,12 +127,12 @@ export const COMMANDS = {
   // commit messages.
   previousMessage: { category: "Changes", title: "Previous Commit Message", mac: ["Up"], other: ["Up"], scope: "changes" },
   nextMessage: { category: "Changes", title: "Next Commit Message", mac: ["Down"], other: ["Down"], scope: "changes" },
-  // The list of changed files, while it has the focus, as any list with checkboxes: ↑ and ↓ go
-  // through the files, Space ticks one, ⌘A ticks them all; Enter stages the open file (or the
-  // ticked ones) or takes it out, ⌥Space stages it and opens the next.
+  // In changed file lists, ↑ and ↓ move focus, Space opens the diff, and ⇧Space toggles the
+  // checkbox. Enter stages or unstages, and ⌥Space stages and opens the next file.
   nextFile: { category: "Changes", title: "Next File", mac: ["Down"], other: ["Down"], scope: "files" },
   previousFile: { category: "Changes", title: "Previous File", mac: ["Up"], other: ["Up"], scope: "files" },
-  tickFile: { category: "Changes", title: "Select or Unselect File", mac: ["Space"], other: ["Space"], scope: "files" },
+  openFileDiff: { category: "Changes", title: "Open File Diff", mac: ["Space"], other: ["Space"], scope: "files" },
+  tickFile: { category: "Changes", title: "Select or Unselect File", mac: ["Shift+Space"], other: ["Shift+Space"], scope: "files" },
   selectAllFiles: { category: "Changes", title: "Select All Files", mac: ["Mod+A"], other: ["Mod+A"], scope: "files" },
   stageFile: { category: "Changes", title: "Stage or Unstage File", mac: ["Enter"], other: ["Enter"], scope: "files" },
   stageAndNext: { category: "Changes", title: "Stage & Next File", mac: ["Alt+Space"], other: ["Alt+Space"], scope: "files" },
@@ -188,6 +188,14 @@ export function bindingsOf(id: ShortcutId, mine: Custom = custom(), onMac = mac)
   const own = Object.hasOwn(mine, id) ? mine[id] : undefined;
   if (Array.isArray(own)) return own.filter((c) => validCombo(c));
   const defaults = defaultsOf(id, onMac);
+  if (id === "openFileDiff" || id === "tickFile") {
+    // These defaults changed together. Keep any earlier assignment of either key.
+    return defaults.filter((combo) => !Object.entries(mine).some(([other, keys]) => {
+      if (other === id || !isCommand(other) || !Array.isArray(keys) || !meet(id, other) || fixed(other)) return false;
+      if (other.startsWith("custom:") && !userCommands().some((command) => other === `custom:${command.id}`)) return false;
+      return keys.some((key) => validCombo(key) && clash(key, combo, onMac));
+    }));
+  }
   // The new Commit… default must yield to keys assigned before it was added.
   return id === "commit" ? defaults.filter((combo) => !conflicts(id, combo, mine, onMac).length) : defaults;
 }

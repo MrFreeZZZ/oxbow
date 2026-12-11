@@ -89,6 +89,8 @@
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import FindField from "./lib/FindField.svelte";
+  import type BrowseScreen from "./lib/BrowseView.svelte";
+  import type { BrowseLocation } from "./lib/browseTree";
   import QuickOpen from "./lib/QuickOpen.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import ObjectPicker from "./lib/ObjectPicker.svelte";
@@ -330,6 +332,7 @@
 
   let searchField = $state<SearchField>();
   let findField = $state<FindField>();
+  let browseView = $state<BrowseScreen>();
   let stashesView = $state<StashesView>();
   /** The Conflicts screen is open in place of History. */
   let resolving = $state(false);
@@ -516,13 +519,13 @@
     });
   });
   /** What Browse Files shows: the commit, the branch or tag it was opened from, the file picked. */
-  let browsing = $state<{ rev: string; label: string | null; path: string | null; snapshot?: boolean } | null>(null);
+  let browsing = $state<BrowseLocation | null>(null);
   // Browse Files at This Commit, from a menu anywhere, opens the screen.
   $effect(() => {
     const ask = nav.browse;
     if (!ask) return;
     untrack(() => {
-      browsing = { rev: ask.rev, label: ask.label, path: ask.path, snapshot: ask.snapshot };
+      browsing = { rev: ask.rev, label: ask.label, path: ask.path, snapshot: ask.snapshot, origin: ask.origin };
       view = "browse";
       resolving = false;
     });
@@ -738,7 +741,7 @@
         openStack(p.branch);
         break;
       case "browse":
-        browsing = { rev: p.rev, label: p.label, path: p.path, snapshot: p.snapshot };
+        browsing = { rev: p.rev, label: p.label, path: p.path, snapshot: p.snapshot, origin: p.origin };
         view = "browse";
         break;
     }
@@ -890,7 +893,7 @@
   const checkouts = new SvelteSet<{ repo: RepoSummary }>();
   // Keep the clean status in the layout while refreshing so a wrapped header doesn't move the graph.
   const cleanWorktree = $derived(view === "history" && changesPhase !== "failed" && !!history && confirmedClean(history, reads));
-  const showCleanWorktree = $derived(changesPhase === "ready" || loader.checkingOutsideChanges ||
+  const showCleanWorktree = $derived(changesPhase === "ready" || loader.keepingWorktreeStatus ||
     [...checkouts].some((checkout) => checkout.repo === repo));
   const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
@@ -1167,7 +1170,17 @@
   }
 
   /** Branches, tags and the like named like History's search, offered beside its matches. */
-  const named = $derived(searching && history && search.parsed.mode !== "code" && search.parsed.mode !== "sha" ? namedLike(objectsOf(history), search.parsed.text) : null);
+  const searchObjectsEnabled = $derived.by(() => {
+    if (!searching) return false;
+    const { mode, text } = search.parsed;
+    return mode !== "code" && mode !== "sha" && text.trim().length >= 2;
+  });
+  const searchObjects = $derived(searchObjectsEnabled && history ? objectsOf(history, { rows: rowsById }) : null);
+  const named = $derived(searchObjects ? namedLike(searchObjects, search.parsed.text) : null);
+  $effect(() => {
+    // Keep observing when History unmounts the search bar so both cached values are cleared.
+    named;
+  });
 
   /** What was picked in Go to Branch…: shown in History, its window opened, or checked out. */
   async function actOn(item: ObjectItem, action: ObjectAction) {
@@ -1375,7 +1388,8 @@
     if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseCommitLabel(browseRow)));
     if (h.worktrees.length > 1) add("openWorktree", () => openObjects("worktrees"));
     if (h.submodules.length) add("openSubmodule", () => openObjects("submodules"));
-    add("find", () => findInHistory());
+    add("find", view === "browse" ? () => browseView?.focusFind() : () => findInHistory(),
+      view === "browse" ? "Find in File" : undefined);
     add("findCode", () => findInHistory("code"));
     if (h.stashes.length) add("findStashes", findInStashes, undefined, view === "stashes" ? "find" : undefined);
     add("sidebar", toggleSidebar, sideOut ? "Hide Sidebar" : "Show Sidebar");
@@ -1538,6 +1552,7 @@
       case "find":
         // In File History, ⌘F finds in the file.
         if (view === "file" && !showConflicts) findField?.focus();
+        else if (view === "browse" && !showConflicts) browseView?.focusFind();
         // In Stashes, it filters the stashes.
         else if (view === "stashes" && !showConflicts && history.stashes.length) stashesView?.focusFilter();
         else findInHistory();
@@ -1549,6 +1564,7 @@
       case "findPrevious": {
         const by = id === "findNext" ? 1 : -1;
         if (view === "file" && !showConflicts) nav.findStep(by);
+        else if (view === "browse" && !showConflicts) browseView?.stepFind(by);
         else if (view === "history" && !showConflicts) searchField?.step(by);
         else return false;
         return true;
@@ -1847,7 +1863,7 @@
     }
     // Read the latest remote context. Pull and Push also need a fresh working copy for their sheets.
     const opened = repo;
-    await (kind === "fetch" ? refreshQuietly() : loader.refreshForSync());
+    await (kind === "fetch" ? refreshQuietly() : loader.refreshForSync(kind === "pull"));
     if (queuedId !== undefined && !activity.queuedReady(queuedId)) return;
     if (!opened || repo !== opened || !remoteCtx) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
@@ -1890,9 +1906,12 @@
     if (repo !== opened || !remoteCtx) return;
     const request = kind === "pull" ? pullRequest(remoteCtx, setup) : pushRequest(remoteCtx, unpushedSubs);
     const opBefore = history?.operation ?? null;
-    await confirm.run(request);
+    let started = false;
+    await confirm.run(request, () => { started = true; });
+    if (repo !== opened || kind === "pull" && !started) return;
     // Even a failed pull or push may have fetched, so the counts are worth reloading either way.
-    await refresh();
+    await (kind === "pull" ? loader.refreshForSync(true) : refresh());
+    if (repo !== opened) return;
     checkRemoteTags();
     openConflicts(opBefore);
   }
@@ -2660,8 +2679,10 @@
       {:else if view === "browse" && browsing}
         {#key repo.path}
           <BrowseView.component
+            bind:this={browseView}
             rev={browsing.rev}
             snapshot={browsing.snapshot}
+            origin={browsing.origin}
             label={browsing.label}
             path={browsing.path}
             lookup={(id) => rowsById.get(id)}

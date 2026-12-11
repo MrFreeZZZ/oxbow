@@ -8,6 +8,7 @@
   import RepoTabStrip, { type ProjectTabActions } from "./lib/RepoTabStrip.svelte";
   import { api, apiForSession, settings, type RepoProject, type RepoSessionId } from "./lib/api";
   import { keepCommitMessage, keepMessagesForRestart } from "./lib/commitDrafts.svelte";
+  import { codeSyntaxWorker } from "./lib/codeSyntaxWorker";
   import { FIRST_HISTORY_PAGE } from "./lib/historyLoad.svelte";
   import type { RepoScope } from "./lib/repoScope";
   import { loadDetailsChrome } from "./lib/detailsChrome.svelte";
@@ -418,6 +419,7 @@
       window.onFocusChanged(({ payload }) => { if (payload) activeScreen()?.windowFocused(); }),
       listen("account-changed", () => { for (const { screen } of screens.values()) screen.accountChanged(); }),
       listen("repo-projects-changed", () => void refreshProjects().catch(report)),
+      listen<string>("code-theme-warmup", ({ payload }) => codeSyntaxWorker.warmupTheme(payload)),
       listen<string>("trust-changed", ({ payload }) => { for (const { screen } of screens.values()) screen.trustChanged(payload); }),
       window.listen<string>("open-file-error", ({ payload }) => { if (activeId === null) report(payload); }),
       listen<string>("worktree-removed", ({ payload }) => {

@@ -61,7 +61,12 @@ export class LfsState {
 
   /** The rule that sends `path` to LFS: the last one that matches, as in .gitattributes. */
   patternOf(path: string): string | null {
-    return [...this.patterns].reverse().find((p) => matches(p.pattern, path))?.pattern ?? null;
+    const patterns = this.patterns;
+    for (let i = patterns.length - 1; i >= 0; i--) {
+      const { pattern } = patterns[i];
+      if (matches(pattern, path)) return pattern;
+    }
+    return null;
   }
 }
 

@@ -2,9 +2,10 @@
 //! folder at a time; a file's text as it is there; and the file saved elsewhere as it is there.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gix::object::tree::EntryKind;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::commit::{is_binary, starts_binary};
 use crate::error::{Error, Result};
@@ -15,6 +16,32 @@ pub const MAX_TEXT: u64 = 8 * 1024 * 1024;
 
 /// What a Git LFS pointer file starts with.
 const LFS_POINTER: &[u8] = b"version https://git-lfs.github.com/spec/v1";
+const SEARCH_PAGE: usize = 200;
+const PREVIEW_LENGTH: usize = 160;
+const SEARCH_CACHE_BYTES: usize = MAX_TEXT as usize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseSearchCursor {
+    pub path: String,
+    pub line: usize,
+    /// Where the next line starts in the preview's UTF-8 text.
+    #[serde(default)]
+    pub byte_offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrowseSearchHit {
+    pub path: String,
+    pub line: usize,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct BrowseSearchPage {
+    pub hits: Vec<BrowseSearchHit>,
+    pub next: Option<BrowseSearchCursor>,
+}
 
 /// One entry of a folder in a commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,6 +134,139 @@ impl Repo {
         paths_of(&tree)
     }
 
+    /// Find a literal in the commit's text files and stored link targets, in path/line order.
+    pub fn search_text_at(
+        &self,
+        rev: &str,
+        query: &str,
+        match_case: bool,
+        after: Option<&BrowseSearchCursor>,
+        cancel: &AtomicBool,
+    ) -> Result<BrowseSearchPage> {
+        let check = || {
+            if cancel.load(Ordering::Relaxed) {
+                Err(Error::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
+        if query.trim().is_empty() || query.contains('\n') || query.len() > MAX_TEXT as usize {
+            return Ok(BrowseSearchPage::default());
+        }
+        let matcher = regex::RegexBuilder::new(&regex::escape(query))
+            .case_insensitive(!match_case)
+            .build()
+            .map_err(Error::git)?;
+        let mut repo = self.local();
+        // Keep enough room to reuse a blob shared by several paths, without retaining a scan's
+        // worth of decoded blobs.
+        repo.object_cache_size(SEARCH_CACHE_BYTES);
+        let tree = tree_of(&repo, rev)?;
+
+        struct Frame<'repo> {
+            tree: gix::Tree<'repo>,
+            next: usize,
+            prefix: usize,
+        }
+        // Git orders a directory as its name followed by '/'. Descending immediately gives
+        // bytewise path order with only the ancestor trees in memory.
+        let mut stack = vec![Frame {
+            tree,
+            next: 0,
+            prefix: 0,
+        }];
+        let mut path = Vec::new();
+        let mut page = BrowseSearchPage::default();
+        let mut last_offset = 0;
+        while let Some(frame) = stack.last_mut() {
+            check()?;
+            let mut entries = gix::objs::TreeRefIter::from_bytes(&frame.tree.data[frame.next..], frame.tree.id.kind());
+            let Some(entry) = entries.next() else {
+                stack.pop();
+                continue;
+            };
+            let entry = entry.map_err(Error::git)?;
+            frame.next = entries.offset_to_next_entry(&frame.tree.data);
+            if !entry.mode.is_tree() && !entry.mode.is_blob_or_symlink() {
+                continue;
+            }
+            path.truncate(frame.prefix);
+            path.extend_from_slice(entry.filename);
+            if entry.mode.is_tree() {
+                path.push(b'/');
+                if after.is_none_or(|cursor| {
+                    path.as_slice() >= cursor.path.as_bytes() || cursor.path.as_bytes().starts_with(&path)
+                }) {
+                    let tree = repo.find_tree(entry.oid.to_owned()).map_err(Error::git)?;
+                    stack.push(Frame {
+                        tree,
+                        next: 0,
+                        prefix: path.len(),
+                    });
+                }
+                continue;
+            }
+            if after.is_some_and(|cursor| path.as_slice() < cursor.path.as_bytes()) {
+                continue;
+            }
+            // Browse paths are UTF-8. A lossy path would not open the blob that matched.
+            let Ok(path) = std::str::from_utf8(&path) else {
+                continue;
+            };
+            let oid = entry.oid.to_owned();
+            if repo.find_header(oid).map_err(Error::git)?.size() > MAX_TEXT {
+                continue;
+            }
+            let blob = repo.find_blob(oid).map_err(Error::git)?;
+            if (is_binary(&blob.data) && !entry.mode.is_link()) || blob.data.starts_with(LFS_POINTER) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&blob.data);
+            let cursor = after.filter(|cursor| cursor.path == path);
+            let skip = cursor.map_or(0, |cursor| cursor.line);
+            let offset = cursor.and_then(|cursor| cursor.byte_offset).filter(|&offset| {
+                offset > 0
+                    && skip <= offset
+                    && text.is_char_boundary(offset)
+                    && (offset == text.len() || text.as_bytes()[offset - 1] == b'\n')
+            });
+            let mut byte_offset = offset.unwrap_or(0);
+            let base_line = offset.map_or(0, |_| skip);
+            for (index, line) in text[byte_offset..].split_inclusive('\n').enumerate() {
+                check()?;
+                let number = base_line + index + 1;
+                byte_offset += line.len();
+                if number <= skip {
+                    continue;
+                }
+                let line = line.strip_suffix('\n').unwrap_or(line);
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let Some(found) = matcher.find(line) else {
+                    continue;
+                };
+                if page.hits.len() == SEARCH_PAGE {
+                    check()?;
+                    let last = &page.hits[SEARCH_PAGE - 1];
+                    page.next = Some(BrowseSearchCursor {
+                        path: last.path.clone(),
+                        line: last.line,
+                        byte_offset: Some(last_offset),
+                    });
+                    return Ok(page);
+                }
+                page.hits.push(BrowseSearchHit {
+                    path: path.to_owned(),
+                    line: number,
+                    preview: search_preview(line, found.start(), found.end()),
+                });
+                last_offset = byte_offset;
+            }
+        }
+        check()?;
+        Ok(page)
+    }
+
     /// The file `path` as `rev` has it: its text when it is text and not too big to show.
     pub fn file_at(&self, rev: &str, path: &str) -> Result<FileAt> {
         let repo = self.local();
@@ -156,6 +316,30 @@ impl Repo {
         let data = repo.find_object(id).map_err(Error::git)?.detach().data;
         std::fs::write(to, data).map_err(|err| Error::Git(format!("Couldn’t write {}: {err}", to.display())))
     }
+}
+
+fn search_preview(line: &str, from: usize, to: usize) -> String {
+    if line.chars().take(PREVIEW_LENGTH + 1).count() <= PREVIEW_LENGTH {
+        return line.to_owned();
+    }
+    let matched = line[from..to].chars().take(PREVIEW_LENGTH - 2).count();
+    let context = (PREVIEW_LENGTH - 2 - matched).min(40);
+    let start = line[..from]
+        .char_indices()
+        .rev()
+        .take(context)
+        .last()
+        .map_or(from, |(at, _)| at);
+    let end = line[start..]
+        .char_indices()
+        .nth(PREVIEW_LENGTH - 2)
+        .map_or(line.len(), |(at, _)| start + at);
+    format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        &line[start..end],
+        if end < line.len() { "…" } else { "" }
+    )
 }
 
 /// The tree of `rev`: a commit, a branch, a tag or a tree.

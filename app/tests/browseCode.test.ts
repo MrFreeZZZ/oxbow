@@ -1,13 +1,53 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
-import { browseText } from "../src/lib/browseTree.ts";
-import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
+import { BrowseMatches, browseText, scanBrowseMatches } from "../src/lib/browseTree.ts";
+import { SYNTAX_BLOCK_LINES, saveSyntaxBoundary, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
 import { themeInk } from "../src/lib/syntaxPaint.ts";
 import diffSyntaxColors from "../src/lib/diffSyntaxColors.json" with { type: "json" };
+
+function findIn(text: string, query: string, matchCase: boolean) {
+  const scan = scanBrowseMatches(text, query, matchCase);
+  let step = scan.next();
+  while (!step.done) step = scan.next();
+  return new BrowseMatches(text, query, matchCase, step.value);
+}
+
+test("a full syntax boundary buffer keeps a middle insertion and removes the densest checkpoint", () => {
+  const blocks = Array.from({ length: 24 }, (_, i) => i * 10);
+  blocks.splice(12, 3, 120, 121, 122);
+  const boundary = (block: number) => ({ block, offset: block * 1024 });
+  const saved = blocks.map(boundary);
+  assert.equal(saveSyntaxBoundary(saved, 55, () => boundary(55)), true);
+  assert.deepEqual(saved, blocks.toSpliced(6, 0, 55).filter(block => block !== 121).map(boundary));
+});
+
+test("Browse Find uses literal Unicode matches and the document's UTF-16 offsets", () => {
+  const text = browseText("İ😀 K.[x]\r\n\r\nk.[x]\r\nKx");
+  const search = findIn(text, "k.[x]", false);
+  assert.equal(search.count, 2);
+  assert.deepEqual(search.at(0), { from: 4, to: 9 });
+  assert.equal(text.slice(search.at(1)!.from, search.at(1)!.to), "k.[x]");
+  assert.deepEqual([...search.between(5, 8)], [{ from: 5, to: 8 }]);
+  assert.equal(findIn(text, "k.[x]", true).count, 1);
+  assert.deepEqual(findIn(text, "k", false).at(0), { from: 4, to: 5 });
+  assert.equal(findIn(text, "", false).count, 0);
+});
+
+test("Browse Find can step through frequent matches near the preview limit", () => {
+  const length = 8 * 1024 * 1024 - 1;
+  const text = "a".repeat(length);
+  assert.equal(scanBrowseMatches(text, "A", false).next().done, false, "a dense scan yields to newer input");
+  const search = findIn(text, "A", false);
+  assert.equal(search.count, length);
+  assert.deepEqual(search.at(length - 1), { from: length - 1, to: length });
+  assert.deepEqual([...search.between(length - 2, length)], [
+    { from: length - 2, to: length - 1 }, { from: length - 1, to: length },
+  ]);
+});
 
 test("the shared Shiki worker keeps document context and replaces obsolete requests", { timeout: 5000 }, async (t) => {
   // The token assertions exercise grammar state, independently of time spent descheduled under load.
@@ -23,7 +63,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   const idleTasks = new Map<number, () => void>();
   const worker = {
     setTimeout(callback: () => void, delay: number) {
-      assert.equal(delay, 20_000);
+      assert.equal(delay, 120_000);
       idleTasks.set(++idleId, callback);
       return idleId;
     },
@@ -45,7 +85,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     },
   };
   const global = Object.assign(globalThis, { self: worker });
-  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number, inherit?: SyntaxCheckpoint, theme?: string, skipBrackets?: boolean, checkpoint?: SyntaxBlock["checkpoint"]) => {
+  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number, inherit?: SyntaxCheckpoint, theme?: string, skipBrackets?: boolean, checkpoint?: SyntaxBoundary) => {
     const received: SyntaxBlock[] = [];
     blocks.set(id, received);
     const complete = new Promise<void>((resolve) => done.set(id, resolve));
@@ -141,7 +181,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     const boundary = "/* 🐱 */" + "(".repeat(7) + "\n".repeat(SYNTAX_BLOCK_LINES) + ")";
     const bracketPrefix = start(45, "example.rs", boundary, SYNTAX_BLOCK_LINES, 0, 104, undefined, "atom-one/dark");
     await bracketPrefix.complete;
-    const bracketCheckpoint = bracketPrefix.received[0].checkpoint!;
+    const bracketCheckpoint = bracketPrefix.received[0].checkpoints![0];
     const bracketTail = start(52, "example.rs", boundary.slice(bracketCheckpoint.offset), SYNTAX_BLOCK_LINES + 1, 1, 104,
       undefined, "atom-one/dark", undefined, bracketCheckpoint);
     await bracketTail.complete;
@@ -191,7 +231,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     const beforeResume = turns;
     const resumed = start(10, "example.ts", document, SYNTAX_BLOCK_LINES + 1, 1, 100);
     await resumed.complete;
-    const checkpoint = prefix.received[0].checkpoint!;
+    const checkpoint = prefix.received[0].checkpoints![0];
     assert.deepEqual(checkpoint, { block: 1, offset: first.length + 1 });
     const tail = start(50, "example.ts", document.slice(checkpoint.offset), SYNTAX_BLOCK_LINES + 1, 1, 100,
       undefined, undefined, undefined, checkpoint);
@@ -210,6 +250,53 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     await outside.complete;
     assert.equal(outside.received.at(-1)?.ranges[2], syntaxRoles.indexOf("kw"));
     assert.ok(turns > beforeResume);
+    const long = "/*\n" + "words\n".repeat(8 * SYNTAX_BLOCK_LINES - 1) + "*/ const after = 1;\n";
+    const low = start(60, "deep.ts", long, undefined, 7, 105);
+    await low.complete;
+    assert.deepEqual(low.received.map(({ block }) => block), [7, 8], "prefix boundaries travel with painted blocks");
+    const boundaries = low.received[0].checkpoints!;
+    const middle = boundaries.find(({ block }) => block === 3);
+    const end = boundaries.find(({ block }) => block === 8);
+    assert.ok(middle && end, "the pass records boundaries even before the first painted block");
+    const up = start(61, "deep.ts", long.slice(middle.offset), 3 * SYNTAX_BLOCK_LINES + 1, 3, 105,
+      undefined, undefined, undefined, middle);
+    await up.complete;
+    assert.deepEqual(up.received.map(({ block }) => block), [3]);
+    assert.equal(up.received[0].ranges[2], comment);
+    const down = start(62, "deep.ts", long.slice(end.offset), undefined, 8, 105, undefined, undefined, undefined, end);
+    await down.complete;
+    assert.deepEqual(down.received.map(({ block }) => block), [8], "moving up leaves later checkpoints usable");
+    assert.deepEqual(down.received[0].ranges, low.received.at(-1)?.ranges);
+
+    const far = start(65, "deep.ts", "\n".repeat(100_000), undefined, 389, 106);
+    await far.complete;
+    assert.deepEqual(far.received.map(({ block }) => block), [389, 390]);
+    assert.equal(far.received[0].checkpoints?.length, 24);
+    assert.equal(far.received[0].checkpoints?.[0].block, 1);
+    assert.equal(far.received[0].checkpoints?.at(-1)?.block, 390);
+
+    const warmup = Promise.withResolvers<void>();
+    let ignored = false;
+    const warmupHook = registerHooks({
+      load(url, context, next) {
+        if (url.endsWith("/winter-is-coming-dark.json")) warmup.resolve();
+        if (url.endsWith("/noctis-dark.json")) ignored = true;
+        return next(url, context);
+      },
+    });
+    try {
+      const active = start(63, "deep.ts", long);
+      worker.onmessage({ data: { warmupTheme: "winter-is-coming/dark" } });
+      worker.onmessage({ data: { warmupTheme: "noctis/dark" } });
+      await active.complete;
+      assert.equal(active.received.length, 9);
+      await warmup.promise;
+      const warmed = start(64, "example.rs", rust, undefined, undefined, undefined, undefined, "winter-is-coming/dark");
+      await warmed.complete;
+      assert.ok(warmed.received[0]?.ranges.length);
+      assert.equal(ignored, false, "only one unused theme can be warmed");
+    } finally { warmupHook.deregister(); }
+
     const beforeIdle = turns;
     assert.equal(idleTasks.size, 1);
     idleTasks.get(idleId)!();
@@ -260,11 +347,13 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
     onmessage: ((event: { data: SyntaxMessage }) => void) | null = null;
     onerror: (() => void) | null = null;
     sent: SyntaxRequest[] = [];
+    warmed: string[] = [];
     ink?: readonly string[];
     stopped = false;
     constructor() { workers.push(this); }
     postMessage(data: SyntaxWorkerInput) {
       if ("ink" in data) this.ink = data.ink;
+      else if ("warmupTheme" in data) this.warmed.push(data.warmupTheme);
       else {
         assert.equal(this.ink, diffSyntaxColors);
         this.sent.push(data);
@@ -297,7 +386,7 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
   const initial = syntax.read("example.ts", text, () => {}, { signal: noSignal, resume: 42 });
   const first = firstWorker.sent.at(-1)!;
   const checkpoint = { block: 1, offset: 1024 };
-  firstWorker.onmessage!({ data: { id: first.id, block: 0, ranges: new Uint32Array(), checkpoint } });
+  firstWorker.onmessage!({ data: { id: first.id, block: 0, ranges: new Uint32Array(), checkpoints: [checkpoint] } });
   firstWorker.onmessage!({ data: { id: first.id, done: true } });
   assert.equal(await initial, true);
   const resumed = syntax.read("example.ts", text + "tail beyond the window", () => {}, {
@@ -317,6 +406,29 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
   assert.ok(generations[1] > generations[0]);
   firstWorker.onmessage!({ data: { id: full.id, done: true } });
   assert.equal(await resumed, true);
+
+  const many = syntax.read("example.ts", text, () => {}, { signal: noSignal, resume: 42 });
+  const manyId = firstWorker.sent.at(-1)!.id;
+  firstWorker.onmessage!({ data: { id: manyId, block: 8, ranges: new Uint32Array(),
+    checkpoints: Array.from({ length: 9 }, (_, i) => ({ block: i + 1, offset: (i + 1) * 100 })) } });
+  syntax.warmupTheme("nightowl/dark");
+  assert.deepEqual(firstWorker.warmed, ["nightowl/dark"]);
+  assert.equal(firstWorker.sent.at(-1)?.id, manyId);
+  firstWorker.onmessage!({ data: { id: manyId, done: true } });
+  assert.equal(await many, true);
+
+  for (const theme of ["github/dark", "ayu/dark", "tokyo/dark", "material/dark", "nightowl/dark", "atom-one/dark"]) {
+    const themed = syntax.read("example.ts", text, () => {}, { signal: noSignal, theme });
+    assert.equal(workers.length, 1);
+    firstWorker.onmessage!({ data: { id: firstWorker.sent.at(-1)!.id, done: true } });
+    assert.equal(await themed, true);
+  }
+  const up = syntax.read("example.ts", text, () => {}, { signal: noSignal, resume: 42, fromBlock: 3 });
+  const upRequest = firstWorker.sent.at(-1)!;
+  assert.ok("checkpoint" in upRequest);
+  assert.deepEqual(upRequest.checkpoint, { block: 3, offset: 300 });
+  firstWorker.onmessage!({ data: { id: upRequest.id, done: true } });
+  assert.equal(await up, true);
 
   firstWorker.sent.length = 0;
 
@@ -407,14 +519,23 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
   assert.equal(firstThemeWorker.stopped, false, "unknown themes don't load a theme into Shiki");
   firstThemeWorker.onmessage!({ data: { id: firstThemeWorker.sent.at(-1)!.id, done: true } });
   assert.equal(await overflow, true);
-  const fifth = themedRead("material/dark");
-  assert.equal(firstThemeWorker.stopped, true, "the fifth imported theme starts a fresh worker");
+  const missingTheme = themedRead("material/dark");
+  assert.equal(firstThemeWorker.stopped, false);
   const themeWorker = workers.at(-1)!;
   themeWorker.onmessage!({ data: { id: themeWorker.sent.at(-1)!.id, failed: true } });
-  assert.equal(await fifth, false);
+  assert.equal(await missingTheme, false);
   assert.equal(themeWorker.stopped, true, "a failed dynamic import must not poison the next job");
   const retried = themedRead("material/dark");
   const retryWorker = workers.at(-1)!;
   retryWorker.onmessage!({ data: { id: retryWorker.sent.at(-1)!.id, done: true } });
   assert.equal(await retried, true);
+  t.mock.timers.tick(179_999);
+  assert.equal(retryWorker.stopped, false);
+  t.mock.timers.tick(1);
+  assert.equal(retryWorker.stopped, true, "idle workers release the grammar and imported themes");
+  const afterIdle = read(noSignal);
+  const fresh = workers.at(-1)!;
+  assert.notEqual(fresh, retryWorker);
+  fresh.onmessage!({ data: { id: fresh.sent.at(-1)!.id, done: true } });
+  assert.equal(await afterIdle, true);
 });

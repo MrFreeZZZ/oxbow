@@ -1,6 +1,7 @@
 // The Settings window's sections for Oxbow's own settings, which save at once to settings.json
 // and reach the main window through prefs: General, Appearance, Diff & Text and External Tools.
 
+import { api } from "./api";
 import { backgroundIntensity, previewIntensity, saveIntensity } from "./backgroundIntensity.svelte";
 import { BRANCH_PALETTES, branchPaletteById } from "./branchPalettes";
 import { confirm, type Request } from "./confirm.svelte";
@@ -18,6 +19,12 @@ import { channelDescription, installedVersion, updateChannels } from "./updates"
 import { updates } from "./updates.svelte";
 
 const confirmOff = () => !prefs.get("oxbow.confirm.enabled");
+let themeWarmup: ReturnType<typeof setTimeout>;
+
+function warmCodeTheme(theme: string) {
+  clearTimeout(themeWarmup);
+  themeWarmup = setTimeout(() => { void api.warmCodeTheme(theme).catch(() => {}); }, 100);
+}
 
 function previewNotification() {
   confirm.say(
@@ -237,7 +244,10 @@ export const themeSection: Section = {
             control: {
               type: "menu",
               value: () => effectiveCodeTheme().name,
-              entries: () => codeThemeEntries(effectiveCodeTheme(), selectCodeTheme),
+              entries: () => codeThemeEntries(effectiveCodeTheme(), (theme) => {
+                clearTimeout(themeWarmup);
+                selectCodeTheme(theme);
+              }, warmCodeTheme),
               step: stepCodeTheme,
             },
           },

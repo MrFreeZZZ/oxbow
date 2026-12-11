@@ -2,13 +2,18 @@ import type { HistoryFileSelection } from "./backStack";
 
 export const HISTORY_FILE_ROW = 24;
 export type HistoryFileRow = { key: string };
+export type HistoryFilePosition = { key: string; index: number };
+export type HistoryFileLocation = { block: HTMLElement; index: number };
+type HistoryFileBlock = { rows(): readonly HistoryFileRow[]; top(): number };
 export type HistoryFilesViewport = {
   node: HTMLDivElement | undefined;
   top: number;
   height: number;
   layout: unknown;
+  rowHeight?: number;
+  scrollPadding?: number;
   scrollTo(top: number): void;
-  lists: Map<HTMLElement, () => readonly HistoryFileRow[]>;
+  lists: Map<HTMLElement, HistoryFileBlock>;
 };
 
 export function shouldCloseHistoryFiles(isSelected: boolean, isOpen: boolean, file: HistoryFileSelection | null): boolean {
@@ -18,24 +23,40 @@ export function shouldCloseHistoryFiles(isSelected: boolean, isOpen: boolean, fi
 
 export const historyFileKey = (group: string, value: string) => JSON.stringify([group, value]);
 
+export function historyFilePosition(node: HTMLElement): HistoryFilePosition | null {
+  const row = node.closest<HTMLElement>("[data-history-file-key]");
+  const key = row?.dataset.historyFileKey;
+  return key === undefined ? null : { key, index: Number(row?.dataset.historyFileIndex) };
+}
+
+export function historyFileIndex(rows: readonly HistoryFileRow[], position: HistoryFilePosition): number {
+  return rows[position.index]?.key === position.key ? position.index : rows.findIndex(({ key }) => key === position.key);
+}
+
 export function historyListTop(view: HistoryFilesViewport, node: HTMLElement): number {
   const scroller = view.node;
   return scroller ? node.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop : 0;
 }
 
 export function historyFileAt(view: HistoryFilesViewport, top: number): { key: string; top: number } | undefined {
-  for (const [node, rows] of view.lists) {
+  const height = view.rowHeight ?? HISTORY_FILE_ROW;
+  for (const [node, block] of view.lists) {
     const start = historyListTop(view, node);
-    const i = Math.floor((top - start) / HISTORY_FILE_ROW);
-    const row = rows()[i];
-    if (row) return { key: row.key, top: start + i * HISTORY_FILE_ROW };
+    const i = Math.floor((top - start) / height);
+    const row = block.rows()[i];
+    if (row) return { key: row.key, top: start + i * height };
   }
 }
 
-export function historyFileTop(view: HistoryFilesViewport, key: string): number | undefined {
-  for (const [node, rows] of view.lists) {
-    const i = rows().findIndex((row) => row.key === key);
-    if (i !== -1) return historyListTop(view, node) + i * HISTORY_FILE_ROW;
+export function historyFileTop(view: HistoryFilesViewport, key: string, location?: HistoryFileLocation): number | undefined {
+  const height = view.rowHeight ?? HISTORY_FILE_ROW;
+  const known = location && view.lists.get(location.block);
+  if (known && known.rows()[location.index]?.key === key) {
+    return known.top() + location.index * height;
+  }
+  for (const [node, block] of view.lists) {
+    const i = block.rows().findIndex((row) => row.key === key);
+    if (i !== -1) return historyListTop(view, node) + i * height;
   }
 }
 
@@ -50,15 +71,16 @@ export function registerHistoryFiles(node: HTMLElement, view: HistoryFilesViewpo
   return { update, destroy: () => { fileViews.delete(node); } };
 }
 
-export function revealHistoryFile(node: HTMLElement | undefined, key: string): void {
+export function revealHistoryFile(node: HTMLElement | undefined, key: string, location?: HistoryFileLocation): void {
   if (!node) return;
   const view = fileViews.get(node);
   if (!view?.node) return;
-  const top = historyFileTop(view, key);
+  const top = historyFileTop(view, key, location);
   if (top === undefined) return;
   // Leave the same room for the pinned title as the viewport's scroll padding.
-  const revealTop = top - HISTORY_FILE_ROW;
-  const scrollTop = view.node.scrollTop;
+  const revealTop = top - (view.scrollPadding ?? HISTORY_FILE_ROW);
+  const height = view.rowHeight ?? HISTORY_FILE_ROW;
+  const scrollTop = location ? view.top : view.node.scrollTop;
   if (revealTop < scrollTop) view.scrollTo(revealTop);
-  else if (top + HISTORY_FILE_ROW > scrollTop + view.height) view.scrollTo(top + HISTORY_FILE_ROW - view.height);
+  else if (top + height > scrollTop + view.height) view.scrollTo(top + height - view.height);
 }

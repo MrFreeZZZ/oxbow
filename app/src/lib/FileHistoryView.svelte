@@ -71,7 +71,7 @@
   let lineAsk = 0;
   /** The request of `nav.file` the file has been brought back to. */
   let brought = $state(-1);
-  let diffs = $state<FileDiff[]>([]);
+  let diffs = $state.raw<FileDiff[]>([]);
   let whole = $state(wholeByDefault());
   let list = $state<HTMLDivElement>();
   let main = $state<HTMLElement>();

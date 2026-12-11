@@ -74,12 +74,16 @@ function reloads() {
   const { state, queue } = reloads();
   state.gate = "paging";
   await queue.ask();
-  await queue.ask();
+  let finished = false;
+  const waiting = queue.ask(true).then(() => { finished = true; });
   assert.equal(state.runs.length, 0);
+  assert.equal(finished, false);
   state.gate = "on";
   queue.paged();
   assert.equal(state.runs.length, 1);
+  assert.equal(finished, false);
   state.runs[0].done();
+  await waiting;
   queue.paged();
   assert.equal(state.runs.length, 1);
 }
@@ -88,9 +92,21 @@ function reloads() {
 {
   const { state, queue } = reloads();
   state.gate = "paging";
-  await queue.ask();
-  queue.forgetAfterPage();
+  const waiting = queue.ask(true);
+  queue.forgetPending();
+  await waiting;
   state.gate = "on";
   queue.paged();
   assert.equal(state.runs.length, 0);
+}
+
+// Another repository can also open while a reload is waiting for one that's already running.
+{
+  const { state, queue } = reloads();
+  const first = queue.ask();
+  const old = queue.ask(true);
+  queue.forgetPending();
+  state.runs[0].done();
+  await Promise.all([first, old]);
+  assert.equal(state.runs.length, 1);
 }

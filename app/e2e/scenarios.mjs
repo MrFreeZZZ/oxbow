@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { exerciseRepositoryTabQueue } from "./repoTabQueue.mjs";
 import { exerciseRepositoryProjects } from "./repoProjects.mjs";
+import commitSearch from "./browse-commit-search.mjs";
 import cloneExisting from "./clone-existing.mjs";
 import { commitTemplateScenarios } from "./commitTemplate.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
@@ -70,10 +71,42 @@ const openChanged = (app, name, action = "Stage Hunk") =>
     await page.until(() => page.button(action), "its diff");
   }, { name, action });
 
+async function exerciseFileGroupFocus(page) {
+  await page.click("Changes");
+  const unstaged = await page.until(() => page.all('[data-drop="unstaged"] button.name', "f1.txt")[0], "the last unstaged file");
+  const stagedHeading = await page.until(() => page.all('[data-drop="staged"] button.gname')[0], "the Staged heading");
+  const staged = await page.until(() => page.all('[data-drop="staged"] button.name', "f2.txt")[0], "the first staged file");
+  const selection = () => [...document.querySelectorAll('[aria-label="Working copy"] [data-file-focus][aria-current="true"]')];
+  const selected = selection();
+  unstaged.focus();
+  for (const [key, expected] of [
+    ["ArrowDown", stagedHeading], ["ArrowDown", staged], ["ArrowUp", stagedHeading], ["ArrowUp", unstaged],
+  ]) {
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    await page.until(() => document.activeElement === expected, `focus on ${page.words(expected)}`);
+  }
+  const after = selection();
+  if (after.length !== selected.length || after.some((item, index) => item !== selected[index])) {
+    throw new Error("moving between groups changed the selected diff");
+  }
+}
+
 export const SCENARIOS = [
   cloneExisting,
+  commitSearch,
   ...commitTemplateScenarios,
   fileHistoryCompare,
+  {
+    name: "file focus crosses the boundary between working copy groups",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/file-group-focus`, 2);
+      write(dir, "src/f1.txt", "unstaged edit\n");
+      write(dir, "src/f2.txt", "staged edit\n");
+      git(dir, "add", "src/f2.txt");
+      const app = await ctx.start(dir);
+      await app.js(exerciseFileGroupFocus);
+    },
+  },
   ...[false, true].map((unstage) => ({
     name: `${unstage ? "unstaging" : "staging"} an insertion waits for the remaining hunk's new header`,
     async run(ctx) {
@@ -1485,11 +1518,26 @@ export const SCENARIOS = [
         target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 8 }));
         await page.click("Compare");
         (await page.until(() => page.all('.submenu [role="menuitem"]', "With Selected Commit")[0], "compare with the selected commit")).click();
-        (await page.until(() => page.all(".compare [data-compare-row]", "Configure retry limits")[0], "the individual commit")).click();
+        const changes = '.compare [data-comparison-files]:not(.standalone-files)';
+        const first = await page.until(() => document.querySelector(`${changes} button[title="src/router.ts"]`), "router.ts in File changes");
+        first.click();
+        const sha = await page.until(() => first.closest("[data-file-row]")?.querySelector("button.sha"), "router.ts SHA");
+        sha.focus();
+        sha.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowDown", key: "ArrowDown", bubbles: true, cancelable: true }));
+        await page.until(() => document.activeElement?.matches('button[title="src/settings.ts"]') &&
+          first.getAttribute("aria-current") === "true", "ArrowDown moves off the SHA and keeps the open file");
+        sha.focus();
+        for (const [key, code] of [[" ", "Space"], ["Enter", "Enter"]]) {
+          if (!sha.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true })))
+            throw new Error(`${code} should keep the SHA button's native action`);
+        }
+      });
+      await app.keys("Enter");
+      await app.js(async (page) => {
         const files = await page.until(() => {
           const list = document.querySelector(".compare .standalone-files[data-comparison-files]");
           return list?.querySelector('input[aria-label="Filter files"]') && list;
-        }, "standalone file filter");
+        }, "the SHA opens the individual commit with its standalone file filter");
         const diff = document.querySelector('.compare [aria-label="Diff"]');
         if (!diff || files.getBoundingClientRect().bottom > diff.getBoundingClientRect().top)
           throw new Error("The compact standalone list should sit above the diff");
@@ -1500,8 +1548,13 @@ export const SCENARIOS = [
         first.click();
         await page.until(() => first.getAttribute("aria-current") === "true" && document.activeElement === first, "first file selected and focused");
         first.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowDown", key: "ArrowDown", bubbles: true, cancelable: true }));
+        await page.until(() => document.activeElement?.matches('button[title="src/settings.ts"]') &&
+          first.getAttribute("aria-current") === "true" &&
+          diff.querySelector('[data-path="src/router.ts"]') && !diff.querySelector('[data-path="src/settings.ts"]'),
+        "keyboard focus moves to settings.ts while the diff stays on router.ts");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true }));
         await page.until(() => document.activeElement?.matches('button[title="src/settings.ts"][aria-current="true"]') &&
-          diff.querySelector('[data-path="src/settings.ts"]'), "keyboard focus and diff follow settings.ts");
+          diff.querySelector('[data-path="src/settings.ts"]'), "Space opens settings.ts without moving focus");
         await page.click("File list view");
         await page.click("View as Tree");
         await page.until(() => files.querySelector('[aria-label="File tree"]'), "standalone file tree");

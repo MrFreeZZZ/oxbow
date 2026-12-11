@@ -192,7 +192,7 @@ export function withRows(next: History, shown: History | null): History {
     !next.problems.some(({ part }) => part === "changes")) next = { ...next, changes: shown.changes };
   if (next.same) {
     const commits = shown.rows[0]?.worktree ? shown.rows.slice(1) : shown.rows;
-    return { ...next, rows: [...next.rows, ...commits], runs: shown.runs, leadIns: shown.leadIns };
+    return { ...next, rows: next.rows.length ? [...next.rows, ...commits] : commits, runs: shown.runs, leadIns: shown.leadIns };
   }
   if (!next.pieces.length) return next;
   const rows: HistoryRow[] = [];

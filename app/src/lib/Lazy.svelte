@@ -1,4 +1,6 @@
 <script lang="ts" module>
+  import { scrollerOf } from "./diffRows";
+
   // Rows of a long diff or blame are drawn only near the visible part of the list they scroll
   // in: farther away a block keeps its place with an empty box of its height. Blocks of 64 lines
   // keep the boxes few and the drawing cheap.
@@ -10,20 +12,13 @@
   const AHEAD = 1200;
 
   /** Each block's call for whether it is near the visible part. */
-  const watchers = new WeakMap<Element, (near: boolean) => void>();
+  const watchers = new WeakMap<Element, Map<number, (near: boolean) => void>>();
   const observers = new WeakMap<Element, Map<number, IntersectionObserver>>();
   const windowObservers = new Map<number, IntersectionObserver>();
   /** Height of a line in each scrolling list, for the boxes of blocks not drawn yet. */
   const lineHeights = new WeakMap<Element, number>();
 
-  /** The element `el` scrolls in, or null for the window. */
-  export function scrollerOf(el: Element): Element | null {
-    for (let up = el.parentElement; up; up = up.parentElement) {
-      const overflow = getComputedStyle(up).overflowY;
-      if (overflow === "auto" || overflow === "scroll") return up;
-    }
-    return null;
-  }
+  export { scrollerOf };
 
   function observerOf(root: Element | null, ahead: number): IntersectionObserver {
     const byMargin = root ? observers.get(root) ?? new Map<number, IntersectionObserver>() : windowObservers;
@@ -32,7 +27,7 @@
     if (!observer) {
       observer = new IntersectionObserver(
         (entries) => {
-          for (const entry of entries) watchers.get(entry.target)?.(entry.isIntersecting);
+          for (const entry of entries) watchers.get(entry.target)?.get(ahead)?.(entry.isIntersecting);
         },
         { root, rootMargin: `${ahead}px 0px` },
       );
@@ -53,11 +48,14 @@
 
   export function observeNear(el: Element, root: Element | null, onNear: (near: boolean) => void, ahead = AHEAD) {
     const observer = observerOf(root, ahead);
-    watchers.set(el, onNear);
+    const callbacks = watchers.get(el) ?? new Map();
+    callbacks.set(ahead, onNear);
+    watchers.set(el, callbacks);
     observer.observe(el);
     return () => {
       observer.unobserve(el);
-      watchers.delete(el);
+      callbacks.delete(ahead);
+      if (!callbacks.size) watchers.delete(el);
     };
   }
 
@@ -84,6 +82,8 @@
 
 <script lang="ts">
   import { tick, untrack, type Snippet } from "svelte";
+  import { registerChangeBlock } from "./diffRows";
+  import { compensateScrollHeight } from "./diffScroll";
 
   let {
     lines,
@@ -104,19 +104,20 @@
     name?: string;
     /** Rows of the block where a change starts, for Next Change to step to them drawn or not. */
     marks?: number[];
-    onDraw?: () => void | (() => void);
+    onDraw?: (node: HTMLElement) => void | (() => void);
     children: Snippet;
   } = $props();
 
   let box = $state<HTMLDivElement>();
-  let root: Element | null = null;
   let near = $state(false);
   let lineHeight = $state(18);
   /** Height the block had when last drawn. */
   let height = $state<number | null>(null);
   const live = $derived(near || force);
   $effect(() => {
-    if (live && onDraw) return untrack(onDraw);
+    const node = box;
+    const draw = onDraw;
+    if (live && node && draw) return untrack(() => draw(node));
   });
 
   // Lines about to go: their height keeps their place.
@@ -144,8 +145,11 @@
 
   $effect(() => {
     const el = box!;
-    root = scrollerOf(el);
+    const root = scrollerOf(el);
     if (root) {
+      $effect(() => {
+        if (marks.length) return registerChangeBlock(root, el, marks);
+      });
       if (!lineHeights.has(root)) {
         const line = parseFloat(getComputedStyle(el).lineHeight);
         lineHeights.set(root, Number.isFinite(line) && line > 0 ? line : 18);
@@ -173,7 +177,9 @@
       // the list scrolls by as much, so the code on screen stays where it is.
       tick().then(() => {
         const grew = el.offsetHeight - before;
-        if (grew && root && !(root instanceof HTMLElement && root.dataset.scrollingToTop === "1") && el.getBoundingClientRect().top < root.getBoundingClientRect().top) root.scrollTop += grew;
+        if (grew && root && !(root instanceof HTMLElement && root.dataset.scrollingToTop === "1") && el.getBoundingClientRect().top < root.getBoundingClientRect().top) {
+          compensateScrollHeight(root, grew);
+        }
       });
     });
     return () => {
@@ -185,7 +191,7 @@
   const estimate = $derived(lines * lineHeight);
 </script>
 
-<div bind:this={box} class="lazy" data-block={name} data-marks={marks.length ? marks.join(",") : undefined} style:height={live ? undefined : `${height ?? estimate}px`}>
+<div bind:this={box} class="lazy" data-block={name} data-change-block={marks.length ? "" : undefined} style:height={live ? undefined : `${height ?? estimate}px`}>
   {#if live}{@render children()}{/if}
 </div>
 

@@ -44,17 +44,24 @@ export type ObjectItem = {
 export type ObjectAction = { id: "show" | "open" | "checkout" | "stashes" | "details"; label: string };
 
 /** The commit in a few words: its short SHA, and its subject when History has it. */
-function aboutOf(id: string | null, rows: Map<string, HistoryRow>): string {
+function aboutOf(id: string | null, rowOf: (id: string) => HistoryRow | undefined): string {
   if (!id) return "";
-  const row = rows.get(id);
+  const row = rowOf(id);
   return row ? `${shortId(id)} ${row.summary}` : shortId(id);
 }
 
 /** Every object of every type, in the order the picker lists them. `tilde` writes a folder the
  *  way people read it. */
-export function objectsOf(history: History, tilde: (path: string) => string = (path) => path, now = Date.now() / 1000): Record<ObjectKind, ObjectItem[]> {
-  const rows = new Map(history.rows.filter((r) => !r.worktree).map((r) => [r.id, r]));
-  const time = (id: string) => rows.get(id)?.time ?? 0;
+export function objectsOf(history: History, {
+  tilde = (path) => path,
+  now = Date.now() / 1000,
+  rows = new Map(history.rows.filter((r) => !r.worktree).map((r) => [r.id, r])),
+}: { tilde?: (path: string) => string; now?: number; rows?: ReadonlyMap<string, HistoryRow> } = {}): Record<ObjectKind, ObjectItem[]> {
+  const rowOf = (id: string) => {
+    const row = rows.get(id);
+    return row?.worktree ? undefined : row;
+  };
+  const time = (id: string) => rowOf(id)?.time ?? 0;
   const head = history.head;
   const elsewhere = (branch: string) => history.worktrees.find((t) => !t.current && t.branch === branch) ?? null;
 
@@ -65,7 +72,6 @@ export function objectsOf(history: History, tilde: (path: string) => string = (p
 
   const branches: ObjectItem[] = [
     ...locals
-      .slice()
       .sort((a, b) => (b.name === head.branch ? 1 : 0) - (a.name === head.branch ? 1 : 0) || byTime(a, b))
       .map((ref): ObjectItem => {
         const notes: Note[] = [];
@@ -79,25 +85,26 @@ export function objectsOf(history: History, tilde: (path: string) => string = (p
           if (t.behind) notes.push({ text: `↓${t.behind}` });
         } else if (history.remotes.length) notes.push({ text: "not pushed", tone: "dim" });
         const upstream = t && !t.gone ? ` → ${t.remote}/${t.branch}` : "";
-        return { key: `branch:${ref.name}`, kind: "branches", name: ref.name, path: `refs/heads/${ref.name}${upstream}`, about: aboutOf(ref.target, rows), commit: ref.target, branch: ref.name, notes, ref };
+        return { key: `branch:${ref.name}`, kind: "branches", name: ref.name, path: `refs/heads/${ref.name}${upstream}`, about: aboutOf(ref.target, rowOf), commit: ref.target, branch: ref.name, notes, ref };
       }),
     ...history.refs
       .filter((r) => r.kind === "remote" && !tracked.has(r.name))
       .sort(byTime)
       .map((ref): ObjectItem => {
         const short = ref.name.slice((ref.remote ?? "").length + 1);
-        return { key: `remote:${ref.name}`, kind: "branches", name: ref.name, path: `refs/remotes/${ref.name}`, about: aboutOf(ref.target, rows), commit: ref.target, branch: short, notes: [{ text: `only on ${ref.remote}`, tone: "dim" }], ref };
+        return { key: `remote:${ref.name}`, kind: "branches", name: ref.name, path: `refs/remotes/${ref.name}`, about: aboutOf(ref.target, rowOf), commit: ref.target, branch: short, notes: [{ text: `only on ${ref.remote}`, tone: "dim" }], ref };
       }),
   ];
 
+  const localTags = new Set(history.defaultRemote ? history.localTags : []);
   const tags = history.refs
     .filter((r) => r.kind === "tag")
     .sort((a, b) => time(b.target) - time(a.target) || b.name.localeCompare(a.name))
     .map((ref): ObjectItem => {
       const notes: Note[] = [];
       if (ref.target === head.commit) notes.push({ text: "at HEAD", tone: "accent" });
-      if (history.defaultRemote && history.localTags.includes(ref.name)) notes.push({ text: "not pushed", tone: "dim" });
-      return { key: `tag:${ref.name}`, kind: "tags", name: ref.name, path: `refs/tags/${ref.name}`, about: aboutOf(ref.target, rows), commit: ref.target, branch: null, notes, ref };
+      if (localTags.has(ref.name)) notes.push({ text: "not pushed", tone: "dim" });
+      return { key: `tag:${ref.name}`, kind: "tags", name: ref.name, path: `refs/tags/${ref.name}`, about: aboutOf(ref.target, rowOf), commit: ref.target, branch: null, notes, ref };
     });
 
   const stashes = history.stashes.map(

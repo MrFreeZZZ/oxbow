@@ -1,7 +1,7 @@
 import { createShikiPrimitiveAsync } from "@shikijs/primitive";
 import { EncodedTokenMetadata, INITIAL } from "@shikijs/primitive/textmate";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
-import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
+import { saveSyntaxBoundary, SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxResumeKey, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
 import { defaultBracketInk, isImportedSyntaxTheme, syntaxThemeKey, unexpectedBracketInk, type DiffSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const grammars = {
@@ -76,17 +76,12 @@ const bracketLanguages = new Set(["c", "cpp", "csharp", "css", "go", "java", "ja
 let unexpectedBracket = -1;
 const otherToken = 0;
 
-async function colorsFor(themeKey: string | undefined) {
-  const cached = themeColors.get(themeKey);
-  if (cached) return cached;
+async function importedTheme(themeKey: string) {
+  const file = themeKey.replace("/", "-");
+  return (await import(`./diffSyntaxThemes/${file}.json`, { with: { type: "json" } })).default as DiffSyntaxTheme;
+}
 
-  const shiki = await highlighter;
-  const roles = await roleCodes;
-  let imported: DiffSyntaxTheme | undefined;
-  if (isImportedSyntaxTheme(themeKey)) {
-    const file = themeKey.replace("/", "-");
-    imported = (await import(`./diffSyntaxThemes/${file}.json`, { with: { type: "json" } })).default;
-  }
+function prepareColors(shiki: Awaited<typeof highlighter>, roles: Int16Array, themeKey?: string, imported?: DiffSyntaxTheme) {
   const name = imported ? themeKey! : theme;
   if (imported) shiki.loadThemeSync({ name, fg: imported.fg, bg: imported.bg, settings: imported.settings });
   const styles = imported ? Int16Array.from(shiki.setTheme(name).colorMap, (color) => inkCodes.get(color) ?? -1) : roles;
@@ -102,6 +97,15 @@ async function colorsFor(themeKey: string | undefined) {
   const resolved = { name, styles, plain: imported ? inkCodes.get(imported.fg) : undefined, bracketColors };
   themeColors.set(themeKey, resolved);
   return resolved;
+}
+
+async function colorsFor(themeKey: string | undefined) {
+  const cached = themeColors.get(themeKey);
+  if (cached) return cached;
+  const shiki = await highlighter;
+  const roles = await roleCodes;
+  const imported = isImportedSyntaxTheme(themeKey) ? await importedTheme(themeKey) : undefined;
+  return prepareColors(shiki, roles, themeKey, imported);
 }
 
 function append(ranges: number[], from: number, to: number, code: number) {
@@ -135,8 +139,8 @@ function appendBrackets(ranges: number[], text: string, baseOffset: number, from
   if (emit) append(ranges, start, to, code);
 }
 
-type Position = { block: number; line: number; offset: number; state: typeof INITIAL; brackets: number[] | undefined; theme?: string; skipBrackets?: boolean };
-const positions = new Map<number, Position[]>();
+type Position = { block: number; line: number; offset: number; state: typeof INITIAL; brackets: Uint8Array | undefined };
+const positions = new Map<string, Position[]>();
 const loaded = new Map<Language, ReturnType<Awaited<typeof highlighter>["getLanguage"]>>();
 const turns = typeof self.MessageChannel === "function" ? new self.MessageChannel() : undefined;
 let idle: number | undefined;
@@ -150,17 +154,35 @@ function yieldTurn() {
 }
 
 function releasePositionsLater() {
-  idle = self.setTimeout?.(() => positions.clear(), 20_000);
+  idle = self.setTimeout?.(() => positions.clear(), 120_000);
 }
 
 let latest = 0;
 let pending: SyntaxJob | undefined;
+let speculativeTheme: string | undefined;
+let finishWarmup: (() => void) | undefined;
 let running = false;
 self.onmessage = ({ data }: MessageEvent<SyntaxWorkerInput>) => {
   if ("ink" in data) {
     // Both sides use the same style IDs without bundling the palette in the worker.
     data.ink.forEach((color, index) => inkCodes.set(color, (index + 1) * themedSyntaxStyle));
     unexpectedBracket = inkCodes.get(unexpectedBracketInk) ?? -1;
+    return;
+  }
+  if ("warmupTheme" in data) {
+    const key = data.warmupTheme;
+    if (!isImportedSyntaxTheme(key) || speculativeTheme || themeColors.has(key)) return;
+    // At most one unselected theme may stay in Shiki's registry until the worker is reaped.
+    speculativeTheme = key;
+    void Promise.all([highlighter, roleCodes, importedTheme(key)]).then(([shiki, roles, imported]) => {
+      if (speculativeTheme !== key || themeColors.has(key)) return;
+      finishWarmup = () => {
+        finishWarmup = undefined;
+        try { prepareColors(shiki, roles, key, imported); }
+        catch { speculativeTheme = undefined; }
+      };
+      if (!running) finishWarmup();
+    }, () => { if (speculativeTheme === key) speculativeTheme = undefined; });
     return;
   }
   self.clearTimeout?.(idle);
@@ -185,6 +207,10 @@ async function drain() {
       try {
         const themeKey = syntaxThemeKey(job.theme);
         const prepared = await colorsFor(themeKey);
+        if (speculativeTheme === themeKey) {
+          speculativeTheme = undefined;
+          finishWarmup = undefined;
+        }
         if (job.id !== latest) continue;
         if (!await highlight(job, language, themeKey, prepared)) {
           if (job.id === latest) self.postMessage({ id: job.id, restart: true } satisfies SyntaxMessage);
@@ -199,11 +225,12 @@ async function drain() {
     if (job.id === latest) self.postMessage({ id: job.id, done: true } satisfies SyntaxMessage);
   }
   running = false;
+  finishWarmup?.();
   releasePositionsLater();
 }
 
 async function highlight(
-  { id, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets, checkpoint }: SyntaxJob, language: Language,
+  { id, path, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets, checkpoint }: SyntaxJob, language: Language,
   themeKey: string | undefined, { name, styles, plain, bracketColors }: ThemeColors,
 ) {
   const shiki = await highlighter;
@@ -220,10 +247,11 @@ async function highlight(
     loaded.set(language, grammar);
   }
 
-  let saved = resume === undefined ? [] : (positions.get(resume)
-    ?? (inherit ? positions.get(inherit.id)?.filter((entry) => entry.block <= inherit.through) : undefined)
+  const key = resume === undefined ? undefined : syntaxResumeKey(resume, path, themeKey, skipBrackets);
+  const saved = key === undefined ? [] : (positions.get(key)
+    ?? (inherit ? positions.get(syntaxResumeKey(inherit.id, path, themeKey, skipBrackets))
+      ?.filter((entry) => entry.block <= inherit.through) : undefined)
     ?? []);
-  if (saved.length && (saved[0].theme !== themeKey || saved[0].skipBrackets !== skipBrackets)) saved = [];
   let position: Position | undefined;
   for (const boundary of saved) {
     if (boundary.block > fromBlock || boundary.line > maxLine) break;
@@ -232,18 +260,19 @@ async function highlight(
   if (checkpoint && !position) return false;
   const baseOffset = checkpoint?.offset ?? 0;
   const endOffset = baseOffset + text.length;
-  if (resume !== undefined) {
-    positions.delete(resume);
-    positions.set(resume, saved);
+  if (key !== undefined) {
+    positions.delete(key);
+    positions.set(key, saved);
     if (positions.size > 16) positions.delete(positions.keys().next().value!);
   }
   let state = position?.state ?? INITIAL;
   let brackets = !skipBrackets && bracketColors.length && bracketLanguages.has(language)
-    ? (position ? position.brackets?.slice() : [])
+    ? (position ? position.brackets && Array.from(position.brackets) : [])
     : undefined;
   let offset = position?.offset ?? 0;
   let line = position?.line ?? 0;
   let reported = performance.now();
+  let checkpointsChanged = saved.length > 0;
   for (let block = position?.block ?? 0; offset < endOffset && line < maxLine && id === latest; block++) {
     const ranges: number[] = [];
     const emit = block >= fromBlock;
@@ -285,20 +314,19 @@ async function highlight(
         slice = performance.now();
       }
     }
-    // Keep recent boundaries across the viewport, including the start of most edits there.
-    if (resume !== undefined && line % SYNTAX_BLOCK_LINES === 0) {
-      const boundary = { block: block + 1, line, offset, state, brackets: brackets?.slice(), theme: themeKey, skipBrackets };
-      if (!saved.some((entry) => entry.block === boundary.block)) {
-        const ahead = saved.findIndex((entry) => entry.block > boundary.block);
-        if (ahead !== -1) saved.splice(ahead);
-        saved.push(boundary);
-        if (saved.length > 8) saved.shift();
-      }
+    if (key !== undefined && line % SYNTAX_BLOCK_LINES === 0 && state.depth <= 256) {
+      // Avoid retaining arbitrarily deep TextMate stacks. Bracket kinds fit in one byte each.
+      if (saveSyntaxBoundary(saved, block + 1, () => ({
+        block: block + 1, line, offset, state, brackets: brackets && Uint8Array.from(brackets),
+      }))) checkpointsChanged = true;
     }
     const now = performance.now();
-    if (block >= fromBlock || now - reported >= 40) {
+    if (emit || now - reported >= 40) {
       const result: SyntaxBlock = { id, block, ranges: new Uint32Array(ranges) };
-      if (resume !== undefined && line % SYNTAX_BLOCK_LINES === 0) result.checkpoint = { block: block + 1, offset };
+      if (checkpointsChanged) {
+        result.checkpoints = saved.map(({ block, offset }) => ({ block, offset }));
+        checkpointsChanged = false;
+      }
       self.postMessage(result, { transfer: [result.ranges.buffer] });
       reported = now;
     }

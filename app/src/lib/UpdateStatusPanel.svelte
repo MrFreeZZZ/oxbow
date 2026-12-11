@@ -9,7 +9,16 @@
   {#if updates.notice.message}<p>{updates.notice.message}</p>{/if}
   {#if updates.status?.state === "downloading"}
     {@const progress = downloadProgress(updates.status.received, updates.status.total)}
-    <div class="track" role="progressbar" aria-label="Update download" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress.percent ?? undefined} aria-valuetext={progress.label}>
+    <!-- Indeterminate progress requires an absent value attribute. Svelte's value binding would set it to zero. -->
+    <progress class="sr-only" aria-label="Update download" max="100" aria-valuetext={progress.label}
+      {@attach (node) => {
+        const value = progress.percent === null ? null : String(progress.percent);
+        if (node.getAttribute("value") === value) return;
+        if (value === null) node.removeAttribute("value");
+        else node.setAttribute("value", value);
+      }}></progress>
+    <!-- Preserve the themed fill and its reduced-motion behavior across WebViews. -->
+    <div class="track" aria-hidden="true">
       <span class="fill" class:busy={progress.percent === null} style:width="{progress.percent ?? 30}%"></span>
     </div>
   {/if}
@@ -50,6 +59,7 @@
   summary { width: fit-content; color: var(--accent-text); font-size: var(--text-small); }
   .notes { margin-top: var(--space-3); padding: var(--space-3); border-radius: var(--radius-m); background: var(--win); max-height: 260px; overflow: auto; }
   .actions { margin-top: var(--space-2); display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .track { height: 4px; border-radius: var(--radius-pill); background: var(--field); overflow: hidden; }
   .fill { display: block; height: 4px; border-radius: var(--radius-pill); background: var(--theme-progress, var(--accent)); transition: width 0.25s; }
   .fill.busy { animation: slide 1.2s ease-in-out infinite alternate; }

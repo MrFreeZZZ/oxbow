@@ -159,7 +159,7 @@
   const headName = $derived(history.head.branch ?? "HEAD");
   const compareItem = (kind: "local" | "remote" | "tag", name: string): MenuEntry => ({ kind: "item", label: `Compare with ${headName}`, icon: menuIcons.compare, run: () => onCompare(compareHead(history.head.branch), compareRef(kind, name)) });
   /** Browse Files at the commit a branch or tag points to, named by it. */
-  const browseItem = (ref: RefInfo): MenuEntry => ({ kind: "item", label: "Browse Files", icon: menuIcons.folder, run: () => nav.openBrowse(ref.target, ref.name) });
+  const browseItem = (ref: RefInfo): MenuEntry => ({ kind: "item", label: "Browse Files", icon: menuIcons.folder, run: () => nav.openBrowse(ref.target, ref.name, null, { origin: "ref" }) });
 
   /** The open right-click menu and the ref it belongs to. */
   let menu = $state<{ x: number; y: number; label: string; ref: string; entries: MenuEntry[]; belowAnchor?: boolean } | null>(null);

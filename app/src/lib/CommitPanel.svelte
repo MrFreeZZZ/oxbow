@@ -9,7 +9,9 @@
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import type { CommitDetail, DiffPage, FileChange, FileDiff, HistoryRow } from "./types";
   import { fullDate, initials, relativeTime, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
-  import { fileTabs, keyFocus, tabStepper } from "./tabs";
+  import { fileTabs, tabStepper } from "./tabs";
+  import { activateFile, focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
+  import { fileListViewport } from "./fileListViewport.svelte";
   import DiffView from "./DiffView.svelte";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import DiffTools from "./DiffTools.svelte";
@@ -32,7 +34,6 @@
   import HistoryIcon from "./HistoryIcon.svelte";
   import HistoryFileRows from "./HistoryFileRows.svelte";
   import { HISTORY_FILE_ROW, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
-  import { pressed } from "./shortcuts";
 
   const scope = useRepoScope();
   const { api, confirm, nav } = scope;
@@ -100,11 +101,9 @@
 
   /** Lines of diff a page of the Summary brings, about what the diff shows at first. */
   const PAGE_LINES = 4000;
-  /** Rows of the Summary's file list drawn at first, and more on each request. */
-  const LIST_STEP = 300;
 
-  let detail = $state<CommitDetail | null>(null);
-  let diffs = $state<FileDiff[]>([]);
+  let detail = $state.raw<CommitDetail | null>(null);
+  let diffs = $state.raw<FileDiff[]>([]);
   let summary = $state.raw<DiffPage | null>(null);
   let summaryKey = "";
   let shownTab = $state<string | null>(null);
@@ -112,10 +111,8 @@
   /** Summary's first page of diffs for a commit, whose files the counted list then skips. */
   let firstPage: { id: string; files: Promise<FileChange[]> } | null = null;
   /** The files of that first page, with their counts. */
-  let firstFiles = $state<Map<string, FileChange>>(new Map());
+  let firstFiles = $state.raw<Map<string, FileChange>>(new Map());
   let loadingMore = $state(false);
-  /** Rows of the Summary's file list drawn: a commit of thousands of files draws the rest on request. */
-  let listed = $state(LIST_STEP);
   let tab = $state<string | null>(null); // null = All Changes, otherwise a file path
   let whole = $state(wholeByDefault());
   // Diff & Text's default view applies again when it changes.
@@ -125,6 +122,7 @@
   let error = $state<string | null>(null);
   let scroller = $state<HTMLDivElement>();
   let filesBox = $state<HTMLDivElement>();
+  const standalone = fileListViewport();
 
   $effect(() => {
     if (!inHistory) return;
@@ -134,11 +132,20 @@
 
   $effect(() => { if (showDetails) onFileSelection?.(id, tab === null ? null : { path: tab }); });
 
-  // Stepped to with the keys, the open file may be scrolled out of its list.
+  // The standalone list may mount after a file was restored.
   $effect(() => {
-    tab;
+    const path = tab;
+    const list = filesBox;
     detail;
-    if (!inHistory) requestAnimationFrame(() => filesBox?.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView({ block: "nearest" }));
+    if (inHistory || !list) return;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement as HTMLElement | null;
+      const key = path === null ? "" : historyFileKey("commit", path);
+      if (active && list.contains(active) && active.dataset.fileFocus !== undefined && active.dataset.fileFocus !== key) return;
+      if (path === null) standalone.view.scrollTo(0);
+      else revealHistoryFile(list, key);
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   // Effects follow the id, not the row object, so reloading the history keeps the panel as it is.
@@ -292,7 +299,7 @@
       firstFiles = new Map();
       detail = null;
       error = null;
-      listed = LIST_STEP;
+      standalone.view.scrollTo(0);
       closedFolders.clear();
       loadDetail(current);
     });
@@ -339,13 +346,7 @@
 
   function openTab(path: string | null) {
     onActivate?.();
-    if (path !== null) {
-      if (inHistory) revealHistoryFile(filesBox, historyFileKey("commit", path));
-      else {
-        const index = listView.tree ? treeRows.findIndex((entry) => entry.kind === "file" && entry.file.path === path) : paths.indexOf(path);
-        if (index >= listed) listed = index + 1;
-      }
-    }
+    if (path !== null) revealHistoryFile(filesBox, historyFileKey("commit", path));
     tab = path;
   }
 
@@ -356,25 +357,19 @@
     openTab(path);
   }
 
-  /** ↑ ↓ open the file over or under the focused row, as in Changes. */
-  function onFilesKey(event: KeyboardEvent, from = tab) {
-    if (from !== null && openMenuWithKey(event)) return;
-    const by = pressed("nextFile", event) ? 1 : pressed("previousFile", event) ? -1 : 0;
-    if (!by) return;
-    event.preventDefault();
-    stepFile(by, false, from);
+  function onFileKey(event: KeyboardEvent, path: string | null) {
+    if (path !== null && openMenuWithKey(event)) return;
+    activateFile(event, () => openTab(path));
   }
 
-  function stepFile(by: 1 | -1, wrap: boolean, from = tab): boolean {
-    const focusedRow = document.activeElement?.closest(".diff-list-row");
-    if (!fileTabs(paths, from, openTab)(by, wrap)) return false;
-    if (focusedRow && filesBox?.contains(focusedRow)) {
-      requestAnimationFrame(() => {
-        const open = filesBox?.querySelector<HTMLElement>('.list [aria-current="true"]');
-        if (open) keyFocus(open);
-      });
-    }
-    return true;
+  function stepFile(by: 1 | -1, wrap: boolean): boolean {
+    const focused = document.activeElement;
+    return fileTabs(paths, tab, (path) => {
+      openTab(path);
+      if (focused instanceof HTMLElement && focused.closest(".diff-list-row") && filesBox?.contains(focused)) {
+        focusFileRow(filesBox, path === null ? "" : historyFileKey("commit", path), focused);
+      }
+    })(by, wrap);
   }
 
   let menu = $state.raw<({ x: number; y: number; alignRight?: boolean; buttonPath?: string | null } & FileMenu) | null>(null);
@@ -425,8 +420,7 @@
   const closedFolders = new SvelteSet<string>();
   const treeRows = $derived(listView.tree ? fileTree(shownFiles, "commit", closedFolders) : []);
   const paths = $derived(listView.tree ? treeRows.flatMap((entry) => entry.kind === "file" ? [entry.file.path] : []) : shownFiles.map((file) => file.path));
-  const fileRowCount = $derived(listView.tree ? treeRows.length : shownFiles.length);
-  const historyRows = $derived(inHistory ? shownFiles.map((file) => ({ key: historyFileKey("commit", file.path), file })) : []);
+  const historyRows = $derived(listView.tree ? [] : shownFiles.map((file) => ({ key: historyFileKey("commit", file.path), file })));
 
   function toggleFolder(key: string) {
     if (!closedFolders.delete(key)) closedFolders.add(key);
@@ -569,7 +563,7 @@
         {/if}
         <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
       </div>
-      <div class="scroll" bind:this={scroller} use:diffScroll={color}>
+      <div class="scroll diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
         {#if error}
           <p class="error" role="alert">{error}</p>
         {/if}
@@ -624,10 +618,12 @@
 {/snippet}
 
 {#snippet filesPane(view?: HistoryFilesViewport)}
-    <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={view} bind:this={filesBox}
+    {@const viewport = view ?? standalone.view}
+    <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
+    <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={viewport} bind:this={filesBox}
       data-comparison-files={view ? undefined : ""} aria-label="Changed files"
       style:--history-file-row-height={view ? undefined : `${HISTORY_FILE_ROW}px`}
-      data-steps use:tabStepper={stepFile}>
+      data-steps use:tabStepper={stepFile} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
       {#if showFileFilter}
         <div class="tools">
           <div class="filter"><FileFilter bind:value={filter} {color} /></div>
@@ -635,7 +631,7 @@
         </div>
       {/if}
 
-      <div class="list"
+      <div class="list" use:standalone.attach={!view}
         style:--file-deletion-width={fileDeletionWidth(files, totals?.del)} style:--selection-fill={tint(color, "head")}
         style:--selection-border={`color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`}>
         {#if !detail && error && view}<p class="error" role="alert">{error}</p>{/if}
@@ -647,10 +643,11 @@
         {#if detail && !detail.shallowEnd}
           {#if !view && detail.files.length}
             <button
-              class="diff-list-row diff-list-group"
+              class="diff-list-row diff-list-group diff-list-row-control"
+              data-file-focus=""
               aria-current={tab === null ? "true" : undefined}
               onclick={(e) => rowClick(e, null)}
-              onkeydown={(event) => onFilesKey(event, null)}
+              onkeydown={(event) => onFileKey(event, null)}
               title="Show the changes of every file"
             >
               <span class="gtitle" style:color={plate(color)}>All Changes</span>
@@ -662,7 +659,7 @@
           {#snippet fileRow(file: FileChange)}
             {@const open = showDetails && tab === file.path}
             {@const badge = changeBadge[file.status]}
-            <button class="file diff-list-row diff-list-file" aria-current={open ? "true" : undefined} onclick={(e) => rowClick(e, file.path)} onkeydown={(event) => onFilesKey(event, file.path)} oncontextmenu={(e) => openFileMenu(e, file)} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
+            <button class="file diff-list-row diff-list-file diff-list-row-control" data-file-focus={historyFileKey("commit", file.path)} aria-current={open ? "true" : undefined} onclick={(e) => rowClick(e, file.path)} onkeydown={(event) => onFileKey(event, file.path)} oncontextmenu={(e) => openFileMenu(e, file)} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
               <HistoryIcon path={file.path} />
               <span class="diff-list-badge {badge.tone}" title={badge.title}>{badge.text}</span>
               <PathName path={file.path} nameFirst folders={!listView.tree} />
@@ -677,16 +674,11 @@
             </button>
           {/snippet}
           {#if listView.tree}
-            <FileTree rows={treeRows} {view} limit={listed} row={fileRow} onToggle={toggleFolder} onOpen={(file) => openTab(file.path)} />
-          {:else if view}
-            <HistoryFileRows rows={historyRows} {view}>
+            <FileTree rows={treeRows} view={viewport} row={fileRow} onToggle={toggleFolder} />
+          {:else}
+            <HistoryFileRows rows={historyRows} view={viewport}>
               {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}
             </HistoryFileRows>
-          {:else}
-            {#each shownFiles.slice(0, listed) as file (file.path)}{@render fileRow(file)}{/each}
-          {/if}
-          {#if !view && fileRowCount > listed}
-            <button class="file more diff-list-row diff-list-file" onclick={() => (listed += LIST_STEP)} onkeydown={onFilesKey}>Show {Math.min(fileRowCount - listed, LIST_STEP).toLocaleString()} more {listView.tree ? "rows" : fileRowCount - listed === 1 ? "file" : "files"}</button>
           {/if}
           {#if needle && !shownFiles.length}<p class="empty">No files match the filter.</p>{/if}
           {#if !detail.files.length}<p class="empty">No changed files.</p>{/if}
@@ -980,12 +972,6 @@
   }
   .folder:hover {
     background: var(--field);
-  }
-  .file.more {
-    justify-content: center;
-    padding: 0;
-    color: var(--text2);
-    font-size: var(--text-small);
   }
   .empty {
     margin: 0;

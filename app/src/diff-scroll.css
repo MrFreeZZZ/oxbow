@@ -11,6 +11,10 @@
 .diff-scroll {
   padding-left: var(--diff-rail-inset);
 }
+.diff-paint-contained {
+  /* Bound WebKit's backing stores to the viewport of a large diff. */
+  contain: paint;
+}
 /* The transparent border makes the shared thin thumb easier to drag. */
 .thin-scroll::-webkit-scrollbar {
   width: 12px;
@@ -64,7 +68,7 @@
   align-items: center;
   justify-content: flex-start;
   width: 100%;
-  height: 12px;
+  height: var(--diff-rail-mark-height);
   padding: 0 0 0 6px;
   border: 0;
   background: transparent;
@@ -93,6 +97,7 @@
 }
 .diff-preview {
   position: fixed;
+  z-index: 10;
   width: min(380px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow-y: auto;

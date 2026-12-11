@@ -17,16 +17,19 @@ const turn = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const source = fs.readFileSync(new URL("../src/lib/changesReads.svelte.ts", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "").replace(/export /g, "");
 const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
-const paging = view.slice(view.indexOf("  // Files still to load while"), view.indexOf("  /** Lines one click"));
+const paging = view.slice(view.indexOf("  /** Lines shown past"), view.indexOf("  /** Lines one click"))
+  .replace(/^  const statusOf = .*\n/m, "");
 const js = ts.transpile(`${source}
-  function pagingView(state) {
-    let extra = $state(0);
+  function pagingView(state, { mode = "smart", allFolded } = {}) {
     const pending = $derived(state.pending);
-    const shown = { hidden: 0, cut: null, left: 1 };
-    const PORTION = 1;
+    const items = $derived(state.diffs.map(diff => ({ hunks: [], ...diff })));
+    const prefs = { get: () => mode };
+    const foldable = true, lineBudget = 4000, CUT_SLACK = 500;
+    const isFolded = diff => allFolded ?? (mode === "collapsed" || !!diff.folded);
+    const special = () => null;
     const onMore = () => state.loadMore();
     ${paging}
-    return moreFiles;
+    return Object.assign(moreFiles, { shown: () => shown });
   }
 `, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
 const compiled = compileModule(js, { filename: "changesReads.svelte.js", generate: "client" }).js.code
@@ -105,7 +108,7 @@ test("the selected file can show its new diff while changelists are still loadin
   const diffs = [{ file: { path }, hunks: [] }];
   pages[0].reply.resolve({ diffs, next: null, files: 1 });
   await turn();
-  assert.deepEqual(state.diffs, diffs);
+  assert.equal(state.diffs, diffs);
   assert.equal(state.diffReady, false);
 
   reads[0].resolve(lists("new"));
@@ -316,6 +319,73 @@ for (const fails of [false, true]) {
   assert.deepEqual(s.state.tree, fresh);
   assert.equal(s.listed, 2);
 }
+
+for (const options of [{ mode: "collapsed" }, { allFolded: true }]) test(`folded working-copy pages require Show More in ${options.mode ?? "Collapse All"}`, async () => {
+  const { state, pagingView, reads, pages } = setup();
+  const tracked = ["a", "b", "c"].map(path => ({ path }));
+  const loaded = state.load({ ...tree(""), unstaged: tracked }, 1);
+  reads[0].resolve(null);
+  await loaded;
+  let clickMore!: () => void;
+  const stop = runtime.effect_root(() => { clickMore = pagingView(state, options); });
+  try {
+    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+    pages[0].reply.resolve({ diffs: [{ file: { path: "a" } }], files: 3, next: 1 });
+    await turn();
+    runtime.flush();
+    assert.deepEqual(pages.map(page => page.from), [0]);
+    clickMore();
+    pages[1].reply.resolve({ diffs: [{ file: { path: "b" } }], files: 3, next: 2 });
+    await turn();
+    runtime.flush();
+    assert.deepEqual(pages.map(page => page.from), [0, 1]);
+  } finally { stop(); }
+});
+
+test("the first Show More reveals the incoming page when the first one spent the rendering budget", async () => {
+  const { state, pagingView, reads, pages } = setup();
+  const tracked = ["a", "b"].map(path => ({ path }));
+  const loaded = state.load({ ...tree(""), unstaged: tracked }, 1);
+  reads[0].resolve(null);
+  await loaded;
+  let clickMore!: (() => void) & { shown(): { files: { file: { path: string } }[]; hidden: number; left: number } };
+  const stop = runtime.effect_root(() => { clickMore = pagingView(state); });
+  try {
+    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+    pages[0].reply.resolve({ diffs: [{ file: { path: "a" }, hunks: [{ lines: { length: 4120 } }] }], files: 2, next: 1 });
+    await turn();
+    runtime.flush();
+    assert.equal(clickMore.shown().left, -120);
+    assert.equal(clickMore.shown().hidden, 0);
+    assert.deepEqual(pages.map(page => page.from), [0]);
+    clickMore();
+    assert.deepEqual(pages.map(page => page.from), [0, 1]);
+    pages[1].reply.resolve({ diffs: [{ file: { path: "b" } }], files: 2, next: null });
+    await turn();
+    runtime.flush();
+    assert.deepEqual(clickMore.shown().files.map(({ file }) => file.path), ["a", "b"]);
+  } finally { stop(); }
+});
+
+test("Smart paging reads past a leading folded file but caps a run of folded headers", async () => {
+  const { state, pagingView, reads, pages } = setup();
+  const tracked = Array.from({ length: 12 }, (_, i) => ({ path: `f-${i}` }));
+  const loaded = state.load({ ...tree(""), unstaged: tracked }, 1);
+  reads[0].resolve(null);
+  await loaded;
+  const stop = runtime.effect_root(() => { pagingView(state); });
+  try {
+    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+    pages[0].reply.resolve({ diffs: [{ file: tracked[0], folded: true }], files: 12, next: 1 });
+    await turn();
+    runtime.flush();
+    assert.deepEqual(pages.map(page => page.from), [0, 1]);
+    pages[1].reply.resolve({ diffs: tracked.slice(1, 10).map(file => ({ file, folded: true })), files: 12, next: 10 });
+    await turn();
+    runtime.flush();
+    assert.deepEqual(pages.map(page => page.from), [0, 1]);
+  } finally { stop(); }
+});
 
 for (const staleFails of [false, true]) {
   test(`Changes retries from zero and ignores a stale page ${staleFails ? "failure" : "success"}`, async () => {

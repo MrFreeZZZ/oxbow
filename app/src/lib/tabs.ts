@@ -46,8 +46,8 @@ export function fileTabs(paths: string[], tab: string | null, open: (path: strin
 
 /** Focus moved by a key shows its ring, also after a click put the focus where it came from
  *  (the browser then counts the move as a mouse one). */
-export function keyFocus(el: HTMLElement) {
-  el.focus({ focusVisible: true } as FocusOptions);
+export function keyFocus(el: HTMLElement, preventScroll = false) {
+  el.focus({ focusVisible: true, preventScroll } as FocusOptions);
   el.classList.add("key-focus");
   el.addEventListener("blur", () => el.classList.remove("key-focus"), { once: true });
 }

@@ -36,7 +36,7 @@
     comparing?: boolean;
   } = $props();
 
-  let diffs = $state<FileDiff[]>([]);
+  let diffs = $state.raw<FileDiff[]>([]);
   let error = $state<string | null>(null);
   let whole = $state(wholeByDefault());
   let menu = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);

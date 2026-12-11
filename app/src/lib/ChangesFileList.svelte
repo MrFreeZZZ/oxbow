@@ -15,7 +15,6 @@
     tree?: {
       rows: FileTreeRow<FileChange>[];
       onToggle: (key: string) => void;
-      onOpen: (file: FileChange) => void;
       onSelect?: (folder: FileTreeFolder<FileChange>) => void;
       onMenu?: (event: MouseEvent, folder: FileTreeFolder<FileChange>) => void;
       controls?: Snippet<[FileTreeFolder<FileChange>]>;

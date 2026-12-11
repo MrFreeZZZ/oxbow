@@ -2,6 +2,7 @@
 // picked on it, so a step back returns to where you were rather than to the commit graph.
 
 import { compareLabel } from "./compareRefs.ts";
+import { browseTitle, type BrowseLocation } from "./browseTree.ts";
 import type { FileMode } from "./nav.svelte";
 import type { Shown } from "./changesView";
 import type { SeriesQuery } from "./series";
@@ -29,7 +30,7 @@ export type Place =
   | { view: "reviews" }
   | { view: "stack"; branch: string | null }
   /** Browse Files at This Commit: the commit, the branch or tag it was opened from, the file shown. */
-  | { view: "browse"; rev: string; label: string | null; path: string | null; snapshot?: boolean };
+  | ({ view: "browse" } & BrowseLocation);
 
 export type Trail = { places: Place[]; at: number };
 
@@ -53,7 +54,7 @@ export function placeKey(p: Place): string {
     case "stack":
       return `stack\0${p.branch ?? ""}`;
     case "browse":
-      return `browse\0${p.rev}`;
+      return `browse\0${p.rev}\0${p.snapshot ? "snapshot" : (p.origin ?? "commit")}\0${browseTitle(p)}`;
     default:
       return p.view;
   }
@@ -256,7 +257,7 @@ export function nameOfPlace(p: Place, pullOf: (branch: string, forge: ForgeKind)
     case "stack":
       return "Edit Stack";
     case "browse":
-      return p.label ? `Files of ${p.label}` : `Files at ${p.rev.slice(0, 7)}`;
+      return browseTitle(p);
   }
 }
 

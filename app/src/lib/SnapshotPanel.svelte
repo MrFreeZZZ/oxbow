@@ -132,7 +132,7 @@
           {/if}
         </button>
         <span class="grow"></span>
-        <button class="button small" onclick={() => nav.openBrowse((after ? entry.after : entry.before).worktree, "Saved files", null, true)}>Browse Saved Files</button>
+        <button class="button small" onclick={() => nav.openBrowse((after ? entry.after : entry.before).worktree, "Saved files", null, { snapshot: true })}>Browse Saved Files</button>
         <button class="button small primary" disabled={!!cannotRestore(entry, after)} title={cannotRestore(entry, after) ?? undefined} onclick={goBack}>{after ? "Restore to Here…" : "Undo…"}</button>
       </div>
     {/if}

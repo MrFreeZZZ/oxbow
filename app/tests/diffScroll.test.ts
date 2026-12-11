@@ -1,16 +1,44 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import {
   DIFF_TOP_THRESHOLD,
   cancelDiffEndAnchor,
+  compensateScrollHeight,
   diffEndAnchor,
+  diffScroll,
   diffTopBehavior,
   diffTopPlacement,
   dismissPreviewOnEscape,
   isFileHeaderStuck,
+  placeDiffOverlay,
   shouldShowDiffTop,
+  watchScrollPosition,
 } from "../src/lib/diffScroll.ts";
+
+test("Lazy height adjustments update the scroll listener without reporting a navigation", () => {
+  const root = Object.assign(new EventTarget(), { scrollTop: 100 });
+  let changes = 0;
+  const stop = watchScrollPosition(root as unknown as Element, () => { changes++; });
+  const adjust = (height: number) => compensateScrollHeight(root as unknown as Element, height);
+  const scroll = () => root.dispatchEvent(new Event("scroll"));
+  adjust(120);
+  adjust(-20);
+  scroll();
+  assert.equal(changes, 0);
+  assert.equal(root.scrollTop, 200);
+  root.scrollTop += 30;
+  adjust(10);
+  scroll();
+  assert.equal(changes, 1, "an earlier user scroll in the same frame is still reported");
+  adjust(40);
+  root.scrollTop -= 90;
+  scroll();
+  assert.equal(changes, 2, "a later user scroll in the same frame is still reported");
+  scroll();
+  assert.equal(changes, 2);
+  stop();
+});
 
 function escapeAt(target: { tagName: string; isContentEditable?: boolean }) {
   const event = new Event("keydown", { bubbles: true, cancelable: true });
@@ -134,6 +162,322 @@ test("isFileHeaderStuck tracks when an expanded file header is pinned inside its
   assert.equal(isFileHeaderStuck(520, 100, 500, 37), false);
   assert.equal(isFileHeaderStuck(120, 100, 500, 0), false);
   assert.equal(isFileHeaderStuck(105, 100, 135, 35), false);
+});
+
+class ScrollNode extends EventTarget {
+  parentElement: ScrollNode | null = null;
+  children: ScrollNode[] = [];
+  classes = new Set<string>();
+  classList = {
+    add: (...names: string[]) => names.forEach(name => this.classes.add(name)),
+    remove: (...names: string[]) => names.forEach(name => this.classes.delete(name)),
+    toggle: (name: string, value: boolean) => value ? this.classes.add(name) : this.classes.delete(name),
+    contains: (name: string) => this.classes.has(name),
+  };
+  dataset: Record<string, string> = {};
+  style = { setProperty() {}, removeProperty() {} };
+  attributes = new Map<string, string>();
+  ownerDocument!: Document;
+  box = { top: 0, height: 0 };
+  boxReads = 0;
+  queries = 0;
+  moves = 0;
+  ariaWrites = 0;
+  scrollTop = 0;
+  scrollHeight = 500;
+  clientHeight = 100;
+  get offsetTop(): number { throw new Error("Rail button position should be calculated"); }
+  get offsetHeight(): number { throw new Error("Rail height should be calculated"); }
+  get parentNode() { return this.parentElement; }
+  get firstChild() { return this.children[0] ?? null; }
+  get nextElementSibling() {
+    const siblings = this.parentElement?.children;
+    return siblings?.[siblings.indexOf(this) + 1] ?? null;
+  }
+  readonly tag: string;
+  constructor(tag = "") { super(); this.tag = tag; }
+  set className(value: string) { this.classes = new Set(value.split(" ")); }
+  get className() { return [...this.classes].join(" "); }
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, value);
+    if (name === "aria-label") this.ariaWrites++;
+  }
+  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  removeAttribute(name: string) { this.attributes.delete(name); }
+  getBoundingClientRect() {
+    this.boxReads++;
+    const scrollTop = this.parentElement?.closest(".diff-scroll")?.scrollTop ?? 0;
+    return { top: this.box.top - scrollTop, height: this.box.height };
+  }
+  scrollTo({ top }: ScrollToOptions) { this.scrollTop = top ?? this.scrollTop; }
+  remove() {
+    const siblings = this.parentElement?.children;
+    siblings?.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+  insertBefore(node: ScrollNode, anchor: ScrollNode | null) {
+    node.remove();
+    this.children.splice(anchor ? this.children.indexOf(anchor) : this.children.length, 0, node);
+    node.parentElement = this;
+    node.moves++;
+  }
+  prepend(node: ScrollNode) { this.insertBefore(node, this.firstChild); }
+  append(...nodes: ScrollNode[]) { for (const node of nodes) this.insertBefore(node, null); }
+  after(node: ScrollNode) { this.parentElement?.insertBefore(node, this.nextElementSibling); }
+  matches(selector: string): boolean {
+    if (selector === "section.file:not(.shut)") return this.matches("section.file") && !this.classes.has("shut");
+    if (selector === "section.file") return this.tag === "section" && this.classes.has("file");
+    if (selector === "[data-diff-change]") return this.dataset.diffChange !== undefined;
+    return selector === this.tag || (selector.startsWith(".") && this.classes.has(selector.slice(1)));
+  }
+  contains(node: ScrollNode | null): boolean {
+    return !!node && (node === this || this.children.some(child => child.contains(node)));
+  }
+  closest(selector: string): ScrollNode | null {
+    return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null;
+  }
+  querySelectorAll(selector: string): ScrollNode[] {
+    this.queries++;
+    const found: ScrollNode[] = [];
+    for (const child of this.children) {
+      if (child.matches(selector)) found.push(child);
+      found.push(...child.querySelectorAll(selector));
+    }
+    return found;
+  }
+  querySelector(selector: string) {
+    if (selector === ":scope > header") return this.children.find(child => child.tag === "header") ?? null;
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+test("diff overlays move outside paint containment and clean up independently", () => {
+  const document = { activeElement: null };
+  const parent = new ScrollNode();
+  const contained = new ScrollNode();
+  const nested = new ScrollNode();
+  const ordinary = new ScrollNode();
+  parent.append(contained, ordinary);
+  contained.append(nested);
+  contained.className = nested.className = "diff-paint-contained";
+  const catcher = new ScrollNode();
+  const menu = new ScrollNode();
+  catcher.ownerDocument = menu.ownerDocument = document as unknown as Document;
+  nested.append(catcher, menu);
+
+  const first = placeDiffOverlay(catcher as unknown as HTMLElement);
+  const second = placeDiffOverlay(menu as unknown as HTMLElement);
+  assert.equal(ordinary.parentElement, parent);
+  assert.equal(placeDiffOverlay(ordinary as unknown as HTMLElement), undefined);
+  assert.ok(first && second, "moved nodes need their own cleanup");
+  assert.equal(catcher.parentElement, parent);
+  assert.equal(menu.parentElement, parent);
+  first.destroy();
+  assert.equal(catcher.parentElement, null);
+  assert.equal(menu.parentElement, parent);
+  second.destroy();
+  assert.equal(menu.parentElement, null);
+  assert.deepEqual(parent.children, [contained, ordinary]);
+});
+
+function diffScrollFixture(t: TestContext) {
+  const frame = new Map<number, () => void>();
+  let nextFrame = 0;
+  const flush = () => {
+    const pending = [...frame.values()];
+    frame.clear();
+    pending.forEach(callback => callback());
+  };
+  const createElement = (tag: string) => {
+    const node = new ScrollNode(tag);
+    node.ownerDocument = doc as unknown as Document;
+    return node;
+  };
+  const doc = Object.assign(new EventTarget(), {
+    createElement,
+    createElementNS: (_namespace: string, tag: string) => createElement(tag),
+    activeElement: null as ScrollNode | null,
+  });
+  let resize = (_entries: { target: ScrollNode }[]) => {};
+  let mutate = (_records: { type: string; target: ScrollNode }[]) => {};
+  const observed = new Set<ScrollNode>();
+  const globals = {
+    document: doc,
+    window: new EventTarget(),
+    Element: ScrollNode,
+    getComputedStyle: () => ({ paddingRight: "0" }),
+    ResizeObserver: class {
+      constructor(callback: typeof resize) { resize = callback; }
+      observe(node: ScrollNode) { observed.add(node); }
+      unobserve(node: ScrollNode) { observed.delete(node); }
+      disconnect() { observed.clear(); }
+    },
+    MutationObserver: class {
+      constructor(callback: typeof mutate) { mutate = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    requestAnimationFrame: (callback: () => void) => { frame.set(++nextFrame, callback); return nextFrame; },
+    cancelAnimationFrame: (id: number) => frame.delete(id),
+  };
+  const restore = Object.entries(globals).map(([key, value]) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    return () => previous ? Object.defineProperty(globalThis, key, previous) : Reflect.deleteProperty(globalThis, key);
+  });
+  let destroy = () => {};
+  t.after(() => { destroy(); restore.forEach(restoreGlobal => restoreGlobal()); });
+  const owner = new ScrollNode();
+  const root = new ScrollNode();
+  root.className = "diff-paint-contained";
+  owner.append(root);
+  return {
+    root, owner, doc, observed, flush,
+    start() { destroy = diffScroll(root as unknown as HTMLElement, 0).destroy; flush(); },
+    stop() { destroy(); destroy = () => {}; },
+    resize(...targets: ScrollNode[]) { resize(targets.map(target => ({ target }))); flush(); },
+    mutate(target: ScrollNode) { mutate([{ type: "childList", target }]); flush(); },
+  };
+}
+
+test("diff rail skips collapsed files and remeasures geometry without rebuilding on resize", (t) => {
+  const { root, owner, doc, observed, flush, start, stop, resize, mutate } = diffScrollFixture(t);
+  const closed = new ScrollNode("section");
+  const closedHeader = new ScrollNode("header");
+  const open = new ScrollNode("section");
+  const openHeader = new ScrollNode("header");
+  const mark = new ScrollNode();
+  closed.className = "file shut";
+  open.className = "file";
+  open.box = { top: 40, height: 400 };
+  openHeader.box = { top: 40, height: 34 };
+  mark.box = { top: 90, height: 60 };
+  mark.dataset.diffChange = "file · Change";
+  closed.append(closedHeader);
+  open.append(openHeader, mark);
+  root.append(closed, open);
+
+  start();
+  assert.equal(observed.has(closed), false);
+  assert.equal(closedHeader.boxReads, 0);
+  assert.equal(observed.has(open), true);
+  const rail = root.querySelector(".diff-rail")!;
+  const button = rail.children[0];
+  const queries = root.queries;
+  const geometryReads = mark.boxReads;
+  assert.equal(button.ariaWrites, 1);
+  assert.equal(button.classList.contains("visible"), true);
+
+  mark.box.top = 200;
+  resize(mark);
+  assert.equal(root.queries, queries);
+  assert.equal(mark.boxReads, geometryReads + 1);
+  assert.equal(button.ariaWrites, 1);
+  assert.equal(button.classList.contains("visible"), false);
+
+  root.scrollTop = 120;
+  root.dispatchEvent(new Event("scroll"));
+  flush();
+  assert.equal(open.dataset.stuck, "");
+  assert.equal(closed.dataset.stuck, undefined);
+  assert.equal(mark.boxReads, geometryReads + 1);
+
+  const extra = new ScrollNode();
+  extra.dataset.diffChange = "file · Another change";
+  open.append(extra);
+  mutate(open);
+  doc.activeElement = button;
+  const moves = button.moves;
+  open.append(mark);
+  mutate(open);
+  assert.equal(rail.children[1], button);
+  assert.equal(button.moves, moves, "the active button stays connected during reordering");
+  assert.equal(button.tabIndex, 0);
+
+  open.classList.add("shut");
+  mark.remove();
+  extra.remove();
+  mutate(open);
+  assert.equal(observed.has(open), false);
+  assert.equal(open.dataset.stuck, undefined);
+  assert.equal(rail.children.length, 0);
+
+  const preview = owner.children[1];
+  assert.equal(preview.className, "diff-preview");
+  stop();
+  assert.deepEqual(owner.children, [root]);
+});
+
+test("diff rail tracks downstream files without rereading their marks after a local resize", (t) => {
+  const { root, flush, start, resize } = diffScrollFixture(t);
+  const first = new ScrollNode("section");
+  const second = new ScrollNode("section");
+  const firstHeader = new ScrollNode("header");
+  const secondHeader = new ScrollNode("header");
+  const firstMark = new ScrollNode();
+  const secondMark = new ScrollNode();
+  first.className = second.className = "file";
+  first.box = { top: 10, height: 110 };
+  second.box = { top: 120, height: 200 };
+  firstHeader.box = { top: 10, height: 34 };
+  secondHeader.box = { top: 120, height: 32 };
+  firstMark.box = { top: 50, height: 20 };
+  secondMark.box = { top: 155, height: 40 };
+  firstMark.dataset.diffChange = "first · Change";
+  secondMark.dataset.diffChange = "second · Change";
+  first.append(firstHeader, firstMark);
+  second.append(secondHeader, secondMark);
+  root.append(first, second);
+
+  start();
+  const [firstButton, secondButton] = root.querySelector(".diff-rail")!.children;
+  const firstMarkReads = firstMark.boxReads;
+  const secondMarkReads = secondMark.boxReads;
+  const secondHeaderReads = secondHeader.boxReads;
+  const scroll = (top: number) => {
+    root.scrollTop = top;
+    root.dispatchEvent(new Event("scroll"));
+    flush();
+  };
+  scroll(145);
+  assert.equal(second.dataset.stuck, "");
+  assert.equal(secondButton.classList.contains("visible"), true);
+
+  first.box.height += 150;
+  firstMark.box = { top: 180, height: 65 };
+  second.box.top += 150;
+  secondMark.box.top += 150;
+  resize(first, firstMark);
+  assert.equal(first.dataset.stuck, "");
+  assert.equal(second.dataset.stuck, undefined);
+  assert.equal(firstButton.classList.contains("visible"), true);
+  assert.equal(secondButton.classList.contains("visible"), false);
+  assert.equal(firstMark.boxReads, firstMarkReads + 1);
+  assert.equal(secondMark.boxReads, secondMarkReads);
+  assert.equal(secondHeader.boxReads, secondHeaderReads);
+
+  secondButton.dispatchEvent(new Event("click"));
+  assert.equal(root.scrollTop, 273);
+  scroll(root.scrollTop);
+  assert.equal(second.dataset.stuck, "");
+  assert.equal(secondButton.classList.contains("visible"), true);
+
+  const readsAfterJump = secondMark.boxReads;
+  root.clientHeight = 120;
+  secondMark.box.top = 400;
+  resize(firstMark, root);
+  assert.equal(secondMark.boxReads, readsAfterJump + 1);
+  assert.equal(secondHeader.boxReads, secondHeaderReads + 1);
+  assert.equal(secondButton.classList.contains("visible"), false);
+});
+
+test("paint containment, static folded headers and preview layer remain in place", () => {
+  const css = fs.readFileSync(new URL("../src/diff-scroll.css", import.meta.url), "utf8");
+  assert.match(css, /\.diff-paint-contained\s*\{[^}]*contain:\s*paint;/);
+  const layer = Number(css.match(/\.diff-preview\s*\{[^}]*z-index:\s*(\d+);/)?.[1]);
+  assert.ok(layer > 3 && layer < 19);
+  const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
+  assert.match(view, /\.file\.shut\s*>\s*header\s*\{[^}]*position:\s*static;/);
 });
 
 test("Graph and Diff scroll-to-top buttons are quiet Steel icon-only circles, subdued at rest", () => {

@@ -64,6 +64,31 @@ export function isFileHeaderStuck(scrollTop: number, top: number, bottom: number
 }
 
 const endAnchors = new WeakMap<Element, (preserveViewport: boolean) => void>();
+const heightAdjustments = new WeakMap<Element, { from: number; to: number }>();
+
+/** When Lazy replaces an estimate, keep the same rows on screen. */
+export function compensateScrollHeight(root: Element, grew: number) {
+  const before = root.scrollTop;
+  root.scrollTop += grew;
+  if (root.scrollTop === before) return;
+  const previous = heightAdjustments.get(root);
+  heightAdjustments.set(root, { from: previous?.to === before ? previous.from : before, to: root.scrollTop });
+}
+
+export function watchScrollPosition(root: Element, changed: () => void) {
+  let top = root.scrollTop;
+  const onScroll = () => {
+    const now = root.scrollTop;
+    const adjustment = heightAdjustments.get(root);
+    heightAdjustments.delete(root);
+    const compensated = adjustment?.from === top && adjustment.to === now;
+    const moved = now !== top;
+    top = now;
+    if (moved && !compensated) changed();
+  };
+  root.addEventListener("scroll", onScroll, { passive: true });
+  return () => root.removeEventListener("scroll", onScroll);
+}
 
 /** Release the bottom hold before a jump initiated outside the scrolling pane. */
 export function cancelDiffEndAnchor(root: Element | null | undefined, preserveViewport = false) {
@@ -135,6 +160,27 @@ function createDiffTopButton(): HTMLButtonElement {
   return button;
 }
 
+/** Fixed overlays still use window coordinates when the diff has paint containment. */
+export function placeDiffOverlay(node: HTMLElement) {
+  const nearest = node.closest(".diff-paint-contained");
+  if (!nearest) return;
+  let contained = nearest;
+  for (;;) {
+    const outer = contained.parentElement?.closest(".diff-paint-contained");
+    if (!outer) break;
+    contained = outer;
+  }
+  if (!contained.parentNode) return;
+  const active = node.ownerDocument.activeElement;
+  contained.after(node);
+  if (active && active instanceof HTMLElement && node.contains(active) && node.ownerDocument.activeElement !== active) {
+    active.focus({ preventScroll: true });
+  }
+  return { destroy() { node.remove(); } };
+}
+
+const MARK_HEIGHT = 12;
+
 /** One navigation rail for the entire scrolling diff, including lazy blocks in every file. */
 export function diffScroll(root: HTMLElement, color: number) {
   root.classList.add("diff-scroll", "thin-scroll");
@@ -144,20 +190,38 @@ export function diffScroll(root: HTMLElement, color: number) {
   const rail = document.createElement("nav");
   rail.className = "diff-rail";
   rail.style.setProperty("--diff-rail-color", lane(color));
+  rail.style.setProperty("--diff-rail-mark-height", `${MARK_HEIGHT}px`);
   rail.setAttribute("aria-label", "Changes in this diff");
   const topButton = createDiffTopButton();
   anchor.append(rail, topButton);
   root.prepend(anchor);
 
-  type Mark = { element: HTMLElement; button: HTMLButtonElement; top: number; bottom: number; inset: number };
-  type FileRange = { element: HTMLElement; top: number; bottom: number; headerHeight: number };
+  type FileRange = { element: HTMLElement; header: HTMLElement | null; top: number; bottom: number; headerHeight: number };
+  type Mark = {
+    element: HTMLElement;
+    button: HTMLButtonElement;
+    file?: FileRange;
+    index: number;
+    top: number;
+    bottom: number;
+    visible: boolean;
+  };
+  let marksByElement = new Map<Element, Mark>();
+  let filesByElement = new Map<Element, FileRange>();
   let marks: Mark[] = [];
   let files: FileRange[] = [];
+  const resizedFiles = new Set<FileRange>();
   let frame = 0;
-  let dirty = true;
-  let focused = 0;
+  let fullMeasurePending = true;
+  let structureDirty = true;
+  let scrolled = false;
+  let focused: Mark | undefined;
+  let stuckFile: HTMLElement | undefined;
+  let viewHeight = 0;
+  let railHeight = 0;
   let measuredEnd = 0;
   let hovered: Mark | null = null;
+  let previewMarks: Mark[] = [];
   let escaped = false;
   let dismissTimer: ReturnType<typeof setTimeout> | undefined;
   let scrollingToTop = false;
@@ -168,6 +232,7 @@ export function diffScroll(root: HTMLElement, color: number) {
   preview.setAttribute("role", "tooltip");
   preview.hidden = true;
   anchor.append(preview);
+  const previewOverlay = placeDiffOverlay(preview);
 
   function hidePreview() {
     clearTimeout(dismissTimer);
@@ -176,7 +241,8 @@ export function diffScroll(root: HTMLElement, color: number) {
     hovered = null;
     preview.hidden = true;
     rail.classList.remove("previewing");
-    for (const mark of marks) mark.button.style.removeProperty("--mark-width");
+    for (const mark of previewMarks) mark.button.style.removeProperty("--mark-width");
+    previewMarks = [];
   }
 
   function dismissSoon() {
@@ -186,7 +252,8 @@ export function diffScroll(root: HTMLElement, color: number) {
 
   function showPreview(mark: Mark) {
     clearTimeout(dismissTimer);
-    hovered?.button.removeAttribute("aria-describedby");
+    if (hovered === mark) return;
+    hidePreview();
     hovered = mark;
     mark.button.setAttribute("aria-describedby", preview.id);
     const path = mark.element.closest<HTMLElement>("section.file")?.dataset.path ?? "Change";
@@ -209,8 +276,12 @@ export function diffScroll(root: HTMLElement, color: number) {
     preview.replaceChildren(title, range, code);
     preview.hidden = false;
     rail.classList.add("previewing");
-    const index = marks.indexOf(mark);
-    marks.forEach((item, i) => item.button.style.setProperty("--mark-width", `${Math.max(8, 32 - Math.abs(i - index) * 6)}px`));
+    const start = Math.max(0, mark.index - 3);
+    const end = Math.min(marks.length, mark.index + 4);
+    previewMarks = marks.slice(start, end);
+    for (const item of previewMarks) {
+      item.button.style.setProperty("--mark-width", `${32 - Math.abs(item.index - mark.index) * 6}px`);
+    }
     const box = mark.button.getBoundingClientRect();
     const width = preview.offsetWidth;
     const height = preview.offsetHeight;
@@ -219,8 +290,9 @@ export function diffScroll(root: HTMLElement, color: number) {
     preview.style.top = `${Math.max(8, Math.min(box.top + box.height / 2 - height / 2, window.innerHeight - height - 8))}px`;
   }
 
-  function schedule(measure = false) {
-    dirty ||= measure;
+  function schedule(measureAll = false, scan = false) {
+    fullMeasurePending ||= measureAll;
+    structureDirty ||= scan;
     if (!frame) frame = requestAnimationFrame(update);
   }
 
@@ -247,27 +319,29 @@ export function diffScroll(root: HTMLElement, color: number) {
     root.scrollTo({ top: 0, behavior });
   }
 
-  function positionTop() {
-    const paddingRight = parseFloat(getComputedStyle(root).paddingRight) || 0;
-    const { top, right } = diffTopPlacement(root.clientHeight, paddingRight);
-    topButton.style.top = `${top}px`;
-    topButton.style.right = `${right}px`;
-  }
-
   function syncTop(top: number) {
-    if (top <= 0) clearScrollingToTop();
+    if (top <= 0 && scrollingToTop) clearScrollingToTop();
     const showTop = shouldShowDiffTop(top);
-    topButton.hidden = !showTop;
-    rail.hidden = marks.length === 0;
-    anchor.hidden = marks.length === 0 && !showTop;
+    const hideRail = marks.length === 0;
+    if (topButton.hidden === showTop) topButton.hidden = !showTop;
+    if (rail.hidden !== hideRail) rail.hidden = hideRail;
+    if (anchor.hidden !== (hideRail && !showTop)) anchor.hidden = hideRail && !showTop;
   }
 
   function syncStuck(top: number) {
-    for (const file of files) {
-      const stuck = isFileHeaderStuck(top, file.top, file.bottom, file.headerHeight);
-      if (stuck) file.element.dataset.stuck = "";
-      else delete file.element.dataset.stuck;
+    let start = 0;
+    let end = files.length;
+    while (start < end) {
+      const mid = (start + end) >>> 1;
+      if (files[mid].top + 1 < top) start = mid + 1;
+      else end = mid;
     }
+    const file = files[start - 1];
+    const next = file && isFileHeaderStuck(top, file.top, file.bottom, file.headerHeight) ? file.element : undefined;
+    if (next === stuckFile) return;
+    if (stuckFile) delete stuckFile.dataset.stuck;
+    if (next) next.dataset.stuck = "";
+    stuckFile = next;
   }
 
   function jump(mark: Mark) {
@@ -275,102 +349,170 @@ export function diffScroll(root: HTMLElement, color: number) {
     clearScrollingToTop();
     // Read the position afresh: mounting a lazy block can correct its estimated height.
     const top = mark.element.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
-    root.scrollTo({ top: Math.max(0, top - mark.inset), behavior: "instant" });
+    root.scrollTo({ top: Math.max(0, top - (mark.file?.headerHeight ?? 0)), behavior: "instant" });
   }
 
-  const resized = new ResizeObserver(() => schedule(true));
-  const observed = new Set<Element>();
-  resized.observe(root);
-  function measure() {
-    const end = root.scrollHeight - root.clientHeight;
-    if (end > measuredEnd && !scrollingToTop) endAnchor.sync(measuredEnd);
-    measuredEnd = end;
-    const elements = [...root.querySelectorAll<HTMLElement>("[data-diff-change]")];
-    const fileElements = [...root.querySelectorAll<HTMLElement>("section.file")];
-    const old = new Map(marks.map(mark => [mark.element, mark]));
-    const view = root.getBoundingClientRect();
-    const scrollTop = root.scrollTop;
-    const nextObserved = new Set<Element>([...elements, ...fileElements]);
-    const unstuck = files.filter(({ element }) => !nextObserved.has(element)).map(({ element }) => element);
-    const heights = new Map<Element, number>();
-    files = [];
-    for (const file of fileElements) {
-      const headerHeight = file.querySelector("header")?.getBoundingClientRect().height ?? 0;
-      heights.set(file, headerHeight);
-      if (file.classList.contains("shut")) {
-        unstuck.push(file);
-        continue;
+  const resized = new ResizeObserver(entries => {
+    for (const { target } of entries) {
+      const file = filesByElement.get(target) ?? marksByElement.get(target)?.file;
+      if (!file) {
+        schedule(true);
+        return;
       }
-      const box = file.getBoundingClientRect();
-      const top = box.top - view.top + scrollTop;
-      files.push({ element: file, top, bottom: top + box.height, headerHeight });
+      resizedFiles.add(file);
     }
+    schedule();
+  });
+  let observed = new Set<Element>();
+  resized.observe(root);
+
+  function setFocused(mark: Mark | undefined) {
+    if (mark === focused) return;
+    if (focused) focused.button.tabIndex = -1;
+    focused = mark;
+    if (mark) mark.button.tabIndex = 0;
+  }
+
+  function createMark(element: HTMLElement): Mark {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.tabIndex = -1;
+    const mark: Mark = { element, button, index: 0, top: 0, bottom: 0, visible: false };
+    button.addEventListener("click", () => jump(mark));
+    button.addEventListener("pointerenter", () => { if (!escaped) showPreview(mark); });
+    button.addEventListener("pointerleave", dismissSoon);
+    button.addEventListener("focus", () => {
+      escaped = false;
+      setFocused(mark);
+      showPreview(mark);
+    });
+    button.addEventListener("blur", dismissSoon);
+    return mark;
+  }
+
+  function scanElements() {
+    const elements = root.querySelectorAll<HTMLElement>("[data-diff-change]");
+    files = Array.from(root.querySelectorAll<HTMLElement>("section.file:not(.shut)"), element => ({
+      element, header: element.querySelector<HTMLElement>(":scope > header"), top: 0, bottom: 0, headerHeight: 0,
+    }));
+    filesByElement = new Map(files.map(file => [file.element, file]));
+    const nextObserved = new Set<Element>([...elements, ...filesByElement.keys()]);
     for (const element of observed) if (!nextObserved.has(element)) resized.unobserve(element);
     for (const element of nextObserved) if (!observed.has(element)) resized.observe(element);
-    observed.clear();
-    for (const element of nextObserved) observed.add(element);
-    marks = elements.map(element => {
-      let mark = old.get(element);
-      if (!mark) {
-        const button = document.createElement("button");
-        button.type = "button";
-        mark = { element, button, top: 0, bottom: 0, inset: 0 };
-        const target = mark;
-        button.addEventListener("click", () => jump(target));
-        button.addEventListener("pointerenter", () => { if (!escaped) showPreview(target); });
-        button.addEventListener("pointerleave", dismissSoon);
-        button.addEventListener("focus", () => {
-          escaped = false;
-          focused = marks.indexOf(target);
-          for (const item of marks) item.button.tabIndex = item === target ? 0 : -1;
-          showPreview(target);
-        });
-        button.addEventListener("blur", dismissSoon);
-      }
-      const box = element.getBoundingClientRect();
-      mark.top = box.top - view.top + scrollTop;
-      mark.bottom = mark.top + box.height;
-      const file = element.closest("section.file");
-      mark.inset = file ? heights.get(file) ?? 0 : 0;
+    observed = nextObserved;
+    const previous = marks;
+    const nextMarks = new Map<Element, Mark>();
+    marks = Array.from(elements, (element, index) => {
+      const mark = marksByElement.get(element) ?? createMark(element);
+      const file = element.closest<HTMLElement>("section.file");
+      mark.file = file ? filesByElement.get(file) : undefined;
+      mark.index = index;
+      nextMarks.set(element, mark);
       return mark;
     });
-    for (const element of unstuck) delete element.dataset.stuck;
-    for (const { element, button } of marks) button.setAttribute("aria-label", element.dataset.diffChange ?? "Change");
-    // Preserve focused buttons across lazy mounting and geometry updates.
-    const wanted = new Set(marks.map(mark => mark.button));
-    for (const child of [...rail.children]) if (!wanted.has(child as HTMLButtonElement)) child.remove();
-    marks.forEach((mark, i) => {
-      if (rail.children[i] !== mark.button) rail.insertBefore(mark.button, rail.children[i] ?? null);
-    });
-    focused = Math.min(focused, Math.max(0, marks.length - 1));
-    marks.forEach((mark, i) => (mark.button.tabIndex = i === focused ? 0 : -1));
-    if (hovered && !marks.includes(hovered)) hidePreview();
-    rail.hidden = marks.length === 0;
-    positionTop();
-    rail.style.maxHeight = `${Math.max(0, root.clientHeight - 16)}px`;
-    rail.style.top = `${Math.max(8, (root.clientHeight - rail.offsetHeight) / 2)}px`;
+    marksByElement = nextMarks;
+    return previous;
+  }
+
+  function writeButtons(previous: Mark[]) {
+    for (const { element, button } of marks) {
+      const label = element.dataset.diffChange ?? "Change";
+      if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
+    }
+    if (previous.length === marks.length && marks.every((mark, index) => mark === previous[index])) return;
+
+    hidePreview();
+    for (const mark of previous) if (!marksByElement.has(mark.element)) mark.button.remove();
+    // Reorder around the active button so it stays connected and keeps its focus.
+    const active = document.activeElement;
+    const activeIndex = marks.findIndex(mark => mark.button === active);
+    const placeBefore = (mark: Mark, next: Element | null) => {
+      const button = mark.button;
+      if (button.parentElement !== rail || button.nextElementSibling !== next) rail.insertBefore(button, next);
+      return button;
+    };
+    let next: Element | null = null;
+    for (let i = marks.length - 1; i > activeIndex; i--) next = placeBefore(marks[i], next);
+    next = marks[activeIndex]?.button ?? null;
+    for (let i = activeIndex - 1; i >= 0; i--) next = placeBefore(marks[i], next);
+
+    if (!focused || !marksByElement.has(focused.element)) {
+      setFocused(marks[Math.min(focused?.index ?? 0, marks.length - 1)]);
+    }
+  }
+
+  function measure() {
+    const origin = root.getBoundingClientRect().top - root.scrollTop;
+    for (const file of files) {
+      const box = file.element.getBoundingClientRect();
+      file.top = box.top - origin;
+      file.bottom = file.top + box.height;
+      if (fullMeasurePending || resizedFiles.has(file)) file.headerHeight = file.header?.getBoundingClientRect().height ?? 0;
+    }
+    for (const mark of marks) {
+      if (!fullMeasurePending && mark.file && !resizedFiles.has(mark.file)) continue;
+      const box = mark.element.getBoundingClientRect();
+      // Other files can move without changing the positions of their marks inside them.
+      mark.top = box.top - origin - (mark.file?.top ?? 0);
+      mark.bottom = mark.top + box.height;
+    }
+    resizedFiles.clear();
   }
 
   function update() {
     frame = 0;
-    if (dirty) {
-      dirty = false;
+    const previous = structureDirty ? scanElements() : undefined;
+    let placement: ReturnType<typeof diffTopPlacement> | undefined;
+    const previousRailHeight = railHeight;
+    if (fullMeasurePending || resizedFiles.size) {
+      viewHeight = root.clientHeight;
+      const paddingRight = parseFloat(getComputedStyle(root).paddingRight) || 0;
+      placement = diffTopPlacement(viewHeight, paddingRight);
+      railHeight = Math.min(marks.length * MARK_HEIGHT, Math.max(0, viewHeight - 16));
+      const end = root.scrollHeight - viewHeight;
+      if (end > measuredEnd && !scrollingToTop) endAnchor.sync(measuredEnd);
+      measuredEnd = end;
       measure();
     }
+    fullMeasurePending = structureDirty = false;
+
     const top = root.scrollTop;
-    const bottom = top + root.clientHeight;
+    const bottom = top + viewHeight;
+    const isVisible = (mark: Mark) => {
+      const fileTop = mark.file?.top ?? 0;
+      return mark.bottom + fileTop > top + (mark.file?.headerHeight ?? 0) && mark.top + fileTop < bottom;
+    };
+    // Read the rail's scroll position before updating styles or classes.
+    if (marks.length * MARK_HEIGHT > railHeight && !rail.matches(":hover, :focus-within")) {
+      const first = marks.find(isVisible);
+      if (first) {
+        const y = first.index * MARK_HEIGHT;
+        const scroll = rail.scrollTop;
+        if (y < scroll || y + MARK_HEIGHT > scroll + railHeight) {
+          // A newly sized rail may still clamp to its old scroll range in this frame.
+          if (previous || railHeight !== previousRailHeight) schedule();
+          else rail.scrollTop = y - railHeight / 2;
+        }
+      }
+    }
+    if (previous) writeButtons(previous);
+    if (placement) {
+      topButton.style.top = `${placement.top}px`;
+      topButton.style.right = `${placement.right}px`;
+      rail.style.maxHeight = `${Math.max(0, viewHeight - 16)}px`;
+      rail.style.top = `${Math.max(8, (viewHeight - railHeight) / 2)}px`;
+    }
+    if (scrolled) {
+      scrolled = false;
+      hidePreview();
+    }
     syncTop(top);
     syncStuck(top);
-    let first: Mark | undefined;
     for (const mark of marks) {
-      const visible = mark.bottom > top + mark.inset && mark.top < bottom;
+      const visible = isVisible(mark);
+      if (visible === mark.visible) continue;
       mark.button.classList.toggle("visible", visible);
-      if (visible && !first) first = mark;
-    }
-    // A long rail can scroll independently; keep the visible change in reach unless in use.
-    if (first && !rail.matches(":hover, :focus-within")) {
-      const y = first.button.offsetTop;
-      if (y < rail.scrollTop || y + first.button.offsetHeight > rail.scrollTop + rail.clientHeight) rail.scrollTop = y - rail.clientHeight / 2;
+      mark.visible = visible;
     }
   }
 
@@ -387,20 +529,20 @@ export function diffScroll(root: HTMLElement, color: number) {
     }
     event.preventDefault();
     marks[next].button.focus({ preventScroll: true });
-    rail.scrollTop = marks[next].button.offsetTop - rail.clientHeight / 2;
+    rail.scrollTop = next * MARK_HEIGHT - railHeight / 2;
     jump(marks[next]);
   }
 
   const changed = new MutationObserver(records => {
-    // ResizeObserver measures the hunks when drawing rows or adding colors changes their height.
+    // ResizeObserver measures size changes from lazy rows without rescanning the diff structure.
     if (records.some(({ target, type }) => !anchor.contains(target)
-      && (type !== "childList" || !(target instanceof Element && target.closest(".lazy"))))) schedule(true);
+      && (type !== "childList" || !(target instanceof Element && target.closest(".lazy"))))) schedule(true, true);
   });
   changed.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-diff-change"] });
   const onScroll = () => {
     if (scrollingToTop && root.scrollTop <= 0) clearScrollingToTop();
     if (!scrollingToTop) endAnchor.sync();
-    hidePreview();
+    scrolled = true;
     schedule();
   };
   const onResize = () => { hidePreview(); schedule(true); };
@@ -443,7 +585,7 @@ export function diffScroll(root: HTMLElement, color: number) {
   root.addEventListener("pointermove", onDrag, { passive: true });
   root.addEventListener("keydown", onInterrupt);
   rail.addEventListener("keydown", onKey);
-  schedule(true);
+  schedule(true, true);
   return {
     update(color: number) {
       rail.style.setProperty("--diff-rail-color", lane(color));
@@ -466,8 +608,8 @@ export function diffScroll(root: HTMLElement, color: number) {
       window.removeEventListener("resize", onResize);
       document.removeEventListener("keydown", onEscape, true);
       rail.removeEventListener("keydown", onKey);
-      for (const file of files) delete file.element.dataset.stuck;
-      files = [];
+      if (stuckFile) delete stuckFile.dataset.stuck;
+      previewOverlay?.destroy();
       anchor.remove();
       root.classList.remove("diff-scroll", "thin-scroll");
     },

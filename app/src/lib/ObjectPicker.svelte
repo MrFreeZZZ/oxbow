@@ -41,7 +41,7 @@
   let input = $state<HTMLInputElement>();
   let listEl = $state<HTMLDivElement>();
 
-  const all = $derived(objectsOf(history, tilde));
+  const all = $derived(objectsOf(history, { tilde }));
   const found = $derived(Object.fromEntries(KINDS.map((k) => [k.kind, search(all[k.kind], query)])) as Record<ObjectKind, ReturnType<typeof search>>);
   const shown = $derived(found[kind]);
   const current = $derived(shown[active]?.item ?? null);

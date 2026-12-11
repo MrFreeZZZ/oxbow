@@ -72,10 +72,15 @@ const shown = (over: Partial<Shown> = {}): Shown => ({
   assert.equal(windowTitle(shown({ screen: "oplog", steps: true })).sub, "every step, to undo or restore");
 }
 
-// Browse Files: by the branch or tag it was opened from, else the commit.
+// Browse Files leads with the SHA on a historical commit, even if the graph shows a branch.
 {
-  const browse = (label: string | null, summary: string | null, steps = false) => windowTitle(shown({ screen: "browse", steps, browse: { rev: "a1b2c3d4e5", label, summary } }));
-  assert.deepEqual([browse("main", "Fix login").name, browse("main", "Fix login").sub], ["Files of main", "oxbow · a1b2c3d · Fix login"]);
+  const browse = (label: string | null, summary: string | null, steps = false, origin?: "ref" | "stash", snapshot?: boolean) =>
+    windowTitle(shown({ screen: "browse", steps, browse: { rev: "a1b2c3d4e5", label, summary, origin, snapshot } }));
+  assert.deepEqual([browse("main", "Fix login").name, browse("main", "Fix login").sub], ["Files at a1b2c3d", "oxbow · Fix login"]);
+  assert.deepEqual([browse("v1.0", "Fix login", false, "ref").name, browse("v1.0", "Fix login", false, "ref").sub], ["Files of v1.0", "oxbow · a1b2c3d · Fix login"]);
+  assert.equal(browse("main", null, false, "ref").name, "Files of main");
+  assert.equal(browse("stash@{0}", null, false, "stash").name, "Files of stash@{0}");
+  assert.equal(browse("Saved files", null, false, undefined, true).name, "Files of Saved files");
   assert.deepEqual([browse(null, "Fix login", true).name, browse(null, "Fix login", true).sub], ["Files at a1b2c3d", "Fix login"]);
   assert.equal(browse(null, null, true).sub, "every file as the commit has it");
 }

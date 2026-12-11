@@ -15,7 +15,7 @@
   import DiffView, { type LinePicker } from "./DiffView.svelte";
   import FoldAll from "./FoldAll.svelte";
   import { shortcut } from "./keys";
-  import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
+  import { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { updateFolderRequest } from "./submodules";
   import TipCard from "./TipCard.svelte";
   import type { Action, FileChange, FileDiff, FilePart, Hunk, Side } from "./types";
@@ -63,6 +63,7 @@
     onHunkChip,
     listTitle = null,
     embedded = false,
+    onStageMenu,
     onFileMenu,
     menuPath = null,
     listParts,
@@ -121,6 +122,8 @@
     listTitle?: string | null;
     /** With the list hidden, this section shares the outer diff scroller and toolbar. */
     embedded?: boolean;
+    /** Opens the Stage menu outside the paint-contained diff scroller. */
+    onStageMenu: (x: number, y: number, entries: MenuEntry[]) => void;
     /** Opens a file's context menu from its diff header bar. */
     onFileMenu?: (event: MouseEvent, diff: FileDiff, side: Side) => void;
     /** File path whose header bar ⋯ button currently has its menu open in this diff. */
@@ -130,7 +133,6 @@
   } = $props();
 
   let diffView = $state<DiffView>();
-  let menu = $state<{ x: number; y: number; entries: MenuEntry[]; label: string } | null>(null);
 
   const openFile = $derived(shown?.kind === "file" ? shown : null);
   const sideTotals = $derived(sideFiles.reduce((sum, f) => ({ add: sum.add + f.additions, del: sum.del + f.deletions }), { add: 0, del: 0 }));
@@ -205,7 +207,7 @@
       entries.push({ kind: "sep" });
       entries.push({ kind: "item", label: "Discard the Rest…", icon: menuIcons.drop, danger: true, run: () => discard([file]) });
     }
-    menu = { x: box.right - 240, y: box.bottom + 4, entries, label: "Stage menu" };
+    onStageMenu(box.right - 240, box.bottom + 4, entries);
   }
 </script>
 
@@ -392,11 +394,7 @@
 {#if embedded}
   {@render contents()}
 {:else}
-  <div class="scroll" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
-{/if}
-
-{#if menu}
-  <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
+  <div class="scroll diff-paint-contained" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
 {/if}
 
 <style>

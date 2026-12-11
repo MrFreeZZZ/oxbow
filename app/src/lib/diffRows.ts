@@ -224,7 +224,7 @@ function shownHunk(run: Known[number], from: number, to: number, shift: number):
  *  `total` lines: unknown leaves out the lines after the last hunk. */
 const hunkSpans = new WeakMap<Hunk[], Span[]>();
 
-export function pieces(hunks: Hunk[], known: Known, total: number | null, count = hunks.length): Piece[] {
+export function pieces(hunks: Hunk[], known: Known, total: number | null, count = hunks.length, includeFolded = true): Piece[] {
   if (!count) return [];
   let at = hunkSpans.get(hunks);
   if (!at) hunkSpans.set(hunks, (at = spans(hunks)));
@@ -238,7 +238,7 @@ export function pieces(hunks: Hunk[], known: Known, total: number | null, count 
       const shift = last ? at[g - 1].newHi - at[g - 1].oldHi : at[g].newLo - at[g].oldLo;
       let n = from;
       const fold = (end: number) => {
-        if (end >= n) out.push({ kind: "folded", gap: from, from: n, to: end, shift, above: n > 1, below: !last || end < to });
+        if (includeFolded && end >= n) out.push({ kind: "folded", gap: from, from: n, to: end, shift, above: n > 1, below: !last || end < to });
       };
       for (let i = firstRun; i < known.length; i++) {
         const run = known[i];
@@ -277,8 +277,26 @@ export function readContextGaps(hunks: Hunk[], count: number, before: SourceLine
 /** How far below the top of its list the change stepped to sits: clear of a file's sticky bar. */
 const BELOW_TOP = 64;
 
-/** The change each list was last stepped to, and where it was scrolled then. */
-const lastStep = new WeakMap<HTMLElement, { block: HTMLElement; at: number; scrollTop: number }>();
+type ChangeBlock = { root: HTMLElement; node: HTMLElement; marks: readonly number[] };
+type ChangeStep = { node: HTMLElement; at: number; scrollTop: number };
+const changeBlocks = new WeakMap<HTMLElement, ChangeBlock>();
+const changeRoots = new Map<HTMLElement, number>();
+const lastStep = new WeakMap<HTMLElement, ChangeStep>();
+
+/** Lazy keeps these numeric offsets even when the block's rows are outside the viewport. */
+export function registerChangeBlock(root: HTMLElement, node: HTMLElement, marks: readonly number[]) {
+  changeBlocks.set(node, { root, node, marks });
+  changeRoots.set(root, (changeRoots.get(root) ?? 0) + 1);
+  return () => {
+    changeBlocks.delete(node);
+    const remaining = changeRoots.get(root)! - 1;
+    if (remaining) changeRoots.set(root, remaining);
+    else {
+      changeRoots.delete(root);
+      lastStep.delete(root);
+    }
+  };
+}
 
 export function scrollerOf(el: Element): HTMLElement | null {
   for (let up = el.parentElement; up; up = up.parentElement) {
@@ -288,56 +306,94 @@ export function scrollerOf(el: Element): HTMLElement | null {
   return null;
 }
 
-/** Scroll the diff on screen to its next change, or previous one, round from the last to the
- *  first as in VS Code. The diff is the one the focus is in, or else the first one shown. False
- *  when no diff with changes is shown. */
-export function stepChange(by: 1 | -1): boolean {
-  const all = [...document.querySelectorAll<HTMLElement>("[data-marks]")].filter((el) => el.getClientRects().length > 0);
-  if (!all.length) return false;
-  const focused = document.activeElement;
-  const scrollers = all.map(scrollerOf);
-  const scroller = scrollers.find((s) => s && focused && s.contains(focused)) ?? scrollers.find((s) => s) ?? null;
-  if (!scroller) return false;
-  const blocks = all.filter((_, i) => scrollers[i] === scroller);
+function activeChangeRoot(): HTMLElement | undefined {
+  const active = document.activeElement;
+  let first: HTMLElement | undefined;
+  let focused: HTMLElement | undefined;
+  for (const root of changeRoots.keys()) {
+    if (!root.getClientRects().length) continue;
+    if (!first || first.compareDocumentPosition(root) & Node.DOCUMENT_POSITION_PRECEDING) first = root;
+    if (active && root.contains(active) && (!focused || focused.contains(root))) focused = root;
+  }
+  return focused ?? first;
+}
 
-  /** Where a mark is on screen: its row if the block is drawn, else about where it will be. */
-  const top = (block: HTMLElement, at: number): number => {
-    const row = block.children[at];
-    if (row) return row.getBoundingClientRect().top;
-    const line = parseFloat(getComputedStyle(block).lineHeight);
-    return block.getBoundingClientRect().top + at * (Number.isFinite(line) && line > 0 ? line : 18);
-  };
-  const marks = blocks.flatMap((block) => block.dataset.marks!.split(",").map((at) => ({ block, at: Number(at) })));
-  const line = scroller.getBoundingClientRect().top + BELOW_TOP;
-  // Near the end of the list a change can't scroll up to the line, nor near the start down to
-  // it: by position it would be picked again and again. So while the list stays where the last
-  // step left it, the next step goes by order from that change.
-  const last = lastStep.get(scroller);
-  const from =
-    last && Math.abs(scroller.scrollTop - last.scrollTop) <= 1
-      ? marks.findIndex((m) => m.block === last.block && m.at === last.at)
-      : -1;
-  const target =
-    from >= 0
-      ? marks[(from + by + marks.length) % marks.length]
-      : by > 0
-        ? (marks.find((m) => top(m.block, m.at) > line + 4) ?? marks[0])
-        : ([...marks].reverse().find((m) => top(m.block, m.at) < line - 4) ?? marks[marks.length - 1]);
-  cancelDiffEndAnchor(scroller);
-  scroller.scrollTop += top(target.block, target.at) - line;
-  const remember = () => lastStep.set(scroller, { block: target.block, at: target.at, scrollTop: scroller.scrollTop });
-  remember();
+/** Use the actual row when drawn. A lazy placeholder estimates where its row will be. */
+function changeTop(node: HTMLElement, at: number): number {
+  const row = node.children[at];
+  if (row) return row.getBoundingClientRect().top;
+  const line = parseFloat(getComputedStyle(node).lineHeight);
+  return node.getBoundingClientRect().top + at * (Number.isFinite(line) && line > 0 ? line : 18);
+}
+
+function changeNear(blocks: ChangeBlock[], by: 1 | -1, line: number): { block: ChangeBlock; at: number } {
+  const edge = line + by * 4;
+  // The blocks are in vertical layout order. Skip the blocks wholly before or after the line.
+  let lo = 0;
+  let hi = blocks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const rect = blocks[mid].node.getBoundingClientRect();
+    if (by > 0 ? rect.bottom <= edge : rect.top < edge) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = by > 0 ? lo : lo - 1; i >= 0 && i < blocks.length; i += by) {
+    const block = blocks[i];
+    for (let j = by > 0 ? 0 : block.marks.length - 1; j >= 0 && j < block.marks.length; j += by) {
+      const at = block.marks[j];
+      if (by * (changeTop(block.node, at) - edge) > 0) return { block, at };
+    }
+  }
+  const block = blocks[by > 0 ? 0 : blocks.length - 1];
+  return { block, at: block.marks[by > 0 ? 0 : block.marks.length - 1] };
+}
+
+/** Scroll to the next or previous change, wrapping at either end. */
+export function stepChange(by: 1 | -1): boolean {
+  const root = activeChangeRoot();
+  if (!root) return false;
+  const line = root.getBoundingClientRect().top + BELOW_TOP;
+  // At a scroll limit, several successive steps can leave scrollTop at the same value.
+  const last = lastStep.get(root);
+  const previous = last && Math.abs(root.scrollTop - last.scrollTop) <= 1 ? changeBlocks.get(last.node) : undefined;
+  const from = previous && last ? previous.marks.indexOf(last.at) : -1;
+  let target = previous && from >= 0 ? previous : undefined;
+  let at = target?.marks[from + by];
+  if (at === undefined) {
+    const blocks: ChangeBlock[] = [];
+    // At a block boundary or after manual scrolling, read the current order in this diff only.
+    for (const node of root.querySelectorAll<HTMLElement>("[data-change-block]")) {
+      const block = changeBlocks.get(node);
+      if (block?.root === root) blocks.push(block);
+    }
+    if (!blocks.length) return false;
+    const index = target ? blocks.indexOf(target) : -1;
+    if (index >= 0) {
+      target = blocks[(index + by + blocks.length) % blocks.length];
+      at = target.marks[by > 0 ? 0 : target.marks.length - 1];
+    } else {
+      const near = changeNear(blocks, by, line);
+      target = near.block;
+      at = near.at;
+    }
+  }
+  if (!target) return false;
+  const node = target.node;
+  cancelDiffEndAnchor(root);
+  root.scrollTop += changeTop(node, at) - line;
+  const step = { node, at, scrollTop: root.scrollTop };
+  lastStep.set(root, step);
   // A block far away is drawn once it is near, and those above it may change height as they
   // are: once they have, the change is put in its place again.
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      if (lastStep.get(scroller)?.block !== target.block || lastStep.get(scroller)?.at !== target.at) return;
-      const off = top(target.block, target.at) - line;
+      if (lastStep.get(root) !== step || !changeBlocks.get(node)?.marks.includes(at) || !root.getClientRects().length) return;
+      const off = changeTop(node, at) - (root.getBoundingClientRect().top + BELOW_TOP);
       if (Math.abs(off) > 1) {
-        cancelDiffEndAnchor(scroller);
-        scroller.scrollTop += off;
+        cancelDiffEndAnchor(root);
+        root.scrollTop += off;
       }
-      remember();
+      step.scrollTop = root.scrollTop;
     }),
   );
   return true;

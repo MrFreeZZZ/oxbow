@@ -70,9 +70,9 @@
   $effect(() => {
     whole = wholeByDefault();
   });
-  let diffs = $state<FileDiff[]>([]);
+  let diffs = $state.raw<FileDiff[]>([]);
   let shownPath = $state<string | null>(null);
-  let summary = $state<DiffPage | null>(null);
+  let summary = $state.raw<DiffPage | null>(null);
   let summaryKey = "";
   let loadingMore = $state(false);
   let request = 0;
