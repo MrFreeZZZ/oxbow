@@ -890,7 +890,7 @@
   const checkouts = new SvelteSet<{ repo: RepoSummary }>();
   // Keep the clean status in the layout while refreshing so a wrapped header doesn't move the graph.
   const cleanWorktree = $derived(view === "history" && changesPhase !== "failed" && !!history && confirmedClean(history, reads));
-  const showCleanWorktree = $derived(changesPhase === "ready" || loader.checkingOutsideChanges ||
+  const showCleanWorktree = $derived(changesPhase === "ready" || loader.keepingWorktreeStatus ||
     [...checkouts].some((checkout) => checkout.repo === repo));
   const showStatusLine = $derived(view === "history" && !showConflicts && !searching && !operation && !history?.bisect && !!history?.head.branch);
   const hitMap = $derived(new Map(search.result?.hits.map((h) => [h.id, h.files]) ?? []));
@@ -1847,7 +1847,7 @@
     }
     // Read the latest remote context. Pull and Push also need a fresh working copy for their sheets.
     const opened = repo;
-    await (kind === "fetch" ? refreshQuietly() : loader.refreshForSync());
+    await (kind === "fetch" ? refreshQuietly() : loader.refreshForSync(kind === "pull"));
     if (queuedId !== undefined && !activity.queuedReady(queuedId)) return;
     if (!opened || repo !== opened || !remoteCtx) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
@@ -1890,9 +1890,12 @@
     if (repo !== opened || !remoteCtx) return;
     const request = kind === "pull" ? pullRequest(remoteCtx, setup) : pushRequest(remoteCtx, unpushedSubs);
     const opBefore = history?.operation ?? null;
-    await confirm.run(request);
+    let started = false;
+    await confirm.run(request, () => { started = true; });
+    if (repo !== opened || kind === "pull" && !started) return;
     // Even a failed pull or push may have fetched, so the counts are worth reloading either way.
-    await refresh();
+    await (kind === "pull" ? loader.refreshForSync(true) : refresh());
+    if (repo !== opened) return;
     checkRemoteTags();
     openConflicts(opBefore);
   }

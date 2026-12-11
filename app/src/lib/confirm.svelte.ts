@@ -350,6 +350,7 @@ export class ConfirmState {
   /** Why the step that ran isn't in the Operation Log; null when it is. */
   #notLogged: string | null = null;
   #resolve: ((done: boolean) => void) | null = null;
+  #onActionStart: (() => void) | null = null;
   /** Changes when the request changes or stops asking, even before the next plan is sent. */
   #planned = 0;
   #editTimer: ReturnType<typeof setTimeout> | undefined;
@@ -377,8 +378,9 @@ export class ConfirmState {
   }
 
   /** Ask, then run. Resolves to true once the action ran, false if it was cancelled or failed. */
-  async run(request: Request): Promise<boolean> {
+  async run(request: Request, onActionStart?: () => void): Promise<boolean> {
     if (this.request || this.#resolve) return false;
+    this.#onActionStart = onActionStart ?? null;
     const done = new Promise<boolean>((resolve) => (this.#resolve = resolve));
     await this.#askOrRun(request);
     return done;
@@ -580,6 +582,9 @@ export class ConfirmState {
     const after = this.request && action === this.request.action ? this.request.after : undefined;
     const started = Math.floor(Date.now() / 1000);
     try {
+      const onActionStart = this.#onActionStart;
+      this.#onActionStart = null;
+      onActionStart?.();
       const output = await this.api.performAction(action, withoutUndo);
       this.ran = action;
       if (next) return this.#execute(next.action, next.status, next.done, undefined, true);
@@ -813,6 +818,7 @@ export class ConfirmState {
   #finish(done: boolean) {
     this.#resetPlanning();
     this.#recover = null;
+    this.#onActionStart = null;
     this.quiet = false;
     this.request = null;
     this.recovery = null;

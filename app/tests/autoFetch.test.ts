@@ -3,7 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import { Reloads, Tickets } from "../src/lib/loads.ts";
-import { confirmedClean, reloadNews, settle } from "../src/lib/reads.ts";
+import { confirmedClean, reloadNews, settle, withRows } from "../src/lib/reads.ts";
 import { autoFetchScheduled, repoWorkOnFocus } from "../src/lib/tabWork.ts";
 import type { FileChange, FileStatus, History } from "../src/lib/types.ts";
 
@@ -31,7 +31,8 @@ type FetchReply = { retryAfterMs: number | null } | { updated: number; gaveWay: 
 type SyncRequest = { kind: "pull" | "push"; remote: string; mode?: string };
 
 function setup(fetch: (auto: boolean) => Promise<FetchReply>, timeOrigin = performance.timeOrigin, loader?: {
-  refreshForSync(): Promise<void>;
+  history?: History | null;
+  refreshForSync(keepWorktreeStatus?: boolean): Promise<void>;
   refreshQuietly(): Promise<void>;
 }) {
   const activitySource = fs.readFileSync(new URL("../src/lib/activity.svelte.ts", import.meta.url), "utf8")
@@ -44,6 +45,8 @@ function setup(fetch: (auto: boolean) => Promise<FetchReply>, timeOrigin = perfo
   const requests: { id: number; remote: string | null }[] = [];
   const refresh = Promise.withResolvers<void>();
   const confirmed = Promise.withResolvers<SyncRequest>();
+  const confirmation = { result: undefined as Promise<boolean> | undefined, start: undefined as (() => void) | undefined };
+  const completed: ("tags" | NonNullable<History["operation"]>["kind"] | null)[] = [];
   const preparing = Promise.withResolvers<void>();
   const availability = { active: true, modal: false };
   let syncSetup: Promise<void> | undefined;
@@ -102,13 +105,17 @@ function setup(fetch: (auto: boolean) => Promise<FetchReply>, timeOrigin = perfo
     fetchRequest: ({ remote }: { remote: string }) => ({ kind: "fetch", remote }),
     confirm: {
       say: () => calls.push("notice"),
-      run: async (request: SyncRequest) => {
+      run: async (request: SyncRequest, onActionStart?: () => void) => {
         calls.push(`confirm:${request.kind}`);
+        confirmation.start = onActionStart;
         confirmed.resolve(request);
+        if (confirmation.result) return confirmation.result;
+        onActionStart?.();
+        return true;
       },
     },
-    checkRemoteTags: () => {},
-    openConflicts: () => {},
+    checkRemoteTags: () => completed.push("tags"),
+    openConflicts: () => completed.push(loader?.history?.operation?.kind ?? null),
   };
   const { activity, backgroundFetch, sync, setRemote, switchRepo, setOverview } = Function(
     ...Object.keys(globals), "windowApi", `${js}; return {
@@ -121,7 +128,7 @@ function setup(fetch: (auto: boolean) => Promise<FetchReply>, timeOrigin = perfo
   const event = (fetch: number, remote: string | null, event: unknown) => onEvent({ payload: { fetch, remote, event } });
   return {
     activity, backgroundFetch, sync, calls, requests, event, refresh, confirmed, setRemote, switchRepo,
-    preparing, availability, setOverview, wake: () => wake(),
+    preparing, availability, setOverview, confirmation, completed, wake: () => wake(),
     holdSetup: (until: Promise<void>) => {
       syncSetup = until;
       globals.history.submodules.push("sub");
@@ -422,7 +429,7 @@ test("switching repositories during the resumed Push's refresh prevents confirma
 });
 
 const firstPage = {
-  remote: "origin", loaded: 2000, truncated: true, rows: [], worktrees: [], submodules: [], refs: [], stashes: [],
+  remote: "origin", loaded: 2000, truncated: true, rows: [], pieces: [], worktrees: [], submodules: [], refs: [], stashes: [],
   changes: { staged: [], unstaged: [], conflicted: [], counted: true },
   operation: null, bisect: null, problems: [],
 } as History & { remote: string };
@@ -440,11 +447,11 @@ function historyLoader(
     Reloads,
     $state: (value: unknown) => value,
     $derived: (value: unknown) => value,
-    api: { history, workingSnapshot },
-    confirm: { running: false, indexUpdate: null as "running" | number | null },
+    api: { history, workingSnapshot, stopReads: async () => {} },
+    confirm: { running: false, indexUpdate: null as "running" | number | null, request: null as { action: { kind: string } } | null },
     document: { visibilityState: "visible" },
     activity: { outside: () => {} },
-    withRows: (history: unknown) => history,
+    withRows,
     carryStates: (history: unknown) => history,
     reloadNews,
     settle,
@@ -488,7 +495,7 @@ for (const refsOnly of [true, false]) {
     document.visibilityState = "visible";
     loader.showsAgain();
     assert.equal(loader.unseen, false);
-    assert.equal(loader.checkingOutsideChanges, !refsOnly);
+    assert.equal(loader.keepingWorktreeStatus, !refsOnly);
     assert.equal(loader.changesPhase, refsOnly ? "ready" : "loading");
     next.resolve(firstPage);
     await loader.refreshQuietly();
@@ -511,16 +518,238 @@ test("a late checkout notification keeps the last clean status until the new rea
 
   const outside = loader.outsideChanged({ git: true, files: true, at: now, window: null });
   assert.equal(loader.changesPhase, "loading");
-  assert.equal(loader.checkingOutsideChanges, true);
+  assert.equal(loader.keepingWorktreeStatus, true);
   assert.equal(confirmedClean(loader.history!, loader.reads), true);
 
   const file: FileChange = { path: "new.txt", status: "untracked", oldPath: null, additions: 0, deletions: 0, binary: false };
   outsideRead.resolve({ ...firstPage, changes: { ...firstPage.changes!, unstaged: [file] } });
   await outside;
   assert.equal(loader.changesPhase, "ready");
-  assert.equal(loader.checkingOutsideChanges, false);
+  assert.equal(loader.keepingWorktreeStatus, false);
   assert.equal(confirmedClean(loader.history!, loader.reads), false);
 });
+
+test("Pull keeps the clean status through confirmation, execution and overlapping refreshes", async ({ mock }) => {
+  let now = 100;
+  mock.method(Date, "now", () => now);
+  const beforePull = Promise.withResolvers<typeof firstPage>();
+  const afterPull = Promise.withResolvers<typeof firstPage>();
+  const outsideRead = Promise.withResolvers<typeof firstPage>();
+  const afterStarted = Promise.withResolvers<void>();
+  const outsideStarted = Promise.withResolvers<void>();
+  const reads = [beforePull, afterPull, outsideRead];
+  const quietReads: boolean[] = [];
+  const { loader, confirm } = historyLoader((_limit, _until, _key, _focus, quiet) => {
+    quietReads.push(quiet);
+    const read = reads.shift()!;
+    if (read === afterPull) afterStarted.resolve();
+    if (read === outsideRead) outsideStarted.resolve();
+    return read.promise;
+  });
+  const { sync, confirmed, confirmation } = setup(async () => ({ retryAfterMs: null }), performance.timeOrigin, loader);
+  const action = Promise.withResolvers<boolean>();
+  confirmation.result = action.promise;
+  const pulling = sync("pull", "rebase");
+  assert.equal(loader.changesPhase, "loading");
+  assert.equal(loader.keepingWorktreeStatus, true);
+  beforePull.resolve(firstPage);
+  await confirmed.promise;
+
+  confirmation.start!();
+  confirm.request = { action: { kind: "pull" } };
+  confirm.running = true;
+  assert.equal(loader.changesPhase, "loading");
+  assert.equal(loader.keepingWorktreeStatus, true);
+  confirm.running = false;
+  confirm.request = null;
+  action.resolve(true);
+
+  await afterStarted.promise;
+  assert.equal(loader.changesPhase, "loading");
+  assert.equal(loader.keepingWorktreeStatus, true);
+  const notification = loader.outsideChanged({ git: true, files: true, at: ++now, window: null });
+  afterPull.resolve(firstPage);
+  await outsideStarted.promise;
+  assert.equal(loader.keepingWorktreeStatus, true);
+  assert.equal(confirmedClean(loader.history!, loader.reads), true);
+
+  const file: FileChange = { path: "new.txt", status: "untracked", oldPath: null, additions: 0, deletions: 0, binary: false };
+  outsideRead.resolve({ ...firstPage, changes: { ...firstPage.changes!, unstaged: [file] } });
+  await Promise.all([pulling, notification]);
+  assert.deepEqual(quietReads, [false, false, true]);
+  assert.equal(loader.changesPhase, "ready");
+  assert.equal(loader.keepingWorktreeStatus, false);
+  assert.equal(confirmedClean(loader.history!, loader.reads), false);
+});
+
+test("cancelling Pull before Git starts leaves the preflight status and skips post-Pull reads", async () => {
+  const reads: number[] = [];
+  const { loader } = historyLoader(async (limit) => { reads.push(limit); return firstPage; });
+  const { sync, confirmed, confirmation, completed } = setup(async () => ({ retryAfterMs: null }), performance.timeOrigin, loader);
+  const action = Promise.withResolvers<boolean>();
+  confirmation.result = action.promise;
+  const pulling = sync("pull");
+  await confirmed.promise;
+  action.resolve(false);
+  await pulling;
+
+  assert.deepEqual(reads, [2000]);
+  assert.deepEqual(completed, []);
+  assert.equal(loader.changesPhase, "ready");
+  assert.equal(confirmedClean(loader.history!, loader.reads), true);
+});
+
+for (const kind of ["pull", "push"] as const) {
+  test(`${kind} waits for the replacement when a queued preflight History read is discarded`, async () => {
+    const reads: { quiet: boolean; reply: ReturnType<typeof Promise.withResolvers<typeof firstPage>> }[] = [];
+    const row = { id: "worktree", worktree: { files: 1 } } as History["rows"][number];
+    const file: FileChange = { path: "tracked.txt", status: "modified", oldPath: null, additions: 1, deletions: 0, binary: false };
+    const dirty = { ...firstPage, snapshot: 1, rows: [row], changes: { ...firstPage.changes!, unstaged: [file] } };
+    const freshIndex = { snapshot: 3, changesStamp: "index", changes: { ...firstPage.changes!, staged: [file] } };
+    const { loader } = historyLoader((_limit, _until, _key, _focus, quiet) => {
+      const reply = Promise.withResolvers<typeof firstPage>();
+      reads.push({ quiet, reply });
+      return reply.promise;
+    }, (next) => setRemote(next.remote), async () => freshIndex);
+    loader.opened(dirty);
+    const { sync, calls, confirmed, confirmation, refresh, setRemote } = setup(async () => ({ retryAfterMs: null }), performance.timeOrigin, loader);
+    const action = Promise.withResolvers<boolean>();
+    confirmation.result = action.promise;
+    setRemote("old-upstream");
+
+    const background = loader.refreshQuietly();
+    const syncing = sync(kind);
+    reads[0].reply.resolve(dirty);
+    await background;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await loader.refreshIndex(), 3);
+    reads[1].reply.resolve({ ...firstPage, snapshot: 2, remote: "old-upstream" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(reads.map(({ quiet }) => quiet), [true, false, false]);
+    assert.deepEqual(calls, []);
+    assert.equal(loader.history?.snapshot, 3);
+
+    reads[2].reply.resolve({ ...dirty, ...freshIndex, snapshot: 4, remote: "new-upstream" });
+    assert.equal((await confirmed.promise).remote, "new-upstream");
+    action.resolve(false);
+    refresh.resolve();
+    await syncing;
+    assert.equal(reads.length, 3);
+  });
+}
+
+for (const [outcome, title] of [
+  ["accepted", "post-Pull uses the accepted replacement History read"],
+  ["failed", "post-Pull waits until a replacement History read error is handled"],
+  ["switched", "a replacement History read has no post-Pull effects in a different repository"],
+] as const) {
+  test(title, async () => {
+    const reads: ReturnType<typeof Promise.withResolvers<typeof firstPage>>[] = [];
+    const clean = { ...firstPage, snapshot: 1 };
+    const { loader, session } = historyLoader(() => {
+      const reply = Promise.withResolvers<typeof firstPage>();
+      reads.push(reply);
+      return reply.promise;
+    }, undefined, async () => ({ snapshot: 3, changesStamp: "index", changes: clean.changes }));
+    loader.opened(clean);
+    const { sync, confirmed, confirmation, completed, switchRepo } = setup(async () => ({ retryAfterMs: null }), performance.timeOrigin, loader);
+    const action = Promise.withResolvers<boolean>();
+    confirmation.result = action.promise;
+    const pulling = sync("pull");
+    reads[0].resolve(clean);
+    await confirmed.promise;
+    confirmation.start!();
+    action.resolve(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(loader.keepingWorktreeStatus, true);
+    assert.equal(await loader.refreshIndex(), 3);
+
+    const row = { id: "worktree", worktree: { files: 1 } } as History["rows"][number];
+    reads[1].resolve({ ...clean, snapshot: 2, rows: [row] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads.length, 3);
+    assert.deepEqual(completed, []);
+    assert.equal(loader.changesPhase, "ready");
+    assert.equal(confirmedClean(loader.history!, loader.reads), true);
+
+    if (outcome === "failed") reads[2].reject(new Error("Replacement read failed"));
+    else {
+      if (outcome === "switched") {
+        await switchRepo();
+        session.tickets.switch();
+        session.repo = { path: "/other" };
+        loader.stopPaging();
+        loader.opened({ ...firstPage, snapshot: 5 });
+      }
+      const operation = { kind: "rebase" } as NonNullable<History["operation"]>;
+      reads[2].resolve({ ...clean, snapshot: 4, operation });
+    }
+
+    await pulling;
+    assert.equal(reads.length, 3);
+    if (outcome === "failed") {
+      assert.equal(session.error, "Error: Replacement read failed");
+      assert.equal(loader.changesPhase, "failed");
+      assert.equal(loader.keepingWorktreeStatus, false);
+    } else if (outcome === "switched") {
+      assert.equal(loader.history?.snapshot, 5);
+      assert.deepEqual(completed, []);
+    } else {
+      assert.equal(loader.history?.snapshot, 4);
+      assert.deepEqual(completed, ["tags", "rebase"]);
+    }
+  });
+}
+
+for (const switchDuringPage of [false, true]) {
+  test(switchDuringPage ? "switching repositories drops a deferred post-Pull reload" :
+    "a started Pull waits for one fresh reload and opens conflicts while the next page is still pending", async () => {
+    const reads: { limit: number; full: boolean; reply: ReturnType<typeof Promise.withResolvers<typeof firstPage>> }[] = [];
+    const { loader, session } = historyLoader((limit, _until, _key, _focus, quiet) => {
+      const reply = Promise.withResolvers<typeof firstPage>();
+      reads.push({ limit, full: quiet === false, reply });
+      return reply.promise;
+    });
+    const { sync, confirmed, confirmation, completed, switchRepo } = setup(async () => ({ retryAfterMs: null }), performance.timeOrigin, loader);
+    const action = Promise.withResolvers<boolean>();
+    confirmation.result = action.promise;
+    const pulling = sync("pull");
+    reads[0].reply.resolve(firstPage);
+    await confirmed.promise;
+    confirmation.start!();
+    const page = loader.loadOlder();
+    action.resolve(false); // Git started and then failed or was stopped.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(reads.map(({ limit }) => limit), [2000, 4000]);
+    assert.deepEqual(completed, []);
+
+    if (switchDuringPage) {
+      session.tickets.switch();
+      session.repo = { path: "/other" };
+      loader.stopPaging();
+      await switchRepo();
+      await pulling;
+      reads[1].reply.resolve({ ...firstPage, loaded: 4000 });
+      await page;
+      assert.equal(reads.length, 2);
+      assert.deepEqual(completed, []);
+      return;
+    }
+
+    reads[1].reply.resolve({ ...firstPage, loaded: 4000 });
+    await page;
+    const nextPage = loader.loadOlder();
+    assert.equal(reads.length, 3);
+    const operation = { kind: "rebase" } as NonNullable<History["operation"]>;
+    reads[2].reply.resolve({ ...firstPage, loaded: 4000, same: true, operation });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(completed, ["tags", "rebase"]);
+    assert.deepEqual(reads.map(({ limit, full }) => [limit, full]), [[2000, true], [4000, false], [4000, true], [8000, false]]);
+    reads[3].reply.resolve({ ...firstPage, loaded: 8000, operation });
+    await Promise.all([nextPage, pulling]);
+    assert.equal(reads.length, 4);
+  });
+}
 
 test("an outside notification during an explicit refresh keeps the old status hidden", async ({ mock }) => {
   let now = 100;
@@ -533,11 +762,11 @@ test("an outside notification during an explicit refresh keeps the old status hi
   const outside = loader.outsideChanged({ git: false, files: true, at: ++now, window: null });
   try {
     assert.equal(loader.changesPhase, "loading");
-    assert.equal(loader.checkingOutsideChanges, false);
+    assert.equal(loader.keepingWorktreeStatus, false);
     first.resolve(firstPage);
     await refreshed;
     assert.equal(loader.changesPhase, "loading");
-    assert.equal(loader.checkingOutsideChanges, false);
+    assert.equal(loader.keepingWorktreeStatus, false);
   } finally {
     first.resolve(firstPage);
     next.resolve(firstPage);
@@ -557,7 +786,7 @@ test("an outside notification after a failed refresh keeps the old status hidden
   assert.equal(loader.changesPhase, "failed");
   const outside = loader.outsideChanged({ git: false, files: true, at: Date.now(), window: null });
   assert.equal(loader.changesPhase, "loading");
-  assert.equal(loader.checkingOutsideChanges, false);
+  assert.equal(loader.keepingWorktreeStatus, false);
   retry.resolve(firstPage);
   await outside;
   assert.equal(loader.changesPhase, "ready");
@@ -567,26 +796,30 @@ test("a repository action or index write hides the old status during an outside 
   const read = Promise.withResolvers<typeof firstPage>();
   const { loader, confirm } = historyLoader(() => read.promise);
   const outside = loader.outsideChanged({ git: false, files: true, at: Date.now(), window: null });
-  assert.equal(loader.checkingOutsideChanges, true);
+  assert.equal(loader.keepingWorktreeStatus, true);
   confirm.running = true;
-  assert.equal(loader.checkingOutsideChanges, false);
+  assert.equal(loader.keepingWorktreeStatus, false);
   confirm.running = false;
   confirm.indexUpdate = "running";
-  assert.equal(loader.checkingOutsideChanges, false);
+  assert.equal(loader.keepingWorktreeStatus, false);
   read.resolve(firstPage);
   await outside;
 });
 
-test("a failed outside read clears the last confirmed status", async () => {
-  const read = Promise.withResolvers<typeof firstPage>();
-  const { loader } = historyLoader(() => read.promise);
-  const outside = loader.outsideChanged({ git: false, files: true, at: Date.now(), window: null });
-  assert.equal(loader.checkingOutsideChanges, true);
-  read.reject(new Error("History failed"));
-  await outside;
-  assert.equal(loader.changesPhase, "failed");
-  assert.equal(loader.checkingOutsideChanges, false);
-});
+for (const source of ["outside notification", "Pull"] as const) {
+  test(`a failed refresh for ${source} clears the last confirmed status`, async () => {
+    const read = Promise.withResolvers<typeof firstPage>();
+    const { loader } = historyLoader(() => read.promise);
+    const refresh = source === "Pull"
+      ? loader.refreshForSync(true)
+      : loader.outsideChanged({ git: false, files: true, at: Date.now(), window: null });
+    assert.equal(loader.keepingWorktreeStatus, true);
+    read.reject(new Error("History failed"));
+    await refresh;
+    assert.equal(loader.changesPhase, "failed");
+    assert.equal(loader.keepingWorktreeStatus, false);
+  });
+}
 
 test("an index refresh reaches Changes before an older History page and survives its late reply", async () => {
   const page = Promise.withResolvers<typeof firstPage>();
@@ -683,6 +916,52 @@ test("a full History refresh can reread changelists with the same snapshot", asy
   assert.equal(loader.history?.snapshot, 1);
   await loader.refreshQuietly();
   assert.equal(loader.changesRevision, before + 1);
+});
+
+test("History reuses the clean graph index and replaces it when its rows change", async () => {
+  const commit = { id: "commit", worktree: null } as History["rows"][number];
+  const initial = { ...firstPage, rows: [commit] };
+  let reply = initial;
+  const { loader } = historyLoader(async () => reply);
+  loader.opened(initial);
+  const index = loader.rowsById;
+
+  const operation = { kind: "rebase" } as NonNullable<History["operation"]>;
+  const refs = [{ name: "main", target: commit.id }] as History["refs"];
+  reply = { ...firstPage, same: true, rows: [], refs, operation };
+  await loader.refreshForSync(true);
+  assert.equal(loader.history?.rows, initial.rows);
+  assert.equal(loader.rowsById, index);
+  assert.equal(loader.history?.refs, refs);
+  assert.equal(loader.history?.operation, operation);
+  assert.equal(confirmedClean(loader.history!, loader.reads), false);
+
+  const worktree = { id: "worktree", worktree: { files: 1 } } as History["rows"][number];
+  const changed = { ...worktree, worktree: { ...worktree.worktree!, files: 2 } };
+  for (const row of [worktree, changed]) {
+    const before = loader.rowsById;
+    reply = { ...firstPage, same: true, rows: [row] };
+    await loader.refreshQuietly();
+    assert.notEqual(loader.rowsById, before);
+    assert.equal(loader.rowsById.get(row.id), row);
+    assert.equal(loader.rowsById.get(commit.id), commit);
+  }
+  reply = { ...firstPage, same: true };
+  await loader.refreshQuietly();
+  assert.equal(loader.rowsById.has(worktree.id), false);
+  assert.equal(loader.rowsById.get(commit.id), commit);
+  assert.equal(confirmedClean(loader.history!, loader.reads), true);
+
+  const newer = { ...commit, id: "newer" };
+  reply = { ...firstPage, rows: [newer] };
+  await loader.refreshQuietly();
+  assert.equal(loader.rowsById.has(commit.id), false);
+  assert.equal(loader.rowsById.get(newer.id), newer);
+
+  reply = { ...firstPage, loaded: 4000, rows: [newer, commit] };
+  await loader.loadOlder();
+  assert.equal(loader.rowsById.get(newer.id), newer);
+  assert.equal(loader.rowsById.get(commit.id), commit);
 });
 
 test("a failed older page preserves the worktree phase and a failed reload marks it failed", async () => {

@@ -44,7 +44,7 @@ export type ReloadGate = "on" | "off" | "paging";
 export class Reloads {
   #running: Promise<void> | null = null;
   #queued: Promise<void> | null = null;
-  #afterPage = false;
+  #afterPage: { promise: Promise<void>; resolve: (result?: Promise<void>) => void } | null = null;
   #run: () => Promise<void>;
   #gate: () => ReloadGate;
 
@@ -58,19 +58,24 @@ export class Reloads {
     return this.#running;
   }
 
-  /** Reload now, or after the reload under way. */
-  ask(): Promise<void> {
+  /** Reload now, or after the reload under way. Callers that need the result can wait through paging. */
+  ask(waitForPage = false): Promise<void> {
     const gate = this.#gate();
     if (gate === "off") return Promise.resolve();
     if (gate === "paging") {
-      this.#afterPage = true;
-      return Promise.resolve();
+      if (!this.#afterPage) {
+        let resolve!: (result?: Promise<void>) => void;
+        const promise = new Promise<void>((done) => (resolve = done));
+        this.#afterPage = { promise, resolve };
+      }
+      return waitForPage ? this.#afterPage.promise : Promise.resolve();
     }
     if (this.#queued) return this.#queued;
     if (this.#running) {
       const queued = this.#running.then(() => {
-        if (this.#queued === queued) this.#queued = null;
-        return this.ask();
+        if (this.#queued !== queued) return;
+        this.#queued = null;
+        return this.ask(true);
       });
       this.#queued = queued;
       return queued;
@@ -84,13 +89,16 @@ export class Reloads {
 
   /** The page of older commits is in: a reload asked for meanwhile runs now. */
   paged() {
-    if (!this.#afterPage) return;
-    this.#afterPage = false;
-    this.ask();
+    const afterPage = this.#afterPage;
+    if (!afterPage) return;
+    this.#afterPage = null;
+    afterPage.resolve(this.ask(true));
   }
 
-  /** Paging stopped for another repository: a reload asked for meanwhile was for the old one. */
-  forgetAfterPage() {
-    this.#afterPage = false;
+  /** Another repository opened: discard reloads waiting to start for the old one. */
+  forgetPending() {
+    this.#queued = null;
+    this.#afterPage?.resolve();
+    this.#afterPage = null;
   }
 }
