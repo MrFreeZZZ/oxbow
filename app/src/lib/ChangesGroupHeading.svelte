@@ -4,6 +4,7 @@
   import type { ChangesGroupEvents } from "./changesList";
   import { keysTo } from "./changesList";
   import { plate, splitPath } from "./format";
+  import { historyFileKey } from "./historyFiles";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
 
   let { group, files, total, color, needle, expanded, selected, ticked, picked,
@@ -34,7 +35,7 @@
     title={foldDisabled ? "Shown while the filter is on" : foldLabel} disabled={foldDisabled} onclick={events.toggle}>
     <svg class="chevron" class:open={expanded} viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
   </button>
-  <button class="gname diff-list-row-control" onkeydown={events.keyDown} onkeyup={events.keyUp} onclick={events.open}
+  <button class="gname diff-list-row-control" data-file-focus={historyFileKey("group", group)} onkeydown={events.keyDown} onkeyup={events.keyUp} onclick={events.open}
     aria-current={selected ? "true" : undefined} aria-expanded={expanded} title={showTitle}>
     <span class="gtitle" class:cltitle={!!changelist} style:color={plate(color)}>{name}</span>
     {#if changelist}<svg class="icon clmark" style:color={plate(color)} viewBox="0 0 16 16"><path d="M3 3.5h10v9.5l-5-2.6L3 13z" /></svg>{/if}

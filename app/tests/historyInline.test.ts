@@ -1,7 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, newNavigationTrail, recordPlace } from "../src/lib/backStack.ts";
-import { shouldCloseHistoryFiles } from "../src/lib/historyFiles.ts";
+import { historyFileIndex, historyFileTop, shouldCloseHistoryFiles, type HistoryFileRow, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
+
+test("the index of a focused file is validated against the current rows", () => {
+  const rows = [{ key: "folder" }, { key: "selected" }, { key: "next" }];
+  const position = { key: "selected", index: 1 };
+  assert.equal(historyFileIndex(rows, position), 1);
+  assert.equal(historyFileIndex(rows.slice(1), position), 0);
+  assert.equal(historyFileIndex(rows.slice(2), position), -1);
+});
+
+test("revealing an indexed file reads only that row and uses the viewport's row height", () => {
+  const rows = [{ key: "folder" }, { key: "selected" }, { key: "next" }] as HistoryFileRow[];
+  rows.findIndex = () => { throw new Error("An indexed row should not scan the block"); };
+  const node = { getBoundingClientRect: () => ({ top: 100 }), scrollTop: 16 } as HTMLDivElement;
+  const block = { getBoundingClientRect: () => ({ top: 124 }) } as HTMLElement;
+  const view: HistoryFilesViewport = {
+    node, top: 16, height: 100, layout: null, rowHeight: 34, scrollTo() {},
+    lists: new Map([[block, { rows: () => rows, top: () => 40 }]]),
+  };
+  assert.equal(historyFileTop(view, "selected", { block, index: 1 }), 74);
+});
 
 test("activating a different History entry leaves its list open or opens it", () => {
   assert.equal(shouldCloseHistoryFiles(false, false, null), false);

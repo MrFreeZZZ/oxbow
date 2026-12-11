@@ -2,6 +2,7 @@
   import type { FileChange } from "./types";
   import { SvelteSet } from "svelte/reactivity";
   import { changeBadge as badge } from "./changesList";
+  import { activateFile, fileFocusDirection, fileFocusOrigin, focusFileRow } from "./diffFileNavigation";
   import { fileTree } from "./fileTree";
   import FileTree from "./FileTree.svelte";
   import HistoryFileRows from "./HistoryFileRows.svelte";
@@ -25,6 +26,17 @@
   function toggleFolder(key: string) {
     if (!closedFolders.delete(key)) closedFolders.add(key);
   }
+
+  function onFileKey(event: KeyboardEvent, file: FileChange, index?: number) {
+    if (onKeyDown) return onKeyDown(event);
+    const by = fileFocusDirection(event);
+    if (!by) return activateFile(event, () => onOpen(file.path));
+    event.preventDefault();
+    const from = fileFocusOrigin(event);
+    const root = from?.closest<HTMLElement>(".amend-files");
+    const next = index === undefined ? undefined : files[index + by];
+    if (from && root && next) focusFileRow(root, historyFileKey("amend", next.path), from);
+  }
 </script>
 
 <!-- Amend: the commit it replaces keeps its files, and the staged ones join them. -->
@@ -40,11 +52,12 @@
 {/if}
 {#if expanded}
   {#if onToggle && !files.length}<p class="no-match">No files from the last commit match the filter.</p>{/if}
-  {#snippet fileRow(file: FileChange)}
+  {#snippet fileRow(file: FileChange, index?: number)}
     {@const b = badge[file.status]}
     {@const open = opened === file.path}
     <div class="file diff-list-row diff-list-file">
-      <button class="name diff-list-row-control" onkeydown={onKeyDown} onkeyup={onKeyUp} onclick={() => onOpen(file.path)} aria-current={open ? "true" : undefined} title="{file.path} · its changes in the last commit">
+      <button class="name diff-list-row-control" data-file-focus={historyFileKey("amend", file.path)} onkeydown={(event) => onFileKey(event, file, index)} onkeyup={onKeyUp}
+        onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onOpen(file.path); }} aria-current={open ? "true" : undefined} title="{file.path} · its changes in the last commit">
         {#if view || tree}<HistoryIcon path={file.path} />{/if}
         <span class="diff-list-badge {b.tone}" title={b.title}>{b.text}</span>
         <PathName path={file.path} nameFirst={!!view} strong={!!view && strong} folders={!tree} />
@@ -52,13 +65,13 @@
     </div>
   {/snippet}
   {#if tree}
-    <FileTree rows={treeRows} {view} row={fileRow} onToggle={toggleFolder} onOpen={(file) => onOpen(file.path)} />
+    <FileTree rows={treeRows} {view} row={fileRow} onToggle={toggleFolder} />
   {:else if view}
     <HistoryFileRows rows={historyRows} {view}>
       {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}
     </HistoryFileRows>
   {:else}
-    {#each files as file (file.path)}{@render fileRow(file)}{/each}
+    {#each files as file, index (file.path)}{@render fileRow(file, index)}{/each}
   {/if}
 {/if}
 

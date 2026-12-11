@@ -35,6 +35,14 @@
   background: var(--field);
 }
 
+.diff-list-row:is(button[data-file-focus]:is(:focus-visible, .key-focus), :has(> button[data-file-focus]:is(:focus-visible, .key-focus))) {
+  background: var(--selection-fill, var(--side-sel));
+}
+
+.diff-list-row.diff-list-row-control {
+  position: relative;
+}
+
 .diff-list-row[aria-current="true"],
 .diff-list-row:has(> [aria-current="true"]) {
   background: var(--selection-fill);
@@ -49,7 +57,7 @@
   outline: none;
 }
 
-.diff-list-row-control:not([aria-current="true"]):is(:focus-visible, .key-focus)::after {
+.diff-list-row-control:is([data-file-focus], :not([aria-current="true"])):is(:focus-visible, .key-focus)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -116,8 +124,8 @@
   box-shadow: none;
 }
 
-.inline-files .diff-list-file[aria-current="true"],
-.inline-files .diff-list-file:has(> [aria-current="true"]) {
+.inline-files .diff-list-file:is([aria-current="true"], button[data-file-focus]:is(:focus-visible, .key-focus)),
+.inline-files .diff-list-file:has(> :is([aria-current="true"], button[data-file-focus]:is(:focus-visible, .key-focus))) {
   /* Match the branch label composited over the selected commit. */
   --file-label-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-label), transparent);
   --file-commit-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-head), transparent);
@@ -135,7 +143,7 @@
   outline: none;
 }
 
-.inline-files :is(button.diff-list-file, .diff-list-file > button.name):is(:focus-visible, .key-focus, [aria-current="true"]:focus)::after {
+.inline-files :is(button.diff-list-file, .diff-list-file > :is(button.name, button.folder-name)):is(:focus-visible, .key-focus, [aria-current="true"]:focus)::after {
   content: "";
   position: absolute;
   inset: 0 0 0 var(--file-guide-inset);

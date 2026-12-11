@@ -1,16 +1,19 @@
 <script lang="ts">
   import FileLineCounts from "./FileLineCounts.svelte";
-  import { tick, type Snippet } from "svelte";
+  import type { Snippet } from "svelte";
   import { diffScroll } from "./diffScroll";
   import { lane, plate, tint, fileDeletionWidth } from "./format";
   import { filesWidth, resizeFiles } from "./listView.svelte";
-  import { pressed } from "./shortcuts";
-  import { fileTabs, keyFocus, tabStepper } from "./tabs";
+  import { activateFile, focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
+  import { fileListViewport } from "./fileListViewport.svelte";
+  import { registerHistoryFiles, revealHistoryFile } from "./historyFiles";
+  import { fileTabs, tabStepper } from "./tabs";
   import type { FileChange } from "./types";
   import DiffTools from "./DiffTools.svelte";
   import FileBadge from "./FileBadge.svelte";
   import FileFilter from "./FileFilter.svelte";
   import FoldAll from "./FoldAll.svelte";
+  import HistoryFileRows from "./HistoryFileRows.svelte";
   import PathName from "./PathName.svelte";
 
   let {
@@ -31,18 +34,19 @@
     children: Snippet;
   } = $props();
 
-  const LIST_STEP = 300;
+  const rowHeight = 34;
+  const viewport = fileListViewport(rowHeight);
   const statusIcon: Record<string, string> = { added: "A", deleted: "D", modified: "M", renamed: "R", copied: "C" };
   const tone: Record<string, string> = { added: "green", deleted: "red" };
   let width = $state(0);
   let filter = $state("");
-  let listed = $state(LIST_STEP);
   let list = $state<HTMLDivElement>();
   let scroller = $state<HTMLDivElement>();
 
   const stacked = $derived(width > 0 && width < 600);
   const needle = $derived(filter.trim().toLowerCase());
   const shown = $derived(needle ? files.filter((file) => file.path.toLowerCase().includes(needle) || file.oldPath?.toLowerCase().includes(needle)) : files);
+  const rows = $derived(shown.map((file) => ({ key: file.path, file })));
   const paths = $derived(shown.map((file) => file.path));
   const fileIndex = $derived(shown.findIndex((file) => file.path === shownPath));
 
@@ -50,16 +54,10 @@
     if (path !== null && !paths.includes(path)) onOpen(null);
   });
 
-  function open(next: string | null) {
-    const index = next === null ? -1 : paths.indexOf(next);
-    if (index >= listed) listed = index + 1;
-    onOpen(next);
-  }
-
   function rowClick(event: MouseEvent, next: string | null) {
     // WebKit on macOS does not focus clicked buttons.
     (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
-    open(next);
+    onOpen(next);
   }
 
   $effect(() => {
@@ -68,36 +66,37 @@
   });
 
   $effect(() => {
-    path;
-    listed;
-    requestAnimationFrame(() => list?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" }));
+    const selected = path;
+    const root = list;
+    if (!root) return;
+    const frame = requestAnimationFrame(() => {
+      const focused = document.activeElement as HTMLElement | null;
+      if (focused && root.contains(focused) && focused.closest("[data-file-row]") && focused.dataset.fileFocus !== (selected ?? "")) return;
+      if (selected === null) viewport.view.scrollTo(0);
+      else revealHistoryFile(root, selected);
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
-  function stepFile(by: 1 | -1, wrap: boolean, rowPath = path) {
+  function stepFile(by: 1 | -1, wrap: boolean) {
     const focused = document.activeElement;
-    const fromRow = focused?.closest("[data-file-row]");
-    if (!fileTabs(paths, rowPath, open)(by, wrap)) return false;
-    if (fromRow && list?.contains(fromRow)) void tick().then(() => {
-      if (document.activeElement !== focused) return;
-      const active = list?.querySelector<HTMLElement>('[aria-current="true"]');
-      if (active) keyFocus(active);
-    });
-    return true;
-  }
-
-  function onRowKey(event: KeyboardEvent, rowPath: string | null) {
-    const by = pressed("nextFile", event) ? 1 : pressed("previousFile", event) ? -1 : 0;
-    if (!by) return;
-    event.preventDefault();
-    stepFile(by, false, rowPath);
+    return fileTabs(paths, path, (next) => {
+      onOpen(next);
+      if (focused instanceof HTMLElement && focused.closest("[data-file-row]") && list?.contains(focused)) {
+        focusFileRow(list, next ?? "", focused);
+      }
+    })(by, wrap);
   }
 </script>
 
 <div class="body" class:stacked bind:clientWidth={width}>
   <div class="files" aria-label="Changed files" data-comparison-files data-steps use:tabStepper={stepFile} style:width={stacked ? undefined : `${filesWidth(width)}px`}>
     <div class="filter"><FileFilter bind:value={filter} {color} /></div>
-    <div class="list" bind:this={list} style:--file-deletion-width={fileDeletionWidth(files, totals?.del)} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
-      <button class="diff-list-row diff-list-group" data-file-row aria-current={path === null ? "true" : undefined} onclick={(event) => rowClick(event, null)} onkeydown={(event) => onRowKey(event, null)}>
+    <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
+    <div class="list" bind:this={list} use:viewport.attach use:registerHistoryFiles={viewport.view}
+      onkeydown={(event) => moveHistoryFileFocus(event, viewport.view)} style:--diff-header-height={`${rowHeight}px`}
+      style:--file-deletion-width={fileDeletionWidth(files, totals?.del)} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
+      <button class="diff-list-row diff-list-group diff-list-row-control" data-file-focus="" data-file-row aria-current={path === null ? "true" : undefined} onclick={(event) => rowClick(event, null)} onkeydown={(event) => activateFile(event, () => onOpen(null))}>
         <span class="group-title" style:color={plate(color)}>All Changes</span>
         <span>{needle ? `${shown.length} of ${files.length}` : files.length.toLocaleString()}</span>
         <span class="grow"></span>
@@ -107,20 +106,18 @@
           <span title="Counting the changed lines">Counting…</span>
         {/if}
       </button>
-      {#each shown.slice(0, listed) as file (file.path)}
-        <!-- svelte-ignore a11y_no_static_element_interactions (delegates keys from the row buttons) -->
-        <div class="diff-list-row diff-list-file file" data-file-row onkeydown={(event) => onRowKey(event, file.path)}>
-          <button class="diff-list-row-control name" aria-current={path === file.path ? "true" : undefined} onclick={(event) => rowClick(event, file.path)} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
+      <HistoryFileRows {rows} view={viewport.view}>
+        {#snippet row({ file })}
+        <div class="diff-list-row diff-list-file file" data-file-row>
+          <button class="diff-list-row-control name" data-file-focus={file.path} aria-current={path === file.path ? "true" : undefined} onclick={(event) => rowClick(event, file.path)} onkeydown={(event) => activateFile(event, () => onOpen(file.path))} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
             <span class="diff-list-badge {tone[file.status] ?? "orange"}">{statusIcon[file.status] ?? "M"}</span>
             <PathName path={file.path} />
           </button>
           {#if metadata}<span class="metadata">{@render metadata(file.path)}</span>{/if}
           {#if !counted || counted(file)}<FileBadge {file} />{/if}
         </div>
-      {/each}
-      {#if shown.length > listed}
-        <button class="diff-list-row diff-list-file more" onclick={() => (listed += LIST_STEP)}>Show {Math.min(shown.length - listed, LIST_STEP).toLocaleString()} more {shown.length - listed === 1 ? "file" : "files"}</button>
-      {/if}
+        {/snippet}
+      </HistoryFileRows>
       {#if needle && !shown.length}<p class="empty">No files match the filter.</p>{/if}
     </div>
   </div>
@@ -153,7 +150,6 @@
   .name::before { content: ""; position: absolute; inset: 0; }
   .metadata { position: relative; display: flex; max-width: 35%; flex-shrink: 0; }
   .metadata:empty { display: none; }
-  .more { justify-content: center; padding: 0; color: var(--text2); font-size: var(--text-small); }
   .diff { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
   .dhead { display: flex; align-items: center; gap: 10px; min-height: 46px; flex-shrink: 0; }
   .caption, .empty { color: var(--text2); font-size: var(--text-small); }

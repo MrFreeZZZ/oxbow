@@ -1,0 +1,75 @@
+import { tick } from "svelte";
+import { historyFileIndex, historyFilePosition, revealHistoryFile, type HistoryFileLocation, type HistoryFilesViewport } from "./historyFiles";
+import { pressed } from "./shortcuts";
+import { keyFocus } from "./tabs";
+
+const rowButton = "button[data-file-focus]";
+
+export function fileFocusOrigin(event: KeyboardEvent): HTMLButtonElement | null {
+  const target = event.target;
+  return target instanceof HTMLButtonElement && target.matches(rowButton) ? target : null;
+}
+
+export function fileFocusDirection(event: KeyboardEvent): 1 | -1 | 0 {
+  return pressed("nextFile", event) ? 1 : pressed("previousFile", event) ? -1 : 0;
+}
+
+export function activateFile(event: KeyboardEvent, open: () => void) {
+  if (pressed("openFileDiff", event)) {
+    event.preventDefault();
+    if (!event.repeat) open();
+  } else if ((event.key === " " || event.key === "Enter") && !fileFocusDirection(event)) {
+    // The row button's native activation must follow the configured shortcut.
+    event.preventDefault();
+  }
+}
+
+export function focusFileRow(root: HTMLElement, key: string, from: HTMLElement, location?: HistoryFileLocation) {
+  const selector = `${rowButton}[data-file-focus="${CSS.escape(key)}"]`;
+  // The permanent headings have no position in the virtualized rows.
+  const permanent = !location && root.querySelector(selector)?.closest(".history-file-rows") === null;
+  if (!permanent) revealHistoryFile(root, key, location);
+  const focus = () => {
+    if (document.activeElement !== from) return true;
+    const target = root.querySelector<HTMLButtonElement>(selector);
+    if (!target) return false;
+    keyFocus(target, !!location);
+    return true;
+  };
+  if (!focus()) void tick().then(focus);
+}
+
+/** History renders only a window of each file group. Navigate the complete rows of each
+ * mounted group, with the permanent headings in their DOM order. */
+export function moveHistoryFileFocus(event: KeyboardEvent, view: HistoryFilesViewport) {
+  const target = event.target;
+  if (!(target instanceof HTMLButtonElement) || event.defaultPrevented) return;
+  // Compare's SHA button uses its own activation and shares the file row's arrow navigation.
+  const from = fileFocusOrigin(event) ?? target.closest("[data-file-row]")?.querySelector<HTMLButtonElement>(rowButton);
+  if (!from || (from !== target && (event.key === " " || event.key === "Enter"))) return;
+  const by = fileFocusDirection(event);
+  if (!by) return;
+  event.preventDefault();
+  const root = event.currentTarget as HTMLElement;
+  const block = from.closest<HTMLElement>(".history-file-rows");
+  if (block) {
+    const rows = view.lists.get(block)?.rows() ?? [];
+    const position = historyFilePosition(from);
+    const i = position ? historyFileIndex(rows, position) : -1;
+    const next = i === -1 ? undefined : rows[i + by];
+    if (next) return focusFileRow(root, next.key, target, { block, index: i + by });
+  }
+  const sections = [...root.querySelectorAll<HTMLElement>(`.history-file-rows, ${rowButton}`)]
+    .filter((node) => !node.closest("[data-history-file-key]"));
+  const index = sections.indexOf(block ?? from);
+  if (index < 0) return;
+  for (let i = index + by; i >= 0 && i < sections.length; i += by) {
+    const section = sections[i];
+    const key = section.dataset.fileFocus;
+    if (key !== undefined) return focusFileRow(root, key, target);
+    const rows = view.lists.get(section)?.rows() ?? [];
+    const index = by === 1 ? 0 : rows.length - 1;
+    const row = rows[index];
+    if (row) return focusFileRow(root, row.key, target, { block: section, index });
+  }
+}

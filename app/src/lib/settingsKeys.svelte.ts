@@ -17,7 +17,7 @@ const KEY_GROUPS: { title: string; categories: string[]; foot?: string }[] = [
   { title: "Tabs", categories: ["Tabs"], foot: "With two or more repositories open in the window." },
   { title: "Custom Commands", categories: ["Custom"] },
   { title: "Git", categories: ["Git"] },
-  { title: "Changes", categories: ["Changes"], foot: "In the commit message of the Changes panel." },
+  { title: "Changes", categories: ["Changes"], foot: "In the commit message or the changed files list." },
   { title: "Edit Stack", categories: ["Edit Stack"], foot: "On the Edit Stack screen. A key alone works while no text field has the cursor." },
   { title: "Bisect", categories: ["Bisect"], foot: "While bisecting, in History. A key alone works while no text field has the cursor." },
 ];

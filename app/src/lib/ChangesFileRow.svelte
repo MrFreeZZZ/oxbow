@@ -6,6 +6,7 @@
   import { changeBadge as badge, keysTo } from "./changesList";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
   import HistoryIcon from "./HistoryIcon.svelte";
+  import { historyFileKey } from "./historyFiles";
   import { menuIcons } from "./Menu.svelte";
   import PathName from "./PathName.svelte";
   import { listView } from "./listView.svelte";
@@ -45,6 +46,7 @@
   {/if}
   <button
     class="name diff-list-row-control"
+    data-file-focus={historyFileKey(group, file.path)}
     onclick={events.open}
     onpointerdown={events.drag}
     onkeydown={events.keyDown}

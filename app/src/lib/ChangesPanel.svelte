@@ -9,7 +9,8 @@
   import { type Part, type Request } from "./confirm.svelte";
   import type { Action, ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
   import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
-  import { keyFocus as focusByKey, tabStepper } from "./tabs";
+  import { tabStepper } from "./tabs";
+  import { activateFile, fileFocusDirection, moveHistoryFileFocus } from "./diffFileNavigation";
   import ChangesDiff from "./ChangesDiff.svelte";
   import CommitChain from "./CommitChain.svelte";
   import { cancelDiffEndAnchor, diffScroll, diffTopBehavior } from "./diffScroll";
@@ -650,7 +651,7 @@
     show(fileShown(file.path, group));
   }
 
-  /** A file's checkbox, ⌘-click or Space ticks or unticks it; with `range`, ticks every file
+  /** A file's checkbox, ⌘-click or Shift+Space ticks or unticks it; with `range`, ticks every file
    *  from the one clicked last to it. */
   function tickFile(group: List, path: string, range = false) {
     const list = ticked[group] ?? [];
@@ -708,8 +709,7 @@
   };
 
   /** Stages the open unstaged file and opens the one after it; the next commit when none is left. */
-  async function stageAndNext(file: FileChange) {
-    const group = shownGroup ?? "unstaged";
+  async function stageAndNext(file: FileChange, group = shownGroup ?? "unstaged") {
     const here = `${group}\n${file.path}`;
     const next = nextAfter(unstagedOrder(), here);
     const review = reviewChoice;
@@ -720,18 +720,13 @@
     show(fileShown(next.slice(at + 1), next.slice(0, at) as List));
   }
 
-  /** Enter: the ticked files of a list, else the open file, else every file of the open side,
-   *  go to the other side. */
-  function stageOrUnstage() {
-    for (const group of Object.keys(ticked) as List[]) if (pickedFiles(group).length) return actOnPicked(group);
-    const group = shownGroup;
-    if (shown?.kind === "all" && group) {
-      const files = listOf(group);
-      return files.length && (group === "staged" ? unstage(files) : stageIn(group, files));
-    }
-    if (shown?.kind !== "file") return;
-    if (shown.side === "staged") return openStaged && unstage([openStaged]);
-    if (openUnstaged && openUnstaged.status !== "conflicted") return stageIn(group ?? "unstaged", [openUnstaged]);
+  /** Enter acts on the checked files first, then the focused file or group. */
+  function stageOrUnstage(group: List | "conflicted" | undefined, path: string | undefined) {
+    for (const key of Object.keys(ticked) as List[]) if (pickedFiles(key).length) return actOnPicked(key);
+    if (!group || group === "conflicted") return;
+    const files = listOf(group);
+    const picked = path ? files.filter((file) => file.path === path) : files;
+    if (picked.length) return group === "staged" ? unstage(picked) : stageIn(group, picked);
   }
 
   /** The list's own keys, on a file's row or a list's heading (each of them has these two
@@ -739,29 +734,25 @@
    *  shows the open file's list whole. */
   function onFilesKey(event: KeyboardEvent) {
     if (openMenuWithKey(event)) return;
-    const target = event.currentTarget as HTMLElement;
+    const target = event.currentTarget as HTMLButtonElement;
     keysInList = true;
-    const by = pressed("nextFile", event) ? 1 : pressed("previousFile", event) ? -1 : 0;
-    if (by) {
+    if (fileFocusDirection(event)) return;
+    const row = target.closest<HTMLElement>("[data-group]");
+    const group = row?.dataset.group as List | "conflicted" | undefined;
+    const path = row?.dataset.path;
+    if (pressed("stageAndNext", event)) {
       event.preventDefault();
-      if (stepper(by, false)) {
-        requestAnimationFrame(() => {
-          const open = filesBox?.querySelector<HTMLElement>('[aria-current="true"]');
-          if (open) focusByKey(open);
-        });
+      if (group && unstagedList(group) && path) {
+        const file = listOf(group).find((candidate) => candidate.path === path);
+        if (file) void stageAndNext(file, group);
       }
-    } else if (pressed("stageAndNext", event)) {
-      event.preventDefault();
-      if (shown?.kind === "file" && shown.side === "unstaged" && openUnstaged && openUnstaged.status !== "conflicted") stageAndNext(openUnstaged);
     } else if (pressed("stageFile", event)) {
       event.preventDefault();
-      stageOrUnstage();
+      stageOrUnstage(group, path);
     } else if (pressed("tickFile", event) || pressed("selectAllFiles", event)) {
-      // On a file, Space ticks it; on a list's heading, all of the list, as its checkbox does.
+      // On a heading, Shift+Space toggles the group's checkbox.
       event.preventDefault();
-      const group = target.closest<HTMLElement>("[data-group]")?.dataset.group as List | "conflicted" | undefined;
-      if (!group || group === "conflicted") return;
-      const path = target.closest<HTMLElement>("[data-path]")?.dataset.path;
+      if (!group || group === "conflicted" || event.repeat) return;
       if (pressed("selectAllFiles", event)) ticked = { ...ticked, [group]: listOf(group).map((f) => f.path) };
       else if (path) tickFile(group, path);
       else tickAll(group, listOf(group).map((f) => f.path));
@@ -773,10 +764,12 @@
       event.preventDefault();
       const group = shown.kind === "files" ? (shown.list ? keyOf(shown.list) : shown.untracked ? "untracked" : shown.side) : shownGroup;
       if (group) show(allOf(group));
+    } else {
+      activateFile(event, () => target.click());
     }
   }
 
-  /** Space ticks: the row or heading it is pressed on must not take it as a click too. */
+  /** A handled Space must not also activate the button on keyup. */
   function onFilesKeyUp(event: KeyboardEvent) {
     if (event.key === " ") event.preventDefault();
   }
@@ -1345,7 +1338,6 @@
   <ChangesFileList {files} {group} {view}
     tree={rows ? {
       rows, controls, onToggle: toggleFolder,
-      onOpen: (file) => { onActivate?.(); show(fileShown(file.path, group)); },
       onSelect: group === "conflicted" ? undefined : (folder) => tickAll(group, folder.files.map((file) => file.path)),
       onMenu: group === "conflicted" ? undefined : (event, folder) => openFileMenu(event, folder.files[0], group, folder.files),
     } : undefined}>
@@ -1567,8 +1559,10 @@
 {/if}
 
   {#snippet filesPane(view: HistoryFilesViewport)}
+    <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="files history-file-list" use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
       data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
+      style:--selection-fill={tint(color, "head")} onkeydown={(event) => moveHistoryFileFocus(event, view)}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
       <div class="tools">
         <div class="filter"><FileFilter bind:value={filter} {color} /></div>

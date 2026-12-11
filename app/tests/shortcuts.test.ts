@@ -25,6 +25,25 @@ for (const onMac of [true, false]) {
 }
 
 for (const onMac of [true, false]) {
+  const space = press({ key: " ", code: "Space" });
+  const shiftSpace = press({ key: " ", code: "Space", shiftKey: true });
+  assert.ok(pressed("openFileDiff", space, {}, onMac));
+  assert.ok(pressed("tickFile", shiftSpace, {}, onMac));
+  assert.ok(!pressed("tickFile", space, {}, onMac));
+  assert.ok(!pressed("openFileDiff", shiftSpace, {}, onMac));
+  const existing: Custom = { tickFile: ["Space"], stageFile: ["Shift+Space"] };
+  assert.deepEqual(bindingsOf("openFileDiff", existing, onMac), []);
+  assert.ok(pressed("tickFile", space, existing, onMac));
+  assert.ok(pressed("stageFile", shiftSpace, existing, onMac));
+  assert.deepEqual(bindingsOf("tickFile", { stageFile: ["Shift+Space"] }, onMac), []);
+  const remapped = assign("openFileDiff", "F8", {}, onMac, "Space");
+  assert.ok(pressed("openFileDiff", press({ key: "F8", code: "F8" }), remapped, onMac));
+  assert.ok(!pressed("openFileDiff", space, remapped, onMac));
+  assert.ok(pressed("tickFile", shiftSpace, remapped, onMac));
+  assert.deepEqual(bindingsOf("openFileDiff", { openFileDiff: [] }, onMac), []);
+}
+
+for (const onMac of [true, false]) {
   const enter = { key: "Enter", code: "Enter", metaKey: onMac, ctrlKey: !onMac };
   const open = press({ ...enter, shiftKey: true });
   const submit = press(enter);

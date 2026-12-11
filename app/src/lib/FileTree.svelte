@@ -1,32 +1,35 @@
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
+  import type { Snippet } from "svelte";
   import { openMenuWithKey } from "./changesMenu";
+  import { fileFocusDirection, fileFocusOrigin, focusFileRow } from "./diffFileNavigation";
   import type { FileTreeFolder, FileTreeRow } from "./fileTree";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
   import TreeRow from "./FileTreeRow.svelte";
-  import { registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
+  import { historyFileIndex, historyFilePosition, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import HistoryFileRows from "./HistoryFileRows.svelte";
-  import { keyFocus } from "./tabs";
+  import { pressed } from "./shortcuts";
   import type { FileChange } from "./types";
 
-  let { rows, view, limit = Infinity, row, controls, onToggle, onOpen, onSelect, onMenu }: {
-    rows: FileTreeRow<FileChange>[]; view?: HistoryFilesViewport; limit?: number;
+  let { rows, view, row, controls, onToggle, onSelect, onMenu }: {
+    rows: FileTreeRow<FileChange>[]; view?: HistoryFilesViewport;
     row: Snippet<[FileChange]>;
     controls?: Snippet<[FileTreeFolder<FileChange>]>;
-    onToggle: (key: string) => void; onOpen: (file: FileChange) => void;
+    onToggle: (key: string) => void;
     onSelect?: (folder: FileTreeFolder<FileChange>) => void;
     onMenu?: (event: MouseEvent, folder: FileTreeFolder<FileChange>) => void;
   } = $props();
   let root = $state<HTMLDivElement>();
-  const visible = $derived(view ? rows : rows.slice(0, limit));
 
-  async function onKey(event: KeyboardEvent) {
+  function onKey(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
-    const key = (event.target as HTMLElement).closest<HTMLElement>("[data-file-tree-key]")?.dataset.fileTreeKey;
-    const index = visible.findIndex((entry) => entry.key === key);
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (fileFocusDirection(event) || pressed("openFileDiff", event) || pressed("tickFile", event)) return;
+    const from = fileFocusOrigin(event);
+    if (!from || !root) return;
+    const position = historyFilePosition(from);
+    const index = position ? historyFileIndex(rows, position) : rows.findIndex((entry) => entry.key === from.dataset.fileFocus);
     if (index < 0) return;
-    const entry = visible[index];
+    const entry = rows[index];
     if (entry.kind === "folder" && (event.key === "ArrowLeft" && entry.open || event.key === "ArrowRight" && !entry.open)) {
       event.preventDefault();
       event.stopPropagation();
@@ -34,26 +37,24 @@
       return;
     }
 
-    const next = event.key === "ArrowLeft" ? visible.find((candidate) => candidate.key === entry.parent)
-      : event.key === "ArrowRight" ? (visible[index + 1]?.parent === entry.key ? visible[index + 1] : undefined)
-      : visible[index + (event.key === "ArrowDown" ? 1 : -1)];
+    const next = event.key === "ArrowLeft" ? rows.find((candidate) => candidate.key === entry.parent)
+      : rows[index + 1]?.parent === entry.key ? rows[index + 1] : undefined;
     if (!next) return;
     event.preventDefault();
     event.stopPropagation();
-    if (next.kind === "file") onOpen(next.file);
-    revealHistoryFile(root, next.key);
-    await tick();
-    const target = root?.querySelector<HTMLElement>(
-      `[data-file-tree-key="${CSS.escape(next.key)}"] :is(button.folder-name, button.diff-list-file, button.name)`,
-    );
-    if (target) keyFocus(target);
+    focusFileRow(root, next.key, from);
   }
 
   function folderKey(event: KeyboardEvent, folder: FileTreeFolder<FileChange>) {
     if (onMenu && openMenuWithKey(event)) return;
-    if (event.key === " " && onSelect) {
+    if (onSelect && pressed("tickFile", event)) {
       event.preventDefault();
-      onSelect(folder);
+      if (!event.repeat) onSelect(folder);
+    } else if (pressed("openFileDiff", event)) {
+      event.preventDefault();
+      if (!event.repeat) onToggle(folder.key);
+    } else if (event.key === " " && !fileFocusDirection(event)) {
+      event.preventDefault();
     }
   }
 </script>
@@ -66,6 +67,7 @@
       <div class="folder-row diff-list-row diff-list-file">
         {@render controls?.(entry)}
         <button type="button" class="folder-name tree-folder-label diff-list-row-control"
+          data-file-focus={entry.key}
           aria-expanded={entry.open} aria-label={`${entry.name}, ${entry.files.length} changed ${entry.files.length === 1 ? "file" : "files"}`} title={entry.path}
           onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onToggle(entry.key); }}
           onkeydown={(event) => folderKey(event, entry)}
@@ -82,9 +84,9 @@
 
 <div class="file-tree" role="group" aria-label="File tree" bind:this={root} use:registerHistoryFiles={view} onkeydowncapture={onKey}>
   {#if view}
-    <HistoryFileRows rows={visible} {view} row={treeRow} />
+    <HistoryFileRows {rows} {view} row={treeRow} />
   {:else}
-    {#each visible as entry (entry.key)}{@render treeRow(entry)}{/each}
+    {#each rows as entry (entry.key)}{@render treeRow(entry)}{/each}
   {/if}
 </div>
 
