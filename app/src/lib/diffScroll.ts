@@ -64,6 +64,31 @@ export function isFileHeaderStuck(scrollTop: number, top: number, bottom: number
 }
 
 const endAnchors = new WeakMap<Element, (preserveViewport: boolean) => void>();
+const heightAdjustments = new WeakMap<Element, { from: number; to: number }>();
+
+/** When Lazy replaces an estimate, keep the same rows on screen. */
+export function compensateScrollHeight(root: Element, grew: number) {
+  const before = root.scrollTop;
+  root.scrollTop += grew;
+  if (root.scrollTop === before) return;
+  const previous = heightAdjustments.get(root);
+  heightAdjustments.set(root, { from: previous?.to === before ? previous.from : before, to: root.scrollTop });
+}
+
+export function watchScrollPosition(root: Element, changed: () => void) {
+  let top = root.scrollTop;
+  const onScroll = () => {
+    const now = root.scrollTop;
+    const adjustment = heightAdjustments.get(root);
+    heightAdjustments.delete(root);
+    const compensated = adjustment?.from === top && adjustment.to === now;
+    const moved = now !== top;
+    top = now;
+    if (moved && !compensated) changed();
+  };
+  root.addEventListener("scroll", onScroll, { passive: true });
+  return () => root.removeEventListener("scroll", onScroll);
+}
 
 /** Release the bottom hold before a jump initiated outside the scrolling pane. */
 export function cancelDiffEndAnchor(root: Element | null | undefined, preserveViewport = false) {

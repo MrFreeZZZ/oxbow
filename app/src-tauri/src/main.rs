@@ -313,6 +313,7 @@ fn main() {
             preferences::edit_tab_tag,
             preferences::reset_settings_group,
             preferences::open_settings,
+            preferences::warm_code_theme,
             preferences::set_settings_key,
             menu::set_menu,
             git_config::git_settings,

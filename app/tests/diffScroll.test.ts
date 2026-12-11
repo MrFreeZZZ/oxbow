@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import {
   DIFF_TOP_THRESHOLD,
   cancelDiffEndAnchor,
+  compensateScrollHeight,
   diffEndAnchor,
   diffScroll,
   diffTopBehavior,
@@ -12,7 +13,32 @@ import {
   isFileHeaderStuck,
   placeDiffOverlay,
   shouldShowDiffTop,
+  watchScrollPosition,
 } from "../src/lib/diffScroll.ts";
+
+test("Lazy height adjustments update the scroll listener without reporting a navigation", () => {
+  const root = Object.assign(new EventTarget(), { scrollTop: 100 });
+  let changes = 0;
+  const stop = watchScrollPosition(root as unknown as Element, () => { changes++; });
+  const adjust = (height: number) => compensateScrollHeight(root as unknown as Element, height);
+  const scroll = () => root.dispatchEvent(new Event("scroll"));
+  adjust(120);
+  adjust(-20);
+  scroll();
+  assert.equal(changes, 0);
+  assert.equal(root.scrollTop, 200);
+  root.scrollTop += 30;
+  adjust(10);
+  scroll();
+  assert.equal(changes, 1, "an earlier user scroll in the same frame is still reported");
+  adjust(40);
+  root.scrollTop -= 90;
+  scroll();
+  assert.equal(changes, 2, "a later user scroll in the same frame is still reported");
+  scroll();
+  assert.equal(changes, 2);
+  stop();
+});
 
 function escapeAt(target: { tagName: string; isContentEditable?: boolean }) {
   const event = new Event("keydown", { bubbles: true, cancelable: true });

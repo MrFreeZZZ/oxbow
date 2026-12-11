@@ -116,7 +116,7 @@ export function codeThemeSetting(detectSystem: boolean, systemLook: Look) {
   return detectSystem ? `oxbow.theme.${systemLook}` as const : "oxbow.theme.manual";
 }
 
-export function codeThemeEntries(current: CodeTheme, select: (id: string) => void): MenuEntry[] {
+export function codeThemeEntries(current: CodeTheme, select: (id: string) => void, prewarm?: (id: string) => void): MenuEntry[] {
   const entries: MenuEntry[] = [];
   let look: Look | undefined;
   for (const theme of sortedCodeThemes()) {
@@ -129,6 +129,7 @@ export function codeThemeEntries(current: CodeTheme, select: (id: string) => voi
       label: theme.name,
       checked: current.id === theme.id,
       run: () => select(theme.id),
+      preview: prewarm && current.id !== theme.id ? () => prewarm(theme.id) : undefined,
     });
   }
   return entries;

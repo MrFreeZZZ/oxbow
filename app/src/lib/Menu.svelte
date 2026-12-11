@@ -16,6 +16,7 @@
         off?: boolean;
         hidden?: boolean;
         run: () => void;
+        preview?: () => void;
         remove?: { label: string; run: () => void };
       }
     /** Opens a submenu to the side, e.g. Reset ▸ Soft / Mixed / Hard. */
@@ -374,7 +375,11 @@
           class:two={entry.detail}
           class:off={entry.off}
           aria-disabled={entry.off}
-          onmouseenter={() => (sub = null)}
+          onmouseenter={() => {
+            sub = null;
+            if (!entry.off) entry.preview?.();
+          }}
+          onfocus={() => !entry.off && entry.preview?.()}
           onclick={() => !entry.off && choose(run)}
         >
           {#if entry.icon}<svg class="icon" viewBox="0 0 16 16"><path d={entry.icon} /></svg>{/if}

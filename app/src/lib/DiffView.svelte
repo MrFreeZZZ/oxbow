@@ -77,7 +77,7 @@
   let mouseCopyBlock = $state<string>();
   let mouseCopyStart: { code: Element; side?: CopySide } | null = null;
 
-  const syntaxBlocks = new WeakMap<Row[] | Hunk, WeakMap<FileDiff, Map<number, { end: number; draw: () => () => void }>>>();
+  const syntaxBlocks = new WeakMap<Row[] | Hunk, WeakMap<FileDiff, Map<number, { end: number; draw: (node: HTMLElement) => () => void }>>>();
   function syntaxForBlock(diff: FileDiff, hunk: Hunk, start: number, end: number, rows?: Row[]) {
     const source = rows ?? hunk;
     let files = syntaxBlocks.get(source);
@@ -86,15 +86,15 @@
     if (!blocks) files.set(diff, (blocks = new Map()));
     const cached = blocks.get(start);
     if (cached?.end === end) return cached.draw;
-    const draw = () => {
-      if (!rows) return syntax.need(diff, false, codeLimits(hunk.lines, false, start, end));
+    const draw = (node: HTMLElement) => {
+      if (!rows) return syntax.needBlock(diff, false, codeLimits(hunk.lines, false, start, end), node);
       const limits: CodeLimits = {};
       for (let at = start; at < end; at++) {
         const { left, right } = rows[at];
         if (left !== null) includeCodeLine(limits, "left", hunk.lines[left].oldLine);
         if (right !== null) includeCodeLine(limits, "right", hunk.lines[right].newLine);
       }
-      return syntax.need(diff, true, limits);
+      return syntax.needBlock(diff, true, limits, node);
     };
     blocks.set(start, { end, draw });
     return draw;

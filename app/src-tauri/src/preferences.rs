@@ -793,6 +793,18 @@ pub(crate) async fn open_settings(
     show_settings_at(&app, section.as_deref()).await
 }
 
+/// Prepare the highlighted theme in the repository window last used before Settings.
+#[tauri::command]
+pub(crate) fn warm_code_theme(app: AppHandle, window: RepoRequest, session: State<'_, Session>, theme: String) {
+    if window.label() != "settings" || CODE_THEME_IDS.binary_search(&theme.as_str()).is_err() {
+        return;
+    }
+    let target = session.focused.lock().expect("session lock").clone();
+    if let Some(target) = target {
+        let _ = app.emit_to(target, "code-theme-warmup", theme);
+    }
+}
+
 async fn initial_settings_appearance(file: PathBuf) -> CommandResult<Option<Theme>> {
     tokio::task::spawn_blocking(move || {
         settings::read(&file)

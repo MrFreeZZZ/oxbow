@@ -5,6 +5,8 @@ import { nearNow, observeNear, scrollerOf } from "./Lazy.svelte";
 import type { RepoScope } from "./repoScope";
 import type { FileDiff } from "./types";
 import { diffSyntaxTheme } from "./prefs.svelte";
+import { watchScrollPosition } from "./diffScroll";
+import type { CodeLimits } from "./diffSyntax";
 
 const key = Symbol("diff highlighting");
 
@@ -24,14 +26,7 @@ function createRepoDiffHighlight(scope: RepoScope) {
   function watchScroll(root: Element) {
     let watched = scrollers.get(root);
     if (!watched) {
-      let top = root.scrollTop;
-      const onScroll = () => {
-        if (top === root.scrollTop) return;
-        top = root.scrollTop;
-        syntax.scrolled();
-      };
-      root.addEventListener("scroll", onScroll, { passive: true });
-      watched = { users: 0, stop: () => root.removeEventListener("scroll", onScroll) };
+      watched = { users: 0, stop: watchScrollPosition(root, syntax.scrolled) };
       scrollers.set(root, watched);
     }
     watched.users++;
@@ -42,7 +37,7 @@ function createRepoDiffHighlight(scope: RepoScope) {
     };
   }
 
-  $effect(() => {
+  $effect.pre(() => {
     const currentRepo = scope.nav.repo;
     const active = scope.isActive();
     const theme = diffSyntaxTheme();
@@ -66,21 +61,30 @@ function createRepoDiffHighlight(scope: RepoScope) {
   });
 
   return {
-    need: syntax.need,
+    needBlock(diff: FileDiff, split: boolean, limits: CodeLimits, node: HTMLElement) {
+      const root = scrollerOf(node);
+      let visible = nearNow(node, root, 0);
+      const release = syntax.need(diff, split, limits, () => visible);
+      const stop = observeNear(node, root, (near) => {
+        if (near === visible) return;
+        visible = near;
+        syntax.visibilityChanged();
+      }, 0);
+      return () => { stop(); release(); };
+    },
     rangesFor: (diff: FileDiff) => syntax.rangesFor(diff, diffSyntaxTheme),
     watch(node: HTMLElement, shown: { diff: FileDiff; split: boolean }) {
       const root = scrollerOf(node);
       return untrack(() => {
         const update = (near: boolean) => syntax.attach(node, { ...shown, near });
-        // Lazy draws ahead of the viewport, but offscreen files must not crowd visible files out of the tab cache.
-        update(nearNow(node, root, 0));
-        const stop = observeNear(node, root, update, 0);
+        update(nearNow(node, root));
+        const stop = observeNear(node, root, update);
         const stopScroll = root && watchScroll(root);
         return {
           update(next: typeof shown) {
             if (next.diff === shown.diff && next.split === shown.split) return;
             shown = next;
-            untrack(() => update(nearNow(node, root, 0)));
+            untrack(() => update(nearNow(node, root)));
           },
           destroy() {
             stop();

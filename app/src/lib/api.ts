@@ -379,6 +379,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   allSettings: () => invoke<AllSettings>("all_settings"),
   userCommandShell: () => invoke<string>("user_command_shell"),
   openSettings: (section?: SettingsTarget) => invoke<void>("open_settings", { section }),
+  warmCodeTheme: (theme: string) => invoke<void>("warm_code_theme", { theme }),
   /** The key of the app menu's Settings…, "CmdOrCtrl+,", or null for none (macOS). */
   setSettingsKey: (accelerator: string | null) => invoke<void>("set_settings_key", { accelerator }),
   setMenu: (menus: MenuPart[]) => invoke<void>("set_menu", { menus }),
