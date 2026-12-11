@@ -128,8 +128,6 @@ fn content_search_reads_only_text_of_the_requested_tree() {
     );
     std::fs::write(fx.path().join("binary.txt"), b"\0key.[x]").unwrap();
     fx.write("too big.txt", &format!("key.[x]{}", " ".repeat(MAX_TEXT as usize)));
-    #[cfg(unix)]
-    std::os::unix::fs::symlink("key.[x]", fx.path().join("link")).unwrap();
     let first = fx.commit("src/service.py", "def choose_backend():\n    pass\n", "Release");
     fx.git(&["tag", "v1.0", &first]);
     fx.git(&["rm", "deploy/migration.sql"]);
@@ -163,6 +161,30 @@ fn content_search_reads_only_text_of_the_requested_tree() {
         repo.search_text_at(&first, "key", false, None, &cancel),
         Err(Error::Cancelled)
     ));
+}
+
+#[test]
+fn content_search_matches_the_stored_link_target() {
+    let mut fx = Fixture::new();
+    fx.commit("target.txt", "text inside target\n", "Target file");
+    fx.write("link-blob", "target.txt");
+    let blob = fx.git(&["hash-object", "-w", "link-blob"]);
+    fx.git(&["update-index", "--add", "--cacheinfo", &format!("120000,{blob},link")]);
+    fx.git(&["commit", "-m", "Add link"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let cancel = AtomicBool::new(false);
+    let search = |query| repo.search_text_at("HEAD", query, true, None, &cancel).unwrap();
+
+    let targets = search("target.txt").hits;
+    assert_eq!(targets.len(), 1);
+    assert_eq!((targets[0].path.as_str(), targets[0].line), ("link", 1));
+    assert_eq!(
+        Some(&targets[0].preview),
+        repo.file_at("HEAD", "link").unwrap().text.as_ref()
+    );
+    let contents = search("inside target").hits;
+    assert_eq!(contents.len(), 1);
+    assert_eq!(contents[0].path, "target.txt");
 }
 
 #[test]
@@ -226,6 +248,24 @@ fn content_cursor_resumes_across_a_file_boundary_and_accepts_a_line_only_cursor(
             .unwrap(),
         tail
     );
+}
+
+#[test]
+fn content_cursor_resumes_at_the_next_file_in_the_same_directory() {
+    let mut fx = Fixture::new();
+    fx.write("dir/a.txt", &"needle\n".repeat(200));
+    let head = fx.commit("dir/b.txt", "other text\nneedle\n", "Sibling files");
+    let repo = Repo::open(fx.path()).unwrap();
+    let cancel = AtomicBool::new(false);
+    let first = repo.search_text_at(&head, "needle", true, None, &cancel).unwrap();
+    let cursor = first.next.unwrap();
+    assert_eq!((cursor.path.as_str(), cursor.line), ("dir/a.txt", 200));
+    let tail = repo
+        .search_text_at(&head, "needle", true, Some(&cursor), &cancel)
+        .unwrap();
+    assert_eq!(tail.hits.len(), 1);
+    assert_eq!((tail.hits[0].path.as_str(), tail.hits[0].line), ("dir/b.txt", 2));
+    assert!(tail.next.is_none());
 }
 
 #[test]

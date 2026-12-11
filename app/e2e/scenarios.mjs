@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { exerciseRepositoryTabQueue } from "./repoTabQueue.mjs";
 import { exerciseRepositoryProjects } from "./repoProjects.mjs";
+import commitSearch from "./browse-commit-search.mjs";
 import cloneExisting from "./clone-existing.mjs";
 import { commitTemplateScenarios } from "./commitTemplate.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
@@ -70,10 +71,42 @@ const openChanged = (app, name, action = "Stage Hunk") =>
     await page.until(() => page.button(action), "its diff");
   }, { name, action });
 
+async function exerciseFileGroupFocus(page) {
+  await page.click("Changes");
+  const unstaged = await page.until(() => page.all('[data-drop="unstaged"] button.name', "f1.txt")[0], "the last unstaged file");
+  const stagedHeading = await page.until(() => page.all('[data-drop="staged"] button.gname')[0], "the Staged heading");
+  const staged = await page.until(() => page.all('[data-drop="staged"] button.name', "f2.txt")[0], "the first staged file");
+  const selection = () => [...document.querySelectorAll('[aria-label="Working copy"] [data-file-focus][aria-current="true"]')];
+  const selected = selection();
+  unstaged.focus();
+  for (const [key, expected] of [
+    ["ArrowDown", stagedHeading], ["ArrowDown", staged], ["ArrowUp", stagedHeading], ["ArrowUp", unstaged],
+  ]) {
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    await page.until(() => document.activeElement === expected, `focus on ${page.words(expected)}`);
+  }
+  const after = selection();
+  if (after.length !== selected.length || after.some((item, index) => item !== selected[index])) {
+    throw new Error("moving between groups changed the selected diff");
+  }
+}
+
 export const SCENARIOS = [
   cloneExisting,
+  commitSearch,
   ...commitTemplateScenarios,
   fileHistoryCompare,
+  {
+    name: "file focus crosses the boundary between working copy groups",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/file-group-focus`, 2);
+      write(dir, "src/f1.txt", "unstaged edit\n");
+      write(dir, "src/f2.txt", "staged edit\n");
+      git(dir, "add", "src/f2.txt");
+      const app = await ctx.start(dir);
+      await app.js(exerciseFileGroupFocus);
+    },
+  },
   ...[false, true].map((unstage) => ({
     name: `${unstage ? "unstaging" : "staging"} an insertion waits for the remaining hunk's new header`,
     async run(ctx) {

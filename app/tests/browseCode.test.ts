@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { BrowseMatches, browseText, scanBrowseMatches } from "../src/lib/browseTree.ts";
-import { SYNTAX_BLOCK_LINES, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, saveSyntaxBoundary, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
@@ -15,6 +15,15 @@ function findIn(text: string, query: string, matchCase: boolean) {
   while (!step.done) step = scan.next();
   return new BrowseMatches(text, query, matchCase, step.value);
 }
+
+test("a full syntax boundary buffer keeps a middle insertion and removes the densest checkpoint", () => {
+  const blocks = Array.from({ length: 24 }, (_, i) => i * 10);
+  blocks.splice(12, 3, 120, 121, 122);
+  const boundary = (block: number) => ({ block, offset: block * 1024 });
+  const saved = blocks.map(boundary);
+  assert.equal(saveSyntaxBoundary(saved, 55, () => boundary(55)), true);
+  assert.deepEqual(saved, blocks.toSpliced(6, 0, 55).filter(block => block !== 121).map(boundary));
+});
 
 test("Browse Find uses literal Unicode matches and the document's UTF-16 offsets", () => {
   const text = browseText("İ😀 K.[x]\r\n\r\nk.[x]\r\nKx");

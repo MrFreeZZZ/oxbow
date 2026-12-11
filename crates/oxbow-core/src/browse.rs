@@ -134,7 +134,7 @@ impl Repo {
         paths_of(&tree)
     }
 
-    /// Find a literal on individual lines in the commit's regular text files, in path/line order.
+    /// Find a literal in the commit's text files and stored link targets, in path/line order.
     pub fn search_text_at(
         &self,
         rev: &str,
@@ -188,7 +188,7 @@ impl Repo {
             };
             let entry = entry.map_err(Error::git)?;
             frame.next = entries.offset_to_next_entry(&frame.tree.data);
-            if !entry.mode.is_tree() && !entry.mode.is_blob() {
+            if !entry.mode.is_tree() && !entry.mode.is_blob_or_symlink() {
                 continue;
             }
             path.truncate(frame.prefix);
@@ -219,7 +219,7 @@ impl Repo {
                 continue;
             }
             let blob = repo.find_blob(oid).map_err(Error::git)?;
-            if is_binary(&blob.data) || blob.data.starts_with(LFS_POINTER) {
+            if (is_binary(&blob.data) && !entry.mode.is_link()) || blob.data.starts_with(LFS_POINTER) {
                 continue;
             }
             let text = String::from_utf8_lossy(&blob.data);
@@ -246,6 +246,7 @@ impl Repo {
                     continue;
                 };
                 if page.hits.len() == SEARCH_PAGE {
+                    check()?;
                     let last = &page.hits[SEARCH_PAGE - 1];
                     page.next = Some(BrowseSearchCursor {
                         path: last.path.clone(),

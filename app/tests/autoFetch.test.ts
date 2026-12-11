@@ -606,11 +606,12 @@ for (const kind of ["pull", "push"] as const) {
     const file: FileChange = { path: "tracked.txt", status: "modified", oldPath: null, additions: 1, deletions: 0, binary: false };
     const dirty = { ...firstPage, snapshot: 1, rows: [row], changes: { ...firstPage.changes!, unstaged: [file] } };
     const freshIndex = { snapshot: 3, changesStamp: "index", changes: { ...firstPage.changes!, staged: [file] } };
+    let indexReads = 0;
     const { loader } = historyLoader((_limit, _until, _key, _focus, quiet) => {
       const reply = Promise.withResolvers<typeof firstPage>();
       reads.push({ quiet, reply });
       return reply.promise;
-    }, (next) => setRemote(next.remote), async () => freshIndex);
+    }, (next) => setRemote(next.remote), async () => { indexReads++; return freshIndex; });
     loader.opened(dirty);
     const { sync, calls, confirmed, confirmation, refresh, setRemote } = setup(async () => ({ retryAfterMs: null }), performance.timeOrigin, loader);
     const action = Promise.withResolvers<boolean>();
@@ -629,12 +630,17 @@ for (const kind of ["pull", "push"] as const) {
     assert.deepEqual(calls, []);
     assert.equal(loader.history?.snapshot, 3);
 
+    assert.equal(await loader.refreshIndex(), null, "the replacement gets a turn without another fast index read");
+    assert.equal(indexReads, 1);
+
     reads[2].reply.resolve({ ...dirty, ...freshIndex, snapshot: 4, remote: "new-upstream" });
     assert.equal((await confirmed.promise).remote, "new-upstream");
     action.resolve(false);
     refresh.resolve();
     await syncing;
     assert.equal(reads.length, 3);
+    await loader.refreshIndex();
+    assert.equal(indexReads, 2, "fast index reads resume once the replacement is published");
   });
 }
 

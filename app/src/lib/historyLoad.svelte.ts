@@ -86,6 +86,8 @@ export class HistoryLoader {
   #all = true;
   /** Undo is refreshed by History after the fast index read has reached Changes. */
   #indexSinceOplog = false;
+  /** A replacement History read needs to publish the graph and working files together. */
+  #reconcilingWorktree = false;
   readonly #reloads = new Reloads(
     () => this.#reloadNow(),
     () => (!this.#session.repo || this.#session.loading ? "off" : this.paging ? "paging" : "on"),
@@ -202,13 +204,14 @@ export class HistoryLoader {
 
   /** After an index write, make the fresh files available without waiting for commit history. */
   async refreshIndex(): Promise<number | null> {
+    if (this.#reconcilingWorktree) return null;
     const opened = this.#session.repo;
     this.#invalidateWorktree();
     this.#readSince = Date.now();
     const revision = this.#worktreeRevision;
     try {
       const next = await this.scope.api.workingSnapshot();
-      if (!opened || this.#session.repo !== opened || this.#session.loading || !this.history ||
+      if (this.#reconcilingWorktree || !opened || this.#session.repo !== opened || this.#session.loading || !this.history ||
           revision !== this.#worktreeRevision || next.snapshot < this.history.snapshot ||
           !next.changes || !worktreeRowMatches(this.history, next.changes)) return null;
       this.history = withWorkingChanges(this.history, next);
@@ -250,19 +253,22 @@ export class HistoryLoader {
   async #reloadNow() {
     const session = this.#session;
     const mine = session.tickets.take();
-    for (;;) {
-      const shown = this.history;
-      const revision = this.#beginWorktreeRead();
-      const quiet = !this.#all && !!shown;
-      this.#all = false;
-      this.#readSince = Date.now();
-      try {
+    let quiet = false;
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const shown = this.history;
+        const revision = this.#beginWorktreeRead();
+        quiet = !this.#all && !!shown;
+        this.#all = false;
+        this.#readSince = Date.now();
         const next = withRows(await this.scope.api.history(this.#limit, null, shown?.key ?? null, this.focusOnly, quiet, shown?.snapshot), shown);
         // Another repository was opened meanwhile: this answer may come from the old one.
         if (!session.tickets.current(mine) || session.loading) return;
         if (!this.#take(next, shown, revision)) {
-          // Retry within the same reload so callers see the accepted graph and refs.
+          // Give the full read one turn without fast index updates. Changes falls back to
+          // its usual History refresh if an index update arrives during this read.
           this.#all = true;
+          this.#reconcilingWorktree = true;
           continue;
         }
         if (!quiet) this.changesRevision++;
@@ -275,16 +281,18 @@ export class HistoryLoader {
           this.scope.lfs.load();
         }
         this.#reloaded(next);
-      } catch (err) {
-        if (session.tickets.current(mine)) {
-          // What was done here is still to be read.
-          if (!quiet) this.#all = true;
-          this.#invalidateWorktree("failed");
-          if (session.repo) await session.failed(session.repo.path, err, mine);
-          else session.error = String(err);
-        }
+        return;
       }
-      return;
+    } catch (err) {
+      if (session.tickets.current(mine)) {
+        // What was done here is still to be read.
+        if (!quiet) this.#all = true;
+        this.#invalidateWorktree("failed");
+        if (session.repo) await session.failed(session.repo.path, err, mine);
+        else session.error = String(err);
+      }
+    } finally {
+      this.#reconcilingWorktree = false;
     }
   }
 
@@ -481,6 +489,7 @@ export class HistoryLoader {
     this.paging = null;
     this.#reloads.forgetPending();
     this.#settling = false;
+    this.#reconcilingWorktree = false;
     this.scope.api.stopReads(["history-unpushed"]).catch(() => {});
   }
 }

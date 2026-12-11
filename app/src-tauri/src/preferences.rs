@@ -796,13 +796,32 @@ pub(crate) async fn open_settings(
 /// Prepare the highlighted theme in the repository window last used before Settings.
 #[tauri::command]
 pub(crate) fn warm_code_theme(app: AppHandle, window: RepoRequest, session: State<'_, Session>, theme: String) {
-    if window.label() != "settings" || CODE_THEME_IDS.binary_search(&theme.as_str()).is_err() {
-        return;
-    }
-    let target = session.focused.lock().expect("session lock").clone();
-    if let Some(target) = target {
+    if let Some(target) = code_theme_warmup_target(window.label(), &theme, &session) {
         let _ = app.emit_to(target, "code-theme-warmup", theme);
     }
+}
+
+fn code_theme_warmup_target(window: &str, theme: &str, session: &Session) -> Option<String> {
+    if window != "settings" || CODE_THEME_IDS.binary_search(&theme).is_err() {
+        return None;
+    }
+    session.focused.lock().expect("session lock").clone()
+}
+
+#[cfg(test)]
+#[test]
+fn code_theme_warmup_requires_settings_a_known_theme_and_a_repository_window() {
+    let session = Session::default();
+    let theme = CODE_THEME_IDS[0];
+    assert_eq!(code_theme_warmup_target("settings", theme, &session), None);
+
+    *session.focused.lock().unwrap() = Some("repo-2".into());
+    assert_eq!(code_theme_warmup_target("main", theme, &session), None);
+    assert_eq!(code_theme_warmup_target("settings", "unknown-theme", &session), None);
+    assert_eq!(
+        code_theme_warmup_target("settings", theme, &session).as_deref(),
+        Some("repo-2")
+    );
 }
 
 async fn initial_settings_appearance(file: PathBuf) -> CommandResult<Option<Theme>> {
