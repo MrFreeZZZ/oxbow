@@ -132,6 +132,58 @@ impl Repo {
         Ok(parse_status(&out.stdout))
     }
 
+    /// A regular file present under the exact same name on both sides cannot be
+    /// the destination of a staged rename or copy. Read the index anew even when
+    /// planning the same action again after confirmation.
+    pub(crate) fn ordinary_index_edits(&self, paths: &[String]) -> bool {
+        use gix::index::entry::{Flags, Mode};
+
+        // Each HEAD lookup scans the directory entries. Bound that cost even
+        // for Unstage All in a large, flat working copy.
+        const MAX_LOOKUPS: usize = 32;
+        if paths.is_empty() || paths.len() > MAX_LOOKUPS || paths.iter().any(|p| !p.is_ascii() || p.contains('\\')) {
+            return false;
+        }
+        let repo = self.local();
+        let Ok(index) = gix::index::File::at(repo.index_path(), repo.object_hash(), true, Default::default()) else {
+            return false;
+        };
+        if index.link().is_some() || index.fs_monitor().is_some() {
+            return false;
+        }
+        let wanted: HashMap<_, _> = paths.iter().map(|p| (p.to_ascii_lowercase(), p.as_str())).collect();
+        if wanted.len() != paths.len() {
+            return false;
+        }
+        let mut found = 0;
+        for entry in index.entries() {
+            // Includes unmerged stages, intent-to-add, skip-worktree and assume-valid.
+            if !(entry.flags - Flags::PATH_LEN).is_empty() || entry.mode == Mode::DIR {
+                return false;
+            }
+            let name: &[u8] = entry.path(&index).as_ref();
+            let Ok(name) = std::str::from_utf8(name) else {
+                return false;
+            };
+            if let Some(expected) = wanted.get(&name.to_ascii_lowercase()) {
+                if name != *expected || !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) {
+                    return false;
+                }
+                found += 1;
+            }
+        }
+        if found != paths.len() {
+            return false;
+        }
+        let Ok(head) = repo.head_tree() else { return false };
+        paths.iter().all(|path| {
+            head.lookup_entry_by_path(path)
+                .ok()
+                .flatten()
+                .is_some_and(|entry| entry.mode().is_blob())
+        })
+    }
+
     /// Count the changed lines of every file of `tree`, a reading of [`Repo::working_files`],
     /// and tell binary, LFS and big files.
     pub fn count_lines(&self, tree: &mut WorkingTree) -> Result<()> {

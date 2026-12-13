@@ -30,12 +30,19 @@ pub(crate) async fn history(
         .slot(&window, |slot| {
             let (repo, number) = slot.start_history();
             let seen = slot.watch.as_ref().and_then(oxbow_core::Watch::seen);
-            let worktree_seen = slot.watch.as_ref().and_then(oxbow_core::Watch::worktree_seen);
+            let worktree_seen = slot.worktree_seen();
             let cancel = match lane {
                 Some(lane) => slot.lane(lane),
                 None => slot.close_cancel.clone(),
             };
-            (repo, number, seen, worktree_seen, slot.history.clone(), cancel)
+            (
+                repo,
+                number,
+                seen,
+                worktree_seen,
+                slot.history_cache(known_snapshot),
+                cancel,
+            )
         })
         .ok_or("No repository is open")?;
     let repo = repo.ok_or("No repository is open")?;

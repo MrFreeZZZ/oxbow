@@ -12,7 +12,7 @@ use oxbow_core::{
 use serde::Serialize;
 use tauri::State;
 
-use crate::session::{RepoRequest, Session, WorkingChanges, at, current, current_full, read};
+use crate::session::{RepoRequest, Session, at, current, current_full, read};
 use crate::{CommandResult, open_in};
 
 /// Bytes of one side of a picture read at most to preview it.
@@ -170,27 +170,31 @@ pub(crate) async fn working_snapshot(
     window: RepoRequest,
     session: State<'_, Session>,
 ) -> CommandResult<WorkingSnapshot> {
-    let repo = current(&session, &window)?;
     let snapshot = session.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
-    let cancel = session.lane(&window, Some("changes-snapshot".to_owned()));
-    let (changes, stamp, head) = read(&window, at(&repo), "Read the changes after staging", move || {
-        oxbow_core::cli::stoppable(&cancel, || {
-            let changes = repo.working_files_passive()?;
-            let stamp = repo.working_changes_stamp(&changes);
-            Ok((changes, stamp, repo.head()?.commit))
+    let (repo, seen, cancel) = session
+        .slot(&window, |slot| {
+            (
+                slot.repo.clone(),
+                slot.worktree_seen(),
+                slot.lane("changes-snapshot".to_owned()),
+            )
         })
+        .ok_or("No repository is open")?;
+    let repo = repo.ok_or("No repository is open")?;
+    let stop = cancel.clone();
+    let mut kept = read(&window, at(&repo), "Read the changes after staging", move || {
+        oxbow_core::cli::stoppable(&stop, || repo.working_changes(snapshot, seen))
     })
     .await?;
-    let changes = Arc::new(changes);
-    let kept = WorkingChanges {
-        snapshot,
-        changes: changes.clone(),
-        stamp: stamp.clone(),
-        head,
-        summary: changes.as_ref().into(),
-    };
+    let changes = kept.changes.clone();
+    let stamp = kept.stamp.clone();
     session
-        .slot(&window, |slot| slot.keep_index_changes(kept))
+        .slot(&window, |slot| {
+            if seen != slot.worktree_seen() {
+                kept.invalidate();
+            }
+            !cancel.load(Ordering::Relaxed) && slot.keep_index_changes(kept)
+        })
         .filter(|kept| *kept)
         .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
     Ok(WorkingSnapshot {

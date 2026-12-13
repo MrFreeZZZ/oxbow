@@ -527,10 +527,64 @@ struct CachedChanges {
     summary: WorktreeSummary,
 }
 
+/// A confirmed list of changes, read independently of the graph after an index write.
+#[derive(Clone, Default)]
+pub struct WorkingChanges {
+    pub snapshot: u64,
+    pub changes: Arc<WorkingTree>,
+    pub stamp: String,
+    pub head: Option<String>,
+    pub summary: WorktreeSummary,
+    key: Option<u64>,
+}
+
+impl WorkingChanges {
+    pub fn from_history(history: &History) -> Option<Self> {
+        Some(Self {
+            snapshot: history.snapshot,
+            changes: history.changes.clone()?,
+            stamp: history.changes_stamp.clone(),
+            head: history.head.commit.clone(),
+            summary: history.rows.first().and_then(|row| row.worktree).unwrap_or_default(),
+            key: None,
+        })
+    }
+
+    /// The watch changed during the read. The panel can still use the result,
+    /// but History has to ask Git again.
+    pub fn invalidate(&mut self) {
+        self.key = None;
+    }
+}
+
 impl HistoryCache {
     /// Nothing was read yet.
     pub fn is_empty(&self) -> bool {
         self.last.is_none()
+    }
+
+    /// Offer only the snapshot already accepted by Changes. Never fall back to
+    /// the pre-write list if this one cannot be reused.
+    pub fn after_index_write(&mut self, index: Option<&WorkingChanges>) {
+        self.asked.changes = index.and_then(|index| {
+            let dirty = self
+                .last
+                .as_ref()?
+                .1
+                .rows
+                .first()
+                .is_some_and(|row| row.worktree.is_some());
+            if dirty == index.changes.is_empty() {
+                return None;
+            }
+            Some(Arc::new(CachedChanges {
+                key: index.key?,
+                tree: index.changes.clone(),
+                head: index.head.clone(),
+                stamp: index.stamp.clone(),
+                summary: index.summary,
+            }))
+        });
     }
 
     /// `counted`, the files of the last read with their lines counted, for the next read to
@@ -654,6 +708,33 @@ fn fill_worktree_row(
 }
 
 impl Repo {
+    fn changes_key(&self, seen: u64, head: &HeadInfo, staged: Option<u64>) -> u64 {
+        keyed(&(self.workdir(), seen, &head.branch, &head.commit, staged))
+    }
+
+    /// Confirm staging with a passive status. Only a stable, readable index and
+    /// HEAD on both sides of that read can seed the next quiet History refresh.
+    pub fn working_changes(&self, snapshot: u64, seen: Option<u64>) -> Result<WorkingChanges> {
+        let repo = self.local();
+        let staged = || crate::watch::staged(&repo.index_path(), repo.object_hash());
+        let before = seen.and_then(|_| Some((self.head().ok()?, staged()?)));
+        let changes = Arc::new(self.working_files_passive()?);
+        let index = staged();
+        let stamp = self.files_stamp(&changes, index);
+        let head = self.head()?;
+        let key = seen
+            .filter(|_| before.as_ref().is_some_and(|(h, i)| *h == head && Some(*i) == index))
+            .map(|seen| self.changes_key(seen, &head, index));
+        Ok(WorkingChanges {
+            snapshot,
+            summary: changes.as_ref().into(),
+            changes,
+            stamp,
+            head: head.commit,
+            key,
+        })
+    }
+
     /// The same working-copy stamp used by History, for a status read without the graph.
     pub fn working_changes_stamp(&self, tree: &WorkingTree) -> String {
         let repo = self.local();
@@ -900,7 +981,7 @@ impl Repo {
         let changes_key = options
             .worktree_seen
             .or(options.seen)
-            .map(|seen| keyed(&(seen, &head.branch, &head.commit, staged)));
+            .map(|seen| self.changes_key(seen, &head, staged));
         // The first read may have started before the watch was ready. Read the files in that
         // case too, and let the app keep the snapshot only if the fresh result still matches.
         let previous = cache.asked.changes.as_ref();

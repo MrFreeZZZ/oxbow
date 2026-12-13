@@ -192,6 +192,22 @@ impl Repo {
         Ok(plan)
     }
 
+    fn unstage_paths(&self, paths: &[String]) -> Result<Vec<String>> {
+        let mut selected = paths.to_vec();
+        if !self.ordinary_index_edits(paths) {
+            // A rename is a deletion of the old path too: unstage both halves.
+            for file in self.working_files()?.staged {
+                if let Some(old) = file.old_path
+                    && selected.contains(&file.path)
+                    && !selected.contains(&old)
+                {
+                    selected.push(old);
+                }
+            }
+        }
+        Ok(selected)
+    }
+
     /// The commands `action` will run.
     pub fn plan(&self, action: &Action) -> Result<Plan> {
         self.check_protected(action)?;
@@ -223,16 +239,7 @@ impl Repo {
             }
             Action::Unstage { paths: p } => {
                 if self.head()?.commit.is_some() {
-                    // A rename is a deletion of the old path too: unstage both halves.
-                    let tree = self.working_files()?;
-                    let mut p = p.clone();
-                    for file in &tree.staged {
-                        if let Some(old) = file.old_path.as_ref().filter(|_| p.contains(&file.path))
-                            && !p.contains(old)
-                        {
-                            p.push(old.clone());
-                        }
-                    }
+                    let p = self.unstage_paths(p)?;
                     vec![
                         paths(&["restore", "--staged"], &p).comment("take them out of the next commit, keep the edits"),
                     ]
