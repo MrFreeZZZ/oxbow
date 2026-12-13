@@ -296,10 +296,10 @@ impl Repo {
         )))
     }
 
-    pub(crate) fn plan_fix(&self, fix: &Fix) -> Result<FixPlan> {
+    pub(crate) fn plan_fix(&self, fix: &Fix, preview: bool) -> Result<FixPlan> {
         match fix {
             Fix::MoveCommits { count, to, create } => self.plan_move(*count, to, *create),
-            Fix::AddToLast { paths, skip_checks, .. } => self.plan_add_to_last(paths, *skip_checks),
+            Fix::AddToLast { paths, skip_checks, .. } => self.plan_add_to_last(paths, preview && !skip_checks),
             Fix::UndoLast { mode } => {
                 let head = self
                     .head()?
@@ -495,7 +495,7 @@ impl Repo {
         Ok(plan)
     }
 
-    fn plan_add_to_last(&self, paths: &[String], skip_checks: bool) -> Result<FixPlan> {
+    fn plan_add_to_last(&self, paths: &[String], show_checks: bool) -> Result<FixPlan> {
         if self.head()?.commit.is_none() {
             return Err(Error::Git("there is no commit yet".into()));
         }
@@ -522,7 +522,7 @@ impl Repo {
         }
         let mut amend = GitCommand::new(args).comment(comment);
         amend.secrets_check = true;
-        if !skip_checks {
+        if show_checks {
             amend.before = self.checks_before();
         }
         plan.step(StepKind::Amend, vec![amend]);

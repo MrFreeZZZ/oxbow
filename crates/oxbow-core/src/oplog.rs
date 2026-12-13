@@ -278,7 +278,40 @@ impl Repo {
         self.take_snapshot(stages_only(action))
     }
 
+    // Resolve both paths in one call before the two scratch indexes race to read them.
+    fn prepare_snapshot_paths(&self) -> Result<()> {
+        if self
+            .git_paths
+            .lock()
+            .is_ok_and(|paths| paths.contains_key("index") && paths.contains_key("oxbow"))
+        {
+            return Ok(());
+        }
+        let args = ["rev-parse", "--git-path", "index", "--git-path", "oxbow"];
+        let out = match self.run(&GitCommand::new(args)) {
+            Ok(out) => out,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => return Ok(()),
+        };
+        // A path may itself contain a newline. Leave ambiguous output to the individual calls.
+        let mut lines = out.stdout.lines().map(str::trim);
+        if let (Some(index), Some(oxbow), None) = (lines.next(), lines.next(), lines.next())
+            && !index.is_empty()
+            && !oxbow.is_empty()
+            && let Ok(mut paths) = self.git_paths.lock()
+        {
+            paths
+                .entry("index".into())
+                .or_insert_with(|| self.workdir().join(index));
+            paths
+                .entry("oxbow".into())
+                .or_insert_with(|| self.workdir().join(oxbow));
+        }
+        Ok(())
+    }
+
     fn take_snapshot(&self, staging: bool) -> Result<Snapshot> {
+        self.prepare_snapshot_paths()?;
         // The files take the longest; their untracked ones are found beside them, and then the
         // index, HEAD, the refs and the stash are read.
         let helpers = crate::console::Helpers::here();

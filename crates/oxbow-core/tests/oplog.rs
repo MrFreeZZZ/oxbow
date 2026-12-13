@@ -225,6 +225,131 @@ fn tracked_files(count: usize) -> Fixture {
 
 #[cfg(unix)]
 #[test]
+fn cold_stage_resolves_the_index_once() {
+    let fx = tracked_files(20);
+    let repo = Repo::open(fx.path()).unwrap();
+    let commands = stage_with_trace(&repo);
+    let lookups: Vec<_> = commands
+        .iter()
+        .filter(|cmd| cmd.contains("--git-path index") || cmd.ends_with("--git-path oxbow"))
+        .collect();
+    assert_eq!(lookups.len(), 1, "{lookups:?}");
+    assert!(lookups[0].contains("--git-path index") && lookups[0].contains("--git-path oxbow"));
+}
+
+#[test]
+fn cold_stage_uses_the_linked_worktree_index_and_keeps_the_main_one_intact() {
+    let mut fx = Fixture::new();
+    fx.commit("stage-me", "old\n", "Base");
+    let linked = fx.path().with_file_name("linked tree");
+    fx.git(&["worktree", "add", "--detach", linked.to_str().unwrap()]);
+    fx.write("stage-me", "main\n");
+    fx.git(&["add", "stage-me"]);
+    std::fs::write(linked.join("stage-me"), "linked\n").unwrap();
+    let repo = Repo::open(&linked).unwrap();
+    repo.perform(&stage("stage-me")).unwrap();
+    assert_eq!(fx.git(&["show", ":stage-me"]), "main");
+    assert_eq!(fx.git(&["-C", linked.to_str().unwrap(), "show", ":stage-me"]), "linked");
+    let log = repo.operation_log().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].before.index, Some(fx.git(&["rev-parse", "HEAD^{tree}"])));
+    assert_eq!(log[0].after.index.as_ref(), Some(&log[0].before.worktree));
+    drop(repo);
+    undo_last(&Repo::open(&linked).unwrap());
+    assert_eq!(fx.git(&["-C", linked.to_str().unwrap(), "show", ":stage-me"]), "old");
+    assert_eq!(fx.git(&["show", ":stage-me"]), "main");
+}
+
+#[cfg(unix)]
+#[test]
+fn cold_stage_paths_can_be_retried_after_failure_and_stop() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        process::Command,
+        sync::{Arc, atomic::AtomicBool},
+    };
+    // Keep the Git wrapper local to this test process.
+    const CHILD: &str = "OXBOW_COLD_PATHS_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cold_stage_paths_can_be_retried_after_failure_and_stop",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.write("stage-me", "new\n");
+    let wrapper = fx.path().join(".git/test-git");
+    fx.write(
+        ".git/test-git",
+        r#"#!/bin/sh
+case "$*" in
+    *"rev-parse --git-path index"*)
+        if test -f .git/fail; then exit 71; fi
+        case "$*" in
+            *"index --git-path oxbow")
+                if test -f .git/ambiguous; then
+                    printf 'bad\npath\n.git/oxbow\n'
+                    exit 0
+                fi ;;
+        esac
+        if mkdir .git/first 2>/dev/null; then sleep 20; fi ;;
+esac
+exec git "$@"
+"#,
+    );
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    oxbow_core::config::set_git_program(Some(wrapper));
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write(".git/fail", "");
+    assert!(matches!(
+        repo.perform(&stage("stage-me")),
+        Err(oxbow_core::Error::NoUndo(_))
+    ));
+    std::fs::remove_file(fx.path().join(".git/fail")).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let entered = fx.path().join(".git/first");
+    // A concurrent snapshot must finish while Stage is still waiting for its own Git.
+    let other = repo.reopen().unwrap();
+    let stopper = stop_when(&cancel, move || entered.exists() && other.snapshot().is_ok());
+    let started = std::time::Instant::now();
+    let result = repo.perform_with(&stage("stage-me"), &mut |_| {}, &cancel);
+    stopper.join().unwrap();
+    assert!(matches!(result, Err(oxbow_core::Error::Cancelled)), "{result:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(!fx.path().join(".git/index").exists());
+    assert!(repo.operation_log().unwrap().is_empty());
+    repo.perform(&stage("stage-me")).unwrap();
+    assert_eq!(fx.git(&["show", ":stage-me"]), "new");
+    assert_eq!(repo.operation_log().unwrap().len(), 1);
+
+    // A newline in a path makes the combined answer ambiguous. Read each path separately.
+    let index = fx.git(&["write-tree"]);
+    fx.write(".git/ambiguous", "");
+    let repo = Repo::open(fx.path()).unwrap();
+    let commands = action_with_trace(
+        &repo,
+        &Action::Unstage {
+            paths: vec!["stage-me".into()],
+        },
+    );
+    assert!(commands.iter().any(|cmd| cmd.ends_with("--git-path index")));
+    assert_eq!(repo.operation_log().unwrap()[0].before.index, Some(index));
+}
+
+#[cfg(unix)]
+#[test]
 fn few_edits_do_not_repeat_pack_probes_on_stage() {
     for count in [20, 12_000] {
         let mut fx = tracked_files(count);

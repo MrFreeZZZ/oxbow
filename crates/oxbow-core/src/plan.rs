@@ -20,6 +20,13 @@ use crate::repo::{Repo, branch_label, local_branch_ref};
 use crate::tags;
 use crate::worktree::Side;
 
+/// Execution builds fresh commands but never needs the sheet's description of commit checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlanPurpose {
+    Preview,
+    Execute,
+}
+
 /// Put uncommitted changes, new files included, aside before switching to `branch`.
 pub(crate) fn stash_before(branch: &str) -> GitCommand {
     GitCommand::new([
@@ -130,7 +137,15 @@ impl Repo {
 
     /// The same source and SHA must still be current when execution acquires its turn.
     pub fn plan_with_backup(&self, action: &Action, backup: Option<&BackupBranch>) -> Result<Plan> {
-        let mut plan = self.plan(action)?;
+        self.plan_for(action, backup, PlanPurpose::Preview)
+    }
+
+    pub(crate) fn execution_plan(&self, action: &Action, backup: Option<&BackupBranch>) -> Result<Plan> {
+        self.plan_for(action, backup, PlanPurpose::Execute)
+    }
+
+    fn plan_for(&self, action: &Action, backup: Option<&BackupBranch>, purpose: PlanPurpose) -> Result<Plan> {
+        let mut plan = self.build_plan(action, purpose)?;
         let Some(backup) = backup else { return Ok(plan) };
         let (source, commit) = match action {
             Action::Reset {
@@ -210,7 +225,12 @@ impl Repo {
 
     /// The commands `action` will run.
     pub fn plan(&self, action: &Action) -> Result<Plan> {
+        self.build_plan(action, PlanPurpose::Preview)
+    }
+
+    fn build_plan(&self, action: &Action, purpose: PlanPurpose) -> Result<Plan> {
         self.check_protected(action)?;
+        let preview = purpose == PlanPurpose::Preview;
         let paths = |args: &[&str], paths: &[String]| {
             GitCommand::new(
                 args.iter()
@@ -366,7 +386,7 @@ impl Repo {
                     args.push(paragraph);
                 }
                 let mut cmd = GitCommand::new(args);
-                if !skip_checks {
+                if preview && !skip_checks {
                     cmd.before = self.checks_before();
                 }
                 if let Some(id) = changelist {
@@ -864,7 +884,7 @@ impl Repo {
             Action::AddToCommit { commit, skip_checks, .. } => {
                 let mut commands = self.plan_add_to_commit(commit)?;
                 // The checks run before anything: shown before the first command.
-                if !skip_checks && let Some(first) = commands.first_mut().filter(|c| c.before.is_none()) {
+                if preview && !skip_checks && let Some(first) = commands.first_mut().filter(|c| c.before.is_none()) {
                     first.before = self.checks_before();
                 }
                 commands
@@ -922,7 +942,7 @@ impl Repo {
             Action::SubmoduleAdd { url, path, branch } => self.plan_submodule_add(url, path, branch.as_deref()),
             Action::SubmoduleRemove { path } => self.plan_submodule_remove(path),
             Action::Fix { fix, .. } => {
-                let plan = self.plan_fix(fix)?;
+                let plan = self.plan_fix(fix, preview)?;
                 steps = plan.steps;
                 plan.commands
             }

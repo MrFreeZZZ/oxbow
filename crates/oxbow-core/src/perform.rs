@@ -82,13 +82,13 @@ impl Repo {
         | Action::TakeFile { .. }
         | Action::ResolveWorking { .. } = action
         {
-            self.plan(action)?;
+            self.execution_plan(action, None)?;
         }
         if let Action::Resolve { path, stages, .. } = action {
             self.verify_conflict(path, stages.as_deref())?;
         }
         if matches!(action, Action::Commit { empty: true, .. }) {
-            self.check_empty_commit_state(&self.plan(action)?.commands[0])?;
+            self.check_empty_commit_state(&self.execution_plan(action, None)?.commands[0])?;
         }
         if let Action::Commit { amend, .. } = action {
             self.check_commit_identity(*amend, cancel)?;
@@ -109,7 +109,7 @@ impl Repo {
                     // A changelist's commit adds what the list holds, not what is staged.
                     Action::Commit {
                         changelist: Some(_), ..
-                    } => self.changelist_secrets(&self.plan(action)?.commands),
+                    } => self.changelist_secrets(&self.execution_plan(action, None)?.commands),
                     _ => self.staged_secrets(),
                 })
             })?;
@@ -327,7 +327,7 @@ impl Repo {
             return Err(Error::Git("the commit message is empty".into()));
         }
         if matches!(action, Action::Commit { empty: true, .. }) {
-            let command = self.plan(action)?.commands.remove(0);
+            let command = self.execution_plan(action, None)?.commands.remove(0);
             return self.perform_empty_commit(command, on_event, cancel);
         }
         // Each file is a part, with its progress, and one that fails doesn't stop the others.
@@ -400,7 +400,7 @@ impl Repo {
                     _ => None,
                 };
                 let tag_target_before = self.tag_mutation_target(action);
-                let commands = self.plan_with_backup(action, backup)?.commands;
+                let commands = self.execution_plan(action, backup)?.commands;
                 for (at, command) in commands.iter().enumerate() {
                     if let Some((ancestor, of)) = &command.only_if_ancestor
                         && !self.is_ancestor(ancestor, of)
