@@ -1,4 +1,4 @@
-import { addKnown, blockText, changeStarts, changedRow, contextLines, matchesIn, pairRows, pieces, readContextGaps, registerChangeBlock, sideKind, spans, splitFindLine, stepChange, wholeChangeLines, wholeDiffLines } from "../src/lib/diffRows.ts";
+import { addKnown, blockText, canAlignReplacements, changeStarts, changedRow, contextLines, matchesIn, pairRows, pieces, readContextGaps, registerChangeBlock, rowsOf, sideKind, spans, splitFindLine, stepChange, wholeChangeLines, wholeDiffLines } from "../src/lib/diffRows.ts";
 import { occurrences, paintWithSyntax, wordRuns } from "../src/lib/syntax.ts";
 import type { DiffLine, Hunk } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
@@ -116,6 +116,154 @@ const a = line("added");
     { left: null, right: 2 },
   ]);
 }
+
+test("stashes keep positional pairs even when picked in the graph with a commit", () => {
+  const commit = { labels: [], worktree: null };
+  const stash = { labels: [{ name: "stash@{0}", kind: "stash" as const, color: 0, head: false }], worktree: null };
+  assert.equal(canAlignReplacements(commit), true);
+  assert.equal(canAlignReplacements(undefined, commit), true, "historical versions may be outside the loaded graph");
+  assert.equal(canAlignReplacements(stash), false);
+  assert.equal(canAlignReplacements(stash, commit), false);
+  assert.equal(canAlignReplacements(commit, stash), false);
+});
+
+const before = "  return total + tax;";
+const after = "  return total + fees;";
+const validate = "  validate(total);";
+const replacement = (old: string[], newer: string[]) => [
+  ...old.map(text => line("removed", text)), ...newer.map(text => line("added", text)),
+];
+const calc = (): Hunk => ({
+  header: "", oldStart: 1, oldLines: 3, newStart: 1, newLines: 4,
+  lines: [line("context", "function calc() {"), ...replacement([before], [validate, after]), line("context", "}")],
+});
+const indices = (rows: ReturnType<typeof pairRows>) => rows.map(({ left, right }) => [left, right]);
+
+test("Side by Side pairs the changed return across the insertion without changing the hunk", () => {
+  for (const first of [false, true]) {
+    const hunk = calc();
+    const original = structuredClone(hunk);
+    const cached = rowsOf(hunk, 5, first);
+    assert.deepEqual(indices(rowsOf(hunk)), [[0, 0], [1, 2], [null, 3], [4, 4]]);
+    const rows = rowsOf(hunk, 5, true);
+    assert.deepEqual(indices(rows), [[0, 0], [null, 2], [1, 3], [4, 4]]);
+    assert.equal(rows[1].rightWords, null);
+    for (const [parts, text, changed] of [[rows[2].leftWords, before, "tax"], [rows[2].rightWords, after, "fees"]] as const) {
+      assert.ok(parts);
+      assert.equal(parts.map(p => p.text).join(""), text);
+      assert.equal(parts.filter(p => p.changed).map(p => p.text).join(""), changed);
+    }
+    assert.equal(rowsOf(hunk, 5, first), cached);
+    assert.deepEqual(hunk, original);
+  }
+});
+
+test("aligned capsules highlight whole graphemes without changing the source text", () => {
+  for (const [a, b] of [
+    ["😀", "😁"], ["🇺🇸", "🇺🇦"], ["👩‍💻", "👩‍🔬"], ["👍🏻", "👍🏽"],
+    ["е\u0301", "е\u0300"], ["e\u0301", "e\u0300"], ["1️⃣", "2️⃣"], ["❤", "❤️"],
+  ]) {
+    const text = (value: string) => `  return total + "${value}";`;
+    const lines = replacement([text(a)], [validate, text(b)]);
+    const pair = pairRows(lines, 3, true)[1];
+    const { leftWords, rightWords } = pair;
+    for (const [parts, glyph] of [[leftWords, a], [rightWords, b]] as const) {
+      assert.ok(parts);
+      assert.equal(parts.map(p => p.text).join(""), text(glyph));
+      const runs = wordRuns(paintWithSyntax(text(glyph), parts, [], null, true));
+      assert.deepEqual(runs.filter(r => r.word).map(r => r.parts.map(p => p.text).join("")), [glyph]);
+    }
+    assert.equal(pair.leftWords, leftWords);
+    assert.equal(pair.rightWords, rightWords);
+  }
+});
+
+test("changing the visible prefix evicts old row arrays independently for each layout", () => {
+  const hunk = calc();
+  for (const align of [true, false]) {
+    const other = rowsOf(hunk, 5, !align);
+    const first = rowsOf(hunk, 3, align);
+    const complete = rowsOf(hunk, 5, align);
+    assert.equal(rowsOf(hunk, 5, align), complete);
+    assert.equal(rowsOf(hunk, 5, !align), other);
+    const clipped = rowsOf(hunk, 3, align);
+    assert.notEqual(clipped, first);
+    assert.deepEqual(indices(clipped), [[0, 0], [1, 2]]);
+    assert.deepEqual(indices(complete), align
+      ? [[0, 0], [null, 2], [1, 3], [4, 4]] : [[0, 0], [1, 2], [null, 3], [4, 4]]);
+  }
+});
+
+test("alignment preserves both orders, picks the nearest repeat and supports Unicode identifiers and numbers", () => {
+  for (const [old, newer, expected] of [
+    [[validate, after], [before], [[0, null], [1, 2]]],
+    [[before], [after, ""], [[0, 1], [null, 2]]],
+    [[before, "end"], [validate, after], [[null, 2], [0, 3], [1, null]]],
+    [[before, before], [after], [[0, 2], [1, null]]],
+    [["цена_дня + 42 + налог"], ["", "цена_дня + 42 + сбор"], [[null, 1], [0, 2]]],
+    [["a b c", "a b d"], ["a b x", "a b c", ""], [[0, 2], [1, 3], [null, 4]]],
+  ] as [string[], string[], (number | null)[][]][]) {
+    const lines = replacement(old, newer);
+    const rows = pairRows(lines, lines.length, true);
+    assert.deepEqual(indices(rows), expected);
+    for (const side of ["left", "right"] as const) {
+      const expectedIndices = lines.flatMap((l, i) => l.kind === (side === "left" ? "removed" : "added") ? [i] : []);
+      assert.deepEqual(rows.flatMap(row => row[side] ?? []), expectedIndices);
+    }
+  }
+});
+
+test("incomplete blocks stay positional until loaded, including CRLF and final text without LF", () => {
+  const hunk = calc();
+  hunk.lines[1].cr = true;
+  hunk.lines.push(...replacement([before], [validate, after, ""]));
+  for (let count = 0; count <= hunk.lines.length; count++) {
+    const rows = rowsOf(hunk, count, true);
+    assert.ok(rows.every(row => (row.left ?? -1) < count && (row.right ?? -1) < count));
+    if (count < 4) assert.deepEqual(rows, pairRows(hunk.lines, count));
+    else assert.deepEqual(indices(rows).slice(0, 3), [[0, 0], [null, 2], [1, 3]]);
+    if (count === 8) assert.deepEqual(indices(rows).slice(-2), [[5, 6], [null, 7]]);
+    if (count === 9) assert.deepEqual(indices(rows).slice(-3), [[null, 6], [5, 7], [null, 8]]);
+  }
+});
+
+test("weak, unshifted equal, one-sided and oversized blocks preserve positional words", () => {
+  for (const lines of [
+    replacement([before], [after]), replacement([before, ""], [after, "other"]),
+    replacement([before], []), replacement([], [after]),
+    replacement(["return return"], ["", "return return"]), replacement(["}"], ["", "}"]),
+    replacement(["a b c d"], ["", "a b x"]), replacement([before], [...Array(32).fill(""), after]),
+    replacement([before], [" ".repeat(8193 - before.length - after.length), after]),
+  ]) assert.deepEqual(pairRows(lines, lines.length, true), pairRows(lines));
+  const exact = replacement([before], [" ".repeat(8192 - before.length - after.length), ...Array(30).fill(""), after]);
+  assert.deepEqual(indices(pairRows(exact, exact.length, true)).at(-1), [0, 32]);
+});
+
+test("virtual Copy follows aligned slices and leaves Unified in hunk order", () => {
+  const hunk = calc();
+  assert.deepEqual(blockText(hunk, 5, 1, 1, "left", true), []);
+  assert.deepEqual(blockText(hunk, 5, 1, 1, "right", true), [validate]);
+  assert.deepEqual(blockText(hunk, 5, 2, 1, "left", true), [before]);
+  assert.deepEqual(blockText(hunk, 5, 2, 1, "right", true), [after]);
+  assert.deepEqual(blockText(hunk, 5, 1, 3, undefined, true), [before, validate, after]);
+  assert.deepEqual(blockText(hunk, 5, 1, 1, "left"), [before]);
+});
+
+test("Find counts aligned rows in visual order, including distinct old context", () => {
+  const hunk = calc();
+  hunk.lines[0] = { ...line("context", "total"), oldText: "  total" };
+  hunk.lines[4] = line("context", "total");
+  const hits: string[] = [];
+  for (const [index, row] of rowsOf(hunk, 5, true).entries()) {
+    for (const side of ["left", "right"] as const) {
+      const at = row[side];
+      if (at === null) continue;
+      const { counted, text } = splitFindLine(hunk.lines[at], side);
+      if (counted) for (const [hit] of occurrences(text, "total")) hits.push(`${index}:${side}:${hit}`);
+    }
+  }
+  assert.deepEqual(hits, ["0:left:2", "0:right:0", "1:right:11", "2:left:9", "2:right:9", "3:right:0"]);
+});
 
 // An unchanged line is the same line on both sides; the sides say what they show.
 {

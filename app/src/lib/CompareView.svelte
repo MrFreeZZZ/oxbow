@@ -2,6 +2,7 @@
   // Compare: two branches, tags or commits side by side. The list shows the commits only one side
   // has and where they split; the panel shows every change at once, or one commit.
 
+  import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import { compareLabel, isCompareSha, quoteGitArg } from "./compareRefs";
   import type { CompareCommit, CompareMode, Comparison, History, HistoryRow } from "./types";
@@ -238,7 +239,7 @@
       <aside class="panel" style:width="{panelWidth}px" aria-label="Changes">
         <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the changes"></button>
         {#if picked && pickedRow}
-          <CommitPanel row={pickedRow} childIds={childrenOf(pickedRow.id)} {lookup} onSelect={(id) => (picked = id)} trunk={history.trunk} localTags={history.localTags} {version} inHead={(id) => ancestors(history, history.head.commit).has(id)} />
+          <CommitPanel alignReplacements row={pickedRow} childIds={childrenOf(pickedRow.id)} {lookup} onSelect={(id) => (picked = id)} trunk={history.trunk} localTags={history.localTags} {version} inHead={(id) => ancestors(history, history.head.commit).has(id)} />
         {:else if picked}
           <p class="missing">This commit is older than the loaded history, so its details aren’t shown here.</p>
         {:else}
@@ -254,7 +255,7 @@
             </button>
           </div>
           <div class="changes">
-            <CompareChanges comparison={c} base={baseLabel} target={targetLabel} {color} onPickCommit={(id) => (picked = id)} />
+            <CompareChanges alignReplacements={canAlignReplacements(lookup(c.baseId), lookup(c.targetId))} comparison={c} base={baseLabel} target={targetLabel} {color} onPickCommit={(id) => (picked = id)} />
           </div>
         {/if}
       </aside>

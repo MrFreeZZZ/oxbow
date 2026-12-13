@@ -2,6 +2,7 @@
   // Two commits picked in History (click one, ⌘-click another): what changed from the older one to
   // the newer one, as one diff. Swap reads it the other way; Open in Compare goes further.
 
+  import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import type { Comparison, HistoryRow } from "./types";
   import { lane, plate, relativeTime, shortId, tint } from "./format";
@@ -151,7 +152,7 @@
   <p class="error" role="alert">{error}</p>
 {:else if c}
   <div class="changes">
-    <CompareChanges comparison={c} base={shortId(from.id)} target={shortId(to.id)} color={to.graph.color} onPickCommit={onSelect} {header} />
+    <CompareChanges alignReplacements={canAlignReplacements(from, to)} comparison={c} base={shortId(from.id)} target={shortId(to.id)} color={to.graph.color} onPickCommit={onSelect} {header} />
   </div>
 {:else}
   {@render header()}

@@ -34,6 +34,7 @@ const source = `
   let visibleCut = $state.raw(null);
   let find = $state(initialFind);
   let split = $state(false);
+  let alignReplacements = $state(false);
   const matchCase = true;
   const scope = { isActive: () => active };
   const viewKey = $derived(nav.repo);
@@ -62,7 +63,7 @@ const source = `
     setVisible: (files) => visible = files,
     setCut: (value) => visibleCut = value,
     search: (value) => find = value,
-    sideBySide: () => split = true,
+    sideBySide: (align = false) => { split = true; alignReplacements = align; },
     found: () => found,
     hasReader: (file) => fileHits.has(file),
     copyParts,
@@ -106,7 +107,7 @@ function fixture(render?: "before" | "after", initial: unknown[] = [], initialFi
     setVisible: (files: unknown[]) => void;
     setCut: (cut: { diff: unknown; lines: number[] } | null) => void;
     search: (text: string | null) => void;
-    sideBySide: () => void;
+    sideBySide: (align?: boolean) => void;
     found: () => FindHits;
     hasReader: (file: unknown) => boolean;
     copyParts: (file: unknown, cut: { lines: number[] } | null) => Map<string, { count: number }>;
@@ -236,6 +237,24 @@ test("Find and Copy omit clipped hunk and context lines in Side by Side", (t) =>
   runtime.flush();
   assert.deepEqual(f.state.found(), []);
   assert.deepEqual([...f.state.copyParts(file, cut)].map(([key, { count }]) => [key, count]), [["file:0", 1]]);
+});
+
+test("Find moves the old return across a virtual block boundary when alignment changes", (t) => {
+  const lines = [
+    ...contextLines(1, 0, Array.from({ length: 63 }, () => ({ text: "" }))),
+    { kind: "removed", text: "return total + tax", oldLine: 64, newLine: null, words: null },
+    { kind: "added", text: "validate(total)", oldLine: null, newLine: 64, words: null },
+    { kind: "added", text: "return total + fees", oldLine: null, newLine: 65, words: null },
+  ];
+  const file = diff("calc", "calc", { hunks: [{ oldStart: 1, oldLines: 64, newStart: 1, newLines: 65, lines }] });
+  const f = fixture(undefined, [file], "return");
+  t.after(f.stop);
+  f.state.sideBySide();
+  runtime.flush();
+  assert.deepEqual(f.state.found(), [{ key: "calc:0:0", count: 1 }, { key: "calc:0:64", count: 1 }]);
+  f.state.sideBySide(true);
+  runtime.flush();
+  assert.deepEqual(f.state.found(), [{ key: "calc:0:64", count: 2 }]);
 });
 
 test("Find creates readers only for expanded text diffs with hunks", (t) => {

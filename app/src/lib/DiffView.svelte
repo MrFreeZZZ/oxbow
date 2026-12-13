@@ -139,7 +139,7 @@
         const separator = key.lastIndexOf(":");
         const start = Number(key.slice(separator + 1));
         const part = parts.get(key.slice(0, separator));
-        if (part) lines.push(...blockText(part.hunk, part.count, start, BLOCK, side));
+        if (part) lines.push(...blockText(part.hunk, part.count, start, BLOCK, side, alignReplacements));
         continue;
       }
       for (const line of block.querySelectorAll(selectionLines(side))) {
@@ -340,6 +340,7 @@
     onMore,
     focus = null,
     hits = $bindable([]),
+    alignReplacements = false,
     tools = true,
     preview = false,
     solid = false,
@@ -392,6 +393,8 @@
     focus?: string | null;
     /** The blocks of lines drawn with matches of `find`, in order, and how many each has. */
     hits?: FindHits;
+    /** Match similar replacements in historical Side by Side diffs only. */
+    alignReplacements?: boolean;
     /** Wrap, Side by Side, Whole File and Ignore Whitespace on each file's bar; off where
      *  DiffTools shows them once over the diff. */
     tools?: boolean;
@@ -1024,7 +1027,7 @@
     const cut = shownCut?.diff === diff ? shownCut : null;
     forEachDrawnHunk(diff, cut, context?.opened.value, (hunk, part, count) => {
       if (split) {
-        const rows = rowsOf(hunk, count);
+        const rows = rowsOf(hunk, count, alignReplacements);
         const hitsOf = (at: number | null, side: "left" | "right") => {
           if (at === null) return 0;
           const { text, counted } = splitFindLine(hunk.lines[at], side);
@@ -1133,10 +1136,10 @@
   {#each parts as piece, w (w)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
 {/snippet}
 
-{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, tone: DiffTone, side: CodeSide, counted: boolean, text = line.text)}
+{#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, tone: DiffTone, side: CodeSide, counted: boolean, text = line.text, partsForLine = line.words)}
   {@const shownText = text || " "}
   {@const whole = tone === "added-whole" || tone === "removed-whole"}
-  {@const words = wordHighlight && !whole ? line.words : null}
+  {@const words = wordHighlight && !whole ? partsForLine : null}
   {@const ranges = rangesFor(line, side, text)}
   {@const search = text ? find : null}
   <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
@@ -1206,7 +1209,8 @@
     {#if side === "right" && line}{@render newNo(diff, line, openLabel)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
-      {@render code(rangesFor, diff, line, tone, side, counted, text)}
+      {@const words = !wordHighlight ? null : side === "left" ? rows[r].leftWords : rows[r].rightWords}
+      {@render code(rangesFor, diff, line, tone, side, counted, text, words)}
     {/if}
   </div>
 {/snippet}
@@ -1217,7 +1221,7 @@
   {@const pickedLines = new Set(picked)}
   {@const whole = wordHighlight ? wholeDiffLines(hunk.lines) : undefined}
   {#if split}
-    {@const rows = rowsOf(hunk, count)}
+    {@const rows = rowsOf(hunk, count, alignReplacements)}
     {#each blocks(rows.length) as start (start)}
       {@const end = Math.min(rows.length, start + BLOCK)}
       {@const onDraw = syntaxForBlock(diff, hunk, start, end, rows)}

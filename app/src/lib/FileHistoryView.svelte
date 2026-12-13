@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
   // File History: the commits that changed one file, across renames, with either what each one
@@ -916,6 +917,7 @@
         </div>
         <div class="scroll" use:diffScroll={color}>
           <DiffView
+            alignReplacements={canAlignReplacements(lookup(pair.left.id), lookup(pair.right.id))}
             diffs={versionDiffs}
             {color}
             {whole}
@@ -954,6 +956,7 @@
         {#if outsideHistory(pick)}<p class="note">{base ? `This change is outside the history through ${shortId(base)}.` : `This change is on another branch, not on ${headName}.`}</p>{/if}
         <div class="scroll" use:diffScroll={color}>
           <DiffView
+            alignReplacements={canAlignReplacements(lookup(pick.id))}
             {diffs}
             {color}
             {whole}

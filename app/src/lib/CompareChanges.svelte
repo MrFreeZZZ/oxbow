@@ -17,6 +17,7 @@
 
   let {
     comparison: c,
+    alignReplacements = false,
     base,
     target,
     color,
@@ -24,6 +25,7 @@
     header,
   }: {
     comparison: Comparison;
+    alignReplacements?: boolean;
     base: string;
     target: string;
     color: number;
@@ -241,6 +243,7 @@
         </p>
       {/if}
       <DiffView
+        {alignReplacements}
         bind:this={diffView}
         foldable={shownTab === null}
         tools={false}

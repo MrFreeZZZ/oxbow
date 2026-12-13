@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import FileLineCounts from "./FileLineCounts.svelte";
   import { diffScroll } from "./diffScroll";
@@ -61,6 +62,7 @@
     restoreFile = null,
     onFileSelection,
     showDetails = true,
+    alignReplacements = false,
     onActivate,
   }: {
     inHistory?: boolean;
@@ -68,6 +70,7 @@
     restoreFile?: { id: string; selection: HistoryFileSelection | null } | null;
     onFileSelection?: (id: string, selection: HistoryFileSelection | null) => void;
     showDetails?: boolean;
+    alignReplacements?: boolean;
     onActivate?: () => void;
     row: HistoryRow;
     childIds: string[];
@@ -581,6 +584,7 @@
           <p class="empty">No files match the filter.</p>
         {/if}
         <DiffView
+          alignReplacements={alignReplacements && canAlignReplacements(row)}
           bind:this={diffView}
           foldable={shownTab === null}
           compactFileHeaders
