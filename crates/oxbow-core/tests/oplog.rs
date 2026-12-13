@@ -189,9 +189,15 @@ fn stage_with_trace(repo: &Repo) -> Vec<String> {
 
 #[cfg(unix)]
 fn action_with_trace(repo: &Repo, action: &Action) -> Vec<String> {
+    let (result, commands) = trace_action(repo, action);
+    result.unwrap();
+    commands
+}
+
+fn trace_action(repo: &Repo, action: &Action) -> (oxbow_core::Result<String>, Vec<String>) {
     let commands = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let observed = commands.clone();
-    oxbow_core::console::observe(
+    let result = oxbow_core::console::observe(
         move |entry| {
             if !entry.running {
                 observed
@@ -203,13 +209,12 @@ fn action_with_trace(repo: &Repo, action: &Action) -> Vec<String> {
             oxbow_core::console::scope(
                 Some(repo.workdir()),
                 oxbow_core::console::EntryKind::Action,
-                "Change index",
+                "Perform action",
                 || repo.perform(action),
             )
-            .unwrap()
         },
     );
-    std::rc::Rc::try_unwrap(commands).unwrap().into_inner()
+    (result, std::rc::Rc::try_unwrap(commands).unwrap().into_inner())
 }
 
 #[cfg(unix)]
@@ -1361,6 +1366,143 @@ fn deleted_branches_tags_and_stashes_come_back() {
     assert_eq!(fx.git(&["branch", "--list", "topic"]), "topic");
     assert_eq!(fx.git(&["rev-parse", "v1"]), tag);
     assert_eq!(fx.git(&["stash", "list"]), "stash@{0}: On main: keep me");
+}
+
+#[test]
+fn repeated_steps_keep_distinct_snapshot_commits() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Root");
+    fx.write("a", "edit\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let before = repo.snapshot().unwrap();
+    fx.git(&["add", "a"]);
+    let after = repo.snapshot().unwrap();
+    let mut ids = std::collections::BTreeSet::new();
+    for _ in 0..4 {
+        let entry = repo.record(&stage("a"), &before, &after, false).unwrap().unwrap();
+        assert!(ids.insert(entry.id));
+    }
+    drop(repo);
+    let log = Repo::open(fx.path()).unwrap().operation_log().unwrap();
+    assert_eq!(log.len(), 4);
+    for step in log {
+        assert!(ids.remove(&step.id));
+        assert_eq!(fx.git(&["cat-file", "-t", &step.id]), "commit");
+    }
+    assert_eq!(fx.git(&["log", "--all", "--format=%s"]), "Root");
+}
+
+#[test]
+fn repeated_steps_in_an_old_log_restore_their_own_refs_stash_and_index() {
+    let mut fx = Fixture::new();
+    let head = fx.commit("a", "base\n", "Root");
+    fx.git(&["branch", "topic"]);
+    fx.write("a", "stashed\n");
+    fx.git(&["stash", "push", "-m", "saved"]);
+    let stash = fx.git(&["rev-parse", "refs/stash"]);
+    fx.write("a", "edit\n");
+    fx.write("new", "untracked\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&stage("a")).unwrap();
+    repo.perform(&Action::Unstage {
+        paths: vec!["a".into()],
+    })
+    .unwrap();
+    repo.perform(&Action::DeleteBranch {
+        name: "topic".into(),
+        force: false,
+        upstream: None,
+    })
+    .unwrap();
+    repo.perform(&Action::StashDrop {
+        index: 0,
+        id: stash.clone(),
+    })
+    .unwrap();
+    repo.perform(&stage("a")).unwrap();
+    drop(repo);
+
+    // Both Stage commits used to be identical within a second. Recreate that log regardless
+    // of the clock. The trees are identical, but the intervening steps matter for Restore.
+    let path = fx.path().join(".git/oxbow/oplog.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<_> = text.lines().collect();
+    lines[4] = lines[0];
+    let old = lines.join("\n") + "\n";
+    std::fs::write(&path, &old).unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    let log = repo.operation_log().unwrap();
+    assert_eq!(log.len(), 5);
+    let (early, late) = (&log[4].id, &log[0].id);
+    assert_ne!(early, late);
+    let mut first: oxbow_core::OpEntry = serde_json::from_str(lines[0]).unwrap();
+    assert!(repo.plan_restore(&first.id, true).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+
+    for after in [false, true] {
+        for (id, topic) in [(early, true), (late, false)] {
+            let repo = Repo::open(fx.path()).unwrap();
+            let comparison = repo.compare_snapshot(id, after).unwrap();
+            assert_eq!(comparison.refs.len(), 1);
+            assert_eq!(comparison.refs[0].name, "refs/heads/topic");
+            assert_eq!(comparison.refs[0].before.is_some(), topic);
+            fx.write("a", "outside\n");
+            fx.write("new", "outside\n");
+            repo.perform(&Action::Restore { id: id.clone(), after }).unwrap();
+            assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+            assert_eq!(
+                fx.git(&["for-each-ref", "--format=%(objectname)", "refs/heads/topic"]),
+                if topic { &head } else { "" }
+            );
+            assert_eq!(
+                fx.git(&["stash", "list", "--format=%H"]),
+                if topic { &stash } else { "" }
+            );
+            assert_eq!(fx.git(&["show", ":a"]), if after { "edit" } else { "base" });
+            assert_eq!(std::fs::read(fx.path().join("a")).unwrap(), b"edit\n");
+            assert_eq!(std::fs::read(fx.path().join("new")).unwrap(), b"untracked\n");
+        }
+    }
+
+    // Expiring the first occurrence must not redirect a stale request to the second.
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(&old));
+    first.time = 0;
+    std::fs::write(
+        &path,
+        text.replacen(lines[0], &serde_json::to_string(&first).unwrap(), 1),
+    )
+    .unwrap();
+    assert!(repo.compare_snapshot(early, false).is_err());
+    assert!(repo.plan_restore(early, true).is_err());
+    repo.compare_snapshot(late, false).unwrap();
+    // A malformed line containing a selector instead of an object ID cannot claim it.
+    let mut invalid = log[0].clone();
+    invalid.id = early.clone();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text + &serde_json::to_string(&invalid).unwrap() + "\n").unwrap();
+    assert!(repo.compare_snapshot(early, true).is_err());
+
+    let saved = std::fs::read(&path).unwrap();
+    let before = repo.snapshot().unwrap();
+    for id in [early.clone(), format!("{}:999", first.id), first.id.clone()] {
+        let (result, commands) = trace_action(&repo, &Action::Restore { id, after: true });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("no longer in the Operation Log")
+        );
+        assert!(commands.iter().any(|cmd| cmd.contains("write-tree")));
+        assert!(
+            !commands
+                .iter()
+                .any(|cmd| cmd.contains("ls-tree") && cmd.contains(&first.id)),
+            "{commands:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(repo.snapshot().unwrap(), before);
+    }
 }
 
 #[test]

@@ -12,7 +12,7 @@
 //! after `gc.reflogExpireUnreachable` (30 days by default). The list itself, with titles and the
 //! refs each step moved, is `oxbow/oplog.jsonl` in the git directory of the working tree.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -102,7 +102,8 @@ pub struct Trees {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpEntry {
-    /// The commit that keeps the step's objects.
+    /// Step selector. On disk this is the commit that keeps the step's objects. When read,
+    /// repeated commit IDs in older logs also carry the line number.
     pub id: String,
     /// Seconds since the Unix epoch.
     pub time: i64,
@@ -127,6 +128,13 @@ pub struct OpEntry {
     /// written before Oxbow kept it.
     #[serde(default)]
     pub rewrites: Option<Vec<String>>,
+}
+
+impl OpEntry {
+    /// Only Git needs the bare object ID. Step lookups must match the entire selector.
+    fn snapshot_commit(&self) -> &str {
+        self.id.split_once(':').map_or(&self.id, |(commit, _)| commit)
+    }
 }
 
 /// Where Undo or Restore to Here takes the repository: the steps it undoes, newest first, and
@@ -370,7 +378,7 @@ impl Repo {
     /// Steps of the log, newest first, without the ones older than Settings allows.
     pub fn operation_log(&self) -> Result<Vec<OpEntry>> {
         let file = self.oplog_file()?;
-        let oldest = now() - i64::from(keep_days()) * 86_400;
+        let oldest = oldest_step_time();
         let Some(all) = read_log(&file)? else {
             return Ok(Vec::new());
         };
@@ -400,9 +408,9 @@ impl Repo {
         }
         // git may have expired the objects of old steps already.
         if let Some(first) = entries.first()
-            && !self.object_exists(&first.id)
+            && !self.object_exists(first.snapshot_commit())
         {
-            entries.retain(|entry| self.object_exists(&entry.id));
+            entries.retain(|entry| self.object_exists(entry.snapshot_commit()));
         }
         entries.reverse();
         Ok(entries)
@@ -507,7 +515,16 @@ impl Repo {
         for parent in parents {
             args.extend(["-p".to_owned(), parent]);
         }
-        args.extend(["-m".to_owned(), format!("Oxbow: {title}")]);
+        // Git timestamps have second precision. Repeating Stage/Unstage in the same second
+        // can give commit-tree identical input, even with other steps in between.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let message = format!("Oxbow: {title}\n\nStep: {nanos}-{}-{sequence}", std::process::id());
+        args.extend(["-m".to_owned(), message]);
         let id = self.run(&identity(GitCommand::new(args)))?.stdout.trim().to_owned();
         // The tip goes back to HEAD's commit, so `git log --all` shows no extra commit. Both in
         // one git where it can (2.27+): one transaction after the other.
@@ -794,10 +811,7 @@ impl Repo {
     /// and the state it goes to.
     pub(crate) fn restore_point(&self, id: &str, after: bool) -> Result<RestorePoint> {
         let mut log = self.operation_log()?;
-        let at = log
-            .iter()
-            .position(|entry| entry.id == id)
-            .ok_or_else(|| Error::Git("this step is no longer in the Operation Log".into()))?;
+        let at = log.iter().position(|entry| entry.id == id).ok_or_else(missing_step)?;
         let entry = log[at].clone();
         log.truncate(if after { at } else { at + 1 });
         let (head, trees) = if after {
@@ -890,7 +904,15 @@ impl Repo {
     /// Bring back the objects a restore needs that git may have dropped: tag objects are
     /// written again from the text the step kept.
     pub(crate) fn prepare_restore(&self, id: &str) -> Result<()> {
-        let listing = self.run(&GitCommand::new(["ls-tree", id]))?.stdout;
+        // Preparation precedes execution planning. Match the retained step before reading
+        // its commit or recreating a tag. ls-tree itself checks the object still exists.
+        let log = read_log(&self.oplog_file()?)?.ok_or_else(missing_step)?;
+        let oldest = oldest_step_time();
+        let step = log
+            .iter()
+            .find(|step| step.id == id && step.time >= oldest)
+            .ok_or_else(missing_step)?;
+        let listing = self.run(&GitCommand::new(["ls-tree", step.snapshot_commit()]))?.stdout;
         for line in listing.lines() {
             let Some((meta, name)) = line.split_once('\t') else {
                 continue;
@@ -2034,6 +2056,14 @@ pub(crate) fn short_ref(name: &str) -> String {
     }
 }
 
+fn oldest_step_time() -> i64 {
+    now() - i64::from(keep_days()) * 86_400
+}
+
+fn missing_step() -> Error {
+    Error::Git("this step is no longer in the Operation Log".into())
+}
+
 /// Every step in the log file, read again only when the file changed: every reload of the
 /// History asks for the log, and it grows with each action for weeks. `None` when there is none;
 /// an error when the file is there but can't be read, which must not look like an empty log.
@@ -2055,11 +2085,24 @@ fn read_log(file: &std::path::Path) -> Result<Option<Arc<Vec<OpEntry>>>> {
         return Ok(Some(entries.clone()));
     }
     let text = std::fs::read_to_string(file).map_err(unreadable)?;
-    let entries: Arc<Vec<OpEntry>> = Arc::new(
-        text.lines()
-            .filter_map(|line| serde_json::from_str::<OpEntry>(line).ok())
-            .collect(),
-    );
+    // Number duplicates in the append-only file, before filtering expired steps or
+    // reversing the list. Never let a bare, ambiguous ID select either occurrence.
+    let mut entries: Vec<OpEntry> = Vec::new();
+    let mut seen = HashMap::new();
+    for (line, text) in text.lines().enumerate() {
+        let Ok(mut entry) = serde_json::from_str::<OpEntry>(text) else {
+            continue;
+        };
+        if !crate::cli::is_oid(&entry.id) {
+            continue;
+        }
+        if let Some((index, previous)) = seen.insert(entry.id.clone(), (entries.len(), line)) {
+            entries[index].id = format!("{}:{previous}", entry.id);
+            entry.id = format!("{}:{line}", entry.id);
+        }
+        entries.push(entry);
+    }
+    let entries = Arc::new(entries);
     if let Ok(mut last) = LAST.lock() {
         last.retain(|(path, ..)| path != file);
         // One per repository open in a window; a handful at most.
