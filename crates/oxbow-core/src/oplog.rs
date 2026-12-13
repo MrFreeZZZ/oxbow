@@ -1005,7 +1005,8 @@ impl Repo {
     /// are not ignored or too big, written through a scratch index so the real one is untouched.
     fn worktree_tree(&self) -> Result<String> {
         let scratch = tempfile::TempPath::try_from_path(self.scratch_index()?).map_err(io)?;
-        self.worktree_tree_with(&scratch, || self.untracked_files())
+        self.update_tracked_worktree(&scratch)?;
+        self.write_worktree_tree(&scratch, &self.untracked_files()?)
     }
 
     /// Prepare a session's optional worktree index. A later Undo snapshot still reads the
@@ -1021,9 +1022,6 @@ impl Repo {
             let Some(config) = self.snapshot_index_config(&scratch, true) else {
                 return Ok(None);
             };
-            if !self.untracked_files()?.is_empty() {
-                return Ok(None);
-            }
             let Some(prewrite) = self.prewrite_worktree_objects(&scratch, &helpers)? else {
                 return Ok(None);
             };
@@ -1048,7 +1046,8 @@ impl Repo {
         let fresh = tempfile::TempPath::try_from_path(self.scratch_index()?).map_err(io)?;
         // The reused stat records rely on Git comparing Unix change times as well as mtimes.
         if !cfg!(unix) {
-            return self.worktree_tree_with(&fresh, untracked);
+            self.update_tracked_worktree(&fresh)?;
+            return self.write_worktree_tree(&fresh, &untracked()?);
         }
         let lock = || self.undo_worktree_index.lock().unwrap_or_else(|e| e.into_inner());
         let cached = std::mem::take(&mut *lock());
@@ -1062,10 +1061,8 @@ impl Repo {
             };
             let (tree, saved) = match cached {
                 WorktreeIndex::Saved(path, previous) if previous == config && path.parent() == fresh.parent() => {
-                    let paths = untracked()?;
-                    let preferred =
-                        (paths.is_empty() && self.worth_reusing_worktree_index(&fresh, &path)).then_some(path);
-                    self.finish_prepared_worktree(fresh, preferred, &config, paths)?
+                    let preferred = self.worth_reusing_worktree_index(&fresh, &path).then_some(path);
+                    self.finish_prepared_worktree(fresh, preferred, &config, untracked()?)?
                 }
                 _ => match prewrite {
                     Some(path) => self.finish_prepared_worktree(fresh, Some(path), &config, untracked()?)?,
@@ -1077,13 +1074,10 @@ impl Repo {
             }
             return Ok(tree);
         }
-        let mut tracked_only = false;
-        let tree = self.worktree_tree_with(&fresh, || {
-            let paths = untracked()?;
-            tracked_only = paths.is_empty();
-            Ok(paths)
-        })?;
-        if cold && tracked_only && self.has_many_worktree_edits(&fresh) {
+        self.update_tracked_worktree(&fresh)?;
+        let many = cold && self.has_many_worktree_edits(&fresh);
+        let tree = self.write_worktree_tree(&fresh, &untracked()?)?;
+        if many {
             *lock() = WorktreeIndex::ManyEdits;
         }
         Ok(tree)
@@ -1097,15 +1091,11 @@ impl Repo {
         untracked: Vec<String>,
     ) -> Result<(String, Option<tempfile::TempPath>)> {
         let compatible = || self.snapshot_index_config(&fresh, false).as_deref() == Some(config);
-        let tracked_only = untracked.is_empty();
         if let Some(preferred) = preferred
             && compatible()
         {
-            match self.worktree_tree_with(&preferred, || Ok(untracked.clone())) {
-                Ok(tree) if compatible() => {
-                    let keep = tracked_only && self.has_many_worktree_edits(&preferred);
-                    return Ok((tree, keep.then_some(preferred)));
-                }
+            match self.worktree_tree_with(preferred, || Ok(untracked.clone())) {
+                Ok(result) if compatible() => return Ok(result),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 // The original copy still has the old stat data and can apply new attributes.
                 _ => {}
@@ -1120,16 +1110,33 @@ impl Repo {
         config: &str,
         untracked: impl FnOnce() -> Result<Vec<String>>,
     ) -> Result<(String, Option<tempfile::TempPath>)> {
-        let mut tracked_only = false;
-        let tree = self.worktree_tree_with(&fresh, || {
-            let paths = untracked()?;
-            tracked_only = paths.is_empty();
-            Ok(paths)
-        })?;
-        let keep = tracked_only
-            && self.has_many_worktree_edits(&fresh)
-            && self.snapshot_index_config(&fresh, false).as_deref() == Some(config);
-        Ok((tree, keep.then_some(fresh)))
+        let (tree, saved) = self.worktree_tree_with(fresh, untracked)?;
+        let saved = saved.filter(|index| self.snapshot_index_config(index, false).as_deref() == Some(config));
+        Ok((tree, saved))
+    }
+
+    /// Keep only tracked entries for the next snapshot. Git adds this snapshot's newly
+    /// discovered files to a disposable copy, or to the original if copying failed.
+    fn worktree_tree_with(
+        &self,
+        tracked: tempfile::TempPath,
+        untracked: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<(String, Option<tempfile::TempPath>)> {
+        self.update_tracked_worktree(&tracked)?;
+        let paths = untracked()?;
+        let keep = self.has_many_worktree_edits(&tracked);
+        if keep && !paths.is_empty() {
+            let copy = tracked.parent().and_then(|parent| {
+                let path = tempfile::NamedTempFile::new_in(parent).ok()?.into_temp_path();
+                copy_index(&tracked, &path).ok()?;
+                Some(path)
+            });
+            if let Some(copy) = copy {
+                return Ok((self.write_worktree_tree(&copy, &paths)?, Some(tracked)));
+            }
+            return Ok((self.write_worktree_tree(&tracked, &paths)?, None));
+        }
+        Ok((self.write_worktree_tree(&tracked, &paths)?, keep.then_some(tracked)))
     }
 
     fn snapshot_index_config(&self, scratch: &Path, cold: bool) -> Option<String> {
@@ -1355,65 +1362,63 @@ impl Repo {
             .collect())
     }
 
-    /// [`Self::worktree_tree`] with the untracked files from `untracked`, asked once the tracked
-    /// ones are in: a snapshot finds them on another thread meanwhile.
-    fn worktree_tree_with(&self, scratch: &Path, untracked: impl FnOnce() -> Result<Vec<String>>) -> Result<String> {
+    fn update_tracked_worktree(&self, scratch: &Path) -> Result<()> {
         let file = scratch.to_string_lossy().into_owned();
         let with_scratch = |cmd: GitCommand| cmd.env("GIT_INDEX_FILE", file.clone());
-        let result = (|| {
-            // No pathspec: the whole tree, and no error when nothing is tracked yet (newer git
-            // refuses `:/` then, as a pathspec that matches no file).
-            // Hidden tracked edits still belong to Undo. Clear the flags only in this
-            // scratch index; absent sparse-checkout files keep their recorded contents.
-            let mut reveal = Vec::new();
-            if scratch.exists() {
-                for (path, flags) in self.hidden_index_files(scratch)? {
-                    if flags.contains(gix::index::entry::Flags::SKIP_WORKTREE) {
-                        match self.workdir().join(&path).symlink_metadata() {
-                            Ok(_) => {}
-                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                            Err(err) => return Err(io(err)),
-                        }
+        // No pathspec: the whole tree, and no error when nothing is tracked yet (newer git
+        // refuses `:/` then, as a pathspec that matches no file).
+        // Hidden tracked edits still belong to Undo. Clear the flags only in this
+        // scratch index; absent sparse-checkout files keep their recorded contents.
+        let mut reveal = Vec::new();
+        if scratch.exists() {
+            for (path, flags) in self.hidden_index_files(scratch)? {
+                if flags.contains(gix::index::entry::Flags::SKIP_WORKTREE) {
+                    match self.workdir().join(&path).symlink_metadata() {
+                        Ok(_) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(err) => return Err(io(err)),
                     }
-                    reveal.extend_from_slice(path.as_bytes());
-                    reveal.push(0);
                 }
+                reveal.extend_from_slice(path.as_bytes());
+                reveal.push(0);
             }
-            if !reveal.is_empty() {
-                // update-index treats these switches as separate modes, so run each one.
-                for flag in ["--no-assume-unchanged", "--no-skip-worktree"] {
-                    self.run_with_input(
-                        &with_scratch(GitCommand::new(["update-index", flag, "-z", "--stdin"])),
-                        Some(&reveal),
-                    )?;
-                }
-            }
-            let add = if reveal.is_empty() {
-                GitCommand::new(["add", "-u"])
-            } else {
-                GitCommand::new(["add", "--sparse", "-u"])
-            };
-            self.run(&with_scratch(add))?;
-            let untracked = untracked()?;
-            if !untracked.is_empty() {
-                let list = untracked.iter().map(|p| literal(p)).collect::<Vec<_>>().join("\0");
+        }
+        if !reveal.is_empty() {
+            // update-index treats these switches as separate modes, so run each one.
+            for flag in ["--no-assume-unchanged", "--no-skip-worktree"] {
                 self.run_with_input(
-                    &with_scratch(GitCommand::new([
-                        "add",
-                        "--pathspec-from-file=-",
-                        "--pathspec-file-nul",
-                    ])),
-                    Some(list.as_bytes()),
+                    &with_scratch(GitCommand::new(["update-index", flag, "-z", "--stdin"])),
+                    Some(&reveal),
                 )?;
             }
-            Ok(self
-                .run(&with_scratch(GitCommand::new(["write-tree"])))?
-                .stdout
-                .trim()
-                .to_owned())
-        })();
+        }
+        let add = if reveal.is_empty() {
+            GitCommand::new(["add", "-u"])
+        } else {
+            GitCommand::new(["add", "--sparse", "-u"])
+        };
+        self.run(&with_scratch(add))?;
+        Ok(())
+    }
+
+    fn write_worktree_tree(&self, scratch: &Path, untracked: &[String]) -> Result<String> {
+        let file = scratch.to_string_lossy().into_owned();
+        let with_scratch = |cmd: GitCommand| cmd.env("GIT_INDEX_FILE", file.clone());
+        if !untracked.is_empty() {
+            let list = untracked.iter().map(|p| literal(p)).collect::<Vec<_>>().join("\0");
+            self.run_with_input(
+                &with_scratch(GitCommand::new([
+                    "add",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ])),
+                Some(list.as_bytes()),
+            )?;
+        }
+        let out = self.run(&with_scratch(GitCommand::new(["write-tree"])))?;
+        let tree = out.stdout.trim();
         // With nothing at all to write, the scratch index has no entries: the empty tree.
-        result.map(|tree: String| if tree.is_empty() { EMPTY_TREE.to_owned() } else { tree })
+        Ok(if tree.is_empty() { EMPTY_TREE } else { tree }.to_owned())
     }
 
     /// Read in Oxbow, as `git symbolic-ref HEAD` and `git rev-parse HEAD` would say it.
