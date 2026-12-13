@@ -57,8 +57,11 @@ for (const onMac of [true, false]) {
 
   const existing: Custom = { commitNow: ["Mod+Shift+Enter"] };
   assert.deepEqual(bindingsOf("commit", existing, onMac), []);
-  assert.equal(changedKeys("commit", existing, onMac), false);
-  assert.equal(changedKeys("commit", { ...existing, commit: [] }, onMac), true);
+  assert.equal(changedKeys("commit", existing), false);
+  assert.equal(changedKeys("commit", { ...existing, commit: [] }), true);
+  assert.equal(changedKeys("commit", { commit: defaultsOf("commit", onMac) }), true);
+  assert.equal(changedKeys("pull", { pull: [] }), true);
+  assert.equal(changedKeys("pull", resetKeys("pull", { pull: [] })), false);
   assert.equal(new Keymap(onMac, () => existing).match(open), null);
   assert.equal(pressed("commitNow", open, existing, onMac), true);
 }
@@ -209,7 +212,7 @@ for (const onMac of [true, false]) {
   assert.equal(refusal("push", "Ctrl+1", true), null);
   assert.deepEqual(defaultsOf("repoTabNumber", true), ["Mod+1", "Mod+2", "Mod+3", "Mod+4", "Mod+5", "Mod+6", "Mod+7", "Mod+8", "Mod+9"]);
   assert.deepEqual(bindingsOf("repoTabNumber", { repoTabNumber: [] }, true), defaultsOf("repoTabNumber", true));
-  assert.equal(changedKeys("repoTabNumber", { repoTabNumber: ["Mod+F6"] }, true), false);
+  assert.equal(changedKeys("repoTabNumber", { repoTabNumber: ["Mod+F6"] }), false);
   assert.deepEqual(assign("repoTabNumber", "Mod+F6", { sidebar: ["Mod+B"] }, true), { sidebar: ["Mod+B"] });
   assert.deepEqual(assign("push", "Mod+3", {}, false), {});
   assert.deepEqual(unassign("repoTabNumber", "Mod+1", {}, true), {});

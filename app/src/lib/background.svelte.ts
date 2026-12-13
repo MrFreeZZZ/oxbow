@@ -1,8 +1,9 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { backgroundType } from "./background";
+import { backgroundOpacity, backgroundType } from "./background";
+import { backgroundIntensity } from "./backgroundIntensity.svelte";
 import { MAX_PIXELS, pictureSize, Urls, inTurn } from "./pictures";
-import { prefs } from "./prefs.svelte";
+import { effectiveLook, prefs, windowPhoto } from "./prefs.svelte";
 import spring from "../assets/backgrounds/full/spring.webp";
 import summer from "../assets/backgrounds/full/summer.webp";
 import autumn from "../assets/backgrounds/full/autumn.webp";
@@ -19,7 +20,7 @@ export const background = $state({ url: "", position: "50% 50%", loading: false,
 let started = false;
 let revision = $state(0);
 
-type Status = { selection: string; loading: boolean; problem: string };
+type Status = { selection: string; decoded: boolean; loading: boolean; problem: string };
 const identityOf = () => JSON.stringify([prefs.get("oxbow.background.source"), prefs.get("oxbow.background.image")]);
 
 export function retryBackground() {
@@ -29,15 +30,24 @@ export function retryBackground() {
 
 /** Settings observes the renderer's real decode result without owning another full bitmap. */
 export function followBackgroundStatus() {
+  let decoded = $state(false);
   const ready = listen<Status>("background-status", ({ payload }) => {
     if (payload.selection !== identityOf()) return;
+    decoded = payload.decoded;
     background.loading = payload.loading;
     background.problem = payload.problem;
   });
   $effect(() => {
     identityOf();
+    decoded = false;
     background.problem = "";
     void ready.then(() => emit("background-status-request")).catch(() => {});
+  });
+  // Share the renderer's decode result, but use the local slider preview on each frame.
+  $effect(() => {
+    windowPhoto.opacity = decoded
+      ? backgroundOpacity(backgroundIntensity.value ?? prefs.get("oxbow.background.intensity"), effectiveLook() === "dark")
+      : 0;
   });
   $effect(() => () => { void ready.then((stop) => stop()).catch(() => {}); });
 }
@@ -48,7 +58,7 @@ export function followBackground() {
   started = true;
   let shownVersion = "";
   const publish = () => {
-    void emit("background-status", { selection: identityOf(), loading: background.loading, problem: background.problem }).catch(() => {});
+    void emit("background-status", { selection: identityOf(), decoded: !!background.url, loading: background.loading, problem: background.problem } satisfies Status).catch(() => {});
   };
   void listen("background-status-request", publish).catch(() => {});
   void listen("background-retry", () => { revision += 1; }).catch(() => {});

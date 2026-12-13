@@ -117,8 +117,6 @@ const cleanOff = () => !prefs.get("oxbow.branch.cleanNames");
 export const branchesSection: Section = {
   id: "branches",
   label: "Branches",
-  color: "var(--section-orange)",
-  icon: "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M10 5.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 7c0 3-7 2-7 4",
   child: true,
   groups: () => [
     {

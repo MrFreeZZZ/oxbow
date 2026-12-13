@@ -45,6 +45,8 @@ export type Row = {
   id: string;
   label: Text;
   sub?: Text;
+  /** Keep a script preview short. The full text is in its editor. */
+  excerpt?: boolean;
   /** The sub line as a warning or an error, e.g. a key another command has. */
   subTone?: () => "warn" | "error" | undefined;
   mono?: boolean;
@@ -52,12 +54,15 @@ export type Row = {
   /** A round picture before the label, e.g. an account's avatar. */
   image?: () => string | null;
   swatch?: string;
+  swatches?: { color: string; label?: string }[];
   /** A file's picture before the label; `missing` draws it dashed with a plus. */
   file?: () => { missing: boolean };
   control?: Control;
   /** Plain up and down arrows change the focused popup's value directly. */
   stepPopupWithArrows?: boolean;
   setting?: Setting;
+  /** Overrides stored inside a shared preference, e.g. one keyboard shortcut. */
+  changed?: () => boolean;
   /** Greyed out while another setting makes this one irrelevant. */
   off?: () => boolean;
   /** More items for its gear menu. */
@@ -69,14 +74,12 @@ export type Group = {
   foot?: Text;
   rows: Row[];
   setting?: PrefGroup;
-  preview?: "diff" | "console" | "background";
+  preview?: "diff" | "console" | "background" | "theme" | "notifications";
   detail?: "updates" | "shortcutSearch";
 };
 export type Section = {
-  id: string;
+  id: "general" | "theme" | "diff" | "keys" | "accounts" | "git" | "branches" | "safety" | "integrations" | "commands" | "repo" | "repoFiles";
   label: string;
-  color: string;
-  icon: string;
   groups: () => Group[];
   head?: string;
   /** Drawn in the sidebar under the section before it, e.g. Repository Files under the repository. */

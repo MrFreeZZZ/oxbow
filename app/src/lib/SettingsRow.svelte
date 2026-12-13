@@ -2,6 +2,7 @@
   // One row of the Settings window: its label and sub line, the gear with its menu, and its
   // control (segments, popup, switch, a value with Edit, a button or a command's keys).
 
+  import { highlightTerms } from "./settingsSearch";
   import { mac } from "./keys";
   import Menu from "./Menu.svelte";
   import { model } from "./settingsModel.svelte";
@@ -13,12 +14,16 @@
 
   let {
     row,
+    terms = [],
+    changed = false,
     menuOn,
     onMenu,
     navigationRevision = 0,
     editing = $bindable(),
   }: {
     row: Row;
+    terms?: string[];
+    changed?: boolean;
     /** Its gear menu is open. */
     menuOn: boolean;
     onMenu: (x: number, y: number, anchor?: HTMLButtonElement) => void;
@@ -50,6 +55,10 @@
   }
 </script>
 
+{#snippet highlighted(value: string, excerpt = false)}
+  {#each highlightTerms(value, terms, excerpt) as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}
+{/snippet}
+
 <div
   class="row"
   class:has-file={!!row.file}
@@ -63,6 +72,7 @@
   {#if row.setting || row.more}
     <SettingGear
       label={text(row.label)}
+      {changed}
       on={menuOn}
       open={(button) => {
         const box = button.getBoundingClientRect();
@@ -78,10 +88,27 @@
   {/if}
   {#if row.image?.()}<img class="avatar" src={row.image()} alt="" />{/if}
   {#if row.swatch}<span class="swatch" style:background={row.swatch} aria-hidden="true"></span>{/if}
-  <span class="text" class:unavailable={off}>
-    <span class="name" class:mono={row.mono}>{text(row.label)}</span>
-    {#if text(row.sub)}<span class="sub {row.subTone?.() ?? ''}">{text(row.sub)}</span>{/if}
-  </span>
+  {#if row.swatches && control?.type === "button"}
+    <span class="swatches tags">
+      {#each row.swatches as item, i (i)}
+        <span class="swatch" style:background={item.color} title={item.label}></span>
+      {/each}
+    </span>
+  {:else}
+    <span class="text" class:unavailable={off}>
+      <span class="name" class:mono={row.mono}>{@render highlighted(text(row.label))}</span>
+      {#if text(row.sub)}
+        <span class="sub {row.subTone?.() ?? ''}" class:excerpt={row.excerpt}>{@render highlighted(text(row.sub), row.excerpt)}</span>
+      {/if}
+    </span>
+  {/if}
+  {#if row.swatches && control?.type === "popup"}
+    <span class="swatches palette" aria-hidden="true">
+      {#each row.swatches as item (item.color)}
+        <span class="swatch" style:background={item.color}></span>
+      {/each}
+    </span>
+  {/if}
   {#if badge}<span class="chip">{badge}</span>{/if}
   {#if control?.type === "value"}
     <span class="value" class:off>{text(control.text)}</span>
@@ -155,7 +182,7 @@
       <button class="button small" disabled={off} onclick={() => (editing = { id: row.id, value: control.get() })}>Edit</button>
     {/if}
   {:else if control?.type === "button"}
-    <button class="button small" class:danger={control.danger} aria-label={control.ariaLabel} disabled={off} onclick={control.run}>{text(control.label)}</button>
+    <button class="button small" class:danger={control.danger} aria-label={control.ariaLabel} aria-expanded={row.swatches ? false : undefined} disabled={off} onclick={control.run}>{text(control.label)}</button>
   {:else if control?.type === "range"}
     <span class="range" class:off>
       <input type="range" aria-label={text(row.label)} aria-valuetext={`${control.get()}${control.suffix ?? ""}`} min={control.min} max={control.max} step={control.step} value={control.get()} style:--range-fill="{100 * (control.get() - control.min) / (control.max - control.min)}%" disabled={off} oninput={(event) => control.set(Number(event.currentTarget.value))} onchange={() => control.commit?.()} onblur={() => control.commit?.()} />
@@ -242,8 +269,9 @@
     line-height: 1.3;
   }
 
-  .name,
-  .sub {
+  mark { background: var(--found-bg); color: inherit; }
+
+  .name {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -255,8 +283,18 @@
   }
 
   .sub {
+    overflow-wrap: anywhere;
+    white-space: normal;
     font-size: var(--text-small);
     color: var(--text2);
+  }
+
+  .sub.excerpt {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
   }
 
   .text.unavailable .name {
@@ -274,6 +312,18 @@
     flex-shrink: 0;
     background: var(--field);
   }
+
+  .swatches {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .swatches.tags {
+    gap: var(--space-3);
+    flex: 1;
+    flex-wrap: wrap;
+  }
+  .palette .swatch { width: 10px; height: 10px; }
 
   .swatch {
     width: 14px;
@@ -452,11 +502,6 @@
     color: var(--danger);
   }
 
-  .sub.warn,
-  .sub.error {
-    white-space: normal;
-  }
-
   @media (max-width: 780px) {
     .row {
       display: grid;
@@ -465,6 +510,8 @@
       padding: 10px 12px;
     }
 
+    .row > .tags { grid-column: 1 / -1; grid-row: 1; }
+    .row > .palette { grid-column: 2; grid-row: 2; flex-wrap: wrap; }
     .text {
       grid-column: 1 / -1;
       grid-row: 1;
@@ -495,7 +542,7 @@
       opacity: 1;
     }
 
-    .row > :not(:global(.setting-gear)):not(.file):not(.avatar):not(.text) {
+    .row > :not(:global(.setting-gear)):not(.file):not(.avatar):not(.text):not(.swatches) {
       grid-column: 2;
       justify-self: end;
       min-width: 0;

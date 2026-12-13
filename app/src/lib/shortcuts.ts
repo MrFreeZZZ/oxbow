@@ -202,9 +202,9 @@ export function bindingsOf(id: ShortcutId, mine: Custom = custom(), onMac = mac)
   return id === "commit" ? defaults.filter((combo) => !conflicts(id, combo, mine, onMac).length) : defaults;
 }
 
-/** Whether you changed the command's keys. */
-export function changedKeys(id: ShortcutId, mine: Custom = custom(), onMac = mac): boolean {
-  return Object.hasOwn(mine, id) && !same(bindingsOf(id, mine, onMac), defaultsOf(id, onMac));
+/** Settings shows every editable override in the file, even an explicit default. */
+export function changedKeys(id: ShortcutId, mine: Custom = custom()): boolean {
+  return Object.hasOwn(mine, id) && !fixed(id);
 }
 
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((c, i) => c === b[i]);

@@ -62,6 +62,7 @@ function commandRows(): Row[] {
     ...list.map((c, i): Row => ({
       id: `command:${c.id}`,
       label: c.name,
+      excerpt: true,
       sub: [c.script.replace(/\s+/g, " "), c.repository || "All repositories"].join(" · "),
       control: { type: "button", label: "Edit…", run: () => openCommand({ ...c }, false) },
       more: () => {
@@ -85,8 +86,6 @@ function commandRows(): Row[] {
 export const commandsSection: Section = {
   id: "commands",
   label: "Custom Commands",
-  color: "var(--section-grey)",
-  icon: "M3 4l4 4-4 4M9 12h4",
   groups: () => [{
     title: "Commands",
     setting: {

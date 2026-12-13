@@ -4,7 +4,7 @@
   import { downloadProgress } from "./updates";
 </script>
 
-<section class="status" class:problem={updates.notice.error} aria-label="Update status" aria-live="polite" aria-busy={updates.busy || updates.loading}>
+<section class="status" class:idle={updates.notice.idle && !updates.switchLabel && !updates.busy} class:problem={updates.notice.error} aria-label="Update status" aria-live="polite" aria-busy={updates.busy || updates.loading}>
   <h3>{updates.notice.title}</h3>
   {#if updates.notice.message}<p>{updates.notice.message}</p>{/if}
   {#if updates.status?.state === "downloading"}
@@ -51,6 +51,7 @@
     gap: var(--space-2);
     color: var(--text);
   }
+  .status.idle { display: none; }
   .status.problem { background: color-mix(in srgb, var(--orange-soft) 55%, transparent); }
   h3 { margin: 0; font-size: var(--text-body); font-weight: 600; }
   p { margin: 0; color: var(--text2); font-size: var(--text-small); line-height: 1.5; overflow-wrap: anywhere; }

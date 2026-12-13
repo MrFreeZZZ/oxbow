@@ -21,9 +21,19 @@ test("old results cannot announce an update for a newly selected channel", () =>
   const old = status({ channel: "preview", state: "available", release: { version: "0.1.551", notes: "Notes" }, checkedAt: 1 });
   const view = updateNotice(info, "release", old, null);
   assert.equal(view.title, "No update check yet");
+  assert.equal(view.idle, true);
   assert.match(view.message, /Release/);
   const finishing = updateNotice(info, "release", { channel: "preview", state: "checking", checkedAt: null }, null);
   assert.match(finishing.message, /Finishing/);
+  assert.ok(!finishing.idle);
+});
+
+test("only an idle notice can be collapsed before the first check", () => {
+  assert.equal(updateNotice(info, "auto", null, null).idle, true);
+  assert.equal(updateNotice(info, "auto", { channel: "preview", state: "idle", checkedAt: null }, null).idle, true);
+  assert.ok(!updateNotice(info, "auto", null, "Unavailable").idle);
+  assert.ok(!updateNotice({ ...info, availableChannels: [] }, "auto", null, null).idle);
+  assert.ok(!updateNotice(info, "auto", { channel: "preview", state: "current", checkedAt: 123 }, null).idle);
 });
 
 test("metadata, errors and unsupported channels take precedence over cached update results", () => {

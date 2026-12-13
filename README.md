@@ -93,18 +93,24 @@ GitLab integration has automated tests against a local test server. Live GitLab 
 
 ## Make Oxbow yours
 
-Search Settings to go straight to the control you need. **General** covers startup, repository tabs and updates. Choose your theme, background and branch colors in **Appearance**, then set your diff layout and code font in **Diff & Text**. Remap keyboard shortcuts, pick your editor and terminal, and add commands for tasks you run often. Set defaults for confirmations and recovery, and configure the production branch, protected branches and commit checks for each repository.
+Open **Settings** and search for `font size` to find the controls for code and terminal text. Oxbow highlights matching words. Click a result heading to jump to that group, then use **Back** and **Forward** to return to your place in each section.
 
-In **Settings → Appearance → Code theme**, keep **Detect system color mode** on to save a separate theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use a single theme regardless of the system mode. The selected theme colors the window and code views. Shiki applies the theme’s syntax colors in diffs, Browse Files, Blame and code editors. The history graph shares the sidebar background, and **Branch palette** sets the colors of the branches.
+A dot marks a setting or group saved in `settings.json`, even if the file explicitly lists the default value. Select **Changed** to see just those settings. You can narrow the list further by typing in the search field.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-general-dark.png">
-    <img src="docs/images/settings-general-light.png" width="940" alt="Oxbow Settings on the General page, with search, section navigation, and controls for startup, windows, updates, and Git tips">
+    <img src="docs/images/settings-general-light.png" width="940" alt="General settings with grouped sidebar navigation, the Changed filter and a dot beside Show Open in Editor button">
   </picture>
 </p>
 
-In Settings, choose **Reset Setting** from the gear menu to restore an Oxbow setting or group to its defaults. Oxbow asks before resetting a customized list such as branch prefixes or keyboard shortcuts.
+**General** covers startup, repository tabs, updates and Git tips. Under **Git & Accounts**, manage sign-ins, branch defaults, confirmations and recovery. **Tools** lets you choose an editor and terminal and add custom commands. Under **This Repository**, select the repository name to configure its production branch, protected branches and commit checks.
+
+In **Appearance**, keep **Detect system color mode** on to remember a theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use one theme in both modes. Click **Preview** next to **Theme** to see a sample diff, or next to **Notifications** to try the current style and position. The swatches beside **Branch palette** reflect your theme and background. **Repository Tab Tags → Customize…** lets you rename tags and change their colors.
+
+Choose the diff layout and code font in **Diff & Text**. Shiki applies the theme’s syntax colors in diffs, Browse Files, Blame and code editors. In **Keyboard Shortcuts**, search by command name or use **Record Keys** to find the command assigned to a key combination.
+
+Open the gear menu beside an Oxbow setting or group to see its default. Choose **Reset Setting** to restore it. Oxbow asks before resetting a customized list such as branch prefixes or keyboard shortcuts.
 
 If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports the conflict and keeps your edits in the editor. **Save** stays off while the JSON has an error.
 

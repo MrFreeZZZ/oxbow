@@ -7,6 +7,8 @@ import * as runtime from "svelte/internal/server";
 import { render } from "svelte/server";
 import { shellSyntaxPath } from "../src/lib/browseCodeSyntax.ts";
 import { commandsProblem, type UserCommand } from "../src/lib/userCommands.ts";
+import { filterGroup, searchTerms } from "../src/lib/settingsSearch.ts";
+import { changedKeys, commandIds, commandOf, type ShortcutId } from "../src/lib/shortcuts.ts";
 import type { Request } from "../src/lib/confirm.svelte.ts";
 import type { GroupResetKeys } from "../src/lib/prefs.svelte.ts";
 
@@ -86,6 +88,28 @@ test("Custom Commands validates, saves and reorders commands through Settings ro
   assert.deepEqual(list, [existing]);
 });
 
+test("keyboard aliases find commands across categories and in saved overrides", () => {
+  const model = { changedOnly: false, query: "" };
+  const section: typeof import("../src/lib/settingsKeys.svelte.ts").keysSection = Function(
+    "$state", "model", "commandIds", "commandOf", "changedKeys", "nameOf", "shortcutEdit",
+    moduleOf("settingsKeys.svelte") + ";return keysSection;",
+  )((value: unknown) => value, model, commandIds, commandOf,
+    (id: ShortcutId) => changedKeys(id, { push: ["Mod+Shift+K"], pull: [] }),
+    (id: ShortcutId) => commandOf(id).category + ": " + commandOf(id).title, { note: () => null });
+  for (const changedOnly of [false, true]) {
+    model.changedOnly = changedOnly;
+    for (const query of ["hotkeys push", "keybindings push", "keyboard push", "hotkeys pull"]) {
+      model.query = query;
+      const groups = section.groups().map((group) => filterGroup(section.label, group, searchTerms(query),
+        changedOnly ? (key) => key === "oxbow.keyboard.shortcuts" : undefined)).filter(Boolean);
+      assert.deepEqual(groups.map((group) => group?.title), [changedOnly ? "Shortcut overrides" : "Git"]);
+      const expected = query.endsWith("push") ? ["keys:push"] :
+        changedOnly ? ["keys:pull"] : ["keys:pull", "keys:pullRebase", "keys:pullMerge"];
+      assert.deepEqual(groups[0]?.rows.map((row) => row.id), expected);
+    }
+  }
+});
+
 test("Settings reset waits for confirmation and offers the same reset again on failure", async () => {
   let opened: Request | undefined;
   const order: unknown[] = [];
@@ -118,9 +142,9 @@ test("an open settings gear menu copies the current theme slot", () => {
   const copied: string[] = [];
   let active: "oxbow.theme.light" | "oxbow.theme.dark" = "oxbow.theme.light";
   const values = { "oxbow.theme.light": "ayu/light", "oxbow.theme.dark": "github/dark" };
-  const makeEntries = Function("prefs", "copy", "menuIcons", "openJson",
+  const makeEntries = Function("prefs", "copy", "menuIcons", "openJson", "defaultLabel",
     helpers + ts.transpile(source) + "; return menuEntries;",
-  )({ get: (key: keyof typeof values) => values[key] }, (_: string, value: string) => copied.push(value), {}, () => {});
+  )({ get: (key: keyof typeof values) => values[key] }, (_: string, value: string) => copied.push(value), {}, () => {}, () => "Light 2026");
   const entries = makeEntries({
     id: "theme",
     label: "Theme",
@@ -130,4 +154,17 @@ test("an open settings gear menu copies the current theme slot", () => {
   entries.find(({ label }: { label: string }) => label === "Copy Setting ID").run();
   entries.find(({ label }: { label: string }) => label === "Copy Setting as JSON").run();
   assert.deepEqual(copied, ["oxbow.theme.dark", '"oxbow.theme.dark": "github/dark"']);
+});
+
+test("the gear uses the control label for a default without changing the saved value", () => {
+  const defaults = { "oxbow.diff.wrap": true, "oxbow.diff.layout": "unified", "oxbow.background.intensity": 20 };
+  const { defaultLabel, prefRow } = Function("$state", "defaults", "prefs", "Latest",
+    moduleOf("settingsRows") + moduleOf("settingsModel.svelte") + ";return {defaultLabel, prefRow};",
+  )((value: unknown) => value, defaults, { set: () => assert.fail("changed a setting to read its default") }, class {});
+  assert.equal(defaultLabel(prefRow("oxbow.diff.wrap", "Wrap", "switch")), "On");
+  assert.equal(defaultLabel(prefRow("oxbow.diff.layout", "Layout", "seg", {
+    options: () => [{ label: "Unified", value: "unified" }, { label: "Side by Side", value: "split" }],
+  })), "Unified");
+  assert.equal(defaultLabel({ setting: { kind: "pref", key: "oxbow.background.intensity" }, control: { type: "range", suffix: "%" } }), "20%");
+  assert.equal(defaultLabel({ setting: { kind: "git" } }), undefined);
 });
