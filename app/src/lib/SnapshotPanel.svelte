@@ -37,20 +37,20 @@
   let copied = $state(false);
 
   $effect(() => {
-    const id = entry.id;
-    const side = after;
+    let live = true;
     version;
     error = null;
-    api.compareSnapshot(id, side).then(
+    api.compareSnapshot(entry.id, after).then(
       (r) => {
-        if (entry.id === id && after === side) result = r;
+        if (live) result = r;
       },
       (err) => {
-        if (entry.id !== id || after !== side) return;
+        if (!live) return;
         result = null;
         error = String(err);
       },
     );
+    return () => (live = false);
   });
 
   const c = $derived(result?.comparison ?? null);
@@ -68,7 +68,14 @@
 
   function goBack() {
     if (cannotRestore(entry, after)) return;
-    run(after ? restoreRequest(entry, later) : undoRequest(entry, later));
+    const comparison = oplog.compare;
+    const request = after ? restoreRequest(entry, later) : undoRequest(entry, later);
+    run({
+      ...request,
+      after: () => {
+        if (oplog.compare === comparison) onClose();
+      },
+    });
   }
 
   function copyCommand() {

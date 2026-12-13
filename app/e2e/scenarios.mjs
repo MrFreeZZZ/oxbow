@@ -1208,6 +1208,46 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "Compare with Now closes after Restore and Undo",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/compare-restore`, 1);
+      write(dir, "src/f1.txt", "changed\n");
+      const app = await ctx.start(dir);
+      await openChanged(app, "f1.txt");
+      await app.js(async (page) => {
+        for (const label of ["Stage All", "Unstage All"]) {
+          await page.until(() => page.button(label)?.disabled === false, label);
+          await page.click(label);
+        }
+        await page.until(() => page.button("Stage All")?.disabled === false, "the file unstaged");
+        (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log")).click();
+      });
+      const compare = (index, label, answer) => app.js(async (page, index, label, answer) => {
+        const errors = [];
+        const failed = (event) => errors.push(String(event.reason ?? event.message));
+        window.addEventListener("error", failed);
+        window.addEventListener("unhandledrejection", failed);
+        try {
+          (await page.until(() => page.all('section[aria-label="Operation Log"] button.compare')[index], "Compare")).click();
+          await page.act(label, answer);
+          await page.until(() => !page.button("Close the comparison"), "Compare to close");
+          page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0].click();
+          await page.until(() => page.all('section[aria-label="Operation Log"] .row.top .title', answer).length, answer + " recorded");
+          await page.paint();
+          if (errors.length) throw new Error(errors.join("\n"));
+        } finally {
+          window.removeEventListener("error", failed);
+          window.removeEventListener("unhandledrejection", failed);
+        }
+      }, index, label, answer);
+      await compare(1, "Restore to Here…", "Restore");
+      assert.equal(git(dir, "show", ":src/f1.txt"), "changed");
+      await compare(0, "Undo…", "Undo");
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), "");
+      assert.equal(read(dir, "src/f1.txt"), "changed\n");
+    },
+  },
+  {
     name: "reflog removes a rescued commit from Lost without reopening the screen",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/reflog-rescue`, 2);
