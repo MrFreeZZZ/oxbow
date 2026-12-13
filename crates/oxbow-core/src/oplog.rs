@@ -39,6 +39,8 @@ pub const MAX_UNTRACKED: u64 = 50 * 1024 * 1024;
 pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// Below this many tracked edits, a cold snapshot keeps the regular whole-tree pass.
 pub const MIN_COLD_EDITS: usize = 1_024;
+/// Below this many tracked edits, rehashing the files costs less than validating a saved index.
+const MIN_REUSE_EDITS: usize = 128;
 
 static KEEP_DAYS: AtomicU32 = AtomicU32::new(30);
 
@@ -180,8 +182,15 @@ impl Snapshot {
 pub(crate) enum WorktreeIndex {
     #[default]
     Cold,
+    FewEdits,
     ManyEdits,
     Saved(tempfile::TempPath, String),
+}
+
+impl WorktreeIndex {
+    fn needs_warmup(&self) -> bool {
+        matches!(self, Self::Cold | Self::FewEdits)
+    }
 }
 
 struct WorktreePrewrite {
@@ -262,6 +271,14 @@ pub(crate) fn stages_only(action: &Action) -> bool {
 impl Repo {
     /// What the repository is like now.
     pub fn snapshot(&self) -> Result<Snapshot> {
+        self.take_snapshot(false)
+    }
+
+    pub(crate) fn snapshot_before(&self, action: &Action) -> Result<Snapshot> {
+        self.take_snapshot(stages_only(action))
+    }
+
+    fn take_snapshot(&self, staging: bool) -> Result<Snapshot> {
         // The files take the longest; their untracked ones are found beside them, and then the
         // index, HEAD, the refs and the stash are read.
         let helpers = crate::console::Helpers::here();
@@ -271,7 +288,7 @@ impl Repo {
             let (helpers, stop) = (&helpers, &stop);
             let worktree = scope.spawn(move || {
                 let tree = || {
-                    self.snapshot_worktree(helpers, || {
+                    self.snapshot_worktree(staging, helpers, || {
                         untracked
                             .recv()
                             .unwrap_or_else(|_| Err(Error::Git("the untracked files weren't listed".into())))
@@ -1013,7 +1030,7 @@ impl Repo {
     /// actual index, stats every tracked file and discovers new files before staging.
     pub fn warm_undo_index(&self, cancel: &Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
         let lock = || self.undo_worktree_index.lock().unwrap_or_else(|e| e.into_inner());
-        if !cfg!(unix) || !matches!(*lock(), WorktreeIndex::Cold) {
+        if !cfg!(unix) || !lock().needs_warmup() {
             return Ok(());
         }
         let helpers = crate::console::Helpers::here();
@@ -1026,13 +1043,13 @@ impl Repo {
                 return Ok(None);
             };
             let (_, saved) = self.finish_prepared_worktree(scratch, prewrite.index, &config, Vec::new())?;
-            Ok(saved.map(|index| (index, config)))
+            Ok(Some(saved))
         });
         helpers.join();
-        if let Some((scratch, config)) = prepared? {
+        if let Some(saved @ WorktreeIndex::Saved(..)) = prepared? {
             let mut cached = lock();
-            if matches!(*cached, WorktreeIndex::Cold) && !cancel.load(Ordering::Relaxed) {
-                *cached = WorktreeIndex::Saved(scratch, config);
+            if cached.needs_warmup() && !cancel.load(Ordering::Relaxed) {
+                *cached = saved;
             }
         }
         Ok(())
@@ -1040,6 +1057,7 @@ impl Repo {
 
     fn snapshot_worktree(
         &self,
+        staging: bool,
         helpers: &crate::console::Helpers,
         untracked: impl FnOnce() -> Result<Vec<String>>,
     ) -> Result<String> {
@@ -1051,7 +1069,17 @@ impl Repo {
         }
         let lock = || self.undo_worktree_index.lock().unwrap_or_else(|e| e.into_inner());
         let cached = std::mem::take(&mut *lock());
-        let cold = matches!(cached, WorktreeIndex::Cold);
+        // This hint only skips preparing a reusable index. Git still checks every file
+        // against a fresh copy. Growth or an inconclusive comparison restores cold probes.
+        if staging && matches!(cached, WorktreeIndex::FewEdits) && self.small_edit_sample(&fresh) {
+            let (tree, next) = self.worktree_tree_with(fresh, None, untracked)?;
+            let mut state = lock();
+            if matches!(*state, WorktreeIndex::Cold) {
+                *state = next;
+            }
+            return Ok(tree);
+        }
+        let cold = cached.needs_warmup();
         if let Some(config) = self.snapshot_index_config(&fresh, cold) {
             let prewrite = if cold {
                 self.prewrite_worktree_objects(&fresh, helpers)?
@@ -1061,7 +1089,10 @@ impl Repo {
             };
             let (tree, saved) = match cached {
                 WorktreeIndex::Saved(path, previous) if previous == config && path.parent() == fresh.parent() => {
-                    let preferred = self.worth_reusing_worktree_index(&fresh, &path).then_some(path);
+                    let preferred = self
+                        .worktree_edits(&fresh, &path)
+                        .is_some_and(|count| count >= MIN_REUSE_EDITS)
+                        .then_some(path);
                     self.finish_prepared_worktree(fresh, preferred, &config, untracked()?)?
                 }
                 _ => match prewrite {
@@ -1069,13 +1100,14 @@ impl Repo {
                     None => self.finish_fresh_worktree(fresh, &config, untracked)?,
                 },
             };
-            if let Some(index) = saved {
-                *lock() = WorktreeIndex::Saved(index, config);
+            let mut state = lock();
+            if matches!(*state, WorktreeIndex::Cold) || matches!(saved, WorktreeIndex::Saved(..)) {
+                *state = saved;
             }
             return Ok(tree);
         }
         self.update_tracked_worktree(&fresh)?;
-        let many = cold && self.has_many_worktree_edits(&fresh);
+        let many = cold && self.tracked_edits(&fresh).is_some_and(|count| count >= MIN_REUSE_EDITS);
         let tree = self.write_worktree_tree(&fresh, &untracked()?)?;
         if many {
             *lock() = WorktreeIndex::ManyEdits;
@@ -1089,12 +1121,12 @@ impl Repo {
         preferred: Option<tempfile::TempPath>,
         config: &str,
         untracked: Vec<String>,
-    ) -> Result<(String, Option<tempfile::TempPath>)> {
+    ) -> Result<(String, WorktreeIndex)> {
         let compatible = || self.snapshot_index_config(&fresh, false).as_deref() == Some(config);
         if let Some(preferred) = preferred
             && compatible()
         {
-            match self.worktree_tree_with(preferred, || Ok(untracked.clone())) {
+            match self.worktree_tree_with(preferred, Some(config), || Ok(untracked.clone())) {
                 Ok(result) if compatible() => return Ok(result),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 // The original copy still has the old stat data and can apply new attributes.
@@ -1109,9 +1141,13 @@ impl Repo {
         fresh: tempfile::TempPath,
         config: &str,
         untracked: impl FnOnce() -> Result<Vec<String>>,
-    ) -> Result<(String, Option<tempfile::TempPath>)> {
-        let (tree, saved) = self.worktree_tree_with(fresh, untracked)?;
-        let saved = saved.filter(|index| self.snapshot_index_config(index, false).as_deref() == Some(config));
+    ) -> Result<(String, WorktreeIndex)> {
+        let (tree, saved) = self.worktree_tree_with(fresh, Some(config), untracked)?;
+        if let WorktreeIndex::Saved(index, _) = &saved
+            && self.snapshot_index_config(index, false).as_deref() != Some(config)
+        {
+            return Ok((tree, WorktreeIndex::Cold));
+        }
         Ok((tree, saved))
     }
 
@@ -1120,23 +1156,32 @@ impl Repo {
     fn worktree_tree_with(
         &self,
         tracked: tempfile::TempPath,
+        config: Option<&str>,
         untracked: impl FnOnce() -> Result<Vec<String>>,
-    ) -> Result<(String, Option<tempfile::TempPath>)> {
+    ) -> Result<(String, WorktreeIndex)> {
         self.update_tracked_worktree(&tracked)?;
         let paths = untracked()?;
-        let keep = self.has_many_worktree_edits(&tracked);
-        if keep && !paths.is_empty() {
+        let edits = self.tracked_edits(&tracked);
+        if edits.is_some_and(|count| count < MIN_REUSE_EDITS) {
+            return Ok((self.write_worktree_tree(&tracked, &paths)?, WorktreeIndex::FewEdits));
+        }
+        let Some(config) = config.filter(|_| edits.is_some()) else {
+            return Ok((self.write_worktree_tree(&tracked, &paths)?, WorktreeIndex::Cold));
+        };
+        let tree = if paths.is_empty() {
+            self.write_worktree_tree(&tracked, &paths)?
+        } else {
             let copy = tracked.parent().and_then(|parent| {
                 let path = tempfile::NamedTempFile::new_in(parent).ok()?.into_temp_path();
                 copy_index(&tracked, &path).ok()?;
                 Some(path)
             });
-            if let Some(copy) = copy {
-                return Ok((self.write_worktree_tree(&copy, &paths)?, Some(tracked)));
-            }
-            return Ok((self.write_worktree_tree(&tracked, &paths)?, None));
-        }
-        Ok((self.write_worktree_tree(&tracked, &paths)?, keep.then_some(tracked)))
+            let Some(copy) = copy else {
+                return Ok((self.write_worktree_tree(&tracked, &paths)?, WorktreeIndex::Cold));
+            };
+            self.write_worktree_tree(&copy, &paths)?
+        };
+        Ok((tree, WorktreeIndex::Saved(tracked, config.to_owned())))
     }
 
     fn snapshot_index_config(&self, scratch: &Path, cold: bool) -> Option<String> {
@@ -1262,9 +1307,45 @@ impl Repo {
         Ok(Some(WorktreePrewrite { index: None }))
     }
 
-    fn has_many_worktree_edits(&self, scratch: &Path) -> bool {
-        self.git_path("index")
-            .is_ok_and(|real| self.worth_reusing_worktree_index(&real, scratch))
+    fn tracked_edits(&self, scratch: &Path) -> Option<usize> {
+        self.worktree_edits(&self.git_path("index").ok()?, scratch)
+    }
+
+    /// Catch a sudden bulk edit before add -u writes thousands of loose objects. The
+    /// sample only selects a strategy; Git checks the entire working tree either way.
+    fn small_edit_sample(&self, scratch: &Path) -> bool {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+        const SAMPLES: usize = 128;
+        let Some(index) = self.read_regular_worktree_index(scratch) else {
+            return false;
+        };
+        let stride = index.entries().len().div_ceil(SAMPLES).max(1);
+        let mut changed = 0;
+        // Vary the offset so a fixed stride cannot consistently miss e.g. every other file.
+        let offsets = BuildHasherDefault::<DefaultHasher>::default();
+        for (i, group) in index.entries().chunks(stride).enumerate() {
+            let entry = &group[offsets.hash_one(i) as usize % group.len()];
+            let Ok(path) = entry.path(&index).to_str() else {
+                return false;
+            };
+            let Ok(meta) = self.workdir().join(path).symlink_metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            let stamp_changed = meta.ctime() != i64::from(entry.stat.ctime.secs)
+                || meta.ctime_nsec() != i64::from(entry.stat.ctime.nsecs);
+            #[cfg(not(unix))]
+            let stamp_changed = false;
+            if stamp_changed || meta.len() != u64::from(entry.stat.size) {
+                changed += stride;
+                // Allow for undercounting. Git still applies the full threshold before packing.
+                if changed >= MIN_COLD_EDITS / 2 {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn read_regular_worktree_index(&self, path: &Path) -> Option<gix::index::File> {
@@ -1283,28 +1364,22 @@ impl Repo {
         .then_some(index)
     }
 
-    fn worth_reusing_worktree_index(&self, real: &Path, cached: &Path) -> bool {
-        // shortcut: skip the extra Git checks for small sets of edits; revisit if rehashing a few large files dominates.
-        const MIN_EDITS: usize = 128;
-        let (Some(real), Some(cached)) = (
-            self.read_regular_worktree_index(real),
-            self.read_regular_worktree_index(cached),
-        ) else {
-            return false;
-        };
+    fn worktree_edits(&self, real: &Path, cached: &Path) -> Option<usize> {
+        let real = self.read_regular_worktree_index(real)?;
+        let cached = self.read_regular_worktree_index(cached)?;
         if real.entries().len() != cached.entries().len() {
-            return false;
+            return None;
         }
         let mut edits = 0;
         for (original, working) in real.entries().iter().zip(cached.entries()) {
             // A file deleted on disk may have vanished from the saved index. Starting from that
             // index would miss the file if an editor put it back while Git still tracks it.
             if original.mode != working.mode || original.path(&real) != working.path(&cached) {
-                return false;
+                return None;
             }
             edits += usize::from(original.id != working.id);
         }
-        edits >= MIN_EDITS
+        Some(edits)
     }
 
     fn worktree_index_config(&self, index: &gix::index::File) -> Option<String> {

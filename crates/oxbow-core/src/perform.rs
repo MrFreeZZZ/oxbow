@@ -177,7 +177,9 @@ impl Repo {
         // count of what it heard says the files are still as a step before had them.
         let required =
             matches!(action, Action::UseRemoteTag { .. }) || (!without_undo && !matches!(action, Action::Fetch { .. }));
-        let before = match crate::console::role(UNDO_SNAPSHOT, || crate::cli::stoppable(cancel, || self.snapshot())) {
+        let before = match crate::console::role(UNDO_SNAPSHOT, || {
+            crate::cli::stoppable(cancel, || self.snapshot_before(action))
+        }) {
             Ok(before) => Some(before),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(err) if required => return Err(Error::NoUndo(err.to_string())),

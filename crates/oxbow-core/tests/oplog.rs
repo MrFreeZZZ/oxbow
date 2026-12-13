@@ -213,6 +213,136 @@ fn action_with_trace(repo: &Repo, action: &Action) -> Vec<String> {
 }
 
 #[cfg(unix)]
+fn tracked_files(count: usize) -> Fixture {
+    let mut fx = Fixture::new();
+    for i in 1..count {
+        fx.write(&format!("files/{i}"), "base\n");
+    }
+    fx.commit("stage-me", "old\n", "Base");
+    fx.write("stage-me", "new\n");
+    fx
+}
+
+#[cfg(unix)]
+#[test]
+fn few_edits_do_not_repeat_pack_probes_on_stage() {
+    for count in [20, 12_000] {
+        let mut fx = tracked_files(count);
+        fx.write("files/1", "edit\n");
+        fx.write("files/2", "edit\n");
+        let repo = Repo::open(fx.path()).unwrap();
+        let unstage = Action::Unstage {
+            paths: vec!["stage-me".into()],
+        };
+        let probes = |commands: Vec<String>| {
+            commands
+                .into_iter()
+                .filter(|cmd| {
+                    cmd.starts_with("git config --includes --null --get-regexp")
+                        || cmd.contains("check-attr --all")
+                        || cmd.contains("diff-files")
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = probes(stage_with_trace(&repo));
+        assert_eq!(first.len(), if count == 20 { 0 } else { 3 }, "{first:?}");
+        let mut repeated = probes(action_with_trace(&repo, &unstage));
+        fx.write("outside", "extra\n");
+        repeated.extend(probes(stage_with_trace(&repo)));
+        assert!(repeated.is_empty(), "{count}: {repeated:?}");
+        let log = repo.operation_log().unwrap();
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[1].before, log[2].after);
+        assert_eq!(log[1].after, log[2].before);
+        assert_eq!(log[0].before.worktree, log[0].after.worktree);
+        assert_eq!(
+            fx.git(&["show", &format!("{}:outside", log[0].before.worktree)]),
+            "extra"
+        );
+        if count == 20 {
+            continue;
+        }
+        let discard = Action::Discard {
+            paths: vec!["outside".into()],
+        };
+        assert_eq!(probes(action_with_trace(&repo, &discard)).len(), 6);
+
+        // A jump past both thresholds must not leave the session on the slow path.
+        for i in 3..=10_000 {
+            fx.write(&format!("files/{i}"), "edit\n");
+        }
+        let growth = action_with_trace(&repo, &unstage);
+        assert!(growth.iter().any(|cmd| cmd.contains("fast-import")));
+        assert_eq!(scratch_entries(fx.path()).len(), 1);
+        stage_with_trace(&repo);
+        let warm = action_with_trace(&repo, &unstage);
+        assert!(
+            !warm
+                .iter()
+                .any(|cmd| cmd.contains("diff-files") || cmd.contains("fast-import"))
+        );
+        let entry = repo.operation_log().unwrap().remove(0);
+        assert_eq!(entry.before.worktree, entry.after.worktree);
+        assert_eq!(
+            fx.git(&["show", &format!("{}:files/10000", entry.before.worktree)]),
+            "edit"
+        );
+        drop(repo);
+        fx.write("files/10000", "later\n");
+        undo_last(&Repo::open(fx.path()).unwrap());
+        assert_eq!(fx.git(&["write-tree"]), entry.before.index.unwrap());
+        assert_eq!(read(&fx, "files/10000").as_deref(), Some("edit\n"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn alternating_edits_trigger_packing_on_the_first_stage_after_growth() {
+    let mut fx = tracked_files(2048);
+    let repo = Repo::open(fx.path()).unwrap();
+    stage_with_trace(&repo);
+    // Sorted pairs of generated files: only the second of each pair changes.
+    for path in fx.git(&["ls-files"]).lines().skip(1).step_by(2) {
+        fx.write(path, "updated\n");
+    }
+    let growth = stage_with_trace(&repo);
+    assert!(growth.iter().any(|cmd| cmd.contains("fast-import")));
+    assert_eq!(scratch_entries(fx.path()).len(), 1);
+    assert_eq!(fx.git(&["show", ":stage-me"]), "updated");
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_scratch_and_pack_thresholds_still_apply_after_few_edits() {
+    let fx = tracked_files(1_100);
+    for i in 1..127 {
+        fx.write(&format!("files/{i}"), "edit\n");
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    stage_with_trace(&repo);
+    assert!(scratch_entries(fx.path()).is_empty());
+    fx.write("files/127", "edit\n");
+    fx.write("stage-me", "another\n");
+    stage_with_trace(&repo);
+    fx.write("stage-me", "again\n");
+    stage_with_trace(&repo);
+    assert_eq!(scratch_entries(fx.path()).len(), 1);
+    drop(repo);
+    for i in 128..1023 {
+        fx.write(&format!("files/{i}"), "edit\n");
+    }
+    for count in [1023, 1024] {
+        if count == 1024 {
+            fx.write("files/1023", "edit\n");
+        }
+        fx.write("stage-me", &format!("{count}\n"));
+        let repo = Repo::open(fx.path()).unwrap();
+        let commands = stage_with_trace(&repo);
+        assert_eq!(commands.iter().any(|cmd| cmd.contains("fast-import")), count == 1024);
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn snapshots_reap_abandoned_indexes_and_leave_a_live_owner_alone() {
     const CHILD: &str = "OXBOW_TEST_ABANDON_SCRATCH";
@@ -389,6 +519,9 @@ fn packed_cold_snapshot_keeps_a_reusable_index_and_persists_undo() {
     assert!(scratch().is_empty());
 
     let reopened = Repo::open(fx.path()).unwrap();
+    undo_last(&reopened);
+    assert_eq!(fx.git(&["write-tree"]), second.before.index.unwrap());
+    assert_eq!(read(&fx, "keep/4/50").as_deref(), Some("update\n"));
     reopened
         .perform(&Action::Restore {
             id: first.id,
