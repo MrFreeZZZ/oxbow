@@ -40,7 +40,7 @@ fn force_push(branch: &str) -> Action {
         upstream: branch.into(),
         set_upstream: false,
         force: true,
-        lease: None,
+        lease: Some("a".repeat(40)),
         no_verify: false,
         submodules: false,
         merge_request: None,
@@ -133,10 +133,12 @@ fn a_protected_branch_is_never_force_pushed() {
         remote: "origin".into(),
         branches: vec![
             BranchPush {
+                lease: Some("b".repeat(40)),
                 branch: "feature".into(),
                 upstream: "feature".into(),
             },
             BranchPush {
+                lease: Some("b".repeat(40)),
                 branch: "main".into(),
                 upstream: "main".into(),
             },
@@ -291,4 +293,16 @@ fn edit_stack_leaves_a_protected_branch_with_pushed_commits_alone() {
     fx.git(&["config", "oxbow.protectedBranches", "main"]);
     let repo = Repo::open(fx.path()).unwrap();
     assert_eq!(repo.stack(None).unwrap().commits.len(), 2);
+}
+
+#[test]
+fn even_an_unprotected_branch_needs_a_lease_for_a_force_push() {
+    let (mut fx, _remote, _) = pushed_main();
+    fx.git(&["branch", "feature"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut action = force_push("feature");
+    if let Action::Push { lease, .. } = &mut action {
+        *lease = None;
+    }
+    assert!(repo.plan(&action).is_err());
 }

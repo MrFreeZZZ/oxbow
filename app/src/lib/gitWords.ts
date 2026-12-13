@@ -153,7 +153,7 @@ const FLAGS: Record<string, Meaning> = {
   "cherry-pick -m": { title: "Which parent to compare with", text: "For a merge commit: the changes are taken against this parent." },
 
   "branch -d": { title: "Delete a merged branch", text: "Refuses if the branch has commits no other branch has." },
-  "branch -D": { title: "Delete the branch anyway", text: "Deletes it even with commits no other branch has. They stay in the reflog for a while." },
+  "branch -D": { title: "Delete the branch anyway", text: "Deletes it even with commits no other branch has. The branch’s own reflog is deleted. Other local logs may still contain the commits." },
   "branch --delete": { title: "Delete a merged branch", text: "Refuses if the branch has commits no other branch has." },
   "branch -m": { title: "Rename", text: "Gives the branch a new name; its commits stay as they are." },
   "branch -f": { title: "Move the branch", text: "Points an existing branch at another commit." },

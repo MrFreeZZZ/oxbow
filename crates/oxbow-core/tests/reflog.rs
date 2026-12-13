@@ -124,9 +124,28 @@ fn the_expiry_follows_git_config() {
     let lost = entries.iter().find(|e| e.id == work).unwrap();
     assert_eq!(lost.expires, Some(lost.time + 14 * 86_400));
 
+    let expiry = |source: &str| {
+        let entries = repo.reflog_entries().unwrap();
+        let entry = entries.iter().find(|e| e.id == work && e.source == source).unwrap();
+        entry.expires.map(|date| date - entry.time)
+    };
+    fx.git(&["config", "gc.reflogExpire", "now"]);
+    assert_eq!(expiry("HEAD"), Some(0));
+    fx.git(&["config", "--unset", "gc.reflogExpire"]);
     fx.git(&["config", "gc.reflogExpireUnreachable", "never"]);
-    let entries = repo.reflog_entries().unwrap();
-    assert_eq!(entries.iter().find(|e| e.id == work).unwrap().expires, None);
+    assert_eq!(expiry("HEAD"), Some(90 * 86_400));
+    fx.git(&["config", "gc.reflogExpire", "never"]);
+    assert_eq!(expiry("HEAD"), None);
+
+    fx.git(&["update-ref", "refs/remotes/origin/topic", &work]);
+    fx.git(&["update-ref", "refs/remotes/origin/topic", &root]);
+    fx.git(&["config", "gc.refs/remotes/*.reflogExpire", "1.week"]);
+    assert_eq!(expiry("origin/topic"), Some(7 * 86_400));
+    assert_eq!(expiry("HEAD"), None);
+    fx.git(&["config", "gc.reflogExpireUnreachable", "now"]);
+    assert_eq!(expiry("origin/topic"), Some(7 * 86_400));
+    fx.git(&["config", "gc.refs/remotes/*.reflogExpireUnreachable", "1.day"]);
+    assert_eq!(expiry("origin/topic"), Some(86_400));
 }
 
 #[test]
@@ -134,4 +153,126 @@ fn a_new_repository_has_no_reflog() {
     let fx = Fixture::new();
     let repo = Repo::open(fx.path()).unwrap();
     assert!(repo.reflog_entries().unwrap().is_empty());
+}
+
+#[test]
+fn newer_reachable_commits_cannot_hide_a_lost_commit() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let lost = fx.commit("b", "lost", "Lost work");
+    fx.git(&["reset", "--hard", &base]);
+    let mut stream = String::new();
+    for i in 0..305 {
+        stream.push_str(&format!(
+            "commit refs/heads/main\ncommitter Test <test@example.com> {} +0000\ndata 3\nnew\n",
+            1800000000 + i
+        ));
+        if i == 0 {
+            stream.push_str(&format!("from {base}\n"));
+        }
+        stream.push_str("M 100644 inline a\ndata 1\na\n\ncheckpoint\n");
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.run_with_input(
+        &oxbow_core::GitCommand::new(["fast-import", "--quiet"]),
+        Some(stream.as_bytes()),
+    )
+    .unwrap();
+    assert!(fx.git(&["rev-list", "--count", "main"]).parse::<usize>().unwrap() > 300);
+    assert!(repo.reflog_entries().unwrap().iter().any(|e| e.id == lost && e.lost));
+}
+
+#[test]
+fn a_remote_only_rewrite_and_repeated_moves_are_searchable() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let lost = fx.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Remote only"]);
+    let remote = "refs/remotes/origin/topic";
+    fx.git(&["update-ref", "-m", "fetch: first", remote, &lost]);
+    fx.git(&["update-ref", "-m", "fetch: forced-update", remote, &base]);
+    fx.git(&["switch", "-c", "other"]);
+    fx.git(&["switch", "main"]);
+    let rows = Repo::open(fx.path()).unwrap().reflog_entries().unwrap();
+    assert!(
+        rows.iter()
+            .any(|e| e.id == lost && e.lost && e.source == "origin/topic")
+    );
+    assert!(rows.iter().any(|e| e.id == base && e.kind == "forcePush"));
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut query = oxbow_core::reflog::ReflogQuery {
+        kind: "forcePush".into(),
+        source: "remote".into(),
+        text: "REMOTE ONLY".into(),
+        limit: 1,
+        ..Default::default()
+    };
+    let page = repo.reflog_page(&query).unwrap();
+    assert_eq!(page.entries[0].id, lost);
+    query.kind.clear();
+    query.source = "head".into();
+    query.text = "alexander@".into();
+    query.all_moves = true;
+    let page = repo.reflog_page(&query).unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(rows.iter().filter(|e| e.source == "HEAD" && e.id == base).count(), 3);
+}
+
+#[test]
+fn reset_filter_finds_the_displaced_tip_with_log_customizations() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let lost = fx.commit("a", "tip", "Rescue");
+    fx.git(&["reset", "--hard", &base]);
+    fx.git(&["config", "log.showSignature", "true"]);
+    fx.git(&["config", "color.ui", "always"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let page = repo
+        .reflog_page(&oxbow_core::reflog::ReflogQuery {
+            kind: "reset".into(),
+            limit: 80,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.entries[0].id, lost);
+}
+
+#[test]
+fn force_push_filter_detects_a_real_rewind_but_not_a_multi_commit_fast_forward() {
+    let mut fx = Fixture::new();
+    let host = tempfile::tempdir().unwrap();
+    let url = host.path().join("remote.git");
+    fx.git(&["init", "-q", "--bare", url.to_str().unwrap()]);
+    fx.git(&["remote", "add", "origin", url.to_str().unwrap()]);
+    let base = fx.commit("a", "base", "Start");
+    fx.git(&["push", "-q", "origin", "main:feature"]);
+    fx.commit("b", "next", "Next");
+    let tip = fx.commit("c", "last", "Last");
+    fx.git(&["push", "-q", "origin", "main:feature"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut query = oxbow_core::reflog::ReflogQuery {
+        source: "remote".into(),
+        kind: "forcePush".into(),
+        all_moves: true,
+        limit: 80,
+        ..Default::default()
+    };
+    assert_eq!(repo.reflog_page(&query).unwrap().total, 0);
+    fx.git(&["reset", "--hard", &base]);
+    fx.git(&[
+        "push",
+        "-q",
+        &format!("--force-with-lease=refs/heads/feature:{tip}"),
+        "origin",
+        "main:feature",
+    ]);
+    let moves = repo.reflog_page(&query).unwrap();
+    assert_eq!(moves.total, 2);
+    assert_eq!(moves.entries[0].kind, "forcePush");
+    assert_eq!(moves.entries[0].id, base);
+    query.all_moves = false;
+    let lost = repo.reflog_page(&query).unwrap();
+    assert_eq!(lost.total, 1);
+    assert_eq!(lost.entries[0].id, tip);
 }

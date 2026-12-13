@@ -373,6 +373,9 @@ pub enum Action {
     StashStore {
         id: String,
         message: String,
+        /// Validate a Deep Recovery candidate. Undo already knows it was a stash.
+        #[serde(default)]
+        recovery: bool,
     },
     /// Create the branch `name` at the commit the stash was made on and apply it there.
     StashBranch {
@@ -591,6 +594,9 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchPush {
+    /// Captured before the rewrite. Older saved restacks must be reviewed again.
+    #[serde(default)]
+    pub lease: Option<String>,
     pub branch: String,
     pub upstream: String,
 }

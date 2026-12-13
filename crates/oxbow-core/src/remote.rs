@@ -429,6 +429,11 @@ impl Repo {
             }
         }
         let output = match error {
+            Error::Command { output, .. }
+                if matches!(action, Action::PushBranches { .. }) && output.contains("does not support --atomic") =>
+            {
+                "This server does not support atomic pushes. No branches changed. Review and push the branches individually.".to_owned()
+            }
             Error::Command { output, .. } | Error::StashKeptByIndexLock(output) => output.trim().to_owned(),
             // Nothing ran: the sheet lists the lines instead.
             Error::Secrets(_) => String::new(),
@@ -1060,7 +1065,7 @@ pub(crate) fn index_lock_path(error: &Error) -> Option<&str> {
 
 pub(crate) fn pull_multiple_branches(error: &Error) -> bool {
     matches!(error, Error::Command { command, output, .. }
-        if command.starts_with("git pull --rebase ")
+        if (command.starts_with("git pull --rebase ") || command.starts_with("git -c rebase.updateRefs=false pull --rebase "))
             && output.lines().any(|line| line.trim() == "fatal: Cannot rebase onto multiple branches."))
 }
 

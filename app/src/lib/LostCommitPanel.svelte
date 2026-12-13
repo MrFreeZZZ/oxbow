@@ -17,7 +17,7 @@
     lookup,
     onSelect,
     onBranch,
-    onClose,
+    onClose, onRestore, onCompare, onPick,
   }: {
     entry: ReflogEntry;
     color: number;
@@ -26,6 +26,9 @@
     onSelect: (id: string) => void;
     onBranch: (entry: ReflogEntry) => void;
     onClose: () => void;
+    onRestore: (entry: ReflogEntry) => void;
+    onCompare?: () => void;
+    onPick?: () => void;
   } = $props();
 
   const row = $derived(lostRow(entry, color));
@@ -42,10 +45,10 @@
       </span>
       <span class="words">
         <span class="title">
-          {#if !entry.lost}From git's reflog{:else if entry.lostCount > 1}No branch has this commit or the {entry.lostCount - 1} before it{:else}No branch has this commit{/if}
+          {#if entry.kind === "stash"}Possible deleted stash{:else if !entry.lost}From git's reflog{:else if entry.lostCount > 1}No branch has this commit or the {entry.lostCount - 1} before it{:else}No branch has this commit{/if}
         </span>
         <span class="detail">
-          <span class="mono">{entry.selector}</span> · {moveText(entry)} · {relativeTime(entry.time)}{#if entry.lost && until}. Git keeps it {until}{/if}
+          <span class="mono">{entry.selector}</span> · {moveText(entry)} · {relativeTime(entry.time)}{#if entry.lost && until} · {until}{/if}
         </span>
       </span>
       <button class="close" onclick={onClose} aria-label="Close" title="Close (Esc)">
@@ -54,12 +57,19 @@
     </div>
     {#if entry.lost}
       <div class="actions">
+        {#if entry.kind === "stash"}
+          <span class="note">Restore to Stashes before applying.</span>
+          <button class="button small primary" onclick={() => onRestore(entry)}>Restore Stash…</button>
+        {:else}
         {#if tip}
           <span class="note">A newer lost commit, <button class="link" onclick={() => onSelect(tip.id)}>{tip.summary}</button>, has it in its history.</span>
         {:else}
           <span class="note">A branch here keeps {entry.lostCount > 1 ? `all ${entry.lostCount}` : "it"}. Nothing else changes: no reset, your files stay as they are.</span>
         {/if}
+        {#if onCompare}<button class="button small" onclick={onCompare}>Compare</button>{/if}
+        {#if onPick}<button class="button small" onclick={onPick}>Cherry-Pick…</button>{/if}
         <button class="button small primary" onclick={() => onBranch(entry)}>Create Branch…</button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -136,6 +146,7 @@
     height: 12px;
   }
   .actions {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     gap: 12px;

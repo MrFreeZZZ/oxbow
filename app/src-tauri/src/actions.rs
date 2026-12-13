@@ -23,10 +23,11 @@ pub(crate) async fn plan_action(
     window: RepoRequest,
     session: State<'_, Session>,
     action: Action,
+    backup: Option<oxbow_core::plan::BackupBranch>,
 ) -> CommandResult<Plan> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Prepare an action", move || {
-        let mut plan = repo.plan(&action)?;
+        let mut plan = repo.plan_with_backup(&action, backup.as_ref())?;
         plan.not_kept = repo.not_kept(&action)?;
         Ok(plan)
     })
@@ -42,6 +43,7 @@ pub(crate) async fn perform_action(
     window: RepoRequest,
     session: State<'_, Session>,
     action: Action,
+    backup: Option<oxbow_core::plan::BackupBranch>,
     without_undo: Option<bool>,
 ) -> Result<String, Box<Failure>> {
     // Only the window that asked shows the output: Settings runs actions of its own.
@@ -139,11 +141,13 @@ pub(crate) async fn perform_action(
                 Action::Fetch { remote } => Some((remote.as_deref(), repo.fetch_targets(remote.as_deref()))),
                 _ => None,
             };
-            let result = if without_undo.unwrap_or(false) {
-                repo.perform_without_undo(&action, &mut emit, &cancel)
-            } else {
-                repo.perform_with(&action, &mut emit, &cancel)
-            };
+            let result = repo.perform_with_backup(
+                &action,
+                &mut emit,
+                &cancel,
+                without_undo.unwrap_or(false),
+                backup.as_ref(),
+            );
             if let Some((remote, targets)) = manual
                 && !cancel.load(Ordering::Relaxed)
                 && let Ok(fresh) = repo.reopen()

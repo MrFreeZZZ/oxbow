@@ -1,3 +1,4 @@
+import { offerBackup } from "./backup.ts";
 import type { RepoScope } from "./repoScope";
 // The merge sheet (bring a branch into the checked-out one: merge commit, squash, rebase or
 // fast-forward, with a picture of the result and a dry run for conflicts), and the actions that
@@ -265,7 +266,7 @@ function mergeSheet(scope: RepoScope, ctx: BranchContext, picked: Branch, p: Mer
       },
     });
   }
-  return {
+  return offerBackup({
     title: method === "rebase" ? `Rebase ${here} onto ${branch}` : `Merge into ${here}`,
     body: ["from ", chip(ctx, branch), ` · ${upToDate ? "nothing new" : plural(p.incomingCount, "new commit")}`],
     icon: method === "rebase" ? "rebase" : "merge",
@@ -299,7 +300,7 @@ function mergeSheet(scope: RepoScope, ctx: BranchContext, picked: Branch, p: Mer
       method,
       message: method === "merge" || method === "squash" ? message : null,
     },
-  };
+  }, ctx.history);
 }
 
 type Stopped = "merge" | "rebase" | "pull" | "cherry-pick" | "revert" | "stash" | "patches";

@@ -16,10 +16,23 @@ use serde::{Deserialize, Serialize};
 use crate::action::{BranchPush, RemoteBranch};
 use crate::cli::{GitCommand, check_stop, shell_literal};
 use crate::error::{Error, Result};
-use crate::plan::paragraphs;
+use crate::plan::{is_backup_branch, paragraphs};
 use crate::remote::CommitBrief;
 use crate::repo::{RefKind, Repo, local_branch_name, local_branch_ref};
 use crate::split::{StackSplit, split_of, split_part};
+
+const DRY_MESSAGE: &str = "Oxbow dry run";
+const DRY_NAME: &str = "Oxbow";
+const DRY_EMAIL: &str = "oxbow@localhost";
+const DRY_DATE: &str = "1700000000 +0000";
+
+/// Identify throwaway previews without hiding a user commit with the same title.
+pub(crate) fn is_dry_commit(commit: &gix::Commit<'_>) -> bool {
+    commit.message_raw_sloppy().strip_suffix(b"\n") == Some(DRY_MESSAGE.as_bytes())
+        && [commit.author(), commit.committer()]
+            .into_iter()
+            .all(|who| who.is_ok_and(|s| s.name == DRY_NAME && s.email == DRY_EMAIL && s.time == DRY_DATE))
+}
 
 /// More commits than this are not edited on screen.
 const MAX_COMMITS: usize = 300;
@@ -265,7 +278,14 @@ pub struct BranchAfter {
     /// That commit keeps its sha: the branch ends on it as it is.
     pub same_sha: bool,
     /// Its remote branch has commits the rebase replaces, so pushing it needs a force push.
-    pub force_push: Option<RemoteBranch>,
+    pub force_push: Option<StackPush>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StackPush {
+    pub remote: String,
+    pub branch: String,
+    pub lease: String,
 }
 
 /// A line of the todo list as Oxbow lays it out, oldest first.
@@ -364,7 +384,10 @@ impl Repo {
         }
 
         // Branches built on `branch` in a line make the stack taller; a fork stops it.
-        let local: Vec<_> = refs.iter().filter(|r| r.kind == RefKind::Local).collect();
+        let local: Vec<_> = refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Local && (r.name == branch || !is_backup_branch(&r.name)))
+            .collect();
         let containing = self.run(&GitCommand::new([
             "for-each-ref",
             "--format=%(refname)",
@@ -374,7 +397,7 @@ impl Repo {
         ]))?;
         let mut above: Vec<(usize, String)> = Vec::new();
         for name in containing.stdout.lines().filter_map(local_branch_name) {
-            if name == branch || name == trunk.name {
+            if name == branch || name == trunk.name || is_backup_branch(name) {
                 continue;
             }
             let count = self.count(&format!("{branch_ref}..{}", local_branch_ref(name)))?;
@@ -814,7 +837,12 @@ impl Repo {
             let force_push = match &branch.upstream {
                 Some(up) if moves => {
                     let upstream = format!("{}@{{upstream}}", branch.name);
-                    (!self.ancestry(&upstream, new_tip)?).then(|| up.clone())
+                    let lease = self.commit_id(&upstream)?;
+                    (!self.ancestry(&lease, new_tip)?).then(|| StackPush {
+                        remote: up.remote.clone(),
+                        branch: up.branch.clone(),
+                        lease,
+                    })
                 }
                 _ => None,
             };
@@ -864,6 +892,10 @@ impl Repo {
         let keep_empty = preview.keep_empty;
 
         let mut args = vec!["rebase".to_owned(), "--interactive".to_owned()];
+        // The todo already lists the exact branches to move.
+        if crate::config::git_at_least(2, 38) && self.rebase_updates_refs() {
+            args.push("--no-update-refs".to_owned());
+        }
         if self.tracked_changes()? {
             args.push("--autostash".to_owned());
         }
@@ -991,8 +1023,13 @@ impl Repo {
         ];
         let mut comment = format!("--autosquash: the fixup goes right under {sha} and melts into it");
         if crate::config::git_at_least(2, 38) {
-            rebase.push("--update-refs".to_owned());
-            comment.push_str("; --update-refs: branches in between move along");
+            if self.backup_in_range(Some(&format!("{commit}~1")))? {
+                rebase.push("--no-update-refs".to_owned());
+                comment.push_str(". Only the current branch moves to protect existing backups.");
+            } else {
+                rebase.push("--update-refs".to_owned());
+                comment.push_str("; --update-refs: branches in between move along");
+            }
         }
         let tree = self.working_tree()?;
         if tree
@@ -1205,13 +1242,13 @@ impl Repo {
     /// A throwaway commit of `tree` on `parent` for the dry run. Same input, same commit, so
     /// running the dry run again adds nothing; git cleans them up as unreachable.
     fn dry_commit(&self, tree: &str, parent: &str) -> Result<String> {
-        let command = GitCommand::new(["commit-tree", tree, "-p", parent, "-m", "Oxbow dry run"])
-            .env("GIT_AUTHOR_NAME", "Oxbow")
-            .env("GIT_AUTHOR_EMAIL", "oxbow@localhost")
-            .env("GIT_COMMITTER_NAME", "Oxbow")
-            .env("GIT_COMMITTER_EMAIL", "oxbow@localhost")
-            .env("GIT_AUTHOR_DATE", "1700000000 +0000")
-            .env("GIT_COMMITTER_DATE", "1700000000 +0000");
+        let command = GitCommand::new(["commit-tree", tree, "-p", parent, "-m", DRY_MESSAGE])
+            .env("GIT_AUTHOR_NAME", DRY_NAME)
+            .env("GIT_AUTHOR_EMAIL", DRY_EMAIL)
+            .env("GIT_COMMITTER_NAME", DRY_NAME)
+            .env("GIT_COMMITTER_EMAIL", DRY_EMAIL)
+            .env("GIT_AUTHOR_DATE", DRY_DATE)
+            .env("GIT_COMMITTER_DATE", DRY_DATE);
         Ok(self.run(&command)?.stdout.trim().to_owned())
     }
 

@@ -1,3 +1,4 @@
+import { offerBackup } from "./backup.ts";
 import type { RepoScope } from "./repoScope";
 // Actions on one commit from its menu in History: cherry-pick it onto the checked-out branch,
 // revert it, reset the branch to it, undo the last commit, and edit the last commit's message.
@@ -136,10 +137,10 @@ export function resetRequest(ctx: BranchContext, row: HistoryRow, mode: ResetMod
   const orphans = gone.filter((r) => !elsewhere.has(r.id)).length;
   if (orphans) {
     const them = orphans === gone.length ? (orphans === 1 ? "It is" : "They are") : `${orphans} of them are`;
-    body.push(` ${them} on no other branch, so History stops showing ${orphans === 1 ? "it" : "them"}; git keeps such commits for about two weeks.`);
+    body.push(` ${them} on no other branch, so History stops showing ${orphans === 1 ? "it" : "them"}. Create a branch to keep the commits before Git cleans up unreachable objects.`);
   }
   const discards = mode === "hard" && (gone.length > 0 || ctx.uncommitted > 0 || unknown);
-  return {
+  return offerBackup({
     title: `Reset ${name} to ${sha}?`,
     body,
     icon: "reset",
@@ -157,7 +158,7 @@ export function resetRequest(ctx: BranchContext, row: HistoryRow, mode: ResetMod
     status: `Resetting ${name} to ${sha}…`,
     done: `${name} is at ${sha} now.`,
     action: { kind: "reset", commit: row.id, mode },
-  };
+  }, ctx.history);
 }
 
 /** Take the last commit off the branch, its changes back to staged. */

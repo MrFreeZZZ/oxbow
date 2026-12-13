@@ -86,7 +86,7 @@
   /** Split Commit's sheet, open on a commit of the stack. */
   let splitting = $state<string | null>(null);
   /** After a rebase: what it did, until the plan changes again. */
-  let done = $state<{ line: string; push: string[]; moved: string[] } | null>(null);
+  let done = $state<{ line: string; push: BranchAfter[]; moved: string[] } | null>(null);
 
   // The stack loads again after any change to the repository, unless a plan is being made.
   let loadedFor = "";
@@ -507,7 +507,7 @@
     const rewritten = before.rewritten + before.squashed;
     done = {
       line: `${rewritten} ${rewritten === 1 ? "commit" : "commits"} rewritten, ${moved} ${moved === 1 ? "branch" : "branches"} moved. Undo is in the Operation Log.`,
-      push: before.branches.filter((b) => b.forcePush).map((b) => b.name),
+      push: before.branches.filter((b) => b.forcePush),
       moved: before.branches.filter((b) => b.moves).map((b) => b.name),
     };
     await load();
@@ -525,7 +525,7 @@
 
   async function push() {
     if (!stack || !done) return;
-    const request = pushBranchesRequest(ctx, stack, done.push);
+    const request = pushBranchesRequest(ctx, done.push);
     if (request && (await run(request))) done = { ...done, push: [] };
   }
 
@@ -674,7 +674,7 @@
       return {
         label: "Force push",
         tone: "force",
-        title: `git push --force-with-lease ${after.forcePush.remote} ${after.name}: its commits on ${after.forcePush.remote} are replaced, and the push is refused if someone else pushed there since your last fetch`,
+        title: `Push only if ${after.forcePush.remote}/${after.forcePush.branch} is still at ${after.forcePush.lease.slice(0, 7)}`,
       };
     }
     if (up) return { label: "Push", tone: "plain", title: `${up.remote} only gets new commits: a plain push` };

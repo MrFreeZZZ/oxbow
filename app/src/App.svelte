@@ -25,11 +25,11 @@
   import OperationBanner from "./lib/OperationBanner.svelte";
   import { abortRequest, continueRequest, describe, skipRequest } from "./lib/merge";
   import { applyPatchesRequest as applyPatchesRequestInRepo, choosePatchFiles, savePatchesRequest as savePatchesRequestInRepo, type PatchTarget } from "./lib/patches";
-  import { stashRequest } from "./lib/stash";
+  import { stashRequest, restoreRequest as restoreStashRequest } from "./lib/stash";
   import { openInFileManagerLabel } from "./lib/openFile";
   import { newWorktreeRequest as newWorktreeRequestInRepo } from "./lib/worktrees";
   import StashesView from "./lib/StashesView.svelte";
-  import { ancestors } from "./lib/commits";
+  import { ancestors, cherryPickRequest } from "./lib/commits";
   import { patchRange } from "./lib/historyAncestry";
   import { lockedCommit } from "./lib/protect";
   import type { Operation } from "./lib/types";
@@ -120,7 +120,7 @@
   import { confirmedClean } from "./lib/reads";
   import type { WorktreeCounts } from "./lib/changesView";
   import TipCard from "./lib/TipCard.svelte";
-  import { fixChoices, fixRequest, fixStateLine, loadFixState as loadFixStateInRepo, type FixContext, type FixId } from "./lib/fixes";
+  import { fixChoices, fixRequest, fixStateLine, loadFixState as loadFixStateInRepo, type FixContext, type FixChoice } from "./lib/fixes";
   import { bisectMarkRequest, bisectResetRequest } from "./lib/bisect";
   import { keys, mac } from "./lib/keys";
   import type { BisectMark, OpEntry } from "./lib/types";
@@ -1765,10 +1765,33 @@
     return fc;
   }
 
-  /** Open the sheet of the fix picked in Fix a Mistake. `fc` is taken before the picker closes. */
-  function pickFix(fc: FixContext, id: FixId) {
+  function recoverDeletedStash() {
+    oplog.tab = "deep";
+    oplog.category = "stashes";
+    view = "oplog";
+    resolving = false;
+  }
+
+  function pickFix(fc: FixContext, id: FixChoice["id"]) {
     fixing = null;
-    void run(fixRequest(fc, id));
+    switch (id) {
+      case "deletedStash": return recoverDeletedStash();
+      case "lostFiles": view = "local"; break;
+      case "deletedBranch":
+        oplog.tab = "steps";
+        oplog.filter();
+        view = "oplog";
+        break;
+      case "lostCommits":
+      case "remoteRewrite":
+        oplog.filter(id === "remoteRewrite" ? "remote" : "", "", "", id === "remoteRewrite");
+        oplog.tab = "reflog";
+        if (view === "oplog") void oplog.loadReflog();
+        view = "oplog";
+        break;
+      default: void run(fixRequest(fc, id)); return;
+    }
+    resolving = false;
   }
 
   /** Why no fix can run now: something git is in the middle of comes first. */
@@ -2128,7 +2151,7 @@
 
   /** From the lost commit's panel: a parent History has, or another lost commit. */
   function selectFromLost(id: string) {
-    const other = oplog.reflog.find((e) => e.id === id);
+    const other = oplog.reflog.find((e) => e.id === id) ?? oplog.recovery?.commits.find((e) => e.id === id);
     if (rowsById.has(id) || !other) jump(id);
     else oplog.lost = other;
   }
@@ -2139,10 +2162,33 @@
     return branch ? colorOf(entry.source) : headColor;
   }
 
+  async function recoverStash(entry: ReflogEntry) {
+    const current = repo;
+    const request = restoreStashRequest({ id: entry.id, message: entry.summary, title: entry.summary }, true);
+    request.always = true;
+    request.title = "Restore stash?";
+    request.button = "Restore Stash";
+    request.note = "Your working files stay unchanged. Review the stash before applying it.";
+    if (await run(request) && current === repo) {
+      if (oplog.recovery) oplog.recovery = { ...oplog.recovery, stashes: oplog.recovery.stashes.filter((s) => s.id !== entry.id) };
+      stashSel = entry.id;
+      oplog.lost = null;
+      view = "stashes";
+      resolving = false;
+    }
+  }
+
   /** New Branch at a commit from the reflog, staying where you are. */
-  function branchAtMove(entry: ReflogEntry) {
+  async function branchAtMove(entry: ReflogEntry) {
     if (!branchCtx) return;
-    run(newBranchRequest(branchCtx, undefined, rowsById.get(entry.id) ?? lostRow(entry, moveColor(entry)), false));
+    const scan = oplog.recovery;
+    const kept = await run(newBranchRequest(branchCtx, undefined, rowsById.get(entry.id) ?? lostRow(entry, moveColor(entry)), false));
+    // The branch sheet allows changing the base. Only dismiss the original result
+    // when a local branch actually keeps that commit.
+    if (!kept || !history?.refs.some((ref) => ref.kind === "local" && ref.target === entry.id)) return;
+    if (scan && scan === oplog.recovery) {
+      oplog.recovery = { ...scan, commits: scan.commits.filter((commit) => commit.id !== entry.id) };
+    }
   }
 
   // Once a branch keeps the lost commit shown, History has it: select it there.
@@ -2630,7 +2676,7 @@
               repo={repo.name}
               run={(request) => void run(request)}
               onShow={showMove}
-              onBranch={branchAtMove}
+              onBranch={branchAtMove} onRestore={recoverStash}
               onCompare={compareStep}
               onSeries={seriesOfStep}
             />
@@ -2812,11 +2858,11 @@
         {/key}
       {:else if view === "oplog"}
         {#key repo.path}
-          <OperationLog screen repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onCompare={compareStep} onSeries={seriesOfStep} />
+          <OperationLog screen {version} repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep} />
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}
-          <StashesView bind:this={stashesView} {history} ctx={branchCtx} {colorOf} bind:selected={stashSel} {version} {run} copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)} panelWidth={shownPanelWidth} onGrip={startResize} />
+          <StashesView onRecover={recoverDeletedStash} bind:this={stashesView} {history} ctx={branchCtx} {colorOf} bind:selected={stashSel} {version} {run} copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)} panelWidth={shownPanelWidth} onGrip={startResize} />
         {/key}
       {:else}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2948,15 +2994,19 @@
                 onClose={() => (oplog.compare = null)}
               />
             {:else if oplog.lost}
-              {@const lost = oplog.lost}
-              <LostCommitPanel.component
-                entry={lost}
-                color={moveColor(lost)}
-                lookup={(id) => rowsById.get(id)}
-                onSelect={selectFromLost}
-                onBranch={branchAtMove}
-                onClose={() => (oplog.lost = null)}
-              />
+              <!-- Keep the entry stable while a refresh removes the lost panel. -->
+              {#each oplog.lost ? [oplog.lost] : [] as lost (lost.id)}
+                <LostCommitPanel.component
+                  entry={lost}
+                  color={moveColor(lost)}
+                  lookup={(id) => rowsById.get(id)}
+                  onSelect={selectFromLost}
+                  onBranch={branchAtMove} onRestore={recoverStash}
+                  onCompare={history.head.commit ? () => openCompare(history!.head.commit!, lost.id, "tips") : undefined}
+                  onPick={branchCtx && !operation && !history.bisect ? () => run({ ...cherryPickRequest(branchCtx!, lostRow(lost, moveColor(lost))), always: true }) : undefined}
+                  onClose={() => (oplog.lost = null)}
+                />
+              {/each}
             {:else if pair}
               <PairPanel.component
                 older={pair.older}

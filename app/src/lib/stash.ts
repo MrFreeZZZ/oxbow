@@ -152,7 +152,7 @@ export function dropRequest(ctx: BranchContext, stash: StashInfo): Request {
 }
 
 /** Put a dropped stash back. */
-function restoreRequest(stash: StashInfo): Request {
+export function restoreRequest(stash: Pick<StashInfo, "title" | "id" | "message">, recovery = false): Request {
   return {
     title: "Put the stash back?",
     body: ["Stores ", { quote: stash.title }, " in the stash list again, as ", { code: "stash@{0}" }, "."],
@@ -160,7 +160,7 @@ function restoreRequest(stash: StashInfo): Request {
     button: "Put Back",
     status: "Putting the stash back…",
     done: `“${stash.title}” is back in the stash list.`,
-    action: { kind: "stashStore", id: stash.id, message: stash.message },
+    action: { kind: "stashStore", recovery, id: stash.id, message: stash.message },
   };
 }
 

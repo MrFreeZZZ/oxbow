@@ -499,7 +499,7 @@ export function pushRecovery(scope: RepoScope, failure: Failure, ctx: RemoteCont
       icon: "warn",
       tone: "warn",
       button: { label: "Pull and Push", action: pullAndPush, status: `Pulling ${remoteBranch}, then pushing ${action.branch}…`, done: `Pulled and pushed ${action.branch}.` },
-      alt: failure.remoteTip && !guarded ? { label: "Force Push…", danger: true, request: () => forcePushRequest(scope, ctx, action, failure, true) } : undefined,
+      alt: failure.remoteTip && !guarded ? { label: "Force Push…", danger: true, request: () => forcePushRequest(scope, ctx, action, failure) } : undefined,
       note: "If the commits clash, the pull stops and you can undo it.",
     };
   }
@@ -559,20 +559,20 @@ function rewrittenRecovery(scope: RepoScope, failure: Failure, ctx: RemoteContex
     icon: "warn",
     tone: "warn",
     button: { label: replay ? "Copy and Push" : "Force Push", ...button },
-    alt: failure.remoteTip ? { label: "Overwrite Anyway…", danger: true, request: () => forcePushRequest(scope, ctx, action, failure, true) } : undefined,
+    alt: failure.remoteTip ? { label: "Overwrite Anyway…", danger: true, request: () => forcePushRequest(scope, ctx, action, failure) } : undefined,
     note: replay ? "The copies get new SHAs: whoever pushed them pulls once to pick them up." : `Only if ${remoteBranch} is still ${shortId(tip)}.`,
   };
 }
 
-function forcePushRequest(scope: RepoScope, ctx: RemoteContext, action: Action & { kind: "push" }, failure: Failure, lease: boolean): Request {
+function forcePushRequest(scope: RepoScope, ctx: RemoteContext, action: Action & { kind: "push" }, failure: Failure): Request {
   const remoteBranch = `${action.remote}/${action.upstream}`;
   const tip = failure.remoteTip!;
   const lost = failure.incoming;
   const body: Part[] = ["Replaces ", chip(ctx, remoteBranch), " with your local ", chip(ctx, action.branch), ". "];
   if (lost.length === 1) body.push("The commit ", { code: shortId(lost[0].id) }, " ", { quote: lost[0].summary }, ` by ${lost[0].authorName} disappears from the remote.`);
   else if (lost.length) body.push(`${plural(lost.length, "commit")} disappear from the remote.`);
-  if (!lease) body.push(" Without the check, anything pushed after you looked is overwritten too.");
-  const forced: Action & { kind: "push" } = { ...action, force: true, lease: lease ? tip : null };
+  body.push(` Push only if ${remoteBranch} is still at ${shortId(tip)}.`);
+  const forced: Action & { kind: "push" } = { ...action, force: true, lease: tip };
   return {
     title: `Overwrite ${action.upstream} on ${action.remote}?`,
     body,
@@ -582,14 +582,6 @@ function forcePushRequest(scope: RepoScope, ctx: RemoteContext, action: Action &
     note: "Whoever pushed those commits still has them, but has to sort it out.",
     status: `Force pushing ${action.branch}…`,
     done: `Force-pushed ${action.branch} to ${remoteBranch}.`,
-    options: [
-      {
-        label: `Only if ${action.remote} still ends at ${shortId(tip)}`,
-        sub: "If someone pushes again before you, nothing is overwritten",
-        on: lease,
-        toggle: () => forcePushRequest(scope, ctx, action, failure, !lease),
-      },
-    ],
     recover: (f) => pushRecovery(scope, f, ctx, forced),
     action: forced,
   };

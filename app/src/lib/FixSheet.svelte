@@ -5,14 +5,14 @@
   import { useRepoScope } from "./repoScope";
   import { modal } from "./modal";
   import type { Part } from "./confirm.svelte";
-  import type { FixChoice, FixId } from "./fixes";
+  import type { FixChoice } from "./fixes";
   import { actionIcons as icons } from "./icons";
   import { plate, tint } from "./format";
   import { withKeys } from "./keys";
 
   const scope = useRepoScope();
 
-  let { choices, summary, onPick, onClose }: { choices: FixChoice[]; summary: Part[]; onPick: (id: FixId) => void; onClose: () => void } = $props();
+  let { choices, summary, onPick, onClose }: { choices: FixChoice[]; summary: Part[]; onPick: (id: FixChoice["id"]) => void; onClose: () => void } = $props();
 
   let box = $state<HTMLDivElement>();
   $effect(() => {
@@ -59,7 +59,7 @@
         <button class="fix" class:off={!!choice.off} disabled={!!choice.off} onclick={() => onPick(choice.id)}>
           <span class="fix-tile"><svg class="icon" viewBox="0 0 16 16"><path d={icons[choice.icon]} /></svg></span>
           <span class="fix-words">
-            <span class={titleId}>{choice.title}</span>
+            <span class="fix-title">{choice.title}</span>
             {#if choice.off}
               <span class="fix-sub why"><svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M8 7.2v3.6M8 5.2v.01" /></svg>{choice.off}</span>
             {:else}
@@ -72,7 +72,7 @@
     </div>
     <div class="back">
       <svg class="icon" viewBox="0 0 16 16"><path d={icons.undo} /></svg>
-      <span>Every fix goes into the Operation Log, so Undo can take it back.</span>
+      <span>Opening a recovery view leaves your files and branches unchanged.</span>
     </div>
     <div class="foot">
       <button class="button" onclick={onClose} title={withKeys("Cancel", "Escape")}>Cancel</button>
@@ -160,9 +160,10 @@
     border: 0.5px solid var(--panel-border);
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow-y: auto;
   }
   .fix {
+    flex-shrink: 0;
     display: flex;
     gap: 12px;
     align-items: center;

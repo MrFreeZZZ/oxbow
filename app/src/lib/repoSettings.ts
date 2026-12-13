@@ -66,8 +66,8 @@ export function optimizeRequest(loose: number): Request {
     title: "Optimize the repository?",
     body: [
       loose
-        ? `Packs ${loose.toLocaleString("en-US")} loose ${loose === 1 ? "object" : "objects"} and removes ones no branch, tag or stash needs any more. Commits stay as they are.`
-        : "Repacks the objects and removes ones no branch, tag or stash needs any more. Commits stay as they are.",
+        ? `Packs ${loose.toLocaleString("en-US")} loose ${loose === 1 ? "object" : "objects"} and removes ones no branch, tag or stash needs any more. Cleanup can remove lost commits and deleted stashes. Recover them first.`
+        : "Repacks the objects and removes ones no branch, tag or stash needs any more. Cleanup can remove lost commits and deleted stashes. Recover them first.",
     ],
     icon: "box",
     button: "Optimize",

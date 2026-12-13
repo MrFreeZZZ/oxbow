@@ -779,6 +779,7 @@ fn preview_checks_the_upstream_mapped_by_the_fetch_refspec() {
             .force_push
     };
     let push = force_push().unwrap();
+    assert_eq!(push.lease, fx.git(&["rev-parse", upstream]));
     assert_eq!((push.remote.as_str(), push.branch.as_str()), ("origin", "auth/2"));
 
     fx.git(&["update-ref", upstream, "refs/heads/auth/1"]);
@@ -916,6 +917,7 @@ fn a_restack_is_kept_between_its_steps() {
         remote: Some("origin".into()),
         push: ["auth/3", "auth/2"]
             .map(|b| BranchPush {
+                lease: Some(fx.git(&["rev-parse", &format!("origin/{b}")])),
                 branch: b.into(),
                 upstream: b.into(),
             })
@@ -948,7 +950,11 @@ fn a_restack_is_kept_between_its_steps() {
     assert!(!state.rebasing);
     assert_eq!(state.unpushed, ["auth/3", "auth/2"]);
 
-    fx.git(&["push", "-q", "--force-with-lease", "origin", "auth/3", "auth/2"]);
+    repo.perform(&Action::PushBranches {
+        remote: "origin".into(),
+        branches: state.restack.push,
+    })
+    .unwrap();
     assert!(repo.restack().unwrap().unpushed.is_empty());
     repo.save_restack(None).unwrap();
     assert!(repo.restack().is_none());
@@ -1004,4 +1010,147 @@ fn separators_in_a_message_never_become_a_git_option() {
     assert!(!out.exists(), "git wrote {}", out.display());
     assert!(stack.commits.iter().all(|c| c.id.len() == 40));
     assert!(stack.commits.iter().any(|c| c.summary == "Innocent"));
+}
+
+#[test]
+fn fetching_a_peers_commit_does_not_authorize_overwriting_it_in_a_stack_push() {
+    let mut fx = stacked();
+    let remote = tempfile::tempdir().unwrap();
+    let url = remote.path().join("upstream.git");
+    fx.git(&["init", "-q", "--bare", url.to_str().unwrap()]);
+    fx.git(&["remote", "add", "origin", url.to_str().unwrap()]);
+    fx.git(&["push", "-q", "-u", "origin", "auth/1", "auth/2"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let expected = fx.git(&["rev-parse", "refs/heads/auth/2"]);
+    let action: Action = serde_json::from_value(serde_json::json!({
+        "kind":"pushBranches","remote":"origin","branches":[
+            {"branch":"auth/1","upstream":"auth/1","lease":fx.git(&["rev-parse","refs/heads/auth/1"])},
+            {"branch":"auth/2","upstream":"auth/2","lease":expected}
+        ]
+    }))
+    .unwrap();
+    let peer = fx.git(&[
+        "-C",
+        url.to_str().unwrap(),
+        "commit-tree",
+        "auth/2^{tree}",
+        "-p",
+        "auth/2",
+        "-m",
+        "Peer's edit",
+    ]);
+    fx.git(&["-C", url.to_str().unwrap(), "update-ref", "refs/heads/auth/2", &peer]);
+    let first = fx.git(&["rev-parse", "auth/1"]);
+    fx.git(&["branch", "-f", "auth/1", "main"]);
+    fx.commit("new.txt", "different\n", "Local rewrite");
+    fx.git(&["fetch", "-q", "origin"]);
+    assert_eq!(fx.git(&["rev-parse", "origin/auth/2"]), peer);
+    assert!(repo.perform(&action).is_err(), "replacing the peer's commit must fail");
+    assert_eq!(repo.remote_tip("origin", "auth/2").unwrap(), peer);
+    assert_eq!(
+        repo.remote_tip("origin", "auth/1").unwrap(),
+        first,
+        "atomic rejection must keep the other branch"
+    );
+    fx.git(&[
+        "-C",
+        url.to_str().unwrap(),
+        "config",
+        "receive.advertiseAtomic",
+        "false",
+    ]);
+    let err = repo.perform(&action).unwrap_err();
+    assert!(
+        repo.explain_failure(&action, &err)
+            .output
+            .contains("does not support atomic pushes")
+    );
+    assert_eq!(repo.remote_tip("origin", "auth/1").unwrap(), first);
+    let stale: Action = serde_json::from_value(serde_json::json!({
+        "kind":"pushBranches","remote":"origin","branches":[{"branch":"auth/1","upstream":"auth/1"}]
+    }))
+    .unwrap();
+    assert!(repo.plan(&stale).is_err());
+}
+
+#[test]
+fn stack_backup_keeps_the_old_top_while_intermediate_branches_move() {
+    let mut fx = stacked();
+    fx.git(&["config", "rebase.updateRefs", "true"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let stack = repo.stack(None).unwrap();
+    let mut plan = as_is(&stack);
+    let initial = id_of(&stack, "Add Session model");
+    set(&mut plan, &initial, StepAction::Reword, Some("Revised model"));
+    let old = fx.git(&["rev-parse", "auth/3"]);
+    let backup = oxbow_core::plan::BackupBranch {
+        name: "backup/auth/3-before-stack".into(),
+        source: Some(stack.top),
+        commit: old.clone(),
+    };
+    repo.perform_with_backup(
+        &Action::EditStack { plan },
+        &mut |_| {},
+        &Default::default(),
+        false,
+        Some(&backup),
+    )
+    .unwrap();
+    assert_eq!(fx.git(&["rev-parse", &backup.name]), old);
+    assert_ne!(fx.git(&["rev-parse", "auth/3"]), old);
+    assert_ne!(fx.git(&["rev-parse", "auth/1"]), initial);
+    assert_eq!(fx.git(&["rev-parse", "auth/1"]), fx.git(&["rev-parse", "auth/2~2"]));
+    assert_eq!(fx.git(&["rev-parse", "auth/2"]), fx.git(&["rev-parse", "auth/3~2"]));
+    assert_eq!(fx.git(&["branch", "--show-current"]), "auth/2");
+}
+
+#[test]
+fn reset_backup_is_not_a_stack_tip_or_an_intermediate_branch() {
+    let mut fx = Fixture::new();
+    fx.commit("base", "base", "Base");
+    fx.git(&["switch", "-c", "topic"]);
+    let first = fx.commit("a", "first", "First");
+    let last = fx.commit("b", "last", "Last");
+    let repo = Repo::open(fx.path()).unwrap();
+    let backup = oxbow_core::plan::BackupBranch {
+        name: "backup/topic-before-reset".into(),
+        source: Some("topic".into()),
+        commit: last.clone(),
+    };
+    let reset = Action::Reset {
+        commit: first.clone(),
+        mode: oxbow_core::ResetMode::Hard,
+    };
+    repo.perform_with_backup(&reset, &mut |_| {}, &Default::default(), false, Some(&backup))
+        .unwrap();
+    assert_eq!(repo.stack(None).unwrap().top, "topic");
+    fx.git(&["branch", "backup-topic-before-stack-2", &first]);
+    fx.git(&["config", "rebase.updateRefs", "true"]);
+    fx.commit("c", "next", "Next");
+    let stack = repo.stack(None).unwrap();
+    assert_eq!(stack.branches.len(), 1);
+    let mut plan = as_is(&stack);
+    set(&mut plan, &first, StepAction::Drop, None);
+    repo.perform(&Action::EditStack { plan }).unwrap();
+    assert_eq!(fx.git(&["rev-parse", &backup.name]), last);
+    assert_eq!(fx.git(&["rev-parse", "backup-topic-before-stack-2"]), first);
+    assert!(!fx.path().join("a").exists());
+}
+
+#[test]
+fn recovery_skips_the_dry_run_but_keeps_user_commits_with_the_same_title() {
+    let mut fx = stacked();
+    let user = fx.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Oxbow dry run"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let stack = repo.stack(None).unwrap();
+    let mut plan = as_is(&stack);
+    set(
+        &mut plan,
+        &id_of(&stack, "Add Session model"),
+        StepAction::Reword,
+        Some("Revised model"),
+    );
+    repo.stack_preview(&plan).unwrap();
+    let scan = repo.recovery_scan(|_| {}).unwrap();
+    assert_eq!(scan.commits.iter().map(|e| &e.id).collect::<Vec<_>>(), vec![&user]);
 }

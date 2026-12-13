@@ -36,6 +36,7 @@ pub mod perform;
 pub mod plan;
 pub mod protect;
 pub mod pulls;
+pub mod recovery;
 pub mod reflog;
 pub mod remote;
 pub mod repo;

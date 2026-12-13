@@ -110,9 +110,17 @@ If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports 
 
 ## Find a lost commit
 
-A commit can leave every branch and still be in git's reflog: after a reset, a deleted branch, a rebase, or work done in a terminal or another app. Open the Operation Log and choose **Git Reflog**. It reads git's own log, marks commits that no branch, tag or remote-tracking branch still has, and can show the commit and its changes. **Create Branch…** keeps that commit, and the commits before it, without moving HEAD. The date beside a lost commit is when git may delete it.
+Open **Operation Log → Git Reflog** to find commits left behind by a reset, rebase or deleted branch. **Show All Moves** includes repeated visits to a commit. Filter by action or by local logs of HEAD, local branches and remote-tracking branches. You can also search by SHA, author or message. A remote-tracking log can only show updates this copy of the repository observed.
 
-**Fix a Mistake** starts from the repository as it is now and plans one of the usual ways out, with the Git commands visible before they run:
+Select a lost commit to inspect its changes, compare it with HEAD or cherry-pick it. **Create Branch…** keeps the original commit and its ancestors without moving HEAD. The estimated expiry date uses the earlier of the two Git retention limits for that log entry, including any branch-specific rules. Git can expire entries and prune unreachable objects at different times. Recover important work before running cleanup.
+
+If the logs have no record of the work, choose **Operation Log → Deep Recovery → Scan**. The scan runs on demand and can be stopped. It searches local Git objects without modifying your files or branches.
+
+- **Commits** lets you preview a commit and create a branch at it.
+- **Stashes** lists likely deleted stashes. **Restore Stash…** puts one back in the stash list. Review it there before applying it.
+- **Files** can find content you staged but never committed. Git may have kept the bytes without the original name. Preview and copy small UTF-8 files or use **Save As…** to export the original bytes.
+
+**Fix a Mistake** links to recovery views for lost commits, deleted branches and stashes, missing uncommitted changes and force-pushed branches. It also walks you through these fixes with the Git commands visible before they run.
 
 - I committed to the wrong branch
 - I forgot a file in the last commit
@@ -141,6 +149,10 @@ If the damage is a file rather than a commit, **Local History** keeps eligible s
 </p>
 
 <p align="center"><sub>For a supported action, Undo shows how the local repository will be restored.</sub></p>
+
+Before a hard reset, rebase, stack rewrite or deletion of a branch with unique commits, you can select **Create a backup branch**. It keeps the original branch tip, including the top of a stack for stack edits. Save uncommitted changes separately. Oxbow recognizes backup branches by their generated names and excludes them from automatic stack updates. When a rebase could move a backup, Oxbow turns off Git’s automatic ref updates for that rebase.
+
+Force pushes from Oxbow check the expected remote commit for each branch, even if a background fetch has run since the preview. Pushing several branches of a stack together requires a server that supports atomic pushes. If any branch is rejected, none of them change.
 
 Undo covers supported local actions, not remote changes or arbitrary custom scripts. Conflict
 resolution cannot be undone as a conflict: snapshots do not preserve unmerged index stages,

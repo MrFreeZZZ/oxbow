@@ -562,15 +562,14 @@
     for (const id of plan.drop) draft.acts[id] = "drop";
     draft.items = draft.items.filter((item) => !(item.kind === "branch" && item.name === merged.head));
     const forced = plan.preview.branches.filter((b) => b.forcePush);
-    const ups = plan.stack.branches.filter((b) => b.upstream && forced.some((f) => f.name === b.name));
-    const remote = ups[0]?.upstream?.remote ?? null;
+    const remote = forced[0]?.forcePush?.remote ?? null;
     const kept: Restack = {
       merged: merged.number,
       base: merged.base,
       branches: plan.stack.branches.filter((b) => b.name !== merged.head).map((b) => b.name),
       drop: plan.drop,
       remote,
-      push: ups.filter((b) => b.upstream!.remote === remote).map((b) => ({ branch: b.name, upstream: b.upstream!.branch })),
+      push: forced.filter((b) => b.forcePush!.remote === remote).map((b) => ({ branch: b.name, upstream: b.forcePush!.branch, lease: b.forcePush!.lease })),
       retarget: plan.retarget.map((p) => p.number),
       failed: null,
     };
@@ -584,6 +583,10 @@
   /** The restack's push and new base, or the ones of them still to go. */
   async function pushAndRetarget(kept: Restack, state: RestackState | null) {
     const left = state ? kept.push.filter((p) => state.unpushed.includes(p.branch)) : kept.push;
+    if (left.some((p) => !p.lease)) {
+      confirm.say("This saved restack has no expected remote commits. Review and push the branches individually before continuing.", "error");
+      return;
+    }
     const push: (Action & { kind: "pushBranches" }) | null = kept.remote && left.length ? { kind: "pushBranches", remote: kept.remote, branches: left } : null;
     const retarget = (state ? stillToRetarget(state, pulls) : kept.retarget).map((number) => ({ number, base: kept.base }));
     const next = await restackPushRequest(

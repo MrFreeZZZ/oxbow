@@ -20,11 +20,29 @@ export class OplogState {
    *  the details panel of History. */
   compare = $state<{ entry: OpEntry; after: boolean } | null>(null);
   /** The popover's tab: Oxbow's own steps, or git's reflog. */
-  tab = $state<"steps" | "reflog">("steps");
+  tab = $state<"steps" | "reflog" | "deep">("steps");
   /** Where HEAD and the local branches have been, from git's reflog, newest first. */
   reflog = $state<ReflogEntry[]>([]);
   /** Every move in the reflog, not only the commits no branch has. */
   allMoves = $state(false);
+  source = $state("");
+  kind = $state("");
+  text = $state("");
+  limit = $state(80);
+  total = $state(0);
+  empty = $state(false);
+
+  filter(source = "", kind = "", text = "", allMoves = false) {
+    this.source = source;
+    this.kind = kind;
+    this.text = text;
+    this.allMoves = allMoves;
+    this.limit = 80;
+    this.reflog = [];
+    this.total = 0;
+    this.empty = false;
+    this.#askedReflog++;
+  }
   /** A commit from the reflog that History doesn't have, shown in its details panel. */
   lost = $state<ReflogEntry | null>(null);
   /** Why the steps couldn't be read the last time, null when they could. `entries` is then the
@@ -35,6 +53,37 @@ export class OplogState {
   /** Being read, for Retry. */
   loading = $state(false);
   loadingReflog = $state(false);
+  recovery = $state.raw<Awaited<ReturnType<typeof windowApi.recoveryScan>> | null>(null);
+  category = $state<"commits" | "stashes" | "files">("commits");
+  scanning = $state("");
+  scanError = $state("");
+  #scan = 0;
+
+  async scan() {
+    if (this.scanning) return;
+    const mine = ++this.#scan;
+    this.scanning = "Reading local logs…";
+    this.scanError = "";
+    this.recovery = null;
+    try {
+      const result = await this.api.recoveryScan((stage) => {
+        if (mine === this.#scan && this.scanning) this.scanning = stage;
+      });
+      if (mine === this.#scan) this.recovery = result;
+    } catch (error) {
+      if (mine === this.#scan) this.scanError = String(error);
+    } finally {
+      if (mine === this.#scan) this.scanning = "";
+    }
+  }
+
+  stopScan() {
+    if (!this.scanning) return;
+    this.#scan++;
+    this.scanning = "";
+    void this.api.stopReads(["deepRecovery"]).catch(() => {});
+  }
+
   #asked = 0;
   #askedReflog = 0;
 
@@ -58,9 +107,13 @@ export class OplogState {
     const mine = ++this.#askedReflog;
     this.loadingReflog = true;
     try {
-      const entries = await this.api.reflogEntries();
+      const { entries, total, empty } = await this.api.reflogEntries({
+        source: this.source, kind: this.kind, text: this.text, allMoves: this.allMoves, limit: this.limit,
+      });
       if (mine === this.#askedReflog) {
         this.reflog = entries;
+        this.total = total;
+        this.empty = empty;
         this.reflogError = null;
       }
     } catch (err) {
@@ -77,7 +130,12 @@ export class OplogState {
 
   forget() {
     this.#asked++;
-    this.#askedReflog++;
+    this.stopScan();
+    this.recovery = null;
+    this.category = "commits";
+    this.scanError = "";
+    this.filter();
+    this.tab = "steps";
     this.entries = [];
     this.reflog = [];
     this.entriesError = null;
@@ -207,7 +265,7 @@ export function clearRequest(count: number): Request {
     icon: "discard",
     button: "Clear Log",
     danger: true,
-    note: "Git deletes the snapshots in its next clean-up.",
+    note: "Git may remove the snapshots during cleanup.",
     done: "Cleared the Operation Log.",
     action: { kind: "clearOperationLog" },
   };
@@ -218,11 +276,6 @@ export function cannotRestore(entry: OpEntry, after: boolean): string | null {
   const trees = after ? entry.after : entry.before;
   if (trees.operation) return "Can’t restore a snapshot taken during a Git operation: its metadata and rerere records are not restored. Use Browse Saved Files to recover file copies.";
   return trees.index ? null : `Can’t ${after ? "restore" : "undo"}: the index had conflict stages ${after ? "right after" : "before"} this step. Use Compare with Now → Browse Saved Files → Save As to recover a file copy; conflict stages and rerere records cannot be restored.`;
-}
-
-/** The reflog's list: lost commits only, a newer lost one standing for those it keeps, or every move. */
-export function reflogRows(entries: ReflogEntry[], all: boolean): ReflogEntry[] {
-  return all ? entries : entries.filter((e) => e.lost && !e.within);
 }
 
 /** What git wrote for the move, without the commit's subject it repeats: "commit (amend)",
@@ -242,7 +295,7 @@ export function moveIcon(entry: ReflogEntry): string {
 export function lostUntil(entry: ReflogEntry): string {
   if (entry.expires === null) return "";
   if (entry.expires * 1000 < Date.now()) return "may go soon";
-  return keptUntil({ expires: entry.expires });
+  return keptUntil({ expires: entry.expires }).replace("until ", "est. ");
 }
 
 /** A History row for a commit History doesn't show, so the commit panel can show it. */

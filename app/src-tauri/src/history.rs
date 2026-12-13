@@ -682,14 +682,64 @@ pub(crate) async fn operation_log(
     .await
 }
 
-/// Lost work: the commits git's reflog of `HEAD` and the local branches points at, newest first.
+#[tauri::command]
+pub(crate) async fn recovery_scan(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    on_progress: tauri::ipc::Channel<String>,
+) -> CommandResult<oxbow_core::recovery::Recovery> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some("deepRecovery".into()));
+    read(&window, at(&repo), "Find lost work", move || {
+        oxbow_core::cli::stoppable(&cancel, || {
+            repo.recovery_scan(|stage| {
+                let _ = on_progress.send(stage.into());
+            })
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn lost_file_text(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    id: String,
+) -> CommandResult<Option<String>> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Preview lost file", move || {
+        repo.lost_file_text(&id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn save_lost_file(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    id: String,
+    to: String,
+) -> CommandResult<()> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Save lost file", move || {
+        repo.save_lost_file(&id, std::path::Path::new(&to))
+    })
+    .await
+}
+
+/// Filter the complete local reflogs before paging.
 #[tauri::command]
 pub(crate) async fn reflog_entries(
     window: RepoRequest,
     session: State<'_, Session>,
-) -> CommandResult<Vec<oxbow_core::ReflogEntry>> {
+    query: oxbow_core::reflog::ReflogQuery,
+) -> CommandResult<oxbow_core::reflog::ReflogPage> {
     let repo = current(&session, &window)?;
-    read(&window, at(&repo), "Read the reflog", move || repo.reflog_entries()).await
+    let cancel = session.lane(&window, Some("reflog".into()));
+    read(&window, at(&repo), "Read the reflog", move || {
+        oxbow_core::cli::stoppable(&cancel, || repo.reflog_page(&query))
+    })
+    .await
 }
 
 /// What Fix a Mistake plans from: the state to check again before a fix runs, the changed files

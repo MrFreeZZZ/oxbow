@@ -1140,7 +1140,7 @@ fn force_push_with_lease_refuses_when_the_remote_moved_again() {
     };
     assert_eq!(
         repo.plan(&force).unwrap().commands[0].display(),
-        format!("git push --force-with-lease=main:{tip} origin refs/heads/main:refs/heads/main")
+        format!("git push --force-with-lease=refs/heads/main:{tip} origin refs/heads/main:refs/heads/main")
     );
     let error = repo.perform(&force).unwrap_err();
     assert_eq!(repo.explain_failure(&force, &error).kind, FailureKind::StaleLease);
@@ -1331,6 +1331,29 @@ fn pull_fetches_every_branch_first_when_asked() {
             .lines()
             .any(|b| b.trim() == "origin/feature/csv")
     );
+}
+
+#[test]
+fn pull_rebase_keeps_a_backup_with_a_valueless_update_refs_setting() {
+    let mut team = Team::new();
+    let mine = team.me.commit("b.txt", "mine\n", "Mine");
+    team.me.git(&["branch", "backup/main-before-rebase"]);
+    let path = team.me.path().join(".git/config");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{config}\n[rebase]\n\tupdateRefs\n")).unwrap();
+    team.kirill.commit("c.txt", "new\n", "Upstream");
+    team.kirill.git(&["push", "-q", "origin", "main"]);
+    let repo = Repo::open(team.me.path()).unwrap();
+    repo.perform(&Action::Pull {
+        remote: "origin".into(),
+        branch: "main".into(),
+        fetch_first: false,
+        submodules: false,
+        mode: Some(PullMode::Rebase),
+    })
+    .unwrap();
+    assert_ne!(team.me.git(&["rev-parse", "HEAD"]), mine);
+    assert_eq!(team.me.git(&["rev-parse", "backup/main-before-rebase"]), mine);
 }
 
 #[test]

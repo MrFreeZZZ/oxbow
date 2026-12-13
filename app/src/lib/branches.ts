@@ -1,3 +1,4 @@
+import { offerBackup } from "./backup.ts";
 import type { RepoScope } from "./repoScope";
 // Confirmations for checking out, creating, renaming and deleting branches.
 
@@ -112,7 +113,7 @@ function leftBehind(lost: HistoryRow[]): Part[] {
   return [
     ` The ${plural(lost.length, "commit")} you made without a branch, `,
     ...listCommits(lost.map((r) => ({ id: r.id, summary: r.summary, authorName: r.authorName, time: r.time }))),
-    `, stay on no branch: History stops showing ${them}, and git deletes ${them} after about two weeks. To keep ${them}, create a branch first.`,
+    `, stay on no branch: History stops showing ${them}. Git may eventually remove ${them} during cleanup. To keep ${them}, create a branch first.`,
   ];
 }
 
@@ -519,7 +520,7 @@ export function deleteRequest(scope: RepoScope, ctx: BranchContext, ref: RefInfo
   }
   if (both) body.push(` It is also deleted on ${up!.remote}, for everyone.`);
   const action: Action = { kind: "deleteBranch", name, force, upstream: both ? up : null };
-  return {
+  return offerBackup({
     title: `Delete ${name}?`,
     body,
     icon: "drop",
@@ -540,7 +541,7 @@ export function deleteRequest(scope: RepoScope, ctx: BranchContext, ref: RefInfo
     done: `Deleted ${name}${both ? ` here and on ${up!.remote}` : ""}.`,
     recover: (failure) => notMerged(failure, ctx, action) ?? (up ? remoteTrouble(scope, failure, action, "Deleting on", up.remote, `Deleted ${name}.`) : null),
     action,
-  };
+  }, ctx.history);
 }
 
 /** `git branch -d` refused although no commit would be lost: offer -D. */

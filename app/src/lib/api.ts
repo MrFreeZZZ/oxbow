@@ -374,10 +374,10 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
     }
   },
   splitFiles: (commit: string) => invoke<FileDiff[]>("split_files", { commit }),
-  planAction: (action: Action) => invoke<Plan>("plan_action", { action }),
+  planAction: ({ backup, ...action }: Action) => invoke<Plan>("plan_action", { action, backup }),
   /** Rejects with a `Failure`. */
   /** `withoutUndo`: run even when the state before can't be saved for Undo, once that was chosen. */
-  performAction: (action: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo }),
+  performAction: ({ backup, ...action }: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo, backup }),
   stopAction: () => invoke<void>("stop_action"),
   getSetting: <T>(key: string) => invoke<T | null>("get_setting", { key }),
   allSettings: () => invoke<AllSettings>("all_settings"),
@@ -468,8 +468,15 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   operationLog: () => invoke<OpEntry[]>("operation_log"),
   series: (old: string, next: string, rewritten: string[]) => invoke<Series>("series", { old, new: next, rewritten }),
   lastRewrite: (branch: string) => invoke<Rewrite | null>("last_rewrite", { branch }),
-  /** Newest first, each commit once. */
-  reflogEntries: () => invoke<ReflogEntry[]>("reflog_entries"),
+  recoveryScan: (progress: (stage: string) => void) => {
+    const onProgress = new Channel<string>();
+    onProgress.onmessage = progress;
+    return invoke<{ commits: ReflogEntry[]; stashes: ReflogEntry[]; files: {id: string; size: number}[] }>("recovery_scan", { onProgress });
+  },
+  lostFileText: (id: string) => invoke<string | null>("lost_file_text", { id }),
+  saveLostFile: (id: string, to: string) => invoke<void>("save_lost_file", { id, to }),
+  reflogEntries: (query: { source: string; kind: string; text: string; allMoves: boolean; limit: number }) =>
+    invoke<{ entries: ReflogEntry[]; total: number; empty: boolean }>("reflog_entries", { query }),
   /** What Fix a Mistake plans from. */
   fixState: () => invoke<FixState>("fix_state"),
   compareSnapshot: (id: string, after: boolean) => invoke<SnapshotComparison>("compare_snapshot", { id, after }),

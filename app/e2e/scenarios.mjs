@@ -1208,6 +1208,30 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "reflog removes a rescued commit from Lost without reopening the screen",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/reflog-rescue`, 2);
+      const lost = git(dir, "rev-parse", "HEAD");
+      git(dir, "reset", "--hard", "HEAD~1");
+      const head = git(dir, "rev-parse", "HEAD");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log")).click();
+        await page.click("Git Reflog");
+        await page.click("Create a branch for Commit 2");
+        const field = await page.until(() => page.all('[placeholder="csv-export"]')[0], "new branch name");
+        field.value = "restored";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.answer("Create Branch");
+        await page.until(() => page.words(document.body).includes("No lost commits found") &&
+          !page.button("Create a branch for Commit 2"), "the refreshed list of lost commits");
+      });
+      assert.equal(git(dir, "for-each-ref", "--format=%(objectname)", "--points-at", lost, "refs/heads"), lost);
+      assert.equal(git(dir, "branch", "--show-current"), "main");
+      assert.equal(git(dir, "rev-parse", "HEAD"), head);
+    },
+  },
+  {
     name: "reflog keeps files available with current branch only",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/reflog-files`, 3);
