@@ -36,27 +36,204 @@ const compiled = compileModule(js, { filename: "changesReads.svelte.js", generat
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
 function setup() {
-  const reads: ReturnType<typeof deferred>[] = [], counts: ReturnType<typeof deferred>[] = [], files: ReturnType<typeof deferred>[] = [];
+  const reads: ReturnType<typeof deferred>[] = [], files: ReturnType<typeof deferred>[] = [];
+  const counts: (ReturnType<typeof deferred> & { snapshot: number; lane: string })[] = [];
+  const stops: (ReturnType<typeof deferred> & { lanes: string[] })[] = [];
   const pages: { paths: string[]; from: number; side: string; reading: number | null; lane?: string; reply: ReturnType<typeof deferred> }[] = [];
   let listed = 0;
   const api = {
     changelists: () => { const d = deferred(); reads.push(d); return d.promise; },
     workingTree: () => { const d = deferred(); files.push(d); return d.promise; },
-    workingCounts: () => { const d = deferred(); counts.push(d); return d.promise; },
+    workingCounts: (snapshot: number, lane: string) => {
+      const d = deferred();
+      counts.push({ ...d, snapshot, lane });
+      return d.promise;
+    },
     workingDiffPage: (paths: string[], side: string, _whole: boolean, reading: number | null, from: number, _budget: number, lane?: string) => {
       const reply = deferred();
       pages.push({ paths, from, side, reading, lane, reply });
       return reply.promise;
     },
-    stopReads: async () => {},
+    stopReads: (lanes: string[]) => {
+      const d = deferred();
+      stops.push({ ...d, lanes });
+      return d.promise;
+    },
   };
   const { ChangesReads, pagingView } = Function("$", "api", "sameShown", "stopped", "untrack",
     `${compiled}; return { ChangesReads, pagingView };`)(
     runtime, api, sameShown, (err: unknown) => err === "stopped", runtime.untrack);
-  const state = new ChangesReads(api, () => listed++, () => {});
+  const panel = () => new ChangesReads(api, () => listed++, () => {});
+  const state = panel();
   const section = (name: string) => state.section(name);
-  return { state, section, pagingView, reads, counts, files, pages, get listed() { return listed; } };
+  return { state, panel, section, pagingView, reads, counts, stops, files, pages, get listed() { return listed; } };
 }
+
+const totals = (additions: number, deletions: number) => ({
+  ...tree("part.txt"), unstaged: [{ path: "part.txt", additions, deletions }],
+});
+
+test("new index write supersedes only old counts", async () => {
+  const { state, section, reads, counts, stops, pages } = setup();
+  const load = state.load(tree("part.txt", false), 1);
+  reads[0].resolve(null);
+  await load;
+  const diff = section("unstaged");
+  diff.show({ kind: "file", side: "unstaged", path: "part.txt" }, false, "", {}, () => "");
+  state.suspendCounts();
+  assert.deepEqual(stops.map(s => s.lanes), [["changes-counts"]]);
+  counts[0].resolve(totals(10, 4));
+  pages[0].reply.resolve({ diffs: [], files: 0, next: null });
+  await turn();
+  assert.equal(diff.diffReady, true);
+  assert.equal(state.tree.counted, false);
+
+  const fresh = state.load(tree("part.txt", false), 2, true);
+  reads[1].resolve(null);
+  await fresh;
+  stops[0].resolve(null);
+  state.resumeCounts();
+  await turn();
+  assert.equal(counts.length, 1, "the fresh diff has not settled");
+  state.count();
+  state.count();
+  assert.deepEqual(counts.map(c => [c.snapshot, c.lane]), [[1, "changes-counts"], [2, "changes-counts"]]);
+  counts[1].resolve(totals(3, 1));
+  await turn();
+  assert.deepEqual(state.tree, totals(3, 1));
+});
+
+test("cancelled write resumes counts for the same snapshot", async () => {
+  const { state, reads, counts, stops } = setup();
+  const first = state.load(tree("part.txt", false), 1);
+  reads[0].resolve(null);
+  await first;
+  state.suspendCounts();
+  state.resumeCounts();
+  state.count();
+  await turn();
+  assert.equal(counts.length, 1, "wait for Stop before reusing its lane");
+  stops[0].resolve(null);
+  await turn();
+  assert.deepEqual(counts.map(c => c.snapshot), [1, 1]);
+  counts[1].resolve(totals(7, 2));
+  await turn();
+  const final = state.tree;
+  assert.deepEqual(final, totals(7, 2));
+  counts[0].resolve(totals(90, 40));
+  await turn();
+  state.count();
+  assert.equal(state.tree, final);
+  assert.equal(counts.length, 2);
+});
+
+for (const failure of [null, "stopped", "count failed"]) {
+  test(`an explicit count retries the same snapshot after ${failure}`, async () => {
+    const { state, reads, counts } = setup();
+    const first = state.load(tree("part.txt", false), 1);
+    reads[0].resolve(null);
+    await first;
+    if (failure === null) counts[0].resolve(null);
+    else counts[0].reject(failure);
+    await turn();
+    assert.equal(state.tree.counted, false);
+    assert.equal(counts.length, 1);
+    state.count();
+    state.count();
+    assert.deepEqual(counts.map(c => c.snapshot), [1, 1]);
+    counts[1].resolve(totals(2, 4));
+    await turn();
+    assert.deepEqual(state.tree, totals(2, 4));
+    state.count();
+    assert.equal(counts.length, 2);
+  });
+}
+
+test("a transient tab switch can request one repaint retry per load", async () => {
+  const { state, reads, counts } = setup();
+  const load = state.load(tree("part.txt", false), 1);
+  reads[0].resolve(null);
+  await load;
+  const stop = runtime.effect_root(() => {
+    runtime.render_effect(() => {
+      if (state.countRetry) runtime.untrack(() => state.count());
+    });
+  });
+  try {
+    counts[0].resolve(null);
+    await turn();
+    runtime.flush();
+    assert.equal(counts.length, 2);
+    counts[1].resolve(null);
+    await turn();
+    runtime.flush();
+    assert.equal(counts.length, 2);
+  } finally { stop(); }
+});
+
+test("late counts cannot replace the final snapshot", async () => {
+  const { state, reads, counts, stops } = setup();
+  for (const snapshot of [1, 2, 3]) {
+    const loading = state.load(tree("part.txt", false), snapshot);
+    reads[snapshot - 1].resolve(null);
+    await loading;
+    if (snapshot === 1) state.suspendCounts();
+  }
+  assert.equal(counts.length, 1);
+  state.resumeCounts();
+  stops[0].reject("stopped");
+  await turn();
+  assert.deepEqual(counts.map(c => c.snapshot), [1, 3]);
+  counts[1].resolve(totals(1, 9));
+  await turn();
+  const final = state.tree;
+  assert.deepEqual(final, totals(1, 9));
+  counts[0].resolve(totals(8, 8));
+  await turn();
+  assert.equal(state.tree, final);
+});
+
+test("a hidden tab stays paused when a write ends and drops a queued retry on close", async () => {
+  const { state, reads, counts, stops } = setup();
+  const load = state.load(tree("part.txt", false), 1);
+  reads[0].resolve(null);
+  await load;
+  state.suspendCounts();
+  state.suspendCounts();
+  state.resumeCounts();
+  counts[0].reject("stopped");
+  state.count();
+  await turn();
+  assert.equal(stops.length, 1);
+  assert.equal(counts.length, 1);
+  state.resumeCounts();
+  state.stop();
+  stops[0].resolve(null);
+  await turn();
+  assert.equal(counts.length, 1);
+  assert.equal(state.tree.counted, false);
+});
+
+test("reopening the panel waits for the old count lane to stop", async () => {
+  const { state, panel, reads, counts, stops } = setup();
+  const first = state.load(tree("part.txt", false), 1);
+  reads[0].resolve(null);
+  await first;
+  state.stop();
+  const reopened = panel();
+  const next = reopened.load(tree("part.txt", false), 1);
+  reads[1].resolve(null);
+  await next;
+  assert.equal(counts.length, 1);
+  stops.forEach(stop => stop.resolve(null));
+  await turn();
+  assert.equal(counts.length, 2);
+  counts[0].resolve(totals(3, 3));
+  counts[1].resolve(totals(4, 1));
+  await turn();
+  assert.equal(state.tree.counted, false);
+  assert.deepEqual(reopened.tree, totals(4, 1));
+});
 
 test("Changes rejects old hunk coordinates and counts only after the new diff", async () => {
   const { state, reads, counts, pages } = setup();

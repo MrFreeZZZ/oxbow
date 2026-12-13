@@ -498,7 +498,14 @@
   });
 
   $effect(() => {
+    if (scope.isActive()) return;
+    reads.suspendCounts();
+    return () => reads.resumeCounts();
+  });
+
+  $effect(() => {
     const history = backgroundHistory;
+    void reads.countRetry;
     if (reads.snapshot === null || reads.snapshot !== snapshot || confirm.indexUpdate === "running") return;
     if ((mainDiff && shown && !reads.diffSettled) || (allDiffs && visibleSections.some(({ read }) => !read.diffSettled))) return;
     let nextFrame = 0;
@@ -888,6 +895,7 @@
     const review = reviewChoice;
     if (editsIndex) {
       confirm.indexUpdate = "running";
+      reads.suspendCounts();
       indexFeedback = { action, group, read, updatingFrom: null };
     }
     let done: boolean;
@@ -914,7 +922,10 @@
         }
       }
     } finally {
-      if (editsIndex && confirm.indexUpdate === "running") confirm.indexUpdate = null;
+      if (editsIndex) {
+        if (confirm.indexUpdate === "running") confirm.indexUpdate = null;
+        reads.resumeCounts();
+      }
     }
     if (!done) return false;
     if (!editsIndex) void onChanged();

@@ -191,8 +191,8 @@ impl Repo {
         let unstaged = self.numstat(Side::Unstaged, &[])?;
         apply_stats(tree.staged.iter_mut(), &staged);
         apply_stats(tree.unstaged.iter_mut(), &unstaged);
-        self.count_new_files(tree.unstaged.iter_mut(), true);
-        self.mark_lfs_and_sizes(tree.staged.iter_mut().chain(tree.unstaged.iter_mut()));
+        self.count_new_files(tree.unstaged.iter_mut(), true)?;
+        self.mark_lfs_and_sizes(tree.staged.iter_mut().chain(tree.unstaged.iter_mut()))?;
         tree.counted = true;
         Ok(())
     }
@@ -210,24 +210,22 @@ impl Repo {
             apply_stats(files.iter_mut(), &stats);
         }
         if side == Side::Unstaged {
-            self.count_new_files(files.iter_mut(), false);
+            self.count_new_files(files.iter_mut(), false)?;
         }
-        self.mark_lfs_and_sizes(files.iter_mut());
-        Ok(())
+        self.mark_lfs_and_sizes(files.iter_mut())
     }
 
     /// Count the lines of the new files among `files`, reading each file unless it kept the size
     /// and time of change it was counted with. `all`: these are every new file, so the counts of
     /// files no longer there are let go.
-    fn count_new_files<'a>(&self, files: impl Iterator<Item = &'a mut FileChange>, all: bool) {
-        let known = if all {
-            std::mem::take(&mut *self.untracked.0.lock().expect("counts lock"))
-        } else {
-            self.untracked.0.lock().expect("counts lock").clone()
-        };
+    fn count_new_files<'a>(&self, files: impl Iterator<Item = &'a mut FileChange>, all: bool) -> Result<()> {
+        crate::cli::check_stop()?;
+        // A stopped walk must leave the previous reading's byte-budget progress intact.
+        let known = self.untracked.0.lock().expect("counts lock").clone();
         let mut kept = HashMap::new();
         let mut budget = MAX_FRESH_BYTES;
         for file in files.filter(|f| f.status == FileStatus::Untracked) {
+            crate::cli::check_stop()?;
             let path = self.workdir().join(&file.path);
             // A symlink counts as one, as for git: what it points at may never end (/dev/zero).
             let Some(meta) = std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file()) else {
@@ -275,16 +273,18 @@ impl Repo {
             }
         }
         let mut counts = self.untracked.0.lock().expect("counts lock");
+        crate::cli::check_stop()?;
         if all {
             *counts = kept;
         } else {
             counts.extend(kept);
         }
+        Ok(())
     }
 
     /// Mark files `.gitattributes` sends to LFS, and give binary, LFS and big files their size in
     /// the working copy, for the badge in the file list and the note on a file too big for git.
-    fn mark_lfs_and_sizes<'a>(&self, files: impl Iterator<Item = &'a mut FileChange>) {
+    fn mark_lfs_and_sizes<'a>(&self, files: impl Iterator<Item = &'a mut FileChange>) -> Result<()> {
         let mut files: Vec<&mut FileChange> = files.filter(|f| f.status != FileStatus::Conflicted).collect();
         let paths: Vec<&str> = files
             .iter()
@@ -293,6 +293,7 @@ impl Repo {
             .collect();
         let lfs = self.lfs_paths(&paths);
         for file in files.iter_mut() {
+            crate::cli::check_stop()?;
             if file.status == FileStatus::Deleted {
                 continue;
             }
@@ -307,6 +308,7 @@ impl Repo {
                 file.new_size = Some(size);
             }
         }
+        Ok(())
     }
 
     /// The messages of your latest commits on `HEAD`, newest first and each once, for ↑ in the
@@ -1238,6 +1240,52 @@ fn untracked_patch(path: &str, data: &[u8], executable: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_counts_skip_remaining_file_reads() {
+        let dir = crate::cli::private_temp_folder("oxbow-stop-counts-").unwrap();
+        crate::cli::run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        std::fs::write(dir.path().join("first"), "one\n").unwrap();
+        std::fs::write(dir.path().join("next"), "two\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(dir.path().join("first"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+            .unwrap();
+        repo.working_tree().unwrap();
+        let mut files = parse_status("? first\0? next\0").unstaged;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        crate::cli::stoppable(&stop, || {
+            let iter = files.iter_mut().inspect(|file| {
+                if file.path == "next" {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            });
+            assert!(matches!(repo.count_new_files(iter, true), Err(Error::Cancelled)));
+            assert!(repo.untracked.0.lock().unwrap().contains_key("first"));
+            assert_eq!(files[0].additions, 1);
+            assert_eq!(files[1].additions, 0);
+            files[1].binary = true;
+            assert!(matches!(
+                repo.mark_lfs_and_sizes(files.iter_mut()),
+                Err(Error::Cancelled)
+            ));
+            assert_eq!(files[1].new_size, None);
+
+            // A newer reading finishes just as the old one runs out of files.
+            stop.store(false, Ordering::Relaxed);
+            let finish = std::iter::from_fn(|| {
+                stop.store(true, Ordering::Relaxed);
+                repo.untracked.0.lock().unwrap().get_mut("first").unwrap().additions = 7;
+                None
+            });
+            let result = repo.count_new_files(files.iter_mut().chain(finish), true);
+            assert_eq!(repo.untracked.0.lock().unwrap()["first"].additions, 7);
+            assert!(matches!(result, Err(Error::Cancelled)));
+        });
+    }
 
     #[test]
     fn new_files_count_lines_as_git_does() {

@@ -215,26 +215,34 @@ pub(crate) async fn working_counts(
     lane: Option<String>,
 ) -> CommandResult<Option<Arc<WorkingTree>>> {
     let repo = current(&session, &window)?;
-    let kept = |slot: &mut crate::session::Slot| slot.working_snapshot(snapshot);
-    let Some(tree) = session.slot(&window, kept).flatten() else {
+    let Some(address) = window.address.as_ref() else {
+        return Ok(None);
+    };
+    let request = session.with_active_slot(address, |slot| {
+        let tree = slot.count_snapshot(snapshot)?;
+        let cancel = match lane {
+            Some(lane) => slot.lane(lane),
+            None => slot.close_cancel.clone(),
+        };
+        Some((tree, cancel))
+    });
+    let Some((tree, cancel)) = request.flatten() else {
         return Ok(None);
     };
     if tree.counted {
         return Ok(Some(tree));
     }
-    let cancel = session.lane(&window, lane);
+    let stop = cancel.clone();
     let counted = read(&window, at(&repo), "Count the changed lines", move || {
         let mut tree = (*tree).clone();
-        oxbow_core::cli::stoppable(&cancel, || repo.count_lines(&mut tree))?;
+        oxbow_core::cli::stoppable(&stop, || repo.count_lines(&mut tree))?;
         Ok(tree)
     })
     .await?;
     // Kept for the diffs of the same reading, and for the next reload while nothing changes.
     let counted = Arc::new(counted);
-    session
-        .slot(&window, |slot| slot.keep_working_counts(snapshot, &counted))
-        .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
-    Ok(Some(counted))
+    let kept = session.with_active_slot(address, |slot| slot.keep_working_counts(snapshot, &cancel, &counted));
+    Ok((kept == Some(true)).then_some(counted))
 }
 
 #[tauri::command]

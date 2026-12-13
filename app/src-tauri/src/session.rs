@@ -446,7 +446,26 @@ impl Slot {
             .map(|kept| kept.changes.clone())
     }
 
-    pub(crate) fn keep_working_counts(&mut self, snapshot: u64, counted: &Arc<WorkingTree>) {
+    /// Diffs may still address the old History list while the index is ahead.
+    /// Only the latest list can be counted against the live index.
+    pub(crate) fn count_snapshot(&self, snapshot: u64) -> Option<Arc<WorkingTree>> {
+        self.changes
+            .iter()
+            .chain(&self.index_changes)
+            .max_by_key(|kept| kept.snapshot)
+            .filter(|kept| kept.snapshot == snapshot)
+            .map(|kept| kept.changes.clone())
+    }
+
+    pub(crate) fn keep_working_counts(
+        &mut self,
+        snapshot: u64,
+        cancel: &AtomicBool,
+        counted: &Arc<WorkingTree>,
+    ) -> bool {
+        if cancel.load(Ordering::Relaxed) || self.count_snapshot(snapshot).is_none() {
+            return false;
+        }
         if let Some(index) = self.index_changes.as_mut().filter(|index| index.snapshot == snapshot) {
             index.changes = counted.clone();
         }
@@ -454,6 +473,7 @@ impl Slot {
             kept.changes = counted.clone();
             self.history.keep_counts(counted, &kept.stamp, kept.head.as_deref());
         }
+        true
     }
 
     /// Stop every read running for this window: its repository changed, or it closed.
@@ -973,6 +993,15 @@ impl Session {
             .slots
             .get_mut(&address.id)
             .map(f)
+    }
+
+    /// Background counts belong only to the visible tab. Check and publish under the same lock.
+    pub(crate) fn with_active_slot<T>(&self, address: &Address, f: impl FnOnce(&mut Slot) -> T) -> Option<T> {
+        let mut repositories = self.repositories.lock().expect("session lock");
+        if repositories.active(&address.window).as_ref() != Some(address) {
+            return None;
+        }
+        repositories.slots.get_mut(&address.id).map(f)
     }
 
     pub(crate) fn live(&self, address: &Address) -> bool {
@@ -1760,7 +1789,7 @@ mod tests {
         let mut counted = (**first.changes.as_ref().unwrap()).clone();
         repo.count_lines(&mut counted).unwrap();
         let counted = Arc::new(counted);
-        slot.keep_working_counts(first.snapshot, &counted);
+        assert!(slot.keep_working_counts(first.snapshot, &AtomicBool::new(false), &counted));
         let unchanged = read(&mut slot, true, Some(1), Some(1));
         repo.run(&oxbow_core::cli::GitCommand::new([
             "update-ref",
@@ -1827,6 +1856,62 @@ mod tests {
     }
 
     #[test]
+    fn late_counts_cannot_change_history_after_a_newer_index_snapshot() {
+        let repo = repo("late-counts");
+        std::fs::write(repo.workdir().join("a.txt"), "edited\nmore\n").unwrap();
+        let mut slot = Slot::default();
+        slot.open(repo.clone());
+        read_history(&mut slot, |_| {});
+        let old = slot.changes.as_ref().unwrap().clone();
+        let mut counted = (*old.changes).clone();
+        repo.count_lines(&mut counted).unwrap();
+        let counted = Arc::new(counted);
+        repo.run(&oxbow_core::cli::GitCommand::new(["add", "--", "a.txt"]))
+            .unwrap();
+        let snapshot = old.snapshot + 1;
+        assert!(slot.keep_index_changes(repo.working_changes(snapshot, None).unwrap()));
+        assert!(!slot.keep_working_counts(old.snapshot, &AtomicBool::new(false), &counted));
+        assert!(Arc::ptr_eq(&slot.working_snapshot(old.snapshot).unwrap(), &old.changes));
+        assert!(!slot.working_snapshot(snapshot).unwrap().counted);
+    }
+
+    #[test]
+    fn only_the_active_tabs_latest_count_can_publish() {
+        let session = Session::default();
+        let repo_a = repo("counts-a");
+        let repo_b = repo("counts-b");
+        let a = open(&session, "main", &repo_a, false);
+        let b = open(&session, "main", &repo_b, false);
+        session.activate(&a, None).unwrap();
+        std::fs::write(repo_a.workdir().join("a.txt"), "new\nmore\n").unwrap();
+        let index = repo_a.working_changes(1, None).unwrap();
+        let mut counted = (*index.changes).clone();
+        repo_a.count_lines(&mut counted).unwrap();
+        let counted = Arc::new(counted);
+        let lane = |slot: &mut Slot| slot.lane("changes-counts".into());
+        let other = session.with_slot(&b, lane).unwrap();
+        let (old, diff) = session
+            .with_slot(&a, |slot| {
+                assert!(slot.keep_index_changes(index));
+                (lane(slot), slot.lane("changes-unstaged".into()))
+            })
+            .unwrap();
+        let latest = session.with_slot(&a, lane).unwrap();
+        let publish =
+            |cancel: &AtomicBool| session.with_active_slot(&a, |slot| slot.keep_working_counts(1, cancel, &counted));
+        assert_eq!(publish(&old), Some(false));
+        session.activate(&b, None).unwrap();
+        assert_eq!(publish(&latest), None);
+        session.activate(&a, None).unwrap();
+        let fresh = session.with_slot(&a, lane).unwrap();
+        assert_eq!(publish(&latest), Some(false));
+        assert_eq!(publish(&fresh), Some(true));
+        let tree = session.with_slot(&a, |slot| slot.count_snapshot(1)).flatten().unwrap();
+        assert_eq!((tree.unstaged[0].additions, tree.unstaged[0].deletions), (2, 1));
+        assert!(!diff.load(Ordering::Relaxed) && !other.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn adopting_counted_index_files_warms_the_history_cache() {
         let repo = repo("counted-index");
         std::fs::write(repo.workdir().join("a.txt"), "edited\n").unwrap();
@@ -1845,7 +1930,7 @@ mod tests {
         repo.count_lines(&mut counted).unwrap();
         let counted = Arc::new(counted);
         assert!(slot.keep_index_changes(index));
-        slot.keep_working_counts(1, &counted);
+        assert!(slot.keep_working_counts(1, &AtomicBool::new(false), &counted));
         // A caller which has not adopted this snapshot must confirm it for itself.
         for known in [None, Some(0)] {
             let mut cache = slot.history_cache(known);
