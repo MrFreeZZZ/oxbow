@@ -14,7 +14,7 @@
     pending?: boolean;
     findStep: (by: 1 | -1) => void | Promise<void>;
   };
-  let { model = nav }: { model?: FindModel } = $props();
+  let { model = nav, label = "Find in file" }: { model?: FindModel; label?: string } = $props();
 
   let input = $state<HTMLInputElement>();
   const active = $derived(!!model.find.text);
@@ -47,11 +47,11 @@
     value={model.find.text}
     oninput={(e) => (model.find = { ...model.find, text: e.currentTarget.value })}
     onkeydown={onKey}
-    placeholder="Find in file"
+    placeholder={label}
     spellcheck="false"
     autocomplete="off"
-    aria-label="Find in file"
-    title={withKeys("Find in File", combo("find"))}
+    aria-label={label}
+    title={withKeys(label, combo("find"))}
   />
   <button
     class="case"
@@ -63,7 +63,7 @@
   >
   {#if active}
     <span class="place" class:pending={model.pending} aria-live="polite" aria-busy={model.pending}>
-      {model.found.count ? `${model.found.at + 1} of ${model.found.count}` : "None"}
+      {model.found.count && model.found.at < 0 ? `– of ${model.found.count}` : model.found.count ? `${model.found.at + 1} of ${model.found.count}` : "None"}
     </span>
     <button class="arrow" onclick={() => model.findStep(-1)} disabled={!model.found.count} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
       <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 9.5 8 6l3.5 3.5" /></svg>

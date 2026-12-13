@@ -94,6 +94,10 @@ export const defaults = {
   "oxbow.console.fontSize": 12,
   /** Line height of commands, as a multiple of the font size. */
   "oxbow.console.lineHeight": 1.6,
+  "oxbow.console.layout": {
+    timestamps: true, duration: true, days: true, repeated: true, compact: false,
+    numbers: true, wrap: true, helpers: true, width: 350, height: 136,
+  },
   "oxbow.git.englishOutput": true,
   "oxbow.git.path": "",
   "oxbow.git.runHooks": true,
@@ -200,6 +204,14 @@ export function problemOf(key: string, value: unknown): string | null {
   if (!expected) return `Oxbow has no setting “${key}”`;
   const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
   if (actual !== expected) return `Expected ${named(expected)}, not ${named(actual)}`;
+  if (key === "oxbow.console.layout") {
+    const layout = defaults[key];
+    for (const [name, field] of Object.entries(value as object)) {
+      if (!Object.hasOwn(layout, name)) return `Unknown Console layout option “${name}”`;
+      if (typeof field !== typeof layout[name as keyof typeof layout]) return `Invalid Console layout option “${name}”`;
+      if (typeof field === "number" && (!Number.isFinite(field) || field <= 0)) return "Expected a positive panel size";
+    }
+  }
   if (key === "oxbow.commands") return commandsProblem(value as unknown[]);
   if (key === "oxbow.secrets.patterns") return patternsProblem(value as unknown[]);
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);

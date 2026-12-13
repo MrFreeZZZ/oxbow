@@ -7,24 +7,21 @@
   import { listen } from "@tauri-apps/api/event";
   import { tick } from "svelte";
   import { api } from "./api";
-  import CommandWords from "./CommandWords.svelte";
-  import ConsoleOutput from "./ConsoleOutput.svelte";
+  import ConsoleLog from "./ConsoleLog.svelte";
+  import ConsoleDetails from "./ConsoleDetails.svelte";
+  import FindField from "./FindField.svelte";
+  import { defaults, prefs } from "./prefs.svelte";
+  import { resizeSplitter } from "./resizeSplitter";
+  import { copyStillValid, findEntries, findPattern, highlights, hitAt, markdown, selectAllEntries, type Layout, type Shown } from "./consoleView";
   import {
     CONSOLE_KEEP,
     afterClear,
-    clock,
     consoleClearPlan,
     consoleClearTargets,
-    consoleDays,
     consoleEntryFor,
     consoleEntryKey as keyOf,
     consoleRepoAt,
-    duration,
     entryText,
-    exitOf,
-    failed,
-    helperCommands,
-    outputOpen,
     ownCommands,
     picked,
     retainedFolds,
@@ -34,8 +31,6 @@
     upsert,
     type ConsoleEntry,
     type ConsoleFilter,
-    type ConsoleLine,
-    type ConsoleRan,
     type ConsoleReference,
     type ConsoleRepos,
   } from "./console";
@@ -43,15 +38,12 @@
   import { pressed } from "./shortcuts";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
 
-  /** An entry with the repository it is of, for All Repositories, and the log it is in. */
-  type Shown = ConsoleEntry & { repo: string | null; log: string | null };
   /** What the core sends of each entry as it is filled and once it is done. */
   type Followed = { repo: string | null; log: string | null; entry: ConsoleEntry };
   /** This Repository follows the window used last; a picked one stays. */
   type Source = { kind: "current" } | { kind: "repo"; path: string | null; log?: string } | { kind: "all" };
 
   const CLOCK = "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11M8 5v3l2 1.5";
-  const CHECK = "M3.5 8.5 6.5 11.5 12.5 4.5";
   const TRASH = "M2.5 4.5h11M6 4.5V3a.8.8 0 0 1 .8-.8h2.4A.8.8 0 0 1 10 3v1.5M4 4.5l.7 8.6a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8.6";
   const INFO = "M8 1.8a6.2 6.2 0 1 0 0 12.4a6.2 6.2 0 1 0 0-12.4M8 7.2v4M8 4.8v.1";
 
@@ -59,23 +51,14 @@
   let source = $state<Source>({ kind: "current" });
   let entries = $state.raw<Shown[]>([]);
   let loaded = $state(false);
-  // What the user did comes first; All and Background are a click away.
-  let filter = $state<ConsoleFilter>("mine");
-  let query = $state("");
+  let filter = $state<ConsoleFilter>("all");
   /** Outputs and folds opened or closed by a click, against how they start. */
-  let flipped = $state(new Set<string>());
+  let flipped = $state.raw(new Set<string>());
   /** Scrolled to the bottom: new entries keep it there. */
   let following = $state(true);
-  let picker = $state<{ x: number; y: number } | null>(null);
   let clearing = $state<(ReturnType<typeof consoleClearPlan> & { problem?: string }) | null>(null);
   let clearInProgress = $state(false);
   let clearPrompt = 0;
-  /** The picked entries, by {@link keyOf}, and the one a Shift-click picks from. */
-  let selected = $state(new Set<string>());
-  let anchor: string | null = null;
-  let rowMenu = $state<{ x: number; y: number; text: string } | null>(null);
-  let log = $state<HTMLDivElement>();
-  let search = $state<HTMLInputElement>();
   let missingTarget = $state<ConsoleReference | null>(null);
   let pendingReveal: ConsoleReference | null = null;
 
@@ -84,18 +67,259 @@
   const path = $derived(source.kind === "current" ? (repos?.current ?? null) : source.kind === "repo" ? (pinned ? pinned.path : source.path) : undefined);
   const nameOf = (p: string | null) => consoleRepoAt(repos, p)?.name ?? (p ? (p.split(/[\\/]/).filter(Boolean).pop() ?? p) : "Outside Repositories");
   const sourceName = $derived(path === undefined ? "All Repositories" : nameOf(path));
-  const pickerLabel = $derived(source.kind === "current" ? "This Repository" : sourceName);
-  const shown = $derived(entries.filter((e) => shows(e, filter, query)));
-  const picks = $derived(shown.filter((e) => selected.has(keyOf(e))));
-  const commandTotal = $derived(shown.reduce((n, e) => n + e.commands.length, 0));
   const allCount = $derived(repos?.repos.reduce((n, r) => n + r.count, 0) ?? 0);
   /** The log of the repository at `p`; undefined while the list of logs has none for it. */
   const logOf = (p: string | null) => source.kind === "repo" && path === p && source.log
     ? source.log
     : consoleRepoAt(repos, p)?.log;
 
-  /** The days of the shown entries, each with its entries in time order. */
-  const days = $derived(consoleDays(shown));
+  const layoutKey = "oxbow.console.layout";
+  const layout = $derived({ ...defaults[layoutKey], ...prefs.get(layoutKey) });
+  let width = $state(window.innerWidth);
+  const narrow = $derived(width < 800);
+  let bodyHeight = $state(0);
+  let dragging = $state<number | null>(null);
+  const size = $derived(clamp(dragging ?? (narrow ? layout.height : layout.width)));
+  let expanded = $state(false);
+  let log = $state<ConsoleLog>();
+  let search = $state<FindField>();
+  let more = $state<HTMLButtonElement>();
+  let sheet = $state<HTMLDivElement>();
+  let popup = $state.raw<{ x: number; y: number; label: string; items: MenuEntry[]; right: boolean; trigger?: HTMLElement; copied?: Shown[] } | null>(null);
+  let failureOnly = $state(false);
+  let unseen = $state(0);
+  let selection = $state.raw(new Set<string>());
+  let cursor = $state<string>();
+  let anchor: string | null = null;
+  let copyProblem = $state(false);
+  let find = $state({ text: "", matchCase: false });
+  let beforeFind: { keys: Set<string>; cursor?: string; anchor: string | null; top: number; follow: boolean } | null = null;
+  let occurrence = $state(0);
+
+  const filtered = $derived(entries.filter(e => shows(e, filter, "")));
+  const failures = $derived(filtered.filter(e => e.failed));
+  const shown = $derived(failureOnly ? failures : filtered);
+  const commandTotal = $derived(shown.reduce((n, e) => n + e.commands.length, 0));
+  const pattern = $derived(findPattern(find.text, find.matchCase));
+  const found = $derived(findEntries(shown, pattern, nameOf));
+  const current = $derived((cursor ? shown.find(e => keyOf(e) === cursor) : undefined) ?? shown.at(-1));
+  const active = $derived(current && keyOf(current));
+  const selected = $derived(selection.size && cursor === active ? selection : new Set(active ? [active] : []));
+  const copyItems = $derived(!current ? [] : expanded || selected.size === 1 ? [current] : shown.filter(e => selected.has(keyOf(e))));
+  const result = $derived(active ? found.results.get(active) : undefined);
+  const at = $derived(result ? result.first + Math.min(occurrence, result.count - 1) : -1);
+  const hit = $derived(hitAt(result, at));
+  const marks = $derived(highlights(result, pattern, at));
+  const findModel = {
+    get find() { return find; },
+    set find(value: typeof find) { changeFind(value); },
+    get found() { return { at, count: found.count }; },
+    findStep,
+  };
+
+  function clamp(value: number) {
+    return narrow ? Math.max(70, Math.min(bodyHeight - 130, value)) : Math.max(240, Math.min(width - 400, value));
+  }
+  function resize(event: PointerEvent) {
+    const start = size;
+    const axis = narrow ? "height" : "width";
+    resizeSplitter(event, delta => dragging = clamp(start + delta), () => {
+      if (dragging !== null) saveLayout({ [axis]: Math.round(dragging) });
+      dragging = null;
+    }, narrow ? "y" : "x");
+  }
+  function saveLayout(changes: Partial<Layout>) { void prefs.set(layoutKey, { ...layout, ...changes }); }
+  function toggle(key: Exclude<keyof Layout, "width" | "height">) {
+    if (key === "helpers" && layout.helpers) flipped = new Set([...flipped].filter(id => !id.endsWith(":h")));
+    saveLayout({ [key]: !layout[key] });
+  }
+  function viewOptions(): MenuEntry[] {
+    const option = (label: string, key: Exclude<keyof Layout, "width" | "height">, icon: string): MenuEntry =>
+      ({ kind: "item", label, icon, checked: layout[key], run: () => toggle(key) });
+    return [
+      { kind: "header", label: "Log" },
+      option("Show Timestamps", "timestamps", CLOCK),
+      option("Show Duration", "duration", menuIcons.history),
+      option("Group by Day", "days", menuIcons.stash),
+      option("Group Repeated Commands", "repeated", menuIcons.copy),
+      option("Compact Mode", "compact", menuIcons.compare),
+      { kind: "sep" }, { kind: "header", label: "Details" },
+      option("Show Line Numbers", "numbers", menuIcons.patch),
+      option("Wrap Lines", "wrap", menuIcons.undo),
+      option("Show Supporting Commands", "helpers", menuIcons.terminal),
+      { kind: "sep" }, { kind: "item", label: "Reset Layout", icon: menuIcons.reset, run: () => {
+        expanded = false;
+        flipped = new Set();
+        log?.reset();
+        void prefs.reset(layoutKey);
+      } },
+    ];
+  }
+
+  function menu(event: MouseEvent, label: string, items: MenuEntry[], right = true, copied?: Shown[]) {
+    const trigger = event.currentTarget as HTMLElement;
+    const box = trigger.getBoundingClientRect();
+    popup = { x: right ? box.right : box.left, y: box.bottom + 5, label, items, right, trigger, copied };
+  }
+  function closeMenu() {
+    popup?.trigger?.focus({ preventScroll: true });
+    popup = null;
+  }
+
+  $effect(() => {
+    if (popup?.copied && !copyStillValid(popup.copied, copyItems)) closeMenu();
+  });
+
+  function pause() {
+    if (following) {
+      cursor = active;
+      following = false;
+    }
+  }
+
+  function latest() {
+    beforeFind = null;
+    find.text = "";
+    selection = new Set();
+    anchor = null;
+    cursor = undefined;
+    unseen = 0;
+    following = true;
+    log?.reset();
+  }
+
+  function chooseFilter(value: ConsoleFilter, failed = failureOnly) {
+    filter = value;
+    failureOnly = failed;
+    beforeFind = null;
+    latestForSource();
+  }
+
+  function latestForSource() {
+    selection = new Set();
+    anchor = null;
+    cursor = undefined;
+    occurrence = 0;
+    unseen = 0;
+    following = !pattern;
+    if (pattern) selectMatch(0);
+  }
+
+  function selectMatch(index: number) {
+    for (const match of found.results.values()) {
+      if (index >= match.first + match.count) continue;
+      cursor = anchor = match.key;
+      selection = new Set([cursor]);
+      occurrence = index - match.first;
+      break;
+    }
+  }
+  function findStep(by: number) {
+    if (!found.count) return;
+    selectMatch(at < 0 ? (by > 0 ? 0 : found.count - 1) : (at + by + found.count) % found.count);
+  }
+  function changeFind(value: typeof find) {
+    if (value.text && !find.text) {
+      beforeFind = { keys: selection, cursor, anchor, top: log?.position() ?? 0, follow: following };
+    }
+    find = value;
+    if (value.text) {
+      pause();
+      selectMatch(0);
+    } else if (beforeFind) {
+      const prior = beforeFind;
+      beforeFind = null;
+      selection = prior.keys;
+      cursor = prior.cursor;
+      anchor = prior.anchor;
+      following = prior.follow;
+      if (following) unseen = 0;
+      else void tick().then(() => log?.restore(prior.top));
+    } else latestForSource();
+  }
+
+  function pick(entry: Shown, event: MouseEvent | KeyboardEvent) {
+    pause();
+    const key = keyOf(entry);
+    const order = event.shiftKey ? shown.map(keyOf) : [];
+    selection = picked(order, selected, anchor ?? active ?? null, key, { range: event.shiftKey, toggle: keyed(event) });
+    if (!event.shiftKey) anchor = key;
+    else anchor ??= active ?? key;
+    cursor = selection.has(key) ? key : [...selection].at(-1) ?? key;
+    occurrence = 0;
+  }
+  function openRowMenu(event: MouseEvent, entry: Shown) {
+    event.preventDefault();
+    pause();
+    if (!selected.has(keyOf(entry))) {
+      cursor = anchor = keyOf(entry);
+      selection = new Set([cursor]);
+    }
+    popup = { x: event.clientX, y: event.clientY, label: "Entry", items: copyOptions(""), right: false, copied: copyItems };
+  }
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copyProblem = false;
+    } catch { copyProblem = true; }
+  }
+  function pickedText(items: Shown[]) {
+    return items.map(e => entryText(e, source.kind === "all" ? nameOf(e.repo) : undefined)).join("\n\n") + "\n";
+  }
+  function copyOptions(text: string): MenuEntry[] {
+    const items = copyItems;
+    const single = items.length === 1 ? items[0] : undefined;
+    const own = single && ownCommands(single);
+    const commands = own?.length ? own : single?.commands;
+    const output = commands?.flatMap(c => c.output?.map(line => line.t) ?? []).join("\n");
+    return [
+      { kind: "item", label: items.length > 1 ? "Copy " + items.length.toLocaleString("en-US") + " Entries" : "Copy Entry", icon: menuIcons.copy,
+        keys: text ? undefined : mac ? "⌘C" : "Ctrl+C", run: () => void copy(pickedText(items)) },
+      { kind: "item", label: commands && commands.length > 1 ? "Copy Commands" : "Copy Command", icon: menuIcons.terminal,
+        off: !commands?.length, run: () => void copy(commands!.map(c => c.display).join("\n")) },
+      { kind: "item", label: "Copy Output", icon: menuIcons.compare, off: !output, run: () => void copy(output!) },
+      { kind: "item", label: "Copy Selected Text", icon: menuIcons.stage, off: !text,
+        keys: text ? mac ? "⌘C" : "Ctrl+C" : undefined, run: () => void copy(text) },
+      { kind: "sep" },
+      { kind: "item", label: "Copy as Markdown", icon: menuIcons.patch, run: () => void copy(markdown(pickedText(items))) },
+    ];
+  }
+
+  function onKey(event: KeyboardEvent) {
+    if (event.defaultPrevented || popup || event.isComposing) return;
+    if (clearing) {
+      if (event.key === "Escape") dismissClear();
+      if (event.key === "Tab") {
+        const controls = [...(sheet?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+        const from = controls.indexOf(document.activeElement as HTMLButtonElement);
+        controls[(from + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
+        event.preventDefault();
+      }
+      if (pressed("find", event)) event.preventDefault();
+      return;
+    }
+    const target = event.target as HTMLElement;
+    if (pressed("find", event)) search?.focus();
+    else if (pressed("findNext", event)) findStep(1);
+    else if (pressed("findPrevious", event)) findStep(-1);
+    else if (target.closest?.("input, textarea")) return;
+    else if (keyed(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "c" && current && window.getSelection()?.isCollapsed) {
+      void copy(pickedText(target.closest?.(".details") ? [current] : copyItems));
+    } else if (keyed(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a" && current) {
+      pause();
+      selection = selectAllEntries(shown, current, !expanded && !!target.closest?.(".log"), window.getSelection());
+    } else if (event.key === "Escape") {
+      if (expanded) expanded = false;
+      else if (find.text) changeFind({ ...find, text: "" });
+      else selection = new Set();
+    } else if (!expanded && (target === document.body || target.closest?.(".log"))) {
+      log?.move(event);
+      return;
+    } else return;
+    event.preventDefault();
+  }
+  const filters = [["all", "All"], ["mine", "My Actions"], ["background", "Background"]] as const;
 
   let generation = 0;
   /** What came while a load was on its way: laid over what it read once it is in. */
@@ -106,7 +330,9 @@
     pending ??= [];
     const next = await api.consoleRepos().catch(() => null);
     if (mine !== generation) return;
+    const previousPath = path;
     repos = next;
+    const switched = previousPath !== path;
     const paths: (string | null)[] = path === undefined ? (next?.repos.map((r) => r.path) ?? []) : [path];
     const lists = await Promise.all(
       paths.map((p) => {
@@ -122,16 +348,19 @@
     pending = null;
     entries = lists.flat().sort((a, b) => a.time - b.time);
     flipped = retainedFolds(flipped, entries, paths.map((p) => logOf(p) ?? null), next?.repos.map((r) => r.log));
+    const loadedBefore = loaded;
     loaded = true;
     const exact = target && consoleEntryFor(entries, target);
     if (target) {
       pendingReveal = null;
       missingTarget = exact ? null : target;
     }
-    following = !exact;
+    if (switched || !loadedBefore || (cursor && active !== cursor)) {
+      beforeFind = null;
+      latestForSource();
+    }
     for (const payload of late) take(payload, false);
     if (exact) await revealEntry(exact, mine);
-    else await toBottom();
   }
 
   /** Show an entry the core sent, when it is of the shown source; `reload` when that may be
@@ -152,20 +381,22 @@
     if (!known) return;
     // In All Repositories it shows under the repository listed for its log.
     const repo = path === undefined ? (repos?.repos.find((r) => r.log === payload.log)?.path ?? payload.repo) : path;
+    const previousLength = entries.length;
+    const wasFailed = failureOnly && entries.some(e => e.id === payload.entry.id && e.time === payload.entry.time && e.log === payload.log && e.failed);
     const updated = upsert(entries, { ...payload.entry, repo, log: payload.log });
-    entries = trimmed(updated, (e) => e.log);
-    if (entries !== updated) flipped = retainedFolds(flipped, entries, [payload.log]);
-    if (following) void toBottom();
-  }
-
-  async function toBottom() {
-    await tick();
-    if (log) log.scrollTop = log.scrollHeight;
-  }
-
-  function onScroll() {
-    if (!log) return;
-    following = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+    const kept = trimmed(updated, (e) => e.log);
+    if (!following && kept !== updated) log?.keepPosition();
+    entries = kept;
+    if (entries !== updated) {
+      flipped = retainedFolds(flipped, entries, [payload.log]);
+      if (cursor && cursor !== active) {
+        cursor = shown.length ? keyOf(shown[0]) : undefined;
+        selection = new Set();
+        anchor = null;
+      }
+    }
+    if (!following && shows(payload.entry, filter, "") &&
+      (failureOnly ? payload.entry.failed && !wasFailed : updated.length > previousLength)) unseen++;
   }
 
   $effect(() => {
@@ -189,11 +420,12 @@
         pendingReveal = reveal.target;
         missingTarget = null;
         filter = "all";
-        query = "";
-        selected = new Set();
+        failureOnly = false;
+        beforeFind = null;
+        find.text = "";
+        selection = new Set();
         anchor = null;
-        picker = null;
-        rowMenu = null;
+        popup = null;
         dismissClear();
         entries = [];
         loaded = false;
@@ -213,25 +445,22 @@
   async function revealEntry(entry: Shown, mine: number) {
     const key = keyOf(entry);
     flipped = revealFolds(entry, flipped);
-    selected = new Set([key]);
-    anchor = key;
+    following = false;
+    cursor = anchor = key;
+    selection = new Set([key]);
+    expanded = false;
     await tick();
     if (mine !== generation) return;
-    const row = log?.querySelector<HTMLElement>(`[data-entry-id="${entry.id}"][data-entry-time="${entry.time}"]`);
-    row?.focus({ preventScroll: true });
-    row?.scrollIntoView({ block: "nearest" });
-  }
-
-  const isOpen = (key: string, initially: boolean) => initially !== flipped.has(key);
-  function flip(key: string) {
-    const next = new Set(flipped);
-    if (!next.delete(key)) next.add(key);
-    flipped = next;
+    log?.reveal(entry);
+    log?.focus();
   }
 
   function chooseSource(next: Source) {
     pendingReveal = null;
     missingTarget = null;
+    loaded = false;
+    entries = [];
+    log?.reset();
     source = next;
   }
 
@@ -272,6 +501,8 @@
     if (next) repos = next;
     if (source.kind === "current" && next && next.current !== was) void load();
     clearing = { ...consoleClearPlan(repos, path, source.kind === "repo" ? source.log : undefined), problem };
+    await tick();
+    sheet?.querySelector<HTMLButtonElement>(".buttons button")?.focus();
   }
 
   async function clearHistory() {
@@ -281,7 +512,7 @@
     clearInProgress = true;
     try {
       await api.consoleClear(targets);
-      if (clearing === confirmation) clearing = null;
+      if (clearing === confirmation) { clearing = null; void tick().then(() => more?.focus()); }
       // Only running entries in these logs survive the clear.
       const logs = targets.map((target) => target.log);
       if (pending) pending = afterClear(pending, logs);
@@ -295,42 +526,7 @@
   }
 
   function dismissClear() {
-    if (!clearInProgress) clearing = null;
-  }
-
-  /** Pick the entry clicked; Shift picks the run from the last one, ⌘ (Ctrl) adds or takes it away.
-   *  A drag that selected text keeps it. */
-  function pick(event: MouseEvent, entry: Shown) {
-    if (!event.shiftKey && !window.getSelection()?.isCollapsed) return;
-    const key = keyOf(entry);
-    selected = picked(shown.map(keyOf), selected, anchor, key, { range: event.shiftKey, toggle: keyed(event) });
-    if (!event.shiftKey) anchor = key;
-  }
-
-  function openRowMenu(event: MouseEvent, entry: Shown) {
-    event.preventDefault();
-    const key = keyOf(entry);
-    // A right-click on one not picked picks it alone, as in Finder.
-    if (!selected.has(key)) {
-      selected = new Set([key]);
-      anchor = key;
-    }
-    const text = window.getSelection()?.toString() ?? "";
-    rowMenu = { x: event.clientX, y: event.clientY, text };
-  }
-
-  function rowMenuEntries(text: string): MenuEntry[] {
-    const n = picks.length;
-    const list: MenuEntry[] = [];
-    if (text) list.push({ kind: "item", label: "Copy Selected Text", icon: menuIcons.copy, run: () => void copy(text) });
-    list.push({ kind: "item", label: n > 1 ? `Copy ${n} Entries` : "Copy", icon: menuIcons.copy, keys: text ? undefined : mac ? "⌘C" : "Ctrl+C", run: copyPicked });
-    return list;
-  }
-
-  const copy = (text: string) => navigator.clipboard.writeText(text).catch(() => {});
-  function copyPicked() {
-    if (!picks.length) return;
-    void copy(picks.map((e) => entryText(e, source.kind === "all" ? nameOf(e.repo) : undefined)).join("\n\n") + "\n");
+    if (!clearInProgress && clearing) { clearing = null; void tick().then(() => more?.focus()); }
   }
 
   const plural = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
@@ -338,224 +534,121 @@
   const keyed = (event: KeyboardEvent | MouseEvent) => event.metaKey || event.ctrlKey;
 </script>
 
-<svelte:window
-  onkeydown={(event) => {
-    if (pressed("find", event)) {
-      event.preventDefault();
-      search?.focus();
-      search?.select();
-    } else if (event.key === "Escape" && clearing) {
-      dismissClear();
-    } else if (clearing || rowMenu || picker || (event.target as HTMLElement)?.closest?.("input, textarea")) {
-      // Fields and sheets keep their own keys.
-    } else if (keyed(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "c" && picks.length && window.getSelection()?.isCollapsed) {
-      event.preventDefault();
-      copyPicked();
-    } else if (keyed(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a" && shown.length) {
-      event.preventDefault();
-      window.getSelection()?.removeAllRanges();
-      selected = new Set(shown.map(keyOf));
-    } else if (event.key === "Escape" && selected.size) {
-      selected = new Set();
-      anchor = null;
-    }
-  }}
-/>
+<svelte:window bind:innerWidth={width} onkeydown={onKey} onresize={() => popup = null} />
 
-{#snippet output(lines: ConsoleLine[])}
-  <ConsoleOutput {lines} />
+{#snippet field()}
+  <FindField bind:this={search} model={findModel} label="Find in console" />
 {/snippet}
 
-{#snippet command(ran: ConsoleRan)}
-  <div class="cmd mono selectable"><span class="prompt">%</span> <CommandWords text={ran.display} /></div>
+{#snippet warning()}
+  <svg class="icon warn" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8zM8 6.4v3M8 11.2v.1" /></svg>
 {/snippet}
 
-<!-- Amber for the action's own commands; a check or a read often asks git what may not be there, so
-     its exit code stays grey. -->
-{#snippet status(ran: ConsoleRan, own: boolean)}
-  {#if ran.running}
-    <span class="spinner" aria-label="Running"></span>
-  {:else if ran.stopped}
-    <span class="badge">stopped</span>
-  {:else if failed(ran)}
-    <span class="badge" class:exit={own}>{ran.code === null ? "did not start" : `exit ${ran.code}`}</span>
-  {/if}
-{/snippet}
-
-{#snippet ownCommand(entry: Shown, ran: ConsoleRan, i: number)}
-  {@const lines = ran.output?.length ?? 0}
-  {@const key = `${keyOf(entry)}:o${i}`}
-  {@const open = isOpen(key, outputOpen(entry, ran))}
-  <div class="own">
-    {@render command(ran)}
-    {#if entry.kind === "read"}{@render status(ran, false)}{/if}
-  </div>
-  {#if lines && open}
-    {@render output(ran.output ?? [])}
-  {/if}
-  {#if lines && (!open || !outputOpen(entry, ran))}
-    <button class="more" class:open aria-expanded={open} onclick={() => flip(key)}>
-      <svg class="icon chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" /></svg>{open ? "Hide output" : plural(lines, "line") + " of output"}
-    </button>
-  {:else if !lines && entry.kind === "background" && !ran.running}
-    <div class="more still">no output</div>
-  {/if}
-{/snippet}
-
-{#snippet entryRow(entry: Shown)}
-  {@const own = entry.kind === "read" && entry.commands.length > 1 ? [] : entry.kind === "read" ? entry.commands : ownCommands(entry)}
-  {@const helpers = entry.kind === "read" && entry.commands.length > 1 ? entry.commands : helperCommands(entry)}
-  {@const exit = exitOf(entry)}
-  {@const foldKey = `${keyOf(entry)}:h`}
-  {@const folded = !isOpen(foldKey, false)}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (the row groups selectable output and its own buttons) -->
-  <div
-    class="entry"
-    class:quiet={entry.kind !== "action"}
-    class:failed={entry.failed}
-    class:picked={selected.has(keyOf(entry))}
-    data-entry-id={entry.id}
-    data-entry-time={entry.time}
-    role="group"
-    aria-label={entry.title}
-    tabindex="-1"
-    onmousedown={(event) => {
-      // Shift-click picks entries, not the text between them.
-      if (event.shiftKey) event.preventDefault();
-    }}
-    onclick={(event) => pick(event, entry)}
-    oncontextmenu={(event) => openRowMenu(event, entry)}
-  >
-    <span class="time mono">{clock(entry.time)}</span>
-    <div class="body">
-      <div class="head">
-        <span class="title">{entry.title}</span>
-        {#if source.kind === "all"}<span class="repo">{nameOf(entry.repo)}</span>{/if}
-        {#if entry.kind === "background"}
-          <span class="tag"><svg class="icon" viewBox="0 0 16 16"><path d={CLOCK} /></svg>background</span>
-        {/if}
-        {#if entry.gitoxide}<span class="gix">gitoxide{entry.commands.length ? "" : " · no git process"}</span>{/if}
-        <span class="ms">{entry.running ? "running…" : duration(entry.millis)}</span>
-        {#if entry.running}
-          <span class="spinner" aria-label="Running"></span>
-        {:else if entry.stopped}
-          <span class="badge">stopped</span>
-        {:else if entry.failed}
-          <span class="badge exit">{exit === null ? "failed" : `exit ${exit}`}</span>
-        {:else}
-          <svg class="icon ok" viewBox="0 0 16 16" aria-label="Done"><path d={CHECK} /></svg>
-        {/if}
-      </div>
-      {#if entry.note}<div class="note mono">{entry.note}</div>{/if}
-      {#each own as ran, i (i)}
-        {@render ownCommand(entry, ran, i)}
-      {/each}
-      {#if helpers.length}
-        <button class="more" class:open={!folded} aria-expanded={!folded} onclick={() => flip(foldKey)}>
-          <svg class="icon chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" /></svg>
-          {#if entry.kind === "read"}{plural(helpers.length, "git command")}{:else}{plural(helpers.length, own.length ? "more command" : "command")} Oxbow ran for it{/if}
+<div class="console" class:mac class:narrow>
+  <div class="workspace" inert={!!clearing}>
+    <header data-tauri-drag-region>
+      <strong data-tauri-drag-region>Console</strong>
+      <button class="toolbar-control toolbar-picker source" aria-haspopup="menu" aria-expanded={popup?.label === "Repository"}
+        title={source.kind === "current" ? "This Repository · " + sourceName : sourceName}
+        onclick={event => menu(event, "Repository", pickerEntries(), false)}>
+        <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.folder} /></svg>
+        <span>{sourceName}</span>
+        <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+      </button>
+      <span class="spacer" data-tauri-drag-region></span>
+      {#if !narrow}{@render field()}{/if}
+      <button class="toolbar-control" bind:this={more} aria-haspopup="menu" aria-expanded={popup?.label === "More"}
+        title="More" aria-label="More" onclick={event => menu(event, "More", [
+          { kind: "item", label: "Clear History…", icon: TRASH, off: clearInProgress || (!allCount && !entries.length), run: askClear },
+        ])}>
+        <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3" /><path d="M5 8h.01M8 8h.01M11 8h.01" /></svg>
+      </button>
+    </header>
+    <div class="tools">
+      {#if narrow}
+        <button class="toolbar-control toolbar-picker" aria-haspopup="menu" title="Show" onclick={event => menu(event, "Show",
+          filters.map(([value, label]) => ({ kind: "item", label, checked: value === filter, run: () => chooseFilter(value) })), false)}>
+          {filters.find(([value]) => value === filter)?.[1]}
+          <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
         </button>
-        {#if !folded}
-          <div class="helpers">
-            {#each helpers as ran, i (i)}
-              {@const key = `${keyOf(entry)}:h${i}`}
-              {@const lines = ran.output?.length ?? 0}
-              <button class="helper" class:roled={entry.kind !== "read"} disabled={!lines} aria-expanded={lines ? isOpen(key, false) : undefined} onclick={() => flip(key)} title={lines ? (isOpen(key, false) ? "Hide its output" : `Show its output: ${plural(lines, "line")}`) : "No output"}>
-                {#if entry.kind !== "read"}<span class="role">{ran.role}</span>{/if}
-                <span class="mono"><span class="prompt">%</span> <CommandWords text={ran.display} /></span>
-                <span class="ms">{ran.running ? "running…" : duration(ran.millis)}</span>
-                {@render status(ran, false)}
-              </button>
-              {#if lines && isOpen(key, false)}{@render output(ran.output ?? [])}{/if}
-            {/each}
-          </div>
-        {/if}
+      {:else}
+        <div class="segmented" role="radiogroup" aria-label="Show">
+          {#each filters as [value, label]}
+            <button role="radio" aria-checked={filter === value} onclick={() => chooseFilter(value)}>{label}</button>
+          {/each}
+        </div>
+      {/if}
+      <button class="toolbar-control failed" aria-pressed={failureOnly} onclick={() => chooseFilter(filter, !failureOnly)}>
+        {@render warning()} Failed {failures.length}
+      </button>
+      <span class="spacer"></span>
+      {#if narrow}{@render field()}{/if}
+      <button class="toolbar-control toolbar-picker" title="View Options" aria-label="View Options" aria-haspopup="menu"
+        aria-expanded={popup?.label === "View Options"} onclick={event => menu(event, "View Options", viewOptions())}>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" />
+        </svg>
+      </button>
+    </div>
+
+    {#if missingTarget}<div class="notice" role="status">This Console entry is no longer available.</div>{/if}
+    {#if copyProblem}<div class="notice" role="alert">Couldn’t copy to the clipboard. <button onclick={() => copyProblem = false}>Dismiss</button></div>{/if}
+    {#if prefs.failure?.key === layoutKey}
+      <div class="notice" role="alert">Couldn’t save the layout. {prefs.failure.error}
+        <button onclick={() => prefs.retry()}>Retry</button> <button onclick={() => prefs.failure = null}>Dismiss</button>
+      </div>
+    {/if}
+
+    <div class="body" bind:clientHeight={bodyHeight} class:expanded={expanded && !!current}>
+      <div class="list" style:flex-basis={current ? size + "px" : "100%"}>
+        <ConsoleLog bind:this={log} entries={shown} {layout} {narrow} all={source.kind === "all"} {nameOf}
+          {selected} {current} {following} {pause} {pick} context={openRowMenu} {pattern} matches={found.results} {at}
+          empty={!loaded ? "Loading console…" : entries.length ? "No entries match these filters." :
+            path === null && source.kind === "current" ? "Open a repository to see the git commands Oxbow runs in it." : "Nothing ran yet in " + sourceName + "."} />
+      </div>
+      {#if current}
+        <div class="inspector">
+          {#if !expanded}
+            <button class="vertical-splitter" aria-label="Resize operation details" title="Drag to resize" onpointerdown={resize}
+              onkeydown={event => {
+                const keys = narrow ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+                if (!keys.includes(event.key)) return;
+                event.preventDefault();
+                saveLayout({ [narrow ? "height" : "width"]: clamp(size + (keys[0] === event.key ? -16 : 16)) });
+              }}></button>
+          {/if}
+          {#key active}
+            <ConsoleDetails entry={current} name={nameOf(current.repo)} {layout} {marks} {hit} bind:flipped bind:expanded
+              {copy} flipWrap={() => toggle("wrap")} openCopy={event => menu(event, "Copy", copyOptions(window.getSelection()?.toString() ?? ""), true, copyItems)} />
+          {/key}
+        </div>
       {/if}
     </div>
-  </div>
-{/snippet}
 
-<div class="console" class:mac>
-  <header data-tauri-drag-region>
-    <div class="title" data-tauri-drag-region>Console<small>{sourceName}</small></div>
-    <button
-      class="toolbar-control toolbar-picker"
-      aria-haspopup="menu"
-      aria-expanded={!!picker}
-      title={pickerLabel}
-      onclick={(event) => {
-        const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-        picker = picker ? null : { x: box.left, y: box.bottom + 6 };
-      }}
-    >
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.folder} /></svg>
-      <span class="source-label">{pickerLabel}</span>
-      <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
-    </button>
-    <div class="segmented" role="radiogroup" aria-label="Show">
-      {#each [["all", "All"], ["mine", "My Actions"], ["background", "Background"]] as [value, label] (value)}
-        <button role="radio" aria-checked={filter === value} class:on={filter === value} onclick={() => (filter = value as ConsoleFilter)}>{label}</button>
-      {/each}
-    </div>
-    <label class="search search-control">
-      <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
-      <input bind:this={search} type="search" aria-label="Filter commands and output" placeholder="Filter commands and output" bind:value={query} spellcheck="false" />
-      {#if query}<button type="button" class="clear" onclick={() => { query = ""; }} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
-    </label>
-    <button class="toolbar-control" aria-label="Clear History…" title="Clear History…" disabled={clearInProgress || (!allCount && !entries.length)} onclick={askClear}>
-      <svg class="icon" viewBox="0 0 16 16"><path d={TRASH} /></svg>
-    </button>
-  </header>
-
-  {#if missingTarget}
-    <div class="notice" role="status">This Console entry is no longer available.</div>
-  {/if}
-
-  <div class="log" bind:this={log} onscroll={onScroll}>
-    {#if loaded && !shown.length}
-      <div class="empty">
-        {#if entries.length}
-          Nothing here matches. Try another filter.
-        {:else if path === undefined || path === null || repos?.current || source.kind !== "current"}
-          Nothing ran yet in {sourceName}. Every git command Oxbow runs shows up here, with what it printed.
-        {:else}
-          Open a repository to see the git commands Oxbow runs in it.
-        {/if}
-      </div>
-    {/if}
-    {#each days as day (day.day)}
-      <div class="day">{day.day}</div>
-      {#each day.entries as entry (keyOf(entry))}
-        {@render entryRow(entry)}
-      {/each}
-    {/each}
+    <footer>
+      <span>{#if copyItems.length > 1}{copyItems.length.toLocaleString("en-US")} selected · {entryCount(shown.length)}{:else}{entryCount(shown.length)} · {plural(commandTotal, "command")}{/if}</span>
+      <span class="spacer"></span>
+      {#if !following}
+        <button class="link" onclick={latest}>
+          <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.down} /></svg>
+          {unseen ? unseen.toLocaleString("en-US") + (unseen === 1 ? " new entry" : " new entries") : "Jump to Latest"}
+        </button>
+      {/if}
+      <button class="follow" role="switch" aria-checked={following} onclick={() => following ? pause() : latest()}>
+        Follow <span class="switch" class:on={following}><span class="knob"></span></span>
+      </button>
+    </footer>
   </div>
 
-  <footer>
-    <span>{entryCount(shown.length)} · {plural(commandTotal, "command")}</span>
-    <span class="dot-sep">·</span>
-    <span>Keeps the last {CONSOLE_KEEP.toLocaleString("en-US")} for {path === undefined ? "each repository" : "this repository"}</span>
-    <span class="spacer"></span>
-    {#if following}
-      <span class="live"><i></i>Follows new commands</span>
-    {:else}
-      <button class="link" onclick={() => ((following = true), toBottom())}>Jump to Latest</button>
-    {/if}
-  </footer>
-
-  {#if picker}
-    <Menu x={picker.x} y={picker.y} label="Repository" entries={pickerEntries()} onClose={() => (picker = null)} />
-  {/if}
-
-  {#if rowMenu}
-    <Menu x={rowMenu.x} y={rowMenu.y} label="Entry" entries={rowMenuEntries(rowMenu.text)} onClose={() => (rowMenu = null)} />
+  {#if popup}
+    <Menu x={popup.x} y={popup.y} label={popup.label} entries={popup.items} alignRight={popup.right} onClose={closeMenu} />
   {/if}
 
   {#if clearing}
     {@const onlyCount = clearing.only?.count ?? 0}
     {@const count = clearing.repos.reduce((n, repo) => n + repo.count, 0)}
     <div class="dim" role="presentation" onclick={dismissClear}></div>
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="clear-title">
+    <div class="sheet" bind:this={sheet} role="dialog" aria-modal="true" aria-labelledby="clear-title">
       <h2 id="clear-title">Do you really want to clear the console history?</h2>
       <p>The commands and their output go away for good. Your commits, branches and the Undo history stay as they are.</p>
       <div class="choices" role="radiogroup" aria-label="Clear">
@@ -583,339 +676,80 @@
 </div>
 
 <style>
-  .console {
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    background: var(--win);
+  .console, .workspace { height: 100%; background: var(--win); position: relative; }
+  .workspace { display: flex; flex-direction: column; }
+  header, .tools, footer, .follow, .link { display: flex; align-items: center; gap: var(--space-2); }
+  header, .tools, footer { flex-shrink: 0; padding: 0 14px; }
+  header, .tools { border-bottom: 0.5px solid var(--sep); }
+  header { height: 52px; }
+  .mac header { padding-left: 92px; }
+  strong { font-size: 15px; font-weight: 600; padding-right: 14px; border-right: 1px solid var(--sep); }
+  .source { min-width: 0; flex-shrink: 1; margin-left: 5px; }
+  .source span { max-width: 30ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .source .icon { flex-shrink: 0; }
+  .spacer { flex: 1; height: 100%; }
+  .tools { height: 45px; gap: 12px; }
+  .segmented button { padding: 0 14px; height: 24px; }
+  .failed { gap: 7px; color: var(--text); }
+  .warn { color: var(--orange); }
+  .toolbar-control:is([aria-pressed=true],[aria-expanded=true]) { background-color: var(--side-sel); color: var(--text); }
+  .notice { padding: 6px 16px; background: var(--hover-wash); border-bottom: 1px solid var(--sep); }
+  .notice button, .link { color: var(--accent-text); }
+  .body { display: flex; flex: 1; min-height: 0; }
+  .list { flex-shrink: 0; min-height: 0; min-width: 0; position: relative; }
+  .list :global(.empty) { padding: 32px 16px; text-align: center; color: var(--text2); }
+  .inspector { flex: 1; min-width: 0; min-height: 0; position: relative; }
+  .body:not(.expanded) .inspector { border-left: 1px solid var(--sep); }
+  .expanded .list { display: none; }
+  .narrow header { height: 44px; }
+  .narrow .tools { height: 36px; gap: 5px; }
+  .narrow .tools :global(.field) { --search-height: 28px; }
+  .narrow .body { flex-direction: column; }
+  .narrow .body:not(.expanded) .inspector { border-left: none; border-top: 1px solid var(--sep); }
+  .narrow .vertical-splitter { inset: -4px 0 auto; width: 100%; height: 9px; cursor: row-resize; }
+  .narrow .vertical-splitter::after { inset: 3px 0; }
+  .narrow .vertical-splitter::before { content: ""; display: block; margin: auto; width: 26px; height: 3px; border-radius: var(--radius-pill); background: var(--sep); }
+  .narrow footer { height: 30px; }
+  footer { height: 36px; border-top: 1px solid var(--sep); font-size: var(--text-small); color: var(--text2); }
+  .link { margin-right: 6px; padding-right: 14px; border-right: 1px solid var(--sep); }
+  .follow { color: var(--text); }
+  .switch {
     position: relative;
-  }
-  header {
-    height: 56px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 0 14px 0 18px;
-    border-bottom: 0.5px solid var(--sep);
-  }
-  /* Room for the traffic lights, which macOS draws over the bar. */
-  .mac header {
-    padding-left: 92px;
-  }
-  .title {
-    font-weight: 600;
-    font-size: var(--text-body);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-  .title small {
-    font-weight: 400;
-    color: var(--text2);
-    font-size: var(--text-small);
-    margin-left: 6px;
-  }
-  .spacer {
-    flex: 1;
-  }
-  header .toolbar-picker {
-    margin-left: auto;
-  }
-  .source-label {
-    max-width: 13ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  header .toolbar-picker .chevron {
-    width: 10px;
-    height: 10px;
-    margin-left: -2px;
-  }
-  header .toolbar-picker .icon {
-    width: 14px;
-    height: 14px;
-  }
-  .segmented button {
-    height: 24px;
-    padding: 0 var(--space-2);
-    font-size: var(--text-small);
-  }
-  .search {
-    width: 220px;
-    min-width: 64px;
-    flex-shrink: 1;
-  }
-  .log {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    background: var(--term);
-    padding-bottom: 12px;
-  }
-  .empty {
-    margin: 60px auto;
-    max-width: 380px;
-    text-align: center;
-    color: var(--text2);
-    line-height: 1.5;
-  }
-  .day {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    padding: 10px 18px 6px;
-    font-size: var(--text-caption);
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    text-transform: uppercase;
-    color: var(--term-dim);
-    background: var(--term);
-  }
-  .entry {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    column-gap: 18px;
-    padding: 8px 18px;
-    border-top: 0.5px solid var(--term-border);
-  }
-  /* Picked: a soft grey wash, as other lists that are not the graph. */
-  .entry.picked {
-    background: var(--hover-wash);
-  }
-  .entry:focus {
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
-  }
-  .notice {
-    padding: var(--space-2) 18px;
-    background: var(--hover-wash);
-    border-bottom: 0.5px solid var(--sep);
-    color: var(--text2);
-  }
-  /* Commands, their output and the times follow Diff & Text › Console & Activity; the time column
-     grows with them, so it never runs into the titles. */
-  .mono {
-    font-family: var(--term-font);
-  }
-  .time {
-    color: var(--term-dim);
-    font-size: calc(var(--term-size) - 1px);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    padding-top: 2px;
-  }
-  .head {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    font-size: var(--text-small);
-    color: var(--text2);
-  }
-  .head .title {
-    font-size: var(--text-small);
-    color: var(--text);
-    font-weight: 600;
-  }
-  .quiet .head .title {
-    color: var(--text2);
-    font-weight: 500;
-  }
-  .ms {
-    color: var(--term-dim);
-    font-size: var(--text-caption);
-  }
-  .ok {
-    width: 13px;
-    height: 13px;
-    color: var(--term-dim);
-  }
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    font-size: var(--text-caption);
-    color: var(--term-dim);
-  }
-  .tag .icon {
-    width: 11px;
-    height: 11px;
-  }
-  .gix {
-    font-size: var(--text-caption);
-    color: var(--term-dim);
-    border: 0.5px solid var(--term-border);
-    padding: 0 7px;
+    width: 28px;
+    height: 16px;
     border-radius: var(--radius-pill);
+    background: var(--switch-off);
+    transition: background-color 0.15s;
   }
-  .repo {
-    font-size: var(--text-caption);
-    color: var(--accent-ink);
-    background: var(--accent-quiet);
-    padding: 1px 7px;
-    border-radius: var(--radius-pill);
-  }
-  .badge {
-    font-size: var(--text-caption);
-    font-weight: 500;
-    color: var(--text2);
-    background: var(--field);
-    padding: 1px 7px;
-    border-radius: var(--radius-pill);
-    white-space: nowrap;
-  }
-  /* A failure is amber, never red: red is for what can't be undone. */
-  .badge.exit {
-    color: var(--orange);
-    background: var(--orange-soft);
-  }
-  .spinner {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    border: 1.5px solid var(--term-border);
-    border-top-color: var(--accent);
-    animation: spin 0.8s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  .note {
-    margin-top: 3px;
-    color: var(--term-dim);
-    font-style: italic;
-    font-size: var(--term-size);
-    white-space: pre-wrap;
-  }
-  .own {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-  }
-  .cmd {
-    margin-top: 3px;
-    color: var(--term-git);
-    font-size: var(--term-size);
-    line-height: var(--term-line);
-    white-space: pre-wrap;
-    word-break: break-word;
-    text-indent: -1.3em;
-    padding-left: 1.3em;
-  }
-  .prompt {
-    color: var(--term-dim);
-  }
-  .quiet .cmd,
-  .quiet .cmd :global(span),
-  .quiet .cmd :global(button) {
-    color: var(--term-dim) !important;
-  }
-  .more {
-    margin-top: 3px;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: var(--text-caption);
-    color: var(--term-dim);
-    border-radius: var(--radius-xs);
-  }
-  button.more:hover,
-  .more.open {
-    color: var(--text2);
-  }
-  .more.still {
-    display: block;
-  }
-  .more .chev {
-    width: 10px;
-    height: 10px;
-    transition: transform 0.15s ease;
-  }
-  .more.open .chev {
-    transform: rotate(90deg);
-  }
-  .helpers {
-    margin-top: 3px;
-    padding-left: 14px;
-    border-left: 2px solid var(--term-border);
-    display: flex;
-    flex-direction: column;
-  }
-  .helper {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    padding: 2px 6px 2px 0;
-    border-radius: var(--radius-xs);
-    white-space: normal;
-    color: var(--term-dim);
-  }
-  .helper:not(:disabled):hover {
-    background: var(--term-button);
-  }
-  .helper .role {
-    flex: 0 0 130px;
-    font-size: var(--text-caption);
-  }
-  .helper .mono {
-    font-size: var(--term-size);
-    line-height: var(--term-line);
-    word-break: break-word;
-  }
-  /* Quieter than the action's own commands: there to check, not to read first. */
-  .helper .mono {
-    opacity: 0.72;
-  }
-  .helper .mono :global(.bold) {
-    font-weight: 400;
-  }
-
-  footer {
-    height: 34px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 16px;
-    border-top: 0.5px solid var(--sep);
-    font-size: var(--text-caption);
-    color: var(--text2);
-    white-space: nowrap;
-    overflow: hidden;
-  }
-  .dot-sep {
-    color: var(--term-dim);
-  }
-  .live {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .live i {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
+  .switch.on {
     background: var(--accent);
   }
-  .link {
-    color: var(--accent-text);
-    font-size: var(--text-caption);
+  .knob {
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: var(--radius-pill);
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 0.15s;
   }
-
+  .switch.on .knob {
+    transform: translateX(12px);
+  }
   .dim {
     position: absolute;
-    inset: 56px 0 0 0;
+    inset: 0 0 0 0;
     background: var(--dim);
     z-index: 5;
   }
   .sheet {
     position: absolute;
     left: 50%;
-    top: 96px;
+    top: min(96px, 12vh);
+    max-height: 84vh;
+    overflow: auto;
     transform: translateX(-50%);
     z-index: 6;
     width: min(440px, calc(100% - 32px));

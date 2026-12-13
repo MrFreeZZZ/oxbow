@@ -1,3 +1,7 @@
+import {
+  anchoredTop, commandStatus, copyStillValid, findEntries, findPattern, highlights, hitAt, logRows, markdown,
+  matchParts, rowEntry, scrollAnchor, selectAllEntries, status, visibleRows, type Layout, type Shown,
+} from "../src/lib/consoleView.ts";
 import { afterClear, consoleClearPlan, consoleClearTargets, consoleDays, consoleEntryFor, dayOf, duration, entryText, exitOf, outputOpen, picked, retainedFolds, revealFolds, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -222,3 +226,140 @@ test("Clear History for a revealed worktree selects only its shared log", () => 
   const read = entry(6, { time, kind: "read", title: "Read by Oxbow", gitoxide: true, millis: 4, note: "Read the history" });
   assert.equal(entryText(read, "oxbow"), ["2026-10-20 07:12:03  ·  Read by Oxbow  ·  oxbow  ·  gitoxide · no git process  ·  4 ms", "Read the history"].join("\n"));
 }
+
+const layout: Layout = {
+  timestamps: true, duration: true, days: true, repeated: true, compact: false,
+  numbers: true, wrap: true, helpers: true, width: 350, height: 136,
+};
+const shown = (id: number, extra: Partial<Shown> = {}): Shown =>
+  ({ ...entry(id), repo: "/atlas", log: "a", ...extra });
+
+test("Console Find locates the actual occurrence, including in helper output, without interpreting a pattern", () => {
+  const item = shown(1, {
+    failed: true, title: "Push", commands: [
+      ran("git push", { code: 128 }),
+      ran("git check", { role: "preflight", output: [{ t: "[file].ts and [FILE].ts" }] }),
+    ],
+  });
+  const search = (text: string, matchCase = false) => findEntries([item], findPattern(text, matchCase), () => "atlas");
+  const { count, results } = search("[file].ts");
+  assert.equal(count, 2);
+  assert.deepEqual(hitAt(results.get("a:1:1"), 1), { field: "1:0", count: 2, first: 0, occurrence: 1, text: "[file].ts and [FILE].ts" });
+  assert.equal(search("[file].ts", true).count, 1);
+  assert.equal(search("exit 128").count, 1);
+  assert.equal(search("ATLAS").count, 1);
+  assert.equal(search("preflight").count, 1);
+  assert.equal(search("").count, 0);
+  assert.equal(status(shown(2, { commands: [ran("git probe", { code: 1, role: "check" })] })), "");
+});
+
+test("only identical adjacent successful background operations in the same journal fold together", () => {
+  const read = (id: number, extra: Partial<Shown> = {}) => shown(id, { kind: "read", title: "Read", ...extra });
+  const list = [read(1), read(2), read(3, { log: "b" }), read(4, { failed: true }), read(5, { stopped: true }),
+    read(6, { running: true }), read(7), read(8, { commands: [ran("git status")] }), shown(9), shown(10)];
+  const rows = (expanded: string[], searching = false) =>
+    logRows(list, layout, false, new Set(), new Set(expanded),
+      findEntries(list, findPattern(searching ? "Read" : "", false), () => "atlas").results, searching).rows;
+  assert.equal(rows([]).length, 10);
+  const closed = rows([])[1];
+  assert.ok(closed.kind === "entry" && closed.repeats === 2 && closed.entry.id === 2);
+  assert.equal(rows(["a:1:1"]).length, 11);
+  assert.equal(rows([], true).length, 11);
+  const day = rows([])[0];
+  assert.equal(logRows(list, layout, false, new Set([day.key]), new Set(), new Map(), false).rows.length, 1);
+});
+
+test("a long Console log keeps only the viewport, overscan and pinned date in the DOM", () => {
+  const list = Array.from({ length: 3100 }, (_, i) => shown(i + 1));
+  const { rows, height } = logRows(list, layout, false, new Set(), new Set(), new Map(), false);
+  const last = visibleRows(rows, height - 600, 600);
+  assert.equal(last[0].kind, "day");
+  assert.equal(last[0].top, height - 600);
+  assert.equal(last.at(-1)?.key, "a:3100:3100");
+  assert.ok(last.length < 20);
+  assert.ok(visibleRows(rows, 80000, 600).length < 25);
+});
+
+test("Copy as Markdown fences embedded code and retains the redacted text", () => {
+  const text = "git show\n••••••\n```\n# file";
+  assert.equal(markdown(text), "````text\n" + text + "\n````\n");
+});
+
+test("Select All clears text ranges and cannot select hidden journals from details", () => {
+  const list = [shown(1), shown(2, { log: "b" })];
+  let clears = 0;
+  const ranges = { removeAllRanges: () => { clears++; } };
+  assert.deepEqual([...selectAllEntries(list, list[0], false, ranges)], ["a:1:1"]);
+  assert.deepEqual([...selectAllEntries(list, list[0], true, ranges)], ["a:1:1", "b:2:2"]);
+  assert.equal(clears, 2);
+});
+
+test("Copy menus expire on Follow, live output changes and eviction, but survive unrelated arrivals", () => {
+  const a = shown(1), b = shown(2);
+  assert.equal(copyStillValid([a], [a]), true);
+  assert.equal(copyStillValid([a], [b]), false);
+  assert.equal(copyStillValid([a], [{ ...a, millis: 50 }]), false);
+  assert.equal(copyStillValid([a, b], [b]), false);
+});
+
+test("a collapsed group represents the selected operation, including its timestamp and output", () => {
+  const list = [1, 2, 3].map(id => shown(id, { kind: "read", millis: id, commands: [ran("git status", { output: [{ t: String(id) }] })] }));
+  const { rows, collapsed } = logRows(list, layout, false, new Set(), new Set(), new Map(), false);
+  const row = rows[1];
+  assert.ok(row.kind === "entry");
+  assert.equal(rowEntry(row, collapsed, list[1]), list[1]);
+  assert.equal(rowEntry(row, collapsed, shown(4)), list[2]);
+});
+
+test("paused Console keeps a visible journal entry at its pixel offset across retention and day boundaries", () => {
+  const base = new Date(2026, 11, 12, 23, 59, 59, 990).getTime();
+  const list = Array.from({ length: 1020 }, (_, i) => shown(i, { time: base + i }));
+  for (const compact of [false, true]) {
+    const rows = (items: Shown[]) => logRows(items, layout, compact, new Set(), new Set(), new Map(), false).rows;
+    const before = rows(list.slice(0, 1000)), after = rows(trimmed(list, e => e.log));
+    const top = before[405].top + 13;
+    const anchor = scrollAnchor(before, top);
+    assert.ok(anchor);
+    assert.equal(anchoredTop(after, anchor), after[384].top + 13);
+    assert.equal(anchoredTop([], anchor), undefined);
+  }
+});
+
+test("multiple commands identify the failed step even when its exit code matches the heading", () => {
+  const bad = ran("git fetch upstream", { code: 128 });
+  const commands = [ran("git fetch origin"), bad];
+  const e = shown(1, { failed: true, commands });
+  assert.equal(commandStatus(bad, status(e), 2), "Exit 128");
+  assert.equal(commandStatus(commands[0], status(e), 2), "");
+  assert.equal(commandStatus(bad, status(e), 1), "");
+  const found = findEntries([e], findPattern("Exit 128", false), () => "");
+  assert.equal(hitAt(found.results.get("a:1:1"), 1)?.field, "state1");
+});
+
+test("a match across Git words preserves each token, including spaces, at its own offset", () => {
+  const pattern = findPattern("push  --f", false)!;
+  const item = shown(1, { commands: [ran("git push  --force origin")] });
+  const result = findEntries([item], pattern, () => "").results.get("a:1:1")!;
+  const spans = highlights(result, pattern, 0).get("cmd0")!;
+  const words = [["git", 0], [" ", 3], ["push", 4], ["  ", 8], ["--force", 10], [" ", 17], ["origin", 18]] as const;
+  const parts = words.flatMap(([value, offset]) => matchParts(value, spans, offset));
+  assert.equal(parts.filter(p => p.current).map(p => p.text).join(""), "push  --f");
+  assert.equal(parts.map(p => p.text).join(""), item.commands[0].display);
+});
+
+test("dense output keeps all search results and bounds highlights even at the last occurrence", () => {
+  const output = Array.from({ length: 350 }, () => ({ t: "+".repeat(70) }));
+  const pattern = findPattern("+", false)!;
+  const item = shown(1, { commands: [ran("git diff --stat", { output })] });
+  const result = findEntries([item], pattern, () => "").results.get("a:1:1")!;
+  assert.equal(result.count, 24500);
+  for (const at of [0, 12000, 24499]) {
+    const marks = highlights(result, pattern, at);
+    const all = [...marks.values()].flat();
+    assert.ok(all.length <= 128);
+    assert.equal(all.filter(m => m.current).length, 1);
+    const parts = matchParts(output[0].t, marks.get("0:" + Math.floor(at / 70))!);
+    assert.equal(parts.map(p => p.text).join(""), output[0].t);
+    assert.equal(parts.find(p => p.current)?.text, "+");
+  }
+});

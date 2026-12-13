@@ -1,13 +1,13 @@
-export function resizeSplitter(event: PointerEvent, resize: (delta: number) => void, save: () => void) {
+export function resizeSplitter(event: PointerEvent, resize: (delta: number) => void, save: () => void, axis: "x" | "y" = "x") {
   if (event.button !== 0 || !event.isPrimary) return;
   const target = event.currentTarget as HTMLElement;
-  const { clientX, pointerId } = event;
+  const { clientX, clientY, pointerId } = event;
   const document = target.ownerDocument;
   target.setPointerCapture(pointerId);
   target.setAttribute("data-resizing", "");
 
   const move = (next: PointerEvent) => {
-    if (next.pointerId === pointerId) resize(next.clientX - clientX);
+    if (next.pointerId === pointerId) resize(axis === "x" ? next.clientX - clientX : next.clientY - clientY);
   };
   const finish = (next: PointerEvent) => {
     if (next.pointerId !== pointerId) return;
