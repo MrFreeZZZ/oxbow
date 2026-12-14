@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // The picture in the merge sheet: the commits the result is made of, on one or two lines, and
   // the dry run's verdict under it.
   import type { Preview } from "./confirm.svelte";
@@ -40,7 +41,7 @@
   );
   const width = $derived(X0 + (preview.rows.some((r) => r.lane === 1) ? LANE : 0) + 12);
 
-  const verdictIcon = { ok: "M4 8.5l2.5 2.5L12 5.5", warn: "M8 4.5v4.5M8 11.5v.2", info: "M8 7.5v4M8 4.8v.2" };
+  const verdictIcon = { ok: "check", warn: "triangle-alert", info: "info" } as const;
 </script>
 
 {#if preview.rows.length}
@@ -77,7 +78,7 @@
 {#if preview.verdict}
   {@const v = preview.verdict}
   <div class="verdict {v.tone}">
-    <span class="mark"><svg viewBox="0 0 16 16"><path d={verdictIcon[v.tone]} /></svg></span>
+    <span class="mark"><LucideIcon name={verdictIcon[v.tone]} size={12} /></span>
     <span class="words">
       {#each v.parts as part, i (i)}
         {#if typeof part === "string"}{part}{:else if "quote" in part}<b>{part.quote}</b>{:else if "code" in part}<span class="code mono">{part.code}</span>{:else}{part.branch}{/if}
@@ -183,15 +184,6 @@
   .info .mark {
     background: var(--sep);
     color: var(--text2);
-  }
-  .mark svg {
-    width: 12px;
-    height: 12px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .code {
     font-size: var(--text-caption);

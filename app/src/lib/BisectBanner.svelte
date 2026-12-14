@@ -1,11 +1,11 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Under the toolbar while a bisect goes on: the range, the commit under test with Good, Bad
   // and Skip, the journal of answers so far, and what git said to the last one. Once git found
   // the first bad commit: that commit, Show Commit, Copy Report and Finish.
 
   import type { Bisect, BisectMark, HistoryRow } from "./types";
   import { lane, NO_BRANCH_COLOR, plate, shortId, tint } from "./format";
-  import { actionIcons } from "./icons";
   import { withKeys } from "./keys";
   import { combo } from "./shortcuts";
   import { estimateSteps } from "./bisect";
@@ -115,7 +115,7 @@
 >
   <div class="top">
     <span class="tile" style:background={tint(color, "bar")} style:color={plate(color)}>
-      <svg class="icon" viewBox="0 0 16 16"><path d={actionIcons.bisect} /></svg>
+      <LucideIcon name="search-code" size={16} />
     </span>
     <span class="words">
       <span class="title">{title}</span>

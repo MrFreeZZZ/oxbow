@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Two commits picked in History (click one, ⌘-click another): what changed from the older one to
   // the newer one, as one diff. Swap reads it the other way; Open in Compare goes further.
 
@@ -114,12 +115,12 @@
       <span class="hint">· {mac ? "⌘" : "Ctrl"}-click another commit to change the second one</span>
       <span class="grow"></span>
       <button class="close" onclick={onClear} aria-label="Clear the second commit" title="Clear (Esc)">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        <LucideIcon name="x" size={12} />
       </button>
     </div>
     <div class="cards">
       {@render card(from, "From")}
-      <svg class="icon arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+      <LucideIcon name="arrow-right" size={14} color="var(--text2)" />
       {@render card(to, "To")}
     </div>
     {#if relation}
@@ -132,14 +133,14 @@
           <span class="prompt">$</span>
           <span class="words"><b style:color="var(--term-git)">git</b> <span style:color="var(--term-sub)">diff</span> <span style:color="var(--term-text)">{shortId(from.id)} {shortId(to.id)}</span></span>
           {#if copied}
-            <svg class="icon copy" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>
+            <LucideIcon name="check" size={13} color="var(--term-dim)" />
           {:else}
-            <svg class="icon copy" viewBox="0 0 16 16"><path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" /></svg>
+            <LucideIcon name="copy" size={13} color="var(--term-dim)" />
           {/if}
         </button>
         <span class="grow"></span>
         <button class="button small" onclick={() => (swapped = !swapped)} title="Read the diff the other way">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 5.5h11M10.5 2.5l3 3-3 3M13.5 10.5h-11M5.5 7.5l-3 3 3 3" /></svg>
+          <LucideIcon name="arrow-left-right" size={13} />
           Swap
         </button>
         <button class="button small primary" onclick={() => onOpenCompare(from.id, to.id)} title="See the commits in between, and more">Open in Compare</button>
@@ -205,20 +206,10 @@
   .close:hover {
     background: var(--field);
   }
-  .close .icon {
-    width: 12px;
-    height: 12px;
-  }
   .cards {
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-  .arrow {
-    width: 14px;
-    height: 14px;
-    color: var(--text2);
-    flex-shrink: 0;
   }
   .card {
     flex: 1 1 0;
@@ -312,17 +303,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .copy {
-    width: 13px;
-    height: 13px;
-    color: var(--term-dim);
-    flex-shrink: 0;
-  }
 
-  .button .icon {
-    width: 13px;
-    height: 13px;
-  }
 
   .error {
     margin: 20px;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Under the toolbar while the repository keeps files in Git LFS but git-lfs can't fetch them
   // here: those files are pointer text until it is installed and turned on.
 
@@ -22,7 +23,7 @@
 
 <section class="banner" aria-label="Git LFS">
   <span class="tile">
-    <svg class="icon" viewBox="0 0 16 16"><path d="M3 4a5 1.8 0 1 0 10 0a5 1.8 0 1 0-10 0M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8" /></svg>
+    <LucideIcon name="database" size={16} />
   </span>
   <span class="words">
     <span class="title">{installed ? "Git LFS isn’t turned on" : "Git LFS isn’t installed"}</span>
@@ -79,5 +80,4 @@
   .button {
     min-width: 120px;
   }
-
 </style>

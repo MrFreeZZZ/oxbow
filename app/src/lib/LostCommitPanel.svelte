@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // A commit from git's reflog that no branch has, in History's details panel: where it came
   // from, until when git keeps it, and Create Branch to keep it, without a reset.
 
@@ -41,7 +42,7 @@
   <div class="card">
     <div class="top">
       <span class="tile">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M8 4.5v4M8 11h.01M7.1 1.9 1.4 12a1 1 0 0 0 .9 1.5h11.4a1 1 0 0 0 .9-1.5L8.9 1.9a1 1 0 0 0-1.8 0z" /></svg>
+        <LucideIcon name="triangle-alert" size={15} />
       </span>
       <span class="words">
         <span class="title">
@@ -52,7 +53,7 @@
         </span>
       </span>
       <button class="close" onclick={onClose} aria-label="Close" title="Close (Esc)">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        <LucideIcon name="x" size={12} />
       </button>
     </div>
     {#if entry.lost}
@@ -104,10 +105,6 @@
     justify-content: center;
     color: var(--orange);
   }
-  .tile .icon {
-    width: 15px;
-    height: 15px;
-  }
   .words {
     flex-grow: 1;
     min-width: 0;
@@ -141,10 +138,6 @@
   .close:hover {
     background: var(--field);
   }
-  .close .icon {
-    width: 12px;
-    height: 12px;
-  }
   .actions {
     flex-wrap: wrap;
     display: flex;
@@ -163,5 +156,4 @@
     color: var(--accent-text);
     font-size: inherit;
   }
-
 </style>

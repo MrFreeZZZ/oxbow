@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   // Compare Series: the commits of a branch before a rebase, an amend or a force push beside the
   // ones after it, paired by `git range-diff`. Each pair says whether it is the same change, a
   // changed one (message, code, author), a new commit or a dropped one; a changed pair shows how
@@ -77,11 +78,11 @@
     added: () => [tint(0, "label"), plate(0)],
     dropped: () => ["var(--field)", "var(--text2)"],
   };
-  const ICONS: Record<SeriesPair["kind"], string> = {
-    same: "M3.5 6h9M3.5 10h9",
-    changed: "M10.5 2.8l2.7 2.7-7 7H3.5V9.8zM9 4.3l2.7 2.7",
-    added: "M8 3.5v9M3.5 8h9",
-    dropped: "M4.5 4.5l7 7M11.5 4.5l-7 7",
+  const ICONS: Record<SeriesPair["kind"], LucideName> = {
+    same: "equal",
+    changed: "pencil",
+    added: "plus",
+    dropped: "x",
   };
 
   function pick(i: number) {
@@ -130,7 +131,7 @@
   <div class="pair-head">
     <div class="versions">
       {@render version_("Before", p.old)}
-      <svg class="icon arrow" viewBox="0 0 16 16"><path d="M3 8h9.5M9.5 5l3 3-3 3" /></svg>
+      <LucideIcon name="arrow-right" size={14} color="var(--text2)" />
       {@render version_("After", p.new)}
       <span class="grow"></span>
       <span class="capsule-label" style:background={bg} style:color={fg}>{pairLabel(p)}</span>
@@ -184,9 +185,9 @@
         <span class="prompt">$</span>
         <span class="words"><b style:color="var(--term-git)">git</b> <span style:color="var(--term-sub)">range-diff</span> <span style:color="var(--term-text)">{series.command.replace(/^git range-diff /, "")}</span></span>
         {#if copied}
-          <svg class="icon copy" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>
+          <LucideIcon name="check" size={13} color="var(--term-dim)" />
         {:else}
-          <svg class="icon copy" viewBox="0 0 16 16"><path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" /></svg>
+          <LucideIcon name="copy" size={13} color="var(--term-dim)" />
         {/if}
       </button>
     {/if}
@@ -203,7 +204,7 @@
           {@const [bg, fg] = tone[p.kind]()}
           {@const c = p.new ?? p.old!}
           <button class="pair" class:on={picked === i} class:gone={p.kind === "dropped"} style:background={picked === i ? tint(color) : undefined} onclick={() => pick(i)}>
-            <span class="tile" style:background={bg} style:color={fg}><svg class="icon" viewBox="0 0 16 16"><path d={ICONS[p.kind]} /></svg></span>
+            <span class="tile" style:background={bg} style:color={fg}><LucideIcon name={ICONS[p.kind]} size={13} /></span>
             <span class="lines">
               <span class="summary">{c.summary}</span>
               <span class="byline">
@@ -340,12 +341,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .copy {
-    width: 13px;
-    height: 13px;
-    color: var(--term-dim);
-    flex-shrink: 0;
-  }
   .content {
     flex-grow: 1;
     display: flex;
@@ -388,10 +383,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-  }
-  .tile .icon {
-    width: 13px;
-    height: 13px;
   }
   .lines {
     display: flex;
@@ -491,12 +482,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text2);
-  }
-  .arrow {
-    width: 14px;
-    height: 14px;
-    color: var(--text2);
-    flex-shrink: 0;
   }
   .grow {
     flex-grow: 1;

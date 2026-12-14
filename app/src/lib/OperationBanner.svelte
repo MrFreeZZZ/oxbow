@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
+  import { actionIconNames } from "./icons";
   // Under the toolbar while a merge, rebase, cherry-pick or revert waits: what is going on, how
   // many conflicts are left, and the ways to finish or abort it.
 
@@ -26,6 +27,15 @@
     onContinue: () => void;
   } = $props();
 
+  const operationIcons: Record<Operation["kind"], LucideName> = {
+    merge: actionIconNames.merge,
+    squash: actionIconNames.merge,
+    rebase: actionIconNames.rebase,
+    cherryPick: actionIconNames.cherry,
+    revert: actionIconNames.revert,
+    stashApply: actionIconNames.pop,
+    am: actionIconNames.patch,
+  };
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   const words = $derived(describe(op));
   const commits = $derived(op.kind === "merge" || op.kind === "squash");
@@ -70,19 +80,7 @@
   style:border-color="color-mix(in srgb, {lane(color)} 30%, transparent)"
 >
   <span class="tile" style:background={tint(color, "bar")} style:color={plate(color)}>
-    {#if op.kind === "rebase"}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.rebase} /></svg>
-    {:else if op.kind === "cherryPick"}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.cherry} /></svg>
-    {:else if op.kind === "revert"}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.revert} /></svg>
-    {:else if op.kind === "stashApply"}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.stash} /></svg>
-    {:else if am}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.patch} /></svg>
-    {:else}
-      <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 2v12M4.5 4.5c0 3.5 7 2.5 7 6v3.5M2.5 12 4.5 14l2-2" /></svg>
-    {/if}
+    <LucideIcon name={operationIcons[op.kind]} size={16} />
   </span>
   <span class="words">
     <span class="title">{title}</span>
@@ -161,5 +159,4 @@
   .button {
     min-width: 110px;
   }
-
 </style>

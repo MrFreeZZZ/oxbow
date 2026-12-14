@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // In place of a diff: a file too big for git, with the way into Git LFS, or a file Git LFS
   // keeps, with the pointer git actually stores for it.
 
@@ -66,7 +67,7 @@
 <div class="card">
   {#if kind === "big"}
     <div class="top">
-      <span class="badge warn"><svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6.5 6v4l3.5-2z" /></svg></span>
+      <span class="badge warn"><LucideIcon name="square-play" size={18} /></span>
       <div>
         <h3>{name} is {bytes(size)}</h3>
         <p class="sub">{[dir, kindWord].filter(Boolean).join(" · ")}</p>
@@ -85,7 +86,7 @@
     {/if}
   {:else}
     <div class="top">
-      <span class="badge"><svg class="icon" viewBox="0 0 16 16"><path d="M3 4a5 1.8 0 1 0 10 0a5 1.8 0 1 0-10 0M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8" /></svg></span>
+      <span class="badge"><LucideIcon name="database" size={18} /></span>
       <div>
         <h3>{working ? `${name} goes to Git LFS` : `${name} is kept in Git LFS`}</h3>
         <p class="sub">
@@ -100,9 +101,9 @@
     {#if file.lfs?.old && file.lfs?.new && file.lfs.old.oid !== file.lfs.new.oid}
       <dl class="facts">
         <dt>Size</dt>
-        <dd class="mono">{bytes(file.lfs.old.size)} <span class="arrow">→</span> <b>{bytes(file.lfs.new.size)}</b></dd>
+        <dd class="mono">{bytes(file.lfs.old.size)} <span class="arrow"><LucideIcon name="arrow-right" size={12} /></span> <b>{bytes(file.lfs.new.size)}</b></dd>
         <dt>Object</dt>
-        <dd class="mono">{file.lfs.old.oid.replace("sha256:", "").slice(0, 7)} <span class="arrow">→</span> <b>{file.lfs.new.oid.replace("sha256:", "").slice(0, 7)}</b></dd>
+        <dd class="mono">{file.lfs.old.oid.replace("sha256:", "").slice(0, 7)} <span class="arrow"><LucideIcon name="arrow-right" size={12} /></span> <b>{file.lfs.new.oid.replace("sha256:", "").slice(0, 7)}</b></dd>
       </dl>
     {/if}
     {#if pointer}
@@ -153,10 +154,6 @@
     color: var(--orange);
     background: var(--orange-soft);
   }
-  .badge .icon {
-    width: 18px;
-    height: 18px;
-  }
   h3 {
     margin: 2px 0 4px;
     font-size: var(--text-body);
@@ -187,6 +184,8 @@
     margin: 0;
   }
   .arrow {
+    display: inline-flex;
+    vertical-align: -2px;
     color: var(--text2);
     margin: 0 6px;
   }
@@ -198,5 +197,4 @@
   .button {
     min-width: 120px;
   }
-
 </style>

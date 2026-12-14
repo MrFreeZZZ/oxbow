@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Reviews: the repository's open pull requests, the ones waiting for your review first, then
   // yours, then the others; or the recently closed ones. A row opens the Pull Request screen, or
   // checks the pull request out in a worktree of its own. Merge requests on GitLab show the same
@@ -150,7 +151,7 @@
         </span>
         <span class="sub-line">
           {@render capsule(p.head)}
-          <svg class="icon small" viewBox="0 0 16 16"><path d="M13 8H3.5M7 4.5 3.5 8 7 11.5" /></svg>
+          <LucideIcon name="arrow-left" size={13} />
           {@render capsule(p.base)}
           <span class="ellipsis">{author(p)}{fork(p) ? ` · from ${lab ? "a fork" : p.headOwner}` : ""} · {asked ? "asked" : p.state === "open" ? "opened" : "updated"} {relativeTime(asked || p.state !== "open" ? p.updated : p.created).toLowerCase()}</span>
         </span>
@@ -159,14 +160,14 @@
     <span class="end">
       {#if ck}
         <span class="check {ck.mark}" title={ck.title}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d={ck.mark === "ok" ? "M3.5 8.5 6.5 11.5 12.5 4.5" : ck.mark === "fail" ? "M5 5l6 6M11 5l-6 6" : "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 0 1 0-11M8 5v3l2 1.5"} /></svg>
+          <LucideIcon name={ck.mark === "ok" ? "check" : ck.mark === "fail" ? "x" : "clock"} size={13} />
         </span>
       {/if}
       <span class="status" style:background={bg} style:color={fg}>{v.text}</span>
       <span class="actions">
         {#if wt && p.state === "open"}
           <button class="button small" onclick={() => checkOut(p)} title={wt === "Open Its Worktree" ? `${p.head} is checked out in another worktree` : `A working folder of its own with ${w.mark}${p.number} checked out`}>
-            <svg class="icon small" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM8 7.5v3.5M6.25 9.25h3.5" /></svg>
+            <LucideIcon name="folder-plus" size={13} />
             {wt}
           </button>
         {/if}
@@ -377,10 +378,6 @@
     font-size: var(--text-caption);
     font-weight: 500;
     flex-shrink: 0;
-  }
-  .icon.small {
-    width: 13px;
-    height: 13px;
   }
   .end {
     display: flex;

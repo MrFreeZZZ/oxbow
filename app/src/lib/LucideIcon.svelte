@@ -23,7 +23,9 @@
     | "circle-x" | "minimize-2" | "maximize-2" | "sliders-horizontal" | "calendar"
     | "arrow-up-right" | "arrow-up-from-line" | "move-right"
     | "keyboard" | "folder-plus" | "folder-search" | "link" | "image-off" | "image-plus"
-    | "file-json" | "list" | "circle-ellipsis";
+    | "file-json" | "list" | "circle-ellipsis"
+    | "grip-vertical" | "message-square-plus" | "message-square" | "minus" | "equal"
+    | "square-play" | "binary" | "arrow-left" | "git-commit-vertical" | "dot";
 </script>
 
 <script lang="ts">
@@ -596,6 +598,43 @@
     <path d="M17 12h.01" />
     <path d="M12 12h.01" />
     <path d="M7 12h.01" />
+  {:else if name === "grip-vertical"}
+    <circle cx="9" cy="12" r="1" />
+    <circle cx="9" cy="5" r="1" />
+    <circle cx="9" cy="19" r="1" />
+    <circle cx="15" cy="12" r="1" />
+    <circle cx="15" cy="5" r="1" />
+    <circle cx="15" cy="19" r="1" />
+  {:else if name === "message-square-plus"}
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    <path d="M12 7v6" />
+    <path d="M9 10h6" />
+  {:else if name === "message-square"}
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  {:else if name === "minus"}
+    <path d="M5 12h14" />
+  {:else if name === "equal"}
+    <line x1="5" x2="19" y1="9" y2="9" />
+    <line x1="5" x2="19" y1="15" y2="15" />
+  {:else if name === "square-play"}
+    <rect width="18" height="18" x="3" y="3" rx="2" />
+    <path d="m9 8 6 4-6 4Z" />
+  {:else if name === "binary"}
+    <rect x="14" y="14" width="4" height="6" rx="2" />
+    <rect x="6" y="4" width="4" height="6" rx="2" />
+    <path d="M6 20h4" />
+    <path d="M14 10h4" />
+    <path d="M6 14h2v6" />
+    <path d="M14 4h2v6" />
+  {:else if name === "arrow-left"}
+    <path d="m12 19-7-7 7-7" />
+    <path d="M19 12H5" />
+  {:else if name === "git-commit-vertical"}
+    <path d="M12 3v6" />
+    <circle cx="12" cy="12" r="3" />
+    <path d="M12 15v6" />
+  {:else if name === "dot"}
+    <circle cx="12.1" cy="12.1" r="1" />
   {/if}
 </svg>
 

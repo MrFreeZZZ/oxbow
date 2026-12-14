@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // In place of a diff: a submodule's recorded commit moved. Which way, the commits it gained or
   // dropped as far as its clone has them, and the two lines git itself shows for it.
 
@@ -68,7 +69,7 @@
 
 <div class="card">
   <div class="top">
-    <span class="tile"><svg class="icon" viewBox="0 0 16 16"><path d="M2.5 5 8 2l5.5 3v6L8 14l-5.5-3zM2.5 5 8 8l5.5-3M8 8v6" /></svg></span>
+    <span class="tile"><LucideIcon name="box" size={18} /></span>
     <div class="words">
       <h3>{title}</h3>
       {#if sub}<p class="sub ellipsis" title={sub}>{sub}</p>{/if}
@@ -76,7 +77,7 @@
     {#if move.old || move.new}
       <span class="shas mono">
         {#if move.old && move.moved !== "same"}<span>{short(move.old)}</span>{/if}
-        {#if move.old && move.new && move.moved !== "same"}<svg class="arrow" viewBox="0 0 16 16"><path d="M3 8h10M9 4.5 12.5 8 9 11.5" /></svg>{/if}
+        {#if move.old && move.new && move.moved !== "same"}<LucideIcon name="arrow-right" size={12} color="var(--text2)" />{/if}
         {#if move.new}<span class="new">{short(move.new)}</span>{/if}
       </span>
     {/if}
@@ -100,20 +101,20 @@
   {/if}
 
   {#if why}
-    <p class="note"><svg class="icon small" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>{why}</p>
+    <p class="note"><LucideIcon name="info" size={14} />{why}</p>
   {/if}
   {#if move.unpushed && move.new}
     <p class="note warn">
-      <svg class="icon small" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>{short(move.new)} isn’t on {move.title}’s remote yet. Push it there before pushing this repository.
+      <LucideIcon name="triangle-alert" size={14} />{short(move.new)} isn’t on {move.title}’s remote yet. Push it there before pushing this repository.
     </p>
   {/if}
   {#if move.changed === null}
     <p class="note warn">
-      <svg class="icon small" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>Oxbow couldn’t check {move.title} for changed files: git status failed there.
+      <LucideIcon name="triangle-alert" size={14} />Oxbow couldn’t check {move.title} for changed files: git status failed there.
     </p>
   {:else if move.changed}
     <p class="note">
-      <svg class="icon small" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>{plural(move.changed, "file")} changed inside {move.title}. They are committed there, not here: open it as a repository.
+      <LucideIcon name="info" size={14} />{plural(move.changed, "file")} changed inside {move.title}. They are committed there, not here: open it as a repository.
     </p>
   {/if}
 
@@ -155,10 +156,6 @@
     flex-shrink: 0;
     color: var(--lane-5);
   }
-  .tile .icon {
-    width: 18px;
-    height: 18px;
-  }
   .words {
     flex-grow: 1;
     min-width: 0;
@@ -194,16 +191,6 @@
   .shas .new {
     color: var(--text);
     font-weight: 600;
-  }
-  .arrow {
-    width: 12px;
-    height: 12px;
-    color: var(--text2);
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .label {
     margin: 0 0 -6px;
@@ -272,11 +259,7 @@
   .note.warn {
     color: var(--orange);
   }
-  /* Only the icons: a small button shares the class name. */
-  .icon.small {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
+  .note > :global(svg) {
     margin-top: 1px;
   }
   .actions {

@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   // Edit Stack: the stack's commits on its line, newest at the top, with a branch line above
   // each branch's commits. Each commit gets an action (pick, reword, edit, squash, fixup, drop)
   // and can be dragged, or moved with ⌥↑↓, also across a branch line into that branch. On the
@@ -398,14 +399,6 @@
   }
 
   const stepIcons = { pick: "check", reword: "pencil", edit: "pause", squash: "git-merge", fixup: "git-merge", drop: "trash-2" } as const;
-  const ICONS: Record<StepAction, string> = {
-    pick: "M3.5 8.5 6.5 11.5 12.5 4.5",
-    reword: "M10.5 2.5l3 3L6 13H3v-3z",
-    edit: "M5 3v10M11 3v10",
-    squash: "M4.5 2v12M4.5 4.5c0 3.5 7 2.5 7 6v3.5",
-    fixup: "M4.5 2v12M4.5 4.5c0 3.5 7 2.5 7 6v3.5",
-    drop: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9",
-  };
 
   // --- Dragging a commit or a branch line ------------------------------------------------------
   let rows = $state<HTMLElement[]>([]);
@@ -544,29 +537,19 @@
     });
   });
 
-  const icons = {
-    commits: "M8 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM8 1.5v4M8 10.5v4",
-    branch: "M4.5 2v12M11.5 4v1.5c0 3-7 2-7 5M9.5 4h4",
-    push: "M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10",
-    ok: "M3.5 8.5 6.5 11.5 12.5 4.5",
-    warn: "M8 2.5 14 13H2zM8 6.5v3M8 11.5v.1",
-    stop: "M5 3v10M11 3v10",
-    merge: "M4.5 2v12M4.5 4.5c0 3.5 7 2.5 7 6v3.5M11.5 2v2",
-    pull: "M4.5 2.5v11M4.5 2.5a1.5 1.5 0 1 0 0 .1M11.5 13.5V6.5c0-1.5-1-2.5-2.5-2.5H7M8.5 2.5 7 4l1.5 1.5",
-  };
-  type Fact = { icon: string; title: string; detail: string; tone?: "ok" | "warn" };
+  type Fact = { icon: LucideName; title: string; detail: string; tone?: "ok" | "warn" };
 
   const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
   const plural = (n: number, word: string) => `${n} ${n === 1 ? word : word === "branch" ? "branches" : `${word}s`}`;
 
   const facts = $derived.by((): Fact[] => {
     if (!stack) return [];
-    if (previewError) return [{ icon: icons.warn, title: "The dry run failed", detail: previewError, tone: "warn" }];
+    if (previewError) return [{ icon: "triangle-alert", title: "The dry run failed", detail: previewError, tone: "warn" }];
     if (!preview) return [];
     if (!preview.changed) {
       return [
         {
-          icon: icons.commits,
+          icon: "git-commit-vertical",
           title: "Nothing to do yet",
           detail: stack.newer
             ? `Change an action, move a commit, or switch on “Move onto latest ${stack.trunk}”.`
@@ -584,14 +567,14 @@
     ].filter(Boolean);
     const rewritten = preview.rewritten + preview.squashed;
     out.push({
-      icon: icons.commits,
+      icon: "git-commit-vertical",
       title: `${plural(rewritten, "commit")} rewritten${extra.length ? ` · ${extra.join(", ")}` : ""}`,
       detail: draft.onto ? `Replayed on top of ${stack.trunk} ${shortId(stack.trunkTip.id)}, oldest first.` : "Commits below the first change keep their SHAs.",
     });
     const empty = preview.branches.filter((b) => b.commits === 0).map((b) => b.name);
     if (empty.length) {
       out.push({
-        icon: icons.warn,
+        icon: "triangle-alert",
         title: `${list(empty)} ${empty.length === 1 ? "ends up empty" : "end up empty"}`,
         detail: `${empty.length === 1 ? "It points" : "They point"} at the same commit as the branch below. A pull request would show no changes.`,
         tone: "warn",
@@ -600,21 +583,21 @@
     if (stack.merges.length) {
       const one = stack.merges.length === 1;
       out.push({
-        icon: icons.merge,
+        icon: "git-merge",
         title: one ? `The merge “${stack.merges[0].summary}” is left out` : `${stack.merges.length} merges of ${stack.trunk} are left out`,
         detail: `${one ? "It" : "They"} only brought ${stack.trunk} into ${list([...new Set(stack.merges.map((m) => m.branch))])}. A rebase replays commits one by one on a straight line, so the stack’s own commits go on top of ${stack.trunk} ${shortId((draft.onto ? stack.trunkTip : stack.base).id)} instead, and nothing of ${stack.trunk} is lost.`,
       });
     }
     if (preview.emptied.length) {
       out.push({
-        icon: icons.commits,
+        icon: "git-commit-vertical",
         title: `${plural(preview.emptied.length, "commit")} left out`,
         detail: `${stack.trunk} already has ${preview.emptied.length === 1 ? "its changes" : "their changes"}: ${preview.emptied.map((id) => `“${byId.get(id)?.summary ?? shortId(id)}”`).join(", ")}.`,
       });
     }
     if (stack.leftBehind.length) {
       out.push({
-        icon: icons.warn,
+        icon: "triangle-alert",
         title: `${list(stack.leftBehind)} ${stack.leftBehind.length === 1 ? "stays" : "stay"} where ${stack.leftBehind.length === 1 ? "it is" : "they are"}`,
         detail: `${stack.leftBehind.length === 1 ? "It forks" : "They fork"} off the stack, so the rebase doesn’t move ${stack.leftBehind.length === 1 ? "it" : "them"}. Edit ${stack.leftBehind.length === 1 ? "its" : "each one’s"} stack on its own.`,
         tone: "warn",
@@ -622,14 +605,14 @@
     }
     if (preview.split) {
       out.push({
-        icon: icons.commits,
+        icon: "git-commit-vertical",
         title: `${plural(preview.split, "commit")} split in two`,
         detail: "The picked changes become a commit of their own; the rest keeps the commit’s message and author.",
       });
     }
     if (preview.edits) {
       out.push({
-        icon: icons.stop,
+        icon: "pause",
         title: `Stops at ${plural(preview.edits, "commit")} for you to change`,
         detail: "Amend it, then Continue Rebase in the banner goes on with the rest.",
       });
@@ -637,21 +620,21 @@
     if (preview.conflict) {
       const c = preview.conflict;
       out.push({
-        icon: icons.warn,
+        icon: "triangle-alert",
         title: c.files.length === 1 ? "1 likely conflict" : `Conflicts in ${c.files.length} files`,
         detail: `${list(c.files.slice(0, 3))}${c.files.length > 3 ? " and more" : ""}, while applying “${c.summary}”. The rebase will stop there and open Resolve Conflicts.`,
         tone: "warn",
       });
     } else {
       out.push({
-        icon: icons.ok,
+        icon: "check",
         title: "No conflicts expected",
         detail: `Checked with a dry run against ${draft.onto ? `the latest ${stack.trunk}` : "the current base"} before anything changes.`,
         tone: "ok",
       });
     }
     if (stack.dirty) {
-      out.push({ icon: icons.commits, title: "Your uncommitted changes come along", detail: "--autostash puts them aside for the rebase and back afterwards." });
+      out.push({ icon: "git-commit-vertical", title: "Your uncommitted changes come along", detail: "--autostash puts them aside for the rebase and back afterwards." });
     }
     return out;
   });
@@ -775,14 +758,14 @@
   {@const trunkColor = colorOf(stack.trunk)}
   <div class="editor">
     <div class="strip">
-      <svg class="icon" viewBox="0 0 16 16" style:color={lane(colorOf(stack.top))}><rect x="3" y="6.5" width="10" height="7" rx="1.5" /><path d="M4.5 4.5h7M6 2.5h4" /></svg>
+      <LucideIcon name="layers" size={16} color={lane(colorOf(stack.top))} />
       <span class="top-name">{stack.top}</span>
       <span class="dim">onto</span>
       <span class="cap" style:background={tint(trunkColor, "label")} style:color={plate(trunkColor)}>{stack.trunk}</span>
       <span class="grow"></span>
       <button class="button templates" aria-haspopup="menu" title="Plans made in one go: Squash WIP, Fix Messages, Move to Branch" onclick={openTemplates}>
         Templates
-        <svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+        <LucideIcon name="chevron-down" size={12} />
       </button>
       <button class="switch-row" onclick={toggleOnto} disabled={!stack.newer} role="switch" aria-checked={draft.onto}>
         <span class="switch-words">
@@ -823,7 +806,7 @@
                 {@const movable = item.name !== stack.top}
                 <span class="branch-dot" style:border-color={lane(colorOf(item.name))}></span>
                 <button class="grip" class:hidden={!movable} aria-label="Drag {item.name}" title={movable ? "Drag to move the branch line" : undefined} onpointerdown={(e) => startDrag(e, index)}>
-                  <svg class="icon small" viewBox="0 0 16 16"><circle cx="6" cy="4" r=".6" /><circle cx="10" cy="4" r=".6" /><circle cx="6" cy="8" r=".6" /><circle cx="10" cy="8" r=".6" /><circle cx="6" cy="12" r=".6" /><circle cx="10" cy="12" r=".6" /></svg>
+                  <LucideIcon name="grip-vertical" size={14} />
                 </button>
                 <span class="branch-label">
                   <span class="cap" style:background={tint(colorOf(item.name), "label")} style:color={plate(colorOf(item.name))}>{item.name}</span>
@@ -840,7 +823,7 @@
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                 <div class="row" class:on style:background={on ? tint(color) : undefined} class:tall={!!note || !!hint} onclick={() => (selected = item.id)}>
                   <button class="grip" aria-label="Drag {c.summary}" title="Drag to move, or ⌥↑ ⌥↓" onpointerdown={(e) => startDrag(e, index)}>
-                    <svg class="icon small" viewBox="0 0 16 16"><circle cx="6" cy="4" r=".6" /><circle cx="10" cy="4" r=".6" /><circle cx="6" cy="8" r=".6" /><circle cx="10" cy="8" r=".6" /><circle cx="6" cy="12" r=".6" /><circle cx="10" cy="12" r=".6" /></svg>
+                    <LucideIcon name="grip-vertical" size={14} />
                   </button>
                   <span
                     class="dot"
@@ -851,7 +834,7 @@
                   <span class="cells" class:indent={folded}>
                     <button class="pill act-{a}" aria-haspopup="menu" title={withKeys("Action", combo(ACTIONS.find((x) => x.id === a)!.command))} onclick={(e) => { e.stopPropagation(); openActions(e, item.id); }}>
                       {ACTIONS.find((x) => x.id === a)?.label}
-                      <svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+                      <LucideIcon name="chevron-down" size={12} />
                     </button>
                     {#if fix}
                       <span class="words">
@@ -885,10 +868,10 @@
                     {#if on}
                       <span class="moves">
                         <button aria-label="Move up" title={withKeys("Move Up", combo("stackUp"))} disabled={index <= 1} onclick={(e) => { e.stopPropagation(); move(index, -1); }}>
-                          <svg class="icon" viewBox="0 0 16 16"><path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7" /></svg>
+                          <LucideIcon name="arrow-up" size={12} />
                         </button>
                         <button aria-label="Move down" title={withKeys("Move Down", combo("stackDown"))} disabled={index >= draft.items.length - 1} onclick={(e) => { e.stopPropagation(); move(index, 1); }}>
-                          <svg class="icon" viewBox="0 0 16 16"><path d="M8 3.5v9M4.5 9 8 12.5 11.5 9" /></svg>
+                          <LucideIcon name="arrow-down" size={12} />
                         </button>
                       </span>
                     {/if}
@@ -923,7 +906,7 @@
       <section class="after" aria-label="Result preview">
         {#if done}
           <div class="done">
-            <span class="done-icon"><svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg></span>
+            <span class="done-icon"><LucideIcon name="check" size={14} /></span>
             <span class="done-words"><span class="done-title">Stack updated</span><span class="dim small-text">{done.line}</span></span>
           </div>
         {:else}
@@ -954,14 +937,14 @@
               <div class="branch-row" role="listitem">
                 <span class="branch-line">
                   <span class="cap" style:background={tint(color, "label")} style:color={plate(color)}>{r.name}</span>
-                  <span class="tips mono" title="Tip before → tip after">{r.old}<svg class="icon small" viewBox="0 0 16 16"><path d="M3 8h9.5M9 4.5 12.5 8 9 11.5" /></svg>{r.next}</span>
+                  <span class="tips mono" title="Tip before → tip after">{r.old}<LucideIcon name="arrow-right" size={14} />{r.next}</span>
                   <span class="grow"></span>
                   <span class="push-badge {r.push.tone}" title={r.push.title}>{r.push.label}</span>
                 </span>
                 <span class="tip-msg">{r.summary}</span>
                 {#if r.pull}
                   <span class="pull-line" class:warn={r.pull.warn}>
-                    <svg class="icon small" viewBox="0 0 16 16"><path d={icons.pull} /></svg>
+                    <LucideIcon name="git-pull-request" size={14} />
                     <span class="pull-number">#{r.pull.number}</span>
                     <span class="pull-title">{r.pull.title}</span>
                     <span class="pull-note">{r.pull.note}</span>
@@ -975,7 +958,7 @@
           <div class="facts">
             {#each facts as f (f.title)}
               <div class="fact" class:warn={f.tone === "warn"}>
-                <span class="fact-icon" class:ok={f.tone === "ok"} class:warn={f.tone === "warn"}><svg class="icon" viewBox="0 0 16 16"><path d={f.icon} /></svg></span>
+                <span class="fact-icon" class:ok={f.tone === "ok"} class:warn={f.tone === "warn"}><LucideIcon name={f.icon} size={14} /></span>
                 <span class="fact-words"><span class="fact-title">{f.title}</span><span class="fact-detail">{f.detail}</span></span>
               </div>
             {/each}
@@ -1080,14 +1063,9 @@
     flex-shrink: 0;
     white-space: nowrap;
   }
-  .templates svg {
-    width: 9px;
-    height: 9px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+  .templates > :global(svg),
+  .pill > :global(svg) {
+    margin-inline: -1.5px;
   }
   .dim {
     color: var(--text2);
@@ -1283,10 +1261,6 @@
     position: absolute;
     left: 4px;
   }
-  .icon.small {
-    width: 14px;
-    height: 14px;
-  }
   .branch-label {
     margin-left: 52px;
     display: flex;
@@ -1344,15 +1318,6 @@
     font-weight: 600;
     background: var(--field);
     color: var(--text);
-  }
-  .pill svg {
-    width: 9px;
-    height: 9px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .pill.act-reword {
     background: color-mix(in srgb, var(--accent) 12%, transparent);
@@ -1460,10 +1425,6 @@
     color: var(--text2);
     opacity: 0.6;
   }
-  .moves .icon {
-    width: 12px;
-    height: 12px;
-  }
   .base-item {
     min-height: 52px;
   }
@@ -1559,15 +1520,6 @@
     background: var(--green);
     color: #fff;
     flex-shrink: 0;
-  }
-  .done-icon svg {
-    width: 14px;
-    height: 14px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .done-words {
     display: flex;
@@ -1732,10 +1684,6 @@
     background: var(--field);
     color: var(--text2);
     flex-shrink: 0;
-  }
-  .fact-icon .icon {
-    width: 14px;
-    height: 14px;
   }
   .fact-icon.ok {
     background: var(--green-soft);
