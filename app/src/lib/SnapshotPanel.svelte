@@ -8,7 +8,8 @@
   import type { OpEntry } from "./types";
   import { refLine, SnapshotComparisonState } from "./snapshotComparison.svelte";
   import { relativeTime, shortId } from "./format";
-  import { cannotRestore, keptUntil } from "./oplog.svelte";
+  import { cannotRestore, isRedo, keptUntil } from "./oplog.svelte";
+  import { stepTarget } from "./operationLogView";
   import CompareChanges from "./CompareChanges.svelte";
 
   const scope = useRepoScope();
@@ -37,11 +38,15 @@
   const comparison = new SnapshotComparisonState(scope);
   const result = $derived(comparison.preview);
   const error = $derived(comparison.error);
-  const later = $derived(oplog.entries.findIndex((e) => e.id === entry.id));
+  const target = $derived(stepTarget(oplog.entries, entry.id));
+  const label = $derived(after ? "Restore to Here" : isRedo(entry) ? "Redo" : "Undo");
+  const stale = $derived(target?.after !== after);
+  const blocked = $derived(stale ? "The Operation Log changed. Reopen the comparison to review the current step."
+    : cannotRestore(entry, after) ?? oplog.entriesError);
   let copied = $state(false);
 
   $effect.pre(() => {
-    void comparison.load({ id: entry.id, after, later }, version);
+    void comparison.load({ id: entry.id, after, later: target?.later ?? -1 }, version);
   });
 
   const c = $derived(result?.comparison ?? null);
@@ -55,7 +60,7 @@
   });
 
   async function goBack() {
-    if (!comparison.result || cannotRestore(entry, after) || confirm.request || !scope.isActive()) return;
+    if (!comparison.result || blocked || oplog.loading || confirm.request || !scope.isActive()) return;
     const opened = oplog.compare;
     if (!opened || opened.entry.id !== entry.id || opened.after !== after) return;
     const request = await oplog.prepareWrite(oplog.entries, entry.id);
@@ -113,8 +118,9 @@
         {/if}
       </h1>
       <p class="sub">
-        {#if cannotRestore(entry, after)}Conflict stages and rerere records cannot be restored. Browse the saved files and use Save As to recover a copy before replacing anything.
-        {:else if c.files.length}The diff reads from then to now: {after ? "Restore to Here" : "Undo"} takes these changes back.{:else}{after ? "Restore to Here" : "Undo"} would change no files{result?.refs.length ? ", refs differ" : ""}.{/if}
+        {#if stale}{blocked}
+        {:else if cannotRestore(entry, after)}Conflict stages and rerere records cannot be restored. Browse the saved files and use Save As to recover a copy before replacing anything.
+        {:else if c.files.length}The diff reads from then to now: {label} takes these changes back.{:else}{label} would change no files{result?.refs.length ? ", refs differ" : ""}.{/if}
         {#if result?.stagingDiffers} The index differs. The diff shows files on disk.{/if}
       </p>
       {#if result?.refs.length}
@@ -136,8 +142,8 @@
         </button>
         <span class="grow"></span>
         <button class="button small" onclick={() => nav.openBrowse((after ? entry.after : entry.before).worktree, "Saved files", null, { snapshot: true })}>Browse Saved Files</button>
-        <button class="button small primary" disabled={!comparison.result || !!cannotRestore(entry, after) || oplog.loading || !!oplog.entriesError || !!confirm.request}
-          title={cannotRestore(entry, after) ?? oplog.entriesError ?? undefined} onclick={goBack}>{after ? "Restore to Here…" : "Undo…"}</button>
+        <button class="button small primary" disabled={!comparison.result || !!blocked || oplog.loading || !!confirm.request}
+          title={blocked ?? undefined} onclick={goBack}>{label}…</button>
       </div>
     {/if}
   </div>

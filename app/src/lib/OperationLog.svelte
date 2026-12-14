@@ -10,7 +10,7 @@
   // no branch has any more.
 
   import type { Request } from "./confirm.svelte";
-  import { cannotRestore, clearRequest, entryIcon, isRedo, keptUntil, lostUntil, moveIcon, moveText, restoreRequest, undoRequest } from "./oplog.svelte";
+  import { cannotRestore, entryIcon, isRedo, keptUntil, lostUntil, moveIcon, moveText } from "./oplog.svelte";
   import { stepTarget } from "./operationLogView";
   import { relativeTime } from "./format";
   import { errorLine } from "./reads";
@@ -22,6 +22,7 @@
 
   const scope = useRepoScope();
   const { oplog } = scope;
+  let stepList = $state<HTMLDivElement>();
 
   let {
     repo,
@@ -52,6 +53,7 @@
   const reflog = $derived(view.reflog);
   const filters = $derived(reflog.filters);
   const latest = $derived(oplog.entries[0] ?? null);
+  const busy = $derived(oplog.loading || !!scope.confirm.request);
   /** Nothing is undone or restored from a list that couldn't be read again: it may be out of date. */
   const unread = $derived(oplog.entriesError ? "The Operation Log can’t be read now" : null);
   /** Steps that throw work away get the warning tint, as the design has for a reset. */
@@ -124,20 +126,24 @@
     onCompare(entry, target.after);
   }
 
-  function restore(entry: OpEntry, after: boolean) {
-    const target = stepTarget(oplog.entries, entry.id);
-    if (!target || target.after !== after || unread || cannotRestore(entry, after)) return;
-    go(after ? restoreRequest(entry, target.later) : undoRequest(entry));
+  async function write(id: string | null, after = false) {
+    const opened = stepList;
+    if (!opened || !oplog.open || busy || unread || !scope.isActive()) return;
+    const entries = oplog.entries;
+    if (id !== null && stepTarget(entries, id)?.after !== after) return;
+    const request = await oplog.prepareWrite(entries, id);
+    if (opened !== stepList || !opened.isConnected || !oplog.open || view.tab !== "steps" || !scope.isActive() || scope.confirm.request) return;
+    if (!request) {
+      if (!oplog.entriesError) scope.confirm.say("The Operation Log changed. Review the steps and try again.", "warn");
+      return;
+    }
+    oplog.open = false;
+    run(request);
   }
 
   function series(entry: OpEntry) {
     oplog.open = false;
     onSeries(entry);
-  }
-
-  function go(request: Request) {
-    oplog.open = false;
-    run(request);
   }
 
 </script>
@@ -291,7 +297,7 @@
   {:else}
   <p class="intro">Supported changes are recorded with file snapshots. Snapshots taken during a Git operation can be browsed, but its conflict stages, metadata and rerere records cannot be restored.</p>
   {#if oplog.entriesError}{@render failed("the Operation Log", oplog.entriesError, oplog.entries.length > 0, oplog.loading, () => oplog.load())}{/if}
-  <div class="list">
+  <div class="list" bind:this={stepList}>
     {#each oplog.entries as entry, i (entry.id)}
       {@const blocked = unread ?? cannotRestore(entry, i > 0)}
       <div class="row" class:top={i === 0}>
@@ -318,11 +324,11 @@
             <button class="button small compare" title="The commits this step rewrote, before beside after (git range-diff)" aria-label="Compare the series “{entry.title}” rewrote" onclick={() => series(entry)}>Compare Series</button>
           {/if}
           {#if i > 0}
-            <button class="button small restore" disabled={!!blocked} title={blocked ?? "Back to right after this step"} aria-label="Restore to right after “{entry.title}”" onclick={() => restore(entry, true)}>Restore to Here</button>
+            <button class="button small restore" disabled={!!blocked || busy} title={blocked ?? "Back to right after this step"} aria-label="Restore to right after “{entry.title}”" onclick={() => write(entry.id, true)}>Restore to Here</button>
           {/if}
         </span>
         {#if i === 0}
-          <button class="button small primary" disabled={!!blocked} title={blocked ?? undefined} onclick={() => restore(entry, false)}>
+          <button class="button small primary" disabled={!!blocked || busy} title={blocked ?? undefined} onclick={() => write(entry.id)}>
             {isRedo(entry) ? "Redo" : "Undo"}{#if shortcut("undo")}<span class="key">{shortcut("undo")}</span>{/if}
           </button>
         {/if}
@@ -336,7 +342,7 @@
   <div class="foot">
     <span>Snapshots are kept for {prefs.get("oxbow.undo.keepDays")} days. Untracked files over 50 MB and files git ignores are not in them.</span>
     {#if oplog.entries.length && !unread}
-      <button class="link" onclick={() => go(clearRequest(oplog.entries.length))}>Clear Log…</button>
+      <button class="link" disabled={busy} onclick={() => write(null)}>Clear Log…</button>
     {/if}
   </div>
   {/if}

@@ -1640,7 +1640,7 @@ export const SCENARIOS = [
       return `an outside change shows in ${seen} ms; picked, then changed outside: ${last}`;
     },
   },
-  savedFilesScenario({ conflictFiles, openConflict, chooseConflictSides, eventually }),
+  savedFilesScenario({ conflictFiles, openConflict, eventually }),
   {
     name: "conflicts kept over a restart",
     // A rebase stopped in conflicts: a side picked, lines typed, another screen, the app quit

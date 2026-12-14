@@ -160,9 +160,9 @@
       </div>
     {/each}
   </div>
-  <div class="viewport" bind:this={viewport} bind:clientHeight={height} bind:clientWidth={width} onscroll={remember}>
+  <div class="viewport" bind:this={viewport} bind:clientHeight={height} onscroll={remember}>
     {#if !rows.length}<div class="empty" role="status">{empty}</div>{/if}
-    <div role="list" aria-label={label} class="stack" style:height={model.height + "px"}>
+    <div role="list" aria-label={label} class="stack" bind:clientWidth={width} style:height={model.height + "px"}>
       {#each rendered as item (item.key)}
         <div class="item" role="listitem" style:top={item.top + "px"}>
           {#if item.kind === "group"}

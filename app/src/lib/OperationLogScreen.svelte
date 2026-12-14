@@ -253,7 +253,13 @@
       write: () => write(entries, entry.id),
       compare: () => { oplog.open = false; props.onCompare(entry, after); },
       series: () => { oplog.open = false; props.onSeries(entry); },
-      saved: () => void reveal(entry.id, "saved"),
+      saved: () => {
+        if (stepTarget(oplog.entries, entry.id)?.after !== after) {
+          confirm.say("The Operation Log changed. Review the steps and try again.", "warn");
+          return;
+        }
+        void reveal(entry.id, "saved");
+      },
       copy, show: onCommit, branch: onBranchAt,
     };
   }

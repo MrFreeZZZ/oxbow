@@ -82,6 +82,7 @@ const source = fs.readFileSync(new URL("../src/lib/oplog.svelte.ts", import.meta
   .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const component = fs.readFileSync(new URL("../src/lib/OperationLog.svelte", import.meta.url), "utf8");
 const effects = component.slice(component.indexOf("  const view ="), component.indexOf("  const groups ="));
+const menuWrites = component.slice(component.indexOf("  function compare("), component.indexOf("</script>"));
 const reflogView = fs.readFileSync(new URL("../src/lib/ReflogView.svelte", import.meta.url), "utf8");
 const reflogEffect = reflogView.slice(reflogView.indexOf("  $effect("), reflogView.indexOf("  $effect.pre("));
 const deepView = fs.readFileSync(new URL("../src/lib/DeepRecoveryView.svelte", import.meta.url), "utf8");
@@ -95,7 +96,7 @@ const compiled = compileModule(ts.transpile(`${source}
   function mountSnapshot(scope, entry, after, version, run, onClose) {
     const { oplog, confirm } = scope;
     ${panelEffects}
-    return { comparison, goBack };
+    return { comparison, goBack, get label() { return label; }, get blocked() { return blocked; } };
   }
   function mountReflog(oplog) {
     let version = $state(0);
@@ -113,10 +114,11 @@ const compiled = compileModule(ts.transpile(`${source}
     let menu, zoomed;
     ${deepEffects}
   }
-  function mountMenu(oplog) {
+  function mountMenu(oplog, scope, run, stepList) {
     let version = $state(0);
     ${effects}
-    return { refresh: () => version++, setTab };
+    ${menuWrites}
+    return { refresh: () => version++, setTab, write: (...args) => write(...args) };
   }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
   { filename: "oplog.svelte.js", generate: "client" }).js.code.replace(/^import .*;$/gm, "");
 const { OplogState, mountMenu, mountDeep, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
@@ -519,6 +521,100 @@ test("confirmed writes carry the unfiltered tip and the exact recovery side", as
   assert.deepEqual((await log.prepareWrite(entries, entries[3].id)).action,
     { kind: "restore", id: sha + ":7", after: true, expectedLogTip });
   assert.deepEqual((await log.prepareWrite(entries, null)).action, { kind: "clearOperationLog", expectedLogTip });
+});
+
+test("the Undo popover rereads every write and abandons a changed log or a closed list", async t => {
+  let latest = entries;
+  const log = new OplogState({ operationLog: async () => latest });
+  const sent: unknown[] = [];
+  const warnings: string[] = [];
+  const scope = { isActive: () => true, confirm: { say: (text: string) => warnings.push(text) } };
+  const list = { isConnected: true };
+  let menu!: ReturnType<typeof mountMenu>;
+  t.after(runtime.effect_root(() => { menu = mountMenu(log, scope, (r: { action: unknown }) => sent.push(r.action), list); }));
+  const expectedLogTip = entries[0].id;
+  for (const [id, after] of [[expectedLogTip, false], [entries[2].id, true], [null, false]] as const) {
+    log.open = true;
+    runtime.flush();
+    await Promise.resolve();
+    latest = entries.slice(1);
+    await menu.write(id, after);
+    assert.deepEqual(sent, []);
+    assert.match(warnings.pop()!, /changed/);
+    assert.equal(log.open, true);
+    log.entries = latest = entries;
+    const pending = menu.write(id, after);
+    list.isConnected = false;
+    await pending;
+    assert.deepEqual(sent, []);
+    list.isConnected = true;
+    await menu.write(id, after);
+    assert.deepEqual(sent.pop(), id ? { kind: "restore", id, after, expectedLogTip } : { kind: "clearOperationLog", expectedLogTip });
+    assert.equal(log.open, false);
+    runtime.flush();
+  }
+});
+
+test("Browse Saved Files keeps the captured side even if the row is still present", () => {
+  const screen = fs.readFileSync(new URL("../src/lib/OperationLogScreen.svelte", import.meta.url), "utf8");
+  const code = screen.slice(screen.indexOf("  function actionsFor("), screen.indexOf("  function menuItems("));
+  const log = new OplogState();
+  const calls: string[] = [];
+  const actions = Function("oplog", "stepTarget", "isRedo", "confirm", "reveal", ts.transpile(`
+    const busy = false, blocked = () => null, copy = null, onCommit = null, onBranchAt = null;
+    ${code}
+    return actionsFor;
+  `, { target: ts.ScriptTarget.ES2022 }))(log, stepTarget, isRedo,
+    { say: (_text: string, tone: string) => calls.push(tone) }, (id: string, tab: string) => calls.push(id + ":" + tab));
+  log.entries = entries.slice(1);
+  const before = actions(log.entries, entries[1], false);
+  const after = actions(log.entries, entries[2], true);
+  log.entries = entries;
+  before.saved();
+  after.saved();
+  log.entries = entries.slice(3);
+  after.saved();
+  assert.deepEqual(calls, ["warn", entries[2].id + ":saved", "warn"]);
+});
+
+test("a restore that changes HEAD selects it unless a new comparison opened during refresh", async () => {
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const code = app.slice(app.indexOf("  async function run(pending:"), app.indexOf("  confirm.runner ="));
+  const run = Function("oplog", "kind", "history", "refresh", "select", "jump", ts.transpile(`
+    const alive = true, repo = {}, confirm = { run: async () => true }, openConflicts = () => {};
+    ${code}
+    return run({ action: { kind } });
+  `, { target: ts.ScriptTarget.ES2022 }));
+  for (const kind of ["restore", "stage"]) for (const branch of ["main", "topic"]) for (const replaced of [false, true]) {
+    const log = new OplogState();
+    log.compare = { entry: entries[0], after: false };
+    const calls: string[] = [];
+    const history = { head: { branch: "main", commit: "old" } };
+    await run(log, kind, history, () => {
+      history.head = { branch, commit: sha };
+      log.compare = replaced ? { entry: entries[0], after: false } : null;
+    }, (id: string) => calls.push("select " + id), (id: string) => calls.push("jump " + id));
+    assert.deepEqual(calls, kind === "restore" && replaced ? [] : [(branch === "main" ? "select " : "jump ") + sha]);
+  }
+});
+
+test("History names Redo and disables a snapshot whose recovery side changed or disappeared", async t => {
+  const entry = { ...entries[0], kind: "undo", title: "Undo “Stage”" };
+  const log = new OplogState();
+  log.entries = [entry];
+  log.compare = { entry, after: false };
+  const scope = { id: 1, oplog: log, confirm: {}, isActive: () => true, api: { compareSnapshot: async () => comparison(sha) } };
+  let panel!: ReturnType<typeof mountSnapshot>;
+  t.after(runtime.effect_root(() => { panel = mountSnapshot(scope, entry, false, 1, assert.fail, assert.fail); }));
+  runtime.flush();
+  await Promise.resolve();
+  assert.equal(panel.label, "Redo");
+  assert.equal(panel.blocked, null);
+  log.entries = [entries[1], entry];
+  assert.match(panel.blocked, /changed/);
+  await panel.goBack();
+  log.entries = [];
+  assert.match(panel.blocked, /changed/);
 });
 
 test("History opens a snapshot, rechecks the log tip and cannot write from a replaced comparison", async t => {

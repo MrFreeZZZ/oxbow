@@ -996,6 +996,7 @@
    *  latest commit is selected, as in the design. */
   /** Confirm and run an action, then reload. True when it ran and succeeded. */
   async function run(pending: Request | Promise<Request>): Promise<boolean> {
+    const comparisonBefore = oplog.compare;
     let request: Request;
     try {
       request = await pending;
@@ -1023,7 +1024,10 @@
     // A stash made or put back is the newest, and the Stashes screen shows it.
     if (ok && (request.action?.kind === "stashPush" || request.action?.kind === "stashHunk" || request.action?.kind === "stashStore")) stashSel = history?.stashes[0]?.id ?? null;
     const after = history?.head;
-    if (after?.commit && (after.branch !== before?.branch || after.commit !== before?.commit)) (after.branch !== before?.branch ? jump : select)(after.commit);
+    const newComparison = kind === "restore" && oplog.compare && oplog.compare !== comparisonBefore;
+    if (!newComparison && after?.commit && (after.branch !== before?.branch || after.commit !== before?.commit)) {
+      (after.branch !== before?.branch ? jump : select)(after.commit);
+    }
     openConflicts(opBefore);
     return ok;
   }

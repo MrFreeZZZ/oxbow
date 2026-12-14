@@ -434,10 +434,21 @@ async function viewAndRestore(ctx) {
     await page.until(() => rows().length === 3, "all steps");
     await key(rows()[0], "ArrowDown");
     if (document.activeElement !== rows()[1]) throw new Error("ArrowDown missed Commit");
+    // Let the details introduce a scrollbar even on a tall display.
+    const stack = rows()[1].closest('[aria-label="Operations"]');
+    const viewport = stack.closest(".viewport");
+    const header = viewport.closest(".table").querySelector(".columns");
+    const aligned = () => Math.abs(header.offsetWidth - stack.offsetWidth) <= 1;
+    viewport.style.maxHeight = "220px";
+    await page.paint();
+    await page.until(() => stack.offsetHeight <= viewport.clientHeight && aligned(), "columns before expansion");
     await key(rows()[1], "ArrowRight");
     await page.until(() => rows()[1].ariaExpanded === "true", "expanded Commit");
+    await page.until(() => stack.offsetHeight > viewport.clientHeight && aligned(), "columns with scrolling");
     await key(rows()[1], "ArrowLeft");
     await page.until(() => rows()[1].ariaExpanded === "false", "collapsed Commit");
+    await page.until(() => stack.offsetHeight <= viewport.clientHeight && aligned(), "columns after collapse");
+    viewport.style.removeProperty("max-height");
     await key(rows()[1], "ArrowUp");
     if (document.activeElement !== rows()[0]) throw new Error("ArrowUp missed Reset");
     await key(rows()[0], " ");
@@ -691,7 +702,7 @@ export const operationLogScenarios = openChanged => [
   { name: "Operation Log reflog paging and Deep Recovery", run: recovery },
 ];
 
-export const savedFilesScenario = ({ conflictFiles, openConflict, chooseConflictSides, eventually }) => (
+export const savedFilesScenario = ({ conflictFiles, openConflict, eventually }) => (
   {
     name: "Saved Files opens conflicted snapshots without changing the working files or stages",
     async run(ctx) {
@@ -701,9 +712,11 @@ export const savedFilesScenario = ({ conflictFiles, openConflict, chooseConflict
       const app = await ctx.start(dir);
       await conflictFiles(app, 2);
       await openConflict(app, "a.txt");
-      await chooseConflictSides(app);
       await app.js(async (page) => {
-        page.all(".result .open .pick", "feature")[0].click();
+        // Keep the side choice and resolution together across WebView focus changes.
+        await page.click("Choose from Sides");
+        (await page.until(() => page.all(".leaving button", "Choose from Sides")[0], "keep the working text as an old draft")).click();
+        (await page.until(() => page.all(".result .open .pick", "feature")[0], "the feature side")).click();
         await page.until(() => page.button("Mark Resolved")?.disabled === false, "the selected side");
         await page.act("Mark Resolved");
       });
