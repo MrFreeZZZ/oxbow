@@ -8,7 +8,6 @@ import { shortId } from "./format";
 import { menuIcons, type MenuEntry } from "./Menu.svelte";
 import { errorLine } from "./reads";
 import { followsWord, submoduleActions, type SubmoduleAction } from "./submoduleActions";
-import { actionIcons } from "./icons";
 import type { Failure, Submodule, SubmoduleMove, UnpushedSubmodule } from "./types";
 
 
@@ -171,14 +170,14 @@ export function submoduleMenu(scope: RepoScope, sub: Submodule, subs: Submodule[
     entries.push({
       kind: "item",
       label: action.label,
-      icon: action.id === "update" ? actionIcons.box : menuIcons.fetch,
+      icon: action.id === "update" ? "box" : "arrow-down",
       detail: action.off ?? action.caution?.title ?? action.about,
       warn: !action.off && !!action.caution,
       off: !!action.off,
       run: () => run(submoduleRequest(scope, action, sub, subs, repoPath)),
     });
   }
-  entries.push({ kind: "item", label: "Sync URL", icon: menuIcons.compare, run: () => run(syncRequest(sub)) });
+  entries.push({ kind: "item", label: "Sync URL", icon: menuIcons.fetch, run: () => run(syncRequest(sub)) });
   entries.push({ kind: "sep" });
   if (sub.cloned) {
     entries.push(

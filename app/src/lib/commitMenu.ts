@@ -6,6 +6,7 @@ import type { History, HistoryRow } from "./types";
 import type { BisectMark } from "./types";
 import type { Request } from "./confirm.svelte";
 import { menuIcons, type MenuEntry, type SubEntry } from "./Menu.svelte";
+import type { LucideName } from "./LucideIcon.svelte";
 import { detachRequest, keepRequest, newBranchRequest, switchRequest, type BranchContext } from "./branches";
 import { mergeRequest } from "./merge";
 import { savePatchesRequest, type PatchTarget } from "./patches";
@@ -56,7 +57,7 @@ export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp
   }
   const stash = history.stashes.find((s) => s.id === row.id);
   if (stash) return stashMenu(scope, ctx, stash, run, (text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`));
-  const item = (label: string, icon: string, act: () => void, danger = false): MenuEntry => ({ kind: "item", label, icon, run: act, danger });
+  const item = (label: string, icon: LucideName, act: () => void, danger = false): MenuEntry => ({ kind: "item", label, icon, run: act, danger });
   if (history.bisect) return bisectMenu(scope, row, ctx, item, history, app);
   const isHead = row.id === history.head.commit;
   const here = history.head.branch ?? "HEAD";
@@ -131,12 +132,12 @@ export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp
   for (const ref of history.refs.filter((r) => r.kind === "local" && r.target === row.id && r.name !== history!.trunk).slice(0, 2)) {
     if (scope.github.repo) {
       const pull = scope.github.pullOf(ref.name);
-      reviewing.push(item(pull ? `Pull Request #${pull.number} of ${ref.name}` : `Create Pull Request for ${ref.name}…`, menuIcons.pull, () => app.openPull(ref.name)));
+      reviewing.push(item(pull ? `Pull Request #${pull.number} of ${ref.name}` : `Create Pull Request for ${ref.name}…`, menuIcons.pullRequest, () => app.openPull(ref.name)));
     }
     const project = gitlabOf(history, scope.github.gitlab, ref);
     const mr = project ? scope.github.mergeRequestOf(ref.name) : null;
-    if (mr) reviewing.push(item(`Merge Request !${mr.number} of ${ref.name}`, menuIcons.pull, () => app.openPull(ref.name, null, "gitlab")));
-    else if (project) reviewing.push(item(`Create Merge Request for ${ref.name}…`, menuIcons.pull, () => (signedInTo(scope, project) ? app.openPull(ref.name, null, "gitlab") : run(branchMergeRequest(scope, ctx, ref, project)))));
+    if (mr) reviewing.push(item(`Merge Request !${mr.number} of ${ref.name}`, menuIcons.pullRequest, () => app.openPull(ref.name, null, "gitlab")));
+    else if (project) reviewing.push(item(`Create Merge Request for ${ref.name}…`, menuIcons.pullRequest, () => (signedInTo(scope, project) ? app.openPull(ref.name, null, "gitlab") : run(branchMergeRequest(scope, ctx, ref, project)))));
   }
   // A branch only a GitLab remote has, e.g. a teammate's: its New merge request page.
   const locals = new Set(history.refs.filter((r) => r.kind === "local").map((r) => r.name));
@@ -145,10 +146,10 @@ export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp
     const name = project ? ref.name.slice(project.remote.length + 1) : "";
     if (!project || name === "HEAD" || name === history.trunk || locals.has(name)) continue;
     const mr = scope.github.mergeRequestOf(name);
-    if (mr) reviewing.push(item(`Merge Request !${mr.number} of ${ref.name}`, menuIcons.pull, () => app.openPull(name, null, "gitlab")));
-    else reviewing.push(item(`Create Merge Request for ${ref.name}…`, menuIcons.pull, () => run(branchMergeRequest(scope, ctx, ref, project))));
+    if (mr) reviewing.push(item(`Merge Request !${mr.number} of ${ref.name}`, menuIcons.pullRequest, () => app.openPull(name, null, "gitlab")));
+    else reviewing.push(item(`Create Merge Request for ${ref.name}…`, menuIcons.pullRequest, () => run(branchMergeRequest(scope, ctx, ref, project))));
   }
-  reviewing.push(isHead && !history.head.branch ? item("Create Branch…", menuIcons.branch, () => run(keepRequest(scope, ctx))) : item("New Branch from Here…", menuIcons.branch, () => run(newBranchRequest(scope, ctx, undefined, row))));
+  reviewing.push(isHead && !history.head.branch ? item("Create Branch…", menuIcons.newBranch, () => run(keepRequest(scope, ctx))) : item("New Branch from Here…", menuIcons.newBranch, () => run(newBranchRequest(scope, ctx, undefined, row))));
   // Tags: a new one here, and pushing or deleting the ones on this commit.
   // Push Tag and Delete Tag list the commit's tags in submenus, like Reset and Copy.
   reviewing.push(item("New Tag Here…", menuIcons.tag, () => run(newTagRequest(scope, ctx, row))));
@@ -209,7 +210,7 @@ export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp
 function bisectMenu(scope: RepoScope,
   row: HistoryRow,
   ctx: BranchContext,
-  item: (label: string, icon: string, act: () => void, danger?: boolean) => MenuEntry,
+  item: (label: string, icon: LucideName, act: () => void, danger?: boolean) => MenuEntry,
   history: History,
   app: CommitMenuApp,
 ): MenuEntry[] {
@@ -218,11 +219,11 @@ function bisectMenu(scope: RepoScope,
   const entries: MenuEntry[] = [{ kind: "header", label: `${row.id.slice(0, 7)} · ${row.summary}` }];
   if (!bisect.found) {
     const testing = row.id === history.head.commit;
-    const mark = (label: string, icon: string, kind: BisectMark, key: string): MenuEntry => ({ ...item(label, icon, () => run(bisectMarkRequest(ctx, kind, row))), ...(testing ? { keys: keys(key) } : {}) });
+    const mark = (label: string, icon: LucideName, kind: BisectMark, key: string): MenuEntry => ({ ...item(label, icon, () => run(bisectMarkRequest(ctx, kind, row))), ...(testing ? { keys: keys(key) } : {}) });
     entries.push(mark("Mark as Good", menuIcons.good, "good", "G"), mark("Mark as Bad", menuIcons.bad, "bad", "B"), mark("Skip This Commit", menuIcons.skip, "skip", "S"), { kind: "sep" });
   }
   entries.push(item(bisect.found ? "Finish Bisect…" : "Stop Bisect…", menuIcons.bisect, () => run(bisectResetRequest(ctx, bisect))), { kind: "sep" });
-  entries.push(item("New Branch from Here…", menuIcons.branch, () => run(newBranchRequest(scope, ctx, undefined, row))), item("New Tag Here…", menuIcons.tag, () => run(newTagRequest(scope, ctx, row))));
+  entries.push(item("New Branch from Here…", menuIcons.newBranch, () => run(newBranchRequest(scope, ctx, undefined, row))), item("New Tag Here…", menuIcons.tag, () => run(newTagRequest(scope, ctx, row))));
   const branch = row.labels.find((l) => l.kind === "local");
   const target = branch ? compareRef("local", branch.name) : row.id;
   const against = [bisect.startIsBranch ? compareRef("local", bisect.start) : null, history.trunkRef].filter((b, i, all): b is string => !!b && b !== target && all.indexOf(b) === i);
@@ -274,6 +275,6 @@ export function browseCommitLabel(row: HistoryRow): string | null {
     ?? null;
 }
 
-function browseItem(row: HistoryRow, item: (label: string, icon: string, act: () => void) => MenuEntry, app: CommitMenuApp): MenuEntry {
+function browseItem(row: HistoryRow, item: (label: string, icon: LucideName, act: () => void) => MenuEntry, app: CommitMenuApp): MenuEntry {
   return item("Browse Files at This Commit", menuIcons.folder, () => app.openBrowse(row.id, browseCommitLabel(row)));
 }

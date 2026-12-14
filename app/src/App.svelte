@@ -3,7 +3,7 @@
   import { settings, type RepoNotice } from "./lib/api";
   import { WORKTREE_ID, type Gone, type History, type HistoryRow, type ReadPart, type RecentRepo, type ReflogEntry, type RepoSummary } from "./lib/types";
   import { RepoSession } from "./lib/repoSession.svelte";
-  import LucideIcon from "./lib/LucideIcon.svelte";
+  import LucideIcon, { type LucideName } from "./lib/LucideIcon.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
@@ -415,25 +415,23 @@
 
   const SETTINGS_ICON =
     "M12.78 6.52L14.44 6.56L14.44 9.44L12.78 9.48L12.42 10.33L13.57 11.54L11.54 13.57L10.33 12.42L9.48 12.78L9.44 14.44L6.56 14.44L6.52 12.78L5.67 12.42L4.46 13.57L2.43 11.54L3.58 10.33L3.22 9.48L1.56 9.44L1.56 6.56L3.22 6.52L3.58 5.67L2.43 4.46L4.46 2.43L5.67 3.58L6.52 3.22L6.56 1.56L9.44 1.56L9.48 3.22L10.33 3.58L11.54 2.43L13.57 4.46L12.42 5.67zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4";
-  const CONSOLE_ICON = "M1.8 4a1.5 1.5 0 0 1 1.5-1.5h9.4A1.5 1.5 0 0 1 14.2 4v8a1.5 1.5 0 0 1-1.5 1.5H3.3A1.5 1.5 0 0 1 1.8 12zM4.8 6.2 6.8 8l-2 1.8M8.3 10H11";
-  const NEW_BRANCH_ICON = "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 2.5v6M8.5 5.5h6";
   const updateInMore = $derived(narrow && !tabStrip ? updates.actionLabel : null);
   const openUpdates = () => api.openSettings("updates").catch((error) => confirm.fail(error));
   /** New Branch, Console and Settings, which a narrow window's toolbar has no room for. */
   function moreEntries(): MenuEntry[] {
     const entries: MenuEntry[] = [];
-    if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: SETTINGS_ICON, run: openUpdates });
-    if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: NEW_BRANCH_ICON, run: newBranch });
+    if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: "settings", run: openUpdates });
+    if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: menuIcons.newBranch, run: newBranch });
     if ((compactHistoryToolbar || logToolbar) && history?.head.branch && history.head.commit && !history.remotes.length) {
       entries.push({ kind: "item", label: "Publish to GitHub…", icon: menuIcons.push, run: publishToGitHub });
       if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: menuIcons.push, run: publishToGitLab });
     }
-    entries.push({ kind: "item", label: "Custom Commands…", icon: CONSOLE_ICON, run: manageCommands });
+    entries.push({ kind: "item", label: "Custom Commands…", icon: menuIcons.terminal, run: manageCommands });
     for (const command of commandsFor(prefs.get("oxbow.commands"), repo?.path ?? "")) {
-      entries.push({ kind: "item", label: command.name, icon: CONSOLE_ICON, run: () => void runCustom(command) });
+      entries.push({ kind: "item", label: command.name, icon: menuIcons.terminal, run: () => void runCustom(command) });
     }
-    entries.push({ kind: "item", label: "Console", icon: CONSOLE_ICON, keys: shortcut("console") || undefined, run: () => api.openConsole() });
-    entries.push({ kind: "item", label: "Settings…", icon: SETTINGS_ICON, keys: shortcut("settings") || undefined, run: () => api.openSettings() });
+    entries.push({ kind: "item", label: "Console", icon: menuIcons.terminal, keys: shortcut("console") || undefined, run: () => api.openConsole() });
+    entries.push({ kind: "item", label: "Settings…", icon: "settings", keys: shortcut("settings") || undefined, run: () => api.openSettings() });
     return entries;
   }
   /** The diff uses the whole width when the graph is out. Both History views share that choice. */
@@ -671,17 +669,17 @@
   const placeName = (p: Place) => nameOfPlace(p, (branch, forge) => github.pullOf(branch, forge));
   const placeDetail = (p: Place) => detailOfPlace(p, (id) => rowsById.get(id), history?.head.branch ?? null);
 
-  const placeIcons: Record<Place["view"], string> = {
-    history: menuIcons.branch,
+  const placeIcons: Record<Place["view"], LucideName> = {
+    history: menuIcons.history,
     file: menuIcons.history,
     stashes: menuIcons.stash,
-    oplog: menuIcons.undo,
-    local: menuIcons.history,
+    oplog: "scroll-text",
+    local: menuIcons.localHistory,
     compare: menuIcons.compare,
     series: menuIcons.compare,
-    pull: menuIcons.merge,
+    pull: menuIcons.pullRequest,
     stack: menuIcons.rebase,
-    reviews: menuIcons.merge,
+    reviews: "message-square-text",
     browse: menuIcons.folder,
   };
 

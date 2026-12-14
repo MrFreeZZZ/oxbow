@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick, untrack, type ComponentProps } from "svelte";
   import { lane } from "./format";
-  import { actionIcons } from "./icons";
+  import { actionIcons, menuPaths } from "./icons";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { modal } from "./modal";
   import DeepRecoveryView from "./DeepRecoveryView.svelte";
@@ -270,7 +270,7 @@
       { kind: "item", label: "Collapse All", off: !view.deep.expanded, run: () => view.deep.expanded = null },
     ];
     if (isReflog) return [
-      { kind: "item", label: "Refresh Git Reflog", icon: menuIcons.history, off: log.loading, run: () => oplog.loadReflog(view) },
+      { kind: "item", label: "Refresh Git Reflog", icon: "rotate-cw", off: log.loading, run: () => oplog.loadReflog(view) },
       { kind: "item", label: "Clear Filters", run: () => view.filter() },
     ];
     if (entry) {
@@ -319,7 +319,7 @@
           {:else if oplog.scanStopped}Scan stopped
           {:else if oplog.scanError}Scan failed
           {:else if oplog.scanCompleted !== null}
-            <svg class="icon done" viewBox="0 0 16 16"><path d={menuIcons.good} /></svg>
+            <svg class="icon done" viewBox="0 0 16 16"><path d={menuPaths.good} /></svg>
             Scan complete · {clock.format(oplog.scanCompleted)}
           {/if}
         </span>
@@ -343,7 +343,7 @@
           <span class="switch" class:on={!log.filters.allMoves}></span> Lost only
         </button>
         <span class="lost-count" role="status">
-          <svg class="icon warn" viewBox="0 0 16 16"><path d={menuIcons.branch} /></svg>
+          <svg class="icon warn" viewBox="0 0 16 16"><path d={menuPaths.branch} /></svg>
           {log.loading ? "Reading…" : log.lostTotal.toLocaleString("en-US") + (log.lostTotal === 1 ? " lost commit" : " lost commits")}
         </span>
       {:else}
@@ -435,7 +435,7 @@
           </span>
         {:else if column === "branch"}
           {#if entry.headAfter.branch}
-            <svg class="icon" viewBox="0 0 16 16" style:color={lane(colorOf(branch(entry)))}><path d={menuIcons.branch} /></svg>
+            <svg class="icon" viewBox="0 0 16 16" style:color={lane(colorOf(branch(entry)))}><path d={menuPaths.branch} /></svg>
           {/if}
           <span class="truncate" title={branch(entry)}>{branch(entry)}</span>
         {:else if column === "head"}
@@ -486,7 +486,7 @@
                   </button>
                 {:else if steps.details === "overview" && entry.rewrites?.length}
                   <button class="series" onclick={actions.series}>
-                    <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.compare} /></svg> Compare Series
+                    <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.compare} /></svg> Compare Series
                   </button>
                 {/if}
               </div>
@@ -515,7 +515,7 @@
         if (visible[0] !== oplog.entries[0]) jump = e.currentTarget;
         else table?.latest();
       }}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.up} /></svg> Jump to Latest
+        <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.up} /></svg> Jump to Latest
       </button>
       <button class="retention" title="Open Undo history in Settings. Untracked files over 50 MB and files git ignores are not in snapshots."
         onclick={() => api.openSettings("undo-history").catch(error => confirm.fail(error))}>

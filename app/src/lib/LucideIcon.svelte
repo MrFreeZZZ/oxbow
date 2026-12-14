@@ -1,9 +1,8 @@
-<script lang="ts">
+<script lang="ts" module>
   // Lucide 0.468.0, see THIRD-PARTY-NOTICES.txt.
-  import { lucideArrowUp } from "./icons";
   import type { Section } from "./settingsRows";
 
-  type Name = Section["id"] | "bug"
+  export type LucideName = Section["id"] | "bug"
     | "history" | "file-diff" | "archive" | "git-pull-request" | "message-square-text" | "scroll-text" | "file-clock"
     | "layers" | "folder" | "house" | "globe" | "tag" | "git-commit-horizontal" | "git-branch" | "box" | "hard-drive"
     | "triangle-alert" | "plus" | "ellipsis" | "download" | "lock" | "chevron-down" | "chevron-right" | "chevron-up"
@@ -14,10 +13,19 @@
     | "align-left" | "space" | "wrap-text" | "text" | "columns-2" | "rows-2"
     | "fold-vertical" | "unfold-vertical" | "image" | "corner-down-left" | "arrow-right-to-line" | "pencil"
     | "file" | "user" | "arrow-right" | "circle-check"
-    | "square-terminal" | "terminal" | "settings" | "shield-alert";
+    | "square-terminal" | "terminal" | "settings" | "shield-alert"
+    | "git-merge" | "git-graph" | "split" | "file-down" | "cherry" | "rotate-ccw"
+    | "git-compare-arrows" | "archive-restore" | "eye-off" | "folder-open" | "database" | "search-code"
+    | "key-round" | "cloud-off" | "webhook" | "folder-git-2" | "lock-open" | "log-out"
+    | "log-in" | "pause" | "calendar-days" | "list-ordered" | "lightbulb" | "target"
+    | "list-x" | "activity" | "clock" | "rotate-cw" | "circle-stop";
+</script>
+
+<script lang="ts">
+  import { lucideArrowUp } from "./icons";
 
   let { name, size = 18, color, label, paneFilled = false }: {
-    name: Name;
+    name: LucideName;
     size?: number;
     color?: string;
     label?: string;
@@ -341,6 +349,137 @@
   {:else if name === "circle-check"}
     <circle cx="12" cy="12" r="10" />
     <path d="m9 12 2 2 4-4" />
+  {:else if name === "git-merge"}
+    <circle cx="18" cy="18" r="3" />
+    <circle cx="6" cy="6" r="3" />
+    <path d="M6 21V9a9 9 0 0 0 9 9" />
+  {:else if name === "git-graph"}
+    <circle cx="5" cy="6" r="3" />
+    <path d="M5 9v6" />
+    <circle cx="5" cy="18" r="3" />
+    <path d="M12 3v18" />
+    <circle cx="19" cy="6" r="3" />
+    <path d="M16 15.7A9 9 0 0 0 19 9" />
+  {:else if name === "split"}
+    <path d="M16 3h5v5" />
+    <path d="M8 3H3v5" />
+    <path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3" />
+    <path d="m15 9 6-6" />
+  {:else if name === "file-down"}
+    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+    <path d="M12 18v-6" />
+    <path d="m9 15 3 3 3-3" />
+  {:else if name === "cherry"}
+    <path d="M2 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3Z" />
+    <path d="M12 17a5 5 0 0 0 10 0c0-2.76-2.5-5-5-3-2.5-2-5 .24-5 3Z" />
+    <path d="M7 14c3.22-2.91 4.29-8.75 5-12 1.66 2.38 4.94 9 5 12" />
+    <path d="M22 9c-4.29 0-7.14-2.33-10-7 5.71 0 10 4.67 10 7Z" />
+  {:else if name === "rotate-ccw"}
+    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+    <path d="M3 3v5h5" />
+  {:else if name === "git-compare-arrows"}
+    <circle cx="5" cy="6" r="3" />
+    <path d="M12 6h5a2 2 0 0 1 2 2v7" />
+    <path d="m15 9-3-3 3-3" />
+    <circle cx="19" cy="18" r="3" />
+    <path d="M12 18H7a2 2 0 0 1-2-2V9" />
+    <path d="m9 15 3 3-3 3" />
+  {:else if name === "archive-restore"}
+    <rect width="20" height="5" x="2" y="3" rx="1" />
+    <path d="M4 8v11a2 2 0 0 0 2 2h2" />
+    <path d="M20 8v11a2 2 0 0 1-2 2h-2" />
+    <path d="m9 15 3-3 3 3" />
+    <path d="M12 12v9" />
+  {:else if name === "eye-off"}
+    <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+    <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+    <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+    <path d="m2 2 20 20" />
+  {:else if name === "folder-open"}
+    <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+  {:else if name === "database"}
+    <ellipse cx="12" cy="5" rx="9" ry="3" />
+    <path d="M3 5V19A9 3 0 0 0 21 19V5" />
+    <path d="M3 12A9 3 0 0 0 21 12" />
+  {:else if name === "search-code"}
+    <path d="m13 13.5 2-2.5-2-2.5" />
+    <path d="m21 21-4.3-4.3" />
+    <path d="M9 8.5 7 11l2 2.5" />
+    <circle cx="11" cy="11" r="8" />
+  {:else if name === "key-round"}
+    <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+    <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+  {:else if name === "cloud-off"}
+    <path d="m2 2 20 20" />
+    <path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193" />
+    <path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07" />
+  {:else if name === "webhook"}
+    <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2" />
+    <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06" />
+    <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
+  {:else if name === "folder-git-2"}
+    <path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5" />
+    <circle cx="13" cy="12" r="2" />
+    <path d="M18 19c-2.8 0-5-2.2-5-5v8" />
+    <circle cx="20" cy="19" r="2" />
+  {:else if name === "lock-open"}
+    <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+    <path d="M7 11V7a5 5 0 0 1 9.9-1" />
+  {:else if name === "log-out"}
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+    <polyline points="16 17 21 12 16 7" />
+    <line x1="21" x2="9" y1="12" y2="12" />
+  {:else if name === "log-in"}
+    <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+    <polyline points="10 17 15 12 10 7" />
+    <line x1="15" x2="3" y1="12" y2="12" />
+  {:else if name === "pause"}
+    <rect x="14" y="4" width="4" height="16" rx="1" />
+    <rect x="6" y="4" width="4" height="16" rx="1" />
+  {:else if name === "calendar-days"}
+    <path d="M8 2v4" />
+    <path d="M16 2v4" />
+    <rect width="18" height="18" x="3" y="4" rx="2" />
+    <path d="M3 10h18" />
+    <path d="M8 14h.01" />
+    <path d="M12 14h.01" />
+    <path d="M16 14h.01" />
+    <path d="M8 18h.01" />
+    <path d="M12 18h.01" />
+    <path d="M16 18h.01" />
+  {:else if name === "list-ordered"}
+    <path d="M10 12h11" />
+    <path d="M10 18h11" />
+    <path d="M10 6h11" />
+    <path d="M4 10h2" />
+    <path d="M4 6h1v4" />
+    <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
+  {:else if name === "lightbulb"}
+    <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" />
+    <path d="M9 18h6" />
+    <path d="M10 22h4" />
+  {:else if name === "target"}
+    <circle cx="12" cy="12" r="10" />
+    <circle cx="12" cy="12" r="6" />
+    <circle cx="12" cy="12" r="2" />
+  {:else if name === "list-x"}
+    <path d="M11 12H3" />
+    <path d="M16 6H3" />
+    <path d="M16 18H3" />
+    <path d="m19 10-4 4" />
+    <path d="m15 10 4 4" />
+  {:else if name === "activity"}
+    <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />
+  {:else if name === "clock"}
+    <circle cx="12" cy="12" r="10" />
+    <polyline points="12 6 12 12 16 14" />
+  {:else if name === "rotate-cw"}
+    <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+    <path d="M21 3v5h-5" />
+  {:else if name === "circle-stop"}
+    <circle cx="12" cy="12" r="10" />
+    <rect x="9" y="9" width="6" height="6" rx="1" />
   {:else if name === "shield-alert"}
     <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
     <path d="M12 8v4" />

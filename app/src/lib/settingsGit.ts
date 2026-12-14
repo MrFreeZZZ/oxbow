@@ -387,7 +387,7 @@ export const accountsSection: Section = {
               sub: () => `${model.account?.name ? `@${model.account.login} · ` : ""}${model.account?.method === "browser" ? "signed in with the browser" : "signed in with a token"} · the token is in the ${storeName}`,
               badge: () => "Connected",
               control: { type: "button", label: "Sign Out…", run: signOut },
-              more: () => [{ kind: "item", label: "Open Profile on GitHub", icon: menuIcons.reveal, run: () => model.account && api.openGitHub(model.account.htmlUrl) }],
+              more: () => [{ kind: "item", label: "Open Profile on GitHub", icon: menuIcons.open, run: () => model.account && api.openGitHub(model.account.htmlUrl) }],
             },
             ...(lacksRepo()
               ? [
@@ -426,9 +426,9 @@ export const accountsSection: Section = {
               ? { type: "button", label: "Sign In Again…", run: () => (model.gitlabSignIn = { server: account.web }) }
               : { type: "button", label: "Sign Out…", run: () => gitlabSignOut(account) },
             more: () => [
-              { kind: "item", label: "Open Profile on GitLab", icon: menuIcons.reveal, run: () => void api.gitlabOpenProfile(account.host) },
-              { kind: "item", label: "Sign In Again…", icon: menuIcons.fetch, run: () => void (model.gitlabSignIn = { server: account.web }) },
-              { kind: "item", label: "Sign Out…", icon: menuIcons.drop, run: () => void gitlabSignOut(account) },
+              { kind: "item", label: "Open Profile on GitLab", icon: menuIcons.open, run: () => void api.gitlabOpenProfile(account.host) },
+              { kind: "item", label: "Sign In Again…", icon: "log-in", run: () => void (model.gitlabSignIn = { server: account.web }) },
+              { kind: "item", label: "Sign Out…", icon: "log-out", run: () => void gitlabSignOut(account) },
             ],
           };
         }),

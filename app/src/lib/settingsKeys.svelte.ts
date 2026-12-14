@@ -51,7 +51,7 @@ function keyRow(id: ShortcutId): Row {
       const fallback = defaultsOf(id);
       return [
         ...combos.map((c): MenuEntry => ({ kind: "item", label: `Change ${keys(c)}…`, icon: menuIcons.edit, run: () => shortcutEdit.start(id, c) })),
-        { kind: "item", label: combos.length ? "Add Another Key…" : "Add Key…", icon: "M8 3.5v9M3.5 8h9", run: () => shortcutEdit.start(id) },
+        { kind: "item", label: combos.length ? "Add Another Key…" : "Add Key…", icon: "plus", run: () => shortcutEdit.start(id) },
         ...combos.map((c): MenuEntry => ({ kind: "item", label: `Remove ${keys(c)}`, icon: menuIcons.drop, run: () => shortcutEdit.remove(id, c) })),
         { kind: "sep" },
         { kind: "item", label: "Copy Command ID", icon: menuIcons.copy, run: () => copy(id, id) },

@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+  import { menuPaths } from "./icons";
   import LucideIcon from "./LucideIcon.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import type { RepoSessionId } from "./api";
@@ -192,7 +193,7 @@
       { kind: "item", icon: menuIcons.reveal, ...actions.openInFileManager },
       { kind: "sep" },
       { kind: "swatches", label: "Repository Tab Tag", choices: [
-        { label: "No Tag", icon: menuIcons.tag, checked: selected === null, run: () => actions.tag(null) },
+        { label: "No Tag", icon: menuPaths.tag, checked: selected === null, run: () => actions.tag(null) },
         ...REPOSITORY_TAB_TAGS.map(({ id }) => ({
           ...prefs.repositoryTabTagStyle(id), checked: selected === id, run: () => actions.tag(id),
         })),

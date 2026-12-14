@@ -39,7 +39,7 @@ export function operationLogMenu(entry: OpEntry, after: boolean, actions: Operat
     { kind: "item", label: "Browse Saved Files", icon: menuIcons.folder, run: actions.saved },
     { kind: "sep" },
     { kind: "item", label: "Show in History", icon: menuIcons.history, detail, off: !sha, run: () => sha && actions.show(sha) },
-    { kind: "item", label: "Create Branch from Commit…", icon: menuIcons.branch, off: !sha || actions.busy,
+    { kind: "item", label: "Create Branch from Commit…", icon: menuIcons.newBranch, off: !sha || actions.busy,
       detail: sha ? detail + " · Keeps only this commit" : detail, run: () => sha && actions.branch(sha) },
     { kind: "sep" },
     { kind: "item", label: "Copy SHA", icon: menuIcons.copy, detail, off: !sha, run: () => sha && actions.copy(sha, "Copied the commit SHA.") },

@@ -1,10 +1,10 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   // The search bar of Settings › Keyboard Shortcuts: words or keys pressed with Record Keys on,
   // only the changed commands, and Reset All.
 
   import { useRepoScope } from "./repoScope";
   import { keys } from "./keys";
-  import { menuIcons } from "./Menu.svelte";
   import { KEYBOARD, keySearch, searchKey } from "./settingsKeys.svelte";
   import { anyChanged, resetAllRequest } from "./shortcutEdit.svelte";
 
@@ -44,7 +44,7 @@
   <button class="button pill" class:on={keySearch.changedOnly} aria-pressed={keySearch.changedOnly} onclick={() => (keySearch.changedOnly = !keySearch.changedOnly)} title="Only the commands you gave your own keys">Changed</button>
   <span class="spacer"></span>
   <button class="button pill" disabled={!anyChanged()} onclick={() => void confirm.run(resetAllRequest())} title={anyChanged() ? "Every command back to the keys it came with, as in VS Code" : "Every command has the keys it came with"}>
-    <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reset} /></svg>Reset All
+    <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reset} /></svg>Reset All
   </button>
 </div>
 {#if empty}<p class="empty">{keySearch.changedOnly && !keySearch.query && !keySearch.stroke ? "Every command has the keys it came with, as in VS Code." : `No commands ${keySearch.stroke ? `with ${keys(keySearch.stroke)}` : `match “${keySearch.query.trim()}”`}.`}</p>{/if}

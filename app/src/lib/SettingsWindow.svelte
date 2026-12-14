@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   // The Settings window (⌘,): sections on the left, grouped rows of controls on the right, in
   // the layout of the Settings design. Oxbow's own settings save at once to settings.json and
   // reach the main window through prefs; Git's own (identity, pull, default branch…) are written
@@ -476,14 +477,14 @@
         </h1>
         {#if openFile?.exists}
           <button class="folder" onclick={() => api.revealFile(openFile.path).catch((err) => confirm.fail(err))} title={revealLabel} aria-label={revealLabel}>
-            <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reveal} /></svg>
+            <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reveal} /></svg>
           </button>
         {/if}
       {:else if json}
         <div class="json-title">
           <h1 data-tauri-drag-region><span aria-hidden="true">{`{}`}</span> settings.json</h1>
           <button class="folder" onclick={reveal} title="Open Containing Folder" aria-label="Open Containing Folder">
-            <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reveal} /></svg>
+            <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reveal} /></svg>
           </button>
           <span class="json-folder selectable" title={jsonFolder}>{jsonFolder}</span>
         </div>
@@ -493,7 +494,7 @@
       <span class="spacer" data-tauri-drag-region></span>
       {#if !fileOpen}
         <button class="button pill" onclick={restoreDefaults} disabled={!customized} title={customized ? "Put every Oxbow setting back to its default. Git’s own settings stay as they are" : "Every Oxbow setting is at its default"}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reset} /></svg>Restore defaults
+          <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reset} /></svg>Restore defaults
         </button>
         {#if json}
           <button class="button pill" onclick={() => (json = false)} title="Back to the Settings window">

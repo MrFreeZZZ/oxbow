@@ -2,7 +2,7 @@
   import { tick, untrack } from "svelte";
   import { clock, duration, consoleEntryKey as keyOf } from "./console";
   import { anchoredTop, scrollAnchor, rowEntry, logRows, visibleRows, hitAt, status, type Layout, type Shown, type Result } from "./consoleView";
-  import { menuIcons } from "./Menu.svelte";
+  import { menuPaths } from "./icons";
   import ConsoleMatch from "./ConsoleMatch.svelte";
 
   let { entries, layout, narrow, all, nameOf, selected, current, following, pause, pick, context,
@@ -162,7 +162,7 @@
               {#if entry.running}<span class="spinner" aria-label="Running"></span>
               {:else}
                 <svg class="icon" class:warning={entry.failed} viewBox="0 0 16 16" aria-label={state || "Done"}>
-                  <path d={entry.stopped ? menuIcons.bad : entry.failed ? "M8 2.2 14.2 13H1.8zM8 6.4v3M8 11.2v.1" : menuIcons.good} />
+                  <path d={entry.stopped ? menuPaths.bad : entry.failed ? "M8 2.2 14.2 13H1.8zM8 6.4v3M8 11.2v.1" : menuPaths.good} />
                 </svg>
               {/if}
               <span class="title">{entry.title}</span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
   // The Activity popover under Fetch / Pull / Push, with Reload at the top: the fetch that runs now with its progress,
@@ -7,7 +8,7 @@
 
   import { type ActivityItem } from "./activity.svelte";
   import { relativeTime } from "./format";
-  import { actionIcons } from "./icons";
+  import { actionIconNames } from "./icons";
   import { prefs } from "./prefs.svelte";
   import CommandWords from "./CommandWords.svelte";
   import { shortcut } from "./keys";
@@ -52,21 +53,21 @@
   const auto = $derived(prefs.get("oxbow.fetch.auto"));
   const every = $derived(prefs.get("oxbow.fetch.interval"));
 
-  const ICONS: Record<string, string> = {
-    fetch: "M13 8a5 5 0 0 1-8.6 3.5M3 8a5 5 0 0 1 8.6-3.5M11.8 1.8v2.9H8.9M4.2 14.2v-2.9h2.9",
-    pull: "M8 2v9M4.5 7.5 8 11l3.5-3.5M3 14h10",
-    push: "M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10",
-    done: "M3.5 8.5 6.5 11.5 12.5 4.5",
-    key: "M10.5 3a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM8.5 7.5 3 13M5 11l1.5 1.5M4 12l1.5 1.5",
-    stopped: "M5 5h6v6H5z",
-    reload: "M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5",
-  };
+  const ICONS = {
+    fetch: actionIconNames.fetch,
+    pull: actionIconNames.pull,
+    push: actionIconNames.push,
+    done: "check",
+    key: actionIconNames.key,
+    stopped: "circle-stop",
+    reload: "rotate-cw",
+  } as const;
 
-  function iconOf(item: ActivityItem): string {
+  function iconOf(item: ActivityItem): LucideName {
     if ((item.state === "failed" || item.fixed) && item.kind !== "action") return item.failure?.ssh || item.failure?.kind === "auth" ? ICONS.key : ICONS.fetch;
     if (item.state === "stopped") return ICONS.stopped;
     if (item.state === "done" && item.kind === "fetch") return ICONS.done;
-    if (item.kind === "action") return item.icon ? actionIcons[item.icon] : ICONS.done;
+    if (item.kind === "action") return item.icon ? actionIconNames[item.icon] : ICONS.done;
     return ICONS[item.kind];
   }
 
@@ -83,7 +84,7 @@
       <span class="every">{auto ? `Auto-fetch every ${every} min` : "Auto-fetch is off"}</span>
       <!-- Reload lives here and in the repository menu: the toolbar keeps only Fetch. -->
       <button class="button mini reload" onclick={reload} title="Read the repository again, without asking the remote">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" /></svg>
+        <LucideIcon name="rotate-cw" size={13} />
         Reload <span class="keys">{shortcut("reload")}</span>
       </button>
     </div>
@@ -91,7 +92,7 @@
       {#if activity.running}
         {@const item = activity.running}
         <div class="row live">
-          <span class="tile"><svg class="icon spin" viewBox="0 0 16 16"><path d={ICONS.fetch} /></svg></span>
+          <span class="tile"><span class="spin"><LucideIcon name={actionIconNames.fetch} size={15} /></span></span>
           <span class="words">
             <span class="line"><span class="title">{item.title}</span>{#if activity.percent !== null}<span class="pct">{activity.percent}%</span>{/if}</span>
             <span class="detail">{item.sub}</span>
@@ -112,7 +113,7 @@
       {/if}
       {#each activity.queued as item (item.id)}
         <div class="row">
-          <span class="tile"><svg class="icon" viewBox="0 0 16 16"><path d={ICONS[item.kind]} /></svg></span>
+          <span class="tile"><LucideIcon name={iconOf(item)} size={15} /></span>
           <span class="words">
             <span class="line"><span class="title">{item.title}</span><span class="time">next</span></span>
             <span class="detail">{activity.hasFetch ? item.sub : "Waiting to start"}</span>
@@ -126,7 +127,7 @@
         {@const commands = item.commands ?? []}
         {@const shown = unfolded.has(item.id) ? commands : commands.slice(0, FEW)}
         <div class="row" class:live={open}>
-          <span class="tile" class:warn={open}><svg class="icon" viewBox="0 0 16 16"><path d={iconOf(item)} /></svg></span>
+          <span class="tile" class:warn={open}><LucideIcon name={iconOf(item)} size={15} /></span>
           <span class="words">
             <span class="line"><span class="title">{item.title}</span><span class="time">{relativeTime(Math.floor(item.time / 1000))}</span></span>
             <!-- An action that went over several things says the ones that failed. -->
@@ -207,10 +208,6 @@
   .reload {
     gap: 5px;
   }
-  .reload .icon {
-    width: 13px;
-    height: 13px;
-  }
   .keys {
     color: var(--text2);
     font-weight: 400;
@@ -251,11 +248,8 @@
     background: var(--orange-soft);
     color: var(--orange);
   }
-  .tile .icon {
-    width: 15px;
-    height: 15px;
-  }
   .spin {
+    display: flex;
     animation: spin 1.4s linear infinite;
   }
   @keyframes spin {

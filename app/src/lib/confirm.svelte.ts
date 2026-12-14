@@ -23,6 +23,8 @@ export type Icon =
   | "discard"
   | "commit"
   | "fetch"
+  | "download"
+  | "pullRequest"
   | "pull"
   | "push"
   | "warn"

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   // The Console window (⇧⌘U, as VS Code's Output): every process Oxbow ran, oldest at the top and the newest at the
   // bottom as in a terminal, with its output, exit code and how long it took. The commands Oxbow
   // runs for an action (checks, the secrets check, the snapshot for Undo) fold under it; reads of
@@ -37,14 +38,13 @@
   import { mac } from "./keys";
   import { pressed } from "./shortcuts";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
+  import type { LucideName } from "./LucideIcon.svelte";
 
   /** What the core sends of each entry as it is filled and once it is done. */
   type Followed = { repo: string | null; log: string | null; entry: ConsoleEntry };
   /** This Repository follows the window used last; a picked one stays. */
   type Source = { kind: "current" } | { kind: "repo"; path: string | null; log?: string } | { kind: "all" };
 
-  const CLOCK = "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11M8 5v3l2 1.5";
-  const TRASH = "M2.5 4.5h11M6 4.5V3a.8.8 0 0 1 .8-.8h2.4A.8.8 0 0 1 10 3v1.5M4 4.5l.7 8.6a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8.6";
   const INFO = "M8 1.8a6.2 6.2 0 1 0 0 12.4a6.2 6.2 0 1 0 0-12.4M8 7.2v4M8 4.8v.1";
 
   let repos = $state.raw<ConsoleRepos | null>(null);
@@ -134,18 +134,18 @@
     saveLayout({ [key]: !layout[key] });
   }
   function viewOptions(): MenuEntry[] {
-    const option = (label: string, key: Exclude<keyof Layout, "width" | "height">, icon: string): MenuEntry =>
+    const option = (label: string, key: Exclude<keyof Layout, "width" | "height">, icon: LucideName): MenuEntry =>
       ({ kind: "item", label, icon, checked: layout[key], run: () => toggle(key) });
     return [
       { kind: "header", label: "Log" },
-      option("Show Timestamps", "timestamps", CLOCK),
-      option("Show Duration", "duration", menuIcons.history),
-      option("Group by Day", "days", menuIcons.stash),
+      option("Show Timestamps", "timestamps", "clock"),
+      option("Show Duration", "duration", "clock"),
+      option("Group by Day", "days", "calendar-days"),
       option("Group Repeated Commands", "repeated", menuIcons.copy),
-      option("Compact Mode", "compact", menuIcons.compare),
+      option("Compact Mode", "compact", "chevrons-down-up"),
       { kind: "sep" }, { kind: "header", label: "Details" },
-      option("Show Line Numbers", "numbers", menuIcons.patch),
-      option("Wrap Lines", "wrap", menuIcons.undo),
+      option("Show Line Numbers", "numbers", "list-ordered"),
+      option("Wrap Lines", "wrap", "wrap-text"),
       option("Show Supporting Commands", "helpers", menuIcons.terminal),
       { kind: "sep" }, { kind: "item", label: "Reset Layout", icon: menuIcons.reset, run: () => {
         expanded = false;
@@ -278,11 +278,11 @@
         keys: text ? undefined : mac ? "⌘C" : "Ctrl+C", run: () => void copy(pickedText(items)) },
       { kind: "item", label: commands && commands.length > 1 ? "Copy Commands" : "Copy Command", icon: menuIcons.terminal,
         off: !commands?.length, run: () => void copy(commands!.map(c => c.display).join("\n")) },
-      { kind: "item", label: "Copy Output", icon: menuIcons.compare, off: !output, run: () => void copy(output!) },
-      { kind: "item", label: "Copy Selected Text", icon: menuIcons.stage, off: !text,
+      { kind: "item", label: "Copy Output", icon: menuIcons.copy, off: !output, run: () => void copy(output!) },
+      { kind: "item", label: "Copy Selected Text", icon: menuIcons.copy, off: !text,
         keys: text ? mac ? "⌘C" : "Ctrl+C" : undefined, run: () => void copy(text) },
       { kind: "sep" },
-      { kind: "item", label: "Copy as Markdown", icon: menuIcons.patch, run: () => void copy(markdown(pickedText(items))) },
+      { kind: "item", label: "Copy as Markdown", icon: menuIcons.copy, run: () => void copy(markdown(pickedText(items))) },
     ];
   }
 
@@ -482,7 +482,7 @@
       const where = twin && repo.path ? ` · ${repo.path.split(/[\\/]/).slice(-2, -1)[0] ?? repo.path}` : "";
       list.push({ kind: "item", label: repo.name, icon: repo.path ? menuIcons.folder : menuIcons.open, detail: entryCount(repo.count) + where, run: () => chooseSource({ kind: "repo", path: repo.path, log: repo.log }) });
     }
-    list.push({ kind: "sep" }, { kind: "item", label: "All Repositories", icon: menuIcons.history, run: () => chooseSource({ kind: "all" }) });
+    list.push({ kind: "sep" }, { kind: "item", label: "All Repositories", icon: "layers", run: () => chooseSource({ kind: "all" }) });
     return list;
   }
 
@@ -551,7 +551,7 @@
       <button class="toolbar-control toolbar-picker source" aria-haspopup="menu" aria-expanded={popup?.label === "Repository"}
         title={source.kind === "current" ? "This Repository · " + sourceName : sourceName}
         onclick={event => menu(event, "Repository", pickerEntries(), false)}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.folder} /></svg>
+        <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.folder} /></svg>
         <span>{sourceName}</span>
         <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
       </button>
@@ -559,7 +559,7 @@
       {#if !narrow}{@render field()}{/if}
       <button class="toolbar-control" bind:this={more} aria-haspopup="menu" aria-expanded={popup?.label === "More"}
         title="More" aria-label="More" onclick={event => menu(event, "More", [
-          { kind: "item", label: "Clear History…", icon: TRASH, off: clearInProgress || (!allCount && !entries.length), run: askClear },
+          { kind: "item", label: "Clear History…", icon: menuIcons.drop, off: clearInProgress || (!allCount && !entries.length), run: askClear },
         ])}>
         <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3" /><path d="M5 8h.01M8 8h.01M11 8h.01" /></svg>
       </button>
@@ -630,7 +630,7 @@
       <span class="spacer"></span>
       {#if !following}
         <button class="link" onclick={latest}>
-          <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.down} /></svg>
+          <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.down} /></svg>
           {unseen ? unseen.toLocaleString("en-US") + (unseen === 1 ? " new entry" : " new entries") : "Jump to Latest"}
         </button>
       {/if}

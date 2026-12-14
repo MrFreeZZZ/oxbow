@@ -99,9 +99,9 @@
     <div class="catcher" onclick={() => (open = false)}></div>
     <div class="pop" role="menu" aria-label="Check out branch">
       <label class="search search-control">
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+        <LucideIcon name="search" size={13} />
         <input bind:this={field} bind:value={query} oninput={() => (active = 0)} onkeydown={onKey} placeholder="Switch to branch…" aria-label="Switch to branch" spellcheck="false" autocomplete="off" />
-      {#if query}<button type="button" class="clear" onclick={() => { query = ""; active = 0; }} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+      {#if query}<button type="button" class="clear" onclick={() => { query = ""; active = 0; }} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
       </label>
       <div class="heading">Local branches</div>
       <div class="list">
@@ -124,7 +124,7 @@
             {#if worktree}<span class="note" title="Checked out in {worktree.name}">in {worktree.name}</span>{/if}
             <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} />
             {#if tracking.gone}<span class="note">gone</span>{/if}
-            <span class="check" style:color={lane(color)}>{current ? "✓" : ""}</span>
+            <span class="check" style:color={lane(color)}>{#if current}<LucideIcon name="check" size={14} />{/if}</span>
           </button>
         {:else}
           <div class="empty">No branch matches “{query.trim()}”.</div>
@@ -232,6 +232,8 @@
     color: var(--text2);
   }
   .check {
+    display: grid;
+    place-items: center;
     width: 14px;
     flex-shrink: 0;
     font-size: var(--text-small);

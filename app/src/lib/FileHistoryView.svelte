@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
@@ -809,7 +810,7 @@
         <span class="summary">{c.summary}</span>
         {#if compareSelection?.id === c.id}
           <svg class="icon compare-mark" viewBox="0 0 16 16" role="img" aria-label="Selected for Compare">
-            <title>Selected for Compare</title><path d={menuIcons.compare} />
+            <title>Selected for Compare</title><path d={menuPaths.compare} />
           </svg>
         {/if}
       </span>

@@ -8,7 +8,7 @@
   import { shortcut } from "./keys";
   import { tilde } from "./term";
   import { OverviewReader, overviewFacts, selectedOverview, trackingNote, overviewStatus } from "./overview";
-  import { actionIcons } from "./icons";
+  import { actionIcons, menuPaths } from "./icons";
   import { menuIcons } from "./Menu.svelte";
   import { plate, tint, relativeTime } from "./format";
   import SettingsRow from "./SettingsRow.svelte";
@@ -259,7 +259,7 @@
             tabindex={selected?.repository.path === r.path ? 0 : -1} onclick={() => (selectedPath = r.path)}
             ondblclick={() => activate(row)} oncontextmenu={(event) => rowMenu(event, row)}>
             <span class="folder" style:background={r.missing || !s ? "var(--field)" : tint(s.color, "label")} style:color={r.missing || !s ? "var(--text2)" : plate(s.color)}>
-              <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.folder} /></svg>
+              <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.folder} /></svg>
             </span>
             <span class="words"><span class="name">{r.name}</span><span class="where" title={r.path}>{tilde(r.path, home)} · {relativeTime(r.opened)}</span></span>
             <span class="side">

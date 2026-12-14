@@ -194,7 +194,7 @@
             <button class="button small act" disabled={!changes} onclick={then(onChanges)}>Review</button>
           {/if}
         </div>
-        <svg class="arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+        <span class="arrow"><LucideIcon name="chevron-right" size={14} /></span>
         <div class="place">
           <span class="label">Staged</span>
           {#if reading}
@@ -210,7 +210,7 @@
           <span class="detail">Go into the next commit</span>
           <button class="button small act" disabled={reading || unknown || !changes?.staged} onclick={then(onChanges)}>Commit…</button>
         </div>
-        <svg class="arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+        <span class="arrow"><LucideIcon name="chevron-right" size={14} /></span>
         <div class="place mine" style:background={tint(color, "soft")} style:border-color="color-mix(in srgb, {lane(color)} 28%, transparent)">
           <span class="label" style:color={plate(color)}>{branch}</span>
           {#if noTracking}
@@ -236,7 +236,7 @@
             {/if}
           {/if}
         </div>
-        <svg class="arrow" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+        <span class="arrow"><LucideIcon name="chevron-right" size={14} /></span>
         <div class="place">
           <span class="label">{upstream ?? remote ?? "Server"}</span>
           {#if noTracking}
@@ -279,7 +279,7 @@
           {#each problems as part (part)}
             {@const state = reads[part]}
             <div class="problem">
-              <svg class="mark" viewBox="0 0 16 16"><path d="M8 2.2 14.2 13H1.8z" /><path d="M8 6.4v3M8 11.2v.1" /></svg>
+              <LucideIcon name="triangle-alert" size={16} color="var(--orange)" />
               <span class="words">
                 <span class="title">Couldn’t read the {PART_NAMES[part]}</span>
                 <span class="detail" title={state.error ?? ""}>{state.phase === "stale" ? `Showing what was there before (${readAgo(state, Date.now()).toLowerCase()}). ` : "Not known, so not shown as none. "}{errorLine(state.error)}</span>
@@ -295,7 +295,7 @@
           <span class="sub">Last fetch</span>
           {#each fetched as f (f.remote)}
             <div class="remote" title={exact(f.time)}>
-              <svg class="clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></svg>
+              <LucideIcon name="clock" size={13} />
               <span class="name">{f.remote}</span>
               {#if activity.running && (activity.running.remote === null || activity.running.remote === f.remote)}
                 <span class="time">Fetching…</span>
@@ -329,15 +329,6 @@
   }
   .warn {
     color: var(--orange);
-  }
-  .clock {
-    width: 13px;
-    height: 13px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.3;
-    stroke-linecap: round;
-    flex-shrink: 0;
   }
   .catcher {
     position: fixed;
@@ -398,14 +389,9 @@
     gap: 4px;
   }
   .arrow {
-    width: 14px;
-    flex-shrink: 0;
+    display: flex;
     align-self: center;
-    fill: none;
-    stroke: var(--text2);
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+    color: var(--text2);
     opacity: 0.7;
   }
   .place {
@@ -499,16 +485,6 @@
   .problem .act {
     margin-top: 0;
     align-self: center;
-  }
-  .mark {
-    width: 16px;
-    height: 16px;
-    flex-shrink: 0;
-    fill: none;
-    stroke: var(--orange);
-    stroke-width: 1.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .n.warn {
     color: var(--orange);

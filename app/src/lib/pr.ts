@@ -405,7 +405,7 @@ export async function createRequest(scope: RepoScope, ctx: BranchContext, pull: 
   return {
     title: `Open a ${w.noun} for ${pull.branch}?`,
     body,
-    icon: "push",
+    icon: "pullRequest",
     button,
     status: pull.push ? `Pushing ${pull.branch}…` : `Opening the ${w.noun}…`,
     invalid: pull.title.trim() ? null : "Give it a title",

@@ -507,7 +507,7 @@
     if (item.kind !== "folder" && item.kind !== "submodule") {
       if (!snapshot) entries.push({ kind: "item", label: "File History", icon: menuIcons.history, run: () => fileHistory(item.path) });
       entries.push(
-        { kind: "item", label: "Local History", icon: menuIcons.history, run: () => nav.openFile(item.path, NEWEST_SAVED) },
+        { kind: "item", label: "Local History", icon: menuIcons.localHistory, run: () => nav.openFile(item.path, NEWEST_SAVED) },
         { kind: "item", label: "Save As…", icon: menuIcons.patch, run: () => saveAs(item.path) },
       );
       if (!snapshot) entries.push(

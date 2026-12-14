@@ -205,7 +205,7 @@ export function stashMenu(scope: RepoScope, ctx: BranchContext, stash: StashInfo
     entries.push(
       { kind: "item", label: `Apply to ${hereName(ctx)}…`, icon: menuIcons.stash, run: () => run(applyRequest(scope, ctx, stash, false)) },
       { kind: "item", label: `Pop onto ${hereName(ctx)}…`, icon: menuIcons.pop, run: () => run(applyRequest(scope, ctx, stash, true)) },
-      { kind: "item", label: "New Branch from Stash…", icon: menuIcons.branch, run: () => run(stashBranchRequest(ctx, stash)) },
+      { kind: "item", label: "New Branch from Stash…", icon: menuIcons.newBranch, run: () => run(stashBranchRequest(ctx, stash)) },
     );
   } else {
     entries.push({ kind: "note", label: "Finish or abort the operation in progress first." });

@@ -255,7 +255,7 @@
       y: box.bottom + 4,
       label: "Commit action",
       entries: [
-        ...ACTIONS.map((a): MenuEntry => ({ kind: "item", label: `${a.label}  ·  ${a.hint}`, icon: ICONS[a.id], keys: shortcut(a.command) || undefined, danger: a.id === "drop", run: () => setAct(id, a.id) })),
+        ...ACTIONS.map((a): MenuEntry => ({ kind: "item", label: `${a.label}  ·  ${a.hint}`, icon: stepIcons[a.id], keys: shortcut(a.command) || undefined, danger: a.id === "drop", run: () => setAct(id, a.id) })),
         { kind: "sep" },
         ...splitEntries(id),
         { kind: "sep" },
@@ -288,8 +288,6 @@
   }
 
   // --- Templates -------------------------------------------------------------------------------
-  const DOWN = "M8 3.5v9M4.5 9 8 12.5 11.5 9";
-  const UP = "M8 12.5v-9M4.5 7 8 3.5 11.5 7";
 
   /** Move to Branch, both ways, for the commit `id`. */
   function moveEntries(id: string | null): MenuEntry[] {
@@ -300,7 +298,7 @@
       return {
         kind: "item",
         label: to ? `Move to ${to}` : `Move to the Branch ${dir === 1 ? "Below" : "Above"}`,
-        icon: dir === 1 ? DOWN : UP,
+        icon: dir === 1 ? menuIcons.down : menuIcons.up,
         detail: !id ? "Select a commit first" : to ? `“${summary}” becomes its ${dir === 1 ? "newest" : "oldest"} commit` : `No branch ${where} this commit’s branch`,
         off: !to,
         run: () => {
@@ -327,7 +325,7 @@
         {
           kind: "item",
           label: "Squash WIP Commits",
-          icon: ICONS.squash,
+          icon: menuIcons.merge,
           detail: wip ? `Folds ${plural(wip, "WIP commit")} into the commits they continue` : "No WIP, fixup! or squash! commits in this stack",
           off: !wip,
           run: applySquashWip,
@@ -335,7 +333,7 @@
         {
           kind: "item",
           label: "Fix Messages",
-          icon: ICONS.reword,
+          icon: menuIcons.edit,
           detail: unclear ? `Every subject becomes editable; ${unclear} could say more` : "Every subject becomes editable in the list",
           run: startFixing,
         },
@@ -399,6 +397,7 @@
     } else (event.currentTarget as HTMLInputElement).blur();
   }
 
+  const stepIcons = { pick: "check", reword: "pencil", edit: "pause", squash: "git-merge", fixup: "git-merge", drop: "trash-2" } as const;
   const ICONS: Record<StepAction, string> = {
     pick: "M3.5 8.5 6.5 11.5 12.5 4.5",
     reword: "M10.5 2.5l3 3L6 13H3v-3z",

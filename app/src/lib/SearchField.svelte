@@ -178,7 +178,7 @@
       <div class="heading">{parsed.text ? `Search “${parsed.text}” in` : "Search in"}</div>
       {#each modes as m (m.mode)}
         <button class="mode" class:on={m.mode === parsed.mode} role="menuitemradio" aria-checked={m.mode === parsed.mode} onclick={() => pick(m.mode)}>
-          <span class="check">{m.mode === parsed.mode ? "✓" : ""}</span>
+          <span class="check">{#if m.mode === parsed.mode}<LucideIcon name="check" size={14} />{/if}</span>
           <span class="what">
             <span class="name">{m.menu}</span>
             <span class="sub">{m.sub}</span>
@@ -216,7 +216,7 @@
               input?.focus();
             }}
           >
-            <svg class="icon clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></svg>
+            <LucideIcon name="clock" size={16} color="var(--text2)" />
             <span class="chip">{MODES.find((m) => m.mode === r.mode)?.label}</span>
             <span class="name">{r.text}</span>
           </button>
@@ -350,6 +350,8 @@
     background: var(--side-sel);
   }
   .check {
+    display: grid;
+    place-items: center;
     width: 14px;
     font-size: var(--text-small);
     font-weight: 700;
@@ -384,10 +386,6 @@
     padding: 2px 6px;
     min-width: 52px;
     text-align: center;
-  }
-  .clock {
-    color: var(--text2);
-    flex-shrink: 0;
   }
   .chip {
     font-size: var(--text-caption);

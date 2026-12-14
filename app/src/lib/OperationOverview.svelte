@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   import { plate, shortId, tint } from "./format";
-  import { menuIcons } from "./Menu.svelte";
   import type { OperationActions } from "./operationLogMenu";
   import { indexSummary, operationName, timeline, timelinePoints, type StepTarget } from "./operationLogView";
   import type { OpEntry } from "./types";
@@ -44,17 +44,17 @@
         {@render commit(after.commit, "after")}
         {#if sha}
           <button class="button mini icon-only" title="Copy {side.toLowerCase()} SHA" aria-label="Copy {side.toLowerCase()} SHA"
-            onclick={() => sha && actions.copy(sha, "Copied the commit SHA.")}>{@render icon(menuIcons.copy)}</button>
+            onclick={() => sha && actions.copy(sha, "Copied the commit SHA.")}>{@render icon(menuPaths.copy)}</button>
         {/if}
       </div>
       <span class="index" title="Staging area before and after this step">
         <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" />
-          <path d={index === "Index unchanged" ? "M4.5 8l2.5 2.5 4-5" : index === "Index changed" ? menuIcons.compare : "M8 5v3M8 11v.1"} />
+          <path d={index === "Index unchanged" ? "M4.5 8l2.5 2.5 4-5" : index === "Index changed" ? menuPaths.compare : "M8 5v3M8 11v.1"} />
         </svg>
         {index}
       </span>
       <span class="expiry" title={expires.toLocaleString()}>
-        {@render icon(menuIcons.history)} Kept until {expires.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+        {@render icon(menuPaths.history)} Kept until {expires.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
       </span>
     </div>
     {#if refs.length}
@@ -101,16 +101,16 @@
         <span class="now">Now</span>
       </div>
       <div class="consequence">
-        {@render icon(menuIcons.reset)}
+        {@render icon(menuPaths.reset)}
         Restoring here will undo {target.later} later {target.later === 1 ? "step" : "steps"}.
       </div>
     {/if}
     {#if actions.reason && !actions.busy}<WhyNote text={actions.reason} warn />{/if}
     <div class="buttons">
       <button class="button" aria-label="Compare {side.toLowerCase()} “{entry.title}” with now" onclick={actions.compare}>
-        {@render icon(menuIcons.compare)} Compare in History
+        {@render icon(menuPaths.compare)} Compare in History
       </button>
-      <button class="button" onclick={actions.saved}>{@render icon(menuIcons.folder)} Browse Saved Files</button>
+      <button class="button" onclick={actions.saved}>{@render icon(menuPaths.folder)} Browse Saved Files</button>
       <button class="button primary" disabled={!!actions.reason} title={actions.reason ?? actions.label} onclick={actions.write}>
         {actions.label}
       </button>
@@ -125,7 +125,7 @@
   {#if name}
     {@const color = colorOf(name)}
     <span class="chip" style:color={plate(color)} style:background={tint(color, "label")} title={name}>
-      {@render icon(menuIcons.branch)} <span class="name">{name}</span>
+      {@render icon(menuPaths.branch)} <span class="name">{name}</span>
     </span>
   {:else}Detached{/if}
 {/snippet}

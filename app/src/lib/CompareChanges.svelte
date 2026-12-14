@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   // Every change between the two sides of Compare, or the diff of a selected file.
 
   import { useRepoScope } from "./repoScope";
@@ -10,7 +11,6 @@
   import { shortId } from "./format";
   import { CountTurns } from "./counting";
   import DiffView from "./DiffView.svelte";
-  import { menuIcons } from "./Menu.svelte";
   import ComparisonDiffPane from "./ComparisonDiffPane.svelte";
 
   const scope = useRepoScope();
@@ -239,7 +239,7 @@
   {#snippet fileActions(diff: FileDiff)}
     <button class="toolbar-control" title="Copy File Path" aria-label="Copy File Path"
       onclick={() => copy?.(diff.file.path, "Copied the file path.")}>
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.copy} /></svg>
+      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.copy} /></svg>
     </button>
     {#each [-1, 1] as by}
       {@const label = by === -1 ? "Previous File" : "Next File"}

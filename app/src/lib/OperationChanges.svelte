@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   import CompareChanges from "./CompareChanges.svelte";
   import { shortId } from "./format";
-  import { menuIcons } from "./Menu.svelte";
   import type { OperationActions } from "./operationLogMenu";
   import { operationName, operationSources, type StepTarget } from "./operationLogView";
   import { useRepoScope } from "./repoScope";
@@ -153,7 +153,7 @@
     {#if actions.reason && !actions.busy}<WhyNote text={actions.reason} warn />{/if}
     <div class="buttons">
       <button class="button" onclick={actions.saved}>
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.folder} /></svg>
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuPaths.folder} /></svg>
         Browse Saved Files
       </button>
       {#if comparison.loading && result}

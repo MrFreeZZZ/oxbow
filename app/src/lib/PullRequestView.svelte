@@ -20,6 +20,7 @@
   import { exactPerson, matchLabels, squashChosen } from "./mrForm";
   import PullFiles from "./PullFiles.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
+  import type { LucideName } from "./LucideIcon.svelte";
   import ReviewThread from "./ReviewThread.svelte";
   import FinishReview from "./FinishReview.svelte";
   import { ReviewSession } from "./review.svelte";
@@ -477,7 +478,7 @@
     if (!pr) return;
     const p = pr;
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const item = (label: string, icon: string, run: () => void, danger = false): MenuEntry => ({ kind: "item", label, icon, run, danger });
+    const item = (label: string, icon: LucideName, run: () => void, danger = false): MenuEntry => ({ kind: "item", label, icon, run, danger });
     const entries: MenuEntry[] = [];
     const may = p.settings.canPush || mine;
     if (p.state === "open" && may) {

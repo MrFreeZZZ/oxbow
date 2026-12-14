@@ -1,13 +1,12 @@
 <script lang="ts">
   import LucideIcon from "./LucideIcon.svelte";
   import { listView, setTree } from "./listView.svelte";
-  import { actionIcons } from "./icons";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
 
   let anchor = $state<HTMLButtonElement>();
   let at = $state<{ x: number; y: number } | null>(null);
   const entries: MenuEntry[] = $derived([
-    { kind: "item", label: "View as List", checked: !listView.tree, icon: actionIcons.lines, run: () => setTree(false) },
+    { kind: "item", label: "View as List", checked: !listView.tree, icon: "align-left", run: () => setTree(false) },
     { kind: "item", label: "View as Tree", checked: listView.tree, icon: menuIcons.folder, run: () => setTree(true) },
   ]);
   function close() {

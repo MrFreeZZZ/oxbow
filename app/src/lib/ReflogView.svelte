@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   import CommitPanel from "./CommitPanel.svelte";
   import { shortId } from "./format";
-  import { menuIcons } from "./Menu.svelte";
   import { reflogActions } from "./operationLogFilters";
   import type { OperationActions } from "./operationLogMenu";
   import type { OperationColumn, OperationRow } from "./operationLogView";
@@ -99,7 +99,7 @@
         <button aria-current={changes ? "page" : undefined} onclick={() => log.details = "changes"}>Changes</button>
         {#if !changes}
           <button class="link" title={entry.id} onclick={() => copy(entry.id, "Copied the commit SHA.")}>
-            {@render icon(menuIcons.copy)} Copy SHA
+            {@render icon(menuPaths.copy)} Copy SHA
           </button>
         {/if}
       </div>
@@ -146,13 +146,13 @@
           <div class="buttons">
             {#if entry.expires !== null}
               <span class="expiry" title="Estimated reflog expiry. Git cleanup may remove lost work.">
-                {@render icon(menuIcons.history)} Estimated expiry · {calendar.format(entry.expires * 1000)}
+                {@render icon(menuPaths.history)} Estimated expiry · {calendar.format(entry.expires * 1000)}
               </span>
             {/if}
             <button class="button" onclick={() => show(entry)}>Show in History</button>
             <button class="button primary" disabled={!!confirm.request} aria-label="Create a branch for {entry.summary}"
               onclick={() => { oplog.open = false; onBranch(entry); }}>
-              {@render icon(menuIcons.branch)} Create Branch…
+              {@render icon(menuPaths.branch)} Create Branch…
             </button>
           </div>
         </div>
@@ -166,7 +166,7 @@
   {#if rows.length < log.total}
     <button class="link" disabled={log.loading} onclick={() => { log.limit += 80; void oplog.loadReflog(view); }}>Load More</button>
   {/if}
-  <button class="link deep" onclick={onDeep}>Open Deep Recovery {@render icon(menuIcons.up)}</button>
+  <button class="link deep" onclick={onDeep}>Open Deep Recovery {@render icon(menuPaths.up)}</button>
 </footer>
 
 {#snippet icon(path: string)}

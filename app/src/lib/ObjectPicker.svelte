@@ -6,8 +6,7 @@
 
   import { keys, shortcut } from "./keys";
   import { lane } from "./format";
-  import { menuIcons } from "./Menu.svelte";
-  import { actionIcons } from "./icons";
+  import { actionIcons, menuPaths } from "./icons";
   import { KINDS, actionsOf, countOf, emptyText, objectsOf, search, type ObjectAction, type ObjectItem, type ObjectKind } from "./objects";
   import type { History } from "./types";
 
@@ -112,8 +111,8 @@
     return out;
   }
 
-  const ICONS: Record<ObjectKind, string> = { branches: menuIcons.branch, tags: menuIcons.tag, stashes: menuIcons.stash, worktrees: menuIcons.folder, submodules: actionIcons.box };
-  const ACTION_ICONS: Record<ObjectAction["id"], string> = { show: menuIcons.history, open: menuIcons.open, checkout: menuIcons.checkout, stashes: menuIcons.stash, details: actionIcons.box };
+  const ICONS: Record<ObjectKind, string> = { branches: menuPaths.branch, tags: menuPaths.tag, stashes: menuPaths.stash, worktrees: menuPaths.folder, submodules: actionIcons.box };
+  const ACTION_ICONS: Record<ObjectAction["id"], string> = { show: menuPaths.history, open: menuPaths.open, checkout: menuPaths.checkout, stashes: menuPaths.stash, details: actionIcons.box };
   const ENTER = ["Enter", "Mod+Enter"];
 </script>
 

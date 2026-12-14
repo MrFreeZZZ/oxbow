@@ -144,7 +144,7 @@ function renderLog(oplog: InstanceType<typeof OplogState>) {
   const bindings: Record<string, unknown> = {
     ...filters, ...layout, useRepoScope: () => ({ oplog, confirm: {} }), defaults: {}, prefs: { get: () => ({}) },
     SnapshotComparisonState: class {}, onDestroy() {}, untrack: (read: () => unknown) => read(),
-    actionIcons: {}, menuIcons: {}, bytes: String,
+    actionIcons: {}, menuIcons: {}, menuPaths: {}, bytes: String,
   };
   for (const name of ["OperationLogFilters", "OperationTable", "DeepRecoveryView", "OperationLogScreen"]) {
     const source = lib(name + ".svelte");

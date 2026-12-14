@@ -4,8 +4,8 @@
 
   import { useRepoScope } from "./repoScope";
   import type { History } from "./types";
-  import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
-  import { actionIcons } from "./icons";
+  import Menu, { type MenuEntry } from "./Menu.svelte";
+  import { actionIcons, menuPaths } from "./icons";
   import { shortcut } from "./keys";
   import type { ObjectItem, ObjectKind } from "./objects";
   import { SINCE } from "./search.svelte";
@@ -42,10 +42,9 @@
     onObjects?: () => void;
   } = $props();
 
-  const ICONS: Record<ObjectKind, string> = { branches: menuIcons.branch, tags: menuIcons.tag, stashes: menuIcons.stash, worktrees: menuIcons.folder, submodules: actionIcons.box };
+  const ICONS: Record<ObjectKind, string> = { branches: menuPaths.branch, tags: menuPaths.tag, stashes: menuPaths.stash, worktrees: menuPaths.folder, submodules: actionIcons.box };
   const ONE: Record<ObjectKind, string> = { branches: "branch", tags: "tag", stashes: "stash", worktrees: "worktree", submodules: "submodule" };
 
-  const CHECK = "M3.5 8.5l3 3 6-7";
   let menu = $state<{ x: number; y: number; label: string; entries: MenuEntry[] } | null>(null);
 
   const mode = $derived(search.parsed.mode);
@@ -69,7 +68,7 @@
     menu = { x: box.left, y: box.bottom + 6, label, entries };
   }
 
-  const item = (label: string, on: boolean, run: () => void): MenuEntry => ({ kind: "item", label, icon: on ? CHECK : "", run });
+  const item = (label: string, on: boolean, run: () => void): MenuEntry => ({ kind: "item", label, icon: on ? "check" : undefined, run });
 
   function authorMenu(event: MouseEvent) {
     open(event, "Author", [

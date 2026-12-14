@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   import { save } from "@tauri-apps/plugin-dialog";
   import { tick, type Snippet } from "svelte";
   import BrowseCode from "./BrowseCode.svelte";
@@ -28,7 +29,7 @@
   const groups = { commits: "Commits", stashes: "Stashes", files: "Files" };
   const categories = Object.keys(groups) as (keyof typeof groups)[];
   const fileIcon = "M3 1.5h6l4 4v9H3zM9 1.5v4h4";
-  const icons = { commits: menuIcons.branch, stashes: menuIcons.stash, files: fileIcon };
+  const icons = { commits: menuPaths.branch, stashes: menuPaths.stash, files: fileIcon };
   const sizes = { all: "All sizes", small: "Under 1 MiB", medium: "1–8 MiB", large: "Over 8 MiB" };
   const category = $derived(deep.category);
   const files = $derived(category === "files");

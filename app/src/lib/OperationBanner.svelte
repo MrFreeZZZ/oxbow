@@ -1,11 +1,11 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   // Under the toolbar while a merge, rebase, cherry-pick or revert waits: what is going on, how
   // many conflicts are left, and the ways to finish or abort it.
 
   import type { Operation } from "./types";
   import { lane, plate, shortId, tint } from "./format";
   import { describe } from "./merge";
-  import { menuIcons } from "./Menu.svelte";
 
   let {
     op,
@@ -71,15 +71,15 @@
 >
   <span class="tile" style:background={tint(color, "bar")} style:color={plate(color)}>
     {#if op.kind === "rebase"}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.rebase} /></svg>
+      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.rebase} /></svg>
     {:else if op.kind === "cherryPick"}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.cherry} /></svg>
+      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.cherry} /></svg>
     {:else if op.kind === "revert"}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.revert} /></svg>
+      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.revert} /></svg>
     {:else if op.kind === "stashApply"}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.stash} /></svg>
+      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.stash} /></svg>
     {:else if am}
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.patch} /></svg>
+      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.patch} /></svg>
     {:else}
       <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 2v12M4.5 4.5c0 3.5 7 2.5 7 6v3.5M2.5 12 4.5 14l2-2" /></svg>
     {/if}

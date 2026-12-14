@@ -1,9 +1,9 @@
 <script lang="ts">
+  import { menuPaths } from "./icons";
   // A command's keys in Settings › Keyboard Shortcuts: a capsule per key, which a click turns into
   // the recorder for a new one; + adds a key, the arrow puts the command's own keys back.
 
   import { keys } from "./keys";
-  import { menuIcons } from "./Menu.svelte";
   import { shortcutEdit } from "./shortcutEdit.svelte";
   import { bindingsOf, changedKeys, commandOf, strokeOf, type ShortcutId } from "./shortcuts";
 
@@ -63,7 +63,7 @@
     {/if}
     {#if changedKeys(id)}
       <button class="tool" onclick={() => shortcutEdit.reset(id)} aria-label="Reset to the default keys" title="Reset to Default">
-        <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reset} /></svg>
+        <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reset} /></svg>
       </button>
     {/if}
   </span>
