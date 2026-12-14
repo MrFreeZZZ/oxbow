@@ -6,7 +6,7 @@ import type { Icon, Request } from "./confirm.svelte";
 import { relativeTime } from "./format";
 import { actionIcons } from "./icons";
 import { sameTarget, stepTarget } from "./operationLogView";
-import { stepDates, type StepDate } from "./operationLogFilters";
+import { stepDates, type SizeBand, type StepDate } from "./operationLogFilters";
 import { errorLine } from "./reads";
 import type { HistoryRow, OpEntry, ReflogEntry } from "./types";
 
@@ -33,7 +33,8 @@ class LogView {
   deep = $state({
     ...rowState(),
     category: "commits" as "commits" | "stashes" | "files",
-    filters: { text: "" },
+    filters: { text: "", size: "all" as SizeBand },
+    limit: 60,
   });
   reflog = $state({
     ...rowState(),
@@ -49,6 +50,10 @@ class LogView {
   clearStepFilters() {
     this.steps.filters = { text: "", kind: "", branch: "", risky: false, failed: false };
     this.steps.date = "Any date";
+  }
+
+  filterDeep(filters: Partial<typeof this.deep.filters>, category = this.deep.category) {
+    this.deep = { ...rowState(), category, filters: { ...this.deep.filters, ...filters }, limit: 60 };
   }
 
   filter(source = "", kind = "", text = "", allMoves = false, date: StepDate = "Any date") {
@@ -88,7 +93,21 @@ export class OplogState {
   recovery = $state.raw<Awaited<ReturnType<typeof windowApi.recoveryScan>> | null>(null);
   scanning = $state("");
   scanError = $state("");
+  scanCompleted = $state<number | null>(null);
+  scanStopped = $state(false);
+  filePreview = $state.raw<{ id: string; loading: boolean; text: string | null; error?: string } | null>(null);
   #scan: { owner: LogView } | null = null;
+
+  async previewFile(id: string) {
+    const mine = { id, loading: true, text: null };
+    this.filePreview = mine;
+    try {
+      const text = await this.api.lostFileText(id);
+      if (this.filePreview === mine) this.filePreview = { id, loading: false, text };
+    } catch (error) {
+      if (this.filePreview === mine) this.filePreview = { ...mine, loading: false, error: String(error) };
+    }
+  }
 
   async scan(owner: LogView) {
     if (this.#scan) return;
@@ -96,12 +115,19 @@ export class OplogState {
     this.#scan = mine;
     this.scanning = "Reading local logs…";
     this.scanError = "";
+    this.scanStopped = false;
+    this.scanCompleted = null;
+    this.filePreview = null;
+    this.screen.filterDeep({});
     this.recovery = null;
     try {
       const result = await this.api.recoveryScan((stage) => {
         if (mine === this.#scan && this.scanning) this.scanning = stage;
       });
-      if (mine === this.#scan) this.recovery = result;
+      if (mine === this.#scan) {
+        this.recovery = result;
+        this.scanCompleted = Date.now();
+      }
     } catch (error) {
       if (mine === this.#scan) this.scanError = String(error);
     } finally {
@@ -117,6 +143,7 @@ export class OplogState {
     if (!this.#scan || (owner && this.#scan.owner !== owner)) return;
     this.#scan = null;
     this.scanning = "";
+    this.scanStopped = true;
     void this.api.stopReads(["deepRecovery"]).catch(() => {});
   }
 
@@ -227,6 +254,9 @@ export class OplogState {
     this.stopScan();
     this.recovery = null;
     this.scanError = "";
+    this.scanStopped = false;
+    this.scanCompleted = null;
+    this.filePreview = null;
     this.screen.asked++;
     this.menu.asked++;
     this.#reading = null;

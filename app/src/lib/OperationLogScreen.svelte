@@ -4,7 +4,8 @@
   import { actionIcons } from "./icons";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { modal } from "./modal";
-  import OperationLog from "./OperationLog.svelte";
+  import DeepRecoveryView from "./DeepRecoveryView.svelte";
+  import type OperationLog from "./OperationLog.svelte";
   import OperationLogFilters from "./OperationLogFilters.svelte";
   import { filterSteps, reflogKey, riskyKinds, stepDates } from "./operationLogFilters";
   import { operationLogMenu, type OperationActions } from "./operationLogMenu";
@@ -23,7 +24,7 @@
 
   const scope = useRepoScope();
   const { api, confirm, oplog, isActive } = scope;
-  let { colorOf, moveColor, lookup, branchName, settingsIcon, copy, onCommit, onBranchAt, ...props }: Omit<ComponentProps<typeof OperationLog>, "screen"> & {
+  let { colorOf, moveColor, lookup, branchName, settingsIcon, copy, onCommit, onBranchAt, ...props }: ComponentProps<typeof OperationLog> & {
     colorOf: (branch: string) => number; settingsIcon: string;
     moveColor: (entry: ReflogEntry) => number;
     lookup: (id: string) => HistoryRow | undefined;
@@ -65,6 +66,7 @@
   let panel = $state<HTMLDivElement>();
   let changesPane = $state<OperationChanges>();
   let zoom = $state.raw<{ height: number; restore?: () => void } | null>(null);
+  let deepView = $state<DeepRecoveryView>();
   let reflogView = $state<ReflogView>();
   let jump = $state<HTMLButtonElement>();
   let options = $state(false);
@@ -87,6 +89,7 @@
   const rows = $derived(visible.map(entry => ({
     key: entry.id, entry, group: layout.days ? dayGroup(entry.time, today) : undefined,
   })));
+  const isDeep = $derived(view.tab === "deep");
   const isReflog = $derived(view.tab === "reflog");
   const log = $derived(view.reflog);
   const moves = $derived(log.entries.map(entry => ({
@@ -163,6 +166,7 @@
     if (!(target instanceof HTMLElement)) return false;
     if (target !== search && (!screen?.contains(target) || target.closest("input, textarea, select, [contenteditable], [role=tree], [role=dialog]"))) return false;
     if (!window.getSelection()?.isCollapsed) return false;
+    if (isDeep) return deepView?.escape() ?? false;
     if (isReflog) {
       if (reflogView?.closeDetails()) return true;
       if (!log.filters.text) return false;
@@ -180,7 +184,8 @@
   }
 
   export function focusRow() {
-    if (isReflog) reflogView?.focusRow();
+    if (isDeep) deepView?.focusRow();
+    else if (isReflog) reflogView?.focusRow();
     else table?.focusRow();
   }
 
@@ -254,6 +259,10 @@
   }
 
   function menuItems(entries: OpEntry[], entry?: OpEntry): MenuEntry[] {
+    if (isDeep) return [
+      { kind: "item", label: "Clear Filters", run: () => view.filterDeep({ text: "", size: "all" }) },
+      { kind: "item", label: "Collapse All", off: !view.deep.expanded, run: () => view.deep.expanded = null },
+    ];
     if (isReflog) return [
       { kind: "item", label: "Refresh Git Reflog", icon: menuIcons.history, off: log.loading, run: () => oplog.loadReflog(view) },
       { kind: "item", label: "Clear Filters", run: () => view.filter() },
@@ -292,27 +301,36 @@
 </script>
 
 <section bind:this={screen} class="screen" aria-label="Operation Log">
-  {#if view.tab === "deep"}
-    <div class="legacy"><OperationLog {...props} screen={view} /></div>
-  {:else}
     <div class="tools" bind:offsetHeight={toolsHeight}>
       <div class="segmented" role="tablist" aria-label="Source">
-        <button role="tab" aria-selected={!isReflog} onclick={() => changeSource("steps")}>Oxbow</button>
+        <button role="tab" aria-selected={view.tab === "steps"} onclick={() => changeSource("steps")}>Oxbow</button>
         <button role="tab" aria-selected={isReflog} onclick={() => changeSource("reflog")}>Git Reflog</button>
-        <button role="tab" aria-selected="false" onclick={() => changeSource("deep")}>Deep Recovery</button>
+        <button role="tab" aria-selected={isDeep} onclick={() => changeSource("deep")}>Deep Recovery</button>
       </div>
-      {#key view.tab}<OperationLogFilters />{/key}
-      <button class="toolbar-control toolbar-picker" aria-label="View Options" title="View Options" aria-haspopup="dialog"
-        bind:this={optionsButton} disabled={!writable} aria-expanded={options} onclick={() => {
-          options = !options;
-          if (options) void tick().then(() => (dialog?.querySelector<HTMLButtonElement>('[aria-checked="true"]:enabled') ?? dialog)?.focus());
-        }}>
-        <svg class="icon" viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" /></svg>
-      </button>
-      <button class="toolbar-control" aria-label="More Actions" title="More Actions" aria-haspopup="menu" onclick={e => menu = { anchor: e.currentTarget, entries: oplog.entries }}>
-        {@render dots()}
-      </button>
+      {#if isDeep}
+        <span class="status" role="status">
+          {#if oplog.scanning}{oplog.scanning}
+          {:else if oplog.scanStopped}Scan stopped
+          {:else if oplog.scanError}Scan failed
+          {:else if oplog.scanCompleted !== null}
+            <svg class="icon done" viewBox="0 0 16 16"><path d={menuIcons.good} /></svg>
+            Scan complete · {clock.format(oplog.scanCompleted)}
+          {/if}
+        </span>
+        {#if oplog.scanning}
+          <button class="button" onclick={() => oplog.stopScan()}>Stop</button>
+        {:else}
+          <button class="button" onclick={() => oplog.scan(view)}>
+            <svg class="icon" viewBox="0 0 16 16"><path d={actionIcons.fetch} /></svg>
+            {oplog.recovery || oplog.scanStopped || oplog.scanError ? "Scan Again" : "Scan"}
+          </button>
+        {/if}
+      {:else}
+        {#key view.tab}<OperationLogFilters />{/key}
+        {@render viewButtons()}
+      {/if}
     </div>
+    {#if !isDeep}
     <div class="fold" bind:offsetHeight={foldHeight}>
       {#if isReflog}
         <button role="switch" aria-checked={!log.filters.allMoves} onclick={() => view.updateReflog({ allMoves: !log.filters.allMoves })}>
@@ -344,6 +362,7 @@
         {allFolded ? "Expand All" : "Collapse All"}
       </button>
     </div>
+    {/if}
     {#if options}
       <div class="catcher" role="presentation" onclick={closeOptions}></div>
       <div class="options" role="dialog" aria-modal="true" aria-label="View Options" tabindex="-1" bind:this={dialog} use:modal use:popoverEscape={closeOptions}
@@ -356,6 +375,7 @@
             </button>
           {/each}
         </div>
+        {#if !isDeep}
         <hr />
         <button class="group" role="switch" aria-checked={layout.days} disabled={!writable} onclick={() => save({ days: !layout.days })}>
           Group by date <span class="switch" class:on={layout.days}></span>
@@ -367,6 +387,7 @@
         {/each}
         <hr />
         {@render check("seconds", "Show seconds")}
+        {/if}
         <hr />
         <button class="link reset" disabled={!writable} onclick={() => prefs.reset(layoutKey)}>Reset View</button>
       </div>
@@ -379,7 +400,10 @@
       </div>
     {/if}
     {#if prefs.unreadable}<div class="notice" role="alert">View options are unavailable. {prefs.unreadable}</div>{/if}
-    {#if isReflog}
+    {#if isDeep}
+      <DeepRecoveryView bind:this={deepView} compact={layout.compact} {copy} {viewButtons} bind:toolsHeight={foldHeight}
+        onShow={props.onShow} onBranch={props.onBranch} onRestore={props.onRestore} />
+    {:else if isReflog}
       <ReflogView bind:this={reflogView} rows={moves} {clock} {today} compact={layout.compact} time={columns.find(c => c.key === "time")}
         {lookup} {moveColor} {branchName} {copy} {onCommit} onShow={props.onShow} onBranch={props.onBranch}
         version={props.version ?? 0} onDeep={() => changeSource("deep")} />
@@ -515,8 +539,20 @@
           menu = undefined;
         }} />
     {/if}
-  {/if}
 </section>
+
+{#snippet viewButtons()}
+  <button class="toolbar-control toolbar-picker" aria-label="View Options" title="View Options" aria-haspopup="dialog"
+    bind:this={optionsButton} disabled={!writable} aria-expanded={options} onclick={() => {
+      options = !options;
+      if (options) void tick().then(() => (dialog?.querySelector<HTMLButtonElement>('[aria-checked="true"]:enabled') ?? dialog)?.focus());
+    }}>
+    <svg class="icon" viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" /></svg>
+  </button>
+  <button class="toolbar-control" aria-label="More Actions" title="More Actions" aria-haspopup="menu" onclick={e => menu = { anchor: e.currentTarget, entries: oplog.entries }}>
+    {@render dots()}
+  </button>
+{/snippet}
 
 {#snippet check(key: typeof optional[number][0] | "seconds", label: string)}
   <label><input type="checkbox" checked={layout[key]} disabled={!writable} onchange={() => save({ [key]: !layout[key] })} />{label}</label>
@@ -527,7 +563,7 @@
 {/snippet}
 
 <style>
-  .screen, .legacy { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; }
+  .screen { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; }
   .screen { position: relative; border-top: 1px solid var(--sep); }
   .detail-panel { padding: 0 var(--space-6) var(--space-3) 40px; margin-inline: 5px; box-shadow: inset 0 -0.5px var(--sep); }
   .tabs, .tabs > button { display: flex; align-items: center; gap: var(--space-2); }
@@ -538,8 +574,8 @@
   .tabs .segmented, .tabs > button.series { margin-left: auto; }
   .tabs > button.series:not(.toolbar-control) { padding-inline: var(--space-2); color: var(--accent-text); }
   .tabs .toolbar-control { margin-left: var(--space-2); }
-  .screen:has(.zoomed) { contain: layout; }
-  .screen:has(.zoomed) > :global(*) { visibility: hidden; }
+  .screen:has(:global(.zoomed)) { contain: layout; }
+  .screen:has(:global(.zoomed)) > :global(*) { visibility: hidden; }
   .detail-panel.zoomed {
     visibility: visible; position: fixed; inset: 0; z-index: 3; margin: 0; padding: var(--space-3);
     display: flex; flex-direction: column; overflow: auto;
@@ -547,12 +583,8 @@
   @media (max-width: 900px) {
     .detail-panel, .tabs > button:not(.toolbar-control) { padding-inline: var(--space-2); }
   }
-  .legacy { padding: var(--space-4) var(--space-4) 0; }
-  .legacy > :global(*) { width: 100%; max-width: 880px; }
-  .legacy :global(.list) { flex-grow: 1; max-height: none; }
-  .legacy :global(.row) { border-radius: var(--radius-m); }
-  .legacy :global(.row):hover { background: var(--row-hover); }
-  .legacy :global(.foot) { margin-top: 0; padding: var(--space-3) 10px; }
+  .status { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
+  .done { color: var(--green); }
   .tools, footer, footer button, .fold button, .snapshot, label, .group {
     display: flex; align-items: center; gap: var(--space-2);
   }

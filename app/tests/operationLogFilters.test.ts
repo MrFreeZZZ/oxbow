@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import { compile } from "svelte/compiler";
+import { compile, compileModule } from "svelte/compiler";
 import * as server from "svelte/internal/server";
 import { render } from "svelte/server";
-import { dateBounds, filterSteps, reflogKey, stepBranches, stepDates, type StepFilters } from "../src/lib/operationLogFilters.ts";
-import { stepTarget } from "../src/lib/operationLogView.ts";
+import ts from "typescript";
+import * as filters from "../src/lib/operationLogFilters.ts";
+import * as layout from "../src/lib/operationLogView.ts";
 import type { OpEntry } from "../src/lib/types.ts";
+
+const { dateBounds, filterSteps, reflogKey, stepBranches, stepDates } = filters;
+const { stepTarget } = layout;
 
 const sha = "a".repeat(40);
 
@@ -30,7 +34,7 @@ test("the filtered operation count separates both numbers and the unit", () => {
 });
 
 const midnight = new Date(2026, 11, 14).getTime() / 1000;
-const query: StepFilters = { text: "", kind: "", branch: "", risky: false, failed: false };
+const query: filters.StepFilters = { text: "", kind: "", branch: "", risky: false, failed: false };
 const all: OpEntry[] = ["reset", "commit", "drop", "rebase"].map((kind, i) => ({
   id: sha + ":" + i, time: midnight + 3 - i, expires: midnight + 2592000,
   title: ["Reset", "Discard changes later", "Drop", "Rebase onto main"][i],
@@ -127,4 +131,96 @@ test("a local day can have 23 or 25 hours", () => {
     if (tz === undefined) delete process.env.TZ;
     else process.env.TZ = tz;
   }
+});
+
+const lib = (file: string) => fs.readFileSync(new URL("../src/lib/" + file, import.meta.url), "utf8");
+const logSource = lib("oplog.svelte.ts").replace(/^import .*;$/gm, "").replace(/^export /gm, "");
+const compiledLog = compileModule(ts.transpile(logSource, { target: ts.ScriptTarget.ES2022 }),
+  { filename: "oplog.svelte.js", generate: "server" }).js.code.replace(/^import .*;$/gm, "");
+const OplogState = Function("$", "windowApi", compiledLog + "; return OplogState;")(server, {});
+
+// Render the real source switch and controls, including accessible names and titles.
+function renderLog(oplog: InstanceType<typeof OplogState>) {
+  const bindings: Record<string, unknown> = {
+    ...filters, ...layout, useRepoScope: () => ({ oplog, confirm: {} }), defaults: {}, prefs: { get: () => ({}) },
+    SnapshotComparisonState: class {}, onDestroy() {}, untrack: (read: () => unknown) => read(),
+    actionIcons: {}, menuIcons: {}, bytes: String,
+  };
+  for (const name of ["OperationLogFilters", "OperationTable", "DeepRecoveryView", "OperationLogScreen"]) {
+    const source = lib(name + ".svelte");
+    const code = compile(source, { generate: "server" }).js.code
+      .replace(/^import [^;]*;$/gm, "").replace("export default function", "return function");
+    bindings[name] = Function("$", ...Object.keys(bindings), code)(server, ...Object.values(bindings));
+  }
+  return () => render(bindings.OperationLogScreen as Parameters<typeof render>[0]).body;
+}
+
+test("deep recovery never offers reflog filters", () => {
+  const log = new OplogState();
+  log.recovery = { commits: [], stashes: [], files: [] };
+  const screen = renderLog(log);
+  for (const category of ["commits", "stashes", "files"]) {
+    log.screen.tab = "deep";
+    log.screen.deep.category = category;
+    const html = screen();
+    assert.match(html, /Scan Again/);
+    assert.doesNotMatch(html, /All sources|All actions/i);
+    assert.equal(html.includes("All sizes"), category === "files");
+  }
+});
+
+test("size filter precedes visible page", () => {
+  const log = new OplogState();
+  const files = Array.from({ length: 60 }, (_, i) => ({ id: i.toString(16).padStart(40, "0"), size: 8388609 }));
+  files.push({ id: sha, size: 1048576 });
+  const result = filters.filterRecoveredFiles(files, "", "medium");
+  assert.deepEqual(result.map(file => file.id), [sha]);
+  log.recovery = { commits: [], stashes: [], files };
+  log.screen.tab = "deep";
+  log.screen.deep.category = "files";
+  log.screen.deep.filters.size = "medium";
+  const html = renderLog(log)();
+  assert.deepEqual([...html.matchAll(/data-key="([^"]+)"/g)].map(match => match[1]), [sha]);
+  const sizes = [0, 1048575, 1048576, 8388608, 8388609].map(size => ({ size, id: "abc" + size }));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, "", "small"), sizes.slice(0, 2));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, "", "medium"), sizes.slice(2, 4));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, " BC838 ", "large"), sizes.slice(4));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, "ABC0", "all"), [sizes[0]]);
+});
+
+test("late preview cannot replace the next scan", async () => {
+  const old = Promise.withResolvers<string>();
+  const result = { commits: [], stashes: [], files: [{ id: sha, size: 0 }] };
+  const log = new OplogState({ lostFileText: () => old.promise, recoveryScan: async () => ({ ...result }) });
+  log.screen.tab = "deep";
+  log.screen.deep.category = "files";
+  await log.scan(log.screen);
+  const reading = log.previewFile(sha);
+  assert.equal(log.filePreview.loading, true);
+  await log.scan(log.screen);
+  old.resolve("stale");
+  await reading;
+  assert.equal(log.filePreview, null);
+});
+
+test("Stop cancels only deepRecovery and ignores late progress and completion", async () => {
+  const stale = Promise.withResolvers<unknown>();
+  const stops: string[][] = [];
+  let progress!: (stage: string) => void;
+  const log = new OplogState({
+    recoveryScan: (report: typeof progress) => { progress = report; return stale.promise; },
+    stopReads: async (kinds: string[]) => stops.push(kinds),
+  });
+  const reading = log.scan(log.screen);
+  progress("Checking file contents…");
+  assert.equal(log.scanning, "Checking file contents…");
+  log.stopScan();
+  progress("Checking commits…");
+  stale.resolve({ commits: [], stashes: [], files: [] });
+  await reading;
+  assert.deepEqual(stops, [["deepRecovery"]]);
+  assert.equal(log.scanning, "");
+  assert.equal(log.recovery, null);
+  assert.equal(log.scanCompleted, null);
+  assert.equal(log.scanStopped, true);
 });

@@ -31,7 +31,6 @@
     onBranch,
     onRestore,
     onSeries,
-    screen,
     version = 0,
   }: {
     repo: string;
@@ -46,12 +45,10 @@
     onRestore: (entry: ReflogEntry) => void;
     /** The commits a rebase, an amend or Edit Stack rewrote, before beside after. */
     onSeries: (entry: OpEntry) => void;
-    /** Shown as a screen of its own, opened from the sidebar, instead of the toolbar's popover. */
-    screen?: typeof oplog.screen;
     version?: number;
   } = $props();
 
-  const view = $derived(screen ?? oplog.menu);
+  const view = $derived(oplog.menu);
   const reflog = $derived(view.reflog);
   const filters = $derived(reflog.filters);
   const latest = $derived(oplog.entries[0] ?? null);
@@ -65,7 +62,7 @@
   }
 
   $effect(() => {
-    if (!screen && oplog.open) untrack(() => oplog.loadOnOpen());
+    if (oplog.open) untrack(() => oplog.loadOnOpen());
   });
 
   $effect(() => {
@@ -158,11 +155,8 @@
 
 {#snippet body()}
   <div class="head">
-    <!-- On the screen the toolbar already names it. -->
-    {#if !screen}
-      <span class="h">Operation Log</span>
-      <span class="repo">{repo}</span>
-    {/if}
+    <span class="h">Operation Log</span>
+    <span class="repo">{repo}</span>
     <span class="grow"></span>
     <div class="segmented" role="tablist" aria-label="Source">
       <button role="tab" aria-selected={view.tab === "steps"} class:on={view.tab === "steps"} onclick={() => setTab("steps")} title="Every step Oxbow ran here, with Undo">Oxbow</button>
@@ -348,30 +342,26 @@
   {/if}
 {/snippet}
 
-{#if screen}
-  {@render body()}
-{:else}
-  <div class="anchor">
-    <button
-      class="toolbar-control"
-      onclick={toggle}
-      aria-haspopup="dialog"
-      aria-expanded={oplog.open}
-      aria-label={latest && !cannotRestore(latest, false) ? `Undo ${latest.title}, open operation log` : "Open operation log"}
-      title={latest && !cannotRestore(latest, false) ? withKeys(isRedo(latest) ? "Redo, from the Operation Log" : `Undo “${latest.title}”`, combo("undo")) : "Operation Log"}
-    >
-      <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H7" /></svg>
-      <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
-    </button>
-    {#if oplog.open}
-      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class="catcher" onclick={() => (oplog.open = false)}></div>
-      <div class="pop" role="dialog" use:popoverEscape={() => (oplog.open = false)} aria-label="Operation Log">
-        {@render body()}
-      </div>
-    {/if}
-  </div>
-{/if}
+<div class="anchor">
+  <button
+    class="toolbar-control"
+    onclick={toggle}
+    aria-haspopup="dialog"
+    aria-expanded={oplog.open}
+    aria-label={latest && !cannotRestore(latest, false) ? `Undo ${latest.title}, open operation log` : "Open operation log"}
+    title={latest && !cannotRestore(latest, false) ? withKeys(isRedo(latest) ? "Redo, from the Operation Log" : `Undo “${latest.title}”`, combo("undo")) : "Operation Log"}
+  >
+    <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H7" /></svg>
+    <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+  </button>
+  {#if oplog.open}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="catcher" onclick={() => (oplog.open = false)}></div>
+    <div class="pop" role="dialog" use:popoverEscape={() => (oplog.open = false)} aria-label="Operation Log">
+      {@render body()}
+    </div>
+  {/if}
+</div>
 
 <style>
   .anchor {

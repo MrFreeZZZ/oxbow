@@ -82,6 +82,10 @@ const source = fs.readFileSync(new URL("../src/lib/oplog.svelte.ts", import.meta
   .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const component = fs.readFileSync(new URL("../src/lib/OperationLog.svelte", import.meta.url), "utf8");
 const effects = component.slice(component.indexOf("  const view ="), component.indexOf("  const groups ="));
+const reflogView = fs.readFileSync(new URL("../src/lib/ReflogView.svelte", import.meta.url), "utf8");
+const reflogEffect = reflogView.slice(reflogView.indexOf("  $effect("), reflogView.indexOf("  $effect.pre("));
+const deepView = fs.readFileSync(new URL("../src/lib/DeepRecoveryView.svelte", import.meta.url), "utf8");
+const deepEffects = deepView.slice(deepView.indexOf("  $effect("), deepView.indexOf("  export function focusRow"));
 const snapshotSource = fs.readFileSync(new URL("../src/lib/snapshotComparison.svelte.ts", import.meta.url), "utf8")
   .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const panel = fs.readFileSync(new URL("../src/lib/SnapshotPanel.svelte", import.meta.url), "utf8");
@@ -93,15 +97,31 @@ const compiled = compileModule(ts.transpile(`${source}
     ${panelEffects}
     return { comparison, goBack };
   }
-  function mount(oplog, screen) {
+  function mountReflog(oplog) {
+    let version = $state(0);
+    const today = 0;
+    const view = $derived(oplog.screen);
+    ${reflogEffect}
+    return { refresh: () => version++ };
+  }
+  function mountDeep(oplog) {
+    const view = $derived(oplog.screen);
+    const deep = $derived(view.deep);
+    const files = $derived(deep.category === "files");
+    const result = $derived(oplog.recovery);
+    const rows = $derived((result?.[deep.category] ?? []).map(entry => ({ key: entry.id })));
+    let menu, zoomed;
+    ${deepEffects}
+  }
+  function mountMenu(oplog) {
     let version = $state(0);
     ${effects}
     return { refresh: () => version++, setTab };
   }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
   { filename: "oplog.svelte.js", generate: "client" }).js.code.replace(/^import .*;$/gm, "");
-const { OplogState, mount, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
+const { OplogState, mountMenu, mountDeep, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
   "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "stepDates", "onDestroy",
-  compiled + "; return { OplogState, mount, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot };",
+  compiled + "; return { OplogState, mountMenu, mountDeep, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot };",
 )(runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", stepDates, (cleanup: () => void) => runtime.user_effect(() => cleanup));
 
 function comparisonState(compareSnapshot: (id: string, after: boolean) => Promise<SnapshotComparison>) {
@@ -287,7 +307,7 @@ test("typing stops the previous reflog read and retries only the last query afte
     },
   });
   log.screen.tab = "reflog";
-  t.after(runtime.effect_root(() => { mount(log, log.screen); }));
+  t.after(runtime.effect_root(() => { mountReflog(log); }));
   runtime.flush();
   t.mock.timers.tick(0);
   for (const text of ["i", "id"]) {
@@ -343,7 +363,7 @@ test("opening Undo does not reload the screen's reflog", async (t) => {
   }
   log.screen.tab = "reflog";
   let refresh!: () => void;
-  t.after(runtime.effect_root(() => { refresh = mount(log, log.screen).refresh; mount(log, null); }));
+  t.after(runtime.effect_root(() => { refresh = mountReflog(log).refresh; mountMenu(log); }));
   await settle();
   log.open = true;
   await settle();
@@ -369,15 +389,14 @@ test("leaving Deep Recovery stops only the scan started in that view", async (t)
     operationLog: async () => [],
   });
   let leaveMenu!: () => void;
-  let leaveScreen!: () => void;
   t.after(runtime.effect_root(() => {
-    const screen = mount(log, log.screen);
-    const menu = mount(log, null);
+    const menu = mountMenu(log);
     leaveMenu = () => menu.setTab("steps");
-    leaveScreen = () => screen.setTab("steps");
   }));
   log.menu.tab = "deep";
   log.screen.tab = "deep";
+  const leaveScreen = runtime.effect_root(() => mountDeep(log));
+  runtime.flush();
   const scan = log.scan(log.screen);
   log.open = true;
   leaveMenu();
@@ -626,4 +645,88 @@ test("a new tip stays visible at the top without breaking the anchor after a fil
   assert.equal(view.operationScrollTop(old, added, 0, 320, null), 0);
   assert.equal(view.operationScrollTop(filtered, added, 0, 320, null), 32);
   assert.equal(view.operationScrollTop(old, added, 20, 320, view.operationAnchor(old, 20)), 52);
+});
+
+test("switching recovery categories drops pending previews even when reopening the same ID", async t => {
+  const reading = Promise.withResolvers<string>();
+  const other = "b".repeat(40);
+  let first = true;
+  const log = new OplogState({
+    lostFileText: async (id: string) => {
+      if (id === other) return null;
+      if (!first) return "";
+      first = false;
+      return reading.promise;
+    },
+  });
+  log.recovery = { commits: [], stashes: [], files: [{ id: sha, size: 0 }, { id: other, size: 1 }] };
+  log.screen.filterDeep({}, "files");
+  t.after(runtime.effect_root(() => mountDeep(log)));
+  runtime.flush();
+  assert.equal(log.filePreview, null);
+  log.screen.deep.expanded = sha;
+  runtime.flush();
+  assert.equal(log.filePreview.loading, true);
+  log.screen.filterDeep({}, "commits");
+  runtime.flush();
+  assert.equal(log.filePreview, null);
+  log.screen.filterDeep({}, "files");
+  log.screen.deep.expanded = sha;
+  runtime.flush();
+  reading.reject(new Error("stale"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(log.filePreview, { id: sha, text: "", loading: false });
+  log.screen.deep.expanded = other;
+  runtime.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(log.filePreview, { id: other, text: null, loading: false });
+});
+
+test("Save As exports the chosen recovery object from the original tab", async () => {
+  const action = deepView.slice(deepView.indexOf("  async function saveFile("), deepView.indexOf("  function sizeMenu("));
+  const dialog = Promise.withResolvers<string | null>();
+  const writes: string[][] = [];
+  const api = { saveLostFile: async (...args: string[]) => { writes.push(args); } };
+  const saveFile = Function("api", "save", "confirm", "errorLine", ts.transpile(action, { target: ts.ScriptTarget.ES2022 })
+    + "; return saveFile;")(api, () => dialog.promise, { say() {} }, String);
+  const pending = saveFile(sha);
+  api.saveLostFile = async () => { throw new Error("Other repository"); };
+  dialog.resolve("/copy.bin");
+  await pending;
+  assert.deepEqual(writes, [[sha, "/copy.bin"]]);
+});
+
+test("restoring a stash returns to Stashes only while the original scan is current", async () => {
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const action = app.slice(app.indexOf("  async function recoverStash("), app.indexOf("  async function branchAtMove("));
+  const mount = Function("oplog", "run", "restoreStashRequest", ts.transpile(`
+    let repo = {}, view = "oplog", stashSel = null, resolving = false;
+    ${action}
+    return { recoverStash, current: () => [view, stashSel] };
+  `, { target: ts.ScriptTarget.ES2022 }));
+  const entry = { id: sha, summary: "Recovered work" };
+  for (const next of ["same", "running", "complete"]) {
+    const restored = Promise.withResolvers<boolean>();
+    const scan = Promise.withResolvers<unknown>();
+    const log = new OplogState({ recoveryScan: () => scan.promise });
+    log.screen.tab = "deep";
+    log.screen.filterDeep({}, "stashes");
+    log.recovery = { commits: [], stashes: [entry], files: [] };
+    const screen = mount(log, () => restored.promise, () => ({}));
+    const restoring = screen.recoverStash(entry);
+    const reading = next !== "same" ? log.scan(log.screen) : null;
+    if (next === "complete") {
+      scan.resolve({ commits: [], stashes: [entry], files: [] });
+      await reading;
+    }
+    restored.resolve(true);
+    await restoring;
+    assert.deepEqual(screen.current(), next === "same" ? ["stashes", sha] : ["oplog", null]);
+    if (next === "running") {
+      assert.ok(log.scanning);
+      scan.resolve({ commits: [], stashes: [entry], files: [] });
+      await reading;
+    }
+    assert.deepEqual(log.recovery.stashes, next === "same" ? [] : [entry]);
+  }
 });

@@ -481,7 +481,6 @@
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
   const compactHistoryToolbar = $derived(narrow && !tabStrip && view === "history" && !showConflicts);
   const logToolbar = $derived(view === "oplog" && !showConflicts);
-  const logSearch = $derived(logToolbar && oplog.screen.tab !== "deep");
   const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
   let stackBranch = $state<string | null>(null);
@@ -1365,7 +1364,7 @@
 
   const searchTarget = $derived(!showConflicts && view === "file" ? "file"
     : !showConflicts && view === "browse" ? "browse"
-    : logSearch ? "oplog"
+    : logToolbar ? "oplog"
     : !showConflicts && view === "stashes" && history?.stashes.length ? "stashes" : "history");
   const menuFindTitle = $derived(searchTarget === "file" ? "Find in File"
     : searchTarget === "browse" ? browseView?.findTitle() ?? "Find File"
@@ -1375,6 +1374,7 @@
   function searchLog(text: string, typing = false) {
     const screen = oplog.screen;
     if (screen.tab === "reflog") screen.updateReflog({ text }, typing);
+    else if (screen.tab === "deep") screen.filterDeep({ text });
     else screen.steps.filters = { ...screen.steps.filters, text };
   }
 
@@ -1787,7 +1787,7 @@
 
   function recoverDeletedStash() {
     oplog.screen.tab = "deep";
-    oplog.screen.deep.category = "stashes";
+    oplog.screen.filterDeep({ text: "" }, "stashes");
     view = "oplog";
     resolving = false;
   }
@@ -2182,13 +2182,15 @@
 
   async function recoverStash(entry: ReflogEntry) {
     const current = repo;
+    const scan = oplog.recovery;
     const request = restoreStashRequest({ id: entry.id, message: entry.summary, title: entry.summary }, true);
     request.always = true;
     request.title = "Restore stash?";
     request.button = "Restore Stash";
     request.note = "Your working files stay unchanged. Review the stash before applying it.";
-    if (await run(request) && current === repo) {
-      if (oplog.recovery) oplog.recovery = { ...oplog.recovery, stashes: oplog.recovery.stashes.filter((s) => s.id !== entry.id) };
+    // Leaving Deep Recovery would also stop a newer scan started during the refresh.
+    if (await run(request) && current === repo && scan && scan === oplog.recovery) {
+      oplog.recovery = { ...scan, stashes: scan.stashes.filter((s) => s.id !== entry.id) };
       stashSel = entry.id;
       oplog.lost = null;
       view = "stashes";
@@ -2421,7 +2423,7 @@
       bisectKey(bisectPressed(event)!);
     } else if (event.key === "Escape" && sideShown && !confirm.request && !event.defaultPrevented) {
       sideShown = false;
-    } else if (logSearch && event.key === "Escape" && !event.defaultPrevented && !isImeEscape(event)
+    } else if (logToolbar && event.key === "Escape" && !event.defaultPrevented && !isImeEscape(event)
       && !picker && !nav.quickOpen && windowCommandsFree() && operationScreen?.escape(event, operationSearch)) {
       event.preventDefault();
     } else if (event.key === "Escape" && submoduleSel && view === "history" && !confirm.request && !event.defaultPrevented) {
@@ -2567,7 +2569,7 @@
       </div>
     {/if}
     <div class="main">
-      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || logSearch) && !showConflicts} class:log-toolbar={logToolbar}
+      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || logToolbar) && !showConflicts} class:log-toolbar={logToolbar}
         class:history-search={view === "history" && !showConflicts} style:--search-balance={`${searchBalance}px`}
         class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
         <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
@@ -2626,13 +2628,16 @@
           {/if}
         </div>
         <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
-          {#if logSearch}
+          {#if logToolbar}
             {@const reflog = oplog.screen.tab === "reflog"}
-            {@const filters = reflog ? oplog.screen.reflog.filters : oplog.screen.steps.filters}
+            {@const deep = oplog.screen.tab === "deep"}
+            {@const filters = oplog.screen[oplog.screen.tab].filters}
+            {@const placeholder = deep ? (oplog.screen.deep.category === "files" ? "Search by object ID" : "Search SHA or description")
+              : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"}
             <div class="search-control log-search">
               <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
-              <input bind:this={operationSearch} value={filters.text} aria-label={reflog ? "Search reflog" : "Search operations"} title={withKeys("Find in Operation Log", combo("find"))}
-                placeholder={reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"} spellcheck="false" autocomplete="off"
+              <input bind:this={operationSearch} value={filters.text} aria-label={deep ? placeholder : reflog ? "Search reflog" : "Search operations"} title={withKeys("Find in Operation Log", combo("find"))}
+                {placeholder} spellcheck="false" autocomplete="off"
                 oninput={e => searchLog(e.currentTarget.value, true)}
                 onkeydown={e => {
                   if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.metaKey && !e.ctrlKey && !e.altKey) {

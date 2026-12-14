@@ -1,5 +1,22 @@
 import type { OpEntry, ReflogEntry } from "./types";
 
+export type RecoveredFile = { id: string; size: number };
+export type SizeBand = "all" | "small" | "medium" | "large";
+
+export function filterRecoveredFiles(files: readonly RecoveredFile[], text: string, size: SizeBand): RecoveredFile[] {
+  const query = text.trim().toLowerCase();
+  const mib = 1024 * 1024;
+  return files.filter(file => {
+    if (query && !file.id.toLowerCase().includes(query)) return false;
+    switch (size) {
+      case "all": return true;
+      case "small": return file.size < mib;
+      case "medium": return file.size >= mib && file.size <= 8 * mib;
+      case "large": return file.size > 8 * mib;
+    }
+  });
+}
+
 export function reflogKey(entry: Pick<ReflogEntry, "remote" | "source" | "selector" | "id" | "time">) {
   return JSON.stringify([entry.remote, entry.source, entry.selector, entry.id, entry.time]);
 }
