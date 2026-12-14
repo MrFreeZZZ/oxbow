@@ -29,8 +29,8 @@ function gh(...args) {
   return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
-function optionalApi(repository, path) {
-  try { return JSON.parse(gh("api", `repos/${repository}/${path}`)); }
+function optionalApi(repository, path, decode = JSON.parse, ...options) {
+  try { return decode(gh("api", `repos/${repository}/${path}`, ...options)); }
   catch (error) {
     if (/\(HTTP 404\)/.test(String(error.stderr))) return null;
     throw new Error(`GitHub API request failed: ${path}`);
@@ -68,8 +68,9 @@ function main() {
     const tag = optionalApi(repository, `git/ref/tags/${info.tag}`);
     if (tag) {
       // Resolve annotated tags through the commit endpoint too, rather than comparing tag objects.
-      const tagCommit = optionalApi(repository, `commits/${info.tag}`);
-      if (tagCommit?.sha !== info.sha) throw new Error("Remote tag no longer points to the built commit");
+      const tagSha = optionalApi(repository, `commits/${info.tag}`, (response) => response.trim(),
+        "--header", "Accept: application/vnd.github.sha");
+      if (tagSha !== info.sha) throw new Error("Remote tag no longer points to the built commit");
     }
     if (release && !release.draft) {
       if (info.channel !== "preview" || !release.prerelease) throw new Error("A published release cannot be overwritten");

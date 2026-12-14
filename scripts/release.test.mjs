@@ -169,8 +169,13 @@ if(args[0]==='api'){
  const endpoint=args[1];let result;
  if(endpoint.includes('/releases/tags/'))result=state.releases[endpoint.split('/').pop()];
  else if(endpoint.includes('/git/ref/tags/'))result=state.tags[endpoint.split('/').pop()];
- else if(endpoint.includes('/commits/')){const ref=state.tags[endpoint.split('/').pop()];if(!ref)fail(422);result={sha:ref.commit};}
- if(!result)fail();save();console.log(JSON.stringify(result));
+ else if(endpoint.includes('/commits/')){
+  const ref=state.tags[endpoint.split('/').pop()];if(!ref)fail(422);
+  result=value('--header')==='Accept: application/vnd.github.sha'
+   ? ref.commit
+   : {sha:ref.commit,files:[{patch:'+'.repeat(1024*1024)}]};
+ }
+ if(!result)fail();save();console.log(typeof result==='string'?result:JSON.stringify(result));
 }else{
  const tag=args[2],dir=p.join(root,'remote-'+tag),r=state.releases[tag];
  if(args[1]==='create'){state.tags[tag]={object:{type:'commit',sha:process.env.SOURCE_SHA},commit:process.env.SOURCE_SHA};state.releases[tag]={draft:args.includes('--draft'),prerelease:args.includes('--prerelease'),name:value('--title'),assets:[]};fs.mkdirSync(dir,{recursive:true});}
