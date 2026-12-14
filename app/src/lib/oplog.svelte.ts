@@ -10,6 +10,46 @@ import type { HistoryRow, OpEntry, ReflogEntry } from "./types";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+function rowState() {
+  return {
+    selected: null as string | null,
+    expanded: null as string | null,
+    details: "overview" as "overview" | "changes" | "saved",
+    anchor: null as { key: string; offset: number } | null,
+    collapsed: [] as string[],
+  };
+}
+
+/** The screen and the toolbar can be open at the same time, with different queries. */
+class LogView {
+  tab = $state<"steps" | "reflog" | "deep">("steps");
+  steps = $state({
+    ...rowState(),
+    filters: { text: "", kind: "", branch: "", risky: false, failed: false },
+  });
+  deep = $state({
+    ...rowState(),
+    category: "commits" as "commits" | "stashes" | "files",
+    filters: { text: "" },
+  });
+  reflog = $state({
+    ...rowState(),
+    filters: { source: "", kind: "", text: "", allMoves: false },
+    limit: 80, total: 0, empty: false, loading: false,
+    entries: [] as ReflogEntry[],
+    error: null as string | null,
+  });
+  asked = 0;
+
+  filter(source = "", kind = "", text = "", allMoves = false) {
+    this.asked++;
+    this.reflog = {
+      ...this.reflog, filters: { source, kind, text, allMoves },
+      limit: 80, entries: [], total: 0, empty: false, loading: true, error: null,
+    };
+  }
+}
+
 export class OplogState {
   constructor(private readonly api: typeof windowApi = windowApi) {}
 
@@ -19,49 +59,25 @@ export class OplogState {
   /** Compare with Now: the step, and which side of it (`after` for Restore to Here), shown in
    *  the details panel of History. */
   compare = $state<{ entry: OpEntry; after: boolean } | null>(null);
-  /** The popover's tab: Oxbow's own steps, or git's reflog. */
-  tab = $state<"steps" | "reflog" | "deep">("steps");
-  /** Where HEAD and the local branches have been, from git's reflog, newest first. */
+  screen = $state(new LogView());
+  menu = $state(new LogView());
+  /** The moves from which History opened the lost commit, for navigating its parents. */
   reflog = $state<ReflogEntry[]>([]);
-  /** Every move in the reflog, not only the commits no branch has. */
-  allMoves = $state(false);
-  source = $state("");
-  kind = $state("");
-  text = $state("");
-  limit = $state(80);
-  total = $state(0);
-  empty = $state(false);
-
-  filter(source = "", kind = "", text = "", allMoves = false) {
-    this.source = source;
-    this.kind = kind;
-    this.text = text;
-    this.allMoves = allMoves;
-    this.limit = 80;
-    this.reflog = [];
-    this.total = 0;
-    this.empty = false;
-    this.#askedReflog++;
-  }
   /** A commit from the reflog that History doesn't have, shown in its details panel. */
   lost = $state<ReflogEntry | null>(null);
   /** Why the steps couldn't be read the last time, null when they could. `entries` is then the
    *  last list read, if any, and nothing is undone from it. */
   entriesError = $state<string | null>(null);
-  /** Why git's reflog couldn't be read the last time; `reflog` is then the last one read. */
-  reflogError = $state<string | null>(null);
-  /** Being read, for Retry. */
   loading = $state(false);
-  loadingReflog = $state(false);
   recovery = $state.raw<Awaited<ReturnType<typeof windowApi.recoveryScan>> | null>(null);
-  category = $state<"commits" | "stashes" | "files">("commits");
   scanning = $state("");
   scanError = $state("");
-  #scan = 0;
+  #scan: { owner: LogView } | null = null;
 
-  async scan() {
-    if (this.scanning) return;
-    const mine = ++this.#scan;
+  async scan(owner: LogView) {
+    if (this.#scan) return;
+    const mine = { owner };
+    this.#scan = mine;
     this.scanning = "Reading local logs…";
     this.scanError = "";
     this.recovery = null;
@@ -73,19 +89,27 @@ export class OplogState {
     } catch (error) {
       if (mine === this.#scan) this.scanError = String(error);
     } finally {
-      if (mine === this.#scan) this.scanning = "";
+      if (mine === this.#scan) {
+        this.#scan = null;
+        this.scanning = "";
+      }
     }
   }
 
-  stopScan() {
-    if (!this.scanning) return;
-    this.#scan++;
+  /** Only the owner stops a scan on leaving Deep Recovery. Explicit Stop works anywhere. */
+  stopScan(owner?: LogView) {
+    if (!this.#scan || (owner && this.#scan.owner !== owner)) return;
+    this.#scan = null;
     this.scanning = "";
     void this.api.stopReads(["deepRecovery"]).catch(() => {});
   }
 
   #asked = 0;
-  #askedReflog = 0;
+
+  /** History may already have started the read for this repository. */
+  loadOnOpen() {
+    if (!this.loading) void this.load();
+  }
 
   async load() {
     const mine = ++this.#asked;
@@ -100,26 +124,38 @@ export class OplogState {
       if (mine === this.#asked) this.entriesError = String(err);
     }
     if (mine === this.#asked) this.loading = false;
-    if (this.open && this.tab === "reflog") this.loadReflog();
   }
 
-  async loadReflog() {
-    const mine = ++this.#askedReflog;
-    this.loadingReflog = true;
+  // Tauri cancels the previous reflog read in this session when another starts.
+  #reading: Promise<void> | null = null;
+
+  async loadReflog(view: LogView) {
+    const mine = ++view.asked;
+    view.reflog.loading = true;
+    while (this.#reading) {
+      await this.#reading;
+      if (mine !== view.asked) return;
+    }
+    const reading = this.#readReflog(view, mine);
+    this.#reading = reading;
+    await reading;
+    if (this.#reading === reading) this.#reading = null;
+  }
+
+  async #readReflog(view: LogView, mine: number) {
+    const log = view.reflog;
     try {
-      const { entries, total, empty } = await this.api.reflogEntries({
-        source: this.source, kind: this.kind, text: this.text, allMoves: this.allMoves, limit: this.limit,
-      });
-      if (mine === this.#askedReflog) {
-        this.reflog = entries;
-        this.total = total;
-        this.empty = empty;
-        this.reflogError = null;
+      const { entries, total, empty } = await this.api.reflogEntries({ ...log.filters, limit: log.limit });
+      if (mine === view.asked) {
+        log.entries = entries;
+        log.total = total;
+        log.empty = empty;
+        log.error = null;
       }
     } catch (err) {
-      if (mine === this.#askedReflog) this.reflogError = String(err);
+      if (mine === view.asked) log.error = String(err);
     }
-    if (mine === this.#askedReflog) this.loadingReflog = false;
+    if (mine === view.asked) log.loading = false;
   }
 
   /** The newest step, read again: null when there is none, an error when the log can't be read. */
@@ -132,16 +168,16 @@ export class OplogState {
     this.#asked++;
     this.stopScan();
     this.recovery = null;
-    this.category = "commits";
     this.scanError = "";
-    this.filter();
-    this.tab = "steps";
+    this.screen.asked++;
+    this.menu.asked++;
+    this.#reading = null;
+    this.screen = new LogView();
+    this.menu = new LogView();
     this.entries = [];
     this.reflog = [];
     this.entriesError = null;
-    this.reflogError = null;
     this.loading = false;
-    this.loadingReflog = false;
     this.open = false;
     this.compare = null;
     this.lost = null;

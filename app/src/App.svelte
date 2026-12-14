@@ -108,6 +108,7 @@
   import type { CompareMode } from "./lib/types";
   import { startPublish as startPublishInRepo, startPublishGitLab as startPublishGitLabInRepo } from "./lib/publish";
   import OperationLog from "./lib/OperationLog.svelte";
+  import OperationLogScreen from "./lib/OperationLogScreen.svelte";
   import { shortcut, withKeys } from "./lib/keys";
   import { cannotRestore, isRedo, lostRow, undoRequest } from "./lib/oplog.svelte";
   import { canBack, canForward, crumbs, detailOfPlace, moveToPlace, nameOfPlace, newNavigationTrail, placeKey, recordPlace, resetNavigationTrail, type HistoryFileSelection, type HistoryPosition, type Place } from "./lib/backStack";
@@ -1766,8 +1767,8 @@
   }
 
   function recoverDeletedStash() {
-    oplog.tab = "deep";
-    oplog.category = "stashes";
+    oplog.screen.tab = "deep";
+    oplog.screen.deep.category = "stashes";
     view = "oplog";
     resolving = false;
   }
@@ -1778,15 +1779,13 @@
       case "deletedStash": return recoverDeletedStash();
       case "lostFiles": view = "local"; break;
       case "deletedBranch":
-        oplog.tab = "steps";
-        oplog.filter();
+        oplog.screen.tab = "steps";
         view = "oplog";
         break;
       case "lostCommits":
       case "remoteRewrite":
-        oplog.filter(id === "remoteRewrite" ? "remote" : "", "", "", id === "remoteRewrite");
-        oplog.tab = "reflog";
-        if (view === "oplog") void oplog.loadReflog();
+        oplog.screen.filter(id === "remoteRewrite" ? "remote" : "", "", "", id === "remoteRewrite");
+        oplog.screen.tab = "reflog";
         view = "oplog";
         break;
       default: void run(fixRequest(fc, id)); return;
@@ -2673,6 +2672,7 @@
           <!-- Undo and Fix a Mistake: the two ways back, side by side. -->
           <div class="joined" role="group" aria-label="Undo">
             <OperationLog
+              {version}
               repo={repo.name}
               run={(request) => void run(request)}
               onShow={showMove}
@@ -2858,7 +2858,7 @@
         {/key}
       {:else if view === "oplog"}
         {#key repo.path}
-          <OperationLog screen {version} repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep} />
+          <OperationLogScreen {version} repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep} />
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}

@@ -11,6 +11,7 @@
 
   import type { Request } from "./confirm.svelte";
   import { cannotRestore, clearRequest, entryIcon, isRedo, keptUntil, lostUntil, moveIcon, moveText, restoreRequest, undoRequest } from "./oplog.svelte";
+  import { stepTarget } from "./operationLogView";
   import { relativeTime } from "./format";
   import { errorLine } from "./reads";
   import { prefs } from "./prefs.svelte";
@@ -30,7 +31,7 @@
     onBranch,
     onRestore,
     onSeries,
-    screen = false,
+    screen,
     version = 0,
   }: {
     repo: string;
@@ -46,10 +47,13 @@
     /** The commits a rebase, an amend or Edit Stack rewrote, before beside after. */
     onSeries: (entry: OpEntry) => void;
     /** Shown as a screen of its own, opened from the sidebar, instead of the toolbar's popover. */
-    screen?: boolean;
+    screen?: typeof oplog.screen;
     version?: number;
   } = $props();
 
+  const view = $derived(screen ?? oplog.menu);
+  const reflog = $derived(view.reflog);
+  const filters = $derived(reflog.filters);
   const latest = $derived(oplog.entries[0] ?? null);
   /** Nothing is undone or restored from a list that couldn't be read again: it may be out of date. */
   const unread = $derived(oplog.entriesError ? "The Operation Log can’t be read now" : null);
@@ -61,30 +65,34 @@
   }
 
   $effect(() => {
-    if (oplog.open || screen) oplog.load();
+    if (!screen && oplog.open) untrack(() => oplog.loadOnOpen());
   });
 
-  // The standalone screen stays open when Create Branch makes a lost tip reachable.
+  // One reflog lane per repository. The menu takes it only while showing Git Reflog.
+  const menuReadsReflog = $derived(oplog.open && oplog.menu.tab === "reflog");
+  let debounce: typeof filters | undefined;
   $effect(() => {
-    if (!screen || oplog.tab !== "reflog") return;
+    if (screen ? view.tab !== "reflog" || menuReadsReflog : !menuReadsReflog) return;
     version;
-    untrack(() => oplog.loadReflog());
+    const owner = view;
+    const delay = filters === debounce ? 200 : 0;
+    debounce = undefined;
+    const pending = setTimeout(() => oplog.loadReflog(owner), delay);
+    return () => {
+      clearTimeout(pending);
+      owner.asked++;
+    };
   });
 
   function setTab(tab: "steps" | "reflog" | "deep") {
-    if (tab !== "deep") oplog.stopScan();
-    oplog.tab = tab;
-    if (!screen && tab === "reflog") oplog.loadReflog();
+    if (view.tab === "deep" && tab !== "deep") oplog.stopScan(view);
+    view.tab = tab;
   }
 
-  let pending: ReturnType<typeof setTimeout> | undefined;
-  function applyFilter(source: string, kind: string, text: string, all = oplog.allMoves, delay = 0) {
-    clearTimeout(pending);
-    oplog.filter(source, kind, text, all);
-    oplog.loadingReflog = true;
-    pending = setTimeout(() => oplog.loadReflog(), delay);
+  function applyFilter(source: string, kind: string, text: string, all = filters.allMoves, typing = false) {
+    view.filter(source, kind, text, all);
+    if (typing) debounce = view.reflog.filters;
   }
-  $effect(() => () => clearTimeout(pending));
 
   const groups = { commits: "Commits", stashes: "Stashes", files: "Files" } as const;
   const categories = Object.keys(groups) as (keyof typeof groups)[];
@@ -115,6 +123,7 @@
 
   function show(entry: ReflogEntry) {
     oplog.open = false;
+    oplog.reflog = reflog.entries;
     onShow(entry);
   }
 
@@ -123,9 +132,17 @@
     onBranch(entry);
   }
 
-  function compare(entry: OpEntry, after: boolean) {
+  function compare(entry: OpEntry) {
+    const target = stepTarget(oplog.entries, entry.id);
+    if (!target) return;
     oplog.open = false;
-    onCompare(entry, after);
+    onCompare(entry, target.after);
+  }
+
+  function restore(entry: OpEntry, after: boolean) {
+    const target = stepTarget(oplog.entries, entry.id);
+    if (!target || target.after !== after || unread || cannotRestore(entry, after)) return;
+    go(after ? restoreRequest(entry, target.later) : undoRequest(entry));
   }
 
   function series(entry: OpEntry) {
@@ -160,17 +177,17 @@
     {/if}
     <span class="grow"></span>
     <div class="segmented" role="tablist" aria-label="Source">
-      <button role="tab" aria-selected={oplog.tab === "steps"} class:on={oplog.tab === "steps"} onclick={() => setTab("steps")} title="Every step Oxbow ran here, with Undo">Oxbow</button>
-      <button role="tab" aria-selected={oplog.tab === "reflog"} class:on={oplog.tab === "reflog"} onclick={() => setTab("reflog")} title="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
-      <button role="tab" aria-selected={oplog.tab === "deep"} class:on={oplog.tab === "deep"} onclick={() => setTab("deep")}>Deep Recovery</button>
+      <button role="tab" aria-selected={view.tab === "steps"} class:on={view.tab === "steps"} onclick={() => setTab("steps")} title="Every step Oxbow ran here, with Undo">Oxbow</button>
+      <button role="tab" aria-selected={view.tab === "reflog"} class:on={view.tab === "reflog"} onclick={() => setTab("reflog")} title="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
+      <button role="tab" aria-selected={view.tab === "deep"} class:on={view.tab === "deep"} onclick={() => setTab("deep")}>Deep Recovery</button>
     </div>
   </div>
-  {#if oplog.tab === "deep"}
+  {#if view.tab === "deep"}
     {@const result = oplog.recovery}
     <p class="intro">Search local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
     <div class="filters">
       {#each categories as group}
-        <button class="button small" aria-pressed={group === oplog.category} onclick={() => { oplog.category = group; preview = null; pageSize = 60; }}>
+        <button class="button small" aria-pressed={group === view.deep.category} onclick={() => { view.deep.category = group; preview = null; pageSize = 60; }}>
           {groups[group]}{result ? " · " + result[group].length : ""}
         </button>
       {/each}
@@ -178,16 +195,16 @@
       {#if oplog.scanning}
         <button class="button small" onclick={() => oplog.stopScan()}>Stop</button>
       {:else}
-        <button class="button small primary" onclick={() => { preview = null; pageSize = 60; void oplog.scan(); }}>{result ? "Scan Again" : "Scan"}</button>
+        <button class="button small primary" onclick={() => { preview = null; pageSize = 60; void oplog.scan(view); }}>{result ? "Scan Again" : "Scan"}</button>
       {/if}
     </div>
     {#if oplog.scanning}<div class="intro" role="status">{oplog.scanning}</div>{/if}
     {#if oplog.scanError}<div class="intro" role="alert">{errorLine(oplog.scanError)}</div>{/if}
     {#if result}
       <div class="list">
-        {#if !result[oplog.category].length}
-          <div class="empty">No {groups[oplog.category].toLowerCase()} found in this scan.</div>
-        {:else if oplog.category === "files"}
+        {#if !result[view.deep.category].length}
+          <div class="empty">No {groups[view.deep.category].toLowerCase()} found in this scan.</div>
+        {:else if view.deep.category === "files"}
           {#each result.files.slice(0, pageSize) as file (file.id)}
             <div class="row">
               <span class="words"><span class="title mono" title={file.id}>{file.id.slice(0, 12)} · {bytes(file.size)}</span><span class="detail">Original name unknown</span></span>
@@ -205,7 +222,7 @@
             {/if}
           {/each}
         {:else}
-          {#each result[oplog.category].slice(0, pageSize) as entry (entry.id)}
+          {#each result[view.deep.category].slice(0, pageSize) as entry (entry.id)}
             <div class="row">
               <span class="tile"><svg class="icon" viewBox="0 0 16 16"><path d={moveIcon(entry)} /></svg></span>
               <span class="words">
@@ -224,31 +241,31 @@
       </div>
       <div class="foot">
         <span>Only objects still stored locally can be recovered.</span>
-        {#if result[oplog.category].length > pageSize}
+        {#if result[view.deep.category].length > pageSize}
           <button class="link" onclick={() => pageSize += 60}>Load More</button>
         {/if}
       </div>
     {/if}
-  {:else if oplog.tab === "reflog"}
+  {:else if view.tab === "reflog"}
     <p class="intro">
       Search local logs of HEAD, branches and remote-tracking branches.
     </p>
     <div class="filters">
-      <select class="button small" aria-label="Reflog source" value={oplog.source} onchange={(e) => applyFilter(e.currentTarget.value, oplog.kind, oplog.text)}>
+      <select class="button small" aria-label="Reflog source" value={filters.source} onchange={(e) => applyFilter(e.currentTarget.value, filters.kind, filters.text)}>
         <option value="">All sources</option><option value="head">HEAD</option><option value="local">Local branches</option><option value="remote">Remote branches</option>
       </select>
-      <select class="button small" aria-label="Reflog action" value={oplog.kind} onchange={(e) => applyFilter(oplog.source, e.currentTarget.value, oplog.text)}>
+      <select class="button small" aria-label="Reflog action" value={filters.kind} onchange={(e) => applyFilter(filters.source, e.currentTarget.value, filters.text)}>
         <option value="">All actions</option>
         {#each ["Reset", "Amend", "Rebase", "Checkout", "Merge", "Commit", "Pull", "Branch", "Revert"] as action}
           <option value={action.toLowerCase()}>{action}</option>
         {/each}
         <option value="cherry">Cherry-pick</option><option value="forcePush">Force Push</option>
       </select>
-      <input type="search" aria-label="Search reflog" placeholder="Search SHA, author or message" value={oplog.text} oninput={(e) => applyFilter(oplog.source, oplog.kind, e.currentTarget.value, oplog.allMoves, 200)} />
+      <input type="search" aria-label="Search reflog" placeholder="Search SHA, author or message" value={filters.text} oninput={(e) => applyFilter(filters.source, filters.kind, e.currentTarget.value, filters.allMoves, true)} />
     </div>
-    {#if oplog.reflogError}{@render failed("git's reflog", oplog.reflogError, oplog.reflog.length > 0, oplog.loadingReflog, () => oplog.loadReflog())}{/if}
+    {#if reflog.error}{@render failed("git's reflog", reflog.error, reflog.entries.length > 0, reflog.loading, () => oplog.loadReflog(view))}{/if}
     <div class="list">
-      {#each oplog.reflog as entry (entry.remote + ":" + entry.selector)}
+      {#each reflog.entries as entry (entry.remote + ":" + entry.selector)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="row move" onclick={() => show(entry)}>
           <span class="tile" class:warn={entry.lost}>
@@ -275,19 +292,19 @@
           </span>
         </div>
       {:else}
-        {#if !oplog.reflogError}
+        {#if !reflog.error}
           <div class="empty">
-            {#if oplog.loadingReflog}Reading Git Reflog…{:else if oplog.empty}No local reflog entries found.{:else if oplog.allMoves}No matching moves.{:else}No lost commits found in the selected logs. Try Show All Moves or Deep Recovery.{/if}
+            {#if reflog.loading}Reading Git Reflog…{:else if reflog.empty}No local reflog entries found.{:else if filters.allMoves}No matching moves.{:else}No lost commits found in the selected logs. Try Show All Moves or Deep Recovery.{/if}
           </div>
         {/if}
       {/each}
     </div>
     <div class="foot">
-      <span>{oplog.reflog.length} of {oplog.total} · Estimated log expiry. Git cleanup may remove lost work.</span>
-      {#if oplog.reflog.length < oplog.total}
-        <button class="link" disabled={oplog.loadingReflog} onclick={() => { oplog.limit += 80; oplog.loadReflog(); }}>Load More</button>
+      <span>{reflog.entries.length} of {reflog.total} · Estimated log expiry. Git cleanup may remove lost work.</span>
+      {#if reflog.entries.length < reflog.total}
+        <button class="link" disabled={reflog.loading} onclick={() => { reflog.limit += 80; oplog.loadReflog(view); }}>Load More</button>
       {/if}
-      <button class="link" onclick={() => applyFilter(oplog.source, oplog.kind, oplog.text, !oplog.allMoves)}>{oplog.allMoves ? "Only Lost Commits" : "Show All Moves"}</button>
+      <button class="link" onclick={() => applyFilter(filters.source, filters.kind, filters.text, !filters.allMoves)}>{filters.allMoves ? "Only Lost Commits" : "Show All Moves"}</button>
     </div>
   {:else}
   <p class="intro">Supported changes are recorded with file snapshots. Snapshots taken during a Git operation can be browsed, but its conflict stages, metadata and rerere records cannot be restored.</p>
@@ -313,17 +330,17 @@
             class="button small compare"
             title={i === 0 ? "Compare the files before this step with now" : "Compare the files right after this step with now"}
             aria-label="Compare {i === 0 ? 'before' : 'after'} “{entry.title}” with now"
-            onclick={() => compare(entry, i > 0)}>Compare</button
+            onclick={() => compare(entry)}>Compare</button
           >
           {#if entry.rewrites?.length}
             <button class="button small compare" title="The commits this step rewrote, before beside after (git range-diff)" aria-label="Compare the series “{entry.title}” rewrote" onclick={() => series(entry)}>Compare Series</button>
           {/if}
           {#if i > 0}
-            <button class="button small restore" disabled={!!blocked} title={blocked ?? "Back to right after this step"} aria-label="Restore to right after “{entry.title}”" onclick={() => go(restoreRequest(entry, i))}>Restore to Here</button>
+            <button class="button small restore" disabled={!!blocked} title={blocked ?? "Back to right after this step"} aria-label="Restore to right after “{entry.title}”" onclick={() => restore(entry, true)}>Restore to Here</button>
           {/if}
         </span>
         {#if i === 0}
-          <button class="button small primary" disabled={!!blocked} title={blocked ?? undefined} onclick={() => go(undoRequest(entry))}>
+          <button class="button small primary" disabled={!!blocked} title={blocked ?? undefined} onclick={() => restore(entry, false)}>
             {isRedo(entry) ? "Redo" : "Undo"}{#if shortcut("undo")}<span class="key">{shortcut("undo")}</span>{/if}
           </button>
         {/if}
@@ -344,10 +361,7 @@
 {/snippet}
 
 {#if screen}
-  <!-- From the sidebar: a screen of its own, like Stashes. -->
-  <section class="screen" aria-label="Operation Log">
-    {@render body()}
-  </section>
+  {@render body()}
 {:else}
   <div class="anchor">
     <button
@@ -375,33 +389,6 @@
   .anchor {
     position: relative;
     display: flex;
-  }
-  /* The screen: the popover's content with room to breathe, under a hairline like Stashes. */
-  .screen {
-    flex-grow: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    border-top: 1px solid var(--sep);
-    padding: var(--space-4) var(--space-4) 0;
-  }
-  .screen > * {
-    width: 100%;
-    max-width: 880px;
-  }
-  .screen .list {
-    flex-grow: 1;
-    max-height: none;
-  }
-  .screen .row {
-    border-radius: var(--radius-m);
-  }
-  .screen .row:hover {
-    background: var(--row-hover);
-  }
-  .screen .foot {
-    margin-top: 0;
-    padding: var(--space-3) 10px;
   }
   .chevron {
     width: 12px;
