@@ -4,7 +4,7 @@
 
   type Name = Section["id"] | "bug"
     | "history" | "file-diff" | "archive" | "git-pull-request" | "message-square-text" | "scroll-text" | "file-clock"
-    | "layers" | "folder" | "globe" | "tag" | "git-commit-horizontal" | "git-branch" | "box" | "hard-drive"
+    | "layers" | "folder" | "house" | "globe" | "tag" | "git-commit-horizontal" | "git-branch" | "box" | "hard-drive"
     | "triangle-alert" | "plus" | "ellipsis" | "download" | "lock" | "chevron-down" | "chevron-right" | "chevron-up"
     | "panel-left" | "chevron-left" | "git-branch-plus" | "code-xml" | "search" | "x" | "refresh-cw"
     | "arrow-down" | "arrow-up" | "upload" | "external-link" | "undo-2" | "life-buoy"
@@ -79,6 +79,9 @@
     <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
   {:else if name === "repo" || name === "folder"}
     <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+  {:else if name === "house"}
+    <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
+    <path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
   {:else if name === "repoFiles"}
     <path d="M20 7h-3a2 2 0 0 1-2-2V2" />
     <path d="M9 18a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7l4 4v10a2 2 0 0 1-2 2Z" />

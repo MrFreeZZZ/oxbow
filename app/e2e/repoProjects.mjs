@@ -70,8 +70,11 @@ export async function exerciseRepositoryProjects(page, paths) {
   strip.style.maxWidth = "";
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: { blue: { label: "Blue", color: "#3159aa" } } });
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.assignments", value: { [paths.b]: "blue" } });
-  await page.until(() => getComputedStyle(label()).backgroundColor === "rgb(49, 89, 170)" &&
-    getComputedStyle(tab(paths.b).querySelector(".folder")).color === "rgb(49, 89, 170)", "shared customized tab palette");
+  await page.until(() => {
+    const folder = getComputedStyle(tab(paths.b).querySelector("svg"));
+    return getComputedStyle(label()).backgroundColor === "rgb(49, 89, 170)" &&
+      folder.stroke === "rgb(49, 89, 170)" && folder.fill === folder.stroke;
+  }, "shared customized tab palette");
   check(getComputedStyle(active().querySelector(".project-line")).backgroundColor === "rgb(49, 89, 170)", "Project line uses another color");
   await invoke("set_setting", { key: "oxbow.repositoryTabTags.styles", value: null });
 

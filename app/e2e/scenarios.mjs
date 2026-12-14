@@ -1316,7 +1316,7 @@ export const SCENARIOS = [
           };
           const menu = strip.querySelector('[aria-label="Repository menu"]');
           const tab = strip.querySelector('[data-tab-id][aria-current="true"]');
-          const closeIcon = tab.parentElement.querySelector(".close .icon");
+          const closeIcon = tab.parentElement.querySelector(".close svg");
           const { width, height } = position(closeIcon);
           return {
             height: strip.getBoundingClientRect().height,

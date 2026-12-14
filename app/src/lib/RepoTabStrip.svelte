@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import type { RepoSessionId } from "./api";
   import { withKeys } from "./keys";
@@ -281,7 +282,7 @@
 <div class="strip" data-tauri-drag-region>
   {#if openMenu || projectEntries.length}
     <button class="control repository" onclick={showRepositoryMenu} aria-label="Repository menu" aria-haspopup="menu" title="Repository menu">
-      <svg class="icon" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+      <LucideIcon name="chevron-down" size={16} />
     </button>
   {/if}
   <div class="list" data-repo-tab-list role="toolbar" aria-label="Repository tabs" bind:this={list}
@@ -332,6 +333,7 @@
           </svg>
         {/if}
         <button class="tab-button" aria-current={selected} aria-busy={opening || undefined}
+          style:--tag-color={tag ? prefs.repositoryTabTagStyle(tag).color : undefined}
           aria-controls={isPending(tab) ? undefined : `repo-panel-${tab.id}`}
           aria-keyshortcuts={shownTabs.length > 1 && number < 9 ? `${mac ? "Meta" : "Control"}+${number + 1}` : undefined}
           tabindex={tab.id === focusId ? 0 : -1} data-tab-id={tab.id} title={tab.repo.path}
@@ -353,7 +355,7 @@
           {:else if showNumbers && number < 9}
             <span class="number" aria-hidden="true">{number + 1}</span>
           {:else}
-            <svg class="icon folder" viewBox="0 0 16 16" style:--tag-color={tag ? prefs.repositoryTabTagStyle(tag).color : undefined}><path d={menuIcons.folder} /></svg>
+            <LucideIcon name="folder" size={16} />
           {/if}
           <span>{tab.repo.name}</span>
         </button>
@@ -363,7 +365,7 @@
             const closing = close(tab.id);
             if (event.detail === 0) void withTabFocus(closing);
           }}>
-          <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.bad} /></svg>
+          <LucideIcon name="x" size={14} />
         </button>
         {#if project}
           <span class="project-line" aria-hidden="true"></span>
@@ -379,19 +381,19 @@
         <button class="tab-button" aria-current={homeSelected} aria-controls="repo-panel-home"
           tabindex={focusId === "home" ? 0 : -1} data-tab-id="home" title="Oxbow Home"
           onclick={showHome} onfocus={() => focused = "home"} onkeydown={tabKey}>
-          <svg class="icon folder" viewBox="0 0 16 16"><path d={menuIcons.home} /></svg>
+          <LucideIcon name="house" size={16} />
           <span>Oxbow Home</span>
         </button>
         <button class="control close" tabindex={homeSelected ? 0 : -1} aria-label="Close Oxbow Home tab"
           title="Close Oxbow Home tab" onclick={() => void withTabFocus(closeHome())}>
-          <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.bad} /></svg>
+          <LucideIcon name="x" size={14} />
         </button>
       </div>
     {/if}
   </div>
   <button class="control add" onclick={() => openRecent()} aria-label="Open recent repository" aria-haspopup="dialog"
     title={withKeys("Open Recent…", combo("openRecent"))}>
-    <svg class="icon" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg>
+    <LucideIcon name="plus" />
   </button>
   {#if update}
     <div class="update">{@render update()}</div>
@@ -649,7 +651,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .folder {
+  .tab-button > :global(svg) {
     flex: 0 0 16px;
     color: var(--tag-color, var(--text2));
     fill: var(--tag-color, none);
@@ -682,7 +684,7 @@
     font-weight: 600;
     line-height: 1;
   }
-  .selected .folder { color: var(--tag-color, var(--accent)); }
+  .selected .tab-button > :global(svg) { color: var(--tag-color, var(--accent)); }
   .selected .tab-button { color: var(--theme-tab-active-fg, var(--text)); }
   .control {
     flex: none;
@@ -697,14 +699,12 @@
     color: var(--text);
     border-radius: var(--radius-m);
   }
-  .repository .icon { stroke-width: 2; }
   .close {
     width: 16px;
     height: 16px;
     margin: 0 20px var(--tab-bottom-inset) 0;
     border-radius: var(--radius-s);
   }
-  .close .icon { width: 14px; height: 14px; }
   .selected .close, .add { color: var(--text); }
   .add { margin-inline-start: calc(-1 * var(--space-1)); }
 </style>
