@@ -2,6 +2,7 @@
   // Compare with Working Copy, from a file of a commit: the file as the commit has it beside the
   // file on disk now, so it is plain what Take This Version would replace.
 
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import type { Snippet } from "svelte";
   import type { Comparison } from "./types";
@@ -79,7 +80,7 @@
       <span class="grow"></span>
       {@render panelActions?.()}
       <button class="close" onclick={onClose} aria-label="Close the comparison" title="Close (Esc)">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        <LucideIcon name="x" size={12} />
       </button>
     </div>
     <div class="cards">
@@ -88,7 +89,7 @@
         <span class="summary">{summary ?? sha}</span>
         <span class="who">{name} as this commit has it</span>
       </div>
-      <svg class="icon arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+      <LucideIcon name="arrow-right" size={14} color="var(--text2)" />
       <div class="card">
         <span class="label">Now</span>
         <span class="summary">Your file</span>
@@ -104,11 +105,7 @@
         <button class="term" onclick={copyCommand} title="Copy the command" aria-label="Copy {result.command}">
           <span class="prompt">$</span>
           <span class="words"><b style:color="var(--term-git)">git</b> <span style:color="var(--term-sub)">diff</span> <span style:color="var(--term-text)">{result.command.replace(/^git diff /, "")}</span></span>
-          {#if copied}
-            <svg class="icon copy" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>
-          {:else}
-            <svg class="icon copy" viewBox="0 0 16 16"><path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" /></svg>
-          {/if}
+          <LucideIcon name={copied ? "check" : "copy"} size={13} color="var(--term-dim)" />
         </button>
         <span class="grow"></span>
         {#if result.files.length}<button class="button small" onclick={() => confirm.runner?.(takeVersionRequest(file, commit, summary))}>Take This Version…</button>{/if}
@@ -177,20 +174,10 @@
   .close:hover {
     background: var(--field);
   }
-  .close .icon {
-    width: 12px;
-    height: 12px;
-  }
   .cards {
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-  .arrow {
-    width: 14px;
-    height: 14px;
-    color: var(--text2);
-    flex-shrink: 0;
   }
   .card {
     flex: 1 1 0;
@@ -261,12 +248,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .copy {
-    width: 13px;
-    height: 13px;
-    color: var(--term-dim);
-    flex-shrink: 0;
   }
   .error {
     margin: 20px;

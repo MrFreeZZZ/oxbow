@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import type { Changelist, FileChange } from "./types";
   import type { ListKey } from "./changelists";
   import type { ChangesGroupEvents } from "./changesList";
@@ -38,7 +39,7 @@
   <button class="gname diff-list-row-control" data-file-focus={historyFileKey("group", group)} onkeydown={events.keyDown} onkeyup={events.keyUp} onclick={events.open}
     aria-current={selected ? "true" : undefined} aria-expanded={expanded} title={showTitle}>
     <span class="gtitle" class:cltitle={!!changelist} style:color={plate(color)}>{name}</span>
-    {#if changelist}<svg class="icon clmark" style:color={plate(color)} viewBox="0 0 16 16"><path d="M3 3.5h10v9.5l-5-2.6L3 13z" /></svg>{/if}
+    {#if changelist}<span class="clmark" style:color={plate(color)}><LucideIcon name="list-checks" size={13} /></span>{/if}
     <span class="n">{needle ? `${files.length} of ${total}` : total}</span>
     {#if changelist && active}<span class="active" title="New changes go here: files that start changing join this list">Active</span>{/if}
   </button>
@@ -47,7 +48,7 @@
       {@const fresh = picked.every((f) => f.status === "untracked")}
       {@const what = picked.length === 1 ? splitPath(picked[0].path).name : `${picked.length} files`}
       <button class="discard held" disabled={blocked} onclick={() => events.discard?.()} aria-label={fresh ? `Delete ${what}` : `Discard changes in ${what}`} title={fresh ? `Delete ${what}…` : `Discard changes in ${what}…`}>
-        <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4 4.5l.7 9a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-9" /></svg>
+        <LucideIcon name="trash-2" size={14} />
       </button>
     {/if}
     <button class="button mini primary" disabled={blocked} onclick={events.picked}>
@@ -60,7 +61,7 @@
   {/if}
   {#if changelist}
     <button class="button icon-only mini" onclick={events.menu} aria-label="{name} menu" title="Stage, stash, rename or delete {name}">
-      <svg class="icon" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" /></svg>
+      <LucideIcon name="ellipsis" size={13} />
     </button>
   {/if}
 </div>
@@ -118,8 +119,7 @@
     text-transform: none;
   }
   .clmark {
-    width: 13px;
-    height: 13px;
+    display: flex;
     flex-shrink: 0;
   }
   .active {
@@ -176,10 +176,6 @@
     justify-content: center;
     color: var(--text2);
     opacity: 0;
-  }
-  .discard .icon {
-    width: 14px;
-    height: 14px;
   }
   .discard:focus-visible {
     opacity: 1;

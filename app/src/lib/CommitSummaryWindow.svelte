@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
   import { onMount } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -79,14 +80,12 @@
     {#if summary}
       <button class="button small sha mono" aria-label="Copy SHA" title="Copy SHA {summary.id}" onclick={() => copy("sha")}>
         {shortId(summary.id)}
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-          <path d={status === "Copied SHA" ? "M3.5 8l3 3 6-6" : "M6 5.5h7v8H6zM10 5.5v-3H3v8h3"} />
-        </svg>
+        <LucideIcon name={status === "Copied SHA" ? "check" : "copy"} size={14} />
       </button>
     {/if}
     <span class="spacer" data-tauri-drag-region></span>
     <button class="button pill" aria-label="Copy Summary" disabled={!summary} onclick={() => copy("summary")}>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 5.5h7v8H6zM10 5.5v-3H3v8h3" /></svg>
+      <LucideIcon name="copy" size={14} />
       <span aria-hidden="true">{status === "Copied Summary" ? "Copied" : "Copy Summary"}</span>
     </button>
   </header>
@@ -132,7 +131,7 @@
         <section>
           <h2>
             <button class="group-toggle" aria-expanded={!folded[group.name]} aria-controls={`summary-${group.name}`} onclick={() => folded[group.name] = !folded[group.name]}>
-              <svg class="chevron" class:open={!folded[group.name]} viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
+              <LucideIcon name={folded[group.name] ? "chevron-right" : "chevron-down"} size={10} />
               {group.name} <span class="group-count">{group.files.length.toLocaleString()}</span>
             </button>
           </h2>
@@ -168,7 +167,6 @@
   .metadata, .origin { color: var(--text2); font-size: var(--text-small); }
   .spacer { flex: 1; align-self: stretch; }
   .button.pill { min-width: 124px; }
-  header .icon { width: 14px; height: 14px; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   main { flex: 1; min-height: 0; overflow: auto; padding: 16px 30px 20px 28px; overflow-wrap: anywhere; }
   .repository, .commit { padding: 12px; }
@@ -194,8 +192,6 @@
   .group-toggle { width: 100%; padding: 4px 12px; display: flex; align-items: center; gap: 8px; border-radius: var(--radius-m); text-align: left; }
   .group-toggle:hover { background: var(--hover-wash); }
   .group-count { color: var(--text2); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
-  .chevron { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-  .chevron.open { transform: rotate(90deg); }
   ul { margin: 0; padding: 0 12px; list-style: none; }
   li { min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-1) 0; font-size: var(--text-small); }
   li + li { border-top: .5px solid var(--sep); }

@@ -1,7 +1,9 @@
-// The icons of the confirmation sheet, also used by the Operation Log for the step each row is.
-
 import type { Icon } from "./confirm.svelte";
 
+// Lucide 0.468.0, shared by LucideIcon and the DOM button in diffScroll.
+export const lucideArrowUp = "m5 12 7-7 7 7M12 19V5";
+
+// The icons of the confirmation sheet, also used by the Operation Log for the step each row is.
 export const actionIcons: Record<Icon, string> = {
   stage: "M8 12.5V4M4.5 7.5 8 4l3.5 3.5M3 1.5h10",
   unstage: "M8 3.5V12M4.5 8.5 8 12l3.5-3.5M3 14.5h10",

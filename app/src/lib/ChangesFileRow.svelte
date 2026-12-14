@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
   import type { FileChange } from "./types";
   import type { ListKey } from "./changelists";
@@ -7,7 +8,6 @@
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
   import HistoryIcon from "./HistoryIcon.svelte";
   import { historyFileKey } from "./historyFiles";
-  import { menuIcons } from "./Menu.svelte";
   import PathName from "./PathName.svelte";
   import { listView } from "./listView.svelte";
 
@@ -83,12 +83,12 @@
     <div class="row-actions">
       {#if events.stageAction}
         <button class="stage-action" disabled={stageBlocked} onclick={events.stageAction} aria-label="{stageLabel}: {file.path}" title={stageLabel}>
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={group === "staged" ? menuIcons.unstage : menuIcons.stage} /></svg>
+          <LucideIcon name={group === "staged" ? "square-minus" : "square-check"} size={14} />
         </button>
       {/if}
       {#if unstaged}
         <button class="discard" onclick={events.discard} aria-label="{file.status === 'untracked' ? 'Delete' : 'Discard changes in'} {file.path}" title={file.status === "untracked" ? "Delete this new file" : "Discard changes"}>
-          <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4 4.5l.7 9a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-9" /></svg>
+          <LucideIcon name="trash-2" size={14} />
         </button>
       {/if}
     </div>
@@ -160,10 +160,6 @@
     justify-content: center;
     color: var(--text2);
     opacity: 0;
-  }
-  .row-actions .icon {
-    width: 14px;
-    height: 14px;
   }
   .file:hover .discard,
   .discard:focus-visible {

@@ -648,7 +648,7 @@ button.top {
   transition: opacity 140ms ease;
 }
 button.top .icon {
-  stroke-width: 1.65;
+  stroke-width: 1.7;
 }
 button.top:hover,
 button.top:active,

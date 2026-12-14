@@ -3,6 +3,7 @@
   // version's change on the left, the new one's on the right. A line's tint is what the commit
   // does to it, as in any diff; the Steel bar marks the lines the two versions don't share.
 
+  import LucideIcon from "./LucideIcon.svelte";
   import { untrack } from "svelte";
   import { EMPTY_RANGES, syntaxLanguage } from "./browseCodeSyntax";
   import { interRows, sameFiles, seriesSyntaxPaths, wordDiff, type WordPiece } from "./series";
@@ -156,13 +157,11 @@
       <div class="card-head">
         {#if s.kind === "file"}
           {@const parts = splitPath(path(s))}
-          <svg class="icon" viewBox="0 0 16 16"><path d="M4 2.5h5.5L12 5v8.5H4z" /></svg>
+          <LucideIcon name="file" size={14} color="var(--icon)" />
           <span class="path"><span class="dir">{parts.dir}</span><span class="file-name" class:bold={boldFileNames}>{parts.name}</span></span>
           {#if note(s)}<span class="note">{note(s).slice(1, -1)}</span>{/if}
         {:else}
-          <svg class="icon" viewBox="0 0 16 16"
-            ><path d={s.kind === "message" ? "M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" : "M8 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM3 13.5c.6-2.4 2.6-3.7 5-3.7s4.4 1.3 5 3.7"} /></svg
-          >
+          <LucideIcon name={s.kind === "message" ? "message-square-text" : "user"} size={14} color="var(--icon)" />
           <b class="path">{title(s)}</b>
         {/if}
         <span class="grow"></span>
@@ -239,12 +238,6 @@
     padding: 0 12px;
     background: var(--field);
     font-size: var(--text-small);
-  }
-  .card-head .icon {
-    width: 14px;
-    height: 14px;
-    color: var(--icon);
-    flex-shrink: 0;
   }
   .path {
     min-width: 0;

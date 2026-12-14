@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import FileFilter from "./FileFilter.svelte";
   import { tick, untrack, type Snippet } from "svelte";
@@ -1357,7 +1358,7 @@
 
 {#snippet dropRow(label: string)}
   <div class="drop-row" aria-hidden="true">
-    <svg class="icon" viewBox="0 0 16 16"><path d="M8 3v9M4.5 8.5 8 12l3.5-3.5" /></svg>{label}
+    <LucideIcon name="arrow-down" size={14} />{label}
   </div>
 {/snippet}
 
@@ -1369,7 +1370,7 @@
         <span class="head-title" title={row?.summary}>{row?.summary ?? "Uncommitted changes"}</span>
         {#if branch}
           <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branch}>
-            <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
+            <LucideIcon name="git-branch" size={12} />
             <span class="branch-name">{branch}</span>
           </span>
         {/if}
@@ -1583,7 +1584,7 @@
       <div class="tools">
         <div class="filter"><FileFilter bind:value={filter} {color} /></div>
         <button class="button icon-only small" onclick={() => newList()} aria-label="New Changelist…" title="New Changelist: a named group of unstaged changes, committed on its own">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 4h7M2.5 8h7M2.5 12h4.5M12 9.5v5M9.5 12h5" /></svg>
+          <LucideIcon name="list-plus" size={13} />
         </button>
       </div>
 
@@ -1818,11 +1819,6 @@
     line-height: 1;
     white-space: nowrap;
   }
-  .tiny {
-    width: 12px;
-    height: 12px;
-    flex-shrink: 0;
-  }
   .sub {
     min-width: 0;
     font-size: var(--text-caption);
@@ -1994,10 +1990,6 @@
     font-size: var(--text-small);
     font-weight: 600;
     color: var(--accent-ink);
-  }
-  .drop-row .icon {
-    width: 14px;
-    height: 14px;
   }
   .files.dragging {
     cursor: grabbing;

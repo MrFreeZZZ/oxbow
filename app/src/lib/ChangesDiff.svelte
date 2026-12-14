@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
   // The diff column of the Changes panel: what is shown over it (a file's side, or every file
@@ -223,7 +224,7 @@
         <button class="state picked" disabled={blocked} onclick={() => (sel = null)} title="Clear the picked lines">{n} of {hunk.lines.filter((l) => l.kind !== "context").length} lines</button>
         {#if side === "unstaged" && hunkChip}
           <button class="state chip" disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" title="Move the changes of the picked lines to another changelist">
-            Move<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+            Move<LucideIcon name="chevron-down" size={10} />
           </button>
         {/if}
         {#if side === "unstaged"}
@@ -237,7 +238,7 @@
         {#if side === "unstaged" && hunkChip}
           {@const chip = hunkChip(d, hunk)}
           <button class="state chip" class:listed={chip.listed} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" title="Move this change to another changelist">
-            {chip.label}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+            {chip.label}<LucideIcon name="chevron-down" size={10} />
           </button>
         {:else}
           <span class="state" class:staged={side === "staged"}>{side === "staged" ? "Staged" : "Unstaged"}</span>
@@ -282,7 +283,7 @@
       <span class="split">
         <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} title="{rest ? 'Add the rest of the file to the next commit' : 'Add the whole file to the next commit'}{keys ? ` (${keys})` : ''}">{progress ?? label}</button>
         <button class="button mini quiet more" disabled={blocked} onclick={(e) => stageMenu(e, d.file, label)} aria-label="More ways to stage" aria-haspopup="menu" title="More ways to stage">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+          <LucideIcon name="chevron-down" size={11} />
         </button>
       </span>
     {:else}
@@ -345,7 +346,7 @@
   {:else if shown.kind === "all" && !sideFiles.length && !needle}
     <!-- Nothing left on this side: a short line with the way on, not a big empty screen. -->
     <div class="done-strip">
-      <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M5.5 8.2 7.2 10l3.3-3.8" /></svg>
+      <LucideIcon name="circle-check" size={15} />
       {#if shown.list}
         <span class="grow">No changes in {listTitle ?? "this changelist"} yet</span>
         {#if tracked.length || conflicted.length}<button class="button mini quiet" onclick={() => onShow({ kind: "all", side: "unstaged" })}>Review Unstaged</button>{/if}
@@ -412,11 +413,6 @@
     width: 22px;
     padding: 0;
     border-radius: 0 var(--radius-m) var(--radius-m) 0;
-  }
-  .split .more .icon {
-    width: 11px;
-    height: 11px;
-    stroke-width: 1.8;
   }
   /* Over the diff: which side of the file it is, or which side's files, and how it is drawn. */
   .dhead {
@@ -503,11 +499,6 @@
     font-size: var(--text-small);
     color: var(--text2);
   }
-  .done-strip .icon {
-    width: 15px;
-    height: 15px;
-    flex-shrink: 0;
-  }
   .done-strip .button {
     flex-shrink: 0;
     white-space: nowrap;
@@ -566,11 +557,6 @@
     padding: 0 6px 0 8px;
     border-radius: var(--radius-pill);
     background: var(--field);
-  }
-  .state.chip .icon {
-    width: 10px;
-    height: 10px;
-    stroke-width: 1.8;
   }
   .state.chip.listed {
     color: var(--accent-ink);

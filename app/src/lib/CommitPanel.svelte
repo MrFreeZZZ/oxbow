@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import FileLineCounts from "./FileLineCounts.svelte";
@@ -19,7 +20,6 @@
   import FoldAll from "./FoldAll.svelte";
   import PathName from "./PathName.svelte";
   import { commitSummary } from "./commitSummary";
-  import { actionIcons } from "./icons";
   import CommitChain from "./CommitChain.svelte";
   import FileBadge from "./FileBadge.svelte";
   import { changeBadge } from "./changesList";
@@ -474,7 +474,7 @@
         <span class="head-title" title={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
         {#if branchName}
           <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branchName}>
-            <svg class="icon tiny" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
+            <LucideIcon name="git-branch" size={12} />
             <span class="branch-name">{branchName}</span>
           </span>
         {/if}
@@ -492,7 +492,7 @@
           <div class="tags">
             {#each tags as name (name)}
               <span class="branch tag" class:local={localTags.includes(name)} title={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
-                <svg class="icon tiny" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
+                <LucideIcon name="tag" size={12} />
                 <span class="tag-name">{name}</span>
               </span>
             {/each}
@@ -508,11 +508,11 @@
     <div class="actions">
       <div class="commit-actions">
         <button class="button small" onclick={() => copy(row.id, shortId(row.id))} title="Copy SHA {row.id}">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" /></svg>
+          <LucideIcon name="copy" size={16} />
           Copy SHA
         </button>
         <button class="button small" disabled={detail?.id !== id} onclick={openSummary}>
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={actionIcons.lines} /></svg>
+          <LucideIcon name="align-left" size={16} />
           Summary
         </button>
       </div>
@@ -573,7 +573,7 @@
         {/if}
         {#if detail?.shallowEnd}
           <div class="end">
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M8 7.2v4M8 4.9v.1" /></svg>
+            <LucideIcon name="info" size={15} color="var(--text2)" />
             <span class="end-text">
               History ends here
               <span class="sub">This is a shallow clone, and the commit before this one isn’t downloaded, so its changes can’t be shown yet.</span>
@@ -670,7 +670,7 @@
               <PathName path={file.path} nameFirst folders={!listView.tree} />
               {#if foundFiles.includes(file.path)}
                 <span class="found" title={find ? `Adds or removes “${find}”` : "The path matches the search"}>
-                  <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="M10.3 10.3 14 14" /></svg>{foundText ?? "match"}
+                  <LucideIcon name="search" size={10} />{foundText ?? "match"}
                 </span>
               {/if}
               {#if detail?.counted || known.has(file.path)}
@@ -820,11 +820,6 @@
     box-shadow: none;
     outline: 1px dashed var(--tag-border);
     outline-offset: -1px;
-  }
-  .tiny {
-    width: 12px;
-    height: 12px;
-    flex-shrink: 0;
   }
   h1 {
     display: flex;
@@ -1001,11 +996,6 @@
     text-overflow: ellipsis;
     flex-shrink: 1;
   }
-  .found .icon {
-    width: 10px;
-    height: 10px;
-    flex-shrink: 0;
-  }
   .grow {
     flex-grow: 1;
     min-width: 0;
@@ -1084,12 +1074,6 @@
     background: var(--glass);
     border: 0.5px solid var(--glass-border);
     font-size: var(--text-body);
-  }
-  .end .icon {
-    width: 15px;
-    height: 15px;
-    flex-shrink: 0;
-    color: var(--text2);
   }
   .end-text {
     display: flex;

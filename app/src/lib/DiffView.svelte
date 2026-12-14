@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import LucideIcon from "./LucideIcon.svelte";
   import PathName from "./PathName.svelte";
   import type { Snippet as SnippetOf } from "svelte";
   import type { DiffLine as LineOf, FileDiff as FileOf, Hunk as HunkOf } from "./types";
@@ -60,7 +61,6 @@
   import { bytes, imageType, isSvg } from "./unusual";
   import { hscroll, widestLine } from "./hscroll";
   import { cancelDiffEndAnchor, placeDiffOverlay, previewHunk } from "./diffScroll";
-  import { menuIcons } from "./Menu.svelte";
 
   const scope = useRepoScope();
   const { api, confirm, nav } = scope;
@@ -1142,7 +1142,7 @@
   {@const words = wordHighlight && !whole ? partsForLine : null}
   {@const ranges = rangesFor(line, side, text)}
   {@const search = text ? find : null}
-  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><svg viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>{line.secret}</span>{/if}</span></span>{/snippet}
+  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button
@@ -1164,7 +1164,7 @@
       title="Comment on this line; drag over more lines, or Shift-click, for several"
       onpointerdown={(e) => plusDown(e, diff, hunk, i)}
       onclick={(e) => e.detail === 0 && notes!.start(diff, hunk, i, e.shiftKey)}
-    ><svg viewBox="0 0 16 16"><path d="M8 4v8M4 8h8" /></svg></button>
+    ><LucideIcon name="plus" size={12} /></button>
   {/if}
 {/snippet}
 
@@ -1303,12 +1303,12 @@
       <div class="fold-actions">
         {#if piece.above}
           <button class="open" data-context-step="down" onclick={(e) => reveal(e, diff, piece, piece.from, piece.from + STEP - 1)} aria-label="Show {STEP} more lines under the code above" title="Show {STEP} more lines under the code above">
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9M4.5 8.5 8 12l3.5-3.5" /></svg>{STEP} More Lines
+            <LucideIcon name="arrow-down" size={11} />{STEP} More Lines
           </button>
         {/if}
         {#if piece.below}
           <button class="open" data-context-step="up" onclick={(e) => reveal(e, diff, piece, piece.to - STEP + 1, piece.to)} aria-label="Show {STEP} more lines over the code below" title="Show {STEP} more lines over the code below">
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V4M4.5 7.5 8 4l3.5 3.5" /></svg>{STEP} More Lines
+            <LucideIcon name="arrow-up" size={11} />{STEP} More Lines
           </button>
         {/if}
         <button class="open" data-context-step="all" onclick={(e) => reveal(e, diff, piece)} title="Show every unchanged line here">Show All</button>
@@ -1349,7 +1349,7 @@
       onmousedown={(event) => event.preventDefault()}
       onclick={copyCode}
     >
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.copy} /></svg>
+      <LucideIcon name="copy" size={16} />
       Copy to clipboard
     </button>
   </span>
@@ -1385,15 +1385,6 @@
     <span class="mono size" title="Line endings in the compared versions: {ending}">{ending}</span>
   {/if}
   {#if why && why !== badge.title}<span class="why">· {why}</span>{/if}
-{/snippet}
-
-{#snippet contextIcon(expand: boolean)}
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M3 5.75h10M3 10.25h10" />
-    <path fill="currentColor" stroke="none" d={expand
-      ? "M5.5 4 8 1.1 10.5 4ZM5.5 12 8 14.9 10.5 12Z"
-      : "M5.5 1.1 8 4 10.5 1.1ZM5.5 14.9 8 12 10.5 14.9Z"} />
-  </svg>
 {/snippet}
 
 {#each shown.files as diff, index (diff.file.path)}
@@ -1435,18 +1426,18 @@
         {#if fileContext}
           {#if filePieces.some((piece) => piece.kind === "folded")}
             <button class="toggle context-action show-all" aria-label="Show All" title="Show All" onclick={(e) => reveal(e, diff)}>
-              {@render contextIcon(true)}
+              <LucideIcon name="unfold-vertical" size={16} />
             </button>
           {/if}
           {#if fileContext.opened.value}
             <button class="toggle context-action hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, fileContext)}>
-              {@render contextIcon(false)}
+              <LucideIcon name="fold-vertical" size={16} />
             </button>
           {/if}
         {/if}
         {#if openable && history && diff.file.status !== "untracked" && !diff.file.submodule}
           <button class="toggle" onclick={() => nav.openFile(diff.file.path, commit)} aria-label="File history" title="File History and Blame">
-            <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></svg>
+            <LucideIcon name="history" size={16} />
           </button>
         {/if}
         {#if openable && !diff.file.submodule}
@@ -1457,7 +1448,7 @@
             title={open.reason ?? open.label}
             onclick={() => !open.reason && openFile(diff)}
           >
-            <svg class="icon" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>
+            <LucideIcon name="external-link" size={16} />
           </button>
         {/if}
         {#if tools}
@@ -1471,7 +1462,7 @@
             title={ignoring ? "Whitespace changes are left out, so the counts can be lower than in the list of files. Click to show them" : "Leave out changes of whitespace only"}
           >
             <!-- The space mark: lit while whitespace changes are left out, as the other toggles are. -->
-            <svg class="icon" viewBox="0 0 16 16"><path d="M3.5 5.5v5h9v-5" /><path d="M2 13.5h12" /></svg>
+            <LucideIcon name="space" size={16} />
           </button>
         {/if}
         <button
@@ -1482,9 +1473,7 @@
           aria-label="No wrap"
           title={withKeys(wrap ? "Don't wrap long lines: they run on and scroll sideways" : "Wrap long lines at the edge", combo("wrap"))}
         >
-          <svg class="icon" viewBox="0 0 16 16">
-            {#if wrap}<path d="M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H8.5M10 10.5 8.5 12l1.5 1.5M2.5 12h3" />{:else}<path d="M2.5 4h11M2.5 8h11M2.5 12h6M11.5 10.5 13 12l-1.5 1.5" />{/if}
-          </svg>
+          <LucideIcon name={wrap ? "wrap-text" : "text"} size={16} />
         </button>
         <button
           class="toggle"
@@ -1494,9 +1483,7 @@
           aria-label={split ? "Show unified" : "Show side by side"}
           title={split ? "Show old and new lines one under the other" : "Show old and new lines side by side"}
         >
-          <svg class="icon" viewBox="0 0 16 16">
-            {#if split}<rect x="2" y="2.5" width="12" height="11" rx="2" /><path d="M8 2.5v11M4 6h2M10 6h2M4 9h2M10 9h2" />{:else}<rect x="2" y="2.5" width="12" height="11" rx="2" /><path d="M5 6h6M5 9h6" />{/if}
-          </svg>
+          <LucideIcon name={split ? "columns-2" : "rows-2"} size={16} />
         </button>
         <button
           class="toggle"
@@ -1506,9 +1493,7 @@
           aria-label={whole ? "Show changes only" : "Show whole file"}
           title={whole ? "Show changes only" : "Show whole file"}
         >
-          <svg class="icon" viewBox="0 0 16 16">
-            {#if whole}<path d="M3 5.5h10M3 10.5h10M8 1.5v2.5M8 12v2.5M6 3l2 1.5L10 3M6 13l2-1.5 2 1.5" />{:else}<path d="M3 3h10M3 13h10M3 8h10M8 4.5v-3M8 11.5v3" />{/if}
-          </svg>
+          <LucideIcon name={whole ? "fold-vertical" : "unfold-vertical"} size={16} />
         </button>
         {/if}
         {#if onFileMenu}
@@ -1522,7 +1507,7 @@
             aria-label={`More actions for ${splitPath(diff.file.path).name}`}
             title="More actions"
           >
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".6" /><circle cx="8" cy="8" r=".6" /><circle cx="12.5" cy="8" r=".6" /></svg>
+            <LucideIcon name="ellipsis" size={16} />
           </button>
         {/if}
         </div>
@@ -1532,7 +1517,7 @@
     {#if !isShut}
       {#if isSvg(diff.file.path) && (diff.old || diff.new)}
         <div class="banner">
-          <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2" /><circle cx="6" cy="6.5" r="1.3" /><path d="M2.5 12l3.5-3.5 3 3 2-2 2.5 2.5" /></svg>
+          <LucideIcon name="image" size={13} color="var(--text2)" />
           <span class="grow">{own(showCode, diff.file.path) ? "SVG code. The picture it draws is one click away." : "SVG picture, drawn from the file. Its code is one click away."}</span>
           <button
             class="chip"
@@ -1543,7 +1528,7 @@
       {/if}
       {#if diff.file.eol}
         <div class="banner">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M12.5 3.5v5a2 2 0 0 1-2 2h-7M6 8l-2.5 2.5L6 13" /></svg>
+          <LucideIcon name="corner-down-left" size={13} color="var(--text2)" />
           <span class="grow">Only line endings changed: {diff.file.eol.from} → {diff.file.eol.to} in {diff.file.eol.lines} {diff.file.eol.lines === 1 ? "line" : "lines"}.</span>
           <button
             class="chip"
@@ -1554,7 +1539,7 @@
         </div>
       {:else if diff.file.oldPath && diff.file.similarity !== undefined && diff.hunks.length > 0}
         <div class="banner">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 8h9M8.5 5l3 3-3 3M13.5 3.5v9" /></svg>
+          <LucideIcon name="arrow-right-to-line" size={13} color="var(--text2)" />
           <span class="grow"
             >{diff.file.status === "copied" ? "Copied" : "Renamed"} from {diff.file.oldPath} · {diff.file.similarity}% similar, so git shows it as a
             {diff.file.status === "copied" ? "copy" : "rename"} with a small diff.</span
@@ -1563,7 +1548,7 @@
       {/if}
       {#if diff.file.mode && diff.hunks.length > 0}
         <div class="banner">
-          <svg class="icon" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M4.5 6l2 2-2 2M8 10.5h3" /></svg>
+          <LucideIcon name="square-terminal" size={13} color="var(--text2)" />
           <span class="grow">Mode {diff.file.mode.old} → {diff.file.mode.new} too{diff.file.mode.new === "100755" ? ": the file is executable now" : ""}.</span>
         </div>
       {/if}
@@ -1877,12 +1862,6 @@
     background: var(--field);
     font-size: var(--text-small);
   }
-  .banner .icon {
-    width: 13px;
-    height: 13px;
-    flex-shrink: 0;
-    color: var(--text2);
-  }
   .banner .grow {
     flex-grow: 1;
     min-width: 0;
@@ -1915,14 +1894,6 @@
     vertical-align: 1px;
     user-select: none;
     -webkit-user-select: none;
-  }
-  .secret svg {
-    width: 11px;
-    height: 11px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.5;
-    stroke-linejoin: round;
   }
   .cr {
     margin-left: 4px;
@@ -1998,6 +1969,7 @@
     position: relative;
   }
   .plus {
+    color: #fff;
     position: absolute;
     left: 2px;
     top: 50%;
@@ -2017,14 +1989,6 @@
   .half:hover > .plus,
   .plus:focus-visible {
     opacity: 1;
-  }
-  .plus svg {
-    width: 12px;
-    height: 12px;
-    fill: none;
-    stroke: #fff;
-    stroke-width: 1.8;
-    stroke-linecap: round;
   }
   .line.lit,
   .half.lit {
@@ -2182,10 +2146,6 @@
   .open:hover {
     background: var(--win);
     color: var(--text);
-  }
-  .open .icon {
-    width: 11px;
-    height: 11px;
   }
   .more.lines {
     margin: 10px 8px 0;

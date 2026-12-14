@@ -1,5 +1,6 @@
 <script lang="ts">
   // Lucide 0.468.0, see THIRD-PARTY-NOTICES.txt.
+  import { lucideArrowUp } from "./icons";
   import type { Section } from "./settingsRows";
 
   type Name = Section["id"] | "bug"
@@ -9,6 +10,10 @@
     | "panel-left" | "panel-right" | "chevron-left" | "git-branch-plus" | "code-xml" | "search" | "x" | "refresh-cw"
     | "check" | "circle-help" | "info" | "cloud" | "chevrons-down-up" | "chevrons-up-down"
     | "arrow-down" | "arrow-up" | "upload" | "external-link" | "undo-2" | "life-buoy"
+    | "square-check" | "square-minus" | "list-plus" | "list-checks" | "trash-2" | "copy"
+    | "align-left" | "space" | "wrap-text" | "text" | "columns-2" | "rows-2"
+    | "fold-vertical" | "unfold-vertical" | "image" | "corner-down-left" | "arrow-right-to-line" | "pencil"
+    | "file" | "user" | "arrow-right" | "circle-check"
     | "square-terminal" | "terminal" | "settings" | "shield-alert";
 
   let { name, size = 18, color, label, paneFilled = false }: {
@@ -234,8 +239,7 @@
     <path d="M12 5v14" />
     <path d="m19 12-7 7-7-7" />
   {:else if name === "arrow-up"}
-    <path d="m5 12 7-7 7 7" />
-    <path d="M12 19V5" />
+    <path d={lucideArrowUp} />
   {:else if name === "upload"}
     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
     <polyline points="17 8 12 3 7 8" />
@@ -257,6 +261,86 @@
   {:else if name === "terminal"}
     <polyline points="4 17 10 11 4 5" />
     <line x1="12" x2="20" y1="19" y2="19" />
+  {:else if name === "square-check"}
+    <rect width="18" height="18" x="3" y="3" rx="2" />
+    <path d="m9 12 2 2 4-4" />
+  {:else if name === "square-minus"}
+    <rect width="18" height="18" x="3" y="3" rx="2" />
+    <path d="M8 12h8" />
+  {:else if name === "list-plus"}
+    <path d="M11 12H3" />
+    <path d="M16 6H3" />
+    <path d="M16 18H3" />
+    <path d="M18 9v6" />
+    <path d="M21 12h-6" />
+  {:else if name === "list-checks"}
+    <path d="m3 17 2 2 4-4" />
+    <path d="m3 7 2 2 4-4" />
+    <path d="M13 6h8" />
+    <path d="M13 12h8" />
+    <path d="M13 18h8" />
+  {:else if name === "trash-2"}
+    <path d="M3 6h18" />
+    <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+    <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+    <line x1="10" x2="10" y1="11" y2="17" />
+    <line x1="14" x2="14" y1="11" y2="17" />
+  {:else if name === "copy"}
+    <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+  {:else if name === "align-left"}
+    <path d="M15 12H3" />
+    <path d="M17 18H3" />
+    <path d="M21 6H3" />
+  {:else if name === "space"}
+    <path d="M22 17v1c0 .5-.5 1-1 1H3c-.5 0-1-.5-1-1v-1" />
+  {:else if name === "wrap-text"}
+    <line x1="3" x2="21" y1="6" y2="6" />
+    <path d="M3 12h15a3 3 0 1 1 0 6h-4" />
+    <polyline points="16 16 14 18 16 20" />
+    <line x1="3" x2="10" y1="18" y2="18" />
+  {:else if name === "text"}
+    <path d="M17 6.1H3" />
+    <path d="M21 12.1H3" />
+    <path d="M15.1 18H3" />
+  {:else if name === "columns-2" || name === "rows-2"}
+    <rect width="18" height="18" x="3" y="3" rx="2" />
+    <path d={name === "columns-2" ? "M12 3v18" : "M3 12h18"} />
+  {:else if name === "fold-vertical" || name === "unfold-vertical"}
+    <path d="M12 22v-6" />
+    <path d="M12 8V2" />
+    <path d="M4 12H2" />
+    <path d="M10 12H8" />
+    <path d="M16 12h-2" />
+    <path d="M22 12h-2" />
+    <path d={name === "fold-vertical" ? "m15 19-3-3-3 3" : "m15 19-3 3-3-3"} />
+    <path d={name === "fold-vertical" ? "m15 5-3 3-3-3" : "m15 5-3-3-3 3"} />
+  {:else if name === "image"}
+    <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+    <circle cx="9" cy="9" r="2" />
+    <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+  {:else if name === "corner-down-left"}
+    <polyline points="9 10 4 15 9 20" />
+    <path d="M20 4v7a4 4 0 0 1-4 4H4" />
+  {:else if name === "arrow-right-to-line"}
+    <path d="M17 12H3" />
+    <path d="m11 18 6-6-6-6" />
+    <path d="M21 5v14" />
+  {:else if name === "pencil"}
+    <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+    <path d="m15 5 4 4" />
+  {:else if name === "file"}
+    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  {:else if name === "user"}
+    <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+    <circle cx="12" cy="7" r="4" />
+  {:else if name === "arrow-right"}
+    <path d="M5 12h14" />
+    <path d="m12 5 7 7-7 7" />
+  {:else if name === "circle-check"}
+    <circle cx="12" cy="12" r="10" />
+    <path d="m9 12 2 2 4-4" />
   {:else if name === "shield-alert"}
     <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
     <path d="M12 8v4" />
