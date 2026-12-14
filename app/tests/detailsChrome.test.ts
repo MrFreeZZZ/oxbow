@@ -7,15 +7,29 @@ import * as runtime from "svelte/internal/client";
 import { resizeSplitter } from "../src/lib/resizeSplitter.ts";
 import {
   applyDetailsChrome,
+  clampSidebarWidth,
   CHANGES_EXPANDED_KEY,
   DETAILS_HIDDEN_KEY,
   DETAILS_PANEL_MIN,
   DETAILS_WIDTH_KEY,
+  SIDEBAR_WIDTH_KEY,
   detailsChromeEqual,
   type DetailsChrome,
 } from "../src/lib/detailsChrome.ts";
 
-const fresh = (): DetailsChrome => ({ panelWidth: null, detailsHidden: false, changesExpanded: false });
+const fresh = (): DetailsChrome => ({ panelWidth: null, sidebarWidth: null, detailsHidden: false, changesExpanded: false });
+
+test("the sidebar accepts finite widths, clamps both ends and resets independently", () => {
+  const saved = applyDetailsChrome(fresh(), DETAILS_WIDTH_KEY, 480);
+  const side = (value: unknown) => applyDetailsChrome(saved, SIDEBAR_WIDTH_KEY, value);
+  assert.equal(side(200).sidebarWidth, 220);
+  assert.equal(side(317.8).sidebarWidth, 318);
+  assert.equal(side(900).sidebarWidth, 400);
+  assert.equal(side(NaN), saved);
+  assert.equal(side("300"), saved);
+  assert.ok(!detailsChromeEqual(saved, side(310)));
+  assert.deepEqual(applyDetailsChrome(side(310), SIDEBAR_WIDTH_KEY, null), saved);
+});
 
 test("one details panel is what every open repository tab reads", () => {
   let shared = fresh();
@@ -60,9 +74,9 @@ async function resizeFixture() {
   }).js.code.replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
   const listeners = new Map<string, (event: { payload: unknown }) => void>();
   const writes: { key: string; value: unknown; result: ReturnType<typeof Promise.withResolvers<number>> }[] = [];
-  const settings = { detailsWidth: DETAILS_WIDTH_KEY, detailsHidden: DETAILS_HIDDEN_KEY, changesExpanded: CHANGES_EXPANDED_KEY };
+  const settings = { detailsWidth: DETAILS_WIDTH_KEY, sidebarWidth: SIDEBAR_WIDTH_KEY, detailsHidden: DETAILS_HIDDEN_KEY, changesExpanded: CHANGES_EXPANDED_KEY };
   const api = {
-    getSetting: async (key: string) => key === DETAILS_WIDTH_KEY ? 420 : null,
+    getSetting: async (key: string) => key === DETAILS_WIDTH_KEY ? 420 : key === SIDEBAR_WIDTH_KEY ? 310 : null,
     setSetting: (key: string, value: unknown) => {
       const result = Promise.withResolvers<number>();
       writes.push({ key, value, result });
@@ -70,7 +84,7 @@ async function resizeFixture() {
     },
   };
   const load = Function("$", "api", "settings", "listen", "applyDetailsChrome", "detailsChromeEqual", "resizeSplitter",
-    `${js}; return { detailsChrome, loadDetailsChrome, resizeDetailsChrome };`)(
+    `${js}; return { detailsChrome, loadDetailsChrome, resizeDetailsChrome, resizeSidebar };`)(
     runtime, api, settings, async (event: string, handler: (event: { payload: unknown }) => void) => listeners.set(event, handler),
     applyDetailsChrome, detailsChromeEqual, resizeSplitter,
   );
@@ -90,8 +104,8 @@ async function resizeFixture() {
   const emit = (event: string, clientX = 0) => {
     target.dispatchEvent(Object.assign(new Event(event), { pointerId: 1, clientX }));
   };
-  const snapshot = (width: number, revision: number) => listeners.get("settings-replaced")!({
-    payload: { values: { [DETAILS_WIDTH_KEY]: width, [CHANGES_EXPANDED_KEY]: true }, revision, problem: null },
+  const snapshot = (width: number, revision: number, side?: number) => listeners.get("settings-replaced")!({
+    payload: { values: { [DETAILS_WIDTH_KEY]: width, [SIDEBAR_WIDTH_KEY]: side, [CHANGES_EXPANDED_KEY]: true }, revision, problem: null },
   });
 
   const changed = (width: number, revision: number) => listeners.get("settings-changed")!({
@@ -101,8 +115,34 @@ async function resizeFixture() {
     start({ button: 0, isPrimary: true, clientX: 100, currentTarget: target, pointerId: 1 });
     emit("pointermove", clientX);
   };
-  return { chrome: load.detailsChrome as DetailsChrome, drag, snapshot, changed, release: () => emit("pointerup"), writes };
+  const dragSidebar = (delta: number) => {
+    const from = load.detailsChrome.sidebarWidth;
+    load.resizeSidebar({ button: 0, isPrimary: true, clientX: from, currentTarget: target, pointerId: 1 },
+      (dx: number) => clampSidebarWidth(from + dx));
+    emit("pointermove", from + delta);
+  };
+  return { chrome: load.detailsChrome as DetailsChrome, drag, dragSidebar, snapshot, changed, release: () => emit("pointerup"), writes };
 }
+
+test("a sidebar drag saves on release while the details panel keeps receiving its own width", async () => {
+  const panel = await resizeFixture();
+  assert.equal(panel.chrome.sidebarWidth, 310);
+  panel.dragSidebar(36);
+  panel.snapshot(540, 2, 230);
+  assert.equal(panel.chrome.sidebarWidth, 346);
+  assert.equal(panel.chrome.panelWidth, 540);
+  assert.equal(panel.writes.length, 0);
+  panel.release();
+  assert.equal(panel.writes[0].key, SIDEBAR_WIDTH_KEY);
+  assert.equal(panel.writes[0].value, 346);
+  panel.writes[0].result.resolve(3);
+  await Promise.resolve();
+  panel.snapshot(540, 2, 230);
+  assert.equal(panel.chrome.sidebarWidth, 346);
+  panel.snapshot(500, 4);
+  assert.equal(panel.chrome.sidebarWidth, null);
+  assert.equal(panel.chrome.panelWidth, 500);
+});
 
 test("a settings snapshot during dragging keeps the details width that release saves", async () => {
   const panel = await resizeFixture();

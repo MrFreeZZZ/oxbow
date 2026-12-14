@@ -564,6 +564,7 @@ export const api = apiWithInvoke(tauriInvoke);
 /** Keys of `settings.json`. */
 export const settings = {
   detailsWidth: "oxbow.history.detailsWidth",
+  sidebarWidth: "oxbow.sidebar.width",
   sidebarHidden: "oxbow.sidebar.hidden",
   detailsHidden: "oxbow.history.detailsHidden",
   changesWidth: "oxbow.changes.width",

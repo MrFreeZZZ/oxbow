@@ -37,8 +37,8 @@
   import { fetchRequest as fetchRequestInRepo, pullRequest as pullRequestInRepo, pushRequest as pushRequestInRepo, syncBlock, unshallowRequest as unshallowRequestInRepo, type RemoteContext, type SyncFix } from "./lib/remote";
   import SyncButtons from "./lib/SyncButtons.svelte";
   import Welcome from "./lib/Welcome.svelte";
-  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome } from "./lib/detailsChrome.svelte";
-  import { DETAILS_PANEL_MIN } from "./lib/detailsChrome";
+  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar } from "./lib/detailsChrome.svelte";
+  import { clampSidebarWidth, DETAILS_PANEL_MIN, SIDEBAR_MAX } from "./lib/detailsChrome";
   import { useRepoScope } from "./lib/repoScope";
   import { repoTabDigit } from "./lib/repoTabNumbers";
   import { autoFetchScheduled, repoWorkOnFocus } from "./lib/tabWork";
@@ -401,7 +401,17 @@
   const GRAPH_MIN = 360;
   const PANEL_MIN = DETAILS_PANEL_MIN;
   const panelMaxWidth = `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`;
-  const SIDEBAR = 240;
+  const SIDEBAR = 280;
+  // Keep the repository picker and search usable when they share the toolbar.
+  const TOOLBAR_MIN = NARROW - SIDEBAR;
+  const sidebarLimit = $derived(narrow || tabStrip ? SIDEBAR_MAX : Math.min(SIDEBAR_MAX, windowWidth - TOOLBAR_MIN));
+  const sidebarWidth = $derived(Math.min(detailsChrome.sidebarWidth ?? SIDEBAR, sidebarLimit));
+
+  function startSidebarResize(event: PointerEvent) {
+    const start = sidebarWidth;
+    resizeSidebar(event, (delta) => clampSidebarWidth(Math.min(start + delta, sidebarLimit)));
+  }
+
   const SETTINGS_ICON =
     "M12.78 6.52L14.44 6.56L14.44 9.44L12.78 9.48L12.42 10.33L13.57 11.54L11.54 13.57L10.33 12.42L9.48 12.78L9.44 14.44L6.56 14.44L6.52 12.78L5.67 12.42L4.46 13.57L2.43 11.54L3.58 10.33L3.22 9.48L1.56 9.44L1.56 6.56L3.22 6.52L3.58 5.67L2.43 4.46L4.46 2.43L5.67 3.58L6.52 3.22L6.56 1.56L9.44 1.56L9.48 3.22L10.33 3.58L11.54 2.43L13.57 4.46L12.42 5.67zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4";
   const CONSOLE_ICON = "M1.8 4a1.5 1.5 0 0 1 1.5-1.5h9.4A1.5 1.5 0 0 1 14.2 4v8a1.5 1.5 0 0 1-1.5 1.5H3.3A1.5 1.5 0 0 1 1.8 12zM4.8 6.2 6.8 8l-2 1.8M8.3 10H11";
@@ -470,10 +480,10 @@
     showDetails();
     pick(WORKTREE_ID);
   }
-  const contentWidth = $derived(windowWidth - (narrow || sideHidden ? 0 : SIDEBAR));
+  const contentWidth = $derived(windowWidth - (narrow || sideHidden ? 0 : sidebarWidth));
   const panelMax = $derived(Math.max(PANEL_MIN, contentWidth - GRAPH_MIN));
   /** A hidden sidebar's room goes to the details panel, as in Mail: the graph keeps its width and only moves to the edge. */
-  const panelBonus = $derived(!narrow && sideHidden ? SIDEBAR : 0);
+  const panelBonus = $derived(!narrow && sideHidden ? sidebarWidth : 0);
   const shownPanelWidth = $derived.by(() =>
     detailsChrome.panelWidth === null ? panelMax : Math.min(Math.max(detailsChrome.panelWidth + panelBonus, PANEL_MIN), panelMax),
   );
@@ -2509,7 +2519,7 @@
   {/snippet}
 {:else}
   <div class="window" bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
-    style:--sidebar-width={`${SIDEBAR}px`}>
+    style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} title={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
       <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></svg>
     </button>
@@ -2562,6 +2572,10 @@
       onReload={reload}
       onActivity={history.remotes.length && remoteCtx ? showActivity : null}
     />
+    {#if sideOut && !sliding}
+      <button class="vertical-splitter sidebar-grip" title="Drag to resize" tabindex="-1"
+        onpointerdown={startSidebarResize} aria-label="Resize sidebar"></button>
+    {/if}
     {#if tabStrip}
       <div class="repo-tabs">
         {@render tabStrip(
@@ -2575,6 +2589,7 @@
     <div class="main">
       <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || logToolbar) && !showConflicts} class:log-toolbar={logToolbar}
         class:history-search={view === "history" && !showConflicts} style:--search-balance={`${searchBalance}px`}
+        class:tight={contentWidth < (tabStrip ? TOOLBAR_MIN : NARROW)}
         class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
         <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
           {#if logToolbar}
@@ -3187,7 +3202,7 @@
     branch={history.head.branch ?? operation?.branch ?? null}
     color={headColor}
     toastTop={tabStrip ? 92 : mac ? 48 : 52}
-    toastInsetLeft={!narrow && !sideHidden ? SIDEBAR : 0}
+    toastInsetLeft={!narrow && !sideHidden ? sidebarWidth : 0}
     toastHeader={toolbarEl ?? null}
     toastAnchor={toolbarCenterEl ?? null}
   />
@@ -3261,7 +3276,7 @@
   /* Keep the window controls centered on their row while the sidebar moves. */
   .window :is(.side-toggle, .steps) {
     position: absolute;
-    z-index: 21;
+    z-index: 22;
     top: calc((var(--window-controls-height) - var(--toolbar-control-height)) / 2);
   }
   .window .side-toggle {
@@ -3278,6 +3293,12 @@
   .window.mac .steps {
     left: 138px;
   }
+  .sidebar-grip {
+    left: calc(var(--sidebar-width) - 4px);
+  }
+  .window.narrow .sidebar-grip {
+    z-index: 23;
+  }
   .window > :global(nav),
   .main,
   header {
@@ -3286,8 +3307,14 @@
       left 0.22s ease,
       padding-left 0.22s ease;
   }
-  .window:not(.narrow) .repo-tabs > :global(.strip) {
+  .window.sliding .repo-tabs {
+    transition: margin-left 0.22s ease;
+  }
+  .window.sliding .repo-tabs > :global(.strip) {
     transition: padding-left 0.22s ease;
+  }
+  .sidebar-grip:global([data-resizing]) ~ .main {
+    transition: none;
   }
   .window.sliding :global(aside.panel) {
     transition: width 0.22s ease;
@@ -3308,7 +3335,7 @@
   /* Over a narrow window the sidebar slides in on an opaque background, and slides out once
      something in it is picked or the content is clicked. */
   .window.narrow > :global(nav) {
-    z-index: 20;
+    z-index: 21;
     background: linear-gradient(var(--side), var(--side)), var(--win);
   }
   .window.narrow.side-shown > :global(nav) {
@@ -3323,7 +3350,8 @@
     .window.side-hidden > :global(nav),
     .window.narrow.side-shown > :global(nav),
     .window.sliding :global(aside.panel),
-    .window:not(.narrow) .repo-tabs > :global(.strip),
+    .window.sliding .repo-tabs,
+    .window.sliding .repo-tabs > :global(.strip),
     .main,
     header {
       transition: none;
@@ -3332,7 +3360,7 @@
   .side-catcher {
     position: absolute;
     inset: 0;
-    z-index: 19;
+    z-index: 21;
   }
   /* The search gives way down to 200 px, and the buttons on the right keep their size. */
   .window.narrow .lead {
@@ -3377,24 +3405,20 @@
     flex-shrink: 0;
   }
   .window.with-repo-tabs .main,
-  .window.with-repo-tabs > :global(nav),
+  .window.narrow.with-repo-tabs > :global(nav),
+  .window.narrow.with-repo-tabs .sidebar-grip,
   .window.with-repo-tabs .side-catcher {
     top: var(--repo-tabs-height);
   }
-  .window.with-repo-tabs > :global(nav > .lights) {
+  .window.narrow.with-repo-tabs > :global(nav > .lights) {
     display: none;
   }
   .window .repo-tabs {
-    --repo-tabs-leading: calc(var(--sidebar-width) + var(--space-2));
+    --repo-tabs-leading: var(--space-2);
     position: relative;
   }
-  .window:not(.narrow, .side-hidden) .repo-tabs::after {
-    content: "";
-    position: absolute;
-    inset: 0 auto 0 calc(var(--sidebar-width) - 1px);
-    width: 1px;
-    background: var(--sep);
-    pointer-events: none;
+  .window:not(.narrow, .side-hidden) .repo-tabs {
+    margin-left: var(--sidebar-width);
   }
   .window.with-repo-tabs:is(.narrow, .side-hidden) header {
     padding-left: 14px;
@@ -3453,6 +3477,7 @@
   }
   .log-search input { font-size: var(--text-body); }
   header.log-toolbar .repo-picker,
+  header.tight.history-search .repo-picker,
   .window.narrow .repo-picker,
   header.has-update .repo-picker {
     display: inline-grid;
@@ -3461,6 +3486,7 @@
     min-width: min-content;
   }
   header.log-toolbar .repo-picker span,
+  header.tight.history-search .repo-picker span,
   .window.narrow .repo-picker span,
   header.has-update .repo-picker span {
     min-width: 0;
@@ -3530,25 +3556,25 @@
   }
   /* Without tabs, the window controls and repository picker share the narrow toolbar. */
   .window.narrow:not(.with-repo-tabs) header.history-search .lead {
-    min-width: min-content;
     gap: var(--space-1);
   }
   .window.narrow:not(.with-repo-tabs) header.history-search .center {
     margin-inline: var(--space-1);
   }
-  .window.narrow:not(.with-repo-tabs) header.history-search .repo-picker {
+  .window header.tight.history-search .repo-picker {
     min-width: 56px;
   }
-  .window.narrow:not(.with-repo-tabs) header.history-search .joined.branch {
+  .window header.tight.history-search .lead,
+  .window header.tight.history-search .joined.branch {
     min-width: min-content;
   }
-  .window.narrow:not(.with-repo-tabs) header.history-search .branch :global(.picker) {
+  .window header.tight.history-search .branch :global(.picker) {
     /* Reserve the icon and chevron without letting the branch name set the minimum. */
     flex: 1 1 0;
     min-width: 58px;
     contain: inline-size;
   }
-  .window.narrow:not(.with-repo-tabs) header.history-search .branch :global(.toolbar-picker .icon) {
+  .window header.tight.history-search .branch :global(.toolbar-picker .icon) {
     flex-shrink: 0;
   }
   .joined.steps > button {
