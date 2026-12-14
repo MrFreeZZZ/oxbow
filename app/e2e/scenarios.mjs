@@ -1312,6 +1312,18 @@ export const SCENARIOS = [
       await app.js(async (page) => {
         (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log")).click();
         await page.click("Git Reflog");
+        const row = () => page.all('[aria-label="Git Reflog"] .toggle', "Commit 2")[0];
+        (await page.until(row, "lost commit")).click();
+        await page.click("Create a branch for Commit 2");
+        await page.answer("Cancel");
+        await page.click("Create a branch for Commit 2");
+        await page.click("main (HEAD)");
+        const other = await page.until(() => page.all('[placeholder="csv-export"]')[0], "other branch name");
+        other.value = "other-base";
+        other.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.answer("Create Branch");
+        await page.until(() => page.all('nav[aria-label="Sidebar"]', "other-base")[0] && row()?.ariaExpanded === "true",
+          "the original result remains available after keeping another base");
         await page.click("Create a branch for Commit 2");
         const field = await page.until(() => page.all('[placeholder="csv-export"]')[0], "new branch name");
         field.value = "restored";
@@ -1320,7 +1332,8 @@ export const SCENARIOS = [
         await page.until(() => page.words(document.body).includes("No lost commits found") &&
           !page.button("Create a branch for Commit 2"), "the refreshed list of lost commits");
       });
-      assert.equal(git(dir, "for-each-ref", "--format=%(objectname)", "--points-at", lost, "refs/heads"), lost);
+      assert.equal(git(dir, "rev-parse", "refs/heads/feature/other-base"), head);
+      assert.equal(git(dir, "rev-parse", "refs/heads/feature/restored"), lost);
       assert.equal(git(dir, "branch", "--show-current"), "main");
       assert.equal(git(dir, "rev-parse", "HEAD"), head);
     },
@@ -1358,8 +1371,12 @@ export const SCENARIOS = [
         const log = await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log in the sidebar");
         log.click();
         await page.click("Git Reflog");
-        await page.click("Show All Moves");
-        await page.click("Show Side-only commit");
+        await page.click("Lost only");
+        (await page.until(() => page.all('[aria-label="Git Reflog"] .toggle', "Side-only commit")[0], "side move")).click();
+        (await page.until(() => page.all('[aria-label="Git Reflog"] .tabs button', "Changes")[0], "the move's Changes tab")).click();
+        await page.until(() => document.querySelector('[aria-label="Git Reflog"] .standalone-files button[title="src/side.txt"]'), "the move's own diff");
+        await page.click("Overview");
+        await page.click("Show in History");
         await page.until(() => page.all("aside.panel h1", "Side-only commit").length, "the side commit in the details");
         if (focus()?.getAttribute("aria-pressed") !== "true" || row()) throw new Error("Opening the reflog commit changed the branch filter");
         const file = await page.until(() => document.querySelector('aside.panel .standalone-files button[title="src/side.txt"]'), "the selected commit's compact file list");

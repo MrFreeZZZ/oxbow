@@ -6,7 +6,7 @@
   import { modal } from "./modal";
   import OperationLog from "./OperationLog.svelte";
   import OperationLogFilters from "./OperationLogFilters.svelte";
-  import { filterSteps, riskyKinds, stepDates } from "./operationLogFilters";
+  import { filterSteps, reflogKey, riskyKinds, stepDates } from "./operationLogFilters";
   import { operationLogMenu, type OperationActions } from "./operationLogMenu";
   import OperationChanges from "./OperationChanges.svelte";
   import { SnapshotComparisonState } from "./snapshotComparison.svelte";
@@ -18,12 +18,16 @@
   import { popoverEscape } from "./popoverEscape";
   import { defaults, prefs } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
-  import type { OpEntry } from "./types";
+  import ReflogView from "./ReflogView.svelte";
+  import type { HistoryRow, OpEntry, ReflogEntry } from "./types";
 
   const scope = useRepoScope();
   const { api, confirm, oplog, isActive } = scope;
-  let { colorOf, settingsIcon, copy, onCommit, onBranchAt, ...props }: Omit<ComponentProps<typeof OperationLog>, "screen"> & {
+  let { colorOf, moveColor, lookup, branchName, settingsIcon, copy, onCommit, onBranchAt, ...props }: Omit<ComponentProps<typeof OperationLog>, "screen"> & {
     colorOf: (branch: string) => number; settingsIcon: string;
+    moveColor: (entry: ReflogEntry) => number;
+    lookup: (id: string) => HistoryRow | undefined;
+    branchName: string | null;
     copy: OperationActions["copy"];
     onCommit: (sha: string) => void;
     onBranchAt: (sha: string) => void;
@@ -61,7 +65,7 @@
   let panel = $state<HTMLDivElement>();
   let changesPane = $state<OperationChanges>();
   let zoom = $state.raw<{ height: number; restore?: () => void } | null>(null);
-  let legacy = $state<HTMLDivElement>();
+  let reflogView = $state<ReflogView>();
   let jump = $state<HTMLButtonElement>();
   let options = $state(false);
   $effect(() => {
@@ -83,8 +87,14 @@
   const rows = $derived(visible.map(entry => ({
     key: entry.id, entry, group: layout.days ? dayGroup(entry.time, today) : undefined,
   })));
-  const groups = $derived([...new Set(rows.flatMap(row => row.group ? [row.group.key] : []))]);
-  const allFolded = $derived(groups.length > 0 && groups.every(key => steps.collapsed.includes(key)));
+  const isReflog = $derived(view.tab === "reflog");
+  const log = $derived(view.reflog);
+  const moves = $derived(log.entries.map(entry => ({
+    key: reflogKey(entry), entry, group: layout.days ? dayGroup(entry.time, today) : undefined,
+  })));
+  const active = $derived(isReflog ? log : steps);
+  const groups = $derived([...new Set((isReflog ? moves : rows).flatMap(row => row.group ? [row.group.key] : []))]);
+  const allFolded = $derived(groups.length > 0 && groups.every(key => active.collapsed.includes(key)));
   const branch = (entry: OpEntry) => entry.headAfter.branch ?? "Detached";
   const clock = $derived(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: layout.seconds ? "2-digit" : undefined }));
   const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
@@ -132,7 +142,6 @@
 
   // Refresh after the backend's inclusive retention boundary, and update day headings at midnight.
   $effect(() => {
-    if (view.tab !== "steps") return;
     const { next, refresh } = nextOperationUpdate(oplog.entries, keepDays, now);
     const timer = setTimeout(() => {
       now = Math.floor(Date.now() / 1000);
@@ -154,6 +163,12 @@
     if (!(target instanceof HTMLElement)) return false;
     if (target !== search && (!screen?.contains(target) || target.closest("input, textarea, select, [contenteditable], [role=tree], [role=dialog]"))) return false;
     if (!window.getSelection()?.isCollapsed) return false;
+    if (isReflog) {
+      if (reflogView?.closeDetails()) return true;
+      if (!log.filters.text) return false;
+      view.updateReflog({ text: "" });
+      return true;
+    }
     if (zoom) {
       toggleZoom();
       return true;
@@ -164,14 +179,9 @@
     return true;
   }
 
-  export function focusReflog() {
-    const field = legacy?.querySelector<HTMLInputElement>('input[type="search"]');
-    field?.focus();
-    field?.select();
-  }
-
   export function focusRow() {
-    table?.focusRow();
+    if (isReflog) reflogView?.focusRow();
+    else table?.focusRow();
   }
 
   async function clearAndJump() {
@@ -185,7 +195,7 @@
     optionsButton?.focus();
   }
 
-  function changeSource(tab: "reflog" | "deep") {
+  function changeSource(tab: "steps" | "reflog" | "deep") {
     options = false;
     menu = undefined;
     view.tab = tab;
@@ -244,6 +254,10 @@
   }
 
   function menuItems(entries: OpEntry[], entry?: OpEntry): MenuEntry[] {
+    if (isReflog) return [
+      { kind: "item", label: "Refresh Git Reflog", icon: menuIcons.history, off: log.loading, run: () => oplog.loadReflog(view) },
+      { kind: "item", label: "Clear Filters", run: () => view.filter() },
+    ];
     if (entry) {
       const target = stepTarget(entries, entry.id);
       if (!target) return [];
@@ -278,16 +292,16 @@
 </script>
 
 <section bind:this={screen} class="screen" aria-label="Operation Log">
-  {#if view.tab !== "steps"}
-    <div class="legacy" bind:this={legacy}><OperationLog {...props} screen={view} /></div>
+  {#if view.tab === "deep"}
+    <div class="legacy"><OperationLog {...props} screen={view} /></div>
   {:else}
     <div class="tools" bind:offsetHeight={toolsHeight}>
       <div class="segmented" role="tablist" aria-label="Source">
-        <button role="tab" aria-selected="true">Oxbow</button>
-        <button role="tab" aria-selected="false" onclick={() => changeSource("reflog")}>Git Reflog</button>
+        <button role="tab" aria-selected={!isReflog} onclick={() => changeSource("steps")}>Oxbow</button>
+        <button role="tab" aria-selected={isReflog} onclick={() => changeSource("reflog")}>Git Reflog</button>
         <button role="tab" aria-selected="false" onclick={() => changeSource("deep")}>Deep Recovery</button>
       </div>
-      <OperationLogFilters />
+      {#key view.tab}<OperationLogFilters />{/key}
       <button class="toolbar-control toolbar-picker" aria-label="View Options" title="View Options" aria-haspopup="dialog"
         bind:this={optionsButton} disabled={!writable} aria-expanded={options} onclick={() => {
           options = !options;
@@ -300,21 +314,31 @@
       </button>
     </div>
     <div class="fold" bind:offsetHeight={foldHeight}>
-      <button role="switch" aria-checked={filters.risky} onclick={() => steps.filters = { ...filters, risky: !filters.risky }}>
-        <svg class="icon warn" viewBox="0 0 16 16"><path d={actionIcons.warn} /></svg>
-        Only risky <span class="switch" class:on={filters.risky}></span>
-      </button>
-      <button role="switch" aria-checked={filters.failed} onclick={() => steps.filters = { ...filters, failed: !filters.failed }}>
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M6 6l4 4M6 10l4-4" /></svg>
-        Failed <span class="switch" class:on={filters.failed}></span>
-      </button>
-      {#if filtered}
-        <button class="link" onclick={() => { view.clearStepFilters(); void tick().then(focusRow); }}>Clear Filters</button>
+      {#if isReflog}
+        <button role="switch" aria-checked={!log.filters.allMoves} onclick={() => view.updateReflog({ allMoves: !log.filters.allMoves })}>
+          <span class="switch" class:on={!log.filters.allMoves}></span> Lost only
+        </button>
+        <span class="lost-count" role="status">
+          <svg class="icon warn" viewBox="0 0 16 16"><path d={menuIcons.branch} /></svg>
+          {log.loading ? "Reading…" : log.lostTotal.toLocaleString("en-US") + (log.lostTotal === 1 ? " lost commit" : " lost commits")}
+        </span>
+      {:else}
+        <button role="switch" aria-checked={filters.risky} onclick={() => steps.filters = { ...filters, risky: !filters.risky }}>
+          <svg class="icon warn" viewBox="0 0 16 16"><path d={actionIcons.warn} /></svg>
+          Only risky <span class="switch" class:on={filters.risky}></span>
+        </button>
+        <button role="switch" aria-checked={filters.failed} onclick={() => steps.filters = { ...filters, failed: !filters.failed }}>
+          <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M6 6l4 4M6 10l4-4" /></svg>
+          Failed <span class="switch" class:on={filters.failed}></span>
+        </button>
+        {#if filtered}
+          <button class="link" onclick={() => { view.clearStepFilters(); void tick().then(focusRow); }}>Clear Filters</button>
+        {/if}
       {/if}
       <span class="grow"></span>
-      <button disabled={!groups.length && !steps.expanded} onclick={() => {
-        steps.expanded = null;
-        steps.collapsed = allFolded ? [] : groups;
+      <button disabled={!groups.length && !active.expanded} onclick={() => {
+        active.expanded = null;
+        active.collapsed = allFolded ? [] : groups;
       }}>
         <svg class="icon" viewBox="0 0 16 16"><path d={allFolded ? "M4 4l4 4 4-4M4 8l4 4 4-4" : "M4 8l4-4 4 4M4 12l4-4 4 4"} /></svg>
         {allFolded ? "Expand All" : "Collapse All"}
@@ -338,7 +362,9 @@
         </button>
         <hr />
         <strong>Columns</strong>
-        {#each optional as [key, label]}{@render check(key, label)}{/each}
+        {#each optional as [key, label]}
+          {#if !isReflog || key === "time"}{@render check(key, label)}{/if}
+        {/each}
         <hr />
         {@render check("seconds", "Show seconds")}
         <hr />
@@ -353,6 +379,11 @@
       </div>
     {/if}
     {#if prefs.unreadable}<div class="notice" role="alert">View options are unavailable. {prefs.unreadable}</div>{/if}
+    {#if isReflog}
+      <ReflogView bind:this={reflogView} rows={moves} {clock} {today} compact={layout.compact} time={columns.find(c => c.key === "time")}
+        {lookup} {moveColor} {branchName} {copy} {onCommit} onShow={props.onShow} onBranch={props.onBranch}
+        version={props.version ?? 0} onDeep={() => changeSource("deep")} />
+    {:else}
     {#if oplog.entriesError}
       <div class="notice" role="alert">{unreadable(oplog.entriesError)}
         {oplog.entries.length ? "Showing the last successful read." : ""}
@@ -446,7 +477,7 @@
     </OperationTable>
 
     <footer>
-      <span role="status">{rows.length.toLocaleString("en-US")}{#if filtered} of {oplog.entries.length.toLocaleString("en-US")}{/if}
+      <span role="status">{rows.length.toLocaleString("en-US")}{filtered ? " of " + oplog.entries.length.toLocaleString("en-US") : ""}
         {oplog.entries.length === 1 ? "operation" : "operations"}</span>
       <span class="grow"></span>
       <button class="link" disabled={!oplog.entries.length} onclick={e => {
@@ -474,6 +505,7 @@
         { kind: "note", label: "Filters hide this operation." },
         { kind: "item", label: "Clear Filters and Show Operation", run: () => { view.clearStepFilters(); void reveal(point.id); } },
       ]} onClose={() => { point.anchor.focus(); hidden = undefined; }} />
+    {/if}
     {/if}
     {#if menu}
       <Menu anchor={menu.anchor} x={menu.x} y={menu.y} label={menu.entry ? "Operation Actions" : "More Actions"}
@@ -533,7 +565,8 @@
   .toolbar-control[aria-expanded=true] { background: var(--side-sel); color: var(--text); }
   .fold { display: flex; align-items: center; gap: var(--space-4); margin-inline: var(--space-4); min-height: 38px; border-top: 1px solid var(--sep); }
   .fold button { font-size: var(--text-small); }
-  .fold [role=switch] + button { border-left: 1px solid var(--sep); padding-left: var(--space-4); }
+  .lost-count { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-small); }
+  .fold [role=switch] + button, .lost-count { border-left: 1px solid var(--sep); padding-left: var(--space-4); }
   .fold button:not([role=switch]) .icon { width: 13px; }
   .catcher { position: fixed; inset: 0; z-index: 30; }
   .options {

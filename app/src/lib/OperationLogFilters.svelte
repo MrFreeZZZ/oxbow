@@ -2,17 +2,19 @@
   import { tick } from "svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { modal } from "./modal";
-  import { datePresets, stepBranches, stepDates } from "./operationLogFilters";
+  import { datePresets, reflogActions, reflogSources, stepBranches, stepDates, type StepDate } from "./operationLogFilters";
   import { popoverEscape } from "./popoverEscape";
   import { useRepoScope } from "./repoScope";
 
   const { oplog } = useRepoScope();
   const steps = $derived(oplog.screen.steps);
+  const reflog = $derived(oplog.screen.tab === "reflog" ? oplog.screen.reflog : null);
   const filters = $derived(steps.filters);
   const kinds = $derived([...new Set(oplog.entries.map(entry => entry.kind))].sort());
   const branches = $derived([...new Set(oplog.entries.flatMap(stepBranches))].sort());
   const kindName = (kind: string) => kind === "cherry" ? "Cherry-pick" : kind[0].toUpperCase() + kind.slice(1);
-  const dateLabel = $derived(typeof steps.date === "string" ? steps.date : steps.date.first + " – " + steps.date.last);
+  const selected = $derived(reflog?.date ?? steps.date);
+  const dateLabel = $derived(typeof selected === "string" ? selected : selected.first + " – " + selected.last);
 
   let picker = $state.raw<{ anchor: HTMLButtonElement; label: string; entries: MenuEntry[] }>();
   let custom = $state<HTMLButtonElement>();
@@ -28,16 +30,28 @@
     }));
   }
 
+  function moveChoices(key: "source" | "kind", all: string, names: Record<string, string>): MenuEntry[] {
+    return ["", ...Object.keys(names)].map(value => ({
+      kind: "item", label: names[value] ?? all, checked: reflog?.filters[key] === value,
+      run: () => oplog.screen.updateReflog({ [key]: value }),
+    }));
+  }
+
+  function setDate(date: StepDate) {
+    if (reflog) oplog.screen.updateReflog({ date });
+    else steps.date = date;
+  }
+
   function dates(anchor: HTMLButtonElement): MenuEntry[] {
     return [
       ...datePresets.map(date => ({
-        kind: "item" as const, label: date, checked: steps.date === date, run: () => steps.date = date,
+        kind: "item" as const, label: date, checked: selected === date, run: () => setDate(date),
       })),
       {
-        kind: "item", label: "Custom Range…", checked: typeof steps.date !== "string",
+        kind: "item", label: "Custom Range…", checked: typeof selected !== "string",
         run: async () => {
-          first = typeof steps.date === "string" ? "" : steps.date.first;
-          last = typeof steps.date === "string" ? "" : steps.date.last;
+          first = typeof selected === "string" ? "" : selected.first;
+          last = typeof selected === "string" ? "" : selected.last;
           custom = anchor;
           await tick();
           start?.focus();
@@ -53,8 +67,13 @@
 </script>
 
 <div class="filters">
-  {@render field("Action", filters.kind ? kindName(filters.kind) : "All actions", () => choices("kind", "All actions", kinds))}
-  {@render field("Branch", filters.branch || "All branches", () => choices("branch", "All branches", branches))}
+  {#if reflog}
+    {@render field("Source", reflogSources[reflog.filters.source] ?? "All sources", () => moveChoices("source", "All sources", reflogSources))}
+    {@render field("Action", reflogActions[reflog.filters.kind] ?? "All actions", () => moveChoices("kind", "All actions", reflogActions))}
+  {:else}
+    {@render field("Action", filters.kind ? kindName(filters.kind) : "All actions", () => choices("kind", "All actions", kinds))}
+    {@render field("Branch", filters.branch || "All branches", () => choices("branch", "All branches", branches))}
+  {/if}
   {@render field("Date", dateLabel, dates)}
 </div>
 
@@ -86,7 +105,7 @@
     <div>
       <button class="button small" onclick={closeRange}>Cancel</button>
       <button class="button small primary" disabled={!valid} onclick={() => {
-        steps.date = { first, last };
+        setDate({ first, last });
         closeRange();
       }}>Apply</button>
     </div>

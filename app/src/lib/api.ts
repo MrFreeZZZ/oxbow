@@ -475,8 +475,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   },
   lostFileText: (id: string) => invoke<string | null>("lost_file_text", { id }),
   saveLostFile: (id: string, to: string) => invoke<void>("save_lost_file", { id, to }),
-  reflogEntries: (query: { source: string; kind: string; text: string; allMoves: boolean; limit: number }) =>
-    invoke<{ entries: ReflogEntry[]; total: number; empty: boolean }>("reflog_entries", { query }),
+  reflogEntries: (query: { source: string; kind: string; text: string; allMoves: boolean; limit: number; from?: number; until?: number }) =>
+    invoke<{ entries: ReflogEntry[]; total: number; lostTotal: number; empty: boolean }>("reflog_entries", { query }),
   /** What Fix a Mistake plans from. */
   fixState: () => invoke<FixState>("fix_state"),
   compareSnapshot: (id: string, after: boolean) => invoke<SnapshotComparison>("compare_snapshot", { id, after }),

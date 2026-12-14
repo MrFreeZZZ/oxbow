@@ -4,6 +4,101 @@ use oxbow_core::Repo;
 use support::Fixture;
 
 #[test]
+fn reflog_skips_ancestry_checks_for_pushes_outside_the_results() {
+    use oxbow_core::console::{self, EntryKind};
+    use oxbow_core::reflog::ReflogQuery;
+
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let remote = "refs/remotes/origin/topic";
+    fx.git(&["update-ref", "-m", "update by push", remote, &base]);
+    // Missing intermediate commits in the reflog force an actual ancestry check.
+    let middle = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &base, "-m", "Middle"]);
+    let next = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &middle, "-m", "Two ahead"]);
+    fx.git(&["update-ref", "-m", "update by push", remote, &next]);
+    let latest = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &next, "-m", "Latest"]);
+    fx.git(&["update-ref", "-m", "update by push", remote, &latest]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let count = |kind: &str, text: &str, all_moves: bool| {
+        console::clear(Some(repo.workdir())).unwrap();
+        let query = ReflogQuery {
+            all_moves,
+            kind: kind.into(),
+            text: text.into(),
+            limit: 1,
+            ..Default::default()
+        };
+        console::scope(Some(repo.workdir()), EntryKind::Read, "Read reflog", || {
+            repo.reflog_page(&query)
+        })
+        .unwrap();
+        console::entries(Some(repo.workdir()))
+            .into_iter()
+            .flat_map(|entry| entry.commands)
+            .filter(|command| command.display.starts_with("git merge-base --is-ancestor"))
+            .count()
+    };
+    assert_eq!(count("other", "Two ahead", true), 1);
+    assert_eq!(count("other", "Latest", true), 0);
+    assert_eq!(count("reset", "", true), 0);
+    assert_eq!(count("", "", true), 0);
+    assert_eq!(count("forcePush", "", false), 0);
+    assert_eq!(count("", "", false), 0);
+    // Once a local branch records the intermediate commit, the reflog proves
+    // this is a fast-forward without another Git invocation.
+    fx.git(&["update-ref", "refs/heads/known", &middle]);
+    assert_eq!(count("other", "Two ahead", true), 0);
+}
+
+#[test]
+fn reflog_dates_and_lost_count_precede_paging() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let first = fx.commit("a", "new", "Local"); // main and HEAD
+    let tip = fx.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Remote only"]);
+    let remote = "refs/remotes/origin/topic";
+    fx.git(&["update-ref", "-m", "update by push", remote, &tip]);
+    fx.git(&["update-ref", "-m", "update by push", remote, &base]);
+    fx.git(&["reset", "--hard", &base]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let moves = repo.reflog_entries().unwrap();
+    let from = moves.iter().find(|e| e.id == first).unwrap().time;
+    let until = moves.iter().find(|e| e.remote && e.id == base).unwrap().time;
+    let mut query = oxbow_core::reflog::ReflogQuery {
+        from: Some(from),
+        until: Some(until),
+        all_moves: true,
+        limit: 1,
+        ..Default::default()
+    };
+    let page = repo.reflog_page(&query).unwrap();
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].id, tip);
+    assert_eq!(page.total, 3);
+    assert_eq!(page.lost_total, 2);
+    assert_eq!(serde_json::to_value(&page).unwrap()["lostTotal"], 2);
+
+    query.all_moves = false;
+    let page = repo.reflog_page(&query).unwrap();
+    assert_eq!((page.total, page.lost_total), (2, 2));
+    query.kind = "forcePush".into();
+    let page = repo.reflog_page(&query).unwrap();
+    assert_eq!((page.total, page.lost_total), (1, 1));
+    assert_eq!(page.entries[0].id, tip, "the push itself was outside the range");
+
+    query.kind.clear();
+    query.until = Some(page.entries[0].time);
+    let page = repo.reflog_page(&query).unwrap();
+    assert_eq!((page.total, page.lost_total), (1, 1));
+    assert_eq!(page.entries[0].id, first);
+    assert_eq!(page.entries[0].within.as_ref(), Some(&tip));
+    query.until = Some(from);
+    let page = repo.reflog_page(&query).unwrap();
+    assert_eq!((page.total, page.lost_total), (0, 0));
+    assert!(!page.empty);
+}
+
+#[test]
 fn lost_work_ignores_tags_that_share_branch_names() {
     let mut fx = Fixture::new();
     let root = fx.commit("a.txt", "a\n", "Root");
@@ -275,4 +370,14 @@ fn force_push_filter_detects_a_real_rewind_but_not_a_multi_commit_fast_forward()
     let lost = repo.reflog_page(&query).unwrap();
     assert_eq!(lost.total, 1);
     assert_eq!(lost.entries[0].id, tip);
+    query.all_moves = true;
+    query.kind.clear();
+    let all = repo.reflog_page(&query).unwrap();
+    assert_eq!(all.total, 3);
+    assert_eq!(all.entries[0].kind, "forcePush");
+    assert_eq!(all.entries[1].kind, "other");
+    query.kind = "other".into();
+    let other = repo.reflog_page(&query).unwrap();
+    assert_eq!(other.total, 2);
+    assert!(other.entries.iter().all(|e| e.selector != all.entries[0].selector));
 }

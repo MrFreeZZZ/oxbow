@@ -68,20 +68,9 @@
     if (!screen && oplog.open) untrack(() => oplog.loadOnOpen());
   });
 
-  // One reflog lane per repository. The menu takes it only while showing Git Reflog.
-  const menuReadsReflog = $derived(oplog.open && oplog.menu.tab === "reflog");
-  let debounce: typeof filters | undefined;
   $effect(() => {
-    if (screen ? view.tab !== "reflog" || menuReadsReflog : !menuReadsReflog) return;
     version;
-    const owner = view;
-    const delay = filters === debounce ? 200 : 0;
-    debounce = undefined;
-    const pending = setTimeout(() => oplog.loadReflog(owner), delay);
-    return () => {
-      clearTimeout(pending);
-      owner.asked++;
-    };
+    return oplog.watchReflog(view);
   });
 
   function setTab(tab: "steps" | "reflog" | "deep") {
@@ -90,8 +79,7 @@
   }
 
   function applyFilter(source: string, kind: string, text: string, all = filters.allMoves, typing = false) {
-    view.filter(source, kind, text, all);
-    if (typing) debounce = view.reflog.filters;
+    view.updateReflog({ source, kind, text, allMoves: all }, typing);
   }
 
   const groups = { commits: "Commits", stashes: "Stashes", files: "Files" } as const;

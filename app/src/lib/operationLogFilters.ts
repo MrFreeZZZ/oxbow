@@ -1,4 +1,14 @@
-import type { OpEntry } from "./types";
+import type { OpEntry, ReflogEntry } from "./types";
+
+export function reflogKey(entry: Pick<ReflogEntry, "remote" | "source" | "selector" | "id" | "time">) {
+  return JSON.stringify([entry.remote, entry.source, entry.selector, entry.id, entry.time]);
+}
+
+export const reflogSources: Record<string, string> = { head: "HEAD", local: "Local branches", remote: "Remote branches" };
+export const reflogActions: Record<string, string> = {
+  reset: "Reset", amend: "Amend", rebase: "Rebase", checkout: "Checkout", merge: "Merge", commit: "Commit",
+  pull: "Pull", branch: "Branch", revert: "Revert", cherry: "Cherry-pick", forcePush: "Force Push", other: "Other",
+};
 
 export type StepFilters = {
   text: string;

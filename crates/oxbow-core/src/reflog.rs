@@ -53,13 +53,17 @@ pub struct ReflogQuery {
     pub source: String,
     pub kind: String,
     pub text: String,
+    pub from: Option<i64>,
+    pub until: Option<i64>,
     pub limit: usize,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReflogPage {
     pub entries: Vec<ReflogEntry>,
     pub total: usize,
+    pub lost_total: usize,
     pub empty: bool,
 }
 
@@ -150,37 +154,96 @@ impl ReflogExpiry {
     }
 }
 
-impl Repo {
-    pub fn reflog_page(&self, query: &ReflogQuery) -> Result<ReflogPage> {
-        let mut entries = self.reflog_entries()?;
-        // Git writes "update by push" for both a fast-forward and a force push.
-        // Walk each remote log oldest first, before paging or applying any text
-        // filter. Only the Force Push filter needs the extra ancestry checks.
-        if query.kind == "forcePush" && (query.source.is_empty() || query.source == "remote") {
+// Git writes "update by push" for both a fast-forward and a force push.
+// Pair moves in the complete remote log, but resolve ambiguous pushes only
+// when they can affect the filter, or when their label will be displayed.
+#[derive(Default)]
+struct Pushes<'a> {
+    older: HashMap<usize, &'a ReflogEntry>,
+    parents: HashMap<&'a str, &'a [String]>,
+    rewrites: HashMap<(&'a str, &'a str), bool>,
+}
+
+impl<'a> Pushes<'a> {
+    fn new(moves: &'a [ReflogEntry], query: &ReflogQuery) -> Result<Self> {
+        let mut pushes = Self::default();
+        if matches!(query.kind.as_str(), "" | "other" | "forcePush") && matches!(query.source.as_str(), "" | "remote") {
             let mut older = HashMap::new();
-            for entry in entries.iter_mut().rev().filter(|e| e.remote) {
+            for (i, entry) in moves.iter().enumerate().rev().filter(|(_, e)| e.remote) {
                 crate::cli::check_stop()?;
-                if let Some(old) = older.insert(entry.source.as_str(), entry.id.as_str())
+                if let Some(old) = older.insert(&entry.source, entry)
                     && entry.message == "update by push"
-                    && old != entry.id
-                    && !entry.parents.iter().any(|p| p == old)
-                    && !self.ancestry(old, &entry.id)?
+                    && old.id != entry.id
+                    && !entry.parents.contains(&old.id)
                 {
-                    entry.kind = "forcePush".into();
+                    pushes.older.insert(i, old);
                 }
             }
         }
-        let empty = entries.is_empty();
+        Ok(pushes)
+    }
+
+    fn kind(&mut self, repo: &Repo, moves: &'a [ReflogEntry], i: usize) -> Result<&'a str> {
+        let entry = &moves[i];
+        let Some(&old) = self.older.get(&i) else {
+            return Ok(&entry.kind);
+        };
+        // A reachable commit cannot descend from a lost one.
+        if old.lost && !entry.lost {
+            return Ok("forcePush");
+        }
+        let key = (old.id.as_str(), entry.id.as_str());
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.rewrites.entry(key) {
+            // Local logs often record the intervening commits. Look back a bounded
+            // distance on the first-parent chain before asking Git for a full walk.
+            if self.parents.is_empty() {
+                for e in moves {
+                    crate::cli::check_stop()?;
+                    self.parents.insert(&e.id, &e.parents);
+                }
+            }
+            let mut path = entry.parents.as_slice();
+            for _ in 0..64 {
+                let Some(next) = path.first().and_then(|id| self.parents.get(id.as_str())) else {
+                    break;
+                };
+                path = next;
+                if path.contains(&old.id) {
+                    break;
+                }
+            }
+            slot.insert(!path.contains(&old.id) && !repo.ancestry(&old.id, &entry.id)?);
+        }
+        Ok(if self.rewrites[&key] { "forcePush" } else { &entry.kind })
+    }
+}
+
+impl Repo {
+    pub fn reflog_page(&self, query: &ReflogQuery) -> Result<ReflogPage> {
+        let moves = self.reflog_entries()?;
+        let mut pushes = Pushes::new(&moves, query)?;
         let needle = query.text.trim().to_lowercase();
-        let filtered = !needle.is_empty() || !query.source.is_empty() || !query.kind.is_empty();
-        let mut seen = HashSet::new();
-        // A rewrite points at its replacement. Include the old tip it displaced as well.
-        let mut previous = HashSet::new();
-        entries.retain(|e| {
-            let key = (e.remote, e.source.clone());
-            let displaced = previous.remove(&key);
-            if e.kind == query.kind && matches!(e.kind.as_str(), "forcePush" | "reset" | "amend" | "rebase") {
-                previous.insert(key);
+        let filtered = !needle.is_empty()
+            || !query.source.is_empty()
+            || !query.kind.is_empty()
+            || query.from.is_some()
+            || query.until.is_some();
+        let mut lost = HashSet::new();
+        let mut entries = Vec::new();
+        let mut total = 0;
+        let mut newer = HashMap::new();
+        let rewrite_filter = matches!(query.kind.as_str(), "forcePush" | "reset" | "amend" | "rebase");
+        for (i, e) in moves.iter().enumerate() {
+            crate::cli::check_stop()?;
+            // A rewrite points at its replacement. Include the old tip it displaced
+            // even if the rewrite itself falls outside the query's date or text.
+            let next = if rewrite_filter {
+                newer.insert((e.remote, &e.source), i)
+            } else {
+                None
+            };
+            if !query.all_moves && (!e.lost || (!filtered && e.within.is_some()) || lost.contains(&e.id)) {
+                continue;
             }
             let source = if e.remote {
                 "remote"
@@ -189,8 +252,9 @@ impl Repo {
             } else {
                 "local"
             };
-            (query.source.is_empty() || query.source == source)
-                && (query.kind.is_empty() || e.kind == query.kind || (displaced && e.lost))
+            let matches = query.from.is_none_or(|from| e.time >= from)
+                && query.until.is_none_or(|until| e.time < until)
+                && (query.source.is_empty() || query.source == source)
                 && (needle.is_empty()
                     || [
                         &e.id,
@@ -201,12 +265,38 @@ impl Repo {
                         &e.message,
                     ]
                     .iter()
-                    .any(|s| s.to_lowercase().contains(&needle)))
-                && (query.all_moves || (e.lost && (filtered || e.within.is_none()) && seen.insert(e.id.clone())))
-        });
-        let total = entries.len();
-        entries.truncate(query.limit.max(1));
-        Ok(ReflogPage { entries, total, empty })
+                    .any(|s| s.to_lowercase().contains(&needle)));
+            if !matches {
+                continue;
+            }
+            let display = entries.len() < query.limit.max(1);
+            let action = if display || !query.kind.is_empty() {
+                pushes.kind(self, &moves, i)?
+            } else {
+                &e.kind
+            };
+            if !query.kind.is_empty() && query.kind != action {
+                let Some(next) = next else { continue };
+                if !e.lost || pushes.kind(self, &moves, next)? != query.kind {
+                    continue;
+                }
+            }
+            if e.lost {
+                lost.insert(&e.id);
+            }
+            total += 1;
+            if display {
+                let mut row = e.clone();
+                row.kind = action.to_owned();
+                entries.push(row);
+            }
+        }
+        Ok(ReflogPage {
+            entries,
+            total,
+            lost_total: lost.len(),
+            empty: moves.is_empty(),
+        })
     }
 
     /// Full ref names avoid ambiguous tags. Read every move in one walk, including older work.

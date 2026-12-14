@@ -4,11 +4,31 @@ import { test } from "node:test";
 import { compile } from "svelte/compiler";
 import * as server from "svelte/internal/server";
 import { render } from "svelte/server";
-import { dateBounds, filterSteps, stepBranches, stepDates, type StepFilters } from "../src/lib/operationLogFilters.ts";
+import { dateBounds, filterSteps, reflogKey, stepBranches, stepDates, type StepFilters } from "../src/lib/operationLogFilters.ts";
 import { stepTarget } from "../src/lib/operationLogView.ts";
 import type { OpEntry } from "../src/lib/types.ts";
 
 const sha = "a".repeat(40);
+
+test("reflog actions belong to one move even after a selector is reused", () => {
+  const move = { id: sha, source: "origin/topic", remote: true, selector: "origin/topic@{1}", time: 123 };
+  const keys = [move, { ...move, remote: false }, { ...move, selector: "origin/topic@{2}" },
+    { ...move, id: "a".repeat(39) + "b" }, { ...move, time: 124 }].map(reflogKey);
+  assert.equal(new Set(keys).size, 5);
+});
+
+test("the filtered operation count separates both numbers and the unit", () => {
+  const screen = fs.readFileSync(new URL("../src/lib/OperationLogScreen.svelte", import.meta.url), "utf8");
+  const status = screen.match(/<footer>\s*(<span role="status">[\s\S]*?<\/span>)/)?.[1];
+  assert.ok(status);
+  const source = `<script>let { rows, filtered, oplog } = $props();</script>${status}`;
+  const module = compile(source, { generate: "server" }).js.code
+    .replace(/^import .*;\n/gm, "").replace("export default function", "return function");
+  const Component = Function("$", module)(server);
+  const props = { rows: { length: 1111 }, filtered: true, oplog: { entries: { length: 10000 } } };
+  assert.match(render(Component, { props }).body.replace(/<!--.*?-->/g, ""), /1,111 of 10,000\s+operations/);
+});
+
 const midnight = new Date(2026, 11, 14).getTime() / 1000;
 const query: StepFilters = { text: "", kind: "", branch: "", risky: false, failed: false };
 const all: OpEntry[] = ["reset", "commit", "drop", "rebase"].map((kind, i) => ({

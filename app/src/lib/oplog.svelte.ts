@@ -6,7 +6,7 @@ import type { Icon, Request } from "./confirm.svelte";
 import { relativeTime } from "./format";
 import { actionIcons } from "./icons";
 import { sameTarget, stepTarget } from "./operationLogView";
-import type { StepDate } from "./operationLogFilters";
+import { stepDates, type StepDate } from "./operationLogFilters";
 import { errorLine } from "./reads";
 import type { HistoryRow, OpEntry, ReflogEntry } from "./types";
 
@@ -37,24 +37,32 @@ class LogView {
   });
   reflog = $state({
     ...rowState(),
+    date: "Any date" as StepDate,
     filters: { source: "", kind: "", text: "", allMoves: false },
-    limit: 80, total: 0, empty: false, loading: false,
+    limit: 80, total: 0, lostTotal: 0, empty: false, loading: false,
     entries: [] as ReflogEntry[],
     error: null as string | null,
   });
   asked = 0;
+  debounce?: typeof this.reflog.filters;
 
   clearStepFilters() {
     this.steps.filters = { text: "", kind: "", branch: "", risky: false, failed: false };
     this.steps.date = "Any date";
   }
 
-  filter(source = "", kind = "", text = "", allMoves = false) {
+  filter(source = "", kind = "", text = "", allMoves = false, date: StepDate = "Any date") {
     this.asked++;
     this.reflog = {
-      ...this.reflog, filters: { source, kind, text, allMoves },
-      limit: 80, entries: [], total: 0, empty: false, loading: true, error: null,
+      ...rowState(), date, filters: { source, kind, text, allMoves },
+      limit: 80, entries: [], total: 0, lostTotal: 0, empty: false, loading: true, error: null,
     };
+  }
+
+  updateReflog(change: Partial<typeof this.reflog.filters> & { date?: StepDate }, typing = false) {
+    const { source, kind, text, allMoves, date } = { ...this.reflog.filters, date: this.reflog.date, ...change };
+    this.filter(source, kind, text, allMoves, date);
+    if (typing) this.debounce = this.reflog.filters;
   }
 }
 
@@ -158,6 +166,20 @@ export class OplogState {
 
   // Tauri cancels the previous reflog read in this session when another starts.
   #reading: Promise<void> | null = null;
+  #reader: LogView | null = null;
+  #menuReads = $derived(this.open && this.menu.tab === "reflog");
+
+  watchReflog(view: LogView) {
+    if (view === this.menu ? !this.#menuReads : view.tab !== "reflog" || this.#menuReads) return;
+    const delay = view.reflog.filters === view.debounce ? 200 : 0;
+    view.debounce = undefined;
+    const pending = setTimeout(() => this.loadReflog(view), delay);
+    return () => {
+      clearTimeout(pending);
+      view.asked++;
+      if (this.#reader === view) void this.api.stopReads(["reflog"]).catch(() => {});
+    };
+  }
 
   async loadReflog(view: LogView) {
     const mine = ++view.asked;
@@ -166,19 +188,25 @@ export class OplogState {
       await this.#reading;
       if (mine !== view.asked) return;
     }
+    this.#reader = view;
     const reading = this.#readReflog(view, mine);
     this.#reading = reading;
     await reading;
-    if (this.#reading === reading) this.#reading = null;
+    if (this.#reading === reading) {
+      this.#reading = null;
+      this.#reader = null;
+    }
   }
 
   async #readReflog(view: LogView, mine: number) {
     const log = view.reflog;
     try {
-      const { entries, total, empty } = await this.api.reflogEntries({ ...log.filters, limit: log.limit });
+      const bounds = stepDates(log.date, new Date());
+      const { entries, total, lostTotal, empty } = await this.api.reflogEntries({ ...log.filters, ...bounds, limit: log.limit });
       if (mine === view.asked) {
         log.entries = entries;
         log.total = total;
+        log.lostTotal = lostTotal;
         log.empty = empty;
         log.error = null;
       }
@@ -202,6 +230,7 @@ export class OplogState {
     this.screen.asked++;
     this.menu.asked++;
     this.#reading = null;
+    this.#reader = null;
     this.screen = new LogView();
     this.menu = new LogView();
     this.entries = [];

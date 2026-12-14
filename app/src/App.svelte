@@ -481,7 +481,7 @@
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
   const compactHistoryToolbar = $derived(narrow && !tabStrip && view === "history" && !showConflicts);
   const logToolbar = $derived(view === "oplog" && !showConflicts);
-  const stepSearch = $derived(logToolbar && oplog.screen.tab === "steps");
+  const logSearch = $derived(logToolbar && oplog.screen.tab !== "deep");
   const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
   let stackBranch = $state<string | null>(null);
@@ -1365,21 +1365,25 @@
 
   const searchTarget = $derived(!showConflicts && view === "file" ? "file"
     : !showConflicts && view === "browse" ? "browse"
-    : logToolbar && oplog.screen.tab !== "deep" ? "oplog"
+    : logSearch ? "oplog"
     : !showConflicts && view === "stashes" && history?.stashes.length ? "stashes" : "history");
   const menuFindTitle = $derived(searchTarget === "file" ? "Find in File"
     : searchTarget === "browse" ? browseView?.findTitle() ?? "Find File"
     : searchTarget === "oplog" ? "Find in Operation Log"
     : searchTarget === "stashes" ? "Find in Stashes" : "Find in History");
 
+  function searchLog(text: string, typing = false) {
+    const screen = oplog.screen;
+    if (screen.tab === "reflog") screen.updateReflog({ text }, typing);
+    else screen.steps.filters = { ...screen.steps.filters, text };
+  }
+
   function findHere() {
     if (searchTarget === "file") findField?.focus();
     else if (searchTarget === "browse") browseView?.focusFind();
     else if (searchTarget === "oplog") {
-      if (stepSearch) {
-        operationSearch?.focus();
-        operationSearch?.select();
-      } else operationScreen?.focusReflog();
+      operationSearch?.focus();
+      operationSearch?.select();
     }
     else if (searchTarget === "stashes") stashesView?.focusFilter();
     else findInHistory();
@@ -2196,7 +2200,7 @@
   async function branchAtMove(entry: ReflogEntry) {
     if (!branchCtx) return;
     const scan = oplog.recovery;
-    const kept = await run(newBranchRequest(branchCtx, undefined, rowsById.get(entry.id) ?? lostRow(entry, moveColor(entry)), false));
+    const kept = await run(newBranchRequest(branchCtx, undefined, entry.id, false));
     // The branch sheet allows changing the base. Only dismiss the original result
     // when a local branch actually keeps that commit.
     if (!kept || !history?.refs.some((ref) => ref.kind === "local" && ref.target === entry.id)) return;
@@ -2417,7 +2421,7 @@
       bisectKey(bisectPressed(event)!);
     } else if (event.key === "Escape" && sideShown && !confirm.request && !event.defaultPrevented) {
       sideShown = false;
-    } else if (stepSearch && event.key === "Escape" && !event.defaultPrevented && !isImeEscape(event)
+    } else if (logSearch && event.key === "Escape" && !event.defaultPrevented && !isImeEscape(event)
       && !picker && !nav.quickOpen && windowCommandsFree() && operationScreen?.escape(event, operationSearch)) {
       event.preventDefault();
     } else if (event.key === "Escape" && submoduleSel && view === "history" && !confirm.request && !event.defaultPrevented) {
@@ -2563,7 +2567,7 @@
       </div>
     {/if}
     <div class="main">
-      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || stepSearch) && !showConflicts} class:log-toolbar={logToolbar}
+      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || logSearch) && !showConflicts} class:log-toolbar={logToolbar}
         class:history-search={view === "history" && !showConflicts} style:--search-balance={`${searchBalance}px`}
         class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
         <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
@@ -2622,13 +2626,14 @@
           {/if}
         </div>
         <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
-          {#if stepSearch}
-            {@const filters = oplog.screen.steps.filters}
+          {#if logSearch}
+            {@const reflog = oplog.screen.tab === "reflog"}
+            {@const filters = reflog ? oplog.screen.reflog.filters : oplog.screen.steps.filters}
             <div class="search-control log-search">
               <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
-              <input bind:this={operationSearch} value={filters.text} aria-label="Search operations" title={withKeys("Find in Operation Log", combo("find"))}
-                placeholder="Search operations, branches or SHA" spellcheck="false" autocomplete="off"
-                oninput={e => oplog.screen.steps.filters = { ...filters, text: e.currentTarget.value }}
+              <input bind:this={operationSearch} value={filters.text} aria-label={reflog ? "Search reflog" : "Search operations"} title={withKeys("Find in Operation Log", combo("find"))}
+                placeholder={reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"} spellcheck="false" autocomplete="off"
+                oninput={e => searchLog(e.currentTarget.value, true)}
                 onkeydown={e => {
                   if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.metaKey && !e.ctrlKey && !e.altKey) {
                     e.preventDefault();
@@ -2637,7 +2642,7 @@
                 }} />
               {#if filters.text}
                 <button class="clear" aria-label="Clear search" onclick={() => {
-                  oplog.screen.steps.filters = { ...filters, text: "" };
+                  searchLog("");
                   operationSearch?.focus();
                 }}>×</button>
               {/if}
@@ -2905,7 +2910,7 @@
         {/key}
       {:else if view === "oplog"}
         {#key repo.path}
-          <OperationLogScreen bind:this={operationScreen} {version} {colorOf} settingsIcon={SETTINGS_ICON} repo={repo.name} {run}
+          <OperationLogScreen bind:this={operationScreen} {version} {colorOf} {moveColor} branchName={history.head.branch} lookup={id => rowsById.get(id)} settingsIcon={SETTINGS_ICON} repo={repo.name} {run}
             onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep}
             copy={copyText} onCommit={id => pick(id, notInHistory(id))}
             onBranchAt={id => { if (branchCtx) void run(newBranchRequest(branchCtx, undefined, id, false)); }} />

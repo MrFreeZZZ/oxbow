@@ -4,9 +4,10 @@ import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { test } from "node:test";
-import type { OpEntry, SnapshotComparison } from "../src/lib/types.ts";
+import type { OpEntry, ReflogEntry, SnapshotComparison } from "../src/lib/types.ts";
 import * as view from "../src/lib/operationLogView.ts";
 import { stepTarget } from "../src/lib/operationLogView.ts";
+import { stepDates } from "../src/lib/operationLogFilters.ts";
 import { shortId, splitPath } from "../src/lib/format.ts";
 
 const sha = "a".repeat(40);
@@ -99,9 +100,9 @@ const compiled = compileModule(ts.transpile(`${source}
   }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
   { filename: "oplog.svelte.js", generate: "client" }).js.code.replace(/^import .*;$/gm, "");
 const { OplogState, mount, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
-  "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "onDestroy",
+  "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "stepDates", "onDestroy",
   compiled + "; return { OplogState, mount, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot };",
-)(runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", (cleanup: () => void) => runtime.user_effect(() => cleanup));
+)(runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", stepDates, (cleanup: () => void) => runtime.user_effect(() => cleanup));
 
 function comparisonState(compareSnapshot: (id: string, after: boolean) => Promise<SnapshotComparison>) {
   return new SnapshotComparisonState({ id: 1, api: { compareSnapshot } });
@@ -234,7 +235,7 @@ test("a late reflog reply cannot overwrite a new filter or reopen a forgotten lo
   const old = log.loadReflog(log.screen);
   log.screen.filter("", "", "topic");
   const latest = log.loadReflog(log.screen);
-  first.resolve({ entries: [], total: 0, empty: true });
+  first.resolve({ entries: [], total: 0, lostTotal: 0, empty: true });
   await old;
   assert.equal(log.screen.reflog.loading, true);
   assert.equal(log.screen.reflog.empty, false);
@@ -245,18 +246,79 @@ test("a late reflog reply cannot overwrite a new filter or reopen a forgotten lo
   assert.equal(log.screen.reflog.loading, false);
 });
 
+test("a dated reflog query resets the page and keeps the untruncated lost count", async () => {
+  const calls: unknown[] = [];
+  const moves: ReflogEntry[] = Array.from({ length: 80 }, (_, i) => ({
+    id: i.toString(16).padStart(40, "a"), selector: `topic@{${i}}`, source: "topic", remote: false,
+    time: +new Date(2026, 11, 14) / 1000 - i, kind: "reset", message: "reset: moving to HEAD~1",
+    authorName: "Alice", authorEmail: "alice@example.test", summary: "Moved", parents: [sha],
+    lost: true, lostCount: 1, within: null, expires: null,
+  }));
+  const log = new OplogState({ reflogEntries: async (query: unknown) => {
+    calls.push(query);
+    return { entries: moves, total: 140, lostTotal: 98, empty: false };
+  } });
+  log.screen.reflog.limit = 160;
+  log.screen.filter("local", "reset", "Alice", true, { first: "2026-12-13", last: "2026-12-14" });
+  await log.loadReflog(log.screen);
+  assert.deepEqual(calls, [{ source: "local", kind: "reset", text: "Alice", allMoves: true, limit: 80,
+    from: +new Date(2026, 11, 13) / 1000, until: +new Date(2026, 11, 15) / 1000 }]);
+  assert.equal(log.screen.reflog.lostTotal, 98);
+  assert.equal(log.screen.reflog.entries.length, 80);
+  log.screen.filter("remote", "", "", true);
+  assert.equal(log.screen.reflog.lostTotal, 0);
+  assert.equal(log.screen.reflog.date, "Any date");
+});
+
+test("typing stops the previous reflog read and retries only the last query after 200 ms", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const read = Promise.withResolvers<unknown>();
+  const calls: string[] = [];
+  const log = new OplogState({
+    reflogEntries: async ({ text }: { text: string }) => {
+      calls.push(text);
+      if (!text) return read.promise;
+      if (calls.length === 2) throw new Error("temporarily unavailable");
+      return { entries: [], total: 0, lostTotal: 0, empty: false };
+    },
+    stopReads: async (lanes: string[]) => {
+      assert.deepEqual(lanes, ["reflog"]);
+      read.reject(new Error("stopped"));
+    },
+  });
+  log.screen.tab = "reflog";
+  t.after(runtime.effect_root(() => { mount(log, log.screen); }));
+  runtime.flush();
+  t.mock.timers.tick(0);
+  for (const text of ["i", "id"]) {
+    log.screen.updateReflog({ text }, true);
+    runtime.flush();
+    t.mock.timers.tick(199);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [""]);
+    assert.equal(log.screen.reflog.error, null);
+  }
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["", "id"]);
+  assert.match(log.screen.reflog.error, /temporarily unavailable/);
+  await log.loadReflog(log.screen);
+  assert.equal(log.screen.reflog.error, null);
+  assert.deepEqual(calls, ["", "id", "id"]);
+});
+
 test("the menu waits for the repository's single reflog lane", async () => {
   const request = Promise.withResolvers<unknown>();
   const calls: string[] = [];
   const log = new OplogState({ reflogEntries: ({ source }: { source: string }) => {
     calls.push(source);
-    return source ? { entries: [], total: 0, empty: false } : request.promise;
+    return source ? { entries: [], total: 0, lostTotal: 0, empty: false } : request.promise;
   } });
   const screen = log.loadReflog(log.screen);
   log.menu.filter("head");
   const menu = log.loadReflog(log.menu);
   assert.deepEqual(calls, [""]);
-  request.resolve({ entries: [], total: 0, empty: true });
+  request.resolve({ entries: [], total: 0, lostTotal: 0, empty: true });
   await Promise.all([screen, menu]);
   assert.deepEqual(calls, ["", "head"]);
   assert.equal(log.screen.reflog.empty, true);
@@ -270,7 +332,7 @@ test("opening Undo does not reload the screen's reflog", async (t) => {
     operationLog: async () => [],
     reflogEntries: async ({ source }: { source: string }) => {
       calls.push(source);
-      return { entries: [], total: 0, empty: true };
+      return { entries: [], total: 0, lostTotal: 0, empty: true };
     },
   });
   async function settle() {
