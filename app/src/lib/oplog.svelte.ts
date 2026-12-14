@@ -5,6 +5,7 @@ import { api as windowApi } from "./api";
 import type { Icon, Request } from "./confirm.svelte";
 import { relativeTime } from "./format";
 import { actionIcons } from "./icons";
+import type { StepDate } from "./operationLogFilters";
 import { errorLine } from "./reads";
 import type { HistoryRow, OpEntry, ReflogEntry } from "./types";
 
@@ -25,6 +26,7 @@ class LogView {
   tab = $state<"steps" | "reflog" | "deep">("steps");
   steps = $state({
     ...rowState(),
+    date: "Any date" as StepDate,
     filters: { text: "", kind: "", branch: "", risky: false, failed: false },
   });
   deep = $state({
@@ -40,6 +42,11 @@ class LogView {
     error: null as string | null,
   });
   asked = 0;
+
+  clearStepFilters() {
+    this.steps.filters = { text: "", kind: "", branch: "", risky: false, failed: false };
+    this.steps.date = "Any date";
+  }
 
   filter(source = "", kind = "", text = "", allMoves = false) {
     this.asked++;

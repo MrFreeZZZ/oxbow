@@ -334,6 +334,8 @@
   }
 
   let searchField = $state<SearchField>();
+  let operationScreen = $state<OperationLogScreen>();
+  let operationSearch = $state<HTMLInputElement>();
   let findField = $state<FindField>();
   let browseView = $state<BrowseScreen>();
   let stashesView = $state<StashesView>();
@@ -412,7 +414,7 @@
     const entries: MenuEntry[] = [];
     if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: SETTINGS_ICON, run: openUpdates });
     if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: NEW_BRANCH_ICON, run: newBranch });
-    if (compactHistoryToolbar && history?.head.branch && history.head.commit && !history.remotes.length) {
+    if ((compactHistoryToolbar || logToolbar) && history?.head.branch && history.head.commit && !history.remotes.length) {
       entries.push({ kind: "item", label: "Publish to GitHub…", icon: menuIcons.push, run: publishToGitHub });
       if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: menuIcons.push, run: publishToGitLab });
     }
@@ -478,7 +480,9 @@
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
   const compactHistoryToolbar = $derived(narrow && !tabStrip && view === "history" && !showConflicts);
-  const showBranchPicker = $derived((view !== "file" && view !== "browse") || showConflicts);
+  const logToolbar = $derived(view === "oplog" && !showConflicts);
+  const stepSearch = $derived(logToolbar && oplog.screen.tab === "steps");
+  const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
   let stackBranch = $state<string | null>(null);
 
@@ -1359,14 +1363,22 @@
 
   const searchTarget = $derived(!showConflicts && view === "file" ? "file"
     : !showConflicts && view === "browse" ? "browse"
+    : logToolbar && oplog.screen.tab !== "deep" ? "oplog"
     : !showConflicts && view === "stashes" && history?.stashes.length ? "stashes" : "history");
   const menuFindTitle = $derived(searchTarget === "file" ? "Find in File"
     : searchTarget === "browse" ? browseView?.findTitle() ?? "Find File"
+    : searchTarget === "oplog" ? "Find in Operation Log"
     : searchTarget === "stashes" ? "Find in Stashes" : "Find in History");
 
   function findHere() {
     if (searchTarget === "file") findField?.focus();
     else if (searchTarget === "browse") browseView?.focusFind();
+    else if (searchTarget === "oplog") {
+      if (stepSearch) {
+        operationSearch?.focus();
+        operationSearch?.select();
+      } else operationScreen?.focusReflog();
+    }
     else if (searchTarget === "stashes") stashesView?.focusFilter();
     else findInHistory();
   }
@@ -1445,7 +1457,8 @@
     if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseCommitLabel(browseRow)));
     if (h.worktrees.length > 1) add("openWorktree", () => openObjects("worktrees"));
     if (h.submodules.length) add("openSubmodule", () => openObjects("submodules"));
-    add("find", view === "browse" ? () => browseView?.focusFind() : () => findInHistory(),
+    if (searchTarget === "oplog") add("find", findHere, menuFindTitle);
+    else add("find", view === "browse" ? () => browseView?.focusFind() : () => findInHistory(),
       view === "browse" ? "Find in File" : undefined);
     add("findCode", () => findInHistory("code"));
     if (h.stashes.length) add("findStashes", findInStashes, undefined, view === "stashes" ? "find" : undefined);
@@ -1497,7 +1510,7 @@
     }
     if (!busy) {
       add("checkout", () => {
-        view = view === "file" || view === "browse" ? "history" : view;
+        view = view === "file" || view === "browse" || view === "oplog" ? "history" : view;
         resolving = false;
         requestAnimationFrame(() => branchPicker?.show());
       });
@@ -2402,6 +2415,9 @@
       bisectKey(bisectPressed(event)!);
     } else if (event.key === "Escape" && sideShown && !confirm.request && !event.defaultPrevented) {
       sideShown = false;
+    } else if (stepSearch && event.key === "Escape" && !event.defaultPrevented && !isImeEscape(event)
+      && !picker && !nav.quickOpen && windowCommandsFree() && operationScreen?.escape(event, operationSearch)) {
+      event.preventDefault();
     } else if (event.key === "Escape" && submoduleSel && view === "history" && !confirm.request && !event.defaultPrevented) {
       submoduleSel = null;
     } else if (event.key === "Escape" && (oplog.compare || oplog.lost) && view === "history" && !confirm.request && !event.defaultPrevented) {
@@ -2545,11 +2561,16 @@
       </div>
     {/if}
     <div class="main">
-      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file") && !showConflicts}
+      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || stepSearch) && !showConflicts} class:log-toolbar={logToolbar}
         class:history-search={view === "history" && !showConflicts} style:--search-balance={`${searchBalance}px`}
         class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
         <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
-          {#if view !== "history" || showConflicts}
+          {#if logToolbar}
+            <div class="log-title" data-tauri-drag-region>
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.history} /></svg>
+              <span>Operation Log</span>
+            </div>
+          {:else if view !== "history" || showConflicts}
             <WindowTitle title={titleOf(repo, history)} steps={trailPath} onStep={goTo} />
           {/if}
           {#if !tabStrip}
@@ -2599,7 +2620,27 @@
           {/if}
         </div>
         <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
-          {#if view === "file" && !showConflicts}
+          {#if stepSearch}
+            {@const filters = oplog.screen.steps.filters}
+            <div class="search-control log-search">
+              <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+              <input bind:this={operationSearch} value={filters.text} aria-label="Search operations" title={withKeys("Find in Operation Log", combo("find"))}
+                placeholder="Search operations, branches or SHA" spellcheck="false" autocomplete="off"
+                oninput={e => oplog.screen.steps.filters = { ...filters, text: e.currentTarget.value }}
+                onkeydown={e => {
+                  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                    e.preventDefault();
+                    operationScreen?.focusRow();
+                  }
+                }} />
+              {#if filters.text}
+                <button class="clear" aria-label="Clear search" onclick={() => {
+                  oplog.screen.steps.filters = { ...filters, text: "" };
+                  operationSearch?.focus();
+                }}>×</button>
+              {/if}
+            </div>
+          {:else if view === "file" && !showConflicts}
             <FindField bind:this={findField} />
           {/if}
           {#if view === "history" && !showConflicts}
@@ -2631,7 +2672,7 @@
             <SyncButtons
               {history}
               bind:fetchButton
-              compact={compactHistoryToolbar}
+              compact={compactHistoryToolbar || logToolbar}
               color={headColor}
               remote={remoteCtx}
               {pullBlock}
@@ -2643,6 +2684,10 @@
               onReload={reload}
               onFix={fixSync}
             />
+          {:else if logToolbar}
+            <button class="toolbar-control" aria-label="Reload" title={withKeys("Reload", combo("reload"))} onclick={() => reload()}>
+              <svg class="icon" viewBox="0 0 16 16"><path d="M13 8a5 5 0 0 1-8.6 3.5M3 8a5 5 0 0 1 8.6-3.5M11.8 1.8v2.9H8.9M4.2 14.2v-2.9h2.9" /></svg>
+            </button>
           {:else if history.head.branch && history.head.commit && !compactHistoryToolbar}
             <button class="toolbar-control" onclick={publishToGitHub} title="Make a repository on GitHub and push {history.head.branch} there">
               <svg class="icon" viewBox="0 0 16 16"><path d="M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10" /></svg>
@@ -2666,7 +2711,7 @@
               Open on {lab ? "GitLab" : "GitHub"}
             </button>
           {/if}
-          {#if (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit && !compactHistoryToolbar) || (view === "pull" && shownPull && !showConflicts)}
+          {#if logToolbar || (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit && !compactHistoryToolbar) || (view === "pull" && shownPull && !showConflicts)}
             <span class="divider"></span>
           {/if}
           <!-- Undo and Fix a Mistake: the two ways back, side by side. -->
@@ -2858,7 +2903,7 @@
         {/key}
       {:else if view === "oplog"}
         {#key repo.path}
-          <OperationLogScreen {version} {colorOf} settingsIcon={SETTINGS_ICON} repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep} />
+          <OperationLogScreen bind:this={operationScreen} {version} {colorOf} settingsIcon={SETTINGS_ICON} repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep} />
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}
@@ -3372,6 +3417,24 @@
     color: var(--text);
     white-space: nowrap;
   }
+  .log-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-heading);
+    font-weight: 600;
+    min-width: 0;
+  }
+  .log-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .log-title .icon { flex: none; }
+  .log-search {
+    --search-focus-shadow: inset 0 0 0 0.5px var(--glass-border), var(--glass-shadow);
+    --search-height: 34px;
+    width: 100%;
+    max-width: 350px;
+  }
+  .log-search input { font-size: var(--text-body); }
+  header.log-toolbar .repo-picker,
   .window.narrow .repo-picker,
   header.has-update .repo-picker {
     display: inline-grid;
@@ -3379,6 +3442,7 @@
     flex-shrink: 1;
     min-width: min-content;
   }
+  header.log-toolbar .repo-picker span,
   .window.narrow .repo-picker span,
   header.has-update .repo-picker span {
     min-width: 0;

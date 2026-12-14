@@ -1,5 +1,5 @@
 <script lang="ts" generics="T">
-  import { untrack, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import {
     anchorTop, operationAnchor, operationLayout, visibleColumns, visibleOperations,
     type OperationAnchor, type OperationColumn, type OperationRow,
@@ -25,7 +25,11 @@
   let detailsHeight = $state(0);
   const model = $derived(operationLayout(rows, selection.collapsed, compact, selection.expanded, detailsHeight));
   const rendered = $derived(visibleOperations(model, top, height));
-  const selected = $derived(selection.selected ?? rows[0]?.key);
+  const selected = $derived.by(() => {
+    const index = selection.selected ? model.locations.get(selection.selected) : undefined;
+    if (index !== undefined && model.rows[index].kind === "entry") return selection.selected;
+    return model.rows.find(item => item.kind === "entry")?.key;
+  });
 
   function remember() {
     if (!viewport || !height) return;
@@ -33,13 +37,20 @@
     selection.anchor = top ? operationAnchor(model, top) : null;
   }
 
+  // Keep the open row in place when a filter reveals entries above it, even at scrollTop 0.
+  let previous: typeof model | undefined;
   // Restore after the stack changes size, including a measurement of the open panel.
   $effect(() => {
     const element = viewport;
     const layout = model;
+    const old = previous;
+    previous = layout;
     if (!element || !height || !layout.rows.length) return;
     untrack(() => {
-      element.scrollTop = anchorTop(layout, selection.anchor);
+      const panel = old?.panel;
+      const keep = panel && panel.key === layout.panel?.key && panel.top < top + height && panel.top + panel.height > top;
+      element.scrollTop = keep ? layout.panel!.top + Math.min(top - panel.top, layout.panel!.height - 1)
+        : anchorTop(layout, selection.anchor);
       remember();
     });
   });
@@ -48,9 +59,53 @@
     const first = rows[0];
     if (!first) return;
     selection.selected = first.key;
+    selection.expanded = null;
     selection.collapsed = selection.collapsed.filter(key => key !== first.group?.key);
     selection.anchor = null;
     if (viewport) viewport.scrollTop = top = 0;
+    void tick().then(() => focusRow(first.key));
+  }
+
+  export async function focusRow(key = selected) {
+    if (!viewport || !key) return;
+    const index = model.locations.get(key);
+    if (index === undefined) return;
+    const item = model.rows[index];
+    const bottom = item.top + model.rowHeight;
+    if (item.top < top) viewport.scrollTop = item.top;
+    else if (bottom > top + height) viewport.scrollTop = bottom - height;
+    remember();
+    await tick();
+    viewport?.querySelector<HTMLButtonElement>(`.toggle[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  }
+
+  export function closeDetails() {
+    const key = model.panel?.key;
+    if (!key) return false;
+    selection.expanded = null;
+    selection.selected = key;
+    void tick().then(() => focusRow(key));
+    return true;
+  }
+
+  function rowKey(event: KeyboardEvent, key: string) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+    if (direction) {
+      event.preventDefault();
+      const index = model.locations.get(key);
+      if (index === undefined) return;
+      for (let i = index + direction; model.rows[i]; i += direction) {
+        const next = model.rows[i];
+        if (next.kind !== "entry") continue;
+        selection.selected = next.key;
+        void focusRow(next.key);
+        break;
+      }
+    } else if (event.key === "ArrowRight" || event.key === "ArrowLeft" || event.key === " ") {
+      event.preventDefault();
+      if (event.key === " " ? !event.repeat : (event.key === "ArrowRight") !== (selection.expanded === key)) toggle(key);
+    }
   }
 
   function fold(key: string) {
@@ -120,7 +175,9 @@
             {@const open = selection.expanded === item.key}
             {@const entry = item.row.entry}
             <div class="line" class:selected={item.key === selected}>
-              <button class="toggle" aria-expanded={open} aria-label="Details for {name(entry)}" onclick={() => toggle(item.key)}>
+              <button class="toggle" data-key={item.key} aria-expanded={open} aria-label="Details for {name(entry)}"
+                onfocus={() => selection.selected = item.key} onkeydown={e => rowKey(e, item.key)}
+                onclick={e => { e.currentTarget.focus({ preventScroll: true }); toggle(item.key); }}>
                 {@render chevron(open)}
                 {#each shown as column (column.key)}
                   <span class="cell">{@render cell(entry, column.key)}</span>
@@ -164,7 +221,9 @@
   .line:hover, .day:hover { background: var(--row-hover); }
   .line.selected { background: color-mix(in srgb, var(--accent) 15%, transparent); box-shadow: inset 0 0 0 1px var(--accent); }
   .toggle { width: calc(100% + 10px); margin-inline: -5px; border-radius: var(--radius-m); }
-  .toggle:focus-visible, .day:focus-visible { outline-offset: -3px; }
+  .day:focus-visible { outline-offset: -3px; }
+  .line:has(> .toggle:is(:focus-visible, :global(.key-focus))) { box-shadow: inset 0 0 0 2px var(--focus-color); }
+  .toggle:is(:focus-visible, :global(.key-focus)) { outline: none; }
   .cell { display: flex; align-items: center; gap: var(--space-2); overflow: hidden; padding-inline: 5px; white-space: nowrap; }
   .actions { position: absolute; top: 0; bottom: 0; right: -5px; display: grid; place-items: center; }
   .empty { padding: var(--space-4); text-align: center; color: var(--text2); }

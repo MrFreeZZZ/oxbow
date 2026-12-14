@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { test } from "node:test";
+import { compile } from "svelte/compiler";
+import * as server from "svelte/internal/server";
+import { render } from "svelte/server";
+import { dateBounds, filterSteps, stepBranches, stepDates, type StepFilters } from "../src/lib/operationLogFilters.ts";
+import { stepTarget } from "../src/lib/operationLogView.ts";
+import type { OpEntry } from "../src/lib/types.ts";
+
+const sha = "a".repeat(40);
+const midnight = new Date(2026, 11, 14).getTime() / 1000;
+const query: StepFilters = { text: "", kind: "", branch: "", risky: false, failed: false };
+const all: OpEntry[] = ["reset", "commit", "drop", "rebase"].map((kind, i) => ({
+  id: sha + ":" + i, time: midnight + 3 - i, expires: midnight + 2592000,
+  title: ["Reset", "Discard changes later", "Drop", "Rebase onto main"][i],
+  kind, failed: i === 1 || i === 2, detail: i === 3 ? "Review patch" : "",
+  headBefore: { branch: "main", commit: sha },
+  headAfter: { branch: i === 3 ? "topic" : null, commit: "b".repeat(40) },
+  refs: i === 3 ? [
+    { name: "refs/heads/old", before: sha, after: null },
+    { name: "refs/tags/v1", before: null, after: "c".repeat(40) },
+  ] : [],
+  stash: null, rewrites: null, before: { worktree: sha, index: sha }, after: { worktree: sha, index: sha },
+}));
+
+test("View Options stays out of the tab order until settings can be edited", () => {
+  const screen = fs.readFileSync(new URL("../src/lib/OperationLogScreen.svelte", import.meta.url), "utf8");
+  const button = screen.match(/<button [^>]*aria-label="View Options"[\s\S]*?<\/button>/)?.[0];
+  assert.ok(button);
+  const source = `<script lang="ts">
+    let { writable } = $props();
+    let options = $state(false), optionsButton = $state(), dialog = $state();
+  </script>${button}`;
+  const module = compile(source, { generate: "server" }).js.code
+    .replace(/^import .*;\n/gm, "").replace("export default function", "return function");
+  const Component = Function("$", module)(server);
+  const disabled = /<button[^>]*\bdisabled(?:[=\s>])/;
+  assert.match(render(Component, { props: { writable: false } }).body, disabled);
+  assert.doesNotMatch(render(Component, { props: { writable: true } }).body, disabled);
+});
+
+test("filters never promote the first match to Undo", () => {
+  const visible = filterSteps(all, { ...query, kind: "rebase", branch: "main", text: "  PATCH " });
+  assert.deepEqual(visible, [all[3]]);
+  assert.equal(stepTarget(all, visible[0].id)?.later, 3);
+  assert.equal(stepTarget(all, visible[0].id)?.after, true);
+  assert.deepEqual(filterSteps(all, { ...query, kind: "reset", text: "patch" }), []);
+});
+
+test("search includes both heads and moved refs but only local branches appear in the branch picker", () => {
+  assert.deepEqual(stepBranches(all[3]), ["main", "topic", "old"]);
+  for (const branch of ["main", "topic", "old"])
+    assert.deepEqual(filterSteps([all[3]], { ...query, branch }), [all[3]]);
+  for (const branch of ["Old", "v1", "top"])
+    assert.deepEqual(filterSteps(all, { ...query, branch }), []);
+  for (const text of ["rebase", "PATCH", "topic", "main", "AAAAAAA", "bbbbbbb", "tags/v1", "ccccccc"])
+    assert.deepEqual(filterSteps([all[3]], { ...query, text }), [all[3]]);
+});
+
+test("the short HEAD name can itself begin with refs/heads/", () => {
+  const stages = ["topic", "refs/heads/topic"].map((branch, i) => {
+    const head = { branch, commit: sha };
+    return { ...all[i], kind: "stage", title: "Stage file", headBefore: head, headAfter: head };
+  });
+  assert.deepEqual(filterSteps(stages, { ...query, branch: "topic" }), [stages[0]]);
+  assert.deepEqual(filterSteps(stages, { ...query, branch: "refs/heads/topic" }), [stages[1]]);
+  assert.deepEqual(filterSteps(stages, { ...query, text: "topic" }), stages);
+  assert.deepEqual(filterSteps(stages, { ...query, text: "refs/heads/topic" }), [stages[1]]);
+  const created = { ...all[0], refs: [{ name: "refs/heads/refs/heads/topic", before: null, after: sha }] };
+  assert.deepEqual(stepBranches(created), ["main", "refs/heads/topic"]);
+});
+
+test("risk and failure are independent", () => {
+  assert.deepEqual(filterSteps(all, { ...query, risky: true }), [all[0], all[2]]);
+  assert.deepEqual(filterSteps(all, { ...query, failed: true }), [all[1], all[2]]);
+  assert.deepEqual(filterSteps(all, { ...query, risky: true, failed: true }), [all[2]]);
+  const discard = { ...all[0], kind: "discard" };
+  assert.deepEqual(filterSteps([discard], { ...query, risky: true }), [discard]);
+});
+
+test("date boundaries use local midnight", () => {
+  const today = new Date(2026, 11, 14, 17, 34);
+  const tomorrow = new Date(2026, 11, 15).getTime() / 1000;
+  const bounds = dateBounds(today, today);
+  assert.deepEqual(bounds, { from: midnight, until: tomorrow });
+  const samples = [midnight - 1, midnight, tomorrow - 1, tomorrow].map(time => ({ ...all[0], time }));
+  assert.deepEqual(filterSteps(samples, { ...query, ...bounds }), samples.slice(1, 3));
+  assert.deepEqual(stepDates("Today", today), bounds);
+  assert.deepEqual(stepDates("Yesterday", today), { from: +new Date(2026, 11, 13) / 1000, until: midnight });
+  assert.deepEqual(stepDates("Last 7 days", today), { from: +new Date(2026, 11, 8) / 1000, until: tomorrow });
+  assert.deepEqual(stepDates("Any date", today), {});
+  assert.deepEqual(stepDates({ first: "2026-12-14", last: "2026-12-14" }, today), bounds);
+  assert.equal(stepDates({ first: "2026-12-15", last: "2026-12-14" }, today), null);
+  assert.equal(stepDates({ first: "", last: "2026-12-14" }, today), null);
+});
+
+test("a local day can have 23 or 25 hours", () => {
+  const tz = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    for (const [day, hours] of [[new Date(2026, 2, 8), 23], [new Date(2026, 10, 1), 25]] as const) {
+      const { from, until } = dateBounds(day, day);
+      assert.equal(until - from, hours * 3600);
+    }
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
+});

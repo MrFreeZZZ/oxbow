@@ -3,7 +3,10 @@
   import { lane } from "./format";
   import { actionIcons } from "./icons";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
+  import { modal } from "./modal";
   import OperationLog from "./OperationLog.svelte";
+  import OperationLogFilters from "./OperationLogFilters.svelte";
+  import { filterSteps, riskyKinds, stepDates } from "./operationLogFilters";
   import OperationTable from "./OperationTable.svelte";
   import { dayGroup, nextOperationUpdate, snapshotLabel, stepTarget, type OperationColumn } from "./operationLogView";
   import { cannotRestore, clearRequest, entryIcon, isRedo, restoreRequest, undoRequest, unreadable } from "./oplog.svelte";
@@ -44,19 +47,31 @@
   }
 
   let table = $state<OperationTable<OpEntry>>();
+  let screen = $state<HTMLElement>();
+  let legacy = $state<HTMLDivElement>();
+  let jump = $state<HTMLButtonElement>();
   let options = $state(false);
+  $effect(() => {
+    if (!writable) options = false;
+  });
+
+  let toolsHeight = $state(0);
+  let foldHeight = $state(0);
   let optionsButton = $state<HTMLButtonElement>();
   let dialog = $state<HTMLDivElement>();
   let menu = $state.raw<{ anchor: HTMLElement; entry?: OpEntry }>();
   let now = $state(Math.floor(Date.now() / 1000));
   const today = $derived(new Date(now * 1000).setHours(0, 0, 0, 0) / 1000);
-  const rows = $derived(oplog.entries.map(entry => ({
+  const filters = $derived(steps.filters);
+  const filtered = $derived(!!(filters.text || filters.kind || filters.branch || filters.risky || filters.failed || steps.date !== "Any date"));
+  const bounds = $derived(stepDates(steps.date, new Date(today * 1000)));
+  const visible = $derived(filterSteps(oplog.entries, { ...filters, ...bounds }));
+  const rows = $derived(visible.map(entry => ({
     key: entry.id, entry, group: layout.days ? dayGroup(entry.time, today) : undefined,
   })));
   const groups = $derived([...new Set(rows.flatMap(row => row.group ? [row.group.key] : []))]);
   const allFolded = $derived(groups.length > 0 && groups.every(key => steps.collapsed.includes(key)));
-  const risky = new Set(["reset", "discard", "drop"]);
-  const branch = (entry: OpEntry) => entry.headAfter.branch?.replace(/^refs\/heads\//, "") ?? "Detached";
+  const branch = (entry: OpEntry) => entry.headAfter.branch ?? "Detached";
   const clock = $derived(new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: layout.seconds ? "2-digit" : undefined }));
   const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 
@@ -84,6 +99,33 @@
       void oplog.load();
     }
   });
+
+  export function escape(event: KeyboardEvent, search?: HTMLInputElement) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return false;
+    if (target !== search && (!screen?.contains(target) || target.closest("input, textarea, select, [contenteditable], [role=tree], [role=dialog]"))) return false;
+    if (!window.getSelection()?.isCollapsed) return false;
+    if (table?.closeDetails()) return true;
+    if (!filters.text) return false;
+    steps.filters = { ...filters, text: "" };
+    return true;
+  }
+
+  export function focusReflog() {
+    const field = legacy?.querySelector<HTMLInputElement>('input[type="search"]');
+    field?.focus();
+    field?.select();
+  }
+
+  export function focusRow() {
+    table?.focusRow();
+  }
+
+  async function clearAndJump() {
+    view.clearStepFilters();
+    await tick();
+    table?.latest();
+  }
 
   function closeOptions() {
     options = false;
@@ -141,21 +183,21 @@
   }
 </script>
 
-<section class="screen" aria-label="Operation Log">
+<section bind:this={screen} class="screen" aria-label="Operation Log">
   {#if view.tab !== "steps"}
-    <div class="legacy"><OperationLog {...props} screen={view} /></div>
+    <div class="legacy" bind:this={legacy}><OperationLog {...props} screen={view} /></div>
   {:else}
-    <div class="tools">
+    <div class="tools" bind:offsetHeight={toolsHeight}>
       <div class="segmented" role="tablist" aria-label="Source">
         <button role="tab" aria-selected="true">Oxbow</button>
         <button role="tab" aria-selected="false" onclick={() => changeSource("reflog")}>Git Reflog</button>
         <button role="tab" aria-selected="false" onclick={() => changeSource("deep")}>Deep Recovery</button>
       </div>
-      <span class="grow"></span>
+      <OperationLogFilters />
       <button class="toolbar-control toolbar-picker" aria-label="View Options" title="View Options" aria-haspopup="dialog"
-        bind:this={optionsButton} aria-expanded={options} onclick={() => {
+        bind:this={optionsButton} disabled={!writable} aria-expanded={options} onclick={() => {
           options = !options;
-          if (options) void tick().then(() => dialog?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
+          if (options) void tick().then(() => (dialog?.querySelector<HTMLButtonElement>('[aria-checked="true"]:enabled') ?? dialog)?.focus());
         }}>
         <svg class="icon" viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" /></svg>
       </button>
@@ -163,7 +205,19 @@
         {@render dots()}
       </button>
     </div>
-    <div class="fold">
+    <div class="fold" bind:offsetHeight={foldHeight}>
+      <button role="switch" aria-checked={filters.risky} onclick={() => steps.filters = { ...filters, risky: !filters.risky }}>
+        <svg class="icon warn" viewBox="0 0 16 16"><path d={actionIcons.warn} /></svg>
+        Only risky <span class="switch" class:on={filters.risky}></span>
+      </button>
+      <button role="switch" aria-checked={filters.failed} onclick={() => steps.filters = { ...filters, failed: !filters.failed }}>
+        <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M6 6l4 4M6 10l4-4" /></svg>
+        Failed <span class="switch" class:on={filters.failed}></span>
+      </button>
+      {#if filtered}
+        <button class="link" onclick={() => { view.clearStepFilters(); void tick().then(focusRow); }}>Clear Filters</button>
+      {/if}
+      <span class="grow"></span>
       <button disabled={!groups.length && !steps.expanded} onclick={() => {
         steps.expanded = null;
         steps.collapsed = allFolded ? [] : groups;
@@ -174,7 +228,8 @@
     </div>
     {#if options}
       <div class="catcher" role="presentation" onclick={closeOptions}></div>
-      <div class="options" role="dialog" aria-label="View Options" bind:this={dialog} use:popoverEscape={closeOptions}>
+      <div class="options" role="dialog" aria-modal="true" aria-label="View Options" tabindex="-1" bind:this={dialog} use:modal use:popoverEscape={closeOptions}
+        style:--below-tools={toolsHeight + foldHeight + "px"}>
         <strong>Row density</strong>
         <div class="segmented" role="radiogroup" aria-label="Row density">
           {#each [true, false] as compact}
@@ -212,12 +267,13 @@
     {/if}
 
     <OperationTable bind:this={table} {rows} {columns} compact={layout.compact} state={steps} label="Operations"
-      name={entry => entry.title} empty={oplog.entriesError ? "" : oplog.loading ? "Reading Operation Log…" : "No recorded steps yet. Git Reflog shows commit and branch moves from other apps."}>
+      name={entry => entry.title} empty={oplog.loading ? "Reading Operation Log…"
+        : oplog.entries.length ? "No matching operations." : oplog.entriesError ? "" : "No recorded steps yet. Git Reflog shows commit and branch moves from other apps."}>
       {#snippet cell(entry, column)}
         {#if column === "time"}
           <span class="mono" title={date(entry.time)}>{clock.format(entry.time * 1000)}</span>
         {:else if column === "operation"}
-          <svg class="icon" class:warn={risky.has(entry.kind)} viewBox="0 0 16 16"><path d={entryIcon(entry)} /></svg>
+          <svg class="icon" class:warn={riskyKinds.has(entry.kind)} viewBox="0 0 16 16"><path d={entryIcon(entry)} /></svg>
           {#if entry.failed}<span class="warn" title="Stopped half way">Failed</span>{/if}
           <span class="truncate" title={entry.title + (entry.detail ? " · " + entry.detail : "")}>
             {entry.title}{#if entry.detail}<span class="detail"> · {entry.detail}</span>{/if}
@@ -262,9 +318,13 @@
     </OperationTable>
 
     <footer>
-      <span>{rows.length.toLocaleString("en-US")} {rows.length === 1 ? "operation" : "operations"}</span>
+      <span role="status">{rows.length.toLocaleString("en-US")}{#if filtered} of {oplog.entries.length.toLocaleString("en-US")}{/if}
+        {oplog.entries.length === 1 ? "operation" : "operations"}</span>
       <span class="grow"></span>
-      <button class="link" disabled={!rows.length} onclick={() => table?.latest()}>
+      <button class="link" disabled={!oplog.entries.length} onclick={e => {
+        if (visible[0] !== oplog.entries[0]) jump = e.currentTarget;
+        else table?.latest();
+      }}>
         <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.up} /></svg> Jump to Latest
       </button>
       <button class="retention" title="Open Undo history in Settings. Untracked files over 50 MB and files git ignores are not in snapshots."
@@ -274,9 +334,19 @@
         <svg class="icon" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
       </button>
     </footer>
+    {#if jump}
+      <Menu anchor={jump} label="Jump to Latest" entries={[
+        { kind: "note", label: "Filters hide the latest operation." },
+        { kind: "item", label: "Clear Filters and Jump to Latest", run: clearAndJump },
+      ]} onClose={() => { jump?.focus(); jump = undefined; }} />
+    {/if}
     {#if menu && (!menu.entry || oplog.entries.includes(menu.entry))}
       <Menu anchor={menu.anchor} label={menu.entry ? "Operation Actions" : "More Actions"} entries={menuItems(menu.entry)}
-        onClose={() => menu = undefined} />
+        onClose={() => {
+          if (menu?.anchor.isConnected) menu.anchor.focus();
+          else if (menu?.entry) table?.focusRow(menu.entry.id);
+          menu = undefined;
+        }} />
     {/if}
   {/if}
 </section>
@@ -302,17 +372,20 @@
     display: flex; align-items: center; gap: var(--space-2);
   }
   .tools, footer { padding-inline: var(--space-4); flex: none; }
-  .tools { min-height: 46px; flex-wrap: wrap; }
+  .tools { position: relative; min-height: 46px; flex-wrap: wrap; padding-block: var(--space-2); }
+  .tools .segmented { margin-right: auto; }
   .grow { flex: 1; }
   .segmented button { flex: 1 0 auto; text-align: center; white-space: nowrap; padding-inline: var(--space-2); height: 24px; }
   .tools .segmented button { min-width: 100px; }
   .toolbar-control[aria-expanded=true] { background: var(--side-sel); color: var(--text); }
-  .fold { display: flex; justify-content: flex-end; align-items: center; margin-inline: var(--space-4); min-height: 32px; border-top: 1px solid var(--sep); }
+  .fold { display: flex; align-items: center; gap: var(--space-4); margin-inline: var(--space-4); min-height: 38px; border-top: 1px solid var(--sep); }
   .fold button { font-size: var(--text-small); }
-  .fold .icon { width: 13px; }
+  .fold [role=switch] + button { border-left: 1px solid var(--sep); padding-left: var(--space-4); }
+  .fold button:not([role=switch]) .icon { width: 13px; }
   .catcher { position: fixed; inset: 0; z-index: 30; }
   .options {
-    position: absolute; z-index: 31; top: 68px; right: var(--space-2); width: 230px; max-height: calc(100% - 76px);
+    position: absolute; z-index: 31; top: var(--below-tools); right: var(--space-2); width: 230px;
+    max-height: calc(100% - var(--below-tools) - var(--space-2));
     display: flex; flex-direction: column; overflow: auto; padding: var(--space-3) 14px;
     background: var(--menu-bg); color: var(--menu-fg); border: 0.5px solid var(--menu-border);
     -webkit-backdrop-filter: var(--menu-backdrop); backdrop-filter: var(--menu-backdrop);
