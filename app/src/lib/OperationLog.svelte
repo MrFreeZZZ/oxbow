@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { save } from "@tauri-apps/plugin-dialog";
   import { bytes } from "./unusual";
   import { untrack } from "svelte";
@@ -357,8 +358,8 @@
     aria-label={latest && !cannotRestore(latest, false) ? `Undo ${latest.title}, open operation log` : "Open operation log"}
     title={latest && !cannotRestore(latest, false) ? withKeys(isRedo(latest) ? "Redo, from the Operation Log" : `Undo “${latest.title}”`, combo("undo")) : "Operation Log"}
   >
-    <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H7" /></svg>
-    <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+    <LucideIcon name="undo-2" />
+    <LucideIcon name="chevron-down" size={12} color="var(--text2)" />
   </button>
   {#if oplog.open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -373,11 +374,6 @@
   .anchor {
     position: relative;
     display: flex;
-  }
-  .chevron {
-    width: 12px;
-    height: 12px;
-    color: var(--text2);
   }
   .catcher {
     position: fixed;

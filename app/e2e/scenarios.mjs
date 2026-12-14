@@ -1038,7 +1038,16 @@ export const SCENARIOS = [
           const box = element.getBoundingClientRect();
           return box.left + box.width / 2;
         };
-        const sample = () => {
+        const sample = async () => {
+          // ResizeObserver can rebalance the toolbar over several frames after a checkout.
+          const positions = () => [editor, search, fetch].map(midpoint).join(",");
+          const deadline = performance.now() + 3000;
+          let previous;
+          do {
+            if (performance.now() > deadline) throw new Error("Toolbar positions did not settle");
+            previous = positions();
+            await page.paint();
+          } while (positions() !== previous);
           const field = search.getBoundingClientRect();
           const height = toolbar.closest(".window.mac:not(.with-repo-tabs)") ? 40 : 44;
           if (toolbar.offsetHeight !== height || field.height !== 30)
@@ -1056,7 +1065,7 @@ export const SCENARIOS = [
           await page.until(() => [toolbar, toolbar.parentElement].every((el) =>
             !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")),
           "the toolbar transition to finish");
-          const before = sample();
+          const before = await sample();
           picker.click();
           const branch = await page.until(() => page.all('[aria-label="Check out branch"] [role="menuitemradio"]', name)[0], name);
           if (branch.closest("[role=menu]").getBoundingClientRect().top < search.getBoundingClientRect().bottom)
@@ -1064,7 +1073,7 @@ export const SCENARIOS = [
           branch.click();
           await page.until(() => picker.textContent.trim() === name, `${name} checked out`);
           await page.paint();
-          const after = sample();
+          const after = await sample();
           if (Math.abs(after.search - before.search) > 1)
             throw new Error(`At ${width}px, the branch name shifted Search History from ${before.search} to ${after.search}`);
           for (const { search, target } of [before, after]) {
@@ -1086,7 +1095,7 @@ export const SCENARIOS = [
               field.dispatchEvent(new Event("input", { bubbles: true }));
               await page.until(() => !!toolbar.querySelector(".trail > .status") === !query, "the toolbar status to match the search");
               await page.paint();
-              const { search, target } = sample();
+              const { search, target } = await sample();
               if (width === 1440 && Math.abs(search - target) > 1)
                 throw new Error(`Changing tabs or search centered Search History at ${search} instead of ${target}`);
             }
@@ -1099,11 +1108,11 @@ export const SCENARIOS = [
                 !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")),
               "the toolbar transition to finish");
               await page.paint();
-              const before = sample();
+              const before = await sample();
               lead.append(repoPicker);
               try {
                 await page.paint();
-                const { search, target } = sample();
+                const { search, target } = await sample();
                 if (Math.abs(before.target - target) < 10)
                   throw new Error("Moving the repository picker did not shift the editor anchor");
                 if (Math.abs(search - target) > 1)
@@ -1127,14 +1136,26 @@ export const SCENARIOS = [
               const counts = [...document.querySelectorAll('.local-branch[data-ref="diverged"] .branch-counts > span')];
               if (counts.map((count) => count.textContent).join(" ") !== "1↑ 2↓")
                 throw new Error("The sidebar must show the counts before their tracking arrows");
+              if (toolbar.querySelector(".sync .count"))
+                throw new Error("The compact toolbar must hide sync counts");
             }
             const { left, right, top, height } = more.getBoundingClientRect();
             if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
               throw new Error(`More is clipped in the ${innerWidth}px toolbar on ${name} (right edge ${right})`);
-            sample();
+            await sample();
             more.click();
             await page.until(() => page.all('[role="menuitem"]', "Settings…").length, "Settings in More");
             more.click();
+          }
+          await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
+            label: "main", value: { Logical: { width: 1440, height: 860 } },
+          });
+          await page.until(() => toolbar.querySelectorAll(".sync .count").length === 2, "both sync counts on the wide toolbar");
+          for (const [action, expected] of [["Pull", "2"], ["Push", "1"]]) {
+            const button = toolbar.querySelector(`.sync button[aria-label^="${action}"]`);
+            const count = button.querySelector(".count");
+            if (count.textContent !== expected || count.getBoundingClientRect().right > button.querySelector("svg").getBoundingClientRect().left)
+              throw new Error(`${action} must show ${expected} before its arrow`);
           }
         }
       }, { long, tabs, unpublished });

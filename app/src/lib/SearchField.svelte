@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { shortcut, withKeys } from "./keys";
   import { combo } from "./shortcuts";
@@ -132,11 +133,11 @@
 
 <div class="field" bind:this={field} class:has-query={search.input.length > 0} class:search-menu-open={menu}>
   <div class="control search-control" class:search-menu-open={menu}>
-    <svg class="icon glass" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+    <LucideIcon name="search" size={13} />
     <!-- Keep the field focused: macOS WebKit does not focus a button on a mouse click. -->
     <button class="token" onmousedown={(event) => { if (event.button === 0) event.preventDefault(); }} onclick={openMenu} aria-haspopup="menu" aria-expanded={menu} aria-label="Search in {label}">
       {label}
-      <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+      <LucideIcon name="chevron-down" size={11} color="var(--text2)" />
     </button>
     <input
       bind:this={input}
@@ -161,12 +162,12 @@
         {/if}
       </span>
       <button class="arrow" onclick={() => step(-1)} disabled={!matches.length} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 9.5 8 6l3.5 3.5" /></svg>
+        <LucideIcon name="chevron-up" size={16} />
       </button>
       <button class="arrow" onclick={() => step(1)} disabled={!matches.length} aria-label="Next match" title={withKeys("Next Match", "Enter")}>
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+        <LucideIcon name="chevron-down" size={16} />
       </button>
-      <button class="clear" onclick={() => search.clear()} aria-label="Clear search">×</button>
+      <button class="clear" onclick={() => search.clear()} aria-label="Clear search"><LucideIcon name="x" size={14} /></button>
     {/if}
   </div>
 
@@ -241,10 +242,6 @@
     z-index: 20;
     width: 100%;
   }
-  .glass {
-    flex-shrink: 0;
-    color: var(--text2);
-  }
   .token {
     display: none;
     align-items: center;
@@ -262,11 +259,6 @@
   .field.has-query .token,
   .field.search-menu-open .token {
     display: flex;
-  }
-  .chevron {
-    width: 11px;
-    height: 11px;
-    color: var(--text2);
   }
   .place {
     font-size: var(--text-caption);

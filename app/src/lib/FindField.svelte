@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { withKeys } from "./keys";
   import { combo } from "./shortcuts";
@@ -41,7 +42,7 @@
 </script>
 
 <div class="field search-control" class:active>
-  <svg class="icon glass" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+  <LucideIcon name="search" size={13} />
   <input
     bind:this={input}
     value={model.find.text}
@@ -66,12 +67,12 @@
       {model.found.count && model.found.at < 0 ? `– of ${model.found.count}` : model.found.count ? `${model.found.at + 1} of ${model.found.count}` : "None"}
     </span>
     <button class="arrow" onclick={() => model.findStep(-1)} disabled={!model.found.count} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
-      <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 9.5 8 6l3.5 3.5" /></svg>
+      <LucideIcon name="chevron-up" size={16} />
     </button>
     <button class="arrow" onclick={() => model.findStep(1)} disabled={!model.found.count} aria-label="Next match" title={withKeys("Next Match", "Enter")}>
-      <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+      <LucideIcon name="chevron-down" size={16} />
     </button>
-    <button class="clear" onclick={clear} aria-label="Clear">×</button>
+    <button class="clear" onclick={clear} aria-label="Clear"><LucideIcon name="x" size={14} /></button>
   {/if}
 </div>
 
@@ -86,10 +87,6 @@
   }
   .field.active {
     width: 300px;
-  }
-  .glass {
-    flex-shrink: 0;
-    color: var(--text2);
   }
   .case {
     height: 22px;

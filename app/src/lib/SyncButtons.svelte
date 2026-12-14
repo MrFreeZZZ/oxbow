@@ -2,6 +2,7 @@
   // Fetch, Pull and Push sit together in the toolbar: Fetch shows Activity's progress, and a
   // grey Pull or Push still answers a click, with why it can't run, under it.
 
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { type ActivityItem } from "./activity.svelte";
   import ActivityPopover from "./ActivityPopover.svelte";
@@ -80,7 +81,7 @@
           <circle cx="8" cy="8" r="5.5" class="ring-fill" pathLength="100" stroke-dasharray="{percent} {100 - percent}" />
         </svg>
       {:else}
-        <svg class="icon" viewBox="0 0 16 16"><path d="M13 8a5 5 0 0 1-8.6 3.5M3 8a5 5 0 0 1 8.6-3.5" /><path d="M11.8 1.8v2.9H8.9M4.2 14.2v-2.9h2.9" /></svg>
+        <LucideIcon name="refresh-cw" />
         {#if activity.problem}<span class="dot"></span>{/if}
       {/if}
     </button>
@@ -95,9 +96,9 @@
       aria-label={t?.behind && !t.rewritten ? `Pull ${t.behind} commits` : "Pull"}
       title={why === "pull" ? undefined : pullBlock ? `${pullBlock.title} · click for more` : `Pull from ${t?.remote}/${t?.branch}`}
     >
-      <svg class="icon" viewBox="0 0 16 16"><path d="M8 2v9M4.5 7.5 8 11l3.5-3.5M3 14h10" /></svg>
       <!-- Old versions of commits rewritten here are nothing to pull. -->
       {#if !compact && t?.behind && !t.rewritten}<span class="count" style:color={lane(color)}>{t.behind}</span>{/if}
+      <LucideIcon name="arrow-down" />
     </button>
     <button
       class="toolbar-control"
@@ -109,8 +110,9 @@
       aria-label={t ? (t.ahead ? `Push ${t.ahead} commits` : "Push") : "Publish branch"}
       title={why === "push" ? undefined : pushBlock ? `${pushBlock.title} · click for more` : t?.rewritten ? `Force push to ${t.remote}/${t.branch}: it has the old versions of commits you rewrote` : t && !t.gone ? `Push to ${t.remote}/${t.branch}` : `Publish ${history.head.branch} to ${remote.remote}`}
     >
-      <svg class="icon" viewBox="0 0 16 16"><path d="M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10" /></svg>
-      {#if !compact && t?.ahead}<span class="count" style:color={lane(color)}>{t.ahead}</span>{:else if !compact && !t && history.head.branch && !remote.unread}<span class="count">Publish</span>{/if}
+      {#if !compact && t?.ahead}<span class="count" style:color={lane(color)}>{t.ahead}</span>{/if}
+      <LucideIcon name="arrow-up" />
+      {#if !compact && !t && history.head.branch && !remote.unread}<span class="count">Publish</span>{/if}
     </button>
   </div>
   <ActivityPopover fix={onFixFetch} retry={onRetryFetch} settings={() => ((activity.open = false), api.openSettings())} reload={onReload} />
@@ -124,6 +126,9 @@
   .group {
     display: flex;
     align-items: center;
+  }
+  .group button {
+    gap: 2px;
   }
   .group button:disabled,
   .group button.off {
@@ -141,6 +146,8 @@
     position: relative;
   }
   .ring {
+    width: 18px;
+    height: 18px;
     contain: layout paint;
     transform: rotate(-90deg);
   }

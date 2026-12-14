@@ -3,6 +3,7 @@
   import { settings, type RepoNotice } from "./lib/api";
   import { WORKTREE_ID, type Gone, type History, type HistoryRow, type ReadPart, type RecentRepo, type ReflogEntry, type RepoSummary } from "./lib/types";
   import { RepoSession } from "./lib/repoSession.svelte";
+  import LucideIcon from "./lib/LucideIcon.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
@@ -415,7 +416,6 @@
   const SETTINGS_ICON =
     "M12.78 6.52L14.44 6.56L14.44 9.44L12.78 9.48L12.42 10.33L13.57 11.54L11.54 13.57L10.33 12.42L9.48 12.78L9.44 14.44L6.56 14.44L6.52 12.78L5.67 12.42L4.46 13.57L2.43 11.54L3.58 10.33L3.22 9.48L1.56 9.44L1.56 6.56L3.22 6.52L3.58 5.67L2.43 4.46L4.46 2.43L5.67 3.58L6.52 3.22L6.56 1.56L9.44 1.56L9.48 3.22L10.33 3.58L11.54 2.43L13.57 4.46L12.42 5.67zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4";
   const CONSOLE_ICON = "M1.8 4a1.5 1.5 0 0 1 1.5-1.5h9.4A1.5 1.5 0 0 1 14.2 4v8a1.5 1.5 0 0 1-1.5 1.5H3.3A1.5 1.5 0 0 1 1.8 12zM4.8 6.2 6.8 8l-2 1.8M8.3 10H11";
-  const COMMANDS_ICON = "M2 5l3 3-3 3M8 4h6M8 8h6M8 12h6";
   const NEW_BRANCH_ICON = "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 2.5v6M8.5 5.5h6";
   const updateInMore = $derived(narrow && !tabStrip ? updates.actionLabel : null);
   const openUpdates = () => api.openSettings("updates").catch((error) => confirm.fail(error));
@@ -2521,17 +2521,17 @@
   <div class="window" bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
     style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} title={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
-      <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></svg>
+      <LucideIcon name="panel-left" />
     </button>
     {#if !showConflicts}
       <!-- Back and Forward, as in Safari and Finder: a right-click lists the places that way. They
          stay beside the sidebar button, out or not. -->
       <div class="joined steps" role="group" aria-label="Back and Forward">
         <button class="toolbar-control" onclick={goBack} oncontextmenu={(event) => showPlaces(event, false)} disabled={!stepBack} aria-label={stepBack ? `Back to ${stepBack}` : "Back"} title={withKeys(stepBack ? `Back to ${stepBack}` : "Back", combo("back"))}>
-          <svg class="icon" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+          <LucideIcon name="chevron-left" />
         </button>
         <button class="toolbar-control" onclick={goForward} oncontextmenu={(event) => showPlaces(event, true)} disabled={!stepForward} aria-label={stepForward ? `Forward to ${stepForward}` : "Forward"} title={withKeys(stepForward ? `Forward to ${stepForward}` : "Forward", combo("forward"))}>
-          <svg class="icon" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+          <LucideIcon name="chevron-right" />
         </button>
       </div>
     {/if}
@@ -2594,7 +2594,7 @@
         <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
           {#if logToolbar}
             <div class="log-title" data-tauri-drag-region>
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.history} /></svg>
+              <LucideIcon name="scroll-text" />
               <span>Operation Log</span>
             </div>
           {:else if view !== "history" || showConflicts}
@@ -2602,9 +2602,9 @@
           {/if}
           {#if !tabStrip}
             <button class="toolbar-control toolbar-picker repo-picker" onclick={(event) => sidebar?.repoMenu(event)} oncontextmenu={(event) => { event.preventDefault(); void sidebar?.repoMenu(event); }} aria-label={`Repository ${repo.name}`} aria-haspopup="menu" title={`${repo.path}\n${branchCount} ${branchCount === 1 ? "branch" : "branches"}`}>
-              <svg class="icon" viewBox="0 0 16 16" style:color={history.trunk ? lane(0) : undefined}><path d={menuIcons.folder} /></svg>
+              <LucideIcon name="folder" color={history.trunk ? lane(0) : undefined} />
               <span>{repo.name}</span>
-              <svg class="icon small" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+              <LucideIcon name="chevron-down" size={12} />
             </button>
           {/if}
           {#if repo.restricted.length}
@@ -2621,14 +2621,14 @@
                   title={folderEditorName ? `Open in ${folderEditorName}`
                     : editorButtonOff ? "No installed editor can open repository folders"
                     : "Open Repository in Editor"}>
-                  <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 4.5 1 8l3.5 3.5m7-7L15 8l-3.5 3.5M9.7 3l-3.4 10" /></svg>
+                  <LucideIcon name="code-xml" />
                 </button>
               {/if}
               {#if showBranchPicker}
                 <BranchPicker bind:this={branchPicker} {history} {colorOf} onPick={(name) => branchCtx && run(switchRequest(branchCtx, name))} />
                 {#if !narrow}
                   <button class="toolbar-control" onclick={newBranch} aria-label="New branch" title={history.head.branch ? "New Branch…" : "Create a branch at HEAD…"}>
-                    <svg class="icon" viewBox="0 0 16 16"><path d={NEW_BRANCH_ICON} /></svg>
+                    <LucideIcon name="git-branch-plus" />
                   </button>
                 {/if}
               {/if}
@@ -2642,7 +2642,7 @@
           {/if}
           {#if showConflicts}
             <button class="toolbar-control" onclick={() => (resolving = false)} title={view === "stashes" ? "Back to Stashes" : "Back to the commit graph"}>
-              <svg class="icon" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>{view === "stashes" ? "Stashes" : "History"}
+              <LucideIcon name="chevron-left" />{view === "stashes" ? "Stashes" : "History"}
             </button>
           {/if}
         </div>
@@ -2654,7 +2654,7 @@
             {@const placeholder = deep ? (oplog.screen.deep.category === "files" ? "Search by object ID" : "Search SHA or description")
               : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"}
             <div class="search-control log-search">
-              <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+              <LucideIcon name="search" size={13} />
               <input bind:this={operationSearch} value={filters.text} aria-label={deep ? placeholder : reflog ? "Search reflog" : "Search operations"} title={withKeys("Find in Operation Log", combo("find"))}
                 {placeholder} spellcheck="false" autocomplete="off"
                 oninput={e => searchLog(e.currentTarget.value, true)}
@@ -2668,7 +2668,7 @@
                 <button class="clear" aria-label="Clear search" onclick={() => {
                   searchLog("");
                   operationSearch?.focus();
-                }}>×</button>
+                }}><LucideIcon name="x" size={14} /></button>
               {/if}
             </div>
           {:else if view === "file" && !showConflicts}
@@ -2717,16 +2717,16 @@
             />
           {:else if logToolbar}
             <button class="toolbar-control" aria-label="Reload" title={withKeys("Reload", combo("reload"))} onclick={() => reload()}>
-              <svg class="icon" viewBox="0 0 16 16"><path d="M13 8a5 5 0 0 1-8.6 3.5M3 8a5 5 0 0 1 8.6-3.5M11.8 1.8v2.9H8.9M4.2 14.2v-2.9h2.9" /></svg>
+              <LucideIcon name="refresh-cw" />
             </button>
           {:else if history.head.branch && history.head.commit && !compactHistoryToolbar}
             <button class="toolbar-control" onclick={publishToGitHub} title="Make a repository on GitHub and push {history.head.branch} there">
-              <svg class="icon" viewBox="0 0 16 16"><path d="M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10" /></svg>
+              <LucideIcon name="upload" />
               Publish to GitHub
             </button>
             {#if labSignedIn}
               <button class="toolbar-control" onclick={publishToGitLab} title="Make a project on GitLab and push {history.head.branch} there">
-                <svg class="icon" viewBox="0 0 16 16"><path d="M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10" /></svg>
+                <LucideIcon name="upload" />
                 Publish to GitLab
               </button>
             {/if}
@@ -2738,7 +2738,7 @@
               onclick={() => void (lab ? api.openGitLab(shownPull!.htmlUrl) : api.openGitHub(shownPull!.htmlUrl)).catch(() => {})}
               title={lab ? "Open the merge request on GitLab" : "Open the pull request on GitHub"}
             >
-              <svg class="icon" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 8 8M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>
+              <LucideIcon name="external-link" />
               Open on {lab ? "GitLab" : "GitHub"}
             </button>
           {/if}
@@ -2757,7 +2757,7 @@
               onSeries={seriesOfStep}
             />
             <button class="toolbar-control" onclick={() => openFixes()} aria-label="Fix a mistake" title={withKeys("Fix a Mistake…", combo("fixMistake"))}>
-              <svg class="icon" viewBox="0 0 16 16"><path d="M8 1.8a6.2 6.2 0 1 0 0 12.4a6.2 6.2 0 1 0 0-12.4M8 5.4a2.6 2.6 0 1 0 0 5.2a2.6 2.6 0 1 0 0-5.2M3.6 3.6l2.6 2.6M12.4 3.6 9.8 6.2M3.6 12.4l2.6-2.6M12.4 12.4 9.8 9.8" /></svg>
+              <LucideIcon name="life-buoy" />
             </button>
           </div>
           <span class="divider"></span>
@@ -2775,20 +2775,20 @@
               title={updateInMore ? updates.notice.title
                 : (view !== "file" && view !== "browse") || showConflicts ? "New Branch, Console, Settings" : "Console, Settings"}
             >
-              <svg class="icon" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".6" /><circle cx="8" cy="8" r=".6" /><circle cx="12.5" cy="8" r=".6" /></svg>
+              <LucideIcon name="ellipsis" />
             </button>
           {:else}
             <div class="joined" role="group" aria-label="Console and commands">
               <button class="toolbar-control" onclick={() => api.openConsole()} aria-label="Console" title={withKeys("Console", combo("console"))}>
-                <svg class="icon" viewBox="0 0 16 16"><path d={CONSOLE_ICON} /></svg>
+                <LucideIcon name="square-terminal" />
               </button>
               <button class="toolbar-control" onclick={() => { nav.quickOpen = false; picker = { kind: "commands", initial: "Custom:" }; }} aria-label="Run Command" title="Run or manage custom commands">
-                <svg class="icon" viewBox="0 0 16 16"><path d={COMMANDS_ICON} /></svg>
+                <LucideIcon name="terminal" />
               </button>
             </div>
             <span class="divider"></span>
             <button class="toolbar-control" onclick={() => api.openSettings()} aria-label="Settings" title={withKeys("Settings", combo("settings"))}>
-              <svg class="icon" viewBox="0 0 16 16"><path d={SETTINGS_ICON} /></svg>
+              <LucideIcon name="settings" />
             </button>
           {/if}
           {#if !tabStrip && !narrow && updates.actionLabel}{@render updateButton()}{/if}
@@ -3469,7 +3469,10 @@
     min-width: 0;
   }
   .log-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .log-title .icon { flex: none; }
+  header :global(.search-control > .clear) {
+    display: grid;
+    place-items: center;
+  }
   .log-search {
     --search-focus-shadow: inset 0 0 0 0.5px var(--glass-border), var(--glass-shadow);
     width: 100%;
@@ -3481,7 +3484,7 @@
   .window.narrow .repo-picker,
   header.has-update .repo-picker {
     display: inline-grid;
-    grid-template-columns: 16px minmax(0, 1fr) 12px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     flex-shrink: 1;
     min-width: min-content;
   }
@@ -3495,13 +3498,6 @@
   }
   header.has-update .joined.branch {
     min-width: 44px;
-  }
-  .repo-picker .icon {
-    flex-shrink: 0;
-  }
-  .repo-picker .small {
-    width: 12px;
-    height: 12px;
   }
   .lead {
     min-width: 0;
@@ -3562,7 +3558,11 @@
     margin-inline: var(--space-1);
   }
   .window header.tight.history-search .repo-picker {
-    min-width: 56px;
+    min-width: 58px;
+  }
+  /* Keep the usual 32px button width with 18px icons when space is tight. */
+  header.tight .trail :global(.toolbar-control) {
+    padding-inline: 7px;
   }
   .window header.tight.history-search .lead,
   .window header.tight.history-search .joined.branch {
@@ -3571,11 +3571,8 @@
   .window header.tight.history-search .branch :global(.picker) {
     /* Reserve the icon and chevron without letting the branch name set the minimum. */
     flex: 1 1 0;
-    min-width: 58px;
+    min-width: 60px;
     contain: inline-size;
-  }
-  .window header.tight.history-search .branch :global(.toolbar-picker .icon) {
-    flex-shrink: 0;
   }
   .joined.steps > button {
     min-width: 32px;

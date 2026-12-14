@@ -1,6 +1,7 @@
 <script lang="ts">
   // The toolbar's branch button: a list of local branches, and picking one checks it out.
 
+  import LucideIcon from "./LucideIcon.svelte";
   import type { History } from "./types";
   import { lane, NO_BRANCH_COLOR, shortId, tint } from "./format";
   import { onNoBranch } from "./branches";
@@ -89,11 +90,9 @@
 
 <div class="picker">
   <button class="toolbar-control toolbar-picker" class:off={!!busy} onclick={toggle} aria-haspopup="menu" aria-expanded={open} title={busy ?? (open ? undefined : "Check out a branch")}>
-    <svg class="icon" viewBox="0 0 16 16" style:color={head ? lane(colorOf(head)) : lane(NO_BRANCH_COLOR)}
-      ><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg
-    >
+    <LucideIcon name="git-branch" color={head ? lane(colorOf(head)) : lane(NO_BRANCH_COLOR)} />
     <span>{bisecting ?? head ?? (detachedAt ? `Detached at ${detachedAt}` : "No commits")}</span>
-    {#if !busy}<svg class="icon small" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>{/if}
+    {#if !busy}<LucideIcon name="chevron-down" size={14} color="var(--text2)" />{/if}
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -158,11 +157,6 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .small {
-    width: 14px;
-    height: 14px;
-    color: var(--text2);
   }
   .catcher {
     position: fixed;

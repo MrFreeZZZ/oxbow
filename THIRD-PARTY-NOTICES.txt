@@ -1,6 +1,6 @@
 # Third-party notices
 
-## Main window and Settings sidebar icons
+## Toolbar and sidebar icons
 
 Lucide 0.468.0, https://github.com/lucide-icons/lucide
 
