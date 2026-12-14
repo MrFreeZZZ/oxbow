@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   import { save } from "@tauri-apps/plugin-dialog";
   import { tick, type Snippet } from "svelte";
   import BrowseCode from "./BrowseCode.svelte";
@@ -28,8 +28,7 @@
   const result = $derived(oplog.recovery);
   const groups = { commits: "Commits", stashes: "Stashes", files: "Files" };
   const categories = Object.keys(groups) as (keyof typeof groups)[];
-  const fileIcon = "M3 1.5h6l4 4v9H3zM9 1.5v4h4";
-  const icons = { commits: menuPaths.branch, stashes: menuPaths.stash, files: fileIcon };
+  const icons = { commits: "git-commit-horizontal", stashes: "archive", files: "file" } as const;
   const sizes = { all: "All sizes", small: "Under 1 MiB", medium: "1–8 MiB", large: "Over 8 MiB" };
   const category = $derived(deep.category);
   const files = $derived(category === "files");
@@ -142,7 +141,7 @@
     {#each categories as group}
       <button role="tab" aria-selected={category === group}
         onclick={() => { if (group !== category) view.filterDeep({ text: "" }, group); }}>
-        {@render icon(icons[group])}
+        <LucideIcon name={icons[group]} size={16} />
         {groups[group]}
         {#if result}<span class="badge">{result[group].length.toLocaleString("en-US")}</span>{/if}
       </button>
@@ -152,7 +151,7 @@
     {#if files}
       <button class="toolbar-control toolbar-picker" aria-label="Size: {sizes[deep.filters.size]}" aria-haspopup="menu"
         aria-expanded={menu?.label === "Size"} onclick={event => sizeMenu(event.currentTarget)}>
-        {sizes[deep.filters.size]} {@render icon("M4 6l4 4 4-4")}
+        {sizes[deep.filters.size]} <LucideIcon name="chevron-down" size={16} />
       </button>
     {/if}
     {@render viewButtons()}
@@ -169,7 +168,7 @@
     empty={total ? "No matching " + category + "." : "No " + category + " found in this scan."}>
     {#snippet cell(entry, column)}
       {#if column === "id"}
-        {@render icon(icons[category])}
+        <LucideIcon name={icons[category]} size={16} />
         <span class="mono" title={entry.id}>{entry.id.slice(0, 12)}</span>
       {:else if column === "size" && "size" in entry}
         <span class="mono">{bytes(entry.size)}</span>
@@ -183,7 +182,7 @@
     {/snippet}
     {#snippet actions(entry)}
       <button class="toolbar-control" aria-label="Actions for {entry.id}" aria-haspopup="menu" onclick={e => rowMenu(entry, e, e.currentTarget)}>
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h.1M8 8h.1M13 8h.1" stroke-width="2.5" /></svg>
+        <LucideIcon name="ellipsis" size={16} />
       </button>
     {/snippet}
     {#snippet details(entry)}
@@ -197,7 +196,7 @@
               <label><input type="checkbox" bind:checked={wrap} /> Wrap Lines</label>
               {@const label = zoomed ? "Exit expanded view" : "Expand preview"}
               <button class="toolbar-control" title={label} aria-label={label} onclick={() => zoomed = !zoomed}>
-                {@render icon(zoomed ? "M2 6h4V2M14 6h-4V2M2 10h4v4M14 10h-4v4" : "M6 2H2v4M10 2h4v4M2 10v4h4M14 10v4h-4")}
+                <LucideIcon name={zoomed ? "minimize-2" : "maximize-2"} size={16} />
               </button>
             {/if}
           </div>
@@ -217,7 +216,7 @@
             </div>
           {/if}
           <div class="buttons">
-            <span>{@render icon("M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M8 7v4M8 4.5v.1")} Git did not keep the original file name.</span>
+            <span><LucideIcon name="info" size={16} /> Git did not keep the original file name.</span>
             {#if text !== null}<button class="button" onclick={() => copy(text, "Copied contents.")}>Copy Contents</button>{/if}
             <button class="button primary" onclick={() => saveFile(entry.id)}>Save As…</button>
           </div>
@@ -258,10 +257,6 @@
   }} />
 {/if}
 
-{#snippet icon(path: string)}
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={path} /></svg>
-{/snippet}
-
 <style>
   .categories, [role=tablist], [role=tab], .controls, .buttons, .buttons span, .heading, label, footer {
     display: flex; align-items: center; gap: var(--space-2);
@@ -274,7 +269,6 @@
   .badge { background: var(--field); border-radius: var(--radius-pill); padding: 1px var(--space-2); font-size: var(--text-small); }
   .controls { margin-left: auto; min-height: 38px; }
   .controls .toolbar-picker { color: var(--text); }
-  .icon { flex: none; }
   .mono, .truncate { overflow: hidden; text-overflow: ellipsis; }
   .summary, .file-panel { display: flex; flex-direction: column; padding: var(--space-2) var(--space-3); margin-inline: var(--space-2);
     border-radius: var(--radius-m); border: 1px solid var(--sep); background: var(--panel); gap: var(--space-2); overflow-wrap: anywhere; }

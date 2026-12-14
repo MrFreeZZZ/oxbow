@@ -1,4 +1,5 @@
 import type { LucideName } from "./LucideIcon.svelte";
+import type { ObjectKind } from "./objects";
 import type { Icon } from "./confirm.svelte";
 
 // Lucide 0.468.0, shared by LucideIcon and the DOM button in diffScroll.
@@ -42,12 +43,18 @@ export const actionIconNames: Record<Icon, LucideName> = {
   pullRequest: "git-pull-request",
 };
 
+export const objectIconNames: Record<ObjectKind, LucideName> = {
+  branches: "git-branch",
+  tags: "tag",
+  stashes: "archive",
+  worktrees: "folder-git-2",
+  submodules: "box",
+};
+
 // 16×16 paths for the remaining inline SVGs and the two-tone tag swatches.
 export const menuPaths = {
-  checkout: "M2.5 8h8M7.5 4.5 11 8l-3.5 3.5M13.5 3v10",
   split: "M8 1.5v4M8 5.5 4 9.5v5M8 5.5l4 4v5",
   bad: "M4 4l8 8M12 4l-8 8",
-  branch: "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M10 5.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 7c0 3-7 2-7 4",
   copy: "M5.5 5.5h7v8h-7zM3.5 10.5v-8h7",
   rebase: "M4.5 14V7M4.5 7c0-3 7-1 7-5M11.5 2v12M9.5 4 11.5 2l2 2",
   patch: "M4 1.5h5.5l3 3v10h-8.5zM9.5 1.5v3h3M8.3 6.2v5.2M6.2 9.4l2.1 2.1 2.1-2.1",
@@ -56,50 +63,15 @@ export const menuPaths = {
   reset: "M3.5 8a4.5 4.5 0 1 0 1.3-3.2M4.5 2v3h3",
   stash: "M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3",
   tag: "M2.5 2.5h5l6 6-5 5-6-6zM5.5 4.7a.8.8 0 1 0 0 1.6a.8.8 0 1 0 0-1.6",
-  compare: "M2.5 5.5h9M9 3l2.5 2.5L9 8M13.5 10.5h-9M7 8l-2.5 2.5L7 13",
   open: "M9 2.5h4.5V7M13.5 2.5 8 8M11.5 9.5v4h-9v-9h4",
   reveal: "M2 4h4.5l1.5 1.5H14V13H2z",
-  history: "M8 2.5a5.5 5.5 0 1 1-5.5 5.5M8 5v3l2 1.5M2.5 3v2.5H5",
   good: "M3 8.5 6.5 12 13 4.5",
-  up: "M8 13V3M4.5 6.5 8 3l3.5 3.5",
   down: "M8 3v10M4.5 9.5 8 13l3.5-3.5",
   folder: "M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z",
 };
 
-export const actionIcons: Record<Icon, string> = {
-  download: "M8 2.5v8M5 7.5l3 3 3-3M3 13.5h10",
-  pullRequest: "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M10 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 11V6.5a2 2 0 0 0-2-2H7M8.5 3 7 4.5 8.5 6",
-  stage: "M8 12.5V4M4.5 7.5 8 4l3.5 3.5M3 1.5h10",
-  unstage: "M8 3.5V12M4.5 8.5 8 12l3.5-3.5M3 14.5h10",
-  discard: "M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4 4.5l.7 9a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-9",
-  commit: "M1.5 8h3.5M11 8h3.5M8 5a3 3 0 1 1 0 6 3 3 0 0 1 0-6z",
+export const actionIcons = {
   fetch: "M13 8a5 5 0 0 1-8.6 3.5M3 8a5 5 0 0 1 8.6-3.5M11.8 1.8v2.9H8.9M4.2 14.2v-2.9h2.9",
-  pull: "M8 2v9M4.5 7.5 8 11l3.5-3.5M3 14h10",
-  push: "M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10",
   warn: "M8 2 1.5 13.5h13zM8 6.5v3.5M8 12v.2",
-  key: "M10 2.5a3.5 3.5 0 1 1-2.8 5.6L2.5 12.8V14.5h2v-1.5h1.5v-1.5h1.5l1.4-1.4M11 5.5v.1",
-  offline: "M2 2l12 12M4.5 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 1.3-2.4M8 3.5a4 4 0 0 1 3.8 2.5 3.2 3.2 0 0 1 1.4 5.8",
-  hook: "M5 2v6.5a3.5 3.5 0 0 0 7 0V7M10 9l2-2 2 2",
-  checkout: "M2.5 8h8M7.5 4.5 11 8l-3.5 3.5M13.5 3v10",
-  branch: "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M10 5.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 7c0 3-7 2-7 4",
-  edit: "M10.5 2.5l3 3L6 13H3v-3z",
-  drop: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9",
-  merge: "M4.5 2v12M4.5 4.5c0 3.5 7 2.5 7 6v3.5M2.5 12 4.5 14l2-2",
-  rebase: "M4.5 14V7M4.5 7c0-3 7-1 7-5M11.5 2v12M9.5 4 11.5 2l2 2",
-  cherry: "M3 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0M9 11a2 2 0 1 0 4 0a2 2 0 1 0-4 0M5 10c.5-4 3-6.5 6-8M11 9c-.5-2.5-.5-5 0-7",
-  undo: "M3 6.5h7a3.5 3.5 0 0 1 0 7H6M5.5 4 3 6.5 5.5 9",
-  revert: "M12.5 8a4.5 4.5 0 1 1-1.3-3.2M11.5 2v3h-3",
-  reset: "M3.5 8a4.5 4.5 0 1 0 1.3-3.2M4.5 2v3h3",
-  stash: "M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3",
-  pop: "M2.5 8.5v4.5h11V8.5M8 10.5V2.5M5.5 5 8 2.5 10.5 5",
-  remote: "M8 1.8a6.2 6.2 0 1 0 0 12.4a6.2 6.2 0 1 0 0-12.4M1.8 8h12.4M8 1.8c-2.2 2.2-2.2 10.2 0 12.4M8 1.8c2.2 2.2 2.2 10.2 0 12.4",
-  tag: "M2.5 2.5h5l6 6-5 5-6-6zM5.5 4.7a.8.8 0 1 0 0 1.6a.8.8 0 1 0 0-1.6",
-  box: "M2.5 5 8 2l5.5 3v6L8 14l-5.5-3zM2.5 5 8 8l5.5-3M8 8v6",
-  ignore: "M3 3l10 10M5.2 5.2C3.8 6 2.8 7 2 8c1.5 2.5 3.7 4 6 4 1 0 2-.3 2.8-.8M7 4.1c.3 0 .7-.1 1-.1 2.3 0 4.5 1.5 6 4-.4.7-.9 1.3-1.4 1.8",
-  lines: "M2.5 4h11M2.5 8h7M2.5 12h9",
   bisect: "M7 2.5a4.5 4.5 0 1 0 0 9a4.5 4.5 0 1 0 0-9M10.3 10.3 14 14M7 4.5v4.5M5 7h4",
-  worktree: "M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z",
-  fix: "M8 1.8a6.2 6.2 0 1 0 0 12.4a6.2 6.2 0 1 0 0-12.4M8 5.4a2.6 2.6 0 1 0 0 5.2a2.6 2.6 0 1 0 0-5.2M3.6 3.6l2.6 2.6M12.4 3.6 9.8 6.2M3.6 12.4l2.6-2.6M12.4 12.4 9.8 9.8",
-  patch: "M4 1.5h5.5l3 3v10h-8.5zM9.5 1.5v3h3M8.3 6.2v5.2M6.2 9.4l2.1 2.1 2.1-2.1",
-  lfs: "M3 4a5 1.8 0 1 0 10 0a5 1.8 0 1 0-10 0M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8",
 };

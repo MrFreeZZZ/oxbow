@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // The Command Palette (⇧⌘P, F1) as in VS Code: every command Oxbow has here and now, with its
   // shortcut, the ones used lately first. The field starts with ">"; taking it away turns the
   // palette into Quick Open, as in VS Code. The same list picks a recent repository (⌃R).
@@ -117,10 +118,10 @@
 <div class="pop" use:modal role="dialog" aria-label={commands ? "Command Palette" : placeholder}>
   <div class="field">
     <div class="search-control">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+      <LucideIcon name="search" size={13} />
       <input bind:this={input} bind:value={text} onkeydown={onKey} {placeholder} spellcheck="false" autocomplete="off" aria-label={placeholder} />
       {#if commands}<span class="keys">{shortcut("palette")}</span>{/if}
-      {#if query}<button type="button" class="clear" onclick={() => (text = commands ? ">" : "")} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+      {#if query}<button type="button" class="clear" onclick={() => (text = commands ? ">" : "")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
     </div>
   </div>
   <div class="list" bind:this={listEl} role="listbox" aria-label={commands ? "Commands" : placeholder}>

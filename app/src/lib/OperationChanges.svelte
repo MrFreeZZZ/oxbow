@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   import CompareChanges from "./CompareChanges.svelte";
   import { shortId } from "./format";
   import type { OperationActions } from "./operationLogMenu";
@@ -66,7 +66,7 @@
     <div class="summary">
       <strong>Working files</strong>
       <span>{target.after ? "After" : "Before"} {step}{#if !sameHead} · {@render head(result.headThen)}{/if}</span>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" /></svg>
+      <LucideIcon name="arrow-right" size={16} />
       <span>Now{#if !sameHead} · {@render head(result.headNow)}{/if}</span>
       {#if sameHead}<span class="note">HEAD unchanged · {@render head(result.headNow)}</span>{/if}
       {#if result.stagingDiffers}<strong>Index differs</strong>{/if}
@@ -153,7 +153,7 @@
     {#if actions.reason && !actions.busy}<WhyNote text={actions.reason} warn />{/if}
     <div class="buttons">
       <button class="button" onclick={actions.saved}>
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuPaths.folder} /></svg>
+        <LucideIcon name="folder" size={16} />
         Browse Saved Files
       </button>
       {#if comparison.loading && result}

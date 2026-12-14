@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   // Every change between the two sides of Compare, or the diff of a selected file.
 
   import { useRepoScope } from "./repoScope";
@@ -239,13 +239,13 @@
   {#snippet fileActions(diff: FileDiff)}
     <button class="toolbar-control" title="Copy File Path" aria-label="Copy File Path"
       onclick={() => copy?.(diff.file.path, "Copied the file path.")}>
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.copy} /></svg>
+      <LucideIcon name="copy" size={16} />
     </button>
     {#each [-1, 1] as by}
       {@const label = by === -1 ? "Previous File" : "Next File"}
       <button class="toolbar-control" title={label} aria-label={label} disabled={!pane?.canStep(by)}
         onclick={() => pane?.stepFile(by === -1 ? -1 : 1, false)}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={by === -1 ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
+        <LucideIcon name={by === -1 ? "chevron-up" : "chevron-down"} size={16} />
       </button>
     {/each}
   {/snippet}

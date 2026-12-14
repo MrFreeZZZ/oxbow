@@ -5,6 +5,7 @@ import { compile, compileModule } from "svelte/compiler";
 import * as server from "svelte/internal/server";
 import { render } from "svelte/server";
 import ts from "typescript";
+import { actionIconNames, lucideArrowUp } from "../src/lib/icons.ts";
 import * as filters from "../src/lib/operationLogFilters.ts";
 import * as layout from "../src/lib/operationLogView.ts";
 import type { OpEntry } from "../src/lib/types.ts";
@@ -58,7 +59,7 @@ test("View Options stays out of the tab order until settings can be edited", () 
   </script>${button}`;
   const module = compile(source, { generate: "server" }).js.code
     .replace(/^import .*;\n/gm, "").replace("export default function", "return function");
-  const Component = Function("$", module)(server);
+  const Component = Function("$", "LucideIcon", module)(server, LucideIcon);
   const disabled = /<button[^>]*\bdisabled(?:[=\s>])/;
   assert.match(render(Component, { props: { writable: false } }).body, disabled);
   assert.doesNotMatch(render(Component, { props: { writable: true } }).body, disabled);
@@ -137,14 +138,28 @@ const lib = (file: string) => fs.readFileSync(new URL("../src/lib/" + file, impo
 const logSource = lib("oplog.svelte.ts").replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const compiledLog = compileModule(ts.transpile(logSource, { target: ts.ScriptTarget.ES2022 }),
   { filename: "oplog.svelte.js", generate: "server" }).js.code.replace(/^import .*;$/gm, "");
-const OplogState = Function("$", "windowApi", compiledLog + "; return OplogState;")(server, {});
+const { OplogState, entryIcon, moveIcon } = Function("$", "windowApi", "actionIconNames",
+  compiledLog + "; return { OplogState, entryIcon, moveIcon };")(server, {}, actionIconNames);
+
+test("log icons distinguish staging, commits and reflog moves", () => {
+  assert.equal(entryIcon({ kind: "stage" }), "square-check");
+  assert.equal(entryIcon({ kind: "unstage" }), "square-minus");
+  assert.equal(moveIcon({ kind: "amend" }), "git-commit-horizontal");
+  assert.equal(moveIcon({ kind: "forcePush" }), "arrow-up-from-line");
+  assert.equal(moveIcon({ kind: "other" }), "move-right");
+  assert.equal(entryIcon({ kind: "undo" }), "undo-2");
+});
+
+const iconCode = compile(lib("LucideIcon.svelte"), { generate: "server" }).js.code
+  .replace(/^import [^;]*;$/gm, "").replace("export default function", "return function");
+const LucideIcon = Function("$", "lucideArrowUp", iconCode)(server, lucideArrowUp);
 
 // Render the real source switch and controls, including accessible names and titles.
 function renderLog(oplog: InstanceType<typeof OplogState>) {
   const bindings: Record<string, unknown> = {
     ...filters, ...layout, useRepoScope: () => ({ oplog, confirm: {} }), defaults: {}, prefs: { get: () => ({}) },
     SnapshotComparisonState: class {}, onDestroy() {}, untrack: (read: () => unknown) => read(),
-    actionIcons: {}, menuIcons: {}, menuPaths: {}, bytes: String,
+    LucideIcon, menuIcons: {}, bytes: String,
   };
   for (const name of ["OperationLogFilters", "OperationTable", "DeepRecoveryView", "OperationLogScreen"]) {
     const source = lib(name + ".svelte");

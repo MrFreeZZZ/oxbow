@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import BrowseCode from "./BrowseCode.svelte";
   import BrowseCommitSearch from "./BrowseCommitSearch.svelte";
@@ -631,7 +632,7 @@
         {#if file}<span class="muted">{bytes(file.size)}{lineCount !== null ? ` · ${lineCount.toLocaleString()} ${lineCount === 1 ? "line" : "lines"}` : ""}</span>{/if}
         <span class="spacer"></span>
         {#if !snapshot}<button class="button" onclick={() => fileHistory(path)} title="The commits that changed it, from {shortId(rev)} back">
-          <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3l2 1.5" /></svg>File History
+          <LucideIcon name="history" size={13} />File History
         </button>{/if}
         <button class="button" onclick={() => saveAs(path)} title="Write it somewhere as it is in {shortId(rev)}">Save As…</button>
       </div>
@@ -804,10 +805,6 @@
   }
   .spacer {
     flex-grow: 1;
-  }
-  .button .icon {
-    width: 13px;
-    height: 13px;
   }
   .picture {
     flex-grow: 1;

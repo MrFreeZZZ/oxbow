@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { tick } from "svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { modal } from "./modal";
@@ -82,10 +83,10 @@
     aria-expanded={picker?.label === label}
     onclick={({ currentTarget }) => picker = { anchor: currentTarget, label, entries: entries(currentTarget) }}>
     {#if label === "Date"}
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="1.5" /><path d="M5 1.5V5M11 1.5V5M2 7h12" /></svg>
+      <LucideIcon name="calendar" size={16} />
     {/if}
     <span>{value}</span>
-    <svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+    <LucideIcon name="chevron-down" size={12} />
   </button>
 {/snippet}
 
@@ -117,8 +118,6 @@
   .toolbar-picker { flex: 1 1 0; min-width: 0; color: var(--text); justify-content: center; }
   .toolbar-picker span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .toolbar-picker[aria-expanded=true] { background: var(--side-sel); }
-  .icon { flex: none; }
-  .chevron { width: 12px; }
   .catcher { position: fixed; inset: 0; z-index: 30; }
   .range {
     position: absolute; z-index: 31; top: 100%; right: var(--space-4);

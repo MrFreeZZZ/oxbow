@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Compare: two branches, tags or commits side by side. The list shows the commits only one side
   // has and where they split; the panel shows every change at once, or one commit.
 
@@ -175,7 +176,7 @@
   <div class="bar">
     <RefPicker label="Base" value={base} other={target} {history} {colorOf} onPick={(name) => onChange({ base: name, target, mode })} />
     <button class="toolbar-control" onclick={() => onChange({ base: target, target: base, mode })} aria-label="Swap Base and Compare" title="Swap">
-      <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 5.5h9M9 3l2.5 2.5L9 8M13.5 10.5h-9M7 8l-2.5 2.5L7 13" /></svg>
+      <LucideIcon name="arrow-left-right" size={16} />
     </button>
     <RefPicker label="Compare" value={target} other={base} {history} {colorOf} onPick={(name) => onChange({ base, target: name, mode })} />
     <div class="segmented" role="radiogroup" aria-label="File comparison mode">
@@ -203,7 +204,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Delegate arrow keys from the row buttons.) -->
         <div class="scroll" role="group" bind:this={list} onkeydown={onListKey}>
           <button class="all" class:on={picked === null} data-compare-row="" aria-current={picked === null ? "true" : undefined} style:--pick-lane={lane(color)} style:background={picked === null ? tint(color) : undefined} onclick={(event) => pickRow(event.currentTarget, null)}>
-            <svg class="icon" viewBox="0 0 16 16"><path d="M4 2.5h5.5L12 5v8.5H4z" /><path d="M6 8h4M6 10.5h4" /></svg>
+            <LucideIcon name="file-text" size={16} />
             <span class="lines">
               <span class="summary">File changes</span>
               <span class="byline">{c.files.length} {c.files.length === 1 ? "file" : "files"}</span>
@@ -248,9 +249,9 @@
               <span class="prompt">$</span>
               <span class="words"><b style:color="var(--term-git)">git</b> <span style:color="var(--term-sub)">diff</span> <span style:color="var(--term-text)">{c.command.replace(/^git diff /, "")}</span></span>
               {#if copied}
-                <svg class="icon copy" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>
+                <LucideIcon name="check" size={13} color="var(--term-dim)" />
               {:else}
-                <svg class="icon copy" viewBox="0 0 16 16"><path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" /></svg>
+                <LucideIcon name="copy" size={13} color="var(--term-dim)" />
               {/if}
             </button>
           </div>
@@ -473,12 +474,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .copy {
-    width: 13px;
-    height: 13px;
-    color: var(--term-dim);
-    flex-shrink: 0;
   }
   .changes {
     position: relative;

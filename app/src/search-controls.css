@@ -55,6 +55,11 @@
   text-align: center;
 }
 
+.search-control > .clear:has(> svg) {
+  display: grid;
+  place-items: center;
+}
+
 .search-control > .clear:hover {
   background: var(--side-sel);
   color: var(--text);

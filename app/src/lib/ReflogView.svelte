@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   import CommitPanel from "./CommitPanel.svelte";
   import { shortId } from "./format";
   import { reflogActions } from "./operationLogFilters";
@@ -82,7 +82,7 @@
     {:else if column === "ref"}
       <span class="mono" title={entry.selector}>{entry.selector}</span>
     {:else if column === "action"}
-      {@render icon(moveIcon(entry))}
+      <LucideIcon name={moveIcon(entry)} size={16} />
       <span class="truncate" title={entry.message}>{reflogActions[entry.kind] ?? moveText(entry)}</span>
     {:else if column === "commit"}
       <span class="mono" title={entry.id}>{shortId(entry.id)}</span>
@@ -99,7 +99,7 @@
         <button aria-current={changes ? "page" : undefined} onclick={() => log.details = "changes"}>Changes</button>
         {#if !changes}
           <button class="link" title={entry.id} onclick={() => copy(entry.id, "Copied the commit SHA.")}>
-            {@render icon(menuPaths.copy)} Copy SHA
+            <LucideIcon name="copy" size={16} /> Copy SHA
           </button>
         {/if}
       </div>
@@ -146,13 +146,13 @@
           <div class="buttons">
             {#if entry.expires !== null}
               <span class="expiry" title="Estimated reflog expiry. Git cleanup may remove lost work.">
-                {@render icon(menuPaths.history)} Estimated expiry · {calendar.format(entry.expires * 1000)}
+                <LucideIcon name="clock" size={16} /> Estimated expiry · {calendar.format(entry.expires * 1000)}
               </span>
             {/if}
             <button class="button" onclick={() => show(entry)}>Show in History</button>
             <button class="button primary" disabled={!!confirm.request} aria-label="Create a branch for {entry.summary}"
               onclick={() => { oplog.open = false; onBranch(entry); }}>
-              {@render icon(menuPaths.branch)} Create Branch…
+              <LucideIcon name="git-branch-plus" size={16} /> Create Branch…
             </button>
           </div>
         </div>
@@ -166,12 +166,8 @@
   {#if rows.length < log.total}
     <button class="link" disabled={log.loading} onclick={() => { log.limit += 80; void oplog.loadReflog(view); }}>Load More</button>
   {/if}
-  <button class="link deep" onclick={onDeep}>Open Deep Recovery {@render icon(menuPaths.up)}</button>
+  <button class="link deep" onclick={onDeep}>Open Deep Recovery <LucideIcon name="arrow-up-right" size={16} /></button>
 </footer>
-
-{#snippet icon(path: string)}
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={path} /></svg>
-{/snippet}
 
 <style>
   .truncate, .mono { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -200,7 +196,6 @@
   .buttons { flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); }
   .expiry { margin-right: auto; font-size: var(--text-small); }
   footer { flex: none; height: 42px; gap: var(--space-4); padding-inline: var(--space-4); border-top: 1px solid var(--sep); font-size: var(--text-small); }
-  .deep .icon { transform: rotate(90deg); }
   .link { color: var(--accent-text); }
   button:disabled { opacity: 0.45; }
   .notice { padding: 6px 16px; background: var(--hover-wash); border-bottom: 1px solid var(--sep); overflow-wrap: anywhere; }

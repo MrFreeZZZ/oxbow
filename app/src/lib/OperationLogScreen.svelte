@@ -1,7 +1,7 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { onDestroy, tick, untrack, type ComponentProps } from "svelte";
   import { lane } from "./format";
-  import { actionIcons, menuPaths } from "./icons";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { modal } from "./modal";
   import DeepRecoveryView from "./DeepRecoveryView.svelte";
@@ -24,8 +24,8 @@
 
   const scope = useRepoScope();
   const { api, confirm, oplog, isActive } = scope;
-  let { colorOf, moveColor, lookup, branchName, settingsIcon, copy, onCommit, onBranchAt, ...props }: ComponentProps<typeof OperationLog> & {
-    colorOf: (branch: string) => number; settingsIcon: string;
+  let { colorOf, moveColor, lookup, branchName, copy, onCommit, onBranchAt, ...props }: ComponentProps<typeof OperationLog> & {
+    colorOf: (branch: string) => number;
     moveColor: (entry: ReflogEntry) => number;
     lookup: (id: string) => HistoryRow | undefined;
     branchName: string | null;
@@ -319,7 +319,7 @@
           {:else if oplog.scanStopped}Scan stopped
           {:else if oplog.scanError}Scan failed
           {:else if oplog.scanCompleted !== null}
-            <svg class="icon done" viewBox="0 0 16 16"><path d={menuPaths.good} /></svg>
+            <LucideIcon name="check" size={16} color="var(--green)" />
             Scan complete · {clock.format(oplog.scanCompleted)}
           {/if}
         </span>
@@ -327,7 +327,7 @@
           <button class="button" onclick={() => oplog.stopScan()}>Stop</button>
         {:else}
           <button class="button" onclick={() => oplog.scan(view)}>
-            <svg class="icon" viewBox="0 0 16 16"><path d={actionIcons.fetch} /></svg>
+            <LucideIcon name="refresh-cw" size={16} />
             {oplog.recovery || oplog.scanStopped || oplog.scanError ? "Scan Again" : "Scan"}
           </button>
         {/if}
@@ -343,16 +343,16 @@
           <span class="switch" class:on={!log.filters.allMoves}></span> Lost only
         </button>
         <span class="lost-count" role="status">
-          <svg class="icon warn" viewBox="0 0 16 16"><path d={menuPaths.branch} /></svg>
+          <LucideIcon name="git-branch" size={16} color="var(--orange)" />
           {log.loading ? "Reading…" : log.lostTotal.toLocaleString("en-US") + (log.lostTotal === 1 ? " lost commit" : " lost commits")}
         </span>
       {:else}
         <button role="switch" aria-checked={filters.risky} onclick={() => steps.filters = { ...filters, risky: !filters.risky }}>
-          <svg class="icon warn" viewBox="0 0 16 16"><path d={actionIcons.warn} /></svg>
+          <LucideIcon name="triangle-alert" size={16} color="var(--orange)" />
           Only risky <span class="switch" class:on={filters.risky}></span>
         </button>
         <button role="switch" aria-checked={filters.failed} onclick={() => steps.filters = { ...filters, failed: !filters.failed }}>
-          <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M6 6l4 4M6 10l4-4" /></svg>
+          <LucideIcon name="circle-x" size={16} />
           Failed <span class="switch" class:on={filters.failed}></span>
         </button>
         {#if filtered}
@@ -364,7 +364,7 @@
         active.expanded = null;
         active.collapsed = allFolded ? [] : groups;
       }}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={allFolded ? "M4 4l4 4 4-4M4 8l4 4 4-4" : "M4 8l4-4 4 4M4 12l4-4 4 4"} /></svg>
+        <LucideIcon name={allFolded ? "chevrons-up-down" : "chevrons-down-up"} size={13} />
         {allFolded ? "Expand All" : "Collapse All"}
       </button>
     </div>
@@ -428,21 +428,21 @@
         {#if column === "time"}
           <span class="mono" title={date(entry.time)}>{clock.format(entry.time * 1000)}</span>
         {:else if column === "operation"}
-          <svg class="icon" class:warn={riskyKinds.has(entry.kind)} viewBox="0 0 16 16"><path d={entryIcon(entry)} /></svg>
+          <LucideIcon name={entryIcon(entry)} size={16} color={riskyKinds.has(entry.kind) ? "var(--orange)" : undefined} />
           {#if entry.failed}<span class="warn" title="Stopped half way">Failed</span>{/if}
           <span class="truncate" title={entry.title + (entry.detail ? " · " + entry.detail : "")}>
             {entry.title}{#if entry.detail}<span class="detail"> · {entry.detail}</span>{/if}
           </span>
         {:else if column === "branch"}
           {#if entry.headAfter.branch}
-            <svg class="icon" viewBox="0 0 16 16" style:color={lane(colorOf(branch(entry)))}><path d={menuPaths.branch} /></svg>
+            <LucideIcon name="git-branch" size={16} color={lane(colorOf(branch(entry)))} />
           {/if}
           <span class="truncate" title={branch(entry)}>{branch(entry)}</span>
         {:else if column === "head"}
           <span class="mono" title={entry.headAfter.commit ?? "No commit yet"}>{entry.headAfter.commit?.slice(0, 7) ?? "Unborn"}</span>
         {:else if column === "snapshot"}
           <span class="snapshot" class:warn={entry.expires - now < 86400} title={"Expires " + date(entry.expires)}>
-            <svg class="icon" viewBox="0 0 16 16"><path d={actionIcons.box} /></svg>
+            <LucideIcon name="layers" size={16} />
             {snapshotLabel(entry.expires, now)}
           </span>
         {/if}
@@ -455,7 +455,7 @@
         {:else}
           <button class="toolbar-control" aria-label="Actions for {entry.title}" aria-haspopup="menu"
             onclick={e => menu = { anchor: e.currentTarget, entry, entries: oplog.entries }}>
-            {@render dots()}
+            <LucideIcon name="ellipsis" size={16} />
           </button>
         {/if}
       {/snippet}
@@ -482,11 +482,11 @@
                   </div>
                   {@const label = zoom ? "Exit expanded view" : "Expand changes"}
                   <button class="toolbar-control" title={label} aria-label={label} onclick={toggleZoom}>
-                    <svg class="icon" viewBox="0 0 16 16"><path d={zoom ? "M2 6h4V2M14 6h-4V2M2 10h4v4M14 10h-4v4" : "M6 2H2v4M10 2h4v4M2 10v4h4M14 10v4h-4"} /></svg>
+                    <LucideIcon name={zoom ? "minimize-2" : "maximize-2"} size={16} />
                   </button>
                 {:else if steps.details === "overview" && entry.rewrites?.length}
                   <button class="series" onclick={actions.series}>
-                    <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.compare} /></svg> Compare Series
+                    <LucideIcon name="git-compare-arrows" size={16} /> Compare Series
                   </button>
                 {/if}
               </div>
@@ -515,13 +515,13 @@
         if (visible[0] !== oplog.entries[0]) jump = e.currentTarget;
         else table?.latest();
       }}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.up} /></svg> Jump to Latest
+        <LucideIcon name="arrow-up" size={16} /> Jump to Latest
       </button>
       <button class="retention" title="Open Undo history in Settings. Untracked files over 50 MB and files git ignores are not in snapshots."
         onclick={() => api.openSettings("undo-history").catch(error => confirm.fail(error))}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={settingsIcon} /></svg>
+        <LucideIcon name="settings" size={16} />
         {keepDays}-day retention
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+        <LucideIcon name="chevron-down" size={16} />
       </button>
     </footer>
     {#if jump}
@@ -554,19 +554,15 @@
       options = !options;
       if (options) void tick().then(() => (dialog?.querySelector<HTMLButtonElement>('[aria-checked="true"]:enabled') ?? dialog)?.focus());
     }}>
-    <svg class="icon" viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" /></svg>
+    <LucideIcon name="sliders-horizontal" size={16} />
   </button>
   <button class="toolbar-control" aria-label="More Actions" title="More Actions" aria-haspopup="menu" onclick={e => menu = { anchor: e.currentTarget, entries: oplog.entries }}>
-    {@render dots()}
+    <LucideIcon name="ellipsis" size={16} />
   </button>
 {/snippet}
 
 {#snippet check(key: typeof optional[number][0] | "seconds", label: string)}
   <label><input type="checkbox" checked={layout[key]} disabled={!writable} onchange={() => save({ [key]: !layout[key] })} />{label}</label>
-{/snippet}
-
-{#snippet dots()}
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h.1M8 8h.1M13 8h.1" stroke-width="2.5" /></svg>
 {/snippet}
 
 <style>
@@ -591,7 +587,6 @@
     .detail-panel, .tabs > button:not(.toolbar-control) { padding-inline: var(--space-2); }
   }
   .status { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
-  .done { color: var(--green); }
   .tools, footer, footer button, .fold button, .snapshot, label, .group {
     display: flex; align-items: center; gap: var(--space-2);
   }
@@ -606,7 +601,6 @@
   .fold button { font-size: var(--text-small); }
   .lost-count { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-small); }
   .fold [role=switch] + button, .lost-count { border-left: 1px solid var(--sep); padding-left: var(--space-4); }
-  .fold button:not([role=switch]) .icon { width: 13px; }
   .catcher { position: fixed; inset: 0; z-index: 30; }
   .options {
     position: absolute; z-index: 31; top: var(--below-tools); right: var(--space-2); width: 230px;

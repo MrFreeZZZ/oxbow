@@ -151,7 +151,7 @@
 
 {#snippet failed(what: string, error: string, kept: boolean, loading: boolean, retry: () => void)}
   <div class="read-note" role="alert" title={errorLine(error)}>
-    <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>
+    <LucideIcon name="triangle-alert" size={14} />
     <span class="grow">
       <span class="what">{kept ? `Can’t read ${what} again, so this list may be out of date` : `${what[0].toUpperCase()}${what.slice(1)} can’t be read`}</span>
       <span class="why">{errorLine(error)}</span>
@@ -213,7 +213,7 @@
         {:else}
           {#each result[view.deep.category].slice(0, pageSize) as entry (entry.id)}
             <div class="row">
-              <span class="tile"><svg class="icon" viewBox="0 0 16 16"><path d={moveIcon(entry)} /></svg></span>
+              <span class="tile"><LucideIcon name={moveIcon(entry)} size={15} /></span>
               <span class="words">
                 <span class="title" title={entry.summary}>{entry.summary || entry.selector}</span>
                 <span class="detail" title={entry.id}>{entry.selector} · {relativeTime(entry.time)} · {entry.kind === "stash" ? "Possible stash" : entry.authorName}</span>
@@ -258,7 +258,7 @@
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="row move" onclick={() => show(entry)}>
           <span class="tile" class:warn={entry.lost}>
-            <svg class="icon" viewBox="0 0 16 16"><path d={moveIcon(entry)} /></svg>
+            <LucideIcon name={moveIcon(entry)} size={15} />
           </span>
           <span class="words">
             <span class="line">
@@ -303,7 +303,7 @@
       {@const blocked = unread ?? cannotRestore(entry, i > 0)}
       <div class="row" class:top={i === 0}>
         <span class="tile" class:warn={warn.has(entry.kind)}>
-          <svg class="icon" viewBox="0 0 16 16"><path d={entryIcon(entry)} /></svg>
+          <LucideIcon name={entryIcon(entry)} size={15} />
         </span>
         <span class="words">
           <span class="title" title={entry.title}>{entry.title}</span>
@@ -530,10 +530,6 @@
     background: var(--orange-soft);
     color: var(--orange);
   }
-  .tile .icon {
-    width: 15px;
-    height: 15px;
-  }
   .words {
     flex: 1 1 0;
     min-width: 0;
@@ -619,11 +615,6 @@
     background: color-mix(in srgb, var(--orange) 9%, transparent);
     color: var(--orange);
     font-size: var(--text-small);
-  }
-  .read-note .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
   }
   .read-note .grow {
     min-width: 0;

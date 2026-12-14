@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { shortcut } from "./keys";
   // Quick Open (⌘P): pick any file in HEAD to open its File History, by typing a few letters of
@@ -198,10 +199,10 @@
 <div class="pop" role="dialog" aria-label="Open file history">
   <div class="field">
     <div class="search-control">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+      <LucideIcon name="search" size={13} />
       <input bind:this={input} bind:value={query} onkeydown={onKey} placeholder="Find a file to see its history" spellcheck="false" autocomplete="off" aria-label="File name" />
       {#if shortcut("quickOpen")}<span class="keys">{shortcut("quickOpen")}</span>{/if}
-      {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+      {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
     </div>
   </div>
   <div class="list" bind:this={listEl} role="listbox" aria-label="Files">
@@ -228,7 +229,7 @@
         {/if}
         {@const p = splitPath(item.path)}
         <button class="item" class:on={i === active} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => open(item)}>
-          <svg class="icon file" viewBox="0 0 16 16"><path d="M4 1.5h5.5L13 5v9.5H4z" /><path d="M9.5 1.5V5H13" /></svg>
+          <LucideIcon name="file" size={14} color="var(--text2)" />
           {#if item.hits.length}
             <span class="path">{#each pieces(item.path, item.hits) as piece, k (k)}<span class:dir={piece.dir} class:hit={piece.hit}>{piece.text}</span>{/each}</span>
           {:else}
@@ -318,12 +319,6 @@
   }
   .item.on {
     background: var(--side-sel);
-  }
-  .file {
-    width: 14px;
-    height: 14px;
-    color: var(--text2);
-    flex-shrink: 0;
   }
   .path {
     flex-grow: 1;

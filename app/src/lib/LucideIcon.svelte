@@ -18,7 +18,10 @@
     | "git-compare-arrows" | "archive-restore" | "eye-off" | "folder-open" | "database" | "search-code"
     | "key-round" | "cloud-off" | "webhook" | "folder-git-2" | "lock-open" | "log-out"
     | "log-in" | "pause" | "calendar-days" | "list-ordered" | "lightbulb" | "target"
-    | "list-x" | "activity" | "clock" | "rotate-cw" | "circle-stop";
+    | "list-x" | "activity" | "clock" | "rotate-cw" | "circle-stop"
+    | "arrow-left-right" | "corner-up-right" | "file-text" | "circle-dashed" | "circle-alert"
+    | "circle-x" | "minimize-2" | "maximize-2" | "sliders-horizontal" | "calendar"
+    | "arrow-up-right" | "arrow-up-from-line" | "move-right";
 </script>
 
 <script lang="ts">
@@ -480,6 +483,72 @@
   {:else if name === "circle-stop"}
     <circle cx="12" cy="12" r="10" />
     <rect x="9" y="9" width="6" height="6" rx="1" />
+  {:else if name === "arrow-left-right"}
+    <path d="M8 3 4 7l4 4" />
+    <path d="M4 7h16" />
+    <path d="m16 21 4-4-4-4" />
+    <path d="M20 17H4" />
+  {:else if name === "corner-up-right"}
+    <polyline points="15 14 20 9 15 4" />
+    <path d="M4 20v-7a4 4 0 0 1 4-4h12" />
+  {:else if name === "file-text"}
+    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+    <path d="M10 9H8" />
+    <path d="M16 13H8" />
+    <path d="M16 17H8" />
+  {:else if name === "circle-dashed"}
+    <path d="M10.1 2.182a10 10 0 0 1 3.8 0" />
+    <path d="M13.9 21.818a10 10 0 0 1-3.8 0" />
+    <path d="M17.609 3.721a10 10 0 0 1 2.69 2.7" />
+    <path d="M2.182 13.9a10 10 0 0 1 0-3.8" />
+    <path d="M20.279 17.609a10 10 0 0 1-2.7 2.69" />
+    <path d="M21.818 10.1a10 10 0 0 1 0 3.8" />
+    <path d="M3.721 6.391a10 10 0 0 1 2.7-2.69" />
+    <path d="M6.391 20.279a10 10 0 0 1-2.69-2.7" />
+  {:else if name === "circle-alert"}
+    <circle cx="12" cy="12" r="10" />
+    <line x1="12" x2="12" y1="8" y2="12" />
+    <line x1="12" x2="12.01" y1="16" y2="16" />
+  {:else if name === "circle-x"}
+    <circle cx="12" cy="12" r="10" />
+    <path d="m15 9-6 6" />
+    <path d="m9 9 6 6" />
+  {:else if name === "minimize-2"}
+    <polyline points="4 14 10 14 10 20" />
+    <polyline points="20 10 14 10 14 4" />
+    <line x1="14" x2="21" y1="10" y2="3" />
+    <line x1="3" x2="10" y1="21" y2="14" />
+  {:else if name === "maximize-2"}
+    <polyline points="15 3 21 3 21 9" />
+    <polyline points="9 21 3 21 3 15" />
+    <line x1="21" x2="14" y1="3" y2="10" />
+    <line x1="3" x2="10" y1="21" y2="14" />
+  {:else if name === "sliders-horizontal"}
+    <line x1="21" x2="14" y1="4" y2="4" />
+    <line x1="10" x2="3" y1="4" y2="4" />
+    <line x1="21" x2="12" y1="12" y2="12" />
+    <line x1="8" x2="3" y1="12" y2="12" />
+    <line x1="21" x2="16" y1="20" y2="20" />
+    <line x1="12" x2="3" y1="20" y2="20" />
+    <line x1="14" x2="14" y1="2" y2="6" />
+    <line x1="8" x2="8" y1="10" y2="14" />
+    <line x1="16" x2="16" y1="18" y2="22" />
+  {:else if name === "calendar"}
+    <path d="M8 2v4" />
+    <path d="M16 2v4" />
+    <rect width="18" height="18" x="3" y="4" rx="2" />
+    <path d="M3 10h18" />
+  {:else if name === "arrow-up-right"}
+    <path d="M7 7h10v10" />
+    <path d="M7 17 17 7" />
+  {:else if name === "arrow-up-from-line"}
+    <path d="m18 9-6-6-6 6" />
+    <path d="M12 3v14" />
+    <path d="M5 21h14" />
+  {:else if name === "move-right"}
+    <path d="M18 8L22 12L18 16" />
+    <path d="M2 12H22" />
   {:else if name === "shield-alert"}
     <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
     <path d="M12 8v4" />

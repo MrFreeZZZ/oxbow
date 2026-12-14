@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { objectIconNames } from "./icons";
+  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   // Go to Branch… (⌘T, as VS Code's Go to Symbol in Workspace): branches, tags, stashes,
   // worktrees and submodules, one type at a time, Tab for the next. Each row says where the
   // object is in full and how it stands; what can be done with the one picked is spelled out
@@ -6,7 +8,6 @@
 
   import { keys, shortcut } from "./keys";
   import { lane } from "./format";
-  import { actionIcons, menuPaths } from "./icons";
   import { KINDS, actionsOf, countOf, emptyText, objectsOf, search, type ObjectAction, type ObjectItem, type ObjectKind } from "./objects";
   import type { History } from "./types";
 
@@ -111,8 +112,9 @@
     return out;
   }
 
-  const ICONS: Record<ObjectKind, string> = { branches: menuPaths.branch, tags: menuPaths.tag, stashes: menuPaths.stash, worktrees: menuPaths.folder, submodules: actionIcons.box };
-  const ACTION_ICONS: Record<ObjectAction["id"], string> = { show: menuPaths.history, open: menuPaths.open, checkout: menuPaths.checkout, stashes: menuPaths.stash, details: actionIcons.box };
+  const ACTION_ICONS: Record<ObjectAction["id"], LucideName> = {
+    show: "history", open: "external-link", checkout: "arrow-right-to-line", stashes: "archive", details: "box",
+  };
   const ENTER = ["Enter", "Mod+Enter"];
 </script>
 
@@ -123,17 +125,17 @@
 <div class="pop" role="dialog" aria-label="Go to">
   <div class="field">
     <div class="search-control">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+      <LucideIcon name="search" size={13} />
       <input bind:this={input} bind:value={query} onkeydown={onKey} placeholder="Search {KINDS.find((k) => k.kind === kind)?.title.toLowerCase()} by name or path" spellcheck="false" autocomplete="off" aria-label="Search" />
       <span class="keys">{shortcut("goToBranch")}</span>
-      {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+      {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
     </div>
   </div>
   <div class="tabs" role="tablist" aria-label="Types">
     {#each KINDS as k (k.kind)}
       {@const n = found[k.kind].length}
       <button role="tab" class="tab" class:on={kind === k.kind} class:none={!n} aria-selected={kind === k.kind} title={query.trim() ? `${countOf(k.kind, n)} match` : countOf(k.kind, n)} onclick={() => ((kind = k.kind), input?.focus())}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={ICONS[k.kind]} /></svg>
+        <LucideIcon name={objectIconNames[k.kind]} size={16} />
         {k.title}
         <span class="count">{n}</span>
       </button>
@@ -152,7 +154,9 @@
           {#if item.kind === "branches"}
             <span class="dot" style:background={lane(colorOf(item.branch!))}></span>
           {:else}
-            <svg class="icon" class:tag={item.kind === "tags"} class:here={item.worktree?.current} class:dim={item.worktree?.missing || (item.submodule && !item.submodule.cloned)} viewBox="0 0 16 16"><path d={ICONS[item.kind]} /></svg>
+            <span class="object-icon" class:tag={item.kind === "tags"} class:here={item.worktree?.current} class:dim={item.worktree?.missing || (item.submodule && !item.submodule.cloned)}>
+              <LucideIcon name={objectIconNames[item.kind]} size={16} />
+            </span>
           {/if}
           <span class="text">
             <span class="line">
@@ -170,7 +174,7 @@
     <span class="grow"></span>
     {#each actions as action, k (action.id)}
       <button class="button small act" class:primary={k === 0} onclick={() => current && go(current, action)} title="{action.label} ({keys(ENTER[k])})">
-        <svg class="icon" viewBox="0 0 16 16"><path d={ACTION_ICONS[action.id]} /></svg>
+        <LucideIcon name={ACTION_ICONS[action.id]} size={16} />
         {action.label}
         <kbd>{keys(ENTER[k])}</kbd>
       </button>
@@ -275,17 +279,18 @@
   .item.on {
     background: var(--side-sel);
   }
-  .item > .icon {
+  .object-icon {
+    display: flex;
     flex-shrink: 0;
     color: var(--text2);
   }
-  .item > .icon.tag {
+  .object-icon.tag {
     color: var(--tag-border);
   }
-  .item > .icon.here {
+  .object-icon.here {
     color: var(--accent);
   }
-  .item > .icon.dim {
+  .object-icon.dim {
     opacity: 0.5;
   }
   .dot {

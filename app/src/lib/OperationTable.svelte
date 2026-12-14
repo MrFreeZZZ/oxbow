@@ -1,4 +1,5 @@
 <script lang="ts" generics="T">
+  import LucideIcon from "./LucideIcon.svelte";
   import { tick, untrack, type Snippet } from "svelte";
   import {
     operationAnchor, operationLayout, operationScrollTop, visibleColumns, visibleOperations,
@@ -197,7 +198,7 @@
 </div>
 
 {#snippet chevron(open: boolean)}
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} /></svg>
+  <span class="chevron"><LucideIcon name={open ? "chevron-down" : "chevron-right"} size={14} /></span>
 {/snippet}
 
 <style>
@@ -215,7 +216,7 @@
   .item { position: absolute; inset-inline: 0; }
   .day, .toggle { width: 100%; height: var(--height); }
   .day { display: flex; align-items: center; height: 32px; background: var(--field); font-weight: 600; }
-  .icon { width: 40px; height: 14px; }
+  .chevron { display: grid; place-items: center; flex: none; width: 40px; }
   .line { margin-inline: 5px; border-radius: var(--radius-m); box-shadow: inset 0 -0.5px var(--sep); }
   .line:hover, .day:hover { background: var(--row-hover); }
   .line.selected { background: color-mix(in srgb, var(--accent) 15%, transparent); box-shadow: inset 0 0 0 1px var(--accent); }

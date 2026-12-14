@@ -33,8 +33,4 @@
   .filter {
     width: 100%;
   }
-  .clear {
-    display: grid;
-    place-items: center;
-  }
 </style>

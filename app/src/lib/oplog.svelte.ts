@@ -4,7 +4,8 @@
 import { api as windowApi } from "./api";
 import type { Icon, Request } from "./confirm.svelte";
 import { relativeTime } from "./format";
-import { actionIcons } from "./icons";
+import { actionIconNames } from "./icons";
+import type { LucideName } from "./LucideIcon.svelte";
 import { sameTarget, stepTarget } from "./operationLogView";
 import { stepDates, type SizeBand, type StepDate } from "./operationLogFilters";
 import { errorLine } from "./reads";
@@ -282,8 +283,8 @@ export function unreadable(error: string): string {
 }
 
 /** The icon of a step; an unknown kind gets the undo arrow. */
-export function entryIcon(entry: OpEntry): string {
-  return actionIcons[entry.kind as Icon] ?? actionIcons.undo;
+export function entryIcon(entry: OpEntry): LucideName {
+  return Object.hasOwn(actionIconNames, entry.kind) ? actionIconNames[entry.kind as Icon] : actionIconNames.undo;
 }
 
 /** Each time Restore runs with after=false, the core wraps the previous title in Undo “…”,
@@ -415,10 +416,10 @@ export function moveText(entry: ReflogEntry): string {
   return entry.summary && entry.message.endsWith(tail) ? entry.message.slice(0, -tail.length) : entry.message;
 }
 
-/** The icon of a reflog move; an amend is a commit, anything unknown gets the undo arrow. */
-export function moveIcon(entry: ReflogEntry): string {
-  const kind = entry.kind === "amend" ? "commit" : entry.kind;
-  return actionIcons[kind as Icon] ?? actionIcons.undo;
+export function moveIcon(entry: ReflogEntry): LucideName {
+  if (entry.kind === "amend") return actionIconNames.commit;
+  if (entry.kind === "forcePush") return "arrow-up-from-line";
+  return Object.hasOwn(actionIconNames, entry.kind) ? actionIconNames[entry.kind as Icon] : "move-right";
 }
 
 /** "until 14 Nov" for a lost commit; "may go soon" once git's expiry passed but no clean-up ran. */

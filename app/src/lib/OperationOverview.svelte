@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   import { plate, shortId, tint } from "./format";
   import type { OperationActions } from "./operationLogMenu";
   import { indexSummary, operationName, timeline, timelinePoints, type StepTarget } from "./operationLogView";
@@ -44,17 +44,15 @@
         {@render commit(after.commit, "after")}
         {#if sha}
           <button class="button mini icon-only" title="Copy {side.toLowerCase()} SHA" aria-label="Copy {side.toLowerCase()} SHA"
-            onclick={() => sha && actions.copy(sha, "Copied the commit SHA.")}>{@render icon(menuPaths.copy)}</button>
+            onclick={() => sha && actions.copy(sha, "Copied the commit SHA.")}><LucideIcon name="copy" size={13} /></button>
         {/if}
       </div>
       <span class="index" title="Staging area before and after this step">
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" />
-          <path d={index === "Index unchanged" ? "M4.5 8l2.5 2.5 4-5" : index === "Index changed" ? menuPaths.compare : "M8 5v3M8 11v.1"} />
-        </svg>
+        <LucideIcon name={index === "Index unchanged" ? "circle-check" : index === "Index changed" ? "arrow-left-right" : "circle-alert"} size={16} />
         {index}
       </span>
       <span class="expiry" title={expires.toLocaleString()}>
-        {@render icon(menuPaths.history)} Kept until {expires.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+        <LucideIcon name="clock" size={16} /> Kept until {expires.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
       </span>
     </div>
     {#if refs.length}
@@ -101,31 +99,27 @@
         <span class="now">Now</span>
       </div>
       <div class="consequence">
-        {@render icon(menuPaths.reset)}
+        <LucideIcon name="history" size={16} color="var(--orange)" />
         Restoring here will undo {target.later} later {target.later === 1 ? "step" : "steps"}.
       </div>
     {/if}
     {#if actions.reason && !actions.busy}<WhyNote text={actions.reason} warn />{/if}
     <div class="buttons">
       <button class="button" aria-label="Compare {side.toLowerCase()} “{entry.title}” with now" onclick={actions.compare}>
-        {@render icon(menuPaths.compare)} Compare in History
+        <LucideIcon name="git-compare-arrows" size={16} /> Compare in History
       </button>
-      <button class="button" onclick={actions.saved}>{@render icon(menuPaths.folder)} Browse Saved Files</button>
+      <button class="button" onclick={actions.saved}><LucideIcon name="folder" size={16} /> Browse Saved Files</button>
       <button class="button primary" disabled={!!actions.reason} title={actions.reason ?? actions.label} onclick={actions.write}>
         {actions.label}
       </button>
     </div>
   </div>
 
-{#snippet icon(path: string)}
-  <svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><path d={path} /></svg>
-{/snippet}
-
 {#snippet branch(name: string | null)}
   {#if name}
     {@const color = colorOf(name)}
     <span class="chip" style:color={plate(color)} style:background={tint(color, "label")} title={name}>
-      {@render icon(menuPaths.branch)} <span class="name">{name}</span>
+      <LucideIcon name="git-branch" size={16} /> <span class="name">{name}</span>
     </span>
   {:else}Detached{/if}
 {/snippet}
@@ -150,7 +144,6 @@
   .index, .expiry { font-size: var(--text-small); }
   .expiry { padding-left: var(--space-5); border-left: 1px solid var(--sep); }
   .chip { max-width: 180px; padding: 2px var(--space-2); border-radius: var(--radius-xs); }
-  .chip .icon { flex: none; }
   .sha:hover { color: var(--accent-text); text-decoration: underline; }
   .refs { overflow: auto; max-height: 96px; }
   .ref { color: var(--text2); }
@@ -164,7 +157,7 @@
   .name { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .point .mono { color: var(--text2); font-size: var(--text-small); }
   .now { padding: var(--space-1) var(--space-3); }
-  .warning, .consequence .icon { color: var(--orange); }
+  .warning { color: var(--orange); }
   .buttons { margin-top: var(--space-1); }
   .primary { margin-left: auto; }
   @media (max-width: 900px) {
