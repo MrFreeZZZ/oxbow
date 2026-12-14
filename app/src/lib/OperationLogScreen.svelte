@@ -7,18 +7,22 @@
   import OperationLog from "./OperationLog.svelte";
   import OperationLogFilters from "./OperationLogFilters.svelte";
   import { filterSteps, riskyKinds, stepDates } from "./operationLogFilters";
+  import { operationLogMenu, type OperationActions } from "./operationLogMenu";
+  import OperationOverview from "./OperationOverview.svelte";
   import OperationTable from "./OperationTable.svelte";
   import { dayGroup, nextOperationUpdate, snapshotLabel, stepTarget, type OperationColumn } from "./operationLogView";
-  import { cannotRestore, clearRequest, entryIcon, isRedo, restoreRequest, undoRequest, unreadable } from "./oplog.svelte";
+  import { cannotRestore, entryIcon, isRedo, unreadable } from "./oplog.svelte";
   import { popoverEscape } from "./popoverEscape";
   import { defaults, prefs } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
   import type { OpEntry } from "./types";
-  import WhyNote from "./WhyNote.svelte";
 
-  const { api, confirm, oplog } = useRepoScope();
-  let { colorOf, settingsIcon, ...props }: Omit<ComponentProps<typeof OperationLog>, "screen"> & {
+  const { api, confirm, oplog, isActive, nav } = useRepoScope();
+  let { colorOf, settingsIcon, copy, onCommit, onBranchAt, ...props }: Omit<ComponentProps<typeof OperationLog>, "screen"> & {
     colorOf: (branch: string) => number; settingsIcon: string;
+    copy: OperationActions["copy"];
+    onCommit: (sha: string) => void;
+    onBranchAt: (sha: string) => void;
   } = $props();
 
   const view = $derived(oplog.screen);
@@ -59,7 +63,8 @@
   let foldHeight = $state(0);
   let optionsButton = $state<HTMLButtonElement>();
   let dialog = $state<HTMLDivElement>();
-  let menu = $state.raw<{ anchor: HTMLElement; entry?: OpEntry }>();
+  let menu = $state.raw<{ anchor?: HTMLElement; x?: number; y?: number; entry?: OpEntry; entries: OpEntry[] }>();
+  let hidden = $state.raw<{ anchor: HTMLElement; id: string }>();
   let now = $state(Math.floor(Date.now() / 1000));
   const today = $derived(new Date(now * 1000).setHours(0, 0, 0, 0) / 1000);
   const filters = $derived(steps.filters);
@@ -138,48 +143,81 @@
     view.tab = tab;
   }
 
+  const busy = $derived(!!confirm.request || oplog.loading);
+  const unread = $derived(oplog.entriesError ? "The Operation Log can’t be read now" : null);
+
   function blocked(entry: OpEntry, after: boolean) {
-    return oplog.entriesError ? "The Operation Log can’t be read now" : cannotRestore(entry, after);
+    return unread ?? cannotRestore(entry, after) ?? (busy ? "Wait for the current operation to finish." : null);
   }
 
-  function actionsFor(entry: OpEntry) {
-    const target = stepTarget(oplog.entries, entry.id);
-    if (!target) return [];
-    const { after } = target;
-    const reason = blocked(entry, after);
-    const actions = [{
-      label: "Compare", aria: `Compare ${after ? "after" : "before"} “${entry.title}” with now`,
-      run: () => { oplog.open = false; props.onCompare(entry, after); },
-      reason: null as string | null,
-    }];
-    if (entry.rewrites?.length) actions.push({
-      label: "Compare Series", aria: `Compare the series “${entry.title}” rewrote`,
-      run: () => { oplog.open = false; props.onSeries(entry); }, reason: null,
-    });
-    const label = after ? "Restore to Here" : isRedo(entry) ? "Redo" : "Undo";
-    actions.push({
-      label, aria: after ? `Restore to right after “${entry.title}”` : label, reason,
-      run: () => {
-        const current = stepTarget(oplog.entries, entry.id);
-        if (!current || current.after !== after || blocked(entry, after)) return;
-        oplog.open = false;
-        props.run(after ? restoreRequest(entry, current.later) : undoRequest(entry));
-      },
-    });
-    return actions;
+  async function write(entries: OpEntry[], id: string | null) {
+    if (busy || unread || !isActive()) return;
+    const owner = view;
+    const tab = owner.tab;
+    const { selected, expanded } = steps;
+    const request = await oplog.prepareWrite(entries, id);
+    if (!isActive() || !screen?.isConnected || view !== owner || view.tab !== tab || confirm.request ||
+        selected !== steps.selected || expanded !== steps.expanded) return;
+    if (!request) {
+      if (!oplog.entriesError) confirm.say("The Operation Log changed. Review the steps and try again.", "warn");
+      return;
+    }
+    oplog.open = false;
+    props.run(request);
   }
 
-  function menuItems(entry?: OpEntry): MenuEntry[] {
-    if (entry) return actionsFor(entry).map(action => ({
-      kind: "item", label: action.label, run: action.run, detail: action.reason ?? undefined, off: !!action.reason,
-    }));
+  export function undoLatest(redo: boolean) {
+    const latest = oplog.entries[0];
+    if (unread) return confirm.say(unread, "error");
+    if (redo && (!latest || !isRedo(latest))) return confirm.say("Nothing to redo: the newest step isn’t an undo.");
+    if (!latest) return confirm.say("Nothing to undo yet.");
+    const reason = blocked(latest, false);
+    if (reason) return confirm.say(reason, "warn");
+    return write(oplog.entries, latest.id);
+  }
+
+  function actionsFor(entries: OpEntry[], entry: OpEntry, after: boolean): OperationActions {
+    return {
+      busy,
+      label: after ? "Restore to Here…" : isRedo(entry) ? "Redo…" : "Undo…",
+      reason: blocked(entry, after),
+      write: () => write(entries, entry.id),
+      compare: () => { oplog.open = false; props.onCompare(entry, after); },
+      series: () => { oplog.open = false; props.onSeries(entry); },
+      saved: () => nav.openBrowse((after ? entry.after : entry.before).worktree, "Saved files", null, { snapshot: true }),
+      copy, show: onCommit, branch: onBranchAt,
+    };
+  }
+
+  function menuItems(entries: OpEntry[], entry?: OpEntry): MenuEntry[] {
+    if (entry) {
+      const target = stepTarget(entries, entry.id);
+      if (!target) return [];
+      return operationLogMenu(entry, target.after, actionsFor(entries, entry, target.after));
+    }
     return [{
       kind: "item", label: "Clear Log…", icon: menuIcons.drop, danger: true,
-      off: !!oplog.entriesError || !oplog.entries.length,
-      run: () => {
-        if (!oplog.entriesError && oplog.entries.length) props.run(clearRequest(oplog.entries.length));
-      },
+      off: !!unread || busy || !entries.length, run: () => write(entries, null),
     }];
+  }
+
+  function rowMenu(entry: OpEntry, event: MouseEvent) {
+    event.preventDefault();
+    menu = { x: event.clientX, y: event.clientY, entry, entries: oplog.entries };
+  }
+
+  async function reveal(id: string) {
+    const row = rows.find(row => row.key === id);
+    if (!row) return;
+    steps.collapsed = steps.collapsed.filter(key => key !== row.group?.key);
+    steps.selected = steps.expanded = id;
+    await tick();
+    void table?.focusRow(id);
+  }
+
+  function selectPoint(id: string, anchor: HTMLElement) {
+    if (!visible.some(entry => entry.id === id)) hidden = { id, anchor };
+    else void reveal(id);
   }
 </script>
 
@@ -201,7 +239,7 @@
         }}>
         <svg class="icon" viewBox="0 0 24 24"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" /></svg>
       </button>
-      <button class="toolbar-control" aria-label="More Actions" title="More Actions" aria-haspopup="menu" onclick={e => menu = { anchor: e.currentTarget }}>
+      <button class="toolbar-control" aria-label="More Actions" title="More Actions" aria-haspopup="menu" onclick={e => menu = { anchor: e.currentTarget, entries: oplog.entries }}>
         {@render dots()}
       </button>
     </div>
@@ -266,7 +304,7 @@
       </div>
     {/if}
 
-    <OperationTable bind:this={table} {rows} {columns} compact={layout.compact} state={steps} label="Operations"
+    <OperationTable bind:this={table} {rows} {columns} onContext={rowMenu} tip={oplog.entries[0]?.id} compact={layout.compact} state={steps} label="Operations"
       name={entry => entry.title} empty={oplog.loading ? "Reading Operation Log…"
         : oplog.entries.length ? "No matching operations." : oplog.entriesError ? "" : "No recorded steps yet. Git Reflog shows commit and branch moves from other apps."}>
       {#snippet cell(entry, column)}
@@ -293,27 +331,23 @@
         {/if}
       {/snippet}
       {#snippet actions(entry)}
-        <button class="toolbar-control" aria-label="Actions for {entry.title}" aria-haspopup="menu"
-          onclick={e => { steps.selected = entry.id; menu = { anchor: e.currentTarget, entry }; }}>
-          {@render dots()}
-        </button>
+        {#if entry === oplog.entries[0] && steps.expanded !== entry.id}
+          {@const action = actionsFor(oplog.entries, entry, false)}
+          <button class="button mini undo" disabled={!!action.reason} title={action.reason ?? action.label}
+            onclick={action.write}>{action.label}</button>
+        {:else}
+          <button class="toolbar-control" aria-label="Actions for {entry.title}" aria-haspopup="menu"
+            onclick={e => menu = { anchor: e.currentTarget, entry, entries: oplog.entries }}>
+            {@render dots()}
+          </button>
+        {/if}
       {/snippet}
       {#snippet details(entry)}
-        {@const actions = actionsFor(entry)}
-        {@const reason = actions.at(-1)?.reason}
-        <div class="overview">
-          <strong>{entry.title}</strong>
-          {#if entry.detail}<span>{entry.detail}</span>{/if}
-          {#if entry.failed}<span class="warn">Stopped half way</span>{/if}
-          <span class="detail">{date(entry.time)} · {branch(entry)} · {entry.headAfter.commit ?? "Unborn"} · Expires {date(entry.expires)}</span>
-          {#if reason}<WhyNote text={reason} />{/if}
-          <div class="buttons">
-            {#each actions as action, i}
-              <button class="button small" class:primary={i === actions.length - 1} aria-label={action.aria}
-                disabled={!!action.reason} title={action.reason ?? action.aria} onclick={action.run}>{action.label}</button>
-            {/each}
-          </div>
-        </div>
+        {@const target = stepTarget(oplog.entries, entry.id)}
+        {#if target}
+          <OperationOverview {entry} {target} all={oplog.entries} actions={actionsFor(oplog.entries, entry, target.after)}
+            {clock} {colorOf} onSelect={selectPoint} />
+        {/if}
       {/snippet}
     </OperationTable>
 
@@ -340,11 +374,18 @@
         { kind: "item", label: "Clear Filters and Jump to Latest", run: clearAndJump },
       ]} onClose={() => { jump?.focus(); jump = undefined; }} />
     {/if}
-    {#if menu && (!menu.entry || oplog.entries.includes(menu.entry))}
-      <Menu anchor={menu.anchor} label={menu.entry ? "Operation Actions" : "More Actions"} entries={menuItems(menu.entry)}
-        onClose={() => {
-          if (menu?.anchor.isConnected) menu.anchor.focus();
-          else if (menu?.entry) table?.focusRow(menu.entry.id);
+    {#if hidden}
+      {@const point = hidden}
+      <Menu anchor={point.anchor} label="Hidden Operation" entries={[
+        { kind: "note", label: "Filters hide this operation." },
+        { kind: "item", label: "Clear Filters and Show Operation", run: () => { view.clearStepFilters(); void reveal(point.id); } },
+      ]} onClose={() => { point.anchor.focus(); hidden = undefined; }} />
+    {/if}
+    {#if menu}
+      <Menu anchor={menu.anchor} x={menu.x} y={menu.y} label={menu.entry ? "Operation Actions" : "More Actions"}
+        entries={menuItems(menu.entries, menu.entry)} onClose={() => {
+          if (menu?.anchor?.isConnected) menu.anchor.focus();
+          else if (steps.selected) void table?.focusRow(steps.selected);
           menu = undefined;
         }} />
     {/if}
@@ -368,7 +409,7 @@
   .legacy :global(.row) { border-radius: var(--radius-m); }
   .legacy :global(.row):hover { background: var(--row-hover); }
   .legacy :global(.foot) { margin-top: 0; padding: var(--space-3) 10px; }
-  .tools, footer, footer button, .fold button, .buttons, .snapshot, label, .group {
+  .tools, footer, footer button, .fold button, .snapshot, label, .group {
     display: flex; align-items: center; gap: var(--space-2);
   }
   .tools, footer { padding-inline: var(--space-4); flex: none; }
@@ -409,11 +450,7 @@
   .truncate, .mono { overflow: hidden; text-overflow: ellipsis; }
   .detail { color: var(--text2); }
   .warn { color: var(--orange); }
-  .overview {
-    display: flex; flex-direction: column; gap: 6px; padding: var(--space-3) 40px;
-    background: var(--field); overflow-wrap: anywhere; user-select: text;
-  }
-  .buttons { flex-wrap: wrap; margin-top: 4px; }
+  .button.undo { width: min(60px, 100%); padding: 0; border: 1px solid var(--orange); border-radius: var(--radius-s); }
   footer { height: 42px; border-top: 1px solid var(--sep); font-size: var(--text-small); }
   .retention { border-left: 1px solid var(--sep); padding-left: 14px; margin-left: 6px; }
   .link { color: var(--accent-text); }

@@ -5,6 +5,7 @@ import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { test } from "node:test";
 import type { OpEntry } from "../src/lib/types.ts";
+import * as view from "../src/lib/operationLogView.ts";
 import { stepTarget } from "../src/lib/operationLogView.ts";
 
 const sha = "a".repeat(40);
@@ -37,7 +38,9 @@ const compiled = compileModule(ts.transpile(`${source}
     return { refresh: () => version++, setTab };
   }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
   { filename: "oplog.svelte.js", generate: "client" }).js.code.replace(/^import .*;$/gm, "");
-const { OplogState, mount } = Function("$", "windowApi", "untrack", compiled + "; return { OplogState, mount };")(runtime, {}, runtime.untrack);
+const { OplogState, mount, isRedo, undoRequest } = Function(
+  "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", compiled + "; return { OplogState, mount, isRedo, undoRequest };",
+)(runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now");
 
 test("opening the log shares the History read and forget discards its reply", async () => {
   const request = Promise.withResolvers<OpEntry[]>();
@@ -260,4 +263,126 @@ test("shorter Git expiry does not cancel the later Oxbow retention refresh", asy
   assert.equal(view.nextOperationUpdate([entry], 7, entry.expires + 1).refresh, last + 1);
   assert.deepEqual(view.nextOperationUpdate([entry], 7, last), { next: last + 1, refresh: last + 1 });
   assert.equal(view.nextOperationUpdate([entry], 7, last + 1).refresh, Infinity, "do not re-read stale rows in a loop");
+});
+
+test("timeline includes hidden steps in execution order", () => {
+  const [reset, commit, stage, rebase] = entries;
+  assert.deepEqual(view.timeline(entries, rebase.id).map(e => e.id), [rebase.id, stage.id, commit.id, reset.id]);
+  assert.deepEqual(view.timeline(entries, reset.id), [reset]);
+  assert.deepEqual(view.timeline(entries, sha), []);
+});
+
+test("stale menu cannot retarget a write", async () => {
+  const log = new OplogState({ operationLog: async () => entries });
+  const captured = entries.slice(1);
+  log.entries = captured;
+  assert.equal(await log.prepareWrite(captured, captured[0].id), null);
+  assert.deepEqual(log.entries, entries);
+  assert.equal(await log.prepareWrite(captured, captured[2].id), null);
+  assert.equal(await log.prepareWrite(captured, null), null);
+  const replaced = [{ ...entries[0], id: "another-tip" }, ...captured];
+  assert.equal(await log.prepareWrite(replaced, captured[2].id), null);
+  assert.equal(await log.prepareWrite(entries, "missing"), null);
+});
+
+test("confirmed writes carry the unfiltered tip and the exact recovery side", async () => {
+  const log = new OplogState({ operationLog: async () => entries });
+  log.entries = entries;
+  const expectedLogTip = entries[0].id;
+  assert.deepEqual((await log.prepareWrite(entries, entries[0].id)).action,
+    { kind: "restore", id: expectedLogTip, after: false, expectedLogTip });
+  assert.deepEqual((await log.prepareWrite(entries, entries[3].id)).action,
+    { kind: "restore", id: sha + ":7", after: true, expectedLogTip });
+  assert.deepEqual((await log.prepareWrite(entries, null)).action, { kind: "clearOperationLog", expectedLogTip });
+});
+
+test("a conflicted, unreadable or forgotten log cannot authorize a write", async () => {
+  const blocked = entries.map(e => ({ ...e, before: { ...e.before, index: null } }));
+  const log = new OplogState({ operationLog: async () => blocked });
+  log.entries = blocked;
+  assert.equal(await log.prepareWrite(blocked, entries[0].id), null);
+  const unreadable = new OplogState({ operationLog: async () => { throw new Error("unreadable"); } });
+  unreadable.entries = entries;
+  assert.equal(await unreadable.prepareWrite(entries, null), null);
+  const pending = log.prepareWrite(blocked, null);
+  log.forget();
+  assert.equal(await pending, null);
+});
+
+test("the index summary describes the step and never treats a missing tree as unchanged", () => {
+  const entry = entries[0];
+  assert.equal(view.indexSummary(entry), "Index changed");
+  assert.equal(view.indexSummary({ ...entry, after: entry.before }), "Index unchanged");
+  const conflict = { ...entry.before, index: null };
+  assert.equal(view.indexSummary({ ...entry, before: conflict }), "Index unavailable");
+  assert.equal(view.indexSummary({ ...entry, before: conflict, after: conflict }), "Index unavailable");
+});
+
+test("a long timeline keeps the target and both ends of the later steps", () => {
+  const all = Array.from({ length: 53 }, (_, i) => ({ ...entries[0], id: String(i) }));
+  const points = view.timelinePoints(view.timeline(all, "52"), false);
+  assert.deepEqual(points.map(e => typeof e === "number" ? e : e.id), ["52", "51", 49, "1", "0"]);
+  assert.equal(view.timelinePoints(view.timeline(all, "52"), true).length, 53);
+});
+
+test("creating a branch from a snapshot pins its commit even if it matches HEAD", () => {
+  const code = fs.readFileSync(new URL("../src/lib/branches.ts", import.meta.url), "utf8")
+    .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
+  const sheet = Function("prefixesFor", "firstName", "shortId", "onlyPrefix",
+    ts.transpile(code, { target: ts.ScriptTarget.ES2022 }) + "; return newBranchRequest;",
+  )(() => [], () => "", (id: string) => id.slice(0, 7), (name: string) => !name);
+  const ctx = { history: { head, refs: [] }, colorOf: () => 0, uncommitted: 1 };
+  const branch = sheet({}, ctx, undefined, sha, false).fields[0].text.edit("recovered");
+  assert.equal(branch.action.start, sha);
+  assert.equal(branch.action.switch, false);
+});
+
+test("the row menu uses its own recovery commit and disables a missing commit", () => {
+  const code = fs.readFileSync(new URL("../src/lib/operationLogMenu.ts", import.meta.url), "utf8")
+    .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
+  const menu = Function("menuIcons", ts.transpile(code, { target: ts.ScriptTarget.ES2022 }) + "; return operationLogMenu;")({});
+  const calls: string[] = [];
+  const actions = { show: (id: string) => calls.push(id), branch: (id: string) => calls.push(id), copy: (s: string) => calls.push(s) };
+  const entry = { ...entries[2], headAfter: { ...head, commit: "f".repeat(40) }, before: { ...entries[2].before, worktree: "private" } };
+  for (const after of [false, true]) {
+    const list = menu(entry, after, actions);
+    const commit = after ? entry.headAfter.commit : head.commit;
+    for (const label of ["Show in History", "Create Branch from Commit…", "Copy SHA"]) {
+      const action = list.find((item: { label: string }) => item.label === label);
+      action.run();
+      assert.equal(calls.pop(), commit);
+      assert.ok(action.detail.includes(commit.slice(0, 7)));
+      const missing = { ...entry, [after ? "headAfter" : "headBefore"]: { branch: "main", commit: null } };
+      assert.equal(menu(missing, after, actions).find((item: { label: string }) => item.label === label).off, true);
+    }
+    list.find((item: { label: string }) => item.label === "Copy Operation Details").run();
+    const copied = calls.pop()!;
+    assert.ok(copied.includes(entry.id) && copied.includes(commit));
+    assert.ok(!copied.includes("private"));
+  }
+});
+
+test("nested Undo log entries alternate Redo and Undo while targeting the newest snapshot", () => {
+  const title = "Hard reset main to 6f3e169";
+  let entry = { ...entries[0], kind: "reset", title };
+  for (const button of ["Undo", "Redo", "Undo", "Redo", "Undo"]) {
+    assert.equal(isRedo(entry), button === "Redo", entry.title);
+    const request = undoRequest(entry);
+    assert.equal(request.button, button);
+    assert.equal(request.title, button + " “" + title + "”?");
+    assert.equal(request.action.id, entry.id);
+    entry = { ...entry, kind: "undo", title: "Undo “" + entry.title + "”", id: entry.id + ":1" };
+  }
+  assert.equal(isRedo({ ...entry, title: "Restore to after “Undo “Commit””" }), false);
+  assert.equal(isRedo({ ...entry, kind: "stage" }), false);
+});
+
+test("a new tip stays visible at the top without breaking the anchor after a filter change", () => {
+  const rows = entries.map(entry => ({ key: entry.id, entry }));
+  const old = view.operationLayout(rows.slice(1), [], true, rows[3].key, 240, rows[1].key);
+  const added = view.operationLayout(rows, [], true, rows[3].key, 240, rows[0].key);
+  const filtered = view.operationLayout(rows.slice(1), [], true, rows[3].key, 240, rows[0].key);
+  assert.equal(view.operationScrollTop(old, added, 0, 320, null), 0);
+  assert.equal(view.operationScrollTop(filtered, added, 0, 320, null), 32);
+  assert.equal(view.operationScrollTop(old, added, 20, 320, view.operationAnchor(old, 20)), 52);
 });

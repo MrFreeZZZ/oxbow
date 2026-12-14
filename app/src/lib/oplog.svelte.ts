@@ -5,6 +5,7 @@ import { api as windowApi } from "./api";
 import type { Icon, Request } from "./confirm.svelte";
 import { relativeTime } from "./format";
 import { actionIcons } from "./icons";
+import { sameTarget, stepTarget } from "./operationLogView";
 import type { StepDate } from "./operationLogFilters";
 import { errorLine } from "./reads";
 import type { HistoryRow, OpEntry, ReflogEntry } from "./types";
@@ -133,6 +134,28 @@ export class OplogState {
     if (mine === this.#asked) this.loading = false;
   }
 
+  /** A menu captures the original log. Never turn its Undo into Restore or change the
+   *  steps covered by the confirmation. A null id asks to clear the entire log. */
+  async prepareWrite(captured: readonly OpEntry[], id: string | null): Promise<Request | null> {
+    if (!captured.length || this.entriesError || this.loading) return null;
+    const mine = this.#asked + 1;
+    await this.load();
+    if (mine !== this.#asked || this.entriesError) return null;
+    const all = this.entries;
+    if (all.length !== captured.length || all.some((entry, i) => entry.id !== captured[i].id)) return null;
+    let request: Request;
+    if (id === null) request = clearRequest(all.length);
+    else {
+      const expected = stepTarget(captured, id);
+      const current = stepTarget(all, id);
+      if (!current || !expected || !sameTarget(expected, current)) return null;
+      const entry = all[current.later];
+      if (cannotRestore(entry, current.after)) return null;
+      request = current.after ? restoreRequest(entry, current.later) : undoRequest(entry);
+    }
+    return { ...request, action: { ...request.action!, expectedLogTip: all[0].id } };
+  }
+
   // Tauri cancels the previous reflog read in this session when another starts.
   #reading: Promise<void> | null = null;
 
@@ -204,14 +227,20 @@ export function entryIcon(entry: OpEntry): string {
   return actionIcons[entry.kind as Icon] ?? actionIcons.undo;
 }
 
-/** "Undo “Commit to main”" undone again is a redo. */
-export function isRedo(entry: OpEntry): boolean {
-  return undoneTitle(entry) !== null;
+/** Each time Restore runs with after=false, the core wraps the previous title in Undo “…”,
+ *  including when we called the action Redo. Only an odd number of undos needs a redo. */
+function undoTarget(entry: OpEntry) {
+  let title = entry.title;
+  let redo = false;
+  while (entry.kind === "undo" && title.startsWith("Undo “") && title.endsWith("”")) {
+    title = title.slice("Undo “".length, -1);
+    redo = !redo;
+  }
+  return { title, redo };
 }
 
-function undoneTitle(entry: OpEntry): string | null {
-  const m = /^Undo “(.*)”$/.exec(entry.title);
-  return entry.kind === "undo" && m ? m[1] : null;
+export function isRedo(entry: OpEntry): boolean {
+  return undoTarget(entry).redo;
 }
 
 /** "2 min ago", "just now", "yesterday 17:05", "on 12 Mar". */
@@ -223,10 +252,9 @@ function when(time: number): string {
 
 /** Back to before the newest step: Undo in the popover, ⌘Z, and Undo on a toast. */
 export function undoRequest(entry: OpEntry, later = 0): Request {
-  const redo = undoneTitle(entry);
-  const what = redo ?? entry.title;
+  const { title: what, redo } = undoTarget(entry);
   const action = { kind: "restore", id: entry.id, after: false } as const;
-  if (redo !== null)
+  if (redo)
     return {
       title: `Redo “${what}”?`,
       body: [`Takes back the undo from ${when(entry.time)}, so “${what}” is done again: branches, tags, stashes and files go back to how it left them.`],

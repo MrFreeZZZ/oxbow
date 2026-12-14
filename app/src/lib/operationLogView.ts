@@ -8,6 +8,25 @@ export function stepTarget(all: readonly OpEntry[], id: string): StepTarget | nu
   return later < 0 ? null : { id, after: later > 0, later };
 }
 
+export function sameTarget(a: StepTarget, b: StepTarget): boolean {
+  return a.id === b.id && a.after === b.after && a.later === b.later;
+}
+
+/** From the selected step to the newest one, including steps hidden by filters. */
+export function timeline(all: readonly OpEntry[], id: string): OpEntry[] {
+  const target = stepTarget(all, id);
+  return target ? all.slice(0, target.later + 1).reverse() : [];
+}
+
+export function timelinePoints(steps: OpEntry[], expanded: boolean): (OpEntry | number)[] {
+  return expanded || steps.length <= 5 ? steps : [steps[0], steps[1], steps.length - 4, ...steps.slice(-2)];
+}
+
+export function indexSummary({ before, after }: OpEntry) {
+  if (!before.index || !after.index) return "Index unavailable";
+  return before.index === after.index ? "Index unchanged" : "Index changed";
+}
+
 export type OperationGroup = { key: string; label: string };
 export type OperationRow<T> = { key: string; entry: T; group?: OperationGroup };
 export type OperationAnchor = { key: string; offset: number; fallback?: string };
@@ -52,7 +71,7 @@ type Positioned<T> = { key: string; top: number; height: number } & (
 
 export function operationLayout<T>(
   entries: readonly OperationRow<T>[], collapsed: readonly string[], compact: boolean,
-  expanded: string | null, detailsHeight: number,
+  expanded: string | null, detailsHeight: number, tip?: string,
 ) {
   const rows: Positioned<T>[] = [];
   const locations = new Map<string, number>();
@@ -88,7 +107,7 @@ export function operationLayout<T>(
     rows.push(item);
     height += item.height;
   }
-  return { rows, locations, height, panel, rowHeight };
+  return { rows, locations, height, panel, rowHeight, tip };
 }
 
 type Layout<T> = ReturnType<typeof operationLayout<T>>;
@@ -117,6 +136,18 @@ export function anchorTop(model: Layout<unknown>, anchor: OperationAnchor | null
   const row = model.rows[index];
   const same = row.key === anchor.key || row.key === anchor.fallback;
   return row.top + (same ? Math.min(anchor.offset, row.height - 1) : 0);
+}
+
+/** Stay at the top for newly recorded steps. A filter revealing older rows above
+ *  an open panel, on the other hand, should keep that panel in place. */
+export function operationScrollTop(
+  old: Layout<unknown> | undefined, layout: Layout<unknown>, top: number, height: number, anchor: OperationAnchor | null,
+) {
+  if (old && !top && layout.tip && layout.tip !== old.tip && layout.locations.has(layout.tip)) return 0;
+  const panel = old?.panel;
+  if (panel && panel.key === layout.panel?.key && panel.top < top + height && panel.top + panel.height > top)
+    return layout.panel.top + Math.min(top - panel.top, layout.panel.height - 1);
+  return anchorTop(layout, anchor);
 }
 
 /** Keep the single expanded panel mounted even while it is far outside the viewport. */

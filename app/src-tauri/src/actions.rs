@@ -34,6 +34,22 @@ pub(crate) async fn plan_action(
     .await
 }
 
+// A confirmation can stay open while another window writes, or wait behind it in the queue.
+fn check_log_tip(repo: &oxbow_core::Repo, action: &Action, expected: Option<&str>) -> CommandResult<()> {
+    if let Some(expected) = expected
+        && matches!(action, Action::Restore { .. } | Action::ClearOperationLog)
+        && repo
+            .operation_log()
+            .map_err(|err| err.to_string())?
+            .first()
+            .map(|e| e.id.as_str())
+            != Some(expected)
+    {
+        return Err("The Operation Log changed. Refresh it and review the steps before trying again.".into());
+    }
+    Ok(())
+}
+
 /// Run an action, sending each command and output line to the window as an `action-event`. A
 /// failure comes back explained, so the sheet can offer the way out. With `without_undo` it
 /// runs even when the state before it can't be saved for Undo, once that was chosen.
@@ -45,6 +61,7 @@ pub(crate) async fn perform_action(
     action: Action,
     backup: Option<oxbow_core::plan::BackupBranch>,
     without_undo: Option<bool>,
+    expected_log_tip: Option<String>,
 ) -> Result<String, Box<Failure>> {
     // Only the window that asked shows the output: Settings runs actions of its own.
     let from_settings = window.label() == "settings";
@@ -111,6 +128,7 @@ pub(crate) async fn perform_action(
             failure.kind = oxbow_core::FailureKind::Cancelled;
             return Err(failure);
         };
+        check_log_tip(&repo, &action, expected_log_tip.as_deref()).map_err(failed)?;
         if let Some(path) = &removing {
             // Git also accepts a worktree name or path suffix. Only remove the folder we reserved.
             let known = repo
@@ -696,4 +714,42 @@ fn automatic_tag_check_respects_a_fetch_pause_but_manual_check_still_runs() {
     assert!(turns.pause_fetch(&common, &workdir, &plan.targets[0], &plan, Instant::now()));
     assert!(!check_remote_tags(&repo, &turns, true).unwrap());
     assert!(check_remote_tags(&repo, &turns, false).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn guarded_log_writes_reject_a_new_tip_after_confirmation() {
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-log-tip-").unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("init")
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let repo = oxbow_core::Repo::open(dir.path()).unwrap();
+    let stage = Action::Stage {
+        paths: vec!["file.txt".into()],
+    };
+    std::fs::write(dir.path().join("file.txt"), "first").unwrap();
+    repo.perform(&stage).unwrap();
+    let tip = repo.operation_log().unwrap()[0].id.clone();
+    let undo = Action::Restore {
+        id: tip.clone(),
+        after: false,
+    };
+    let clear = Action::ClearOperationLog;
+    for action in [&undo, &clear] {
+        check_log_tip(&repo, action, Some(&tip)).unwrap();
+        assert!(check_log_tip(&repo, action, Some(&format!("{tip}:1"))).is_err());
+    }
+    std::fs::write(dir.path().join("file.txt"), "second").unwrap();
+    repo.perform(&stage).unwrap();
+    for action in [&undo, &clear] {
+        assert!(check_log_tip(&repo, action, Some(&tip)).is_err());
+        check_log_tip(&repo, action, None).unwrap();
+    }
+    check_log_tip(&repo, &stage, Some(&tip)).unwrap();
 }

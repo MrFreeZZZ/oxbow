@@ -1,11 +1,11 @@
 <script lang="ts" generics="T">
   import { tick, untrack, type Snippet } from "svelte";
   import {
-    anchorTop, operationAnchor, operationLayout, visibleColumns, visibleOperations,
+    operationAnchor, operationLayout, operationScrollTop, visibleColumns, visibleOperations,
     type OperationAnchor, type OperationColumn, type OperationRow,
   } from "./operationLogView";
 
-  let { rows, columns, compact, state: selection, label, name, cell, details, actions, empty }: {
+  let { rows, columns, compact, state: selection, label, name, cell, details, actions, onContext, tip, empty }: {
     rows: OperationRow<T>[];
     columns: OperationColumn[];
     compact: boolean;
@@ -15,6 +15,8 @@
     cell: Snippet<[T, string]>;
     details: Snippet<[T]>;
     actions?: Snippet<[T]>;
+    onContext?: (entry: T, event: MouseEvent) => void;
+    tip?: string;
     empty: string;
   } = $props();
 
@@ -23,7 +25,7 @@
   let width = $state(0);
   let top = $state(0);
   let detailsHeight = $state(0);
-  const model = $derived(operationLayout(rows, selection.collapsed, compact, selection.expanded, detailsHeight));
+  const model = $derived(operationLayout(rows, selection.collapsed, compact, selection.expanded, detailsHeight, tip));
   const rendered = $derived(visibleOperations(model, top, height));
   const selected = $derived.by(() => {
     const index = selection.selected ? model.locations.get(selection.selected) : undefined;
@@ -37,7 +39,6 @@
     selection.anchor = top ? operationAnchor(model, top) : null;
   }
 
-  // Keep the open row in place when a filter reveals entries above it, even at scrollTop 0.
   let previous: typeof model | undefined;
   // Restore after the stack changes size, including a measurement of the open panel.
   $effect(() => {
@@ -47,10 +48,7 @@
     previous = layout;
     if (!element || !height || !layout.rows.length) return;
     untrack(() => {
-      const panel = old?.panel;
-      const keep = panel && panel.key === layout.panel?.key && panel.top < top + height && panel.top + panel.height > top;
-      element.scrollTop = keep ? layout.panel!.top + Math.min(top - panel.top, layout.panel!.height - 1)
-        : anchorTop(layout, selection.anchor);
+      element.scrollTop = operationScrollTop(old, layout, top, height, selection.anchor);
       remember();
     });
   });
@@ -174,7 +172,8 @@
           {:else}
             {@const open = selection.expanded === item.key}
             {@const entry = item.row.entry}
-            <div class="line" class:selected={item.key === selected}>
+            <div class="line" class:selected={item.key === selected} role="presentation"
+              oncontextmenu={event => onContext?.(entry, event)}>
               <button class="toggle" data-key={item.key} aria-expanded={open} aria-label="Details for {name(entry)}"
                 onfocus={() => selection.selected = item.key} onkeydown={e => rowKey(e, item.key)}
                 onclick={e => { e.currentTarget.focus({ preventScroll: true }); toggle(item.key); }}>

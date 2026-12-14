@@ -287,7 +287,7 @@ interface Base {
 /** The New Branch sheet. `from` is the branch it was opened on, if any; `at` a commit it was opened on. */
 /** `switchTo` is the sheet's first choice: a branch that rescues lost work starts without one,
  *  so nothing but the new branch changes. */
-export function newBranchRequest(scope: RepoScope, ctx: BranchContext, from?: string, at?: HistoryRow, switchTo = true): Request {
+export function newBranchRequest(scope: RepoScope, ctx: BranchContext, from?: string, at?: HistoryRow | string, switchTo = true): Request {
   const { head, trunk } = ctx.history;
   const target = (name: string) => local(ctx, name)?.target ?? null;
   const bases: Base[] = [
@@ -301,8 +301,10 @@ export function newBranchRequest(scope: RepoScope, ctx: BranchContext, from?: st
   ];
   if (trunk && trunk !== head.branch && local(ctx, trunk)) bases.push({ key: "trunk", label: trunk, ref: trunk, sha: target(trunk), color: ctx.colorOf(trunk) });
   if (from && from !== head.branch && from !== trunk) bases.push({ key: "from", label: from, ref: from, sha: target(from), color: ctx.colorOf(from) });
-  if (at && at.id !== head.commit) bases.push({ key: "commit", label: shortId(at.id), ref: at.id, sha: at.id, color: at.graph.color });
-  const start = at && at.id !== head.commit ? "commit" : from === head.branch ? "head" : from === trunk ? "trunk" : from ? "from" : "head";
+  // A snapshot pins the exact commit, even if HEAD also points there when the sheet opens.
+  const commit = typeof at === "string" ? at : at && at.id !== head.commit ? at.id : null;
+  if (commit) bases.push({ key: "commit", label: shortId(commit), ref: commit, sha: commit, color: typeof at === "string" ? 0 : at!.graph.color });
+  const start = commit ? "commit" : from === head.branch ? "head" : from === trunk ? "trunk" : from ? "from" : "head";
   const list = prefixesFor(ctx.history);
   return newBranchSheet(scope, ctx, bases, list, { name: firstName(list), base: start, picked: !!from || !!at, switchTo, publish: false, fetch: null, stash: null });
 }

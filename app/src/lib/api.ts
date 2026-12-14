@@ -374,10 +374,10 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
     }
   },
   splitFiles: (commit: string) => invoke<FileDiff[]>("split_files", { commit }),
-  planAction: ({ backup, ...action }: Action) => invoke<Plan>("plan_action", { action, backup }),
+  planAction: ({ backup, expectedLogTip: _tip, ...action }: Action) => invoke<Plan>("plan_action", { action, backup }),
   /** Rejects with a `Failure`. */
   /** `withoutUndo`: run even when the state before can't be saved for Undo, once that was chosen. */
-  performAction: ({ backup, ...action }: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo, backup }),
+  performAction: ({ backup, expectedLogTip, ...action }: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo, backup, expectedLogTip }),
   stopAction: () => invoke<void>("stop_action"),
   getSetting: <T>(key: string) => invoke<T | null>("get_setting", { key }),
   allSettings: () => invoke<AllSettings>("all_settings"),

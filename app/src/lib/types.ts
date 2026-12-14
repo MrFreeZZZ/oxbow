@@ -765,7 +765,7 @@ export type Action = (
   | { kind: "submoduleRemove"; path: string }
   /** A way out of a typical mistake, planned when the repository looked like `expect`. */
   | { kind: "fix"; fix: Fix; expect: FixExpect }
-) & { backup?: { name: string; source: string | null; commit: string } };
+) & { expectedLogTip?: string; backup?: { name: string; source: string | null; commit: string } };
 
 /** One way out of a typical mistake (Fix a Mistake), with what was picked in its sheet. */
 export type Fix =

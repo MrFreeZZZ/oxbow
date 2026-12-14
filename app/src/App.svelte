@@ -1055,6 +1055,7 @@
 
   /** ⌘Z: back to before the newest step of the Operation Log. */
   async function undoLatest() {
+    if (logToolbar && operationScreen) return operationScreen.undoLatest(false);
     oplog.open = false;
     const latest = await oplog.newest();
     if (latest instanceof Error) confirm.say(`${latest.message} Nothing was undone.`, "error");
@@ -1065,6 +1066,7 @@
 
   /** ⇧⌘Z: redo, when the newest step of the Operation Log is an undo. */
   async function redoLatest() {
+    if (logToolbar && operationScreen) return operationScreen.undoLatest(true);
     oplog.open = false;
     const latest = await oplog.newest();
     if (latest instanceof Error) confirm.say(`${latest.message} Nothing was redone.`, "error");
@@ -2903,7 +2905,10 @@
         {/key}
       {:else if view === "oplog"}
         {#key repo.path}
-          <OperationLogScreen bind:this={operationScreen} {version} {colorOf} settingsIcon={SETTINGS_ICON} repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep} />
+          <OperationLogScreen bind:this={operationScreen} {version} {colorOf} settingsIcon={SETTINGS_ICON} repo={repo.name} {run}
+            onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep}
+            copy={copyText} onCommit={id => pick(id, notInHistory(id))}
+            onBranchAt={id => { if (branchCtx) void run(newBranchRequest(branchCtx, undefined, id, false)); }} />
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}
