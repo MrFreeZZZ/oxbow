@@ -1705,6 +1705,8 @@ export interface ReflogEntry {
   expires: number | null;
 }
 
+export type OperationSource = "commit" | "head" | "index" | "worktree";
+
 /** The repository now beside how it was at a step of the log. */
 export interface SnapshotComparison {
   /** From the files then to the files now. */

@@ -28,6 +28,24 @@ test("target uses the full unfiltered log", () => {
   assert.equal(stepTarget(entries, "missing"), null);
 });
 
+test("operation changes distinguish the commit, index, working files and HEAD", () => {
+  const stage = entries[0];
+  assert.deepEqual(view.operationSources(stage), ["index"]);
+  assert.deepEqual(view.operationSources({ ...stage, kind: "unstage" }), ["index"]);
+  const commit = { ...stage, kind: "commit", title: "Commit to main", after: stage.before,
+    headAfter: { ...head, commit: "d".repeat(40) } };
+  assert.deepEqual(view.operationSources(commit), ["commit"]);
+  assert.deepEqual(view.operationSources({ ...commit, title: "Amend the last commit on main" }), ["commit", "head"]);
+  assert.deepEqual(view.operationSources({ ...commit, title: "Apply 3 patch files to main" }), ["head"]);
+  assert.deepEqual(view.operationSources({ ...commit, headBefore: { ...head, commit: null } }), ["commit"]);
+  assert.deepEqual(view.operationSources({ ...commit, headAfter: head, failed: true }), []);
+  const reset = { ...commit, kind: "reset", title: "Hard reset main", after: { ...stage.after, worktree: "e".repeat(40) } };
+  assert.deepEqual(view.operationSources(reset), ["worktree", "index", "head"]);
+  assert.deepEqual(view.operationSources({ ...reset, before: { ...stage.before, index: null } }), ["worktree", "head"]);
+  assert.deepEqual(view.operationSources({ ...reset, after: stage.before }), ["head"]);
+  assert.deepEqual(view.operationSources({ ...reset, kind: "branch", after: stage.before, headAfter: head }), []);
+});
+
 test("saved tree follows the restore side", () => {
   for (const options of [{}, { index: null }, { operation: true }]) {
     const [latest, older] = entries.slice(0, 2).map((entry, i) => ({

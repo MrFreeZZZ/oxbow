@@ -1,9 +1,24 @@
-import type { OpEntry } from "./types";
+import type { OpEntry, OperationSource } from "./types";
 
 export type StepTarget = { id: string; after: boolean; later: number };
 
 export function operationName(step: OpEntry) {
   return step.title.match(/^(?:(?:Soft|Mixed|Hard) reset|Check out|(?:Create|Delete) branch|Force push|Pull and push|Stop tracking|\S+)/)?.[0] ?? step.kind;
+}
+
+/** Only saved sides belong here. The restore point and the working copy belong to Compare with Now. */
+export function operationSources(entry: OpEntry): OperationSource[] {
+  const { before, after, headBefore, headAfter, kind } = entry;
+  const moved = headBefore.commit !== headAfter.commit;
+  const sources: OperationSource[] = [];
+  // The "commit" icon is also used for applying patches and rewriting a series.
+  const commit = moved && headAfter.commit && kind === "commit" && /^(Commit|Amend)\b/.test(entry.title);
+  if (commit) sources.push("commit");
+  if (kind === "stage" || kind === "unstage") sources.push("index");
+  if (before.worktree !== after.worktree) sources.push("worktree");
+  if (before.index && after.index && before.index !== after.index && !sources.includes("index")) sources.push("index");
+  if (moved && (!commit || entry.title.startsWith("Amend"))) sources.push("head");
+  return sources;
 }
 
 /** Only the first step of the original, newest-first log can be undone. */

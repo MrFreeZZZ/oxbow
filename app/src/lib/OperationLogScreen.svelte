@@ -106,16 +106,16 @@
     untrack(() => oplog.loadOnOpen());
   });
 
-  // Keep the last comparison for Overview only while the whole target still matches.
+  // Only Compare with Now reads the live working copy.
   $effect.pre(() => {
     const version = props.version ?? 0;
     if (!target || view.tab !== "steps") {
       comparison.invalidate();
       zoom = null;
       if (!steps.expanded) steps.details = "overview";
-    } else if (steps.details === "changes" && panel) {
+    } else if (steps.details === "now" && panel) {
       void comparison.load(target, version);
-    } else if (!comparison.matches(target, version)) {
+    } else {
       comparison.invalidate();
     }
   });
@@ -227,7 +227,7 @@
       return;
     }
     oplog.open = false;
-    if (opened && id === expanded && details === "changes") {
+    if (opened && id === expanded && details === "now") {
       request.after = () => {
         if (opened === panel && opened.isConnected && view === owner && steps.expanded === id && steps.details === details) table?.closeDetails();
       };
@@ -463,16 +463,15 @@
         {#if target && target.id === entry.id}
           {@const actions = actionsFor(oplog.entries, entry, target.after)}
           {@const changes = steps.details === "changes"}
+          {@const live = steps.details === "now"}
           <div style:height={zoom ? zoom.height + "px" : undefined}>
             <div class="detail-panel" class:zoomed={!!zoom} bind:this={panel}>
               <div class="tabs">
                 <button aria-current={steps.details === "overview" ? "page" : undefined} onclick={() => { zoom = null; steps.details = "overview"; }}>Overview</button>
-                <button aria-current={changes ? "page" : undefined} onclick={() => steps.details = "changes"}>
-                  Changes
-                  {#if !changes && comparison.result}<span>{comparison.result.comparison.files.length}</span>{/if}
-                </button>
+                <button aria-current={changes ? "page" : undefined} onclick={() => steps.details = "changes"}>Changes</button>
+                <button aria-current={live ? "page" : undefined} onclick={() => steps.details = "now"}>Compare with Now</button>
                 <button aria-current={steps.details === "saved" ? "page" : undefined} onclick={actions.saved}>Saved Files</button>
-                {#if changes}
+                {#if changes || live}
                   <div class="segmented" role="radiogroup" aria-label="Diff layout">
                     {#each ["unified", "split"] as mode}
                       <button role="radio" aria-checked={prefs.get("oxbow.diff.layout") === mode}
@@ -491,8 +490,10 @@
                   </button>
                 {/if}
               </div>
-              {#if changes}
-                <OperationChanges bind:this={changesPane} {entry} {target} {actions} {comparison} color={colorOf(branch(entry))} {retry} />
+              {#if changes || live}
+                {#key steps.details}
+                  <OperationChanges bind:this={changesPane} {entry} {target} {actions} {live} {comparison} color={colorOf(branch(entry))} {retry} />
+                {/key}
               {:else if steps.details === "saved"}
                 {#key target.after}
                   <OperationSavedFiles {entry} after={target.after} {copy} />

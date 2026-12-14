@@ -21,10 +21,6 @@ export class SnapshotComparisonState {
     return JSON.stringify([this.scope.id, target.id, target.after]);
   }
 
-  matches(target: StepTarget, version: number) {
-    return this.#read?.key === this.#key(target) && this.#read.version === version;
-  }
-
   load(target: StepTarget, version: number): Promise<void> {
     const key = this.#key(target);
     if (this.#read?.key === key && this.#read.version === version) return this.#read.done;

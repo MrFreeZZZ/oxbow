@@ -148,6 +148,16 @@ pub(crate) struct RestorePoint {
     pub refs: BTreeMap<String, Option<String>>,
 }
 
+/// The immutable pair to show for a single recorded operation.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OperationSource {
+    Commit,
+    Head,
+    Index,
+    Worktree,
+}
+
 /// The repository now beside how it was at a step of the log: what Undo or Restore to Here would
 /// take back. The comparison runs from the files then to the files now.
 #[derive(Debug, Clone, Serialize)]
@@ -836,6 +846,42 @@ impl Repo {
         })
     }
 
+    /// What this step changed. Never include later operations or edits on disk.
+    pub fn operation_changes(&self, id: &str, source: OperationSource) -> Result<crate::Comparison> {
+        let step = self
+            .operation_log()?
+            .into_iter()
+            .find(|step| step.id == id)
+            .ok_or_else(missing_step)?;
+        let (from, to) = match source {
+            OperationSource::Commit => {
+                // Like History, compare the resulting commit with its first parent, even for Amend.
+                let id = step
+                    .head_after
+                    .commit
+                    .ok_or_else(|| Error::Git("This step has no resulting commit.".into()))?;
+                let repo = self.local();
+                let commit = crate::commit::find_commit(&repo, &id)?;
+                let parent = commit
+                    .parent_ids()
+                    .next()
+                    .map_or_else(|| EMPTY_TREE.to_owned(), |p| p.to_string());
+                (parent, id)
+            }
+            OperationSource::Head => (
+                step.head_before.commit.unwrap_or_else(|| EMPTY_TREE.to_owned()),
+                step.head_after.commit.unwrap_or_else(|| EMPTY_TREE.to_owned()),
+            ),
+            OperationSource::Index => step
+                .before
+                .index
+                .zip(step.after.index)
+                .ok_or_else(|| Error::Git("The staging area was not saved on both sides of this step.".into()))?,
+            OperationSource::Worktree => (step.before.worktree, step.after.worktree),
+        };
+        self.snapshot_files(from, to)
+    }
+
     /// The repository now beside how it was before step `id`, or right after it with `after`:
     /// the files that differ, and the branches and tags that point elsewhere.
     pub fn compare_snapshot(&self, id: &str, after: bool) -> Result<SnapshotComparison> {
@@ -857,6 +903,16 @@ impl Repo {
             .run(&GitCommand::new(["write-tree"]))
             .ok()
             .map(|o| o.stdout.trim().to_owned());
+        Ok(SnapshotComparison {
+            comparison: self.snapshot_files(then, now)?,
+            refs,
+            head_then: point.head,
+            head_now: self.head_state()?,
+            staging_differs: point.trees.index != staging_now,
+        })
+    }
+
+    fn snapshot_files(&self, then: String, now: String) -> Result<crate::Comparison> {
         let files = self
             // Counted by the Compare view, after the first page of diffs.
             .tree_files_with(&then, &now, None, &std::sync::atomic::AtomicBool::new(false))?
@@ -867,24 +923,18 @@ impl Repo {
                 only_base: false,
             })
             .collect();
-        Ok(SnapshotComparison {
-            comparison: crate::compare::Comparison {
-                base_id: then.clone(),
-                target_id: now.clone(),
-                merge_base: None,
-                ahead: Vec::new(),
-                behind: Vec::new(),
-                ahead_count: 0,
-                behind_count: 0,
-                mode: crate::compare::CompareMode::Tips,
-                from: then.clone(),
-                files,
-                command: format!("git diff {} {}", short_id(&then), short_id(&now)),
-            },
-            refs,
-            head_then: point.head,
-            head_now: self.head_state()?,
-            staging_differs: point.trees.index != staging_now,
+        Ok(crate::Comparison {
+            base_id: then.clone(),
+            target_id: now.clone(),
+            merge_base: None,
+            ahead: Vec::new(),
+            behind: Vec::new(),
+            ahead_count: 0,
+            behind_count: 0,
+            mode: crate::compare::CompareMode::Tips,
+            from: then.clone(),
+            files,
+            command: format!("git diff {} {}", short_id(&then), short_id(&now)),
         })
     }
 

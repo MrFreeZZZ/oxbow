@@ -379,6 +379,49 @@ async function recovery(ctx) {
   assert.equal(git(dir, "show", "refs/stash:src/f1.txt"), "deleted draft");
 }
 
+async function recordedChanges(ctx) {
+  const dir = fixture(path.join(ctx.dir, "recorded"));
+  const app = await ctx.start(dir);
+  const parent = git(dir, "rev-parse", "HEAD");
+  write(dir, "existing.txt", "already here\n");
+  write(dir, "src/f1.txt", "in this commit\n");
+  await record(app, dir, { kind: "stage", paths: ["src/f1.txt"] });
+  await record(app, dir, { kind: "commit", message: "Only one tracked file", amend: false });
+  const tip = git(dir, "rev-parse", "HEAD");
+  write(dir, "later.txt", "only in the live comparison\n");
+  await record(app, dir, { kind: "stage", paths: ["existing.txt"] });
+  await record(app, dir, { kind: "unstage", paths: ["existing.txt"] });
+  const original = state(dir);
+  await app.js(openLog);
+  await app.js(async (page, parent, tip) => {
+    const row = await page.until(() => page.all('[aria-label="Operations"] .toggle', "Commit to main")[0], "recorded commit");
+    row.click();
+    const tab = name => page.all(".detail-panel .tabs button", name)[0];
+    const pane = () => document.querySelector(".detail-panel");
+    const diff = text => page.all(".detail-panel .diff-scroll", text).length;
+    const check = async () => {
+      await page.until(() => diff("in this commit"), "the recorded patch");
+      const text = page.words(pane());
+      if (!text.includes(parent) || !text.includes(tip) || !text.includes("1 file changed") ||
+          text.includes("later.txt") || text.includes("existing.txt") || pane().querySelector(".primary")) throw Error(text);
+    };
+    (await page.until(() => tab("Changes"), "Changes")).click();
+    await check();
+    tab("Compare with Now").click();
+    await page.until(() => diff("only in the live comparison"), "later edits only");
+    const text = page.words(pane());
+    if (!text.includes("1 file differs") || !text.includes("After commit") ||
+        !text.includes("HEAD unchanged") || text.includes("f1.txt")) throw Error(text);
+    tab("Changes").click();
+    await page.paint();
+    tab("Compare with Now").click();
+    await page.paint();
+    tab("Changes").click();
+    await check();
+  }, parent.slice(0, 7), tip.slice(0, 7));
+  assert.deepEqual(state(dir), original);
+}
+
 async function viewAndRestore(ctx) {
   const dir = fixture(path.join(ctx.dir, "view"));
   const app = await ctx.start(dir);
@@ -464,7 +507,12 @@ async function viewAndRestore(ctx) {
   assert.equal(log(), steps);
   await app.js(async page => {
     page.all(".detail-panel .tabs button", "Changes")[0].click();
-    const diff = text => page.all('[aria-label="Operation changes"] .diff-scroll', text).length;
+    await page.until(() => page.all('[aria-label="Operation changes"] .diff-scroll', "saved first").length, "recorded Reset");
+    await page.click("Staging area");
+    await page.until(() => page.all('.detail-panel .summary [aria-checked=true]', "Staging area").length &&
+      page.all('.detail-panel .diff-scroll', "saved first").length, "Reset index");
+    await page.click("Compare with Now");
+    const diff = text => page.all('section[aria-label="Compare with Now"] .diff-scroll', text).length;
     await page.until(() => diff("saved first"), "first file");
     await page.click("Side by Side");
     await page.click("Next File");
@@ -475,7 +523,7 @@ async function viewAndRestore(ctx) {
     await page.click("Previous File");
     await page.click("Unified");
     await page.until(() => diff("saved first"), "first file in Unified");
-    (await page.until(() => page.all('[aria-label="Operation changes"] .primary:enabled', "Undo")[0], "Undo ready")).click();
+    (await page.until(() => page.all('section[aria-label="Compare with Now"] .primary:enabled', "Undo")[0], "Undo ready")).click();
     await page.answer("Cancel");
     await page.until(() => diff("saved first"), "same diff on Cancel");
   });
@@ -516,6 +564,7 @@ async function viewAndRestore(ctx) {
 }
 
 export const operationLogScenarios = openChanged => [
+  { name: "Operation Log separates committed changes from later edits", run: recordedChanges },
   {
     name: "Compare with Now closes after Restore and Undo",
     async run(ctx) {
@@ -534,9 +583,12 @@ export const operationLogScenarios = openChanged => [
         await page.until(() => page.button("Stage All")?.disabled === false, "the file unstaged");
         (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log")).click();
         const steps = () => page.all('[role="list"][aria-label="Operations"] button[aria-label^="Details for "]');
-        const changes = () => page.all('[aria-label="Operation changes"]')[0];
+        const changes = () => page.all('section[aria-label="Compare with Now"]')[0];
         (await page.until(() => steps()[1], "the Stage step")).click();
         (await page.until(() => page.all('section[aria-label="Operation Log"] .tabs button', "Changes")[0], "the Changes tab")).click();
+        await page.until(() => page.all('[aria-label="Operation changes"] .diff-scroll', "changed").length, "Stage index diff");
+        if (!page.all(".detail-panel .summary", "Working files unchanged").length) throw Error("Stage must identify the index only");
+        await page.click("Compare with Now");
         await page.until(() => changes() && page.words(changes()).includes("Index differs"), "staging-only comparison");
         changes().querySelector("button.primary").click();
         await page.answer("Cancel");
@@ -585,14 +637,14 @@ export const operationLogScenarios = openChanged => [
       assert.equal(read(dir, "src/f1.txt"), "changed\n");
       for (const file of ["a/1", "b/2", "c/3"]) write(dir, file, Array.from({ length: 160 }, (_, i) => file + i + "\n").join(""));
       await app.js(async (page) => {
-        const panel = '[aria-label="Operation changes"]';
+        const panel = 'section[aria-label="Compare with Now"]';
         const shown = (path) => page.all(panel + ' .diff-scroll [data-path="' + path + '"]')[0];
         const step = page.all('[aria-label="Operations"] button[aria-label^="Details for "]')[0];
         if (step.ariaExpanded !== "true") step.click();
         await page.paint();
         const row = step.closest('[role="listitem"]');
         (await page.until(() => step.ariaExpanded === "true" &&
-          [...row.querySelectorAll(".tabs button")].find(button => page.words(button).startsWith("Changes")), "Changes for Undo")).click();
+          [...row.querySelectorAll(".tabs button")].find(button => page.words(button) === "Compare with Now"), "Compare for Undo")).click();
         (await page.until(() => page.all(panel + ' button[title="b/2"]')[0], "the second file")).click();
         await page.until(() => shown("b/2"));
         page.all(panel + ' button[title="b"]')[0].click();

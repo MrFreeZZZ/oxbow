@@ -1,5 +1,6 @@
 mod support;
 
+use oxbow_core::oplog::OperationSource;
 use oxbow_core::{Action, Repo, ResetMode};
 use support::Fixture;
 
@@ -132,6 +133,68 @@ fn stage_more_paths_than_the_command_line_can_hold_with_undo() {
 }
 
 #[test]
+fn operation_changes_are_frozen_and_distinct_from_the_restore_preview() {
+    let mut fx = Fixture::new();
+    let root = fx.commit("config", "original\n", "Start");
+    fx.write("config", "committed\n");
+    fx.write("existing", "already here\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let paths = vec!["config".to_owned()];
+    repo.perform(&Action::Stage { paths: paths.clone() }).unwrap();
+    repo.perform(&Action::Unstage { paths: paths.clone() }).unwrap();
+    repo.perform(&Action::Stage { paths }).unwrap();
+    let mut action = Action::Commit {
+        message: "Change config".into(),
+        amend: false,
+        empty: false,
+        no_verify: false,
+        allow_secrets: false,
+        skip_checks: false,
+        sign_off: false,
+        changelist: None,
+    };
+    repo.perform(&action).unwrap();
+    let log = repo.operation_log().unwrap();
+    let tip = fx.git(&["rev-parse", "HEAD"]);
+    fx.write("later", "only now\n");
+    let commit = repo.operation_changes(&log[0].id, OperationSource::Commit).unwrap();
+    assert_eq!((&commit.from, &commit.target_id), (&root, &tip));
+    assert_eq!(commit.files.len(), 1);
+    assert_eq!(commit.files[0].file.path, "config");
+    let live = repo.compare_snapshot(&log[0].id, true).unwrap().comparison;
+    assert_eq!(live.files.len(), 1);
+    assert_eq!(live.files[0].file.path, "later");
+
+    let stage = repo.operation_changes(&log[3].id, OperationSource::Index).unwrap();
+    let unstage = repo.operation_changes(&log[2].id, OperationSource::Index).unwrap();
+    assert_eq!(stage.files[0].file.path, "config");
+    assert_eq!(stage.from, unstage.target_id);
+    assert_eq!(stage.target_id, unstage.from);
+    assert!(
+        repo.operation_changes(&log[3].id, OperationSource::Worktree)
+            .unwrap()
+            .files
+            .is_empty()
+    );
+    assert!(repo.operation_changes("unknown", OperationSource::Worktree).is_err());
+
+    fx.git(&["add", "later"]);
+    if let Action::Commit { amend, .. } = &mut action {
+        *amend = true;
+    }
+    repo.perform(&action).unwrap();
+    let id = &repo.operation_log().unwrap()[0].id;
+    assert_eq!(repo.operation_changes(id, OperationSource::Commit).unwrap().from, root);
+    assert_eq!(repo.operation_changes(id, OperationSource::Head).unwrap().from, tip);
+    assert_eq!(
+        repo.operation_changes(&log[0].id, OperationSource::Commit)
+            .unwrap()
+            .target_id,
+        tip
+    );
+}
+
+#[test]
 fn undo_restores_the_state_before_an_empty_commit() {
     for unborn in [false, true] {
         let mut fx = Fixture::new();
@@ -153,6 +216,13 @@ fn undo_restores_the_state_before_an_empty_commit() {
             changelist: None,
         })
         .unwrap();
+        let id = &repo.operation_log().unwrap()[0].id;
+        assert!(
+            repo.operation_changes(id, OperationSource::Commit)
+                .unwrap()
+                .files
+                .is_empty()
+        );
         undo_last(&repo);
 
         assert_eq!(repo.head().unwrap().commit, head);
@@ -1437,6 +1507,13 @@ fn repeated_steps_in_an_old_log_restore_their_own_refs_stash_and_index() {
     assert_ne!(early, late);
     let mut first: oxbow_core::OpEntry = serde_json::from_str(lines[0]).unwrap();
     assert!(repo.plan_restore(&first.id, true).is_err());
+    assert!(repo.operation_changes(&first.id, OperationSource::Index).is_err());
+    for id in [early, late] {
+        assert_eq!(
+            repo.operation_changes(id, OperationSource::Index).unwrap().files.len(),
+            1
+        );
+    }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
 
     for after in [false, true] {

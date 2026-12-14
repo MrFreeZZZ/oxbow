@@ -86,6 +86,32 @@ fn single_lines_are_staged_unstaged_and_discarded() {
         "one\nTWO\n2b\nthree\nfour\nfive\n"
     );
 
+    // Each recorded patch stops at its own step, even after the later discard.
+    use oxbow_core::oplog::OperationSource::{Index, Worktree};
+    let log = repo.operation_log().unwrap();
+    let patch = |at: usize, source| {
+        let pair = repo.operation_changes(&log[at].id, source).unwrap();
+        let diff = repo
+            .tree_diff(&pair.from, &pair.target_id, None, oxbow_core::DiffContext::Compact)
+            .unwrap();
+        diff[0].hunks[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind != LineKind::Context)
+            .map(|l| (l.kind, l.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        patch(2, Index),
+        [
+            (LineKind::Removed, "two".into()),
+            (LineKind::Added, "TWO".into()),
+            (LineKind::Added, "2b".into())
+        ]
+    );
+    assert_eq!(patch(1, Index), [(LineKind::Removed, "2b".into())]);
+    assert_eq!(patch(0, Worktree), [(LineKind::Removed, "2a".into())]);
+
     // Nothing picked is refused.
     let (header, check, _) = changed(&repo, "a.txt", Side::Unstaged);
     let err = repo

@@ -757,6 +757,21 @@ pub(crate) async fn fix_state(window: RepoRequest, session: State<'_, Session>) 
     read(&window, at(&repo), "Look for mistakes to fix", move || repo.fix_state()).await
 }
 
+/// The recorded sides of one operation, independent of the current working copy.
+#[tauri::command]
+pub(crate) async fn operation_changes(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    id: String,
+    source: oxbow_core::oplog::OperationSource,
+) -> CommandResult<oxbow_core::Comparison> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Show operation changes", move || {
+        repo.operation_changes(&id, source)
+    })
+    .await
+}
+
 /// The repository now beside how it was before step `id`, or right after it with `after`.
 #[tauri::command]
 pub(crate) async fn compare_snapshot(

@@ -108,7 +108,7 @@
     {#if actions.reason && !actions.busy}<WhyNote text={actions.reason} warn />{/if}
     <div class="buttons">
       <button class="button" aria-label="Compare {side.toLowerCase()} “{entry.title}” with now" onclick={actions.compare}>
-        {@render icon(menuIcons.compare)} Compare with Now
+        {@render icon(menuIcons.compare)} Compare in History
       </button>
       <button class="button" onclick={actions.saved}>{@render icon(menuIcons.folder)} Browse Saved Files</button>
       <button class="button primary" disabled={!!actions.reason} title={actions.reason ?? actions.label} onclick={actions.write}>

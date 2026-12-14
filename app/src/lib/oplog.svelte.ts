@@ -16,7 +16,7 @@ function rowState() {
   return {
     selected: null as string | null,
     expanded: null as string | null,
-    details: "overview" as "overview" | "changes" | "saved",
+    details: "overview" as "overview" | "changes" | "now" | "saved",
     anchor: null as { key: string; offset: number } | null,
     collapsed: [] as string[],
   };

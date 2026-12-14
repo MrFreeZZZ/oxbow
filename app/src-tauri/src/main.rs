@@ -375,6 +375,7 @@ fn main() {
             history::save_lost_file,
             history::fix_state,
             history::compare_snapshot,
+            history::operation_changes,
             preferences::monospace_fonts,
             actions::refresh_remote_tags,
             history::search,
