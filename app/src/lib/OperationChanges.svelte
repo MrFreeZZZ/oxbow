@@ -19,7 +19,7 @@
     retry: () => void;
   } = $props();
 
-  const { api } = useRepoScope();
+  const { api, oplog } = useRepoScope();
   const labels = { commit: "Committed changes", head: "HEAD", index: "Staging area", worktree: "Working files" };
   const sources = $derived(operationSources(entry));
   let selected = $state<OperationSource>();
@@ -41,16 +41,17 @@
 
   // The result belongs to this step and source only. Watcher updates never replace it.
   $effect.pre(() => {
-    if (live || !canRead) return;
-    attempt;
-    let active = true;
     recorded = undefined;
     failure = undefined;
-    api.operationChanges(id, source).then(
-      files => { if (active) recorded = files; },
-      error => { if (active) failure = String(error); },
+    if (live || !canRead) return;
+    attempt;
+    const step = id, selected = source;
+    void oplog.changesRead.run(
+      () => api.operationChanges(step, selected),
+      files => { recorded = files; },
+      error => { failure = String(error); },
     );
-    return () => { active = false; };
+    return () => oplog.changesRead.cancel();
   });
 
   let viewer = $state<CompareChanges>();

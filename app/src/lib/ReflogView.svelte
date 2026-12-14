@@ -10,7 +10,7 @@
   import { useRepoScope } from "./repoScope";
   import type { HistoryRow, ReflogEntry } from "./types";
 
-  const { oplog, confirm } = useRepoScope();
+  const { oplog, confirm, isActive } = useRepoScope();
   let { rows, clock, today, compact, time, lookup, moveColor, branchName, copy, onCommit, onShow, onBranch, version, onDeep }: {
     rows: OperationRow<ReflogEntry>[];
     clock: Intl.DateTimeFormat;
@@ -43,10 +43,12 @@
   $effect(() => {
     version;
     today;
-    return oplog.watchReflog(view);
+    if (isActive()) return oplog.watchReflog(view);
   });
 
   $effect.pre(() => {
+    // A hidden tab releases its page. Only a fresh result can invalidate a row.
+    if (!log.loaded) return;
     if (!log.expanded) log.details = "overview";
     else if (!rows.some(row => row.key === log.expanded)) log.expanded = null;
   });
@@ -180,7 +182,7 @@
   .tabs [aria-current] { box-shadow: inset 0 -2px var(--accent); font-weight: 600; }
   .tabs button:hover { background: var(--row-hover); }
   .tabs .link, .deep { margin-left: auto; }
-  .changes { display: flex; flex-direction: column; height: clamp(320px, 55vh, 640px); min-width: 0; overflow: auto; }
+  .changes { position: relative; height: clamp(320px, 55vh, 640px); min-width: 0; overflow: auto; }
   .summary { padding: var(--space-3) 0 var(--space-1) var(--space-2); overflow-wrap: anywhere; }
   h3 { margin: 0; font-size: var(--text-title); font-weight: 600; }
   .byline, .move { margin-block: var(--space-1); color: var(--text2); }

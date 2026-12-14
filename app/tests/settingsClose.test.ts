@@ -25,3 +25,31 @@ test("a second slider flush cannot erase the first failure when closing Settings
   assert.equal(prevented, true);
   assert.equal(destroyed, false);
 });
+
+test("every Settings listener is released even when registration finishes after close", async () => {
+  const ts = await import("typescript");
+  const cleanup = source.slice(source.indexOf("  function disposeOnClose"), source.indexOf("  let closingIntensity"));
+  const close: (() => void)[] = [];
+  const register = Function("onDestroy", ts.transpile(cleanup) + "; return disposeOnClose;")((fn: () => void) => close.push(fn));
+  const pending = Promise.withResolvers<() => void>();
+  let released = 0;
+  register(Promise.resolve(() => released++));
+  register(pending.promise);
+  register(Promise.reject(new Error("not available")));
+  for (const fn of close) fn();
+  pending.resolve(() => released++);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(released, 2);
+  for (const name of ["repo-changed", "settings-section", "trust-changed", "account-changed"]) {
+    assert.ok(source.replace("<string>", "").includes('disposeOnClose(listen("' + name + '"'));
+  }
+});
+
+test("filtered background source and image keep the Choose Image control", () => {
+  const condition = source.match(/\{#if (group.preview === "background"[^}]+)\}<div class="background-choices"><BackgroundChoices/)![1];
+  const show = Function("group", "searching", "return " + condition);
+  for (const id of ["oxbow.background.source", "oxbow.background.image"]) {
+    assert.equal(show({ preview: "background", rows: [{ id }] }, true), true);
+  }
+  assert.equal(show({ preview: "background", rows: [{ id: "oxbow.background.intensity" }] }, true), false);
+});

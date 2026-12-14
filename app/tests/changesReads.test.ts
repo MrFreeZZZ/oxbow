@@ -695,3 +695,36 @@ test("working diff sections keep previous diffs while reloading and clear on sho
   assert.deepEqual(edits.diffs, []);
   assert.equal(edits.diffsOf, null);
 });
+
+test("an older Stop cannot release a newer count lane, and counts preserve snapshot paths", async () => {
+  const { state, panel, reads, counts, stops } = setup();
+  const second = panel();
+  const load = [state, second].map((p, index) => p.load(tree("part.txt", false), index + 1));
+  reads.forEach(r => r.resolve(null));
+  await Promise.all(load);
+  state.suspendCounts();
+  second.suspendCounts();
+  stops[0].resolve(null);
+  await turn();
+  second.resumeCounts();
+  await turn();
+  assert.equal(counts.length, 2);
+  stops[1].resolve(null);
+  await turn();
+  assert.equal(counts.length, 3);
+  counts[2].resolve({ staged: [], unstaged: [{ additions: 3, deletions: 1, binary: false }] });
+  await turn();
+  assert.deepEqual(second.tree.unstaged, [{ path: "part.txt", additions: 3, deletions: 1, binary: false }]);
+  assert.equal(second.tree.counted, true);
+});
+
+test("destroying an inactive Changes panel never resumes counts", () => {
+  const code = fs.readFileSync(new URL("../src/lib/ChangesPanel.svelte", import.meta.url), "utf8");
+  const effect = code.match(/\$effect\(\(\) => \{\s*if \(scope.isActive\(\)\) return;\s*reads.suspendCounts\(\);[\s\S]*?\n  \}\);/)![0];
+  const calls: string[] = [];
+  const close = Function("$effect", "scope", "reads", "return " + effect)(
+    (fn: () => () => void) => fn(), { isActive: () => false },
+    { suspendCounts: () => calls.push("pause"), resumeCounts: () => calls.push("resume") });
+  close();
+  assert.deepEqual(calls, ["pause"]);
+});

@@ -1,3 +1,4 @@
+import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import ts from "typescript";
@@ -102,7 +103,11 @@ const component = fs.readFileSync(new URL("../src/lib/OperationLog.svelte", impo
 const effects = component.slice(component.indexOf("  const view ="), component.indexOf("  const groups ="));
 const menuWrites = component.slice(component.indexOf("  function compare("), component.indexOf("</script>"));
 const reflogView = fs.readFileSync(new URL("../src/lib/ReflogView.svelte", import.meta.url), "utf8");
-const reflogEffect = reflogView.slice(reflogView.indexOf("  $effect("), reflogView.indexOf("  $effect.pre("));
+const reflogEffect = reflogView.slice(reflogView.indexOf("  $effect("), reflogView.indexOf("  export function focusRow"));
+const changesView = fs.readFileSync(new URL("../src/lib/OperationChanges.svelte", import.meta.url), "utf8");
+const changesEffect = changesView.slice(changesView.indexOf("  $effect.pre("), changesView.indexOf("  let viewer"));
+const listView = fs.readFileSync(new URL("../src/lib/OperationList.svelte", import.meta.url), "utf8");
+const listState = listView.slice(listView.indexOf("  let top ="), listView.indexOf("</script>"));
 const deepView = fs.readFileSync(new URL("../src/lib/DeepRecoveryView.svelte", import.meta.url), "utf8");
 const deepEffects = deepView.slice(deepView.indexOf("  $effect("), deepView.indexOf("  export function focusRow"));
 const snapshotSource = fs.readFileSync(new URL("../src/lib/snapshotComparison.svelte.ts", import.meta.url), "utf8")
@@ -117,11 +122,30 @@ const compiled = compileModule(ts.transpile(`${source}
     return { comparison, goBack, get label() { return label; }, get blocked() { return blocked; } };
   }
   function mountReflog(oplog) {
+    const isActive = () => true;
     let version = $state(0);
     const today = 0;
     const view = $derived(oplog.screen);
+    const log = $derived(view.reflog);
+    const rows = $derived(log.entries.map(entry => ({ key: entry.id })));
     ${reflogEffect}
     return { refresh: () => version++ };
+  }
+  function mountList(ResizeObserver) {
+    let items = $state.raw([]);
+    const keyOf = item => item.id;
+    ${listState}
+    return { measure, load: ids => { items = ids.map(id => ({ id })); }, offsets: () => offsets };
+  }
+  function mountChanges(api) {
+    const oplog = new OplogState(api);
+    let source = $state("worktree"), canRead = $state(true);
+    let recorded = $state.raw(), failure = $state(), live = false, attempt = 0, id = "step";
+    ${changesEffect}
+    return {
+      choose(next, readable = true) { source = next; canRead = readable; },
+      state: () => ({ recorded, failure }),
+    };
   }
   function mountDeep(oplog) {
     const view = $derived(oplog.screen);
@@ -136,16 +160,17 @@ const compiled = compileModule(ts.transpile(`${source}
     let version = $state(0);
     ${effects}
     ${menuWrites}
-    return { refresh: () => version++, setTab, write: (...args) => write(...args) };
+    return { preview: value => preview = value, current: () => preview, refresh: () => version++, setTab, write: (...args) => write(...args) };
   }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
   { filename: "oplog.svelte.js", generate: "client" }).js.code.replace(/^import .*;$/gm, "");
-const { OplogState, mountMenu, mountDeep, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
-  "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "stepDates", "onDestroy",
-  compiled + "; return { OplogState, mountMenu, mountDeep, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot };",
-)(runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", stepDates, (cleanup: () => void) => runtime.user_effect(() => cleanup));
+const { OplogState, mountMenu, mountDeep, mountList, mountChanges, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
+  "ReadLane", "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "stepDates", "onDestroy",
+  compiled + "; return { OplogState, mountMenu, mountDeep, mountList, mountChanges, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot };",
+)(ReadLane, runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", stepDates, (cleanup: () => void) => runtime.user_effect(() => cleanup));
 
 function comparisonState(compareSnapshot: (id: string, after: boolean) => Promise<SnapshotComparison>) {
-  return new SnapshotComparisonState({ id: 1, api: { compareSnapshot } });
+  const api = { compareSnapshot, stopReads: async () => {} };
+  return new SnapshotComparisonState({ id: 1, api, oplog: new OplogState(api) });
 }
 
 function comparison(commit: string): SnapshotComparison {
@@ -271,7 +296,7 @@ test("Undo and other repositories cannot replace screen selection or filters", (
 test("a late reflog reply cannot overwrite a new filter or reopen a forgotten log", async () => {
   const first = Promise.withResolvers<unknown>();
   const last = Promise.withResolvers<unknown>();
-  const log = new OplogState({ reflogEntries: ({ text }: { text: string }) => text ? last.promise : first.promise });
+  const log = new OplogState({ stopReads: async () => {}, reflogEntries: ({ text }: { text: string }) => text ? last.promise : first.promise });
   const old = log.loadReflog(log.screen);
   log.screen.filter("", "", "topic");
   const latest = log.loadReflog(log.screen);
@@ -396,7 +421,7 @@ test("opening Undo does not reload the screen's reflog", async (t) => {
   await settle();
   refresh();
   await settle();
-  assert.deepEqual(calls, ["", "head", "", ""]);
+  assert.deepEqual(calls, ["", "head", ""]);
 });
 
 test("leaving Deep Recovery stops only the scan started in that view", async (t) => {
@@ -778,6 +803,7 @@ test("switching recovery categories drops pending previews even when reopening t
   const other = "b".repeat(40);
   let first = true;
   const log = new OplogState({
+    stopReads: async () => {},
     lostFileText: async (id: string) => {
       if (id === other) return null;
       if (!first) return "";
@@ -855,4 +881,297 @@ test("restoring a stash returns to Stashes only while the original scan is curre
     }
     assert.deepEqual(log.recovery.stashes, next === "same" ? [] : [entry]);
   }
+});
+
+test("newest waits for the read that superseded its own", async () => {
+  const first = Promise.withResolvers<OpEntry[]>(), second = Promise.withResolvers<OpEntry[]>();
+  const queue = [first, second];
+  const log = new OplogState({ operationLog: () => queue.shift()!.promise });
+  log.entries = entries.slice(2);
+  const newest = log.newest();
+  const latest = log.load();
+  first.resolve(entries.slice(1));
+  await new Promise(resolve => setImmediate(resolve));
+  second.resolve(entries);
+  await latest;
+  assert.equal((await newest).id, entries[0].id);
+});
+
+test("invalid dates stay local and forgetting a repository cancels an active reflog read", async () => {
+  const stopped: string[][] = [];
+  const read = Promise.withResolvers<unknown>();
+  let calls = 0;
+  const log = new OplogState({
+    stopReads: async (lanes: string[]) => { stopped.push(lanes); },
+    reflogEntries: () => { calls++; return read.promise; },
+  });
+  log.screen.filter("", "", "", false, { first: "2026-12-11", last: "2026-12-09" });
+  await log.loadReflog(log.screen);
+  assert.match(log.screen.reflog.error, /date range/);
+  assert.equal(calls, 0);
+  log.screen.filter();
+  const pending = log.loadReflog(log.screen);
+  log.forget();
+  assert.deepEqual(stopped, [["reflog"]]);
+  read.reject(new Error("cancelled"));
+  await pending;
+  assert.equal(log.screen.reflog.error, null);
+});
+
+test("closing the Undo popover discards the preview and stops a scan owned by it", async t => {
+  const scan = Promise.withResolvers<unknown>();
+  const stops: string[][] = [];
+  const log = new OplogState({
+    operationLog: async () => [], recoveryScan: () => scan.promise,
+    stopReads: async (lanes: string[]) => { stops.push(lanes); },
+  });
+  log.menu.tab = "deep";
+  log.open = true;
+  let menu!: ReturnType<typeof mountMenu>;
+  t.after(runtime.effect_root(() => { menu = mountMenu(log); }));
+  runtime.flush();
+  const pending = log.scan(log.menu);
+  menu.preview({ id: sha, loading: false, text: "large contents" });
+  log.open = false;
+  runtime.flush();
+  assert.equal(menu.current(), null);
+  assert.deepEqual(stops, [["deepRecovery"]]);
+  scan.resolve({ files: [], stashes: [], commits: [] });
+  await pending;
+  assert.equal(log.recovery, null);
+});
+
+test("Deep Recovery Preview retains the lost commit chain from its own scan", () => {
+  const code = component.slice(component.indexOf("  function show(entry:"), component.indexOf("  function branch("));
+  const log = new OplogState();
+  log.menu.tab = "deep";
+  log.open = true;
+  const lost = { id: sha, within: entries[0].id };
+  log.recovery = { files: [], stashes: [], commits: [lost, { id: lost.within }] };
+  let shown;
+  const show = Function("oplog", "view", "reflog", "onShow", ts.transpile(code) + "; return show;")(
+    log, log.menu, log.menu.reflog, (entry: unknown) => shown = entry);
+  show(lost);
+  assert.equal(log.open, false);
+  assert.equal(shown, lost);
+  assert.deepEqual(log.reflog, log.recovery.commits);
+  assert.match(component, /items=\{reflog.entries\} keyOf=\{reflogKey\}/);
+});
+
+test("switching from working files to an unavailable index clears both recorded files and errors", async () => {
+  for (const fail of [true, false]) {
+    const stops: string[][] = [];
+    let panel!: ReturnType<typeof mountChanges>;
+    const dispose = runtime.effect_root(() => {
+      panel = mountChanges({
+        operationChanges: async () => { if (fail) throw new Error("failed"); return { files: ["work.txt"] }; },
+        stopReads: async (lanes: string[]) => { stops.push(lanes); },
+      });
+    });
+    runtime.flush();
+    await Promise.resolve();
+    if (fail) assert.match(panel.state().failure, /failed/);
+    else assert.deepEqual(panel.state().recorded.files, ["work.txt"]);
+    panel.choose("index", false);
+    runtime.flush();
+    assert.deepEqual(panel.state(), { recorded: undefined, failure: undefined });
+    dispose();
+    await Promise.resolve();
+    assert.deepEqual(stops, []);
+  }
+});
+
+test("replacing a pending operation skips Stop and reopening waits for the last Stop", async t => {
+  const calls: string[] = [];
+  const first = Promise.withResolvers<unknown>(), second = Promise.withResolvers<unknown>();
+  const stop = Promise.withResolvers<void>();
+  let panel!: ReturnType<typeof mountChanges>;
+  t.after(runtime.effect_root(() => {
+    panel = mountChanges({
+      operationChanges: (_: string, source: string) => {
+        calls.push(source);
+        return source === "worktree" ? first.promise : source === "index" ? second.promise : Promise.resolve({ files: ["new"] });
+      },
+      stopReads: ([name]: string[]) => { calls.push(name); return stop.promise; },
+    });
+  }));
+  runtime.flush();
+  panel.choose("index");
+  runtime.flush();
+  first.reject("stopped");
+  await Promise.resolve();
+  assert.deepEqual(calls, ["worktree", "index"]);
+  panel.choose("index", false);
+  runtime.flush();
+  await Promise.resolve();
+  panel.choose("head");
+  runtime.flush();
+  assert.deepEqual(calls, ["worktree", "index", "operationChanges"]);
+  second.reject("stopped");
+  stop.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["worktree", "index", "operationChanges", "head"]);
+  assert.deepEqual(panel.state(), { recorded: { files: ["new"] }, failure: undefined });
+});
+
+test("file previews replace a pending read without stopping the new file or the popover", async () => {
+  const old = Promise.withResolvers<string>(), next = Promise.withResolvers<string>();
+  const menu = Promise.withResolvers<string>();
+  const stops: string[][] = [];
+  const log = new OplogState({
+    stopReads: async (lanes: string[]) => { stops.push(lanes); },
+    lostFileText: (id: string) => id === "old" ? old.promise : next.promise,
+  });
+  log.recovery = { commits: [], stashes: [], files: [{ id: "old" }, { id: "next" }] };
+  log.screen.filterDeep({}, "files");
+  log.screen.deep.expanded = "old";
+  const leave = runtime.effect_root(() => mountDeep(log));
+  runtime.flush();
+  void log.menuPreviewRead.run(() => menu.promise, () => {}, () => {});
+  log.screen.deep.expanded = "next";
+  runtime.flush();
+  old.reject("stopped");
+  await Promise.resolve();
+  assert.deepEqual(stops, []);
+  assert.equal(log.filePreview.id, "next");
+  assert.equal(log.filePreview.loading, true);
+  log.menuPreviewRead.cancel();
+  menu.reject("stopped");
+  next.resolve("contents");
+  await Promise.resolve();
+  assert.deepEqual(log.filePreview, { id: "next", loading: false, text: "contents" });
+  leave();
+  await Promise.resolve();
+  assert.deepEqual(stops, [["menuLostFileText"]]);
+});
+
+test("Undo keeps measured heights on append and refresh and forgets removed keys", () => {
+  class Observer {
+    callback: () => void;
+    constructor(callback: () => void) { this.callback = callback; }
+    observe() { this.callback(); }
+    disconnect() {}
+  }
+  let list!: ReturnType<typeof mountList>;
+  const leave = runtime.effect_root(() => { list = mountList(Observer); });
+  list.load(["a", "b"]);
+  runtime.flush();
+  list.measure({ offsetHeight: 180 }, "a");
+  assert.deepEqual(list.offsets(), [0, 182, 230]);
+  list.load(["a", "b", "c"]);
+  runtime.flush();
+  assert.deepEqual(list.offsets(), [0, 182, 230, 278]);
+  list.load(["b", "a"]);
+  runtime.flush();
+  assert.deepEqual(list.offsets(), [0, 48, 230]);
+  list.load(["b"]);
+  runtime.flush();
+  list.load(["a", "b"]);
+  runtime.flush();
+  assert.deepEqual(list.offsets(), [0, 48, 96]);
+  leave();
+  assert.match(component, /\{#key view\.deep\.category\}\s*<OperationList/);
+});
+
+test("an early timer wake-up rearms the retention check even within the same second", () => {
+  const screen = fs.readFileSync(new URL("../src/lib/OperationLogScreen.svelte", import.meta.url), "utf8");
+  const effect = screen.slice(screen.indexOf("    const { next, refresh }"), screen.indexOf("    return () => clearTimeout(timer);", screen.indexOf("    const { next, refresh }")));
+  let time = 10900, loads = 0;
+  const timers: (() => void)[] = [];
+  Function("setTimeout", "Date", "oplog", "nextOperationUpdate", "keepDays", "now", ts.transpile(effect, { target: ts.ScriptTarget.ES2022 }))(
+    (fn: () => void) => timers.push(fn), { now: () => time }, { entries: [], load: () => loads++ },
+    () => ({ next: 11, refresh: 11 }), 30, 10);
+  time = 10999;
+  timers.shift()!();
+  assert.equal(loads, 0);
+  assert.equal(timers.length, 1);
+  time = 11050;
+  timers.shift()!();
+  assert.equal(loads, 1);
+});
+
+test("deactivation clears both reflog pages and rejects late totals without losing filters", async () => {
+  const page = Promise.withResolvers<unknown>();
+  const log = new OplogState({ reflogEntries: () => page.promise });
+  for (const view of [log.screen, log.menu]) {
+    view.filter("local", "reset", "needle", true);
+    Object.assign(view.reflog, { entries: [{ id: sha }], total: 420, lostTotal: 17, error: "old", limit: 160 });
+  }
+  const reading = log.loadReflog(log.screen);
+  log.deactivate();
+  page.resolve({ entries: [{ id: sha }], total: 1, lostTotal: 1, empty: false });
+  await reading;
+  for (const { reflog } of [log.screen, log.menu]) {
+    assert.equal(reflog.entries.length, 0);
+    assert.equal(reflog.limit, 160);
+    assert.equal(reflog.total, 0);
+    assert.equal(reflog.lostTotal, 0);
+    assert.equal(reflog.loading, false);
+    assert.equal(reflog.error, null);
+    assert.equal(reflog.filters.text, "needle");
+  }
+});
+
+test("returning to Reflog keeps the open panel until a successful page drops the row", async t => {
+  let page = [{ id: sha }];
+  const oplog = new OplogState({ reflogEntries: async ({ limit }: { limit: number }) => {
+    assert.equal(limit, 160);
+    return { entries: page, total: page.length, lostTotal: 0, empty: !page.length };
+  } });
+  const view = oplog.screen;
+  const log = view.reflog;
+  log.limit = 160;
+  await oplog.loadReflog(view);
+  Object.assign(log, { expanded: sha, selected: sha, details: "changes", anchor: { key: sha, offset: 5 } });
+  t.after(runtime.effect_root(() => { mountReflog(oplog); }));
+  runtime.flush();
+  oplog.deactivate();
+  runtime.flush();
+  assert.equal(log.entries.length, 0);
+  await oplog.loadReflog(view);
+  runtime.flush();
+  assert.equal(log.expanded, sha);
+  assert.equal(log.selected, sha);
+  assert.equal(log.details, "changes");
+  assert.equal(log.anchor.offset, 5);
+  page = [];
+  await oplog.loadReflog(view);
+  runtime.flush();
+  assert.equal(log.expanded, null);
+  assert.equal(log.details, "overview");
+});
+
+test("Compare with Now replaces a pending step and waits out Stop across viewers", async () => {
+  const stop = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<SnapshotComparison>();
+  const second = Promise.withResolvers<SnapshotComparison>();
+  const calls: string[] = [];
+  const api = {
+    compareSnapshot(id: string) {
+      calls.push(id);
+      return calls.length === 1 ? first.promise : calls.length === 2 ? second.promise : Promise.resolve(comparison(sha));
+    },
+    stopReads(lanes: string[]) { calls.push(...lanes); return stop.promise; },
+  };
+  const scope = { id: 1, api, oplog: new OplogState(api) };
+  const screen = new SnapshotComparisonState(scope);
+  const panel = new SnapshotComparisonState(scope);
+  const a = stepTarget(entries, entries[0].id)!;
+  const b = stepTarget(entries, entries[1].id)!;
+  const old = screen.load(a, 1);
+  const next = screen.load(b, 1);
+  await Promise.resolve();
+  assert.deepEqual(calls, [a.id, b.id]);
+  screen.invalidate();
+  await Promise.resolve();
+  const current = panel.load(a, 2);
+  assert.deepEqual(calls, [a.id, b.id, "compareSnapshot"]);
+  first.reject("stopped");
+  second.reject("stopped");
+  stop.resolve();
+  await Promise.all([old, next, current]);
+  assert.deepEqual(calls, [a.id, b.id, "compareSnapshot", a.id]);
+  assert.equal(screen.error, null);
+  assert.equal(panel.result.headThen.commit, sha);
+  assert.equal(panel.error, null);
 });

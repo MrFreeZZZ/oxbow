@@ -301,7 +301,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   workingSnapshot: () => invoke<{ snapshot: number; changes: WorkingTree; changesStamp: string }>("working_snapshot"),
   /** The files of reading `snapshot` with their changed lines counted; null once a newer reading
    *  came in. A newer request in the same `lane` stops this one. */
-  workingCounts: (snapshot: number, lane: string | null = null) => invoke<WorkingTree | null>("working_counts", { snapshot, lane }),
+  workingCounts: (snapshot: number, lane: string | null = null) => invoke<Record<Side, Pick<FileChange, "additions" | "deletions" | "binary" | "newSize" | "lfs" | "uncounted">[]> | null>("working_counts", { snapshot, lane }),
   changelists: (snapshot: number | null) => invoke<Changelists>("changelists", { snapshot }),
   editChangelists: (edit: ChangelistEdit) => invoke<Changelists>("edit_changelists", { edit }),
   /** Your latest commit messages, newest first, for ↑ in the commit message box. */
@@ -472,9 +472,24 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   recoveryScan: (progress: (stage: string) => void) => {
     const onProgress = new Channel<string>();
     onProgress.onmessage = progress;
-    return invoke<{ commits: ReflogEntry[]; stashes: ReflogEntry[]; files: {id: string; size: number}[] }>("recovery_scan", { onProgress });
+    type Results = { commits: ReflogEntry[]; stashes: ReflogEntry[]; files: { id: string; size: number }[] };
+    const results: Results = { commits: [], stashes: [], files: [] };
+    // Channel delivery and the command reply can finish in either order.
+    return new Promise<Results>((resolve, reject) => {
+      let received = 0, expected = -1;
+      const onResults = new Channel<Results>(chunk => {
+        results.commits.push(...chunk.commits);
+        results.stashes.push(...chunk.stashes);
+        results.files.push(...chunk.files);
+        if (++received === expected) resolve(results);
+      });
+      invoke<number>("recovery_scan", { onProgress, onResults }).then(count => {
+        expected = count;
+        if (received === expected) resolve(results);
+      }, reject);
+    });
   },
-  lostFileText: (id: string) => invoke<string | null>("lost_file_text", { id }),
+  lostFileText: (id: string, menu = false) => invoke<string | null>("lost_file_text", { id, menu }),
   saveLostFile: (id: string, to: string) => invoke<void>("save_lost_file", { id, to }),
   reflogEntries: (query: { source: string; kind: string; text: string; allMoves: boolean; limit: number; from?: number; until?: number }) =>
     invoke<{ entries: ReflogEntry[]; total: number; lostTotal: number; empty: boolean }>("reflog_entries", { query }),

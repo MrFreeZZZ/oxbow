@@ -41,6 +41,11 @@
   import { filterGroup, highlightTerms, searchTerms, storedSetting } from "./settingsSearch";
   import { REPOSITORY_TAB_TAGS_GROUP, settingsRoute, settingsSection } from "./settingsNavigation";
 
+  function disposeOnClose(registration: Promise<() => void>) {
+    const stop = registration.catch(() => undefined);
+    onDestroy(() => { void stop.then(unlisten => unlisten?.()).catch(() => {}); });
+  }
+
   // A close can arrive before the Intensity slider's final change event.
   let closingIntensity = false;
   const closing = getCurrentWindow().onCloseRequested(async (event) => {
@@ -58,10 +63,10 @@
     } finally { closingIntensity = false; }
   });
   const flushIntensity = () => { void saveIntensity(); };
+  disposeOnClose(closing);
   window.addEventListener("blur", flushIntensity);
   onDestroy(() => {
     window.removeEventListener("blur", flushIntensity);
-    void closing.then((stop) => stop());
     flushIntensity();
   });
 
@@ -69,13 +74,13 @@
   followBackgroundStatus();
   api.monospaceFonts().then((list) => (model.fonts = list), () => {});
   load();
-  listen("repo-changed", () => {
+  disposeOnClose(listen("repo-changed", () => {
     confirm.cancel();
     editing = null;
     load();
-  }).catch(() => {});
-  listen("account-changed", () => load()).catch(() => {});
-  listen("trust-changed", () => load()).catch(() => {});
+  }));
+  disposeOnClose(listen("account-changed", () => load()));
+  disposeOnClose(listen("trust-changed", () => load()));
 
   const sections: Section[] = [
     generalSection, themeSection, diffSection, keysSection,
@@ -143,15 +148,15 @@
     pendingTop = 0;
   }
 
-  listen<string>("settings-section", (event) => {
+  disposeOnClose(listen<string>("settings-section", (event) => {
     const destination = settingsSection(event.payload);
     if (destination) go(destination.section, destination.group);
-  }).catch(() => {});
+  }));
 
   const stored = (key: string) => prefs.hasStored(key);
+  const pages = $derived((searching ? shownSections : [current]).map(section => ({ section, groups: section.groups() })));
   const shown = $derived.by(() => {
-    const pages = searching ? shownSections : [current];
-    return pages.flatMap((section) => section.groups().flatMap((source, i) => {
+    return pages.flatMap(({ section, groups }) => groups.flatMap((source, i) => {
       const group = searching ? filterGroup(labelOf(section), source, terms, model.changedOnly ? stored : undefined) : source;
       if (!group) return [];
       const key = group.id ?? section.id + "-" + i;
@@ -166,10 +171,10 @@
   const suggested = $derived.by(() => {
     if (shown.length || model.changedOnly || !terms.length) return [];
     const words = terms.filter((word) => word.length >= 3);
-    return shownSections.filter((section) => {
-      const topics = [labelOf(section), ...section.groups().map((group) => group.title)].join(" ").toLowerCase();
+    return pages.filter(({ section, groups }) => {
+      const topics = [labelOf(section), ...groups.map((group) => group.title)].join(" ").toLowerCase();
       return words.some((word) => topics.includes(word));
-    }).slice(0, 3);
+    }).slice(0, 3).map(page => page.section);
   });
 
   // Apply the position after the new section is rendered, including late repository data.
@@ -542,7 +547,7 @@
           {:else}
             <section>
               {@render groupHeading(group)}
-              {#if !searching && group.preview === "background"}<div class="background-choices"><BackgroundChoices /></div>{/if}
+              {#if group.preview === "background" && (!searching || group.rows.some(row => row.id === "oxbow.background.source" || row.id === "oxbow.background.image"))}<div class="background-choices"><BackgroundChoices /></div>{/if}
               {#if group.rows.length}
                 <div class="settings-panel">
                   {#each group.rows as row (row.id)}

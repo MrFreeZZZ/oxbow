@@ -7,11 +7,16 @@
 //! remote branch has, so they can be looked at and kept on a new branch.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gix::bstr::ByteSlice;
+use gix::refs::file::log::LineRef;
 use serde::Serialize;
 
-use crate::cli::GitCommand;
+use crate::cli::{GitCommand, check_stop};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 
@@ -154,75 +159,527 @@ impl ReflogExpiry {
     }
 }
 
-// Git writes "update by push" for both a fast-forward and a force push.
-// Pair moves in the complete remote log, but resolve ambiguous pushes only
-// when they can affect the filter, or when their label will be displayed.
+/// Keep one bounded, immutable view shared by clones. Filtering never holds the lock.
+pub(crate) type ReflogCache = Arc<Mutex<CachedReflog>>;
 #[derive(Default)]
-struct Pushes<'a> {
-    older: HashMap<usize, &'a ReflogEntry>,
-    parents: HashMap<&'a str, &'a [String]>,
-    rewrites: HashMap<(&'a str, &'a str), bool>,
+pub(crate) struct CachedReflog {
+    generation: u64,
+    log: Option<Arc<Reflog>>,
 }
 
-impl<'a> Pushes<'a> {
-    fn new(moves: &'a [ReflogEntry], query: &ReflogQuery) -> Result<Self> {
-        let mut pushes = Self::default();
-        if matches!(query.kind.as_str(), "" | "other" | "forcePush") && matches!(query.source.as_str(), "" | "remote") {
-            let mut older = HashMap::new();
-            for (i, entry) in moves.iter().enumerate().rev().filter(|(_, e)| e.remote) {
-                crate::cli::check_stop()?;
-                if let Some(old) = older.insert(&entry.source, entry)
+const CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+struct Reflog {
+    stamp: u64,
+    // Oldest to newest in each physical log. Only the display order follows timestamps.
+    moves: Vec<ReflogEntry>,
+    order: Vec<usize>,
+    /// For an ambiguous push, the previous log entry and the result of its first ancestry check.
+    pushes: HashMap<usize, OnceLock<bool>>,
+    /// Index of the rewrite immediately after a move. Never bridge unreadable entries.
+    newer: HashMap<usize, usize>,
+}
+
+impl Reflog {
+    fn kind(&self, repo: &gix::Repository, i: usize) -> Result<&str> {
+        let entry = &self.moves[i];
+        let Some(answer) = self.pushes.get(&i) else {
+            return Ok(&entry.kind);
+        };
+        let old = &self.moves[i - 1];
+        if answer.get().is_none() {
+            let rewritten = (old.lost && !entry.lost)
+                || !repo
+                    .is_ancestor(
+                        gix::ObjectId::from_hex(old.id.as_bytes()).map_err(Error::git)?,
+                        gix::ObjectId::from_hex(entry.id.as_bytes()).map_err(Error::git)?,
+                    )
+                    .map_err(Error::git)?;
+            check_stop()?;
+            let _ = answer.set(rewritten);
+        }
+        Ok(if answer.get() == Some(&true) {
+            "forcePush"
+        } else {
+            &entry.kind
+        })
+    }
+
+    fn fits_cache(&self) -> bool {
+        let mut bytes = self.moves.capacity() * size_of::<ReflogEntry>()
+            + self.order.capacity() * size_of::<usize>()
+            + (self.newer.capacity() + self.pushes.capacity()) * 3 * size_of::<usize>();
+        for e in &self.moves {
+            bytes += [
+                &e.id,
+                &e.source,
+                &e.selector,
+                &e.kind,
+                &e.message,
+                &e.summary,
+                &e.author_name,
+                &e.author_email,
+            ]
+            .into_iter()
+            .chain(&e.parents)
+            .chain(&e.within)
+            .map(String::capacity)
+            .sum::<usize>()
+                + e.parents.capacity() * size_of::<String>();
+            if bytes > CACHE_BYTES {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+enum Source {
+    File(PathBuf),
+    Table(Vec<(gix::ObjectId, String, i64)>),
+}
+
+struct Log {
+    data: Source,
+    source: String,
+    remote: bool,
+}
+
+impl Log {
+    /// Stream one reflog at a time. The physical position, including commits since pruned,
+    /// is what determines a numeric selector. Never buffer the whole output of git log -g.
+    fn visit(&self, mut visit: impl FnMut(usize, gix::ObjectId, &gix::bstr::BStr, i64) -> Result<()>) -> Result<usize> {
+        let file = match &self.data {
+            Source::File(path) => std::fs::File::open(path).map_err(Error::git)?,
+            Source::Table(rows) => {
+                for (i, (oid, message, time)) in rows.iter().rev().enumerate() {
+                    check_stop()?;
+                    visit(i, *oid, message.as_bytes().as_bstr(), *time)?;
+                }
+                return Ok(rows.len());
+            }
+        };
+        let mut reader = BufReader::new(file);
+        let mut bytes = Vec::new();
+        let mut count = 0;
+        loop {
+            check_stop()?;
+            bytes.clear();
+            if reader.read_until(b'\n', &mut bytes).map_err(Error::git)? == 0 {
+                break;
+            }
+            // Like Git, skip malformed lines but count a valid record even when
+            // the object it names is gone and the record cannot be displayed.
+            if let Ok(line) = LineRef::from_bytes(&bytes) {
+                visit(count, line.new_oid(), line.message, line.signature.seconds())?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    fn entries(
+        &self,
+        repo: &gix::Repository,
+        entries: &mut Vec<ReflogEntry>,
+        exclude: Option<&HashSet<gix::ObjectId>>,
+        encoded: &mut HashMap<gix::ObjectId, Vec<usize>>,
+    ) -> Result<Vec<usize>> {
+        let start = entries.len();
+        let mut positions = Vec::new();
+        let total = self.visit(|pos, oid, message, time| {
+            let message = message.to_str_lossy();
+            let kind = if self.remote && (message.ends_with(": forced-update") || message.ends_with(": forced update"))
+            {
+                "forcePush"
+            } else {
+                kind_of(&message)
+            };
+            if exclude.is_some_and(|ids| kind != "commit" || ids.contains(&oid)) {
+                return Ok(());
+            }
+            let Ok(commit) = repo.find_commit(oid) else {
+                return Ok(());
+            };
+            let decoded = commit.decode().map_err(Error::git)?;
+            if decoded.encoding.is_some() {
+                encoded.entry(oid).or_default().push(entries.len());
+            }
+            let author = decoded.author().map_err(Error::git)?;
+            positions.push(pos);
+            entries.push(ReflogEntry {
+                id: oid.to_string(),
+                source: self.source.clone(),
+                remote: self.remote,
+                selector: String::new(),
+                time,
+                kind: kind.into(),
+                message: message.into_owned(),
+                summary: decoded.message().summary().to_str_lossy().into_owned(),
+                author_name: author.name.to_str_lossy().into_owned(),
+                author_email: author.email.to_str_lossy().into_owned(),
+                parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+                lost: false,
+                lost_count: 0,
+                within: None,
+                expires: None,
+            });
+            Ok(())
+        })?;
+        for (entry, pos) in entries[start..].iter_mut().zip(&positions) {
+            entry.selector = format!("{}@{{{}}}", self.source, total - pos - 1);
+        }
+        Ok(positions)
+    }
+}
+
+fn stamp_path(path: &Path, stamp: &mut DefaultHasher) -> Result<bool> {
+    path.hash(stamp);
+    let meta = match path.metadata() {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(Error::git(err)),
+    };
+    (meta.len(), meta.modified().map_err(Error::git)?).hash(stamp);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino(), meta.ctime(), meta.ctime_nsec()).hash(stamp);
+    }
+    Ok(meta.is_file())
+}
+
+impl Repo {
+    fn logs(&self, local_only: bool, cache: bool) -> Result<(Vec<Log>, u64, bool)> {
+        check_stop()?;
+        let repo = self.local();
+        if self.uses_reftable() {
+            return self.table_logs(local_only);
+        }
+        let head = self.head()?;
+        let mut stamp = DefaultHasher::new();
+        let mut logs = Vec::new();
+        if head.commit.is_some() {
+            let path = repo.git_dir().join("logs/HEAD");
+            if stamp_path(&path, &mut stamp)? {
+                logs.push(Log {
+                    data: Source::File(path),
+                    source: "HEAD".into(),
+                    remote: false,
+                });
+            }
+        }
+        let refs = repo.references().map_err(Error::git)?;
+        let iter = if local_only { refs.local_branches() } else { refs.all() }.map_err(Error::git)?;
+        for reference in iter {
+            check_stop()?;
+            // A broken ref must not prevent fsck from finding other recoverable objects.
+            let reference = match reference {
+                Err(_) if !cache && !local_only => continue,
+                other => other.map_err(Error::git)?,
+            };
+            let gix::refs::TargetRef::Object(target) = reference.target() else {
+                continue;
+            };
+            let name = reference.name().as_bstr();
+            let remote = name.starts_with(b"refs/remotes/");
+            if !remote && !name.starts_with(b"refs/heads/") {
+                if name.starts_with(b"refs/tags/") || name.starts_with(b"refs/replace/") {
+                    (name, target).hash(&mut stamp);
+                }
+                continue;
+            }
+            (name, target).hash(&mut stamp);
+            let path = repo
+                .common_dir()
+                .join("logs")
+                .join(gix::path::from_bstr(name).map_err(Error::git)?);
+            if stamp_path(&path, &mut stamp)? {
+                let source = crate::repo::branch_label(&name.to_str_lossy()).to_owned();
+                logs.push(Log {
+                    data: Source::File(path),
+                    source,
+                    remote,
+                });
+            }
+        }
+        if cache {
+            (&head.branch, &head.commit, self.shallow_stamp()).hash(&mut stamp);
+            stamp_path(&repo.common_dir().join("packed-refs"), &mut stamp)?;
+            // A prune can remove loose objects without touching any ref or log.
+            let objects = repo.common_dir().join("objects");
+            stamp_path(&objects.join("pack"), &mut stamp)?;
+            let mut buckets = Vec::new();
+            for entry in std::fs::read_dir(&objects).map_err(Error::git)? {
+                let name = entry.map_err(Error::git)?.file_name();
+                if name.len() == 2 && name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit) {
+                    buckets.push(name);
+                }
+            }
+            buckets.sort_unstable();
+            for name in buckets {
+                check_stop()?;
+                stamp_path(&objects.join(name), &mut stamp)?;
+            }
+            self.settings_sections(&head, &["gc"]).hash(&mut stamp);
+        }
+        Ok((logs, stamp.finish(), head.commit.is_some()))
+    }
+
+    /// gix's ref store reads loose and packed references only. Ask Git to walk
+    /// reftables, still excluding symbolic refs and streaming the command's output.
+    fn table_logs(&self, local_only: bool) -> Result<(Vec<Log>, u64, bool)> {
+        let mut args = vec![
+            "for-each-ref",
+            "--format=%(if)%(symref)%(then)%(else)%(refname)%(end)",
+            "refs/heads",
+        ];
+        if !local_only {
+            args.push("refs/remotes");
+        }
+        let mut refs = String::new();
+        self.read_records(&GitCommand::new(args), None, |name| {
+            if !name.is_empty() {
+                refs.push_str(name);
+                refs.push('\n');
+            }
+        })?;
+        let head = self
+            .spawn(&GitCommand::new(["rev-parse", "--verify", "--quiet", "HEAD"]), None)?
+            .status
+            .success();
+        if head {
+            refs.push_str("HEAD\n");
+        }
+        let mut logs = std::collections::BTreeMap::new();
+        if !refs.is_empty() {
+            let mut invalid = false;
+            self.read_records(
+                &GitCommand::new([
+                    "log",
+                    "-g",
+                    "--stdin",
+                    "--date=unix",
+                    "--no-color",
+                    "--no-show-signature",
+                    "--no-notes",
+                    "--format=%H%x00%gD%x00%gs",
+                    "--",
+                ]),
+                Some(refs.as_bytes()),
+                |line| {
+                    let parse = || {
+                        let mut fields = line.splitn(3, '\0');
+                        let id = gix::ObjectId::from_hex(fields.next()?.as_bytes()).ok()?;
+                        let (name, time) = fields.next()?.rsplit_once("@{")?;
+                        Some((
+                            name,
+                            (id, fields.next()?.to_owned(), time.strip_suffix('}')?.parse().ok()?),
+                        ))
+                    };
+                    if let Some((name, row)) = parse() {
+                        logs.entry(name.to_owned()).or_insert_with(Vec::new).push(row);
+                    } else {
+                        invalid = true;
+                    }
+                },
+            )?;
+            if invalid {
+                return Err(Error::Git("Could not read the complete Git reflog.".into()));
+            }
+        }
+        let logs = logs
+            .into_iter()
+            .map(|(name, rows)| Log {
+                source: crate::repo::branch_label(&name).to_owned(),
+                remote: name.starts_with("refs/remotes/"),
+                data: Source::Table(rows),
+            })
+            .collect();
+        // A reftable can change without altering any of the loose ref files.
+        Ok((logs, 0, head))
+    }
+
+    pub(crate) fn logged_ids(&self) -> Result<HashSet<gix::ObjectId>> {
+        let mut ids = HashSet::new();
+        for log in self.logs(false, false)?.0 {
+            log.visit(|_, oid, _, _| {
+                ids.insert(oid);
+                Ok(())
+            })?;
+        }
+        Ok(ids)
+    }
+
+    // Git knows the declared character sets. Batch only commits with an encoding
+    // header, once per object even when it occurs in multiple reflogs.
+    fn decode_reflog_commits(
+        &self,
+        entries: &mut [ReflogEntry],
+        encoded: HashMap<gix::ObjectId, Vec<usize>>,
+    ) -> Result<()> {
+        if encoded.is_empty() {
+            return Ok(());
+        }
+        let mut ids = String::new();
+        for id in encoded.keys() {
+            ids.push_str(&id.to_string());
+            ids.push('\n');
+        }
+        self.read_records(
+            &GitCommand::new([
+                "log",
+                "--no-walk",
+                "--stdin",
+                "--no-show-signature",
+                "--encoding=UTF-8",
+                "--format=%H%x00%an%x00%ae%x00%s",
+            ]),
+            Some(ids.as_bytes()),
+            |line| {
+                let mut fields = line.splitn(4, '\0');
+                if let (Some(id), Some(name), Some(email), Some(summary)) =
+                    (fields.next(), fields.next(), fields.next(), fields.next())
+                    && let Ok(id) = gix::ObjectId::from_hex(id.as_bytes())
+                    && let Some(indices) = encoded.get(&id)
+                {
+                    for &index in indices {
+                        let entry = &mut entries[index];
+                        name.clone_into(&mut entry.author_name);
+                        email.clone_into(&mut entry.author_email);
+                        summary.clone_into(&mut entry.summary);
+                    }
+                }
+            },
+        )
+    }
+
+    /// Fix a Mistake only wants commits made on HEAD and absent from local branch logs.
+    pub(crate) fn detached_commits(&self) -> Result<Vec<ReflogEntry>> {
+        let (logs, _, head) = self.logs(true, false)?;
+        let mut local = HashSet::new();
+        let mut entries = Vec::new();
+        for log in logs.iter().filter(|log| log.source != "HEAD") {
+            log.visit(|_, oid, _, _| {
+                local.insert(oid);
+                Ok(())
+            })?;
+        }
+        if let Some(log) = logs.iter().find(|log| log.source == "HEAD") {
+            let mut encoded = HashMap::new();
+            log.entries(&self.reopen()?.local(), &mut entries, Some(&local), &mut encoded)?;
+            self.decode_reflog_commits(&mut entries, encoded)?;
+        }
+        entries.reverse();
+        let mut seen = HashSet::new();
+        entries.retain(|e| seen.insert(e.id.clone()));
+        self.mark_lost(&mut entries, head)?;
+        entries.retain(|e| e.lost && e.within.is_none());
+        entries.truncate(5);
+        Ok(entries)
+    }
+
+    /// Release the tab's cached data, including across clones and concurrent reads.
+    pub fn clear_reflog_cache(&self) {
+        let old = {
+            let mut cache = self.reflog_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.log.take()
+        };
+        drop(old);
+    }
+
+    // Reopen once per read. An old ODB can retain unlinked packs after gc and
+    // the replace refs from when the tab opened. Use the same handle for ancestry.
+    fn reflog_index(&self) -> Result<(Arc<Reflog>, gix::Repository)> {
+        check_stop()?;
+        let repo = self.reopen()?.local();
+        let generation = self.reflog_cache.lock().unwrap_or_else(|e| e.into_inner()).generation;
+        let (logs, stamp, head) = self.logs(false, true)?;
+        if stamp != 0
+            && let Some(cached) = &self.reflog_cache.lock().unwrap_or_else(|e| e.into_inner()).log
+            && cached.stamp == stamp
+        {
+            return Ok((cached.clone(), repo));
+        }
+        let mut moves = Vec::new();
+        let mut encoded = HashMap::new();
+        let mut newer = HashMap::new();
+        let mut pushes = HashMap::new();
+        for log in logs {
+            let start = moves.len();
+            let positions = log.entries(&repo, &mut moves, None, &mut encoded)?;
+            for (offset, pair) in positions.windows(2).enumerate() {
+                if pair[0] + 1 != pair[1] {
+                    continue;
+                }
+                let i = start + offset + 1;
+                let (old, entry) = (&moves[i - 1], &moves[i]);
+                if matches!(entry.kind.as_str(), "reset" | "amend" | "rebase" | "forcePush")
+                    || (entry.remote && entry.message == "update by push")
+                {
+                    newer.insert(i - 1, i);
+                }
+                if entry.remote
                     && entry.message == "update by push"
                     && old.id != entry.id
                     && !entry.parents.contains(&old.id)
                 {
-                    pushes.older.insert(i, old);
+                    pushes.insert(i, OnceLock::new());
                 }
             }
         }
-        Ok(pushes)
+        self.decode_reflog_commits(&mut moves, encoded)?;
+        self.mark_lost(&mut moves, head)?;
+        let mut order: Vec<_> = (0..moves.len()).rev().collect();
+        order.sort_by_key(|&i| {
+            let e = &moves[i];
+            (std::cmp::Reverse(e.time), e.remote, e.source == "HEAD")
+        });
+        let result = Arc::new(Reflog {
+            stamp,
+            moves,
+            order,
+            pushes,
+            newer,
+        });
+        check_stop()?;
+        if stamp != 0 && result.fits_cache() && self.logs(false, true)?.1 == stamp {
+            check_stop()?;
+            let mut cache = self.reflog_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.generation == generation {
+                cache.log = Some(result.clone());
+            }
+        }
+        Ok((result, repo))
     }
 
-    fn kind(&mut self, repo: &Repo, moves: &'a [ReflogEntry], i: usize) -> Result<&'a str> {
-        let entry = &moves[i];
-        let Some(&old) = self.older.get(&i) else {
-            return Ok(&entry.kind);
-        };
-        // A reachable commit cannot descend from a lost one.
-        if old.lost && !entry.lost {
-            return Ok("forcePush");
-        }
-        let key = (old.id.as_str(), entry.id.as_str());
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.rewrites.entry(key) {
-            // Local logs often record the intervening commits. Look back a bounded
-            // distance on the first-parent chain before asking Git for a full walk.
-            if self.parents.is_empty() {
-                for e in moves {
-                    crate::cli::check_stop()?;
-                    self.parents.insert(&e.id, &e.parents);
-                }
-            }
-            let mut path = entry.parents.as_slice();
-            for _ in 0..64 {
-                let Some(next) = path.first().and_then(|id| self.parents.get(id.as_str())) else {
-                    break;
-                };
-                path = next;
-                if path.contains(&old.id) {
-                    break;
-                }
-            }
-            slot.insert(!path.contains(&old.id) && !repo.ancestry(&old.id, &entry.id)?);
-        }
-        Ok(if self.rewrites[&key] { "forcePush" } else { &entry.kind })
+    pub fn reflog_entries(&self) -> Result<Vec<ReflogEntry>> {
+        let (log, _) = self.reflog_index()?;
+        Ok(log.order.iter().map(|&i| log.moves[i].clone()).collect())
     }
-}
 
-impl Repo {
     pub fn reflog_page(&self, query: &ReflogQuery) -> Result<ReflogPage> {
-        let moves = self.reflog_entries()?;
-        let mut pushes = Pushes::new(&moves, query)?;
-        let needle = query.text.trim().to_lowercase();
+        let (log, repo) = self.reflog_index()?;
+        let needle = query.text.trim();
+        // Avoid compiling empty searches or expanding a large paste into a regex.
+        let search = if needle.is_empty() || needle.len() > 4096 {
+            None
+        } else {
+            regex::RegexBuilder::new(&regex::escape(needle))
+                .case_insensitive(true)
+                .build()
+                .ok()
+        };
+        let literal = if search.is_none() {
+            needle.to_lowercase()
+        } else {
+            String::new()
+        };
+        let contains = |text: &str| match &search {
+            Some(pattern) => pattern.is_match(text),
+            None => text.to_lowercase().contains(&literal),
+        };
         let filtered = !needle.is_empty()
             || !query.source.is_empty()
             || !query.kind.is_empty()
@@ -231,17 +688,9 @@ impl Repo {
         let mut lost = HashSet::new();
         let mut entries = Vec::new();
         let mut total = 0;
-        let mut newer = HashMap::new();
-        let rewrite_filter = matches!(query.kind.as_str(), "forcePush" | "reset" | "amend" | "rebase");
-        for (i, e) in moves.iter().enumerate() {
-            crate::cli::check_stop()?;
-            // A rewrite points at its replacement. Include the old tip it displaced
-            // even if the rewrite itself falls outside the query's date or text.
-            let next = if rewrite_filter {
-                newer.insert((e.remote, &e.source), i)
-            } else {
-                None
-            };
+        for &i in &log.order {
+            check_stop()?;
+            let e = &log.moves[i];
             if !query.all_moves && (!e.lost || (!filtered && e.within.is_some()) || lost.contains(&e.id)) {
                 continue;
             }
@@ -265,19 +714,22 @@ impl Repo {
                         &e.message,
                     ]
                     .iter()
-                    .any(|s| s.to_lowercase().contains(&needle)));
+                    .any(|s| contains(s)));
             if !matches {
                 continue;
             }
             let display = entries.len() < query.limit.max(1);
-            let action = if display || !query.kind.is_empty() {
-                pushes.kind(self, &moves, i)?
+            let action = if display || matches!(query.kind.as_str(), "other" | "forcePush") {
+                log.kind(&repo, i)?
             } else {
                 &e.kind
             };
             if !query.kind.is_empty() && query.kind != action {
-                let Some(next) = next else { continue };
-                if !e.lost || pushes.kind(self, &moves, next)? != query.kind {
+                let Some(&next) = log.newer.get(&i) else { continue };
+                if !e.lost
+                    || !matches!(query.kind.as_str(), "reset" | "forcePush" | "amend" | "rebase")
+                    || log.kind(&repo, next)? != query.kind
+                {
                     continue;
                 }
             }
@@ -295,91 +747,8 @@ impl Repo {
             entries,
             total,
             lost_total: lost.len(),
-            empty: moves.is_empty(),
+            empty: log.moves.is_empty(),
         })
-    }
-
-    /// Full ref names avoid ambiguous tags. Read every move in one walk, including older work.
-    pub fn reflog_entries(&self) -> Result<Vec<ReflogEntry>> {
-        let mut refs = self
-            .run(&GitCommand::new([
-                "for-each-ref",
-                "--format=%(refname)",
-                "refs/heads",
-                "refs/remotes",
-            ]))?
-            .stdout;
-        let head = self.head()?.commit.is_some();
-        if head {
-            refs.push_str("HEAD\n");
-        }
-        if refs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let out = self.run_with_input(
-            &GitCommand::new([
-                "log",
-                "-g",
-                "--stdin",
-                "--date=unix",
-                "--no-color",
-                "--no-show-signature",
-                "--no-notes",
-                "--format=%H%x00%gD%x00%gs%x00%s%x00%an%x00%ae%x00%P",
-                "--",
-            ]),
-            Some(refs.as_bytes()),
-        )?;
-        let mut counts = HashMap::new();
-        let mut entries = Vec::new();
-        for line in out.stdout.lines() {
-            crate::cli::check_stop()?;
-            let invalid = || Error::Git("Could not read the complete Git reflog.".into());
-            let mut fields = line.splitn(7, '\0');
-            let id = fields.next().ok_or_else(invalid)?;
-            let (reference, date) = fields.next().and_then(|s| s.rsplit_once("@{")).ok_or_else(invalid)?;
-            let time = date.trim_end_matches('}').parse().map_err(|_| invalid())?;
-            let source = reference
-                .strip_prefix("refs/heads/")
-                .or_else(|| reference.strip_prefix("refs/remotes/"))
-                .unwrap_or(reference);
-            let n = counts.entry(reference).or_insert(0usize);
-            let message = fields.next().ok_or_else(invalid)?;
-            entries.push(ReflogEntry {
-                id: id.into(),
-                source: source.into(),
-                remote: reference.starts_with("refs/remotes/"),
-                selector: format!("{source}@{{{n}}}"),
-                time,
-                kind: if reference.starts_with("refs/remotes/")
-                    && (message.ends_with(": forced-update") || message.ends_with(": forced update"))
-                {
-                    "forcePush"
-                } else {
-                    kind_of(message)
-                }
-                .into(),
-                message: message.into(),
-                summary: fields.next().ok_or_else(invalid)?.into(),
-                author_name: fields.next().ok_or_else(invalid)?.into(),
-                author_email: fields.next().ok_or_else(invalid)?.into(),
-                parents: fields
-                    .next()
-                    .ok_or_else(invalid)?
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect(),
-                lost: false,
-                lost_count: 0,
-                within: None,
-                expires: None,
-            });
-            *n += 1;
-        }
-        // Prefer a local branch to HEAD for the same move, preserving each log's order.
-        entries.sort_by_key(|e| (std::cmp::Reverse(e.time), e.remote, e.source == "HEAD"));
-        self.mark_lost(&mut entries, head)?;
-        Ok(entries)
     }
 
     fn mark_lost(&self, entries: &mut [ReflogEntry], head: bool) -> Result<()> {
@@ -402,58 +771,74 @@ impl Repo {
         args.push("--");
         let ids: HashSet<_> = entries.iter().map(|e| e.id.as_str()).collect();
         let input = ids.iter().copied().collect::<Vec<_>>().join("\n");
-        let out = self.run_with_input(&GitCommand::new(args), Some(input.as_bytes()))?;
-        let graph: Vec<_> = out
-            .stdout
-            .lines()
-            .filter_map(|line| {
-                let mut ids = line.split_whitespace();
-                Some((ids.next()?, ids.collect::<Vec<_>>()))
-            })
-            .collect();
+        let mut graph = Vec::new();
+        self.read_records(&GitCommand::new(args), Some(input.as_bytes()), |line| {
+            let mut words = line.split_whitespace();
+            if let Some(id) = words.next() {
+                graph.push((id.to_owned(), words.map(str::to_owned).collect::<Vec<_>>()));
+            }
+        })?;
+        if graph.is_empty() {
+            return Ok(());
+        }
         // Parents follow children. Carry the outermost lost tip down to entries it keeps.
-        let mut within = HashMap::new();
-        for (id, parents) in &graph {
-            let Some(tip) = within.get(id).copied().or_else(|| ids.contains(id).then_some(*id)) else {
-                continue;
-            };
-            for parent in parents {
-                within.entry(*parent).or_insert(tip);
+        let indices: HashMap<_, _> = graph.iter().enumerate().map(|(i, (id, _))| (id.as_str(), i)).collect();
+        let mut within = vec![None; graph.len()];
+        let mut children = vec![0; graph.len()];
+        for (i, (id, parents)) in graph.iter().enumerate() {
+            check_stop()?;
+            let tip = within[i].or_else(|| ids.contains(id.as_str()).then_some(i));
+            for &p in parents.iter().filter_map(|p| indices.get(p.as_str())) {
+                if p <= i {
+                    return Err(Error::Git("Git returned an invalid history order.".into()));
+                }
+                children[p] += 1;
+                within[p] = within[p].or(tip);
             }
         }
-        // Count a linear chain once. A merge's two sides can share ancestors.
-        let parents: HashMap<_, _> = graph.iter().map(|(id, p)| (*id, p.as_slice())).collect();
-        let mut counts = HashMap::new();
-        for (id, up) in graph.iter().rev() {
-            crate::cli::check_stop()?;
-            let count = match up.as_slice() {
-                [] => 1,
-                [p] => 1 + counts.get(p).copied().unwrap_or(0),
-                _ => {
-                    let mut seen = HashSet::new();
-                    let mut todo = vec![*id];
-                    while let Some(node) = todo.pop() {
-                        if let Some(ancestors) = parents.get(node)
-                            && seen.insert(node)
-                        {
-                            todo.extend(ancestors.iter().copied());
-                        }
-                    }
-                    seen.len()
-                }
-            };
-            counts.insert(*id, count);
-        }
         drop(ids);
-        if counts.is_empty() {
-            return Ok(());
+        // Keep the lost ancestors as disjoint ranges of topological positions.
+        // Long chains use a single range. At merges, union the parents' ranges
+        // instead of walking the shared history again. Release each at its last use.
+        let mut active = HashMap::<usize, Vec<std::ops::Range<usize>>>::new();
+        let mut counts = vec![0; graph.len()];
+        for (i, (_, parents)) in graph.iter().enumerate().rev() {
+            check_stop()?;
+            let mut ranges = Vec::new();
+            for &p in parents.iter().filter_map(|p| indices.get(p.as_str())) {
+                children[p] -= 1;
+                if children[p] == 0 {
+                    let mut inherited = active.remove(&p).unwrap();
+                    if ranges.is_empty() {
+                        ranges = inherited
+                    } else {
+                        ranges.append(&mut inherited);
+                    }
+                } else {
+                    ranges.extend_from_slice(&active[&p]);
+                }
+            }
+            ranges.push(i..i + 1);
+            ranges.sort_unstable_by_key(|r| r.start);
+            ranges.dedup_by(|next, prev| {
+                if prev.end < next.start {
+                    return false;
+                }
+                prev.end = prev.end.max(next.end);
+                true
+            });
+            counts[i] = ranges.iter().map(|r| r.len()).sum();
+            if children[i] != 0 {
+                active.insert(i, ranges);
+            }
         }
         let expiry = ReflogExpiry::read(self)?;
         for e in entries {
-            if let Some(count) = counts.get(e.id.as_str()) {
+            check_stop()?;
+            if let Some(&i) = indices.get(e.id.as_str()) {
                 e.lost = true;
-                e.lost_count = *count;
-                e.within = within.get(e.id.as_str()).map(|s| s.to_string());
+                e.lost_count = counts[i];
+                e.within = within[i].map(|tip| graph[tip].0.clone());
                 e.expires = expiry.days(e).map(|d| e.time.saturating_add(i64::from(d) * 86400));
             }
         }

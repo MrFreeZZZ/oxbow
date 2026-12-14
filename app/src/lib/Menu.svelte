@@ -293,7 +293,8 @@
       }
       const at = focused ? items.indexOf(swatches ?? focused) : -1;
       const item = items[nextMenuIndex(event.key, at, items.length)];
-      const checkedSwatch = item?.classList.contains("swatches") && item.querySelector<HTMLButtonElement>('button[aria-checked="true"]');
+      const checkedSwatch = item?.classList.contains("swatches") &&
+        (item.querySelector<HTMLButtonElement>('button[aria-checked="true"]') ?? item.querySelector("button"));
       (checkedSwatch || item)?.focus();
     }
   }

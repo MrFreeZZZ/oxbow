@@ -27,7 +27,8 @@ export class SnapshotComparisonState {
     if (this.#read?.key !== key) this.invalidate();
     this.error = null;
     this.loading = true;
-    const done = this.scope.api.compareSnapshot(target.id, target.after).then(
+    const done = this.scope.oplog.snapshotRead.run(
+      () => this.scope.api.compareSnapshot(target.id, target.after),
       result => {
         if (this.#read?.done !== done) return;
         // Both sides are immutable tree IDs. A watcher can report the same edit twice.
@@ -42,12 +43,14 @@ export class SnapshotComparisonState {
         this.error = String(error);
         this.loading = false;
       },
+      this,
     );
     this.#read = { key, version, done };
     return done;
   }
 
   invalidate() {
+    this.scope.oplog.snapshotRead.cancel(this);
     this.#read = undefined;
     this.preview = null;
     this.loading = false;

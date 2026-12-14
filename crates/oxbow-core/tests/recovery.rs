@@ -246,3 +246,176 @@ fn stash_visited_in_head_is_recoverable_only_after_it_is_dropped() {
     assert_eq!(repo.stashes().unwrap()[0].id, id);
     assert!(fx.git(&["status", "--porcelain"]).is_empty());
 }
+
+#[test]
+fn export_refuses_links_directories_relative_paths_and_git_metadata() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Start");
+    let id = fx.git(&["rev-parse", "HEAD:a"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("export");
+    std::fs::write(&target, b"preserve").unwrap();
+    for path in [
+        std::path::Path::new("relative"),
+        folder.path(),
+        &fx.path().join(".git/hooks/post-checkout"),
+        &fx.path().join(".git/config"),
+    ] {
+        assert!(repo.save_lost_file(&id, path).is_err());
+    }
+    #[cfg(unix)]
+    {
+        let link = folder.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(repo.save_lost_file(&id, &link).is_err());
+        let meta = folder.path().join("meta");
+        std::os::unix::fs::symlink(fx.path().join(".git"), &meta).unwrap();
+        assert!(repo.save_lost_file(&id, &meta.join("hooks/post-checkout")).is_err());
+    }
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let cancelled = oxbow_core::cli::stoppable(&stop, || repo.save_lost_file(&id, &target));
+    assert!(matches!(cancelled, Err(oxbow_core::Error::Cancelled)));
+    assert_eq!(std::fs::read(&target).unwrap(), b"preserve");
+    repo.save_lost_file(&id, &target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"base");
+}
+
+#[test]
+fn large_non_blobs_are_errors_and_large_and_invalid_utf8_files_export_verbatim() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Start");
+    let large = vec![b'x'; 8 * 1024 * 1024 + 1];
+    std::fs::write(fx.path().join("large"), &large).unwrap();
+    std::fs::write(fx.path().join("invalid"), [0xff, 0x80]).unwrap();
+    let commit = fx.git(&["commit-tree", "HEAD^{tree}", "-F", "large"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(repo.lost_file_text(&commit).is_err());
+    let folder = tempfile::tempdir().unwrap();
+    let target = folder.path().join("export");
+    for name in ["invalid", "large"] {
+        let id = fx.git(&["hash-object", "-w", name]);
+        assert_eq!(repo.lost_file_text(&id).unwrap(), None);
+        repo.save_lost_file(&id, &target).unwrap();
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            std::fs::read(fx.path().join(name)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn fsck_errors_and_objects_disappearing_during_scan_leave_other_candidates() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Start");
+    let missing = fx.git(&["rev-parse", "HEAD:a"]);
+    let keep = fx.git(&["commit-tree", "HEAD^{tree}", "-m", "Keep"]);
+    let remove = fx.git(&["commit-tree", "HEAD^{tree}", "-m", "Remove"]);
+    fx.write("anonymous", "found");
+    let found = fx.git(&["hash-object", "-w", "anonymous"]);
+    fx.write("anonymous", "vanished");
+    let vanished = fx.git(&["hash-object", "-w", "anonymous"]);
+    let unlink = |id: &str| {
+        std::fs::remove_file(fx.path().join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+    };
+    unlink(&missing);
+    let fsck = std::process::Command::new("git")
+        .current_dir(fx.path())
+        .args(["fsck", "--no-reflogs", "--unreachable", "--no-progress"])
+        .output()
+        .unwrap();
+    assert!(!fsck.status.success());
+    assert!(String::from_utf8_lossy(&fsck.stdout).contains(&keep));
+    let repo = Repo::open(fx.path()).unwrap();
+    let result = repo
+        .recovery_scan(|stage| {
+            if stage.contains("file contents") {
+                unlink(&vanished);
+            }
+            if stage.contains("commit") {
+                unlink(&remove);
+            }
+        })
+        .unwrap();
+    assert_eq!(result.commits.len(), 1);
+    assert_eq!(result.commits[0].id, keep);
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].id, found);
+}
+
+#[test]
+fn octopus_merge_is_neither_a_stash_nor_a_source_of_untracked_files() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let side = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &base, "-m", "index on main: side"]);
+    fx.write("third-only", "third");
+    fx.git(&["add", "third-only"]);
+    let tree = fx.git(&["write-tree"]);
+    let third = fx.git(&["commit-tree", &tree, "-m", "Unrelated root"]);
+    let merge = fx.git(&[
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        &base,
+        "-p",
+        &side,
+        "-p",
+        &third,
+        "-m",
+        "Octopus",
+    ]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let recovery = repo.recovery_scan(|_| {}).unwrap();
+    assert!(recovery.stashes.is_empty());
+    assert!(recovery.commits.iter().any(|e| e.id == merge && e.parents.len() == 3));
+    assert!(repo.commit_detail(&merge).unwrap().files.is_empty());
+}
+
+#[test]
+fn reftable_keeps_live_stashes_and_their_parents_out_of_recovery() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Start");
+    for name in ["first", "second"] {
+        fx.write("a", name);
+        fx.write("extra", name);
+        fx.git(&["stash", "push", "-u", "-m", name]);
+    }
+    if !fx.migrate_to_reftable() {
+        return;
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    let scan = repo.recovery_scan(|_| {}).unwrap();
+    assert!(scan.stashes.is_empty() && scan.commits.is_empty());
+    assert_eq!(repo.stashes().unwrap()[1].id, fx.git(&["rev-parse", "stash@{1}"]));
+    fx.git(&["stash", "drop", "stash@{1}"]);
+    assert_eq!(repo.recovery_scan(|_| {}).unwrap().stashes.len(), 1);
+}
+
+#[test]
+fn recovery_uses_original_blob_bytes_and_size_despite_replace_refs() {
+    let mut fx = Fixture::new();
+    fx.commit("base", "Start", "Start");
+    fx.write("a", "original");
+    let id = fx.git(&["hash-object", "-w", "a"]);
+    fx.write("a", "a longer substitute");
+    let replacement = fx.git(&["hash-object", "-w", "a"]);
+    fx.git(&["replace", &id, &replacement]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let output = fx.path().join("export");
+    repo.save_lost_file(&id, &output).unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), b"original");
+    assert_eq!(repo.lost_file_text(&id).unwrap().as_deref(), Some("original"));
+    let scan = repo.recovery_scan(|_| {}).unwrap();
+    assert!(scan.files.iter().any(|file| file.id == id && file.size == 8));
+}
+
+#[test]
+fn broken_stash_ref_does_not_hide_other_recoverable_work() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Start");
+    let lost = fx.git(&["commit-tree", "HEAD^{tree}", "-m", "Unrelated"]);
+    fx.write(".git/refs/stash", "invalid\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let scan = repo.recovery_scan(|_| {}).unwrap();
+    assert!(scan.commits.iter().any(|entry| entry.id == lost));
+}

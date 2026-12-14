@@ -72,6 +72,17 @@ impl Fixture {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    /// Older Git versions cannot migrate repositories with reflogs.
+    pub fn migrate_to_reftable(&self) -> bool {
+        Command::new("git")
+            .current_dir(self.path())
+            .args(["refs", "migrate", "--ref-format=reftable"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

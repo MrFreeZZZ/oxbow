@@ -85,15 +85,30 @@
   const filters = $derived(steps.filters);
   const filtered = $derived(!!(filters.text || filters.kind || filters.branch || filters.risky || filters.failed || steps.date !== "Any date"));
   const bounds = $derived(stepDates(steps.date, new Date(today * 1000)));
-  const visible = $derived(filterSteps(oplog.entries, { ...filters, ...bounds }));
+  let search = $state(untrack(() => filters.text));
+  $effect(() => {
+    const next = filters.text;
+    if (!next) { search = ""; return; }
+    const timer = setTimeout(() => search = next, 130);
+    return () => clearTimeout(timer);
+  });
+  const kind = $derived(filters.kind), filterBranch = $derived(filters.branch);
+  const risky = $derived(filters.risky), failed = $derived(filters.failed);
+  const criteria = $derived({ text: search, kind, branch: filterBranch, risky, failed });
+  const visible = $derived(bounds ? filterSteps(oplog.entries, { ...criteria, ...bounds }) : []);
+  const groupFor = $derived.by(() => {
+    const date = today;
+    const days = new Map<number, ReturnType<typeof dayGroup>>();
+    return (time: number) => dayGroup(time, date, days);
+  });
   const rows = $derived(visible.map(entry => ({
-    key: entry.id, entry, group: layout.days ? dayGroup(entry.time, today) : undefined,
+    key: entry.id, entry, group: layout.days ? groupFor(entry.time) : undefined,
   })));
   const isDeep = $derived(view.tab === "deep");
   const isReflog = $derived(view.tab === "reflog");
   const log = $derived(view.reflog);
   const moves = $derived(log.entries.map(entry => ({
-    key: reflogKey(entry), entry, group: layout.days ? dayGroup(entry.time, today) : undefined,
+    key: reflogKey(entry), entry, group: layout.days ? groupFor(entry.time) : undefined,
   })));
   const active = $derived(isReflog ? log : steps);
   const groups = $derived([...new Set((isReflog ? moves : rows).flatMap(row => row.group ? [row.group.key] : []))]);
@@ -146,10 +161,16 @@
   // Refresh after the backend's inclusive retention boundary, and update day headings at midnight.
   $effect(() => {
     const { next, refresh } = nextOperationUpdate(oplog.entries, keepDays, now);
-    const timer = setTimeout(() => {
-      now = Math.floor(Date.now() / 1000);
-      if (now >= refresh) void oplog.load();
-    }, Math.max(1, next * 1000 - Date.now()));
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule() {
+      timer = setTimeout(() => {
+        const current = Math.floor(Date.now() / 1000);
+        if (current < next) return schedule();
+        now = current;
+        if (current >= refresh) void oplog.load();
+      }, Math.max(1, next * 1000 - Date.now() + 50));
+    }
+    schedule();
     return () => clearTimeout(timer);
   });
 

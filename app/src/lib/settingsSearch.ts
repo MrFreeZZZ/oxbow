@@ -11,11 +11,17 @@ export function searchTerms(query: string) {
   return [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
 }
 
+const patterns = new WeakMap<string[], RegExp>();
+
 /** Odd entries are matches. Never interpret a query as markup or a regular expression. */
 export function highlightTerms(value: string, terms: string[], excerpt = false) {
   if (!terms.length || terms.join(" ").length > 1024) return [value];
-  const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const pattern = new RegExp("(" + escaped.join("|") + ")", "iu");
+  let pattern = patterns.get(terms);
+  if (!pattern) {
+    const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    pattern = new RegExp("(" + escaped.join("|") + ")", "iu");
+    patterns.set(terms, pattern);
+  }
   // A two-line script preview can match thousands of times. Limit the DOM, not the search.
   if (excerpt && value.length > 180) {
     const match = pattern.exec(value);

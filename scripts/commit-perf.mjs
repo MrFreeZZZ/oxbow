@@ -175,6 +175,14 @@ function controls(repo, output) {
   writeFileSync(join(repo, 'a.txt'), edited);
 }
 
+export function commitPairsStart(warm) {
+  const first = warm.findIndex(job => job.code === 'C');
+  if (first < 0) return warm.length;
+  assert.ok(first > 0 && /^(SC)+$/.test(warm.slice(first - 1).map(job => job.code).join('')),
+    'Warm commits must be paired with Stage');
+  return first - 1;
+}
+
 // Git -U3 hunk coordinates for O -> E, E -> O and the CLI control (O + "5\n" -> E).
 export function jobs(s, codes, mode, block = 0) {
   const fast = mode === 'burst';
@@ -394,7 +402,7 @@ async function session(run, dir, series, pairedRun, block) {
         await perform(jobs(s, s.burst, 'burst'));
         await sleep(s.edits === 10000 ? 2000 : 600);
         const warm = jobs(s, s.warm, 'warm', block);
-        const split = warm.findIndex(j => j.code === 'C') - 1;
+        const split = commitPairsStart(warm);
         await perform(warm.slice(0, split));
         for (let i = split; i < warm.length; i += 2) {
           if (i !== split) {
@@ -473,7 +481,7 @@ function prepare(version, sha, source, options, series, order, patchHash) {
   mkdirSync(parent, { recursive: true });
   const dir = mkdtempSync(join(parent, options.suite + '-'));
   const binary = join(dir, bundle, executable);
-  cpSync(source, join(dir, bundle), { recursive: true });
+  cpSync(source, join(dir, bundle), { recursive: true, verbatimSymlinks: true });
   const build = JSON.parse(execFileSync(binary, ['--build-info'], { env, encoding: 'utf8' }));
   buildRevision(sha, build.commit, patchHash);
   const manifest = {

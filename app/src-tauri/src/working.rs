@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use oxbow_core::worktree::WorkingCounts;
 use oxbow_core::{
     ChangelistEdit, Changelists, CommitBrief, DeletionCheck, DiffPage, FileDiff, MergePreview, PatchPreview, Side,
     Source, StashCheck, WorkingTree,
@@ -204,43 +205,36 @@ pub(crate) async fn working_snapshot(
     })
 }
 
-/// The files of `snapshot`, the reading of the working tree the history read last, with their
-/// changed lines counted: the history lists the files at once, and they are counted after.
-/// `None` when a newer reading came in since, which is counted on its own.
+/// Counts in the same order as the staged and unstaged files listed by `snapshot`.
+/// A stale or inactive tab receives no counts.
 #[tauri::command]
 pub(crate) async fn working_counts(
     window: RepoRequest,
     session: State<'_, Session>,
     snapshot: u64,
     lane: Option<String>,
-) -> CommandResult<Option<Arc<WorkingTree>>> {
+) -> CommandResult<Option<WorkingCounts>> {
     let repo = current(&session, &window)?;
     let Some(address) = window.address.as_ref() else {
         return Ok(None);
     };
     let request = session.with_active_slot(address, |slot| {
         let tree = slot.count_snapshot(snapshot)?;
-        let cancel = match lane {
-            Some(lane) => slot.lane(lane),
-            None => slot.close_cancel.clone(),
-        };
+        let cancel = slot.lane(lane.unwrap_or_else(|| "changes-counts".into()));
         Some((tree, cancel))
     });
     let Some((tree, cancel)) = request.flatten() else {
         return Ok(None);
     };
     if tree.counted {
-        return Ok(Some(tree));
+        return Ok(Some(WorkingCounts::from_tree(&tree)));
     }
     let stop = cancel.clone();
     let counted = read(&window, at(&repo), "Count the changed lines", move || {
-        let mut tree = (*tree).clone();
-        oxbow_core::cli::stoppable(&stop, || repo.count_lines(&mut tree))?;
-        Ok(tree)
+        oxbow_core::cli::stoppable(&stop, || repo.working_counts(&tree))
     })
     .await?;
     // Kept for the diffs of the same reading, and for the next reload while nothing changes.
-    let counted = Arc::new(counted);
     let kept = session.with_active_slot(address, |slot| slot.keep_working_counts(snapshot, &cancel, &counted));
     Ok((kept == Some(true)).then_some(counted))
 }
@@ -495,4 +489,65 @@ pub(crate) async fn lfs_prune_preview(
         repo.lfs_prune_preview()
     })
     .await
+}
+
+#[test]
+fn working_counts_do_not_repeat_paths_and_cannot_publish_after_switching_tabs() {
+    use crate::session::Opened;
+    use oxbow_core::cli::{GitCommand, private_temp_folder, run_in, stoppable};
+    let dir = private_temp_folder("oxbow-working-counts-").unwrap();
+    let session = Session::default();
+    let open = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        run_in(&path, &GitCommand::new(["init", "-q"]), None).unwrap();
+        let repo = oxbow_core::Repo::open(&path).unwrap();
+        let Opened::New(address) = session.finish_open("main", None, repo.clone()).unwrap() else {
+            panic!("expected new tab")
+        };
+        (address, repo)
+    };
+    let (a, repo) = open("first");
+    let (b, _) = open("second");
+    session.activate(&a, None).unwrap();
+    std::fs::write(repo.workdir().join("a"), "one\ntwo\n").unwrap();
+    std::fs::write(repo.workdir().join("b"), [0u8, 42]).unwrap();
+    let snapshot = repo.working_changes(1, None).unwrap();
+    let original = Arc::as_ptr(&snapshot.changes);
+    let cancel = session
+        .with_active_slot(&a, |slot| {
+            assert!(slot.keep_index_changes(snapshot));
+            slot.lane("changes-counts".into())
+        })
+        .unwrap();
+    let count = |cancel| {
+        let tree = session.with_slot(&a, |slot| slot.count_snapshot(1)).flatten().unwrap();
+        stoppable(cancel, || repo.working_counts(&tree))
+    };
+    let counts = count(&cancel).unwrap();
+    let json = serde_json::to_value(&counts).unwrap();
+    assert_eq!(
+        json["unstaged"][0],
+        serde_json::json!({"additions":2,"deletions":0,"binary":false})
+    );
+    assert_eq!(
+        json["unstaged"][1],
+        serde_json::json!({"additions":0,"deletions":0,"binary":true,"newSize":2})
+    );
+    session.activate(&b, None).unwrap();
+    assert!(matches!(count(&cancel), Err(oxbow_core::Error::Cancelled)));
+    assert!(session.with_active_slot(&a, |_| ()).is_none());
+    session.activate(&a, None).unwrap();
+    session
+        .with_active_slot(&a, |slot| {
+            assert!(!slot.keep_working_counts(1, &cancel, &counts));
+            let fresh = slot.lane("changes-counts".into());
+            assert!(slot.keep_working_counts(1, &fresh, &counts));
+            let tree = slot.count_snapshot(1).unwrap();
+            assert_eq!(original, Arc::as_ptr(&tree));
+            assert!(tree.counted && tree.unstaged[1].binary);
+            assert_eq!(tree.unstaged[0].path, "a");
+            assert_eq!(tree.unstaged[0].additions, 2);
+        })
+        .unwrap();
 }

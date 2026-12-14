@@ -5,7 +5,7 @@
   // the repository and the timer's fetches are quieter. Read-only: nothing here runs git.
 
   import { listen } from "@tauri-apps/api/event";
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { api } from "./api";
   import ConsoleLog from "./ConsoleLog.svelte";
   import ConsoleDetails from "./ConsoleDetails.svelte";
@@ -28,7 +28,6 @@
     revealFolds,
     shows,
     trimmed,
-    upsert,
     type ConsoleEntry,
     type ConsoleFilter,
     type ConsoleReference,
@@ -97,7 +96,10 @@
   const failures = $derived(filtered.filter(e => e.failed));
   const shown = $derived(failureOnly ? failures : filtered);
   const commandTotal = $derived(shown.reduce((n, e) => n + e.commands.length, 0));
-  const pattern = $derived(findPattern(find.text, find.matchCase));
+  let query = $state("");
+  let searchTimer: ReturnType<typeof setTimeout>;
+  onDestroy(() => clearTimeout(searchTimer));
+  const pattern = $derived(findPattern(query, find.matchCase));
   const found = $derived(findEntries(shown, pattern, nameOf));
   const current = $derived((cursor ? shown.find(e => keyOf(e) === cursor) : undefined) ?? shown.at(-1));
   const active = $derived(current && keyOf(current));
@@ -111,6 +113,7 @@
     get find() { return find; },
     set find(value: typeof find) { changeFind(value); },
     get found() { return { at, count: found.count }; },
+    get pending() { return query !== find.text; },
     findStep,
   };
 
@@ -176,7 +179,8 @@
 
   function latest() {
     beforeFind = null;
-    find.text = "";
+    clearTimeout(searchTimer);
+    query = find.text = "";
     selection = new Set();
     anchor = null;
     cursor = undefined;
@@ -212,6 +216,12 @@
     }
   }
   function findStep(by: number) {
+    if (query !== find.text) {
+      clearTimeout(searchTimer);
+      query = find.text;
+      selectMatch(by > 0 ? 0 : found.count - 1);
+      return;
+    }
     if (!found.count) return;
     selectMatch(at < 0 ? (by > 0 ? 0 : found.count - 1) : (at + by + found.count) % found.count);
   }
@@ -219,11 +229,22 @@
     if (value.text && !find.text) {
       beforeFind = { keys: selection, cursor, anchor, top: log?.position() ?? 0, follow: following };
     }
+    clearTimeout(searchTimer);
     find = value;
     if (value.text) {
       pause();
-      selectMatch(0);
-    } else if (beforeFind) {
+      if (value.text === query) {
+        selectMatch(0);
+        return;
+      }
+      searchTimer = setTimeout(() => {
+        query = find.text;
+        selectMatch(0);
+      }, 130);
+      return;
+    }
+    query = "";
+    if (beforeFind) {
       const prior = beforeFind;
       beforeFind = null;
       selection = prior.keys;
@@ -356,44 +377,66 @@
       beforeFind = null;
       latestForSource();
     }
-    for (const payload of late) take(payload, false);
+    take(late, false);
     if (exact) await revealEntry(exact, mine);
   }
 
-  /** Show an entry the core sent, when it is of the shown source; `reload` when that may be
-   *  one the list of logs doesn't know yet. */
-  function take(payload: Followed, reload = true) {
-    if (pending) {
-      pending.push(payload);
-      return;
+  let queued: Followed[] = [];
+  let frame = 0;
+  function enqueue(payload: Followed) {
+    if (pending) { pending.push(payload); return; }
+    queued.push(payload);
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      const batch = queued;
+      queued = [];
+      take(batch);
+    });
+  }
+
+  // Keep the last update of each operation, then trim and publish the batch once.
+  function take(batch: Followed[], reload = true) {
+    if (!batch.length) return;
+    if (pending) { pending.push(...batch); return; }
+    const logs = new Map<string | null, string | null>(repos?.repos.map(r => [r.log, r.path]));
+    const updates = new Map<string, Shown>();
+    const prior = new Map(entries.map(e => [keyOf(e), e]));
+    const touched = new Set<string | null>();
+    for (const payload of batch) {
+      const key = keyOf({ ...payload.entry, log: payload.log });
+      if (missingTarget && key === keyOf(missingTarget)) continue;
+      const known = path === undefined ? logs.has(payload.log) : payload.log === (logOf(path) ?? null);
+      if (!known && reload && (path === undefined || (logOf(path) === undefined && payload.repo === path))) {
+        pending = batch;
+        void load();
+        return;
+      }
+      if (!known) continue;
+      const prev = updates.get(key) ?? prior.get(key);
+      if (prev && payload.entry.running && !prev.running) continue;
+      const repo = path === undefined ? (logs.get(payload.log) ?? payload.repo) : path;
+      updates.set(key, { ...payload.entry, repo, log: payload.log });
+      touched.add(payload.log);
     }
-    if (missingTarget && keyOf({ ...payload.entry, log: payload.log }) === keyOf(missingTarget)) return;
-    const known = path === undefined ? (repos?.repos.some((r) => r.log === payload.log) ?? false) : payload.log === (logOf(path) ?? null);
-    // A repository new to All Repositories, or a source before its first entry.
-    if (!known && reload && (path === undefined || (logOf(path) === undefined && payload.repo === path))) {
-      pending = [payload];
-      void load();
-      return;
+    if (!updates.size) return;
+    for (const [key, entry] of updates) {
+      const previous = prior.get(key);
+      if (!following && shows(entry, filter, "") &&
+        (failureOnly ? entry.failed && !previous?.failed : !previous)) unseen++;
+      prior.set(key, entry);
     }
-    if (!known) return;
-    // In All Repositories it shows under the repository listed for its log.
-    const repo = path === undefined ? (repos?.repos.find((r) => r.log === payload.log)?.path ?? payload.repo) : path;
-    const previousLength = entries.length;
-    const wasFailed = failureOnly && entries.some(e => e.id === payload.entry.id && e.time === payload.entry.time && e.log === payload.log && e.failed);
-    const updated = upsert(entries, { ...payload.entry, repo, log: payload.log });
-    const kept = trimmed(updated, (e) => e.log);
+    const updated = [...prior.values()].sort((a, b) => a.time - b.time);
+    const kept = trimmed(updated, e => e.log);
     if (!following && kept !== updated) log?.keepPosition();
     entries = kept;
-    if (entries !== updated) {
-      flipped = retainedFolds(flipped, entries, [payload.log]);
+    if (kept !== updated) {
+      flipped = retainedFolds(flipped, entries, [...touched]);
       if (cursor && cursor !== active) {
         cursor = shown.length ? keyOf(shown[0]) : undefined;
         selection = new Set();
         anchor = null;
       }
     }
-    if (!following && shows(payload.entry, filter, "") &&
-      (failureOnly ? payload.entry.failed && !wasFailed : updated.length > previousLength)) unseen++;
   }
 
   $effect(() => {
@@ -403,7 +446,7 @@
   });
 
   $effect(() => {
-    const entry = listen<Followed>("console-entry", ({ payload }) => take(payload));
+    const entry = listen<Followed>("console-entry", ({ payload }) => enqueue(payload));
     const changed = listen("repo-changed", () => {
       if (source.kind === "current") void load();
     });
@@ -419,7 +462,8 @@
         filter = "all";
         failureOnly = false;
         beforeFind = null;
-        find.text = "";
+        clearTimeout(searchTimer);
+        query = find.text = "";
         selection = new Set();
         anchor = null;
         popup = null;
@@ -433,6 +477,7 @@
     reveal.then(checkReveal).catch(() => {});
     return () => {
       active = false;
+      cancelAnimationFrame(frame);
       entry.then((off) => off()).catch(() => {});
       changed.then((off) => off()).catch(() => {});
       reveal.then((off) => off()).catch(() => {});
@@ -512,6 +557,7 @@
       if (clearing === confirmation) { clearing = null; void tick().then(() => more?.focus()); }
       // Only running entries in these logs survive the clear.
       const logs = targets.map((target) => target.log);
+      queued = afterClear(queued, logs);
       if (pending) pending = afterClear(pending, logs);
       flipped = retainedFolds(flipped, entries.filter((entry) => entry.running), logs);
     } catch (error) {

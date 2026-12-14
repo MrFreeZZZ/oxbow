@@ -386,6 +386,38 @@ fn unstage_modified_file_skips_full_worktree_status() {
 }
 
 #[test]
+fn unstage_checks_status_for_non_ascii_and_file_type_changes() {
+    let mut fx = Fixture::new();
+    fx.write("текст", "original\n");
+    fx.commit("regular", "original\n", "Start");
+    fx.write("текст", "changed\n");
+    fx.git(&["add", "текст"]);
+    // Set just the index mode, even on machines that cannot create a symlink.
+    let blob = fx.git(&["rev-parse", ":regular"]);
+    fx.git(&["update-index", "--cacheinfo", &format!("120000,{blob},regular")]);
+    let repo = Repo::open(fx.path()).unwrap();
+    for path in ["текст", "regular"] {
+        let action = Action::Unstage {
+            paths: vec![path.into()],
+        };
+        console::scope(Some(repo.workdir()), console::EntryKind::Action, "Unstage", || {
+            repo.perform(&action)
+        })
+        .unwrap();
+        let log = console::entries(Some(repo.workdir()));
+        assert!(
+            log.last()
+                .unwrap()
+                .commands
+                .iter()
+                .any(|cmd| cmd.display.contains("status --porcelain"))
+        );
+    }
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
+    assert_eq!(std::fs::read_to_string(fx.path().join("текст")).unwrap(), "changed\n");
+}
+
+#[test]
 fn unstaging_a_large_flat_directory_lists_status_once() {
     let mut fx = Fixture::new();
     let paths: Vec<_> = (0..2000).map(|i| format!("f{i:04}")).collect();

@@ -831,3 +831,23 @@ fn a_conflict_is_told_apart_whatever_language_git_speaks() {
         oxbow_core::FailureKind::Conflict
     );
 }
+
+#[test]
+fn lost_work_on_a_deleted_branch_survives_remote_rewrites_and_repeated_head_commits() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    fx.git(&["switch", "-c", "topic"]);
+    let lost = fx.commit("a", "new", "Work");
+    fx.git(&["update-ref", "refs/remotes/origin/topic", &lost]);
+    fx.git(&["switch", "main"]);
+    fx.git(&["branch", "-D", "topic"]);
+    fx.git(&["update-ref", "refs/remotes/origin/topic", &base]);
+    fx.git(&["switch", "--detach"]);
+    fx.git(&["update-ref", "-m", "commit: repeated", "HEAD", &lost]);
+    fx.git(&["reset", "--hard", &base]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let state = repo.fix_state().unwrap();
+    assert_eq!(state.lost.len(), 1);
+    assert_eq!(state.lost[0].id, lost);
+    assert_eq!(state.lost[0].message, "commit: repeated");
+}

@@ -35,7 +35,7 @@
   });
 
   function remember() {
-    if (!viewport || !height) return;
+    if (!viewport || !height || !model.rows.length) return;
     top = Math.max(0, viewport.scrollTop);
     selection.anchor = top ? operationAnchor(model, top) : null;
   }

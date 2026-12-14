@@ -890,7 +890,7 @@
           {#if tracking.gone}<span class="badge">gone</span>{/if}
           {#if worktreeOf(history, b.ref.name)}
             {@const wt = worktreeOf(history, b.ref.name)!}
-            <LucideIcon name="folder" size={12} color={wt.missing ? "var(--orange)" : "var(--text2)"} label="Checked out in {wt.name}" />
+            <LucideIcon name="folder" size={12} color={wt.missing ? "var(--orange)" : "var(--text2)"} />
           {/if}
           {#if github.openPullOf(b.ref.name) && !head}<span class="meta" title="Pull request #{github.openPullOf(b.ref.name)?.number}">#{github.openPullOf(b.ref.name)?.number}</span>{/if}
           {#if github.openMergeRequestOf(b.ref.name)}<span class="meta" title="Merge request !{github.openMergeRequestOf(b.ref.name)?.number}">!{github.openMergeRequestOf(b.ref.name)?.number}</span>{/if}

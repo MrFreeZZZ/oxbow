@@ -202,3 +202,37 @@ export function withRows(next: History, shown: History | null): History {
   }
   return { ...next, rows, pieces: [] };
 }
+
+// Tauri replaces the previous read in a lane. Stop only when no replacement
+// follows in this flush, and never let a delayed Stop reach the next request.
+export class ReadLane {
+  #current?: { owner: object };
+  #stopping?: Promise<void>;
+  readonly #stop: () => Promise<void>;
+  constructor(stop: () => Promise<void>) { this.#stop = stop; }
+
+  async run<T>(start: () => Promise<T>, done: (value: T) => void, failed: (error: unknown) => void, owner: object = this) {
+    const mine = this.#current = { owner };
+    if (this.#stopping) await this.#stopping;
+    if (this.#current !== mine) return;
+    try {
+      const result = await start();
+      if (this.#current === mine) done(result);
+    } catch (error) {
+      if (this.#current === mine) failed(error);
+    } finally {
+      if (this.#current === mine) this.#current = undefined;
+    }
+  }
+
+  cancel(owner: object = this) {
+    if (this.#current?.owner !== owner) return;
+    this.#current = undefined;
+    if (this.#stopping) return;
+    queueMicrotask(() => {
+      if (!this.#current && !this.#stopping) {
+        this.#stopping = this.#stop().catch(() => {}).finally(() => { this.#stopping = undefined; });
+      }
+    });
+  }
+}

@@ -44,6 +44,7 @@
   }
   .out.nowrap { overflow-x: auto; white-space: pre; word-break: normal; }
   .out.numbers { padding-left: 0; border: 0; }
+  .out:not(.nowrap) .line { content-visibility: auto; contain-intrinsic-block-size: auto 1lh; }
   .numbers .line { position: relative; padding-left: 5ch; min-height: 1lh; }
   .numbers .line::before {
     content: attr(data-number);

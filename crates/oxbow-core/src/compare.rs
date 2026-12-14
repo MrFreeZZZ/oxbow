@@ -216,6 +216,14 @@ impl Repo {
             return self.commit_id(name);
         }
         let repo = self.local();
+        if self.uses_reftable() {
+            let out = self
+                .run(&GitCommand::new(["show-ref", "--verify", "--hash", name]))
+                .map_err(|_| unknown())?;
+            let id = gix::ObjectId::from_hex(out.stdout.trim().as_bytes()).map_err(|_| unknown())?;
+            let object = repo.find_object(id).map_err(|_| unknown())?;
+            return Ok(object.peel_to_commit().map_err(|_| unknown())?.id.to_string());
+        }
         let mut reference = repo
             .try_find_reference(name)
             .map_err(|_| unknown())?

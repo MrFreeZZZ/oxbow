@@ -1,3 +1,4 @@
+import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
@@ -222,7 +223,7 @@ function fileHistoryBlame(svelte = runtime) {
       let find = $state("");
       let mode = $state("blame");
       const headCommit = "head";
-      const BLAME = "blame", BLOCK = 64, nav = { repo: "project" }, scope = { isActive: () => active };
+      const BLAME = "blame", BLOCK = 64, nav = { repo: "project" }, scope = { isActive: () => active, blameRead: new ReadLane(() => api.stopReads([BLAME])) };
       const prefs = { get: (name) => name === "oxbow.blame.ignoreWhitespace" && ignoreWhitespace };
       const diffSyntaxTheme = () => theme;
       const query = { value: { matchCase: false } };
@@ -249,8 +250,8 @@ function fileHistoryBlame(svelte = runtime) {
   `, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext });
   const js = compileModule(code, { filename: "blameTheme.svelte.js" }).js.code
     .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
-  return Function("$", "untrack", "syntaxLanguage", "reactiveSlot", "requestAnimationFrame", "cancelAnimationFrame", "occurrences",
-    `${js}; return setup;`)(svelte, runtime.untrack, () => "python", null, () => 1, () => {}, occurrences);
+  return Function("ReadLane", "$", "untrack", "syntaxLanguage", "reactiveSlot", "requestAnimationFrame", "cancelAnimationFrame", "occurrences",
+    `${js}; return setup;`)(ReadLane, svelte, runtime.untrack, () => "python", null, () => 1, () => {}, occurrences);
 }
 
 function blameFile(path = "demo.py"): Blame {
@@ -367,7 +368,7 @@ test("File History reuses the same Blame cache after activation", async () => {
     view!.setActive(false);
     runtime.flush();
     assert.equal(disposed, 1);
-    assert.equal(stopped, 1);
+    assert.equal(stopped, 0, "a completed request does not need cancellation");
     assert.equal(view!.cached(), cached);
     view!.setActive(true);
     runtime.flush();
@@ -515,5 +516,37 @@ test("File History computes the age range for a large Blame", async () => {
     await Promise.resolve();
     assert.equal(view!.ageAt(50), 0.2);
     assert.equal(view!.ageAt(200), 1);
+  } finally { close(); }
+});
+
+test("a returning File History waits for the previous Blame stop", async () => {
+  const setup = fileHistoryBlame();
+  const first = Promise.withResolvers<Blame>();
+  const stop = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let view: ReturnType<typeof setup>;
+  const close = runtime.effect_root(() => {
+    view = setup({
+      blame() {
+        calls.push("start");
+        return calls.length === 1 ? first.promise : Promise.resolve(blameFile());
+      },
+      stopReads() { calls.push("stop"); return stop.promise; },
+    }, plainSyntax);
+  });
+  try {
+    runtime.flush();
+    view!.setActive(false);
+    runtime.flush();
+    await Promise.resolve();
+    view!.setActive(true);
+    runtime.flush();
+    assert.deepEqual(calls, ["start", "stop"]);
+    first.reject("stopped");
+    stop.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    runtime.flush();
+    assert.deepEqual(calls, ["start", "stop", "start"]);
+    assert.equal(view!.shown().path, "demo.py");
   } finally { close(); }
 });

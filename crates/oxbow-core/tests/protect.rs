@@ -306,3 +306,59 @@ fn even_an_unprotected_branch_needs_a_lease_for_a_force_push() {
     }
     assert!(repo.plan(&action).is_err());
 }
+
+#[test]
+fn backup_names_are_checked_before_reference_lookup() {
+    let mut fx = Fixture::new();
+    let commit = fx.commit("a", "base", "Base");
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::Reset {
+        commit: commit.clone(),
+        mode: ResetMode::Hard,
+    };
+    for name in [
+        "backup/a..b-before-reset",
+        "backup/a@{1}-before-reset",
+        "backup/a-before-reset-0",
+        "backup/a-before-reset-1",
+        "backup/a-before-reset-2",
+    ] {
+        let backup = oxbow_core::plan::BackupBranch {
+            name: name.into(),
+            source: Some("main".into()),
+            commit: commit.clone(),
+        };
+        let plan = repo.plan_with_backup(&action, Some(&backup));
+        if name.ends_with("-2") {
+            assert_eq!(plan.unwrap().commands[0].args[2], name);
+        } else {
+            assert!(
+                plan.err()
+                    .unwrap()
+                    .to_string()
+                    .contains(&format!("Cannot create {name}."))
+            );
+        }
+    }
+}
+
+#[test]
+fn stash_store_only_accepts_object_ids() {
+    let fx = Fixture::new();
+    let repo = Repo::open(fx.path()).unwrap();
+    let plan = |id: &str| {
+        repo.plan(&Action::StashStore {
+            id: id.into(),
+            message: "restore".into(),
+            recovery: false,
+        })
+    };
+    for id in ["--quiet", "HEAD", "1234"] {
+        assert!(plan(id).is_err());
+    }
+    let id = "a".repeat(40);
+    assert_eq!(
+        plan(&id).unwrap().commands[0].args,
+        ["stash", "store", "-m", "restore", "--", &id]
+    );
+}

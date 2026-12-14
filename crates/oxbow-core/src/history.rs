@@ -587,6 +587,22 @@ impl HistoryCache {
         });
     }
 
+    /// Update the shared snapshot in place, copying only if a concurrent reader
+    /// still holds it. The cache's own reference should not force a copy.
+    pub fn apply_counts(&mut self, kept: &mut WorkingChanges, counts: &crate::worktree::WorkingCounts) {
+        if let Some(cached) = &mut self.asked.changes
+            && Arc::ptr_eq(&cached.tree, &kept.changes)
+        {
+            let cached = Arc::make_mut(cached);
+            cached.tree = Arc::default();
+            counts.apply(Arc::make_mut(&mut kept.changes));
+            cached.tree = kept.changes.clone();
+        } else {
+            counts.apply(Arc::make_mut(&mut kept.changes));
+            self.keep_counts(&kept.changes, &kept.stamp, kept.head.as_deref());
+        }
+    }
+
     /// `counted`, the files of the last read with their lines counted, for the next read to
     /// take while nothing changes, unless that read already lists other files.
     pub fn keep_counts(&mut self, counted: &Arc<WorkingTree>, stamp: &str, head: Option<&str>) {
@@ -716,7 +732,8 @@ impl Repo {
     /// HEAD on both sides of that read can seed the next quiet History refresh.
     pub fn working_changes(&self, snapshot: u64, seen: Option<u64>) -> Result<WorkingChanges> {
         let repo = self.local();
-        let staged = || crate::watch::staged(&repo.index_path(), repo.object_hash());
+        let mut cache = crate::watch::StagedCache::default();
+        let mut staged = || cache.read(&repo.index_path(), repo.object_hash());
         let before = seen.and_then(|_| Some((self.head().ok()?, staged()?)));
         let changes = Arc::new(self.working_files_passive()?);
         let index = staged();
@@ -792,15 +809,21 @@ impl Repo {
     /// the refs, where the history stops, and the settings of branches and remotes.
     fn state_print(&self, head: &HeadInfo, refs: &[RefInfo], boundary: u64) -> u64 {
         let refs: Vec<_> = refs.iter().map(|r| (&r.name, r.kind as u8, &r.target)).collect();
-        keyed(&(&head.branch, &head.commit, refs, boundary, self.upstream_settings(head)))
+        keyed(&(
+            &head.branch,
+            &head.commit,
+            refs,
+            boundary,
+            self.settings_sections(head, &["branch", "remote"]),
+        ))
     }
 
-    /// The `branch.*` and `remote.*` settings as git takes them now: from the repository's files,
+    /// The requested settings as git takes them now: from the repository's files,
     /// the files they include, the user's and the system's. Read from the files each time, not
     /// from what was read when the repository was opened, so an upstream set in an included file
     /// counts as soon as it is written. When they can't be read, the repository's files as they
     /// are.
-    fn upstream_settings(&self, head: &HeadInfo) -> Vec<Vec<u8>> {
+    pub(crate) fn settings_sections(&self, head: &HeadInfo, sections: &[&str]) -> Vec<Vec<u8>> {
         let local = self.local();
         let files = [
             (local.common_dir().join("config"), gix::config::Source::Local),
@@ -842,7 +865,7 @@ impl Repo {
             Some(all) => all
                 .sections()
                 .filter(|s| {
-                    ["branch", "remote"]
+                    sections
                         .iter()
                         .any(|n| s.header().name().eq_ignore_ascii_case(n.as_bytes()))
                 })
@@ -903,7 +926,7 @@ impl Repo {
         let repo = self.local();
         let head = self.head()?;
         let mut tag_objects = std::collections::BTreeMap::new();
-        let mut refs = Self::read_refs(&repo, |name, object| {
+        let mut refs = self.read_refs(&repo, |name, object| {
             tag_objects.insert(name.to_owned(), object);
         })?;
         // A deeper fetch moves where the history stops without moving any ref.

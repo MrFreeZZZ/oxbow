@@ -13,7 +13,7 @@
 //! refs each step moved, is `oxbow/oplog.jsonl` in the git directory of the working tree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -131,6 +131,10 @@ pub struct OpEntry {
 }
 
 impl OpEntry {
+    fn available(&self, local: &gix::Repository, oldest: i64) -> bool {
+        self.time >= oldest && has_object(local, self.snapshot_commit())
+    }
+
     /// Only Git needs the bare object ID. Step lookups must match the entire selector.
     fn snapshot_commit(&self) -> &str {
         self.id.split_once(':').map_or(&self.id, |(commit, _)| commit)
@@ -209,6 +213,13 @@ impl WorktreeIndex {
     fn needs_warmup(&self) -> bool {
         matches!(self, Self::Cold | Self::FewEdits)
     }
+}
+
+/// The paths in a private copy of the index stay fixed while Git's config and
+/// attributes may change underneath us. Reuse just the input to check-attr.
+struct SnapshotConfig {
+    value: String,
+    paths: Vec<u8>,
 }
 
 struct WorktreePrewrite {
@@ -359,6 +370,15 @@ impl Repo {
         helpers.join();
         let worktree = worktree.map_err(|_| Error::Git("the snapshot of the files failed".into()))??;
         let (index, head, refs, stash) = rest?;
+        // A named HEAD is restored by its ref move. Never record a snapshot
+        // without that branch or with a different value from the one we read.
+        if let Some(branch) = &head.branch
+            && refs.get(&crate::repo::local_branch_ref(branch)) != head.commit.as_ref()
+        {
+            return Err(Error::Git(
+                "HEAD and its branch disagree. Refresh and try again.".into(),
+            ));
+        }
         Ok(Snapshot {
             head,
             refs,
@@ -385,28 +405,46 @@ impl Repo {
         })
     }
 
+    // A long-lived gix object store can still see an unlinked, memory-mapped pack
+    // after Git runs gc. Check availability against the packs on disk now.
+    fn snapshot_objects(&self) -> Result<gix::Repository> {
+        Ok(self.reopen()?.local())
+    }
+
+    /// The newest available step, for rechecking a confirmation after waiting for a turn.
+    pub fn operation_log_tip(&self) -> Result<Option<String>> {
+        let oldest = oldest_step_time();
+        let log = read_log(&self.oplog_file()?, oldest)?;
+        if log.entries.is_empty() {
+            return Ok(None);
+        }
+        let local = self.snapshot_objects()?;
+        Ok(log
+            .entries
+            .iter()
+            .rev()
+            .find(|step| step.available(&local, oldest))
+            .map(|step| step.id.clone()))
+    }
+
     /// Steps of the log, newest first, without the ones older than Settings allows.
     pub fn operation_log(&self) -> Result<Vec<OpEntry>> {
         let file = self.oplog_file()?;
         let oldest = oldest_step_time();
-        let Some(all) = read_log(&file)? else {
+        let log = read_log(&file, oldest)?;
+        if log.entries.is_empty() {
             return Ok(Vec::new());
-        };
-        let mut entries: Vec<OpEntry> = all.iter().filter(|entry| entry.time >= oldest).cloned().collect();
+        }
+        let local = self.snapshot_objects()?;
+        let mut entries = Vec::with_capacity(log.entries.len());
+        for step in log.entries.iter().rev() {
+            crate::cli::check_stop()?;
+            if step.available(&local, oldest) {
+                entries.push(step.clone());
+            }
+        }
         let days = self.snapshot_days();
         for entry in &mut entries {
-            // Resolve entries from older logs also lack the operation metadata, even when
-            // the last file had already been staged. Their titles are written by Oxbow.
-            if entry.title.starts_with("Resolve ") {
-                entry.before.operation = true;
-                entry.after.operation = true;
-            }
-            if matches!(
-                entry.title.as_str(),
-                "Continue after conflicts" | "Abort the operation" | "Skip a commit"
-            ) {
-                entry.before.operation = true;
-            }
             entry.expires = entry.time + i64::from(days) * 86_400;
             if entry.rewrites.is_none() {
                 // Older entries: only the kinds of step that rewrite are worth asking git about.
@@ -416,13 +454,6 @@ impl Repo {
                 entry.rewrites = Some(if may { self.rewrites(&entry.refs) } else { Vec::new() });
             }
         }
-        // git may have expired the objects of old steps already.
-        if let Some(first) = entries.first()
-            && !self.object_exists(first.snapshot_commit())
-        {
-            entries.retain(|entry| self.object_exists(entry.snapshot_commit()));
-        }
-        entries.reverse();
         Ok(entries)
     }
 
@@ -594,6 +625,11 @@ impl Repo {
         // disk: a power cut may take the last step's line, half written lines are left out
         // when read, and the snapshots themselves are commits git writes.
         let cant_write = |err: std::io::Error| Error::Git(format!("can't write .git/oxbow/oplog.jsonl: {err}"));
+        let writer = log_writer(&file).map_err(cant_write)?;
+        // A failed cleanup must never prevent recording a new step.
+        if writer.is_some() {
+            let _ = compact_log(&file);
+        }
         let mut out = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -820,18 +856,29 @@ impl Repo {
     /// The steps Undo (`after` false) or Restore to Here (`after` true) on step `id` takes back,
     /// and the state it goes to.
     pub(crate) fn restore_point(&self, id: &str, after: bool) -> Result<RestorePoint> {
-        let mut log = self.operation_log()?;
-        let at = log.iter().position(|entry| entry.id == id).ok_or_else(missing_step)?;
-        let entry = log[at].clone();
-        log.truncate(if after { at } else { at + 1 });
+        self.restore_point_with(&self.snapshot_objects()?, id, after)
+    }
+
+    fn restore_point_with(&self, local: &gix::Repository, id: &str, after: bool) -> Result<RestorePoint> {
+        let oldest = oldest_step_time();
+        let log = read_log(&self.oplog_file()?, oldest)?;
+        let at = log.position(local, id, oldest)?;
+        let entry = &log.entries[at];
         let (head, trees) = if after {
-            (entry.head_after, entry.after)
+            (entry.head_after.clone(), entry.after.clone())
         } else {
-            (entry.head_before, entry.before)
+            (entry.head_before.clone(), entry.before.clone())
         };
+        let mut undone = Vec::new();
+        for step in log.entries[at + usize::from(after)..].iter().rev() {
+            crate::cli::check_stop()?;
+            if step.available(local, oldest) {
+                undone.push(step.clone());
+            }
+        }
         // The value each ref had then: before the oldest undone step that moved it.
         let mut refs = BTreeMap::new();
-        for step in log.iter().rev() {
+        for step in undone.iter().rev() {
             for moved in &step.refs {
                 if !moved.name.starts_with("refs/remotes/") {
                     refs.entry(moved.name.clone()).or_insert_with(|| moved.before.clone());
@@ -839,7 +886,7 @@ impl Repo {
             }
         }
         Ok(RestorePoint {
-            undone: log,
+            undone,
             head,
             trees,
             refs,
@@ -848,20 +895,20 @@ impl Repo {
 
     /// What this step changed. Never include later operations or edits on disk.
     pub fn operation_changes(&self, id: &str, source: OperationSource) -> Result<crate::Comparison> {
-        let step = self
-            .operation_log()?
-            .into_iter()
-            .find(|step| step.id == id)
-            .ok_or_else(missing_step)?;
+        crate::cli::check_stop()?;
+        let oldest = oldest_step_time();
+        let log = read_log(&self.oplog_file()?, oldest)?;
+        let local = self.snapshot_objects()?;
+        let step = &log.entries[log.position(&local, id, oldest)?];
         let (from, to) = match source {
             OperationSource::Commit => {
                 // Like History, compare the resulting commit with its first parent, even for Amend.
                 let id = step
                     .head_after
                     .commit
+                    .clone()
                     .ok_or_else(|| Error::Git("This step has no resulting commit.".into()))?;
-                let repo = self.local();
-                let commit = crate::commit::find_commit(&repo, &id)?;
+                let commit = crate::commit::find_commit(&local, &id)?;
                 let parent = commit
                     .parent_ids()
                     .next()
@@ -869,15 +916,16 @@ impl Repo {
                 (parent, id)
             }
             OperationSource::Head => (
-                step.head_before.commit.unwrap_or_else(|| EMPTY_TREE.to_owned()),
-                step.head_after.commit.unwrap_or_else(|| EMPTY_TREE.to_owned()),
+                step.head_before.commit.clone().unwrap_or_else(|| EMPTY_TREE.to_owned()),
+                step.head_after.commit.clone().unwrap_or_else(|| EMPTY_TREE.to_owned()),
             ),
             OperationSource::Index => step
                 .before
                 .index
-                .zip(step.after.index)
+                .clone()
+                .zip(step.after.index.clone())
                 .ok_or_else(|| Error::Git("The staging area was not saved on both sides of this step.".into()))?,
-            OperationSource::Worktree => (step.before.worktree, step.after.worktree),
+            OperationSource::Worktree => (step.before.worktree.clone(), step.after.worktree.clone()),
         };
         self.snapshot_files(from, to)
     }
@@ -913,9 +961,16 @@ impl Repo {
     }
 
     fn snapshot_files(&self, then: String, now: String) -> Result<crate::Comparison> {
+        crate::cli::check_stop()?;
+        let stop = crate::cli::current_stop();
         let files = self
             // Counted by the Compare view, after the first page of diffs.
-            .tree_files_with(&then, &now, None, &std::sync::atomic::AtomicBool::new(false))?
+            .tree_files_with(
+                &then,
+                &now,
+                None,
+                stop.as_deref().unwrap_or(&std::sync::atomic::AtomicBool::new(false)),
+            )?
             .into_iter()
             .map(|file| crate::compare::CompareFile {
                 file,
@@ -923,6 +978,7 @@ impl Repo {
                 only_base: false,
             })
             .collect();
+        crate::cli::check_stop()?;
         Ok(crate::Comparison {
             base_id: then.clone(),
             target_id: now.clone(),
@@ -953,27 +1009,33 @@ impl Repo {
 
     /// Bring back the objects a restore needs that git may have dropped: tag objects are
     /// written again from the text the step kept.
-    pub(crate) fn prepare_restore(&self, id: &str) -> Result<()> {
-        // Preparation precedes execution planning. Match the retained step before reading
-        // its commit or recreating a tag. ls-tree itself checks the object still exists.
-        let log = read_log(&self.oplog_file()?)?.ok_or_else(missing_step)?;
-        let oldest = oldest_step_time();
-        let step = log
-            .iter()
-            .find(|step| step.id == id && step.time >= oldest)
-            .ok_or_else(missing_step)?;
-        let listing = self.run(&GitCommand::new(["ls-tree", step.snapshot_commit()]))?.stdout;
-        for line in listing.lines() {
-            let Some((meta, name)) = line.split_once('\t') else {
-                continue;
-            };
-            let Some(tag) = name.strip_prefix("tag-") else { continue };
-            if self.object_exists(tag) {
-                continue;
+    pub(crate) fn prepare_restore(&self, id: &str, after: bool) -> Result<()> {
+        let local = self.snapshot_objects()?;
+        let point = self.restore_point_with(&local, id, after)?;
+        // The oldest undone move of each tag saved the version being restored. A step
+        // earlier than its deletion may have no tag objects in its own tree at all.
+        for step in point.undone.iter().rev() {
+            for moved in &step.refs {
+                let Some(tag) = &moved.before else { continue };
+                if !moved.name.starts_with("refs/tags/")
+                    || point.refs.get(&moved.name) != Some(&moved.before)
+                    || has_object(&local, tag)
+                {
+                    continue;
+                }
+                let tree = crate::commit::find_commit(&local, step.snapshot_commit())
+                    .and_then(|commit| commit.tree().map_err(Error::git))
+                    .map_err(|_| missing_step())?;
+                let entry = tree
+                    .lookup_entry_by_path(format!("tag-{tag}"))
+                    .map_err(Error::git)?
+                    .ok_or_else(missing_step)?;
+                let blob = local.find_blob(entry.object_id()).map_err(Error::git)?;
+                let restored = self.run_with_input(&GitCommand::new(["mktag"]), Some(&blob.data))?;
+                if restored.stdout.trim() != tag {
+                    return Err(missing_step());
+                }
             }
-            let blob = meta.split(' ').nth(2).unwrap_or_default();
-            let text = self.run(&GitCommand::new(["cat-file", "blob", blob]))?.stdout;
-            self.run_with_input(&GitCommand::new(["mktag"]), Some(text.as_bytes()))?;
         }
         Ok(())
     }
@@ -982,6 +1044,7 @@ impl Repo {
     pub(crate) fn clear_operation_log(&self) -> Result<()> {
         let file = self.oplog_file()?;
         if file.exists() {
+            let _writer = log_writer(&file).map_err(io)?;
             std::fs::remove_file(&file).map_err(io)?;
         }
         Ok(())
@@ -1141,10 +1204,13 @@ impl Repo {
         let helpers = crate::console::Helpers::here();
         let prepared = crate::cli::stoppable(cancel, || {
             let scratch = tempfile::TempPath::try_from_path(self.scratch_index()?).map_err(io)?;
-            let Some(config) = self.snapshot_index_config(&scratch, true) else {
+            let Some(index) = self.read_regular_worktree_index(&scratch) else {
                 return Ok(None);
             };
-            let Some(prewrite) = self.prewrite_worktree_objects(&scratch, &helpers)? else {
+            let Some(config) = self.snapshot_index_config(&index, true) else {
+                return Ok(None);
+            };
+            let Some(prewrite) = self.prewrite_worktree_objects(&scratch, index, &config, &helpers)? else {
                 return Ok(None);
             };
             let (_, saved) = self.finish_prepared_worktree(scratch, prewrite.index, &config, Vec::new())?;
@@ -1176,7 +1242,12 @@ impl Repo {
         let cached = std::mem::take(&mut *lock());
         // This hint only skips preparing a reusable index. Git still checks every file
         // against a fresh copy. Growth or an inconclusive comparison restores cold probes.
-        if staging && matches!(cached, WorktreeIndex::FewEdits) && self.small_edit_sample(&fresh) {
+        let index = self.read_regular_worktree_index(&fresh);
+        if staging
+            && matches!(cached, WorktreeIndex::FewEdits)
+            && index.as_ref().is_some_and(|index| self.small_edit_sample(index))
+        {
+            drop(index);
             let (tree, next) = self.worktree_tree_with(fresh, None, untracked)?;
             let mut state = lock();
             if matches!(*state, WorktreeIndex::Cold) {
@@ -1185,25 +1256,24 @@ impl Repo {
             return Ok(tree);
         }
         let cold = cached.needs_warmup();
-        if let Some(config) = self.snapshot_index_config(&fresh, cold) {
-            let prewrite = if cold {
-                self.prewrite_worktree_objects(&fresh, helpers)?
-                    .and_then(|prewrite| prewrite.index)
-            } else {
-                None
-            };
-            let (tree, saved) = match cached {
-                WorktreeIndex::Saved(path, previous) if previous == config && path.parent() == fresh.parent() => {
-                    let preferred = self
-                        .worktree_edits(&fresh, &path)
+        if let Some(index) = index
+            && let Some(config) = self.snapshot_index_config(&index, cold)
+        {
+            let preferred = match cached {
+                WorktreeIndex::Saved(path, previous) if previous == config.value && path.parent() == fresh.parent() => {
+                    self.worktree_edits(&index, &path)
                         .is_some_and(|count| count >= MIN_REUSE_EDITS)
-                        .then_some(path);
-                    self.finish_prepared_worktree(fresh, preferred, &config, untracked()?)?
+                        .then_some(path)
                 }
-                _ => match prewrite {
-                    Some(path) => self.finish_prepared_worktree(fresh, Some(path), &config, untracked()?)?,
-                    None => self.finish_fresh_worktree(fresh, &config, untracked)?,
-                },
+                _ if cold => self
+                    .prewrite_worktree_objects(&fresh, index, &config, helpers)?
+                    .and_then(|prewrite| prewrite.index),
+                _ => None,
+            };
+            let (tree, saved) = if preferred.is_some() {
+                self.finish_prepared_worktree(fresh, preferred, &config, untracked()?)?
+            } else {
+                self.finish_fresh_worktree(fresh, &config, untracked)?
             };
             let mut state = lock();
             if matches!(*state, WorktreeIndex::Cold) || matches!(saved, WorktreeIndex::Saved(..)) {
@@ -1224,15 +1294,12 @@ impl Repo {
         &self,
         fresh: tempfile::TempPath,
         preferred: Option<tempfile::TempPath>,
-        config: &str,
+        config: &SnapshotConfig,
         untracked: Vec<String>,
     ) -> Result<(String, WorktreeIndex)> {
-        let compatible = || self.snapshot_index_config(&fresh, false).as_deref() == Some(config);
-        if let Some(preferred) = preferred
-            && compatible()
-        {
-            match self.worktree_tree_with(preferred, Some(config), || Ok(untracked.clone())) {
-                Ok(result) if compatible() => return Ok(result),
+        if let Some(preferred) = preferred {
+            match self.worktree_tree_with(preferred, Some(&config.value), || Ok(untracked.clone())) {
+                Ok(result) if self.compatible(config) => return Ok(result),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 // The original copy still has the old stat data and can apply new attributes.
                 _ => {}
@@ -1244,13 +1311,11 @@ impl Repo {
     fn finish_fresh_worktree(
         &self,
         fresh: tempfile::TempPath,
-        config: &str,
+        config: &SnapshotConfig,
         untracked: impl FnOnce() -> Result<Vec<String>>,
     ) -> Result<(String, WorktreeIndex)> {
-        let (tree, saved) = self.worktree_tree_with(fresh, Some(config), untracked)?;
-        if let WorktreeIndex::Saved(index, _) = &saved
-            && self.snapshot_index_config(index, false).as_deref() != Some(config)
-        {
+        let (tree, saved) = self.worktree_tree_with(fresh, Some(&config.value), untracked)?;
+        if matches!(saved, WorktreeIndex::Saved(..)) && !self.compatible(config) {
             return Ok((tree, WorktreeIndex::Cold));
         }
         Ok((tree, saved))
@@ -1289,12 +1354,21 @@ impl Repo {
         Ok((tree, WorktreeIndex::Saved(tracked, config.to_owned())))
     }
 
-    fn snapshot_index_config(&self, scratch: &Path, cold: bool) -> Option<String> {
-        let index = self.read_regular_worktree_index(scratch)?;
+    fn snapshot_index_config(&self, index: &gix::index::File, cold: bool) -> Option<SnapshotConfig> {
         if cold && index.entries().len() < MIN_COLD_EDITS {
             return None;
         }
-        self.worktree_index_config(&index)
+        let mut paths = Vec::new();
+        for entry in index.entries() {
+            paths.extend_from_slice(entry.path(index).as_ref());
+            paths.push(0);
+        }
+        let value = self.worktree_index_config(&paths)?;
+        Some(SnapshotConfig { value, paths })
+    }
+
+    fn compatible(&self, config: &SnapshotConfig) -> bool {
+        self.worktree_index_config(&config.paths).as_ref() == Some(&config.value)
     }
 
     /// Write changed blobs ahead of the full snapshot. Git still builds the tree and keeps
@@ -1302,6 +1376,8 @@ impl Repo {
     fn prewrite_worktree_objects(
         &self,
         scratch: &Path,
+        _original: gix::index::File,
+        _config: &SnapshotConfig,
         helpers: &crate::console::Helpers,
     ) -> Result<Option<WorktreePrewrite>> {
         const WORKERS: usize = 4;
@@ -1348,9 +1424,11 @@ impl Repo {
             match self.run_with_input(&pack, Some(&input.bytes)) {
                 Ok(_) => {
                     let index = if let Some(marks) = marks
-                        && let Some(original) = self.read_regular_worktree_index(scratch)
+                        // Unlike a warm hit, fast-import may take substantial time between
+                        // the initial check and using stat hints. Revalidate before reuse.
+                        && self.compatible(_config)
                     {
-                        crate::snapshot_pack::marked_index(scratch, original, marks.path(), &input.hints)?
+                        crate::snapshot_pack::marked_index(scratch, _original, marks.path(), &input.hints)?
                     } else {
                         None
                     };
@@ -1413,44 +1491,23 @@ impl Repo {
     }
 
     fn tracked_edits(&self, scratch: &Path) -> Option<usize> {
-        self.worktree_edits(&self.git_path("index").ok()?, scratch)
+        let real = self.read_regular_worktree_index(&self.git_path("index").ok()?)?;
+        self.worktree_edits(&real, scratch)
     }
 
     /// Catch a sudden bulk edit before add -u writes thousands of loose objects. The
     /// sample only selects a strategy; Git checks the entire working tree either way.
-    fn small_edit_sample(&self, scratch: &Path) -> bool {
-        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-
-        const SAMPLES: usize = 128;
-        let Some(index) = self.read_regular_worktree_index(scratch) else {
-            return false;
-        };
-        let stride = index.entries().len().div_ceil(SAMPLES).max(1);
-        let mut changed = 0;
-        // Vary the offset so a fixed stride cannot consistently miss e.g. every other file.
-        let offsets = BuildHasherDefault::<DefaultHasher>::default();
-        for (i, group) in index.entries().chunks(stride).enumerate() {
-            let entry = &group[offsets.hash_one(i) as usize % group.len()];
-            let Ok(path) = entry.path(&index).to_str() else {
-                return false;
-            };
-            let Ok(meta) = self.workdir().join(path).symlink_metadata() else {
-                return false;
-            };
+    fn small_edit_sample(&self, index: &gix::index::File) -> bool {
+        few_sampled_edits(index.entries(), |entry| {
+            let path = entry.path(index).to_str().ok()?;
+            let meta = self.workdir().join(path).symlink_metadata().ok()?;
             #[cfg(unix)]
             let stamp_changed = meta.ctime() != i64::from(entry.stat.ctime.secs)
                 || meta.ctime_nsec() != i64::from(entry.stat.ctime.nsecs);
             #[cfg(not(unix))]
             let stamp_changed = false;
-            if stamp_changed || meta.len() != u64::from(entry.stat.size) {
-                changed += stride;
-                // Allow for undercounting. Git still applies the full threshold before packing.
-                if changed >= MIN_COLD_EDITS / 2 {
-                    return false;
-                }
-            }
-        }
-        true
+            Some(stamp_changed || meta.len() != u64::from(entry.stat.size))
+        })
     }
 
     fn read_regular_worktree_index(&self, path: &Path) -> Option<gix::index::File> {
@@ -1469,8 +1526,7 @@ impl Repo {
         .then_some(index)
     }
 
-    fn worktree_edits(&self, real: &Path, cached: &Path) -> Option<usize> {
-        let real = self.read_regular_worktree_index(real)?;
+    fn worktree_edits(&self, real: &gix::index::File, cached: &Path) -> Option<usize> {
         let cached = self.read_regular_worktree_index(cached)?;
         if real.entries().len() != cached.entries().len() {
             return None;
@@ -1479,7 +1535,7 @@ impl Repo {
         for (original, working) in real.entries().iter().zip(cached.entries()) {
             // A file deleted on disk may have vanished from the saved index. Starting from that
             // index would miss the file if an editor put it back while Git still tracks it.
-            if original.mode != working.mode || original.path(&real) != working.path(&cached) {
+            if original.mode != working.mode || original.path(real) != working.path(&cached) {
                 return None;
             }
             edits += usize::from(original.id != working.id);
@@ -1487,7 +1543,7 @@ impl Repo {
         Some(edits)
     }
 
-    fn worktree_index_config(&self, index: &gix::index::File) -> Option<String> {
+    fn worktree_index_config(&self, paths: &[u8]) -> Option<String> {
         let config = match self.run(&GitCommand::new([
                 "config",
                 "--includes",
@@ -1519,12 +1575,7 @@ impl Repo {
         }
         // Attributes from the checkout, the Git directory or global configuration can change
         // what Git stores even when the file hasn't changed. Use the real index in those cases.
-        let mut paths = Vec::new();
-        for entry in index.entries() {
-            paths.extend_from_slice(entry.path(index).as_ref());
-            paths.push(0);
-        }
-        self.run_with_input(&GitCommand::new(["check-attr", "--all", "-z", "--stdin"]), Some(&paths))
+        self.run_with_input(&GitCommand::new(["check-attr", "--all", "-z", "--stdin"]), Some(paths))
             .ok()?
             .stdout
             .is_empty()
@@ -1611,17 +1662,27 @@ impl Repo {
     }
 
     /// Every ref and the object it points at, except the stash (see [`Self::stash_records`])
-    /// and the log's own ref: what `git for-each-ref` lists, read in Oxbow. A symbolic ref such
+    /// and the log's own ref: what `git for-each-ref` lists. A symbolic ref such
     /// as `origin/HEAD` points at what its target does; a broken one is left out, as git does.
     pub(crate) fn all_refs(&self) -> Result<BTreeMap<String, String>> {
+        let mut out = BTreeMap::new();
+        // A restore must not move Git's bisect refs, the stash or its own log.
+        let include =
+            |name: &str| name != "refs/stash" && !name.starts_with("refs/oxbow/") && !name.starts_with("refs/bisect/");
+        if self.uses_reftable() {
+            self.table_refs(|name, id, _| {
+                if include(name) {
+                    out.insert(name.to_owned(), id.to_string());
+                }
+            })?;
+            return Ok(out);
+        }
         let repo = self.local();
         let platform = repo.references().map_err(Error::git)?;
-        let mut out = BTreeMap::new();
         for reference in platform.all().map_err(Error::git)? {
             let Ok(reference) = reference else { continue };
             let name = reference.name().as_bstr().to_string();
-            // git's notes on a bisect are its own: a restore must not move them under it.
-            if name == "refs/stash" || name.starts_with("refs/oxbow/") || name.starts_with("refs/bisect/") {
+            if !include(&name) {
                 continue;
             }
             let mut at = reference;
@@ -1684,7 +1745,7 @@ impl Repo {
     }
 
     pub(crate) fn object_exists(&self, id: &str) -> bool {
-        self.run(&GitCommand::new(["cat-file", "-e", id])).is_ok()
+        self.snapshot_objects().is_ok_and(|repo| has_object(&repo, id))
     }
 
     pub(crate) fn git_path(&self, name: &str) -> Result<PathBuf> {
@@ -2106,62 +2167,185 @@ pub(crate) fn short_ref(name: &str) -> String {
     }
 }
 
+fn few_sampled_edits<T>(entries: &[T], mut edited: impl FnMut(&T) -> Option<bool>) -> bool {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+    const SAMPLES: usize = 128;
+    let stride = entries.len().div_ceil(SAMPLES).max(1);
+    // Allow for undercounting, but a single hit can represent hundreds of files.
+    let limit = (MIN_COLD_EDITS / 2).div_ceil(stride).max(2);
+    let mut changed = 0;
+    // Vary the offset so a fixed stride cannot consistently miss e.g. every other file.
+    let offsets = BuildHasherDefault::<DefaultHasher>::default();
+    for (i, group) in entries.chunks(stride).enumerate() {
+        let entry = &group[offsets.hash_one(i) as usize % group.len()];
+        let Some(hit) = edited(entry) else { return false };
+        changed += usize::from(hit);
+        if changed >= limit {
+            return false;
+        }
+    }
+    true
+}
+
 fn oldest_step_time() -> i64 {
     now() - i64::from(keep_days()) * 86_400
+}
+
+fn has_object(repo: &gix::Repository, id: &str) -> bool {
+    gix::ObjectId::from_hex(id.as_bytes()).is_ok_and(|oid| oid.kind() == repo.object_hash() && repo.has_object(oid))
 }
 
 fn missing_step() -> Error {
     Error::Git("this step is no longer in the Operation Log".into())
 }
 
-/// Every step in the log file, read again only when the file changed: every reload of the
-/// History asks for the log, and it grows with each action for weeks. `None` when there is none;
-/// an error when the file is there but can't be read, which must not look like an empty log.
-fn read_log(file: &std::path::Path) -> Result<Option<Arc<Vec<OpEntry>>>> {
-    type Read = (std::path::PathBuf, std::time::SystemTime, u64, Arc<Vec<OpEntry>>);
+#[derive(Default)]
+struct Log {
+    entries: Vec<OpEntry>,
+    by_id: HashMap<String, usize>,
+    oldest: i64,
+}
+
+impl Log {
+    fn position(&self, local: &gix::Repository, id: &str, oldest: i64) -> Result<usize> {
+        self.by_id
+            .get(id)
+            .copied()
+            .filter(|&at| self.entries[at].available(local, oldest))
+            .ok_or_else(missing_step)
+    }
+}
+
+/// Only keep steps inside the retention window. Recheck the cutoff on every lookup:
+/// expanding the window needs a reread, and shrinking it must hide old steps immediately.
+fn read_log(file: &Path, oldest: i64) -> Result<Arc<Log>> {
+    type Read = (PathBuf, std::time::SystemTime, u64, Arc<Log>);
     static LAST: Mutex<Vec<Read>> = Mutex::new(Vec::new());
     let unreadable = |err: std::io::Error| Error::Git(format!("oplog.jsonl: {err}"));
     let meta = match std::fs::metadata(file) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Arc::default()),
         Err(err) => return Err(unreadable(err)),
     };
     let stamp = (meta.modified().map_err(unreadable)?, meta.len());
     if let Ok(last) = LAST.lock()
-        && let Some((_, _, _, entries)) = last
-            .iter()
-            .find(|(path, modified, len, _)| path == file && (*modified, *len) == stamp)
+        && let Some((_, _, _, log)) = last.iter().find(|(path, modified, len, log)| {
+            path == file && (*modified, *len) == stamp && (0..3600).contains(&(oldest - log.oldest))
+        })
     {
-        return Ok(Some(entries.clone()));
+        return Ok(log.clone());
     }
-    let text = std::fs::read_to_string(file).map_err(unreadable)?;
-    // Number duplicates in the append-only file, before filtering expired steps or
-    // reversing the list. Never let a bare, ambiguous ID select either occurrence.
+    let input = BufReader::new(std::fs::File::open(file).map_err(unreadable)?);
     let mut entries: Vec<OpEntry> = Vec::new();
     let mut seen = HashMap::new();
-    for (line, text) in text.lines().enumerate() {
-        let Ok(mut entry) = serde_json::from_str::<OpEntry>(text) else {
+    for (line, text) in input.lines().enumerate() {
+        crate::cli::check_stop()?;
+        let Ok(mut entry) = serde_json::from_str::<OpEntry>(&text.map_err(unreadable)?) else {
             continue;
         };
         if !crate::cli::is_oid(&entry.id) {
             continue;
         }
-        if let Some((index, previous)) = seen.insert(entry.id.clone(), (entries.len(), line)) {
-            entries[index].id = format!("{}:{previous}", entry.id);
+        // Even an expired occurrence makes a bare ID ambiguous in an old log.
+        let index = (entry.time >= oldest).then_some(entries.len());
+        if let Some((previous, number)) = seen.insert(entry.id.clone(), (index, line)) {
+            if let Some(previous) = previous {
+                entries[previous].id = format!("{}:{number}", entry.id);
+            }
             entry.id = format!("{}:{line}", entry.id);
         }
-        entries.push(entry);
+        if index.is_some() {
+            // Resolve entries from older logs also lack the operation metadata, even when
+            // the last file had already been staged. Their titles are written by Oxbow.
+            if entry.title.starts_with("Resolve ") {
+                entry.before.operation = true;
+                entry.after.operation = true;
+            }
+            if matches!(
+                entry.title.as_str(),
+                "Continue after conflicts" | "Abort the operation" | "Skip a commit"
+            ) {
+                entry.before.operation = true;
+            }
+            entries.push(entry);
+        }
     }
-    let entries = Arc::new(entries);
+    drop(seen);
+    let by_id = entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| (entry.id.clone(), i))
+        .collect();
+    let log = Arc::new(Log { entries, by_id, oldest });
     if let Ok(mut last) = LAST.lock() {
         last.retain(|(path, ..)| path != file);
-        // One per repository open in a window; a handful at most.
         if last.len() >= 8 {
             last.remove(0);
         }
-        last.push((file.to_path_buf(), stamp.0, stamp.1, entries.clone()));
+        last.push((file.to_path_buf(), stamp.0, stamp.1, log.clone()));
     }
-    Ok(Some(entries))
+    Ok(log)
+}
+
+/// Lock a sibling across append, atomic replacement and Clear. A lock on the log
+/// itself would let a waiting writer append to the old file after replacement.
+fn log_writer(file: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(file.with_extension("lock"))?;
+    match lock.lock() {
+        Ok(()) => Ok(Some(lock)),
+        // On volumes without file locking, keep the old append-only behavior.
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Amortize cleanup over a day's writes. Preserve unknown lines verbatim and wait
+/// for all legacy duplicate selectors to expire before renumbering any rows.
+fn compact_log(file: &Path) -> std::io::Result<()> {
+    let oldest = oldest_step_time();
+    let parse = |line: &str| {
+        serde_json::from_str::<OpEntry>(line)
+            .ok()
+            .filter(|e| crate::cli::is_oid(&e.id))
+    };
+    let mut input = BufReader::new(std::fs::File::open(file)?);
+    let mut text = String::new();
+    loop {
+        text.clear();
+        if input.read_line(&mut text)? == 0 {
+            return Ok(());
+        }
+        if let Some(first) = parse(&text) {
+            if first.time >= oldest - 86_400 {
+                return Ok(());
+            }
+            break;
+        }
+    }
+    std::io::Seek::rewind(&mut input)?;
+    let mut output = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
+    let mut seen = HashMap::new();
+    for line in input.lines() {
+        let line = line?;
+        if let Some(entry) = parse(&line) {
+            let live = entry.time >= oldest;
+            if seen.insert(entry.id, live).is_some_and(|previous| previous || live) {
+                return Ok(());
+            }
+            if !live {
+                continue;
+            }
+        }
+        writeln!(output, "{line}")?;
+    }
+    output.persist(file)?;
+    Ok(())
 }
 
 fn now() -> i64 {
@@ -2203,6 +2387,20 @@ fn make_folder(dir: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{expiry_days, short_id};
+
+    #[test]
+    fn small_edit_sample_needs_two_hits_in_a_large_checkout() {
+        let files = (0..65_536).collect::<Vec<_>>();
+        let mut sample = Vec::new();
+        assert!(super::few_sampled_edits(&files, |&i| {
+            sample.push(i);
+            Some(false)
+        }));
+        assert_eq!(sample.len(), 128);
+        assert!(super::few_sampled_edits(&files, |&i| Some(i == sample[0])));
+        assert!(!super::few_sampled_edits(&files, |i| Some(sample[..2].contains(i))));
+        assert!(!super::few_sampled_edits(&files, |_| None));
+    }
 
     #[test]
     fn only_full_object_ids_are_shortened() {

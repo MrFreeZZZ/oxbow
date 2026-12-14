@@ -38,7 +38,7 @@
   import { fetchRequest as fetchRequestInRepo, pullRequest as pullRequestInRepo, pushRequest as pushRequestInRepo, syncBlock, unshallowRequest as unshallowRequestInRepo, type RemoteContext, type SyncFix } from "./lib/remote";
   import SyncButtons from "./lib/SyncButtons.svelte";
   import Welcome from "./lib/Welcome.svelte";
-  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar } from "./lib/detailsChrome.svelte";
+  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar, setSidebarWidth } from "./lib/detailsChrome.svelte";
   import { clampSidebarWidth, DETAILS_PANEL_MIN, SIDEBAR_MAX } from "./lib/detailsChrome";
   import { useRepoScope } from "./lib/repoScope";
   import { repoTabDigit } from "./lib/repoTabNumbers";
@@ -586,6 +586,7 @@
     untrack(() => {
       const becameActive = active && !wasActive;
       if (!active && wasActive) {
+        moveRequest++;
         returnToHistory = navigation.scroll;
         cancelAnimationFrame(refreshOnReturn);
       }
@@ -1047,7 +1048,7 @@
   let toldUnreadable = false;
   $effect(() => {
     const failure = prefs.failure;
-    if (!failure) return;
+    if (!failure || !scope.isActive() || (failure.key === "oxbow.operationLog.layout" && view === "oplog")) return;
     settingsNote = { text: `Couldn’t save the setting, so it is back to how it was. ${failure.error}`, tone: "error" };
     prefs.failure = null;
   });
@@ -1115,17 +1116,22 @@
       const rightInset = right ? right.left + right.width / 2 - trail.getBoundingClientRect().left : 0;
       searchBalance = leftInset + rightInset;
     };
-    const resized = new ResizeObserver(measure);
+    let balanceFrame = 0;
+    const schedule = () => {
+      balanceFrame ||= requestAnimationFrame(() => { balanceFrame = 0; measure(); });
+    };
+    const resized = new ResizeObserver(schedule);
     const observeControls = () => {
       resized.disconnect();
       for (const element of [lead, ...lead.children, trail, ...trail.children]) resized.observe(element);
-      measure();
+      schedule();
     };
     const changed = new MutationObserver(observeControls);
     changed.observe(lead, { childList: true });
     changed.observe(trail, { childList: true });
     observeControls();
     return () => {
+      cancelAnimationFrame(balanceFrame);
       changed.disconnect();
       resized.disconnect();
     };
@@ -1496,7 +1502,7 @@
       add("focusOnly", () => void setFocusOnly(!focusOnly), focusOnly ? "Show All Branches" : "Show Current Branch Only");
     }
     add("commit", () => void commitChanges());
-    if (h.rows.some((r) => r.worktree)) {
+    if (h.rows[0]?.worktree) {
       add("changes", () => ((view = "history"), (resolving = false), showChanges()));
       add("newChangelist", newChangelist);
       add("commitChangelist", commitChangelist);
@@ -1695,7 +1701,7 @@
       case "changes":
         view = "history";
         resolving = false;
-        if (history.rows.some((r) => r.worktree)) showChanges();
+        if (history.rows[0]?.worktree) showChanges();
         else if (changesPhase === "ready" && history.changes) confirm.say("No uncommitted changes.");
         else if (changesPhase === "loading") confirm.say("Reading uncommitted changes…");
         else confirm.say("Uncommitted changes aren’t known.", "warn");
@@ -2130,6 +2136,7 @@
   }
 
   function select(id: string, reveal = true) {
+    moveRequest++;
     commitOnClean = false;
     unhide(id);
     if (id !== selected) {
@@ -2150,18 +2157,25 @@
 
   /** A commit from git's reflog: selected in History when it is there, otherwise shown on its
    *  own in the details panel. */
+  let moveRequest = 0;
   async function showMove(entry: ReflogEntry) {
+    const request = ++moveRequest;
+    const ticket = session.tickets.take();
+    const previous = selected, lost = oplog.lost;
     const leap = view === "history" && !showConflicts;
     second = null;
     oplog.compare = null;
     view = "history";
     resolving = false;
     showDetails();
-    if (await ensureLoaded(entry.id)) {
+    const found = await ensureLoaded(entry.id);
+    if (!alive || !scope.isActive() || !session.tickets.current(ticket) || request !== moveRequest ||
+      view !== "history" || showConflicts || selected !== previous || oplog.lost !== lost || oplog.compare || second) return;
+    if (found) {
       oplog.lost = null;
       if (leap && entry.id !== selected) navigation.jumping = list?.position() ?? navigation.scroll;
       selected = entry.id;
-      requestAnimationFrame(() => list?.reveal(entry.id));
+      requestAnimationFrame(() => { if (selected === entry.id && request === moveRequest) list?.reveal(entry.id); });
     } else {
       oplog.lost = entry;
     }
@@ -2234,6 +2248,7 @@
   /** Picking a commit from the sidebar goes back to History, which mounts the graph again.
    *  `missing` says why History can't show it, when no branch or tag reaches it. */
   function pick(id: string, missing?: string, openFileList = true) {
+    moveRequest++;
     const before = selected;
     if (id !== WORKTREE_ID) commitOnClean = false;
     const clean = id === WORKTREE_ID && commitOnClean;
@@ -2563,7 +2578,13 @@
       onActivity={history.remotes.length && remoteCtx ? showActivity : null}
     />
     {#if sideOut && !sliding}
-      <button class="vertical-splitter sidebar-grip" title="Drag to resize" tabindex="-1"
+      <button class="vertical-splitter sidebar-grip" title="Drag to resize"
+        onkeydown={event => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          event.stopPropagation();
+          setSidebarWidth(clampSidebarWidth(Math.min(sidebarWidth + (event.key === "ArrowLeft" ? -16 : 16), sidebarLimit)));
+        }}
         onpointerdown={startSidebarResize} aria-label="Resize sidebar"></button>
     {/if}
     {#if tabStrip}
@@ -3289,9 +3310,9 @@
   .window.narrow .sidebar-grip {
     z-index: 23;
   }
-  .window > :global(nav),
-  .main,
-  header {
+  .window.sliding > :global(nav),
+  .window.sliding .main,
+  .window.sliding header {
     transition:
       transform 0.22s ease,
       left 0.22s ease,
@@ -3314,7 +3335,13 @@
   .window.side-hidden .main {
     left: 0;
   }
-  .window.narrow > :global(nav),
+  /* A narrow window opens its drawer without the wide layout's sliding class. */
+  .window.narrow > :global(nav) {
+    z-index: 21;
+    background: linear-gradient(var(--side), var(--side)), var(--win);
+    transition: transform 0.22s ease;
+  }
+  .window.narrow:not(.side-shown) > :global(nav),
   .window.side-hidden > :global(nav) {
     transform: translateX(-100%);
     visibility: hidden;
@@ -3322,28 +3349,19 @@
       transform 0.22s ease,
       visibility 0s linear 0.22s;
   }
-  /* Over a narrow window the sidebar slides in on an opaque background, and slides out once
-     something in it is picked or the content is clicked. */
-  .window.narrow > :global(nav) {
-    z-index: 21;
-    background: linear-gradient(var(--side), var(--side)), var(--win);
-  }
   .window.narrow.side-shown > :global(nav) {
-    transform: none;
-    visibility: visible;
     box-shadow: var(--overlay-shadow);
-    transition: transform 0.22s ease;
   }
   @media (prefers-reduced-motion: reduce) {
-    .window > :global(nav),
+    .window.sliding > :global(nav),
     .window.narrow > :global(nav),
+    .window.narrow:not(.side-shown) > :global(nav),
     .window.side-hidden > :global(nav),
-    .window.narrow.side-shown > :global(nav),
     .window.sliding :global(aside.panel),
     .window.sliding .repo-tabs,
     .window.sliding .repo-tabs > :global(.strip),
-    .main,
-    header {
+    .window.sliding .main,
+    .window.sliding header {
       transition: none;
     }
   }

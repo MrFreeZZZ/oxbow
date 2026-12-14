@@ -14,7 +14,7 @@ export const detailsChrome = $state<DetailsChrome>({
 
 let epoch = 0;
 let loading: Promise<void> | null = null;
-let listening = false;
+let followingChanges = false, followingReplacements = false;
 
 /** A local toggle wins over a settings read already in flight. */
 export function noteDetailsChromeEdit() {
@@ -37,67 +37,79 @@ function savedWidth(field: "panelWidth" | "sidebarWidth", key: string) {
     if (!editing) detailsChrome[field] = confirmed;
   }
 
+  function set(width: number) {
+    editing = true;
+    turn++;
+    detailsChrome[field] = width;
+  }
+
+  function save(width: number) {
+    const value = Math.round(width);
+    const mine = turn;
+    const settle = () => {
+      if (mine !== turn) return;
+      editing = false;
+      detailsChrome[field] = confirmed;
+    };
+    void api.setSetting(key, value).then((revision) => {
+      receive(value, revision);
+      settle();
+    }, settle);
+  }
+
   function resize(event: PointerEvent, widthFor: (delta: number) => number) {
     let moved = false;
     resizeSplitter(event, (delta) => {
       moved = true;
-      editing = true;
-      turn++;
-      detailsChrome[field] = widthFor(delta);
+      set(widthFor(delta));
     }, () => {
       const width = detailsChrome[field];
-      if (!moved || width === null) return;
-      const value = Math.round(width);
-      const mine = turn;
-      const settle = () => {
-        if (mine !== turn) return;
-        editing = false;
-        detailsChrome[field] = confirmed;
-      };
-      void api.setSetting(key, value).then((revision) => {
-        receive(value, revision);
-        settle();
-      }, settle);
+      if (moved && width !== null) save(width);
     });
   }
 
-  return { receive, resize };
+  return { receive, resize, commit(width: number) { set(width); save(width); } };
 }
 
 const panel = savedWidth("panelWidth", settings.detailsWidth);
 const sidebar = savedWidth("sidebarWidth", settings.sidebarWidth);
 export const resizeDetailsChrome = panel.resize;
 export const resizeSidebar = sidebar.resize;
+export const setSidebarWidth = sidebar.commit;
 
 function followSettings() {
-  if (listening) return;
-  listening = true;
-  listen<{ key: string; value: unknown; revision: number }>("settings-changed", ({ payload }) => {
-    if (payload.key === settings.detailsWidth) return panel.receive(payload.value, payload.revision);
-    if (payload.key === settings.sidebarWidth) return sidebar.receive(payload.value, payload.revision);
-    const next = applyDetailsChrome(detailsChrome, payload.key, payload.value);
-    if (detailsChromeEqual(detailsChrome, next)) return;
-    epoch++;
-    Object.assign(detailsChrome, next);
-  }).catch(() => {
-    listening = false;
-  });
-  listen<AllSettings>("settings-replaced", ({ payload: { values, revision } }) => {
-    panel.receive(values[settings.detailsWidth] ?? values[settings.changesWidth] ?? null, revision);
-    sidebar.receive(values[settings.sidebarWidth] ?? null, revision);
-    let next = { ...detailsChrome };
-    for (const key of [settings.detailsHidden, settings.changesExpanded]) {
-      next = applyDetailsChrome(next, key, values[key] ?? null);
-    }
-    epoch++;
-    if (!detailsChromeEqual(detailsChrome, next)) Object.assign(detailsChrome, next);
-  }).catch(() => {});
+  if (!followingChanges) {
+    followingChanges = true;
+    listen<{ key: string; value: unknown; revision: number }>("settings-changed", ({ payload }) => {
+      if (payload.key === settings.detailsWidth) return panel.receive(payload.value, payload.revision);
+      if (payload.key === settings.sidebarWidth) return sidebar.receive(payload.value, payload.revision);
+      const next = applyDetailsChrome(detailsChrome, payload.key, payload.value);
+      if (detailsChromeEqual(detailsChrome, next)) return;
+      epoch++;
+      Object.assign(detailsChrome, next);
+    }).catch(() => {
+      followingChanges = false;
+    });
+  }
+  if (!followingReplacements) {
+    followingReplacements = true;
+    listen<AllSettings>("settings-replaced", ({ payload: { values, revision } }) => {
+      panel.receive(values[settings.detailsWidth] ?? values[settings.changesWidth] ?? null, revision);
+      sidebar.receive(values[settings.sidebarWidth] ?? null, revision);
+      let next = { ...detailsChrome };
+      for (const key of [settings.detailsHidden, settings.changesExpanded]) {
+        next = applyDetailsChrome(next, key, values[key] ?? null);
+      }
+      epoch++;
+      if (!detailsChromeEqual(detailsChrome, next)) Object.assign(detailsChrome, next);
+    }).catch(() => { followingReplacements = false; });
+  }
 }
 
 /** Read the saved layout once. A later edit, here or in another window, wins over this read. */
 export function loadDetailsChrome() {
-  if (loading) return loading;
   followSettings();
+  if (loading) return loading;
   const mine = epoch;
   loading = Promise.all([
     api.getSetting<number>(settings.detailsWidth),

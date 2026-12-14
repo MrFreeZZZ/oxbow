@@ -174,7 +174,9 @@ export class ChangesReads {
     if (running) {
       const stop = this.api.stopReads([LANES.counts]).catch(() => {});
       stoppingCounts.set(this.api, stop);
-      void stop.then(() => stoppingCounts.delete(this.api));
+      void stop.then(() => {
+        if (stoppingCounts.get(this.api) === stop) stoppingCounts.delete(this.api);
+      });
     }
   }
 
@@ -199,8 +201,13 @@ export class ChangesReads {
     mine.running = false;
     if (mine !== this.#count || mine.load !== this.#load || this.#reading !== read) return;
     this.#count = null;
-    if (counted) this.tree = counted;
-    else this.countRetry = mine.load;
+    const tree = this.tree;
+    if (!tree || !counted || tree.staged.length !== counted.staged.length || tree.unstaged.length !== counted.unstaged.length) {
+      this.countRetry = mine.load;
+      return;
+    }
+    const apply = (side: Side) => tree[side].map((file, i) => ({ ...file, ...counted[side][i] }));
+    this.tree = { ...tree, staged: apply("staged"), unstaged: apply("unstaged"), counted: true };
   }
 
   /** Read the diffs of `target` for the diff column; `needle` filters every file of a side. Runs

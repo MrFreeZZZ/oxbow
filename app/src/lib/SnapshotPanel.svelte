@@ -54,9 +54,11 @@
   const then = $derived(after ? `Right after “${entry.title}”` : `Before “${entry.title}”`);
   const command = $derived(c ? `git diff ${shortId(c.from)} ${shortId(c.targetId)}` : "");
 
+  let copiedTimer: ReturnType<typeof setTimeout>;
   let live = true;
   onDestroy(() => {
     live = false;
+    clearTimeout(copiedTimer);
     comparison.invalidate();
   });
 
@@ -81,7 +83,8 @@
   function copyCommand() {
     copy(command);
     copied = true;
-    setTimeout(() => (copied = false), 1500);
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (copied = false), 1500);
   }
 </script>
 
@@ -120,7 +123,7 @@
       </h1>
       <p class="sub">
         {#if stale}{blocked}
-        {:else if cannotRestore(entry, after)}Conflict stages and rerere records cannot be restored. Browse the saved files and use Save As to recover a copy before replacing anything.
+        {:else if cannotRestore(entry, after)}{cannotRestore(entry, after)}
         {:else if c.files.length}The diff reads from then to now: {label} takes these changes back.{:else}{label} would change no files{result?.refs.length ? ", refs differ" : ""}.{/if}
         {#if result?.stagingDiffers} The index differs. The diff shows files on disk.{/if}
       </p>

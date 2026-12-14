@@ -3,11 +3,20 @@ export function resizeSplitter(event: PointerEvent, resize: (delta: number) => v
   const target = event.currentTarget as HTMLElement;
   const { clientX, clientY, pointerId } = event;
   const document = target.ownerDocument;
-  target.setPointerCapture(pointerId);
+  try { target.setPointerCapture(pointerId); } catch { return; }
   target.setAttribute("data-resizing", "");
 
+  const win = document.defaultView;
+  let frame: number | undefined, delta = 0;
+  const flush = () => {
+    frame = undefined;
+    resize(delta);
+  };
   const move = (next: PointerEvent) => {
-    if (next.pointerId === pointerId) resize(axis === "x" ? next.clientX - clientX : next.clientY - clientY);
+    if (next.pointerId !== pointerId) return;
+    delta = axis === "x" ? next.clientX - clientX : next.clientY - clientY;
+    if (!win) flush();
+    else frame ??= win.requestAnimationFrame(flush);
   };
   const finish = (next: PointerEvent) => {
     if (next.pointerId !== pointerId) return;
@@ -15,6 +24,10 @@ export function resizeSplitter(event: PointerEvent, resize: (delta: number) => v
     target.removeEventListener("pointerup", finish);
     target.removeEventListener("pointercancel", finish);
     document.removeEventListener("lostpointercapture", finish, true);
+    if (frame !== undefined) {
+      win?.cancelAnimationFrame(frame);
+      flush();
+    }
     target.removeAttribute("data-resizing");
     save();
   };

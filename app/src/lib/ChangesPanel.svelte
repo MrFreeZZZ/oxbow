@@ -499,7 +499,7 @@
   $effect(() => {
     if (scope.isActive()) return;
     reads.suspendCounts();
-    return () => reads.resumeCounts();
+    return () => { if (scope.isActive()) reads.resumeCounts(); };
   });
 
   $effect(() => {

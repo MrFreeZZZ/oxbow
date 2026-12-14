@@ -218,21 +218,10 @@ impl Repo {
             });
         }
         changed.sort_by(|a, b| a.path.cmp(&b.path));
-        let entries = self.reflog_entries().unwrap_or_default();
-        let on_branch: std::collections::HashSet<_> = entries
-            .iter()
-            .filter(|e| e.source != "HEAD")
-            .map(|e| e.id.clone())
-            .collect();
-        let lost = entries
-            .into_iter()
-            // Only HEAD's reflog has it: it was committed on no branch, or its branch is gone.
-            // Amends and rebases leave old versions behind too; those are not work to save.
-            .filter(|e| {
-                e.lost && e.within.is_none() && e.source == "HEAD" && e.kind == "commit" && !on_branch.contains(&e.id)
-            })
-            .take(5)
-            .collect();
+        let lost = match self.detached_commits() {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            result => result.unwrap_or_default(),
+        };
         Ok(FixState {
             expect: self.fix_expect_from(&tree)?,
             changed,

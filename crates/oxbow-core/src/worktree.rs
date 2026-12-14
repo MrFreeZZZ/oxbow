@@ -69,6 +69,72 @@ pub struct WorkingTree {
     pub counted: bool,
 }
 
+/// A second pass over one working snapshot, in its original file order.
+/// Conflicts are unchanged, and the paths and statuses need not cross IPC twice.
+#[derive(Serialize)]
+pub struct WorkingCounts {
+    staged: Vec<FileCount>,
+    unstaged: Vec<FileCount>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileCount {
+    additions: u32,
+    deletions: u32,
+    binary: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    uncounted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lfs: Option<LfsChange>,
+}
+
+impl FileCount {
+    fn from_files(files: &[FileChange]) -> Vec<Self> {
+        files
+            .iter()
+            .map(|file| Self {
+                additions: file.additions,
+                deletions: file.deletions,
+                binary: file.binary,
+                uncounted: file.uncounted,
+                new_size: file.new_size,
+                lfs: file.lfs.clone(),
+            })
+            .collect()
+    }
+
+    fn apply(files: &mut [FileChange], counts: &[Self]) {
+        debug_assert_eq!(files.len(), counts.len());
+        for (file, count) in files.iter_mut().zip(counts) {
+            file.additions = count.additions;
+            file.deletions = count.deletions;
+            file.binary = count.binary;
+            file.uncounted = count.uncounted;
+            file.new_size = count.new_size;
+            file.lfs.clone_from(&count.lfs);
+        }
+    }
+}
+
+impl WorkingCounts {
+    pub fn from_tree(tree: &WorkingTree) -> Self {
+        Self {
+            staged: FileCount::from_files(&tree.staged),
+            unstaged: FileCount::from_files(&tree.unstaged),
+        }
+    }
+
+    /// Apply only to the same snapshot used for counting.
+    pub fn apply(&self, tree: &mut WorkingTree) {
+        FileCount::apply(&mut tree.staged, &self.staged);
+        FileCount::apply(&mut tree.unstaged, &self.unstaged);
+        tree.counted = true;
+    }
+}
+
 impl WorkingTree {
     pub fn is_empty(&self) -> bool {
         self.staged.is_empty() && self.unstaged.is_empty() && self.conflicted.is_empty()
@@ -151,8 +217,11 @@ impl Repo {
         if index.link().is_some() || index.fs_monitor().is_some() {
             return false;
         }
-        let wanted: HashMap<_, _> = paths.iter().map(|p| (p.to_ascii_lowercase(), p.as_str())).collect();
-        if wanted.len() != paths.len() {
+        if paths
+            .iter()
+            .enumerate()
+            .any(|(i, path)| paths[..i].iter().any(|other| other.eq_ignore_ascii_case(path)))
+        {
             return false;
         }
         let mut found = 0;
@@ -165,8 +234,8 @@ impl Repo {
             let Ok(name) = std::str::from_utf8(name) else {
                 return false;
             };
-            if let Some(expected) = wanted.get(&name.to_ascii_lowercase()) {
-                if name != *expected || !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) {
+            if let Some(expected) = paths.iter().find(|path| name.eq_ignore_ascii_case(path)) {
+                if name != expected || !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) {
                     return false;
                 }
                 found += 1;
@@ -187,14 +256,30 @@ impl Repo {
     /// Count the changed lines of every file of `tree`, a reading of [`Repo::working_files`],
     /// and tell binary, LFS and big files.
     pub fn count_lines(&self, tree: &mut WorkingTree) -> Result<()> {
-        let staged = self.numstat(Side::Staged, &[])?;
-        let unstaged = self.numstat(Side::Unstaged, &[])?;
-        apply_stats(tree.staged.iter_mut(), &staged);
-        apply_stats(tree.unstaged.iter_mut(), &unstaged);
-        self.count_new_files(tree.unstaged.iter_mut(), true)?;
-        self.mark_lfs_and_sizes(tree.staged.iter_mut().chain(tree.unstaged.iter_mut()))?;
-        tree.counted = true;
+        self.working_counts(tree)?.apply(tree);
         Ok(())
+    }
+
+    /// Count a shared snapshot without copying its paths or mutating it during the read.
+    pub fn working_counts(&self, tree: &WorkingTree) -> Result<WorkingCounts> {
+        crate::cli::check_stop()?;
+        let mut counts = WorkingCounts::from_tree(tree);
+        apply_stats(
+            tree.staged.iter().zip(&mut counts.staged),
+            &self.numstat(Side::Staged, &[])?,
+        );
+        apply_stats(
+            tree.unstaged.iter().zip(&mut counts.unstaged),
+            &self.numstat(Side::Unstaged, &[])?,
+        );
+        self.count_new_files(tree.unstaged.iter().zip(&mut counts.unstaged), true)?;
+        self.mark_lfs_and_sizes(
+            tree.staged
+                .iter()
+                .zip(&mut counts.staged)
+                .chain(tree.unstaged.iter().zip(&mut counts.unstaged)),
+        )?;
+        Ok(counts)
     }
 
     /// [`Repo::count_lines`] of a few `files` of one side, a page of diffs or a file shown, while
@@ -205,26 +290,33 @@ impl Repo {
             .filter(|f| !matches!(f.status, FileStatus::Untracked | FileStatus::Conflicted))
             .map(|f| literal(&f.path))
             .collect();
+        let mut counts = FileCount::from_files(files);
         if !paths.is_empty() {
             let stats = self.numstat(side, &paths)?;
-            apply_stats(files.iter_mut(), &stats);
+            apply_stats(files.iter().zip(&mut counts), &stats);
         }
         if side == Side::Unstaged {
-            self.count_new_files(files.iter_mut(), false)?;
+            self.count_new_files(files.iter().zip(&mut counts), false)?;
         }
-        self.mark_lfs_and_sizes(files.iter_mut())
+        self.mark_lfs_and_sizes(files.iter().zip(&mut counts))?;
+        FileCount::apply(files, &counts);
+        Ok(())
     }
 
     /// Count the lines of the new files among `files`, reading each file unless it kept the size
     /// and time of change it was counted with. `all`: these are every new file, so the counts of
     /// files no longer there are let go.
-    fn count_new_files<'a>(&self, files: impl Iterator<Item = &'a mut FileChange>, all: bool) -> Result<()> {
+    fn count_new_files<'a>(
+        &self,
+        files: impl Iterator<Item = (&'a FileChange, &'a mut FileCount)>,
+        all: bool,
+    ) -> Result<()> {
         crate::cli::check_stop()?;
         // A stopped walk must leave the previous reading's byte-budget progress intact.
         let known = self.untracked.0.lock().expect("counts lock").clone();
         let mut kept = HashMap::new();
         let mut budget = MAX_FRESH_BYTES;
-        for file in files.filter(|f| f.status == FileStatus::Untracked) {
+        for (file, count) in files.filter(|(f, _)| f.status == FileStatus::Untracked) {
             crate::cli::check_stop()?;
             let path = self.workdir().join(&file.path);
             // A symlink counts as one, as for git: what it points at may never end (/dev/zero).
@@ -238,8 +330,8 @@ impl Repo {
                 .get(&file.path)
                 .filter(|c| c.len == len && Some(c.modified) == modified)
             {
-                file.binary = seen.binary;
-                file.additions = seen.additions;
+                count.binary = seen.binary;
+                count.additions = seen.additions;
                 kept.insert(file.path.clone(), *seen);
                 continue;
             }
@@ -247,18 +339,18 @@ impl Repo {
             // too big or past this reading's budget.
             let mut start = Vec::new();
             let _ = std::fs::File::open(&path).and_then(|f| f.take(8000).read_to_end(&mut start));
-            file.binary = start.contains(&0);
-            if !file.binary {
+            count.binary = start.contains(&0);
+            if !count.binary {
                 if len > MAX_COUNTED_BYTES {
                     continue;
                 }
                 if len > budget {
-                    file.uncounted = true;
+                    count.uncounted = true;
                     continue;
                 }
                 budget -= len;
                 let data = crate::lfs::read_regular(&path, MAX_COUNTED_BYTES).unwrap_or_default();
-                file.additions = line_count(&data);
+                count.additions = line_count(&data);
             }
             // A file changed within the last moments may change again with the same size and
             // time: it is counted again next time.
@@ -266,8 +358,8 @@ impl Repo {
                 let counted = Counted {
                     len,
                     modified,
-                    binary: file.binary,
-                    additions: file.additions,
+                    binary: count.binary,
+                    additions: count.additions,
                 };
                 kept.insert(file.path.clone(), counted);
             }
@@ -284,28 +376,28 @@ impl Repo {
 
     /// Mark files `.gitattributes` sends to LFS, and give binary, LFS and big files their size in
     /// the working copy, for the badge in the file list and the note on a file too big for git.
-    fn mark_lfs_and_sizes<'a>(&self, files: impl Iterator<Item = &'a mut FileChange>) -> Result<()> {
-        let mut files: Vec<&mut FileChange> = files.filter(|f| f.status != FileStatus::Conflicted).collect();
+    fn mark_lfs_and_sizes<'a>(&self, files: impl Iterator<Item = (&'a FileChange, &'a mut FileCount)>) -> Result<()> {
+        let files: Vec<_> = files.filter(|(f, _)| f.status != FileStatus::Conflicted).collect();
         let paths: Vec<&str> = files
             .iter()
-            .filter(|f| f.status != FileStatus::Deleted)
-            .map(|f| f.path.as_str())
+            .filter(|(f, _)| f.status != FileStatus::Deleted)
+            .map(|(f, _)| f.path.as_str())
             .collect();
         let lfs = self.lfs_paths(&paths);
-        for file in files.iter_mut() {
+        for (file, count) in files {
             crate::cli::check_stop()?;
             if file.status == FileStatus::Deleted {
                 continue;
             }
             let tracked = lfs.contains(&file.path);
             if tracked {
-                file.lfs = Some(LfsChange::default());
+                count.lfs = Some(LfsChange::default());
             }
             let Some((size, _)) = self.lfs_file_size(&file.path) else {
                 continue;
             };
-            if tracked || file.binary || size >= lfs::BIG_FILE {
-                file.new_size = Some(size);
+            if tracked || count.binary || size >= lfs::BIG_FILE {
+                count.new_size = Some(size);
             }
         }
         Ok(())
@@ -995,12 +1087,12 @@ impl Repo {
 type Stats = HashMap<String, (u32, u32, bool)>;
 
 /// Give `files` their counts from `stats`; a file it leaves out keeps what it has.
-fn apply_stats<'a>(files: impl Iterator<Item = &'a mut FileChange>, stats: &Stats) {
-    for file in files {
+fn apply_stats<'a>(files: impl Iterator<Item = (&'a FileChange, &'a mut FileCount)>, stats: &Stats) {
+    for (file, count) in files {
         if let Some(&(add, del, binary)) = stats.get(&file.path) {
-            file.additions = add;
-            file.deletions = del;
-            file.binary = binary;
+            count.additions = add;
+            count.deletions = del;
+            count.binary = binary;
         }
     }
 }
@@ -1255,24 +1347,25 @@ mod tests {
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
             .unwrap();
         repo.working_tree().unwrap();
-        let mut files = parse_status("? first\0? next\0").unstaged;
+        let files = parse_status("? first\0? next\0").unstaged;
+        let mut counts = FileCount::from_files(&files);
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         crate::cli::stoppable(&stop, || {
-            let iter = files.iter_mut().inspect(|file| {
+            let iter = files.iter().zip(&mut counts).inspect(|(file, _)| {
                 if file.path == "next" {
                     stop.store(true, Ordering::Relaxed);
                 }
             });
             assert!(matches!(repo.count_new_files(iter, true), Err(Error::Cancelled)));
             assert!(repo.untracked.0.lock().unwrap().contains_key("first"));
-            assert_eq!(files[0].additions, 1);
-            assert_eq!(files[1].additions, 0);
-            files[1].binary = true;
+            assert_eq!(counts[0].additions, 1);
+            assert_eq!(counts[1].additions, 0);
+            counts[1].binary = true;
             assert!(matches!(
-                repo.mark_lfs_and_sizes(files.iter_mut()),
+                repo.mark_lfs_and_sizes(files.iter().zip(&mut counts)),
                 Err(Error::Cancelled)
             ));
-            assert_eq!(files[1].new_size, None);
+            assert_eq!(counts[1].new_size, None);
 
             // A newer reading finishes just as the old one runs out of files.
             stop.store(false, Ordering::Relaxed);
@@ -1281,7 +1374,7 @@ mod tests {
                 repo.untracked.0.lock().unwrap().get_mut("first").unwrap().additions = 7;
                 None
             });
-            let result = repo.count_new_files(files.iter_mut().chain(finish), true);
+            let result = repo.count_new_files(files.iter().zip(&mut counts).chain(finish), true);
             assert_eq!(repo.untracked.0.lock().unwrap()["first"].additions, 7);
             assert!(matches!(result, Err(Error::Cancelled)));
         });

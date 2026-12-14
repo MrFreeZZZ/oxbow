@@ -236,7 +236,6 @@
     if (mode !== "blame" || !scope.isActive()) {
       if (mode !== "blame" || untrack(() => loadedBlame?.key) !== blameKey) clearBlame();
       blameCode = undefined;
-      void api.stopReads([BLAME]).catch(() => {});
       return;
     }
     const target = blameAt;
@@ -266,7 +265,8 @@
     else {
       clearBlame();
       blameCode = undefined;
-      api.blame(target.path, target.rev, options, BLAME).then(
+      void scope.blameRead.run(
+        () => api.blame(target.path, target.rev, options, BLAME),
         (b) => {
           if (!current()) return;
           showCode(b);
@@ -275,10 +275,12 @@
         (err) => {
           if (current() && !stopped(err)) blameError = String(err);
         },
+        request,
       );
     }
     return () => {
       request.abort();
+      scope.blameRead.cancel(request);
       cancelAnimationFrame(frame);
       syntax?.dispose();
     };
@@ -314,7 +316,7 @@
   const VERSIONS = "history-versions";
   // Its reads stop when it closes, and Show Diff Anyway's when another commit is picked.
   $effect(() => () => {
-    api.stopReads([DIFF, FULL, LOG, BLAME, LINE, PICKAXE, VERSIONS]).catch(() => {});
+    api.stopReads([DIFF, FULL, LOG, LINE, PICKAXE, VERSIONS]).catch(() => {});
   });
   $effect(() => {
     selected;

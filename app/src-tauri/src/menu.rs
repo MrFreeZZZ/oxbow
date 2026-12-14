@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
 use tauri::menu::{IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
@@ -40,6 +41,7 @@ pub struct MenuPart {
 #[derive(Default)]
 pub struct MenuState {
     built: Mutex<Option<Built>>,
+    recent_revision: AtomicU64,
 }
 
 struct Built {
@@ -64,7 +66,7 @@ const CLEAR_RECENT: &str = "recent-clear";
 
 /// The menus as appMenu.ts makes them before any window says what it can run; a UI test keeps
 /// this file the same as appMenu.ts.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const AT_START: &str = include_str!("menu.json");
 
 /// All the commands in the menu bar being made, greyed out, until the first window shows its own.
@@ -197,8 +199,18 @@ fn build_items(app: &AppHandle, commands: &[MenuCommand], built: &mut Built) -> 
     Ok(items)
 }
 
-fn update_items(menu: Submenu<Wry>, mut at: usize, commands: &[MenuCommand], built: &mut Built) -> tauri::Result<()> {
-    for command in commands {
+/// Only insertion uses the desired index. Removal targets the previous handle,
+/// even if AppKit supplied extra items or an earlier menu update failed.
+fn positions(mut at: usize, commands: &[MenuCommand]) -> impl Iterator<Item = (usize, &MenuCommand)> {
+    commands.iter().map(move |command| {
+        let index = at;
+        at += usize::from(!command.hidden);
+        (index, command)
+    })
+}
+
+fn update_items(menu: Submenu<Wry>, start: usize, commands: &[MenuCommand], built: &mut Built) -> tauri::Result<()> {
+    for (at, command) in positions(start, commands) {
         if let Some(placement) = built.placements.get(&command.id) {
             update_items(placement.menu.clone(), placement.start, &command.items, built)?;
         }
@@ -219,49 +231,65 @@ fn update_items(menu: Submenu<Wry>, mut at: usize, commands: &[MenuCommand], bui
             if shown.hidden && !command.hidden {
                 menu.insert(item, at)?;
             } else if !shown.hidden && command.hidden {
-                menu.remove_at(at)?;
+                menu.remove(item)?;
             }
             *shown = command.clone();
         }
-        at += usize::from(!command.hidden);
     }
     Ok(())
 }
 
 /// Open Recent lists the repositories again, after the list changed.
 pub fn recent_changed(app: &AppHandle) {
-    let recent = app
-        .state::<MenuState>()
+    let state = app.state::<MenuState>();
+    let recent = state
         .built
         .lock()
         .expect("menu lock")
         .as_ref()
         .and_then(|b| b.recent.clone());
     if let Some(recent) = recent {
-        fill_recent(app, &recent);
+        let revision = state.recent_revision.fetch_add(1, Ordering::Relaxed) + 1;
+        let worker = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            // The menu hides missing paths, so skip the Welcome screen's relocation scan.
+            let repos = crate::recent::read_recent(&worker);
+            let can_clear = !repos.is_empty();
+            let shown: Vec<_> = repos
+                .into_iter()
+                .map(|repo| repo.path)
+                .filter(|path| Path::new(path).is_dir())
+                .take(15)
+                .map(|path| {
+                    let name = Path::new(&path)
+                        .file_name()
+                        .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                    (name, path)
+                })
+                .collect();
+            let app = worker.clone();
+            let _ = worker.run_on_main_thread(move || {
+                if app.state::<MenuState>().recent_revision.load(Ordering::Relaxed) == revision {
+                    fill_recent(&app, &recent, &shown, can_clear);
+                }
+            });
+        });
     }
 }
 
-fn fill_recent(app: &AppHandle, recent: &Submenu<Wry>) {
+fn fill_recent(app: &AppHandle, recent: &Submenu<Wry>, shown: &[(String, String)], can_clear: bool) {
     while let Ok(Some(_)) = recent.remove_at(0) {}
-    let repos = crate::recent::recent_repos(app.clone()).unwrap_or_else(|err| {
-        eprintln!("{err}");
-        Vec::new()
-    });
-    let shown: Vec<_> = repos.iter().filter(|repo| !repo.missing).take(15).collect();
-    for repo in &shown {
-        let duplicate = shown
-            .iter()
-            .any(|other| other.name == repo.name && other.path != repo.path);
-        let title = recent_title(&repo.name, &repo.path, duplicate);
-        if let Ok(item) = MenuItem::with_id(app, format!("{RECENT}{}", repo.path), title, true, None::<&str>) {
+    for (name, path) in shown {
+        let duplicate = shown.iter().any(|(other, dir)| other == name && dir != path);
+        let title = recent_title(name, path, duplicate);
+        if let Ok(item) = MenuItem::with_id(app, format!("{RECENT}{path}"), title, true, None::<&str>) {
             let _ = recent.append(&item);
         }
     }
     if let Ok(separator) = PredefinedMenuItem::separator(app) {
         let _ = recent.append(&separator);
     }
-    if let Ok(clear) = MenuItem::with_id(app, CLEAR_RECENT, "Clear Menu", !repos.is_empty(), None::<&str>) {
+    if let Ok(clear) = MenuItem::with_id(app, CLEAR_RECENT, "Clear Menu", can_clear, None::<&str>) {
         let _ = recent.append(&clear);
     }
 }
@@ -298,5 +326,46 @@ pub fn picked(app: &AppHandle, id: &str, focused: Option<String>) {
         if let Err(err) = crate::recent::clear_recent(app.clone(), keep) {
             eprintln!("{err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_menu_keeps_push_and_publish_in_the_same_position() {
+        let mut menus: Vec<MenuPart> = serde_json::from_str(AT_START).unwrap();
+        let items = &mut menus.iter_mut().find(|menu| menu.title == "Repository").unwrap().items;
+        let visible = |items: &[MenuCommand]| {
+            positions(3, items)
+                .filter(|(_, c)| !c.hidden)
+                .map(|(i, c)| (i, c.id.clone()))
+                .collect::<Vec<_>>()
+        };
+        let before = visible(items);
+        assert!(before.iter().all(|(_, id)| id != "publish" && id != "resolve"));
+        let push = before.iter().position(|(_, id)| id == "push").unwrap();
+        for item in &mut *items {
+            match item.id.as_str() {
+                "push" => item.hidden = true,
+                "publish" | "resolve" => item.hidden = false,
+                _ => {}
+            }
+        }
+        let after = visible(items);
+        assert_eq!(after[push], (before[push].0, "publish".to_owned()));
+        assert!(after.iter().all(|(_, id)| id != "push"));
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(
+            after.iter().find(|(_, id)| id == "resolve").unwrap().0 + 1,
+            after.iter().find(|(_, id)| id == "fixMistake").unwrap().0
+        );
+    }
+
+    #[test]
+    fn open_recent_distinguishes_matching_names_only() {
+        assert_eq!(recent_title("app", "projects/app", false), "app");
+        assert_eq!(recent_title("app", "projects/app", true), "app — projects");
     }
 }

@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { commitTarget, checkTime, currentTab, lineCounts, paired, ready, replay, verifyCommit } from '../app/e2e/commitPerf.mjs';
-import { buildRevision, compare, jobs, phases, schedule, selectSeries, stats } from './commit-perf.mjs';
+import { buildRevision, compare, commitPairsStart, jobs, phases, schedule, selectSeries, stats } from './commit-perf.mjs';
+
+test('paired warm runs allow no commits and reject incomplete pairs', () => {
+  const split = codes => commitPairsStart([...codes].map(code => ({ code })));
+  assert.equal(split('SU'), 2);
+  assert.equal(split('SUSCSC'), 2);
+  for (const invalid of ['C', 'UC', 'SCS']) assert.throws(() => split(invalid), /paired/);
+});
 
 const request = { code: 'H', path: 'a.txt', tab: 'one', expected: '46,7:46,7' };
 const after = {

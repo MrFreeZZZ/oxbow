@@ -8,7 +8,7 @@ import { actionIconNames } from "./icons";
 import type { LucideName } from "./LucideIcon.svelte";
 import { sameTarget, stepTarget } from "./operationLogView";
 import { stepDates, type SizeBand, type StepDate } from "./operationLogFilters";
-import { errorLine } from "./reads";
+import { errorLine, ReadLane } from "./reads";
 import type { HistoryRow, OpEntry, ReflogEntry } from "./types";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -20,6 +20,13 @@ function rowState() {
     details: "overview" as "overview" | "changes" | "now" | "saved",
     anchor: null as { key: string; offset: number } | null,
     collapsed: [] as string[],
+  };
+}
+
+function reflogPage(loading = false) {
+  return {
+    entries: [] as ReflogEntry[], limit: 80, total: 0, lostTotal: 0, empty: false, loading, loaded: false,
+    error: null as string | null,
   };
 }
 
@@ -41,9 +48,7 @@ class LogView {
     ...rowState(),
     date: "Any date" as StepDate,
     filters: { source: "", kind: "", text: "", allMoves: false },
-    limit: 80, total: 0, lostTotal: 0, empty: false, loading: false,
-    entries: [] as ReflogEntry[],
-    error: null as string | null,
+    ...reflogPage(),
   });
   asked = 0;
   debounce?: typeof this.reflog.filters;
@@ -61,7 +66,7 @@ class LogView {
     this.asked++;
     this.reflog = {
       ...rowState(), date, filters: { source, kind, text, allMoves },
-      limit: 80, entries: [], total: 0, lostTotal: 0, empty: false, loading: true, error: null,
+      ...reflogPage(true),
     };
   }
 
@@ -99,15 +104,24 @@ export class OplogState {
   filePreview = $state.raw<{ id: string; loading: boolean; text: string | null; error?: string } | null>(null);
   #scan: { owner: LogView } | null = null;
 
-  async previewFile(id: string) {
+  readonly snapshotRead = new ReadLane(() => this.api.stopReads(["compareSnapshot"]));
+  readonly changesRead = new ReadLane(() => this.api.stopReads(["operationChanges"]));
+  readonly menuPreviewRead = new ReadLane(() => this.api.stopReads(["menuLostFileText"]));
+  #previewRead = new ReadLane(() => this.api.stopReads(["lostFileText"]));
+
+  clearFilePreview() {
+    this.#previewRead.cancel();
+    this.filePreview = null;
+  }
+
+  previewFile(id: string) {
     const mine = { id, loading: true, text: null };
     this.filePreview = mine;
-    try {
-      const text = await this.api.lostFileText(id);
-      if (this.filePreview === mine) this.filePreview = { id, loading: false, text };
-    } catch (error) {
-      if (this.filePreview === mine) this.filePreview = { ...mine, loading: false, error: String(error) };
-    }
+    return this.#previewRead.run(
+      () => this.api.lostFileText(id),
+      text => { this.filePreview = { id, loading: false, text }; },
+      error => { this.filePreview = { ...mine, loading: false, error: String(error) }; },
+    );
   }
 
   async scan(owner: LogView) {
@@ -118,7 +132,7 @@ export class OplogState {
     this.scanError = "";
     this.scanStopped = false;
     this.scanCompleted = null;
-    this.filePreview = null;
+    this.clearFilePreview();
     this.screen.filterDeep({});
     this.recovery = null;
     try {
@@ -155,8 +169,12 @@ export class OplogState {
     if (!this.loading) void this.load();
   }
 
-  async load() {
-    const mine = ++this.#asked;
+  #latest?: Promise<void>;
+  load() {
+    return this.#latest = this.#load(++this.#asked);
+  }
+
+  async #load(mine: number) {
     this.loading = true;
     try {
       const entries = await this.api.operationLog();
@@ -198,7 +216,7 @@ export class OplogState {
   #menuReads = $derived(this.open && this.menu.tab === "reflog");
 
   watchReflog(view: LogView) {
-    if (view === this.menu ? !this.#menuReads : view.tab !== "reflog" || this.#menuReads) return;
+    if (view === this.menu ? !this.#menuReads : view.tab !== "reflog") return;
     const delay = view.reflog.filters === view.debounce ? 200 : 0;
     view.debounce = undefined;
     const pending = setTimeout(() => this.loadReflog(view), delay);
@@ -230,9 +248,11 @@ export class OplogState {
     const log = view.reflog;
     try {
       const bounds = stepDates(log.date, new Date());
+      if (!bounds) throw new Error("Choose a valid date range.");
       const { entries, total, lostTotal, empty } = await this.api.reflogEntries({ ...log.filters, ...bounds, limit: log.limit });
       if (mine === view.asked) {
         log.entries = entries;
+        log.loaded = true;
         log.total = total;
         log.lostTotal = lostTotal;
         log.empty = empty;
@@ -246,18 +266,40 @@ export class OplogState {
 
   /** The newest step, read again: null when there is none, an error when the log can't be read. */
   async newest(): Promise<OpEntry | null | Error> {
-    await this.load();
+    const screen = this.screen;
+    let pending = this.load();
+    while (true) {
+      await pending;
+      if (this.screen !== screen || !this.#latest) return null;
+      if (pending === this.#latest) break;
+      pending = this.#latest;
+    }
     return this.entriesError === null ? (this.entries[0] ?? null) : new Error(unreadable(this.entriesError));
+  }
+
+  deactivate() {
+    this.open = false;
+    this.stopScan();
+    this.recovery = null;
+    this.scanCompleted = null;
+    this.clearFilePreview();
+    if (!this.lost) this.reflog = [];
+    for (const view of [this.screen, this.menu]) {
+      view.asked++;
+      Object.assign(view.reflog, reflogPage(), { limit: view.reflog.limit });
+    }
   }
 
   forget() {
     this.#asked++;
+    this.#latest = undefined;
+    if (this.#reader) void this.api.stopReads(["reflog"]).catch(() => {});
     this.stopScan();
     this.recovery = null;
     this.scanError = "";
     this.scanStopped = false;
     this.scanCompleted = null;
-    this.filePreview = null;
+    this.clearFilePreview();
     this.screen.asked++;
     this.menu.asked++;
     this.#reading = null;

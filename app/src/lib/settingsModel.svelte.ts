@@ -60,7 +60,7 @@ export function copy(id: string, value: string) {
   navigator.clipboard.writeText(value).then(() => {
     model.copied = id;
     setTimeout(() => model.copied === id && (model.copied = null), 1500);
-  });
+  }).catch(() => {});
 }
 
 /** Show the default without resetting it. Use the same names as the control. */

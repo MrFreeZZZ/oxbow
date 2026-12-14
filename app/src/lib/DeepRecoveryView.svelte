@@ -70,7 +70,7 @@
     const id = deep.expanded;
     zoomed = false;
     if (id && files) void oplog.previewFile(id);
-    return () => { oplog.filePreview = null; };
+    return () => oplog.clearFilePreview();
   });
 
   $effect.pre(() => {
@@ -88,6 +88,13 @@
     else if (deep.filters.text) view.filterDeep({ text: "" });
     else return false;
     return true;
+  }
+
+  function recover(entry: ReflogEntry) {
+    if (confirm.request) return;
+    oplog.open = false;
+    if (entry.kind === "stash") onRestore(entry);
+    else onBranch(entry);
   }
 
   function show(entry: ReflogEntry) {
@@ -128,8 +135,8 @@
       } }, { kind: "item", label: "Save As…", run: () => saveFile(entry.id) });
     } else {
       entries.push({ kind: "item", label: "Preview", run: () => show(entry) },
-        entry.kind === "stash" ? { kind: "item", label: "Restore Stash…", run: () => onRestore(entry) }
-          : { kind: "item", label: "Create Branch…", run: () => onBranch(entry) });
+        entry.kind === "stash" ? { kind: "item", label: "Restore Stash…", off: !!confirm.request, run: () => recover(entry) }
+          : { kind: "item", label: "Create Branch…", off: !!confirm.request, run: () => recover(entry) });
     }
     const position = anchor ? { anchor } : { x: event.clientX, y: event.clientY };
     menu = { ...position, label: "Recovery Actions", entries };
@@ -229,9 +236,9 @@
             <span class="mono selectable">{entry.id}</span>
             <button class="button" onclick={() => show(entry)}>Preview</button>
             {#if entry.kind === "stash"}
-              <button class="button primary" onclick={() => onRestore(entry)}>Restore Stash…</button>
+              <button class="button primary" disabled={!!confirm.request} onclick={() => recover(entry)}>Restore Stash…</button>
             {:else}
-              <button class="button primary" onclick={() => onBranch(entry)}>Create Branch…</button>
+              <button class="button primary" disabled={!!confirm.request} onclick={() => recover(entry)}>Create Branch…</button>
             {/if}
           </div>
         </div>

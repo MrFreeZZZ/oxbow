@@ -4,7 +4,7 @@ use oxbow_core::Repo;
 use support::Fixture;
 
 #[test]
-fn reflog_skips_ancestry_checks_for_pushes_outside_the_results() {
+fn reflog_uses_in_process_ancestry_checks_even_for_pushes_with_gaps() {
     use oxbow_core::console::{self, EntryKind};
     use oxbow_core::reflog::ReflogQuery;
 
@@ -38,7 +38,7 @@ fn reflog_skips_ancestry_checks_for_pushes_outside_the_results() {
             .filter(|command| command.display.starts_with("git merge-base --is-ancestor"))
             .count()
     };
-    assert_eq!(count("other", "Two ahead", true), 1);
+    assert_eq!(count("other", "Two ahead", true), 0);
     assert_eq!(count("other", "Latest", true), 0);
     assert_eq!(count("reset", "", true), 0);
     assert_eq!(count("", "", true), 0);
@@ -380,4 +380,307 @@ fn force_push_filter_detects_a_real_rewind_but_not_a_multi_commit_fast_forward()
     let other = repo.reflog_page(&query).unwrap();
     assert_eq!(other.total, 2);
     assert!(other.entries.iter().all(|e| e.selector != all.entries[0].selector));
+}
+
+#[test]
+fn clone_default_branch_has_one_remote_move_per_update() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let clone = tempfile::tempdir().unwrap();
+    fx.git(&["clone", "-q", ".", clone.path().to_str().unwrap()]);
+    let repo = Repo::open(clone.path()).unwrap();
+    let remote = "refs/remotes/origin/main";
+    assert_eq!(
+        repo.run(&oxbow_core::GitCommand::new([
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD"
+        ]))
+        .unwrap()
+        .stdout
+        .trim(),
+        remote
+    );
+    let next = fx.commit("a", "second", "Next");
+    repo.run(&oxbow_core::GitCommand::new(["fetch", "origin"])).unwrap();
+    repo.run(&oxbow_core::GitCommand::new(["update-ref", remote, &base]))
+        .unwrap();
+    let page = repo
+        .reflog_page(&oxbow_core::reflog::ReflogQuery {
+            source: "remote".into(),
+            all_moves: true,
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.total, 2);
+    assert!(page.entries.iter().all(|e| e.source == "origin/main"));
+    assert_eq!(page.entries[0].id, base);
+    assert_eq!(page.entries[1].id, next);
+}
+
+#[test]
+fn a_merge_push_through_the_second_parent_is_a_fast_forward() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let old = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &base, "-m", "Old"]);
+    let second = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &old, "-m", "Second side"]);
+    let merge = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &base, "-p", &second, "-m", "Merge"]);
+    let remote = "refs/remotes/origin/main";
+    for id in [&old, &merge] {
+        fx.git(&["update-ref", "-m", "update by push", remote, id]);
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    let query = oxbow_core::reflog::ReflogQuery {
+        source: "remote".into(),
+        all_moves: true,
+        kind: "forcePush".into(),
+        limit: 20,
+        ..Default::default()
+    };
+    assert_eq!(repo.reflog_page(&query).unwrap().total, 0);
+    fx.git(&["update-ref", "-m", "update by push", remote, &base]);
+    let path = fx.path().join(".git/logs").join(remote);
+    let mut lines = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let last = lines.last_mut().unwrap();
+    let timestamp = last
+        .split("> ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    *last = last.replace(&timestamp, "1600000000");
+    std::fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+    let page = repo.reflog_page(&query).unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.entries[0].id, merge);
+    assert_eq!(page.entries[1].id, base);
+    assert_eq!(page.entries[1].kind, "forcePush");
+    assert_eq!(page.entries[1].selector, "origin/main@{0}");
+}
+
+#[test]
+fn lost_merge_counts_shared_history_once_and_cache_tracks_refs_logs_and_config() {
+    use oxbow_core::console::{self, EntryKind};
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let common = fx.commit("b", "shared", "Shared");
+    let left = fx.commit("c", "one", "Left");
+    let right = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &common, "-m", "Right"]);
+    let merge = fx.git(&["commit-tree", "HEAD^{tree}", "-p", &left, "-p", &right, "-m", "Merge"]);
+    fx.git(&["reset", "--hard", &merge]);
+    fx.git(&["reset", "--hard", &base]);
+    fx.git(&["config", "gc.refs/heads/*.reflogExpire", "6.days"]);
+    fx.git(&["config", "gc.refs/heads/main.reflogExpire", "2.days"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let read = || {
+        repo.reflog_entries()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.source == "main" && e.id == merge)
+    };
+    let first = read().unwrap();
+    assert_eq!(first.lost_count, 4);
+    assert_eq!(first.expires, Some(first.time + 6 * 86400));
+    let inside = repo
+        .reflog_entries()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.id == common)
+        .unwrap();
+    assert_eq!(inside.within.as_ref(), Some(&merge));
+    assert_eq!(inside.lost_count, 1);
+    console::clear(Some(repo.workdir())).unwrap();
+    console::scope(Some(repo.workdir()), EntryKind::Read, "Read reflog", || {
+        let q = oxbow_core::reflog::ReflogQuery {
+            text: "MeRgE".into(),
+            limit: 1,
+            ..Default::default()
+        };
+        assert_eq!(repo.reopen().unwrap().reflog_page(&q).unwrap().entries[0].id, merge);
+        Ok::<(), oxbow_core::Error>(())
+    })
+    .unwrap();
+    assert!(
+        console::entries(Some(repo.workdir()))
+            .iter()
+            .all(|e| e.commands.is_empty())
+    );
+    repo.clone().clear_reflog_cache();
+    console::scope(Some(repo.workdir()), EntryKind::Read, "Read reflog", || {
+        repo.reflog_entries()
+    })
+    .unwrap();
+    assert!(
+        console::entries(Some(repo.workdir()))
+            .iter()
+            .flat_map(|e| &e.commands)
+            .any(|c| c.display.starts_with("git rev-list"))
+    );
+    fx.git(&["config", "--unset", "gc.refs/heads/*.reflogExpire"]);
+    assert_eq!(read().unwrap().expires, Some(first.time + 2 * 86400));
+    fx.git(&["tag", "keep", &merge]);
+    assert!(!read().unwrap().lost);
+    fx.git(&["pack-refs", "--all"]);
+    fx.git(&["tag", "-d", "keep"]);
+    assert!(read().unwrap().lost);
+    fx.git(&["reflog", "expire", "--expire=all", "refs/heads/main"]);
+    assert!(read().is_none());
+}
+
+#[test]
+fn a_missing_object_keeps_older_selectors_and_a_cancelled_query_never_uses_cached_results() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Root");
+    let lost = fx.commit("a", "missing", "Pruned");
+    fx.git(&["reset", "--hard", &base]);
+    let path = fx.path().join(".git/logs/HEAD");
+    let log = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{log}invalid line\n")).unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    let q = oxbow_core::reflog::ReflogQuery {
+        source: "head".into(),
+        all_moves: true,
+        limit: 10,
+        ..Default::default()
+    };
+    let before = repo.reflog_page(&q).unwrap();
+    assert_eq!(before.entries[1].selector, "HEAD@{1}");
+    assert_eq!(before.entries[1].id, lost);
+    std::fs::remove_file(fx.path().join(".git/objects").join(&lost[..2]).join(&lost[2..])).unwrap();
+    let page = repo.reflog_page(&q).unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.entries[1].selector, "HEAD@{2}");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let cancelled = oxbow_core::cli::stoppable(&stop, || repo.reflog_page(&q));
+    assert!(matches!(cancelled, Err(oxbow_core::Error::Cancelled)));
+}
+
+#[test]
+fn linked_worktrees_have_distinct_head_logs_and_shared_branch_logs() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Root");
+    let linked = fx.path().parent().unwrap().join("linked");
+    fx.git(&["worktree", "add", "-b", "other", linked.to_str().unwrap()]);
+    let main = fx.commit("a", "next", "Main only");
+    let repo = Repo::open(&linked).unwrap();
+    let entries = repo.reflog_entries().unwrap();
+    assert!(entries.iter().any(|e| e.source == "main" && e.id == main));
+    assert!(entries.iter().any(|e| e.source == "HEAD"));
+    assert!(entries.iter().all(|e| e.source != "HEAD" || e.id != main));
+}
+
+#[test]
+fn reftable_repositories_use_gits_reflog_reader_when_supported() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Root");
+    let lost = fx.commit("a", "new", "Lost");
+    fx.git(&["reset", "--hard", &base]);
+    if !fx.migrate_to_reftable() {
+        return;
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    let entries = repo.reflog_entries().unwrap();
+    assert!(entries.iter().any(|e| e.source == "HEAD" && e.id == lost && e.lost));
+    assert!(entries.iter().any(|e| e.source == "main" && e.id == lost && e.lost));
+}
+
+#[test]
+fn reflog_and_fix_skip_a_pruned_pack_but_keep_the_other_detached_commit() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "Start");
+    fx.git(&["checkout", "--detach"]);
+    let gone = fx.commit("a", "gone", "Pruned");
+    fx.git(&["checkout", "--detach", "main"]);
+    let kept = fx.commit("a", "kept", "Survivor");
+    fx.git(&["checkout", "main"]);
+    fx.git(&["repack", "-ad"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(repo.reflog_entries().unwrap().iter().any(|e| e.id == gone));
+    assert_eq!(repo.fix_state().unwrap().lost.len(), 2);
+
+    // Keep an old log pointing into a pack that Git has just removed.
+    let path = fx.path().join(".git/logs/HEAD");
+    let log = std::fs::read(&path).unwrap();
+    fx.git(&["tag", "keep", &kept]);
+    fx.git(&["reflog", "expire", "--expire=now", "--all"]);
+    fx.git(&["gc", "--prune=now"]);
+    fx.git(&["tag", "-d", "keep"]);
+    std::fs::write(path, log).unwrap();
+    assert!(
+        repo.run(&oxbow_core::GitCommand::new(["cat-file", "-e", &gone]))
+            .is_err()
+    );
+    let state = repo.fix_state().unwrap();
+    assert_eq!(state.lost.len(), 1);
+    assert_eq!(state.lost[0].id, kept);
+    let entries = repo.reflog_entries().unwrap();
+    assert!(entries.iter().all(|e| e.id != gone));
+    assert!(entries.iter().any(|e| e.id == kept && e.lost));
+}
+
+#[test]
+fn push_ancestry_tracks_replacements_after_open() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("a", "base", "Start");
+    let middle = fx.commit("a", "two", "Middle");
+    let tip = fx.commit("a", "three", "Tip");
+    let remote = "refs/remotes/origin/topic";
+    for id in [&base, &tip] {
+        fx.git(&["update-ref", "-m", "update by push", remote, id]);
+    }
+    fx.git(&["branch", "keep", &base]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let query = oxbow_core::reflog::ReflogQuery {
+        source: "remote".into(),
+        all_moves: true,
+        limit: 10,
+        ..Default::default()
+    };
+    let kind = || repo.reflog_page(&query).unwrap().entries.remove(0).kind;
+    assert_ne!(kind(), "forcePush");
+    fx.git(&["replace", "--graft", &middle]);
+    assert_eq!(kind(), "forcePush");
+    fx.git(&["replace", "-d", &middle]);
+    assert_ne!(kind(), "forcePush");
+}
+
+#[test]
+fn pasted_reflog_search_is_literal_even_for_very_long_queries() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "A [literal] Title");
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut query = oxbow_core::reflog::ReflogQuery {
+        all_moves: true,
+        source: "head".into(),
+        text: "[LITERAL]".into(),
+        ..Default::default()
+    };
+    assert_eq!(repo.reflog_page(&query).unwrap().total, 1);
+    query.text = "a".repeat(300_000);
+    assert_eq!(repo.reflog_page(&query).unwrap().total, 0);
+    query.text.clear();
+    assert_eq!(repo.reflog_page(&query).unwrap().total, 1);
+}
+
+#[test]
+fn reflog_decodes_the_declared_commit_encoding() {
+    let mut fx = Fixture::new();
+    std::fs::write(fx.path().join(".git/message"), b"caf\xe9\n").unwrap();
+    fx.git(&[
+        "-c",
+        "i18n.commitEncoding=ISO-8859-1",
+        "commit",
+        "--allow-empty",
+        "-F",
+        ".git/message",
+    ]);
+    let entries = Repo::open(fx.path()).unwrap().reflog_entries().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|e| e.summary == "café"));
 }

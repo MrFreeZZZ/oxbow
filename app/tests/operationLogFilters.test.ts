@@ -1,3 +1,4 @@
+import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
@@ -138,8 +139,8 @@ const lib = (file: string) => fs.readFileSync(new URL("../src/lib/" + file, impo
 const logSource = lib("oplog.svelte.ts").replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const compiledLog = compileModule(ts.transpile(logSource, { target: ts.ScriptTarget.ES2022 }),
   { filename: "oplog.svelte.js", generate: "server" }).js.code.replace(/^import .*;$/gm, "");
-const { OplogState, entryIcon, moveIcon } = Function("$", "windowApi", "actionIconNames",
-  compiledLog + "; return { OplogState, entryIcon, moveIcon };")(server, {}, actionIconNames);
+const { OplogState, entryIcon, moveIcon } = Function("$", "windowApi", "actionIconNames", "ReadLane",
+  compiledLog + "; return { OplogState, entryIcon, moveIcon };")(server, {}, actionIconNames, ReadLane);
 
 test("log icons distinguish staging, commits and reflog moves", () => {
   assert.equal(entryIcon({ kind: "stage" }), "square-check");
@@ -206,7 +207,7 @@ test("size filter precedes visible page", () => {
 test("late preview cannot replace the next scan", async () => {
   const old = Promise.withResolvers<string>();
   const result = { commits: [], stashes: [], files: [{ id: sha, size: 0 }] };
-  const log = new OplogState({ lostFileText: () => old.promise, recoveryScan: async () => ({ ...result }) });
+  const log = new OplogState({ stopReads: async () => {}, lostFileText: () => old.promise, recoveryScan: async () => ({ ...result }) });
   log.screen.tab = "deep";
   log.screen.deep.category = "files";
   await log.scan(log.screen);
@@ -238,4 +239,41 @@ test("Stop cancels only deepRecovery and ignores late progress and completion", 
   assert.equal(log.recovery, null);
   assert.equal(log.scanCompleted, null);
   assert.equal(log.scanStopped, true);
+});
+
+test("every declared Lucide name renders a shape, with the original optional panel fill", () => {
+  const component = lib("LucideIcon.svelte");
+  const section = lib("settingsRows.ts").split("export type Section = {")[1].split(";")[0];
+  const type = component.split("export type LucideName =")[1].split(";")[0];
+  const names = [...(section + type).matchAll(/"([\w-]+)"/g)].map(m => m[1]).filter(name => name !== "id");
+  const icon = (name: string, paneFilled = false) => render(LucideIcon, { props: { name, paneFilled } }).body;
+  assert.ok(names.length >= 144);
+  for (const name of names) assert.match(icon(name), /<(path|circle|rect|line|polyline|polygon|ellipse)\b/, name);
+  for (const side of ["panel-left", "panel-right"]) {
+    assert.match(icon(side, true), /fill="currentColor"/);
+    assert.doesNotMatch(icon(side), /fill="currentColor"/);
+  }
+});
+
+test("layout failures survive the App effect and the inline Retry runs the failed save", () => {
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const screen = lib("OperationLogScreen.svelte");
+  const handler = app.slice(app.indexOf("    const failure = prefs.failure;")).split("\n  });")[0];
+  const banner = screen.match(/\{#if prefs.failure\?\.key === layoutKey\}[\s\S]*?\{\/if\}/)![0];
+  let attempts = 0;
+  const prefs = { failure: { key: "oxbow.operationLog.layout", error: "Disk full" }, retry() { attempts++; } };
+  const react = Function("prefs", "scope", "view", "let settingsNote; " + handler + "; return settingsNote;");
+  assert.equal(react(prefs, { isActive: () => false }, "history"), undefined);
+  assert.equal(react(prefs, { isActive: () => true }, "oplog"), undefined);
+  const compiled = compile('<script>let { prefs, layoutKey, writable } = $props();</script>' + banner, { generate: "server" })
+    .js.code.replace(/^import .*;$/gm, "").replace("export default function", "return function");
+  const html = render(Function("$", compiled)(server), { props: { prefs, layoutKey: prefs.failure.key, writable: true } }).body;
+  assert.match(html, /Disk full/);
+  assert.match(html, /<button[^>]*>Retry<\/button>/);
+  assert.doesNotMatch(html, /disabled/);
+  const retry = banner.match(/onclick=\{([^}]+)\}>Retry/)![1];
+  Function("prefs", "(" + retry + ")();")(prefs);
+  assert.equal(attempts, 1);
+  assert.match(react(prefs, { isActive: () => true }, "history").text, /Disk full/);
+  assert.equal(prefs.failure, null);
 });

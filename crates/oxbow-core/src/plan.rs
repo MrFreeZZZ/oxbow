@@ -81,8 +81,7 @@ pub(crate) fn paragraphs(message: &str) -> Vec<String> {
 }
 
 fn push_lease(branch: &str, lease: Option<&str>) -> Result<String> {
-    let Some(id) =
-        lease.filter(|id| id.len() == 40 && id.bytes().all(|c| c.is_ascii_hexdigit()) && id.bytes().any(|c| c != b'0'))
+    let Some(id) = lease.filter(|id| !branch.contains(':') && crate::cli::is_oid(id) && id.bytes().any(|c| c != b'0'))
     else {
         return Err(Error::Git(format!(
             "Review {branch} again before pushing. Its expected remote commit is missing."
@@ -121,10 +120,26 @@ impl Repo {
             .is_ok_and(|out| out.stdout.trim() == "true")
     }
 
+    // Check both loose and packed branches. Any failure leaves the decision to Git.
+    fn may_have_backup(&self) -> bool {
+        if self.uses_reftable() {
+            return true;
+        }
+        let repo = self.local();
+        let Ok(refs) = repo.references() else { return true };
+        let Ok(mut branches) = refs.local_branches() else {
+            return true;
+        };
+        branches.any(|r| match r {
+            Ok(branch) => branch.name().as_bstr().starts_with(b"refs/heads/backup"),
+            Err(_) => true,
+        })
+    }
+
     /// Git cannot exclude individual refs from --update-refs. Only turn it off
     /// when a saved tip is actually in the range that can be rewritten.
     pub(crate) fn backup_in_range(&self, base: Option<&str>) -> Result<bool> {
-        if self.head()?.commit.is_none() {
+        if !self.may_have_backup() || self.head()?.commit.is_none() {
             return Ok(false);
         }
         let mut args = vec!["for-each-ref", "--format=%(refname:strip=2)", "--merged=HEAD"];
@@ -175,6 +190,9 @@ impl Repo {
         let name = backup.name.as_str();
         if !is_backup_branch(name)
             || self
+                .run(&GitCommand::new(["check-ref-format", "--branch", name]))
+                .is_err()
+            || self
                 .local()
                 .try_find_reference(&local_branch_ref(name))
                 .map_err(Error::git)?
@@ -184,7 +202,6 @@ impl Repo {
                 "Cannot create {name}. Review the backup branch name."
             )));
         }
-        self.run(&GitCommand::new(["check-ref-format", "--branch", name]))?;
         // Git's automatic update-refs would move the backup to the rewritten tip too.
         // Edit Stack's explicit update-ref instructions still run.
         if crate::config::git_at_least(2, 38) {
@@ -831,10 +848,13 @@ impl Repo {
                     .comment("later stashes move up one number"),
             ],
             Action::StashStore { id, message, recovery } => {
+                if !crate::cli::is_oid(id) {
+                    return Err(Error::Git("Expected a stash commit ID.".into()));
+                }
                 if *recovery {
                     self.check_recovered_stash(id)?;
                 }
-                vec![GitCommand::new(["stash", "store", "-m", message, id])
+                vec![GitCommand::new(["stash", "store", "-m", message, "--", id])
                     .comment("puts the dropped stash back as stash@{0}")]
             }
             Action::StashBranch { index, id, name } => vec![
@@ -1073,18 +1093,17 @@ impl Repo {
         };
         let branch_ref = local_branch_ref(branch);
         let autostash = self.pull_autostash();
-        let protect = mode == "--rebase" && self.rebase_updates_refs() && self.backup_in_range(None)?;
+        let protect = mode == "--rebase" && self.backup_in_range(None)? && self.rebase_updates_refs();
         if protect
             && config::git_at_least(2, 38)
             && let Some(tip) = self.remote_tip(remote, branch)
         {
             // Pull fetches again even after Fetch All. Separate that fetch so the range
             // check and the rebase use the same commit, including after a force push.
-            let fetch = GitCommand::new(["fetch", remote, &branch_ref]).with_progress();
-            let mut args = vec!["rebase"];
-            if autostash {
-                args.push("--autostash");
-            }
+            let tracking = format!("refs/remotes/{remote}/{branch}");
+            let refspec = format!("+{branch_ref}:{tracking}");
+            let fetch = GitCommand::new(["fetch", remote, &refspec]).with_progress();
+            let mut args = vec!["rebase", if autostash { "--autostash" } else { "--no-autostash" }];
             if self.backup_in_range(Some(&tip))? {
                 args.push("--no-update-refs");
             }
@@ -1092,7 +1111,7 @@ impl Repo {
             let mut rebase = GitCommand::new(args).comment(
                 "Fast-forward when possible. After fetching, disable update-refs only if a backup would move.",
             );
-            rebase.pull_tracking = Some(format!("refs/remotes/{remote}/{branch}"));
+            rebase.pull_tracking = Some(tracking);
             return Ok(vec![fetch, rebase]);
         }
         let mut args = vec!["pull", mode];

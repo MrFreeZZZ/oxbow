@@ -57,13 +57,17 @@ export type OperationAnchor = { key: string; offset: number; fallback?: string }
 
 const calendar = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 
-export function dayGroup(time: number, now: number): OperationGroup {
+export function dayGroup(time: number, now: number, cache?: Map<number, OperationGroup>): OperationGroup {
   const local = new Date(time * 1000);
   const key = local.setHours(0, 0, 0, 0);
+  const known = cache?.get(key);
+  if (known) return known;
   const today = new Date(now * 1000);
   const prefix = key === today.setHours(0, 0, 0, 0) ? "Today, "
     : key === today.setDate(today.getDate() - 1) ? "Yesterday, " : "";
-  return { key: String(key), label: prefix + calendar.format(local) };
+  const group = { key: String(key), label: prefix + calendar.format(local) };
+  cache?.set(key, group);
+  return group;
 }
 
 export function snapshotLabel(expires: number, now: number): string {

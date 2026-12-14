@@ -38,12 +38,7 @@ pub(crate) async fn plan_action(
 fn check_log_tip(repo: &oxbow_core::Repo, action: &Action, expected: Option<&str>) -> CommandResult<()> {
     if let Some(expected) = expected
         && matches!(action, Action::Restore { .. } | Action::ClearOperationLog)
-        && repo
-            .operation_log()
-            .map_err(|err| err.to_string())?
-            .first()
-            .map(|e| e.id.as_str())
-            != Some(expected)
+        && repo.operation_log_tip().map_err(|err| err.to_string())?.as_deref() != Some(expected)
     {
         return Err("The Operation Log changed. Refresh it and review the steps before trying again.".into());
     }
@@ -638,6 +633,7 @@ fn notify_fetch_resumed(
 #[tauri::command]
 pub(crate) fn stop_fetch(window: RepoRequest, session: State<'_, Session>, fetch: u64) {
     session.slot(&window, |slot| slot.stop_fetch(fetch));
+    session.turns.wake_waiters();
 }
 
 /// The public half of an SSH key, to paste into GitHub.

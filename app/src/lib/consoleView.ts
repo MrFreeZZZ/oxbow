@@ -48,7 +48,7 @@ export function findEntries(entries: Shown[], pattern: RegExp | null, nameOf: (p
   const results = new Map<string, Result>();
   let count = 0;
   if (pattern) {
-    const regex = pattern;
+    const regex = new RegExp(pattern);
     for (const entry of entries) {
       const first = count;
       const fields: FieldMatch[] = [];
@@ -84,6 +84,16 @@ export function hitAt(result: Result | undefined, at: number): Hit | undefined {
   return field && { ...field, occurrence: at - field.first };
 }
 
+// Only retain offsets for the current long line. A new search releases the old pattern.
+let line: { text: string; pattern: RegExp; offsets: number[] } | undefined;
+export function matchOffsets(text: string, pattern: RegExp) {
+  if (line?.pattern === pattern && line.text === text) return line.offsets;
+  const offsets: number[] = [];
+  for (const match of text.matchAll(new RegExp(pattern))) offsets.push(match.index, match.index + match[0].length);
+  if (offsets.length > 128) line = { text, pattern, offsets };
+  return offsets;
+}
+
 export type Highlight = { from: number; to: number; current: boolean };
 
 // Count all occurrences, but only decorate a window around the current one.
@@ -96,10 +106,10 @@ export function highlights(result: Result | undefined, pattern: RegExp | null, a
     if (field.first >= end) break;
     if (field.first + field.count <= start) continue;
     const ranges: Highlight[] = [];
-    let i = field.first;
-    for (const match of field.text.matchAll(pattern)) {
-      if (i >= start) ranges.push({ from: match.index, to: match.index + match[0].length, current: i === at });
-      if (++i >= end) break;
+    const offsets = matchOffsets(field.text, pattern);
+    for (let i = Math.max(start, field.first); i < Math.min(end, field.first + field.count); i++) {
+      const index = 2 * (i - field.first);
+      ranges.push({ from: offsets[index], to: offsets[index + 1], current: i === at });
     }
     marks.set(field.field, ranges);
   }
@@ -189,6 +199,9 @@ export function logRows(entries: Shown[], layout: Layout, compact: boolean, fold
 }
 
 export function visibleRows(rows: LogRow[], top: number, height: number) {
+  const last = rows.at(-1);
+  if (!last) return [];
+  top = Math.max(0, Math.min(top, last.top + last.height - 1));
   let lo = 0, hi = rows.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
@@ -202,7 +215,7 @@ export function visibleRows(rows: LogRow[], top: number, height: number) {
   const dayIndex = rows[lo]?.dayIndex;
   if (dayIndex >= 0) {
     const header = rows[dayIndex];
-    const next = visible.find(item => item.kind === "day" && item.top > top);
+    const next = visible.find(item => item !== header && item.kind === "day" && item.top > top);
     const pinned = { ...header, top: Math.min(top, (next?.top ?? Infinity) - header.height) };
     if (dayIndex < start) visible.unshift(pinned);
     else visible[dayIndex - start] = pinned;

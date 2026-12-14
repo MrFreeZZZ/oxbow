@@ -195,6 +195,33 @@ fn operation_changes_are_frozen_and_distinct_from_the_restore_preview() {
 }
 
 #[test]
+fn operation_changes_from_an_unborn_head_start_at_the_empty_tree() {
+    let mut fx = Fixture::new();
+    fx.write("first", "new file\n");
+    fx.git(&["add", "first"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&Action::Commit {
+        message: "Initial commit".into(),
+        amend: false,
+        empty: false,
+        no_verify: false,
+        allow_secrets: false,
+        skip_checks: false,
+        sign_off: false,
+        changelist: None,
+    })
+    .unwrap();
+    let id = repo.operation_log_tip().unwrap().unwrap();
+    for source in [OperationSource::Head, OperationSource::Commit] {
+        let changes = repo.operation_changes(&id, source).unwrap();
+        assert_eq!(changes.target_id, fx.git(&["rev-parse", "HEAD"]));
+        assert_eq!(changes.files.len(), 1);
+        assert_eq!(changes.files[0].file.path, "first");
+        assert_eq!(changes.files[0].file.status, oxbow_core::FileStatus::Added);
+    }
+}
+
+#[test]
 fn undo_restores_the_state_before_an_empty_commit() {
     for unborn in [false, true] {
         let mut fx = Fixture::new();
@@ -708,6 +735,11 @@ fn packed_cold_snapshot_keeps_a_reusable_index_and_persists_undo() {
         !commands
             .iter()
             .any(|cmd| cmd.contains("fast-import") || cmd.starts_with("git add -u -- "))
+    );
+    assert_eq!(
+        commands.iter().filter(|cmd| cmd.contains("check-attr --all")).count(),
+        2,
+        "{commands:?}"
     );
     assert_eq!(scratch(), kept);
     let second = repo.operation_log().unwrap().remove(0);
@@ -1436,6 +1468,97 @@ fn deleted_branches_tags_and_stashes_come_back() {
     assert_eq!(fx.git(&["branch", "--list", "topic"]), "topic");
     assert_eq!(fx.git(&["rev-parse", "v1"]), tag);
     assert_eq!(fx.git(&["stash", "list"]), "stash@{0}: On main: keep me");
+}
+
+fn assert_pruned(fx: &Fixture, oid: &str) {
+    let output = std::process::Command::new("git")
+        .current_dir(fx.path())
+        .args(["cat-file", "-e", oid])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{oid} still exists after gc");
+}
+
+#[test]
+fn restoring_an_earlier_step_recovers_an_annotated_tag_pruned_after_a_later_deletion() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Start");
+    fx.git(&["tag", "-a", "v1", "-m", "Original annotation"]);
+    let tag = fx.git(&["rev-parse", "refs/tags/v1"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("a", "changed\n");
+    repo.perform(&stage("a")).unwrap();
+    let id = repo.operation_log_tip().unwrap().unwrap();
+    repo.perform(&Action::DeleteTag {
+        name: "v1".into(),
+        remote: None,
+    })
+    .unwrap();
+    fx.git(&["gc", "--prune=now"]);
+    assert_pruned(&fx, &tag);
+    repo.perform(&Action::Restore { id, after: true }).unwrap();
+    assert_eq!(fx.git(&["rev-parse", "refs/tags/v1"]), tag);
+    assert_eq!(fx.git(&["show", ":a"]), "changed");
+}
+
+#[test]
+fn pruned_steps_disappear_from_the_log_tip_and_restore_without_touching_other_steps() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Start");
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("a", "first\n");
+    repo.perform(&stage("a")).unwrap();
+    let id = repo.operation_log_tip().unwrap().unwrap();
+    // First pack the object and read it while this repository stays open.
+    fx.git(&["gc", "--prune=now"]);
+    assert_eq!(repo.operation_log_tip().unwrap().as_ref(), Some(&id));
+    fx.git(&["reflog", "expire", "--expire=all", "refs/oxbow/oplog"]);
+    fx.git(&["gc", "--prune=now"]);
+    assert_pruned(&fx, &id);
+    assert!(repo.operation_log().unwrap().is_empty());
+    assert_eq!(repo.operation_log_tip().unwrap(), None);
+    assert!(repo.operation_changes(&id, OperationSource::Index).is_err());
+    let err = repo.perform(&Action::Restore { id, after: false }).unwrap_err();
+    assert!(err.to_string().contains("no longer in the Operation Log"), "{err}");
+    assert_eq!(fx.git(&["show", ":a"]), "first");
+    fx.write("a", "second\n");
+    repo.perform(&stage("a")).unwrap();
+    let log = repo.operation_log().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(repo.operation_log_tip().unwrap().as_ref(), Some(&log[0].id));
+    undo_last(&repo);
+    assert_eq!(fx.git(&["show", ":a"]), "first");
+}
+
+#[test]
+fn writes_compact_expired_steps_without_redirecting_legacy_duplicate_selectors() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Start");
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("a", "first\n");
+    repo.perform(&stage("a")).unwrap();
+    let file = fx.path().join(".git/oxbow/oplog.jsonl");
+    let original = std::fs::read_to_string(&file).unwrap();
+    let mut step = repo.operation_log().unwrap().remove(0);
+    step.time = 0;
+    let expired = serde_json::to_string(&step).unwrap();
+    std::fs::write(&file, format!("{expired}\n{original}")).unwrap();
+    let late = format!("{}:1", step.id);
+    assert_eq!(repo.operation_log_tip().unwrap().as_ref(), Some(&late));
+    fx.write("a", "second\n");
+    repo.perform(&stage("a")).unwrap();
+    repo.operation_changes(&late, OperationSource::Index).unwrap();
+    assert!(repo.operation_changes(&step.id, OperationSource::Index).is_err());
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(&original, &format!("{expired}\n"))).unwrap();
+    let second = repo.operation_log_tip().unwrap();
+    fx.write("a", "third\n");
+    repo.perform(&stage("a")).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert!(!text.contains(&expired));
+    assert!(repo.operation_changes(&late, OperationSource::Index).is_err());
+    assert_eq!(Some(&repo.operation_log().unwrap()[1].id), second.as_ref());
 }
 
 #[test]
@@ -2658,4 +2781,48 @@ fn a_snapshot_keeps_absent_sparse_files_and_edits_outside_the_cone() {
             assert!(!fx.path().join("omit/c.txt").exists());
         }
     }
+}
+
+#[test]
+fn reftable_undo_restores_the_branch_index_and_original_tag_object() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("base", "a", "Base");
+    let tip = fx.commit("local", "b", "Local");
+    fx.git(&["branch", "other", &base]);
+    fx.git(&["tag", "-am", "Annotation", "saved"]);
+    let tag = fx.git(&["rev-parse", "refs/tags/saved"]);
+    fx.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main"]);
+    if !fx.migrate_to_reftable() {
+        return;
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    let history = repo.history(&Default::default()).unwrap();
+    assert_eq!(history.refs.len(), 3);
+    assert!(history.refs.iter().any(|r| r.name == "saved" && r.target == tip));
+    assert!(history.refs.iter().any(|r| r.name == "other" && r.target == base));
+    repo.perform(&Action::Reset {
+        commit: base.clone(),
+        mode: ResetMode::Hard,
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), base);
+    undo_last(&repo);
+    assert_eq!(fx.git(&["rev-parse", "refs/heads/main"]), tip);
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), tip);
+    assert_eq!(fx.git(&["status", "--porcelain"]), "");
+    assert_eq!(read(&fx, "local").as_deref(), Some("b"));
+    repo.perform(&Action::DeleteTag {
+        name: "saved".into(),
+        remote: None,
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["tag", "-l"]), "");
+    undo_last(&repo);
+    assert_eq!(fx.git(&["rev-parse", "refs/tags/saved"]), tag);
+
+    fx.git(&["switch", "--detach", &base]);
+    let head = repo.head().unwrap();
+    assert_eq!(head.branch, None);
+    assert_eq!(head.commit, Some(base));
+    repo.snapshot().unwrap();
 }

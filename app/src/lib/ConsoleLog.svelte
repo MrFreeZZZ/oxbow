@@ -163,7 +163,7 @@
               {:else}
                 <LucideIcon
                   name={entry.stopped ? "x" : entry.failed ? "triangle-alert" : "check"}
-                  size={16} color={entry.failed ? "var(--orange)" : "var(--text2)"} label={state || "Done"}
+                  size={16} color={entry.failed ? "var(--orange)" : "var(--text2)"}
                 />
               {/if}
               <span class="title">{entry.title}</span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import OperationList from "./OperationList.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { save } from "@tauri-apps/plugin-dialog";
   import { bytes } from "./unusual";
@@ -12,6 +13,7 @@
 
   import type { Request } from "./confirm.svelte";
   import { cannotRestore, entryIcon, isRedo, keptUntil, lostUntil, moveIcon, moveText } from "./oplog.svelte";
+  import { reflogKey } from "./operationLogFilters";
   import { stepTarget } from "./operationLogView";
   import { relativeTime } from "./format";
   import { errorLine } from "./reads";
@@ -82,21 +84,33 @@
     view.updateReflog({ source, kind, text, allMoves: all }, typing);
   }
 
-  const groups = { commits: "Commits", stashes: "Stashes", files: "Files" } as const;
-  const categories = Object.keys(groups) as (keyof typeof groups)[];
   let pageSize = $state(60);
   let preview = $state<{ id: string; text: string | null; loading: boolean } | null>(null);
+  $effect(() => {
+    if (!oplog.open || view.tab !== "deep") return;
+    const owner = view;
+    return () => {
+      oplog.stopScan(owner);
+      clearPreview();
+      pageSize = 60;
+    };
+  });
 
-  async function previewFile(id: string) {
-    if (preview?.id === id) { preview = null; return; }
+  function clearPreview() {
+    oplog.menuPreviewRead.cancel();
+    preview = null;
+  }
+
+  const groups = { commits: "Commits", stashes: "Stashes", files: "Files" } as const;
+  const categories = Object.keys(groups) as (keyof typeof groups)[];
+  function previewFile(id: string) {
+    if (preview?.id === id) return clearPreview();
     preview = { id, text: null, loading: true };
-    const selected = preview;
-    try {
-      const text = await scope.api.lostFileText(id);
-      if (preview === selected) preview = { id, text, loading: false };
-    } catch (err) {
-      if (preview === selected) { preview = null; scope.confirm.fail(err); }
-    }
+    void oplog.menuPreviewRead.run(
+      () => scope.api.lostFileText(id, true),
+      text => { preview = { id, text, loading: false }; },
+      err => { preview = null; scope.confirm.fail(err); },
+    );
   }
 
   async function saveFile(id: string) {
@@ -111,7 +125,7 @@
 
   function show(entry: ReflogEntry) {
     oplog.open = false;
-    oplog.reflog = reflog.entries;
+    oplog.reflog = view.tab === "deep" ? oplog.recovery?.commits ?? [] : reflog.entries;
     onShow(entry);
   }
 
@@ -176,7 +190,7 @@
     <p class="intro">Search local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
     <div class="filters">
       {#each categories as group}
-        <button class="button small" aria-pressed={group === view.deep.category} onclick={() => { view.deep.category = group; preview = null; pageSize = 60; }}>
+        <button class="button small" aria-pressed={group === view.deep.category} onclick={() => { view.deep.category = group; clearPreview(); pageSize = 60; }}>
           {groups[group]}{result ? " · " + result[group].length : ""}
         </button>
       {/each}
@@ -184,17 +198,17 @@
       {#if oplog.scanning}
         <button class="button small" onclick={() => oplog.stopScan()}>Stop</button>
       {:else}
-        <button class="button small primary" onclick={() => { preview = null; pageSize = 60; void oplog.scan(view); }}>{result ? "Scan Again" : "Scan"}</button>
+        <button class="button small primary" onclick={() => { clearPreview(); pageSize = 60; void oplog.scan(view); }}>{result ? "Scan Again" : "Scan"}</button>
       {/if}
     </div>
     {#if oplog.scanning}<div class="intro" role="status">{oplog.scanning}</div>{/if}
     {#if oplog.scanError}<div class="intro" role="alert">{errorLine(oplog.scanError)}</div>{/if}
     {#if result}
-      <div class="list">
-        {#if !result[view.deep.category].length}
+      {#if !result[view.deep.category].length}
           <div class="empty">No {groups[view.deep.category].toLowerCase()} found in this scan.</div>
         {:else if view.deep.category === "files"}
-          {#each result.files.slice(0, pageSize) as file (file.id)}
+        <OperationList items={result.files.slice(0, pageSize)} keyOf={item => item.id}>
+          {#snippet children(file)}
             <div class="row">
               <span class="words"><span class="title mono" title={file.id}>{file.id.slice(0, 12)} · {bytes(file.size)}</span><span class="detail">Original name unknown</span></span>
               <button class="button small" onclick={() => previewFile(file.id)}>{preview?.id === file.id ? "Close" : "Preview"}</button>
@@ -209,25 +223,29 @@
                 <pre class="blob">{text || "Empty file"}</pre>
               {/if}
             {/if}
-          {/each}
+          {/snippet}
+        </OperationList>
         {:else}
-          {#each result[view.deep.category].slice(0, pageSize) as entry (entry.id)}
-            <div class="row">
-              <span class="tile"><LucideIcon name={moveIcon(entry)} size={15} /></span>
-              <span class="words">
-                <span class="title" title={entry.summary}>{entry.summary || entry.selector}</span>
-                <span class="detail" title={entry.id}>{entry.selector} · {relativeTime(entry.time)} · {entry.kind === "stash" ? "Possible stash" : entry.authorName}</span>
-              </span>
-              <button class="button small" onclick={() => show(entry)}>Preview</button>
-              {#if entry.kind === "stash"}
-                <button class="button small" onclick={() => { oplog.open = false; onRestore(entry); }}>Restore Stash…</button>
-              {:else}
-                <button class="button small" onclick={() => branch(entry)}>Create Branch…</button>
-              {/if}
-            </div>
-          {/each}
-        {/if}
-      </div>
+        {#key view.deep.category}
+          <OperationList items={result[view.deep.category].slice(0, pageSize)} keyOf={item => item.id}>
+            {#snippet children(entry)}
+              <div class="row">
+                <span class="tile"><LucideIcon name={moveIcon(entry)} size={15} /></span>
+                <span class="words">
+                  <span class="title" title={entry.summary}>{entry.summary || entry.selector}</span>
+                  <span class="detail" title={entry.id}>{entry.selector} · {relativeTime(entry.time)} · {entry.kind === "stash" ? "Possible stash" : entry.authorName}</span>
+                </span>
+                <button class="button small" onclick={() => show(entry)}>Preview</button>
+                {#if entry.kind === "stash"}
+                  <button class="button small" disabled={busy} onclick={() => { oplog.open = false; onRestore(entry); }}>Restore Stash…</button>
+                {:else}
+                  <button class="button small" disabled={busy} onclick={() => branch(entry)}>Create Branch…</button>
+                {/if}
+              </div>
+            {/snippet}
+          </OperationList>
+        {/key}
+      {/if}
       <div class="foot">
         <span>Only objects still stored locally can be recovered.</span>
         {#if result[view.deep.category].length > pageSize}
@@ -253,8 +271,8 @@
       <input type="search" aria-label="Search reflog" placeholder="Search SHA, author or message" value={filters.text} oninput={(e) => applyFilter(filters.source, filters.kind, e.currentTarget.value, filters.allMoves, true)} />
     </div>
     {#if reflog.error}{@render failed("git's reflog", reflog.error, reflog.entries.length > 0, reflog.loading, () => oplog.loadReflog(view))}{/if}
-    <div class="list">
-      {#each reflog.entries as entry (entry.remote + ":" + entry.selector)}
+    <OperationList items={reflog.entries} keyOf={reflogKey}>
+      {#snippet children(entry)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="row move" onclick={() => show(entry)}>
           <span class="tile" class:warn={entry.lost}>
@@ -280,14 +298,15 @@
             {/if}
           </span>
         </div>
-      {:else}
+      {/snippet}
+      {#snippet empty()}
         {#if !reflog.error}
           <div class="empty">
             {#if reflog.loading}Reading Git Reflog…{:else if reflog.empty}No local reflog entries found.{:else if filters.allMoves}No matching moves.{:else}No lost commits found in the selected logs. Try Show All Moves or Deep Recovery.{/if}
           </div>
         {/if}
-      {/each}
-    </div>
+      {/snippet}
+    </OperationList>
     <div class="foot">
       <span>{reflog.entries.length} of {reflog.total} · Estimated log expiry. Git cleanup may remove lost work.</span>
       {#if reflog.entries.length < reflog.total}
@@ -298,8 +317,8 @@
   {:else}
   <p class="intro">Supported changes are recorded with file snapshots. Snapshots taken during a Git operation can be browsed, but its conflict stages, metadata and rerere records cannot be restored.</p>
   {#if oplog.entriesError}{@render failed("the Operation Log", oplog.entriesError, oplog.entries.length > 0, oplog.loading, () => oplog.load())}{/if}
-  <div class="list" bind:this={stepList}>
-    {#each oplog.entries as entry, i (entry.id)}
+  <OperationList items={oplog.entries} keyOf={item => item.id} bind:viewport={stepList}>
+    {#snippet children(entry, i)}
       {@const blocked = unread ?? cannotRestore(entry, i > 0)}
       <div class="row" class:top={i === 0}>
         <span class="tile" class:warn={warn.has(entry.kind)}>
@@ -334,12 +353,13 @@
           </button>
         {/if}
       </div>
-    {:else}
+    {/snippet}
+    {#snippet empty()}
       {#if !oplog.entriesError}
         <div class="empty">No recorded steps yet. Supported changes Oxbow makes show up here. Git Reflog shows commit and branch moves from other apps.</div>
       {/if}
-    {/each}
-  </div>
+    {/snippet}
+  </OperationList>
   <div class="foot">
     <span>Snapshots are kept for {prefs.get("oxbow.undo.keepDays")} days. Untracked files over 50 MB and files git ignores are not in them.</span>
     {#if oplog.entries.length && !unread}
@@ -495,13 +515,6 @@
     font-size: var(--text-small);
     line-height: 1.4;
     color: var(--text2);
-  }
-  .list {
-    max-height: 400px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
   }
   .row {
     display: flex;

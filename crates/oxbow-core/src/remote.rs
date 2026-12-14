@@ -908,6 +908,7 @@ impl Repo {
         self.run(&GitCommand::new(["merge-base", "--fork-point", tracking, "HEAD"]))
             .ok()
             .map(|out| out.stdout.trim().to_owned())
+            .filter(|id| !id.is_empty())
     }
 
     /// Finish a pull with one pinned target. A second network fetch could change the
@@ -928,8 +929,8 @@ impl Repo {
         let mut args = if ff { vec!["merge", "--ff-only"] } else { vec!["rebase"] };
         if planned.args.iter().any(|arg| arg == "--autostash") {
             args.push("--autostash");
-        } else if ff {
-            // Edits can appear during fetch. Don't let merge.autoStash override the pull setting.
+        } else {
+            // Edits can appear during fetch. Respect the reviewed autostash setting.
             self.check_pull_worktree(planned)?;
             args.push("--no-autostash");
         }

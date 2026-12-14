@@ -5,7 +5,7 @@
 #   scripts/check.sh ui         Svelte front end: npm test, svelte-check
 #   scripts/check.sh core       oxbow-core: cargo fmt, clippy, cargo test -p oxbow-core
 #   scripts/check.sh tauri      app/src-tauri: cargo fmt, clippy, cargo test -p oxbow-app
-#   scripts/check.sh release    distribution tests and workflow validation (actionlint)
+#   scripts/check.sh release    distribution and benchmark tests and workflow validation (actionlint)
 #   scripts/check.sh all        everything
 # Several groups can be given at once: scripts/check.sh ui core
 set -uo pipefail
@@ -36,7 +36,7 @@ if [ ${#groups[@]} -eq 0 ] || [ "${groups[0]}" = auto ]; then
     grep -qE '^app/(src/|tests/|package|tsconfig|svelte\.config|vite\.config|index\.html)' <<<"$files" && groups+=(ui)
     grep -qE '^(crates/|Cargo\.|rust-toolchain\.toml|rustfmt\.toml)' <<<"$files" && groups+=(core)
     grep -qE '^(app/src-tauri/|Cargo\.|rust-toolchain\.toml|scripts/tauri-mcp[./])' <<<"$files" && groups+=(tauri)
-    grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|scripts/(check\.sh|release\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
+    grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|app/e2e/commitPerf\.mjs|scripts/(check\.sh|commit-perf\.|release\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
     if [ ${#groups[@]} -eq 0 ]; then
       echo "check: nothing to check (no relevant files changed against the development base)"
       exit 0
@@ -95,6 +95,7 @@ ensure_node_modules() {
 }
 
 if [ $want_release = 1 ]; then
+  run commit-perf node_tests node --test scripts/commit-perf.test.mjs
   run distribution node_tests node --test scripts/release.test.mjs
   run updater-fixture cat node --check scripts/updater-test.mjs
   run actionlint cat actionlint -no-color

@@ -62,7 +62,8 @@ function pullForCopy(fetch: string, tracking: string, autostash: boolean): strin
   tip=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
   remote=$(git show-ref --verify --hash "$tracking") || exit 1
   test "$remote" = "$tip" || { echo 'The tracking branch changed. Fetch and try again.' >&2; exit 1; }
-  if git merge-base --is-ancestor HEAD "$tip"; then${check}
+  ${check}
+  if git merge-base --is-ancestor HEAD "$tip"; then
     git merge --ff-only ${autostash ? "--autostash" : "--no-autostash"} "$tip"
   else
     test "$?" = 1 || exit 1
@@ -71,7 +72,7 @@ function pullForCopy(fetch: string, tracking: string, autostash: boolean): strin
       git merge-base --is-ancestor "$fork" "$tip" || { test "$?" = 1 || exit 1; base=$fork; }
     fi
     refs=$(git for-each-ref --format='%(refname:strip=2)' --merged=HEAD --no-merged "$base" refs/heads/backup/ 'refs/heads/backup-*') || exit 1
-    set --${autostash ? " --autostash" : ""}
+    set -- ${autostash ? "--autostash" : "--no-autostash"}
     if printf '%s\\n' "$refs" | LC_ALL=C grep -Eq '^backup[/-].+-before-(reset|stack|delete|rebase)(-[+]?0*([2-9]|[1-9][0-9]+))?$'; then
       set -- "$@" --no-update-refs
     else

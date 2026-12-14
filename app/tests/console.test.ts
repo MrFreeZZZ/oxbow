@@ -4,6 +4,8 @@ import {
 } from "../src/lib/consoleView.ts";
 import { afterClear, consoleClearPlan, consoleClearTargets, consoleDays, consoleEntryFor, dayOf, duration, entryText, exitOf, outputOpen, picked, retainedFolds, revealFolds, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import ts from "typescript";
 import { test } from "node:test";
 
 const ran = (display: string, extra: Partial<ConsoleRan> = {}): ConsoleRan => ({ display, time: 0, millis: 5, code: 0, stopped: false, ...extra });
@@ -272,6 +274,11 @@ test("only identical adjacent successful background operations in the same journ
 test("a long Console log keeps only the viewport, overscan and pinned date in the DOM", () => {
   const list = Array.from({ length: 3100 }, (_, i) => shown(i + 1));
   const { rows, height } = logRows(list, layout, false, new Set(), new Set(), new Map(), false);
+  for (const [top, expected] of [[-24, 0], [height + 40, height - 1]]) {
+    const visible = visibleRows(rows, top, 400);
+    assert.equal(visible[0].kind, "day");
+    assert.equal(visible[0].top, expected);
+  }
   const last = visibleRows(rows, height - 600, 600);
   assert.equal(last[0].kind, "day");
   assert.equal(last[0].top, height - 600);
@@ -350,6 +357,7 @@ test("a match across Git words preserves each token, including spaces, at its ow
 test("dense output keeps all search results and bounds highlights even at the last occurrence", () => {
   const output = Array.from({ length: 350 }, () => ({ t: "+".repeat(70) }));
   const pattern = findPattern("+", false)!;
+  pattern.lastIndex = 33;
   const item = shown(1, { commands: [ran("git diff --stat", { output })] });
   const result = findEntries([item], pattern, () => "").results.get("a:1:1")!;
   assert.equal(result.count, 24500);
@@ -362,4 +370,25 @@ test("dense output keeps all search results and bounds highlights even at the la
     assert.equal(parts.map(p => p.text).join(""), output[0].t);
     assert.equal(parts.find(p => p.current)?.text, "+");
   }
+});
+
+test("Match Case selects the first result immediately while typing still waits", () => {
+  const source = fs.readFileSync(new URL("../src/lib/ConsoleWindow.svelte", import.meta.url), "utf8");
+  const change = source.slice(source.indexOf("  function changeFind("), source.indexOf("  function pick("));
+  const pending: (() => void)[] = [];
+  const selected: unknown[] = [];
+  const update = Function("setTimeout", "report", ts.transpile(`
+    let query = "git", find = { text: query, matchCase: false }, searchTimer;
+    function pause() {}
+    function selectMatch(at) { report([query, find.matchCase, at]); }
+    ${change}
+    return changeFind;
+  `, { target: ts.ScriptTarget.ES2022 }))((callback: () => void) => pending.push(callback), (result: unknown) => selected.push(result));
+  update({ text: "git", matchCase: true });
+  assert.deepEqual(selected, [["git", true, 0]]);
+  assert.equal(pending.length, 0);
+  update({ text: "git log", matchCase: true });
+  assert.equal(selected.length, 1);
+  pending.shift()!();
+  assert.deepEqual(selected[1], ["git log", true, 0]);
 });

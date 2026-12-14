@@ -14,6 +14,7 @@ import { LfsState, lfs } from "./lfs.svelte";
 import { Nav, nav } from "./nav.svelte";
 import { provideWorkingFileStatuses } from "./openFile.svelte";
 import { OplogState, oplog } from "./oplog.svelte";
+import { ReadLane } from "./reads";
 import { Search, search } from "./search.svelte";
 import { Start, start } from "./start.svelte";
 import { Tips, tips } from "./tips.svelte";
@@ -23,18 +24,20 @@ export function createRepoScope(id: RepoSessionId | null, isActive: () => boolea
   const fileSteppers = new SvelteSet<Element>();
   const kept = new KeptScreens();
   const clone = { line: null as ((line: OutputLine) => void) | null };
+  const bound = id === null ? api : apiForSession(id);
+  const blameRead = new ReadLane(() => bound.stopReads(["history-blame"]));
   if (id === null) {
     let activity: Activity | undefined;
     return {
-      api, get activity() { return activity ??= new Activity(); },
+      api, blameRead, get activity() { return activity ??= new Activity(); },
       confirm, draftSaves, github, lens, lfs, nav, oplog, search, start, tips, isActive, clone, id, filesChanged, fileSteppers, kept,
     };
   }
-  const bound = apiForSession(id);
   const log = new OplogState(bound);
   const confirmation = new ConfirmState(bound, log, false);
   return {
     api: bound,
+    blameRead,
     activity: new Activity(bound, false),
     confirm: confirmation,
     draftSaves: new DraftSaves(bound),

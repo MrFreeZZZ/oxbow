@@ -210,8 +210,8 @@ impl Repo {
             }
             return Ok(output);
         }
-        if let Action::Restore { id, .. } = action {
-            self.prepare_restore(id)?;
+        if let Action::Restore { id, after } = action {
+            self.prepare_restore(id, *after)?;
         }
         // Copy and Push writes down what it copies first: a copy resolved by hand after a
         // conflict has other changes, and must not be copied again.
