@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { GEAR } from "./settingsRows";
+  import LucideIcon from "./LucideIcon.svelte";
 
   let { label, on, open, changed = false }: { label: string; changed?: boolean; on: boolean; open: (button: HTMLButtonElement) => void } = $props();
 </script>
@@ -15,7 +15,7 @@
   aria-expanded={on}
   onclick={(event) => open(event.currentTarget)}
 >
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={GEAR} /></svg>
+  <LucideIcon name="settings" size={14} />
 </button>
 
 <style>
@@ -30,17 +30,11 @@
     opacity: 0;
   }
 
-  .setting-gear .icon {
-    width: 14px;
-    height: 14px;
-    stroke-width: 1.3;
-  }
-
   .setting-gear.changed {
     opacity: 1;
   }
 
-  .setting-gear.changed:not(.on, :focus-visible, :hover) .icon {
+  .setting-gear.changed:not(.on, :focus-visible, :hover) :global(svg) {
     display: none;
   }
 

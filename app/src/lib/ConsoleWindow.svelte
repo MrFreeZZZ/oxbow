@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
   // The Console window (⇧⌘U, as VS Code's Output): every process Oxbow ran, oldest at the top and the newest at the
   // bottom as in a terminal, with its output, exit code and how long it took. The commands Oxbow
   // runs for an action (checks, the secrets check, the snapshot for Undo) fold under it; reads of
@@ -38,14 +37,12 @@
   import { mac } from "./keys";
   import { pressed } from "./shortcuts";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
-  import type { LucideName } from "./LucideIcon.svelte";
+  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
 
   /** What the core sends of each entry as it is filled and once it is done. */
   type Followed = { repo: string | null; log: string | null; entry: ConsoleEntry };
   /** This Repository follows the window used last; a picked one stays. */
   type Source = { kind: "current" } | { kind: "repo"; path: string | null; log?: string } | { kind: "all" };
-
-  const INFO = "M8 1.8a6.2 6.2 0 1 0 0 12.4a6.2 6.2 0 1 0 0-12.4M8 7.2v4M8 4.8v.1";
 
   let repos = $state.raw<ConsoleRepos | null>(null);
   let source = $state<Source>({ kind: "current" });
@@ -540,10 +537,6 @@
   <FindField bind:this={search} model={findModel} label="Find in console" />
 {/snippet}
 
-{#snippet warning()}
-  <svg class="icon warn" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8zM8 6.4v3M8 11.2v.1" /></svg>
-{/snippet}
-
 <div class="console" class:mac class:narrow>
   <div class="workspace" inert={!!clearing}>
     <header data-tauri-drag-region>
@@ -551,9 +544,9 @@
       <button class="toolbar-control toolbar-picker source" aria-haspopup="menu" aria-expanded={popup?.label === "Repository"}
         title={source.kind === "current" ? "This Repository · " + sourceName : sourceName}
         onclick={event => menu(event, "Repository", pickerEntries(), false)}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.folder} /></svg>
+        <LucideIcon name="folder" size={16} />
         <span>{sourceName}</span>
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+        <LucideIcon name="chevron-down" size={16} />
       </button>
       <span class="spacer" data-tauri-drag-region></span>
       {#if !narrow}{@render field()}{/if}
@@ -561,7 +554,7 @@
         title="More" aria-label="More" onclick={event => menu(event, "More", [
           { kind: "item", label: "Clear History…", icon: menuIcons.drop, off: clearInProgress || (!allCount && !entries.length), run: askClear },
         ])}>
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3" /><path d="M5 8h.01M8 8h.01M11 8h.01" /></svg>
+        <LucideIcon name="circle-ellipsis" size={16} />
       </button>
     </header>
     <div class="tools">
@@ -569,7 +562,7 @@
         <button class="toolbar-control toolbar-picker" aria-haspopup="menu" title="Show" onclick={event => menu(event, "Show",
           filters.map(([value, label]) => ({ kind: "item", label, checked: value === filter, run: () => chooseFilter(value) })), false)}>
           {filters.find(([value]) => value === filter)?.[1]}
-          <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+          <LucideIcon name="chevron-down" size={16} />
         </button>
       {:else}
         <div class="segmented" role="radiogroup" aria-label="Show">
@@ -579,15 +572,13 @@
         </div>
       {/if}
       <button class="toolbar-control failed" aria-pressed={failureOnly} onclick={() => chooseFilter(filter, !failureOnly)}>
-        {@render warning()} Failed {failures.length}
+        <LucideIcon name="triangle-alert" size={16} color="var(--orange)" /> Failed {failures.length}
       </button>
       <span class="spacer"></span>
       {#if narrow}{@render field()}{/if}
       <button class="toolbar-control toolbar-picker" title="View Options" aria-label="View Options" aria-haspopup="menu"
         aria-expanded={popup?.label === "View Options"} onclick={event => menu(event, "View Options", viewOptions())}>
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" />
-        </svg>
+        <LucideIcon name="sliders-horizontal" size={16} />
       </button>
     </div>
 
@@ -630,7 +621,7 @@
       <span class="spacer"></span>
       {#if !following}
         <button class="link" onclick={latest}>
-          <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.down} /></svg>
+          <LucideIcon name="arrow-down" size={16} />
           {unseen ? unseen.toLocaleString("en-US") + (unseen === 1 ? " new entry" : " new entries") : "Jump to Latest"}
         </button>
       {/if}
@@ -660,7 +651,7 @@
         </button>
       </div>
       <div class="info">
-        <svg class="icon" viewBox="0 0 16 16"><path d={INFO} /></svg>
+        <LucideIcon name="info" size={14} />
         {#if clearing.problem}
           <span role="alert">{clearing.problem} Close this dialog and reopen Clear History to try again.</span>
         {:else}
@@ -686,12 +677,10 @@
   strong { font-size: 15px; font-weight: 600; padding-right: 14px; border-right: 1px solid var(--sep); }
   .source { min-width: 0; flex-shrink: 1; margin-left: 5px; }
   .source span { max-width: 30ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .source .icon { flex-shrink: 0; }
   .spacer { flex: 1; height: 100%; }
   .tools { height: 45px; gap: 12px; }
   .segmented button { padding: 0 14px; height: 24px; }
   .failed { gap: 7px; color: var(--text); }
-  .warn { color: var(--orange); }
   .toolbar-control:is([aria-pressed=true],[aria-expanded=true]) { background-color: var(--side-sel); color: var(--text); }
   .notice { padding: 6px 16px; background: var(--hover-wash); border-bottom: 1px solid var(--sep); }
   .notice button, .link { color: var(--accent-text); }
@@ -816,11 +805,7 @@
     font-size: var(--text-small);
     line-height: 1.4;
   }
-  .info .icon {
-    width: 14px;
-    height: 14px;
-    margin-top: 1px;
-  }
+  .info :global(svg) { margin-top: 1px; }
   .buttons {
     display: flex;
     justify-content: flex-end;

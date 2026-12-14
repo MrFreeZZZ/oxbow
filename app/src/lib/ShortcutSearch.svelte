@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   // The search bar of Settings › Keyboard Shortcuts: words or keys pressed with Record Keys on,
   // only the changed commands, and Reset All.
 
   import { useRepoScope } from "./repoScope";
   import { keys } from "./keys";
-  import { KEYBOARD, keySearch, searchKey } from "./settingsKeys.svelte";
+  import { keySearch, searchKey } from "./settingsKeys.svelte";
   import { anyChanged, resetAllRequest } from "./shortcutEdit.svelte";
 
   /** No command matches the search. */
@@ -19,13 +19,13 @@
 
 <div class="key-tools">
   <label class="key-search search-control" class:recording={keySearch.record}>
-    <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+    <LucideIcon name="search" size={13} />
     {#if keySearch.record}
       <input bind:this={keyField} aria-label="Press keys to find their command" placeholder="Press keys to find their command" value={keySearch.stroke ? keys(keySearch.stroke) : ""} onkeydown={searchKey} readonly />
     {:else}
       <input bind:this={keyField} type="search" aria-label="Search commands" placeholder="Search commands or keys" bind:value={keySearch.query} spellcheck="false" />
     {/if}
-    {#if keySearch.query || keySearch.stroke}<button type="button" class="clear" onclick={() => { keySearch.query = ""; keySearch.stroke = null; }} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+    {#if keySearch.query || keySearch.stroke}<button type="button" class="clear" onclick={() => { keySearch.query = ""; keySearch.stroke = null; }} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
   </label>
   <button
     class="button pill"
@@ -39,12 +39,12 @@
       requestAnimationFrame(() => keyField?.focus());
     }}
   >
-    <svg class="icon small" viewBox="0 0 16 16"><path d={KEYBOARD} /></svg>Record Keys
+    <LucideIcon name="keyboard" size={14} color="var(--icon)" />Record Keys
   </button>
   <button class="button pill" class:on={keySearch.changedOnly} aria-pressed={keySearch.changedOnly} onclick={() => (keySearch.changedOnly = !keySearch.changedOnly)} title="Only the commands you gave your own keys">Changed</button>
   <span class="spacer"></span>
   <button class="button pill" disabled={!anyChanged()} onclick={() => void confirm.run(resetAllRequest())} title={anyChanged() ? "Every command back to the keys it came with, as in VS Code" : "Every command has the keys it came with"}>
-    <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reset} /></svg>Reset All
+    <LucideIcon name="rotate-ccw" size={14} color="var(--icon)" />Reset All
   </button>
 </div>
 {#if empty}<p class="empty">{keySearch.changedOnly && !keySearch.query && !keySearch.stroke ? "Every command has the keys it came with, as in VS Code." : `No commands ${keySearch.stroke ? `with ${keys(keySearch.stroke)}` : `match “${keySearch.query.trim()}”`}.`}</p>{/if}
@@ -83,15 +83,6 @@
   .pill {
     gap: 7px;
     padding: 0 14px 0 11px;
-  }
-
-  .pill .icon {
-    color: var(--icon);
-  }
-
-  .icon.small {
-    width: 14px;
-    height: 14px;
   }
 
   .spacer {

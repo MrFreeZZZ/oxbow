@@ -20,13 +20,6 @@
   box-shadow: var(--search-focus-shadow, var(--focus-ring));
 }
 
-.search-control > svg.icon {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-  color: var(--text2);
-}
-
 .search-control > input {
   flex: 1;
   min-width: 0;

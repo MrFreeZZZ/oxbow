@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Clone Repository: a URL checked as it is typed, the folder it goes to, submodules and shallow
   // switches, the exact command, then git's three phases as it runs.
 
@@ -300,7 +301,7 @@
     <div class="group">
       <span class="label">Repository URL</span>
       <div class="field">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M6.5 9.5a3 3 0 0 0 4.2 0l2.3-2.3a3 3 0 0 0-4.2-4.2L7.6 4.2M9.5 6.5a3 3 0 0 0-4.2 0L3 8.8A3 3 0 0 0 7.2 13l1.2-1.2" /></svg>
+        <LucideIcon name="link" size={16} />
         <input
           class="mono"
           bind:this={urlInput}
@@ -318,7 +319,7 @@
       {:else if probe.state === "ok" && probe.result}
         {@const r = probe.result}
         <div class="probe ok">
-          <svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>
+          <LucideIcon name="check" size={12} />
           {#if r.transport === "local"}<span>Found on this computer</span>{:else}<span>Reachable over {r.transport}</span>{/if}
           {#if r.defaultBranch}
             <span>· default branch</span>
@@ -334,7 +335,7 @@
         </div>
       {:else if probe.state === "error"}
         <div class="probe bad" title={probe.error}>
-          <svg viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.5v.1" /></svg>
+          <LucideIcon name="triangle-alert" size={12} />
           <span class="clip">Can't reach it: {probe.error}</span>
         </div>
       {/if}
@@ -346,7 +347,7 @@
         <div class="matches">
           {#each matches as match (match.path)}
             <div class="match">
-              <svg class="icon folder" viewBox="0 0 16 16"><path d="M1.5 4.5a1 1 0 0 1 1-1H6l1.5 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" /></svg>
+              <LucideIcon name="folder" size={16} color="var(--accent)" />
               <span class="match-place">
                 <strong>{match.name}</strong>
                 <span class="match-path mono" title={match.path}>{tilde(match.path, home)}</span>
@@ -364,7 +365,7 @@
       <span class="label">Clone to</span>
       <div class="row">
         <div class="field path">
-          <svg class="icon folder" viewBox="0 0 16 16"><path d="M1.5 4.5a1 1 0 0 1 1-1H6l1.5 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" /></svg>
+          <LucideIcon name="folder" size={16} color="var(--accent)" />
           <span class="parent" title={parent}>{tilde(parent, home)}{parent.endsWith("/") || parent.endsWith("\\") ? "" : "/"}</span>
           <input
             class="name"
@@ -383,7 +384,7 @@
       </div>
       {#if taken}
         <div class="probe warn">
-          <svg viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.5v.1" /></svg>
+          <LucideIcon name="triangle-alert" size={12} />
           <span>{folder === "file" ? "A file has that name here." : `A folder named ${name.trim()} is already here and isn't empty.`} Pick another name.</span>
         </div>
       {/if}
@@ -396,7 +397,7 @@
           {@const done = p.pct >= 100 || active > i}
           <div class="phase" class:current={i === active} class:done>
             <span class="mark">
-              {#if done}<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>{/if}
+              {#if done}<LucideIcon name="check" size={9} />{/if}
             </span>
             <span class="phase-label">{p.label}</span>
             {#if i === active}<span class="meta mono">{p.meta}</span>{/if}
@@ -564,10 +565,6 @@
     font-family: var(--mono);
     font-size: var(--text-small);
   }
-  .folder {
-    color: var(--accent);
-    flex-shrink: 0;
-  }
   .path {
     gap: 6px;
   }
@@ -590,16 +587,6 @@
     font-size: var(--text-caption);
     color: var(--text2);
     min-width: 0;
-  }
-  .probe svg {
-    width: 12px;
-    height: 12px;
-    flex-shrink: 0;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .probe.ok {
     color: var(--green);
@@ -712,15 +699,6 @@
     background: var(--lane-0);
     border-color: var(--lane-0);
     color: #fff;
-  }
-  .mark svg {
-    width: 9px;
-    height: 9px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .phase-label {
     flex-grow: 1;

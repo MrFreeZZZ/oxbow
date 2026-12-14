@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { api } from "./api";
   import { onMount, tick, untrack } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -68,7 +69,7 @@
       <div class="title" data-tauri-drag-region>{title}<small>{name}</small></div>
       <span class="spacer" data-tauri-drag-region></span>
       <button class="button small" disabled={!commands.length} onclick={copyOutput}>
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 5.5h7v8H6zM10 5.5v-3H3v8h3" /></svg>{copied ? "Copied" : "Copy Output"}
+        <LucideIcon name="copy" size={14} />{copied ? "Copied" : "Copy Output"}
       </button>
     </header>
     <div class="context"><span>{path}</span><span class="ref">{branch || "Detached HEAD"} · {commit ? commit.slice(0, 7) : "No commit"}</span></div>
@@ -83,7 +84,7 @@
               {#if running}<span class="spinner" aria-label="Running"></span>
               {:else if entry.stopped}<span class="badge">stopped</span>
               {:else if entry.failed}<span class="badge exit">{exitOf(entry) === null ? "failed" : `exit ${exitOf(entry)}`}</span>
-              {:else}<svg class="icon ok" viewBox="0 0 16 16" aria-label="Done"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" /></svg>{/if}
+              {:else}<LucideIcon name="check" size={13} color="var(--term-dim)" label="Done" />{/if}
             </div>
             {#each commands as ran}
               <div class="cmd mono selectable"><span class="prompt">%</span> <CommandWords text={ran.display} /></div>
@@ -107,7 +108,6 @@
   .title { font-size: var(--text-body); font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
   .title small { font-size: var(--text-small); font-weight: 400; color: var(--text2); margin-left: 6px; }
   .spacer { flex: 1; }
-  header .icon { width: 14px; height: 14px; }
   .context { flex-shrink: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 8px 18px; border-bottom: .5px solid var(--sep); font-size: var(--text-caption); color: var(--text2); overflow-wrap: anywhere; }
   .ref, .mono { font-family: var(--term-font); }
   .log { flex: 1; min-height: 0; overflow: auto; background: var(--term); padding-bottom: 12px; }
@@ -117,7 +117,6 @@
   .head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: var(--text-small); color: var(--text2); }
   .entry-title { color: var(--text); font-weight: 600; }
   .ms { font-size: var(--text-caption); color: var(--term-dim); }
-  .ok { width: 13px; height: 13px; color: var(--term-dim); }
   .badge { padding: 1px 7px; border-radius: var(--radius-pill); font-size: var(--text-caption); font-weight: 500; background: var(--field); color: var(--text2); }
   .badge.exit { background: var(--orange-soft); color: var(--orange); }
   .spinner { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--term-border); border-top-color: var(--accent); animation: spin .8s linear infinite; }

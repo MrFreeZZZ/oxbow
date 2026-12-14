@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   // A command's keys in Settings › Keyboard Shortcuts: a capsule per key, which a click turns into
   // the recorder for a new one; + adds a key, the arrow puts the command's own keys back.
 
@@ -58,12 +58,12 @@
   <span class="tools">
     {#if combos.length}
       <button class="tool add" onclick={() => shortcutEdit.start(id)} aria-label="Add another key for {commandOf(id).title}" title="Add Another Key">
-        <svg class="icon small" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9" /></svg>
+        <LucideIcon name="plus" size={16} />
       </button>
     {/if}
     {#if changedKeys(id)}
       <button class="tool" onclick={() => shortcutEdit.reset(id)} aria-label="Reset to the default keys" title="Reset to Default">
-        <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reset} /></svg>
+        <LucideIcon name="rotate-ccw" size={16} />
       </button>
     {/if}
   </span>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   import { tick } from "svelte";
   import CommandWords from "./CommandWords.svelte";
   import ConsoleOutput from "./ConsoleOutput.svelte";
@@ -51,7 +51,7 @@
 {/snippet}
 
 {#snippet chevron(open: boolean)}
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} /></svg>
+  <LucideIcon name={open ? "chevron-down" : "chevron-right"} size={16} />
 {/snippet}
 
 {#snippet command(ran: ConsoleRan, i: number, index: number, helper: boolean)}
@@ -77,7 +77,7 @@
         <CommandWords text={ran.display} decorate={ranges ? decorate : undefined} />
       </div>
       <button class="toolbar-control" title="Copy Command" aria-label="Copy Command" onclick={() => copy(ran.display)}>
-        <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.copy} /></svg>
+        <LucideIcon name="copy" size={16} />
       </button>
     </div>
     {#if count || ran.running}
@@ -103,11 +103,11 @@
     <h2 class="selectable">{@render text(entry.title, "title")}</h2>
     {#if entryState}<span class="badge" class:warning={entry.failed} class:running={entry.running}>{@render text(entryState, "status")}</span>{/if}
     <button class="toolbar-control toolbar-picker copy" aria-haspopup="menu" onmousedown={event => event.preventDefault()} onclick={openCopy}>
-      <svg class="icon" viewBox="0 0 16 16"><path d={menuPaths.copy} /></svg> Copy {@render chevron(true)}
+      <LucideIcon name="copy" size={16} /> Copy {@render chevron(true)}
     </button>
     <button class="toolbar-control toolbar-picker" aria-label={expanded ? "Restore Split View" : "Expand Details"}
       title={expanded ? "Restore Split View" : "Expand Details"} onclick={() => expanded = !expanded}>
-      <svg class="icon" viewBox="0 0 16 16"><path d={expanded ? menuPaths.split : menuPaths.open} /></svg>
+      <LucideIcon name={expanded ? "minimize-2" : "maximize-2"} size={16} />
     </button>
   </div>
   <div class="meta selectable" class:gix={entry.gitoxide} class:matched={hit?.field === "repo"}>

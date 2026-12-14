@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { prefs } from "./prefs.svelte";
   import { background, retryBackground } from "./background.svelte";
@@ -53,13 +54,13 @@
     <button class="card" role="radio" aria-checked={on} tabindex={on || (source === "custom" && choice.id === "none") ? 0 : -1} onclick={() => prefs.set("oxbow.background.source", choice.id)}>
       <span class="swatch" class:on>
         {#if choice.image}<img src={choice.image} alt="" />
-        {:else}<svg class="icon" viewBox="0 0 16 16"><path d="M3 3l10 10M6.5 2.5H13v8M3 5v8h8M5 10l2-2 4 4" /></svg>{/if}
+        {:else}<LucideIcon name="image-off" size={24} />{/if}
       </span>
       <span class="name" class:strong={on}>{choice.name}</span>
     </button>
   {/each}
   <button class="card" aria-pressed={source === "custom"} aria-label={source === "custom" ? `Choose background image, current file: ${file || "None"}` : "Choose background image"} title={file || "Choose Image…"} disabled={choosing} onclick={chooseImage}>
-    <span class="swatch" class:on={source === "custom"}><svg class="icon" viewBox="0 0 16 16"><path d="M2.5 2.5h11v11h-11zM3 11l3.5-3.5 2.5 2 2-1.5 2 3M6 5.5h.01" /></svg></span>
+    <span class="swatch" class:on={source === "custom"}><LucideIcon name="image-plus" size={24} /></span>
     <span class="name" class:strong={source === "custom"}>{choosing ? "Choosing…" : source === "custom" ? filename : "Choose Image…"}</span>
   </button>
 </div>
@@ -74,7 +75,6 @@
   .swatch { display: flex; align-items: center; justify-content: center; width: 100%; height: 76px; border-radius: var(--radius-l); border: 0.5px solid var(--panel-border); overflow: hidden; background: var(--field); color: var(--text2); }
   .swatch.on { box-shadow: 0 0 0 2px var(--accent); }
   .swatch img { width: 100%; height: 100%; object-fit: cover; }
-  .swatch .icon { width: 24px; height: 24px; }
   .name { padding: 0 2px; font-size: var(--text-small); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .strong { font-weight: 600; }
   .problem { font-size: var(--text-small); color: var(--text2); }

@@ -21,7 +21,9 @@
     | "list-x" | "activity" | "clock" | "rotate-cw" | "circle-stop"
     | "arrow-left-right" | "corner-up-right" | "file-text" | "circle-dashed" | "circle-alert"
     | "circle-x" | "minimize-2" | "maximize-2" | "sliders-horizontal" | "calendar"
-    | "arrow-up-right" | "arrow-up-from-line" | "move-right";
+    | "arrow-up-right" | "arrow-up-from-line" | "move-right"
+    | "keyboard" | "folder-plus" | "folder-search" | "link" | "image-off" | "image-plus"
+    | "file-json" | "list" | "circle-ellipsis";
 </script>
 
 <script lang="ts">
@@ -59,7 +61,7 @@
     <path d="M12 3v14" />
     <path d="M5 10h14" />
     <path d="M5 21h14" />
-  {:else if name === "keys"}
+  {:else if name === "keys" || name === "keyboard"}
     <path d="M10 8h.01" />
     <path d="M12 12h.01" />
     <path d="M14 8h.01" />
@@ -553,6 +555,47 @@
     <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
     <path d="M12 8v4" />
     <path d="M12 16h.01" />
+  {:else if name === "folder-plus"}
+    <path d="M12 10v6" />
+    <path d="M9 13h6" />
+    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+  {:else if name === "folder-search"}
+    <path d="M10.7 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v4.1" />
+    <path d="m21 21-1.9-1.9" />
+    <circle cx="17" cy="17" r="3" />
+  {:else if name === "link"}
+    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+  {:else if name === "image-off"}
+    <line x1="2" x2="22" y1="2" y2="22" />
+    <path d="M10.41 10.41a2 2 0 1 1-2.83-2.83" />
+    <line x1="13.5" x2="6" y1="13.5" y2="21" />
+    <line x1="18" x2="21" y1="12" y2="15" />
+    <path d="M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59" />
+    <path d="M21 15V5a2 2 0 0 0-2-2H9" />
+  {:else if name === "image-plus"}
+    <path d="M16 5h6" />
+    <path d="M19 2v6" />
+    <path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5" />
+    <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+    <circle cx="9" cy="9" r="2" />
+  {:else if name === "file-json"}
+    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+    <path d="M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1" />
+    <path d="M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1" />
+  {:else if name === "list"}
+    <path d="M3 12h.01" />
+    <path d="M3 18h.01" />
+    <path d="M3 6h.01" />
+    <path d="M8 12h13" />
+    <path d="M8 18h13" />
+    <path d="M8 6h13" />
+  {:else if name === "circle-ellipsis"}
+    <circle cx="12" cy="12" r="10" />
+    <path d="M17 12h.01" />
+    <path d="M12 12h.01" />
+    <path d="M7 12h.01" />
   {/if}
 </svg>
 

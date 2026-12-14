@@ -8,7 +8,6 @@ import type { Group, Row, Section } from "./settingsRows";
 import { fits, nameOf, shortcutEdit } from "./shortcutEdit.svelte";
 import { bindingsOf, changedKeys, commandIds, commandOf, defaultsOf, startsWith, strokeOf, type ShortcutId } from "./shortcuts";
 
-export const KEYBOARD = "M1.8 4.5h12.4v7H1.8zM4 6.6h.1M6 6.6h.1M8 6.6h.1M10 6.6h.1M12 6.6h.1M4.5 9.3h7";
 const KEY_GROUPS: { title: string; categories: string[]; foot?: string }[] = [
   { title: "File", categories: ["Preferences", "File"] },
   { title: "Go", categories: ["Go"] },

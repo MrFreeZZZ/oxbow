@@ -6,9 +6,6 @@ import type { GroupResetKeys, PrefKey } from "./prefs.svelte";
 import type { ShortcutId } from "./shortcuts";
 import type { ConfigScope } from "./types";
 
-export const GEAR =
-  "M12.78 6.52L14.44 6.56L14.44 9.44L12.78 9.48L12.42 10.33L13.57 11.54L11.54 13.57L10.33 12.42L9.48 12.78L9.44 14.44L6.56 14.44L6.52 12.78L5.67 12.42L4.46 13.57L2.43 11.54L3.58 10.33L3.22 9.48L1.56 9.44L1.56 6.56L3.22 6.52L3.58 5.67L2.43 4.46L4.46 2.43L5.67 3.58L6.52 3.22L6.56 1.56L9.44 1.56L9.48 3.22L10.33 3.58L11.54 2.43L13.57 4.46L12.42 5.67zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4";
-
 export type Value = string | number | boolean;
 export type Option = { value: Value; label: string };
 export type Text = string | (() => string);

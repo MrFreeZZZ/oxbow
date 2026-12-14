@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { menuPaths } from "./icons";
   // The Settings window (⌘,): sections on the left, grouped rows of controls on the right, in
   // the layout of the Settings design. Oxbow's own settings save at once to settings.json and
   // reach the main window through prefs; Git's own (identity, pull, default branch…) are written
@@ -420,10 +419,10 @@
     <div class="lights" data-tauri-drag-region></div>
     <div class="filters">
       <label class="search search-control">
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+        <LucideIcon name="search" size={13} />
         <!-- svelte-ignore a11y_autofocus -->
         <input type="search" aria-label="Search settings" disabled={json} placeholder="Search settings" value={model.query} oninput={(event) => search(event.currentTarget.value)} spellcheck="false" autofocus={!initial?.group} />
-        {#if model.query && !json}<button type="button" class="clear" onclick={() => search("")} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+        {#if model.query && !json}<button type="button" class="clear" onclick={() => search("")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
       </label>
       <button class="button small changed" aria-label="Changed settings" disabled={json} class:on={model.changedOnly} aria-pressed={model.changedOnly}
         title="Show settings saved in settings.json" onclick={() => search(model.query, !model.changedOnly)}>Changed</button>
@@ -465,10 +464,10 @@
     <header data-tauri-drag-region>
       <div class="nav-buttons">
         <button class="toolbar-control" aria-label="Back" disabled={(at === 0 && !fileOpen) || searching || json} onclick={back}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+          <LucideIcon name="chevron-left" size={14} />
         </button>
         <button class="toolbar-control" aria-label="Forward" disabled={at === visited.length - 1 || searching || json} onclick={() => travel(at + 1)}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+          <LucideIcon name="chevron-right" size={14} />
         </button>
       </div>
       {#if fileOpen}
@@ -477,14 +476,14 @@
         </h1>
         {#if openFile?.exists}
           <button class="folder" onclick={() => api.revealFile(openFile.path).catch((err) => confirm.fail(err))} title={revealLabel} aria-label={revealLabel}>
-            <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reveal} /></svg>
+            <LucideIcon name="folder-open" size={14} />
           </button>
         {/if}
       {:else if json}
         <div class="json-title">
-          <h1 data-tauri-drag-region><span aria-hidden="true">{`{}`}</span> settings.json</h1>
+          <h1 data-tauri-drag-region><LucideIcon name="file-json" size={16} color="var(--icon)" /> settings.json</h1>
           <button class="folder" onclick={reveal} title="Open Containing Folder" aria-label="Open Containing Folder">
-            <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reveal} /></svg>
+            <LucideIcon name="folder-open" size={14} />
           </button>
           <span class="json-folder selectable" title={jsonFolder}>{jsonFolder}</span>
         </div>
@@ -494,19 +493,15 @@
       <span class="spacer" data-tauri-drag-region></span>
       {#if !fileOpen}
         <button class="button pill" onclick={restoreDefaults} disabled={!customized} title={customized ? "Put every Oxbow setting back to its default. Git’s own settings stay as they are" : "Every Oxbow setting is at its default"}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d={menuPaths.reset} /></svg>Restore defaults
+          <LucideIcon name="rotate-ccw" size={14} color="var(--icon)" />Restore defaults
         </button>
         {#if json}
           <button class="button pill" onclick={() => (json = false)} title="Back to the Settings window">
-            <svg class="icon small" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" /></svg>Open Settings UI
+            <LucideIcon name="list" size={14} color="var(--icon)" />Open Settings UI
           </button>
         {:else}
           <button class="button pill" onclick={openJson} disabled={openingJson} title="The same settings as a JSON file">
-            <svg class="icon small" viewBox="0 0 16 16"
-              ><path
-                d="M5.5 2.5c-1.6 0-2 .7-2 2v1.6c0 .9-.5 1.5-1.5 1.9 1 .4 1.5 1 1.5 1.9v1.6c0 1.3.4 2 2 2M10.5 2.5c1.6 0 2 .7 2 2v1.6c0 .9.5 1.5 1.5 1.9-1 .4-1.5 1-1.5 1.9v1.6c0 1.3-.4 2-2 2"
-              /></svg
-            >Edit in settings.json
+            <LucideIcon name="file-json" size={14} color="var(--icon)" />Edit in settings.json
           </button>
         {/if}
       {/if}
@@ -527,7 +522,7 @@
             <span class="grow">Couldn’t save {failedLabel ? `“${failedLabel}”` : prefs.failure.key}, so it is back to how it was. {prefs.failure.error}</span>
             <button class="button small" onclick={() => prefs.retry()}>Try Again</button>
             <button class="close" onclick={() => (prefs.failure = null)} aria-label="Close" title="Close">
-              <svg class="icon small" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+              <LucideIcon name="x" size={14} />
             </button>
           </p>
         {:else if prefs.unreadable}
@@ -613,7 +608,7 @@
       {#if searching}
         <h2><button class="jump" title="Show in section" onclick={() => go(group.section.id, group.key)}>
           <span>{#each highlightTerms(group.title, terms) as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}</span>
-          <svg class="icon small" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+          <LucideIcon name="chevron-right" size={14} color="var(--icon)" />
         </button></h2>
       {:else}
         {#if group.id === REPOSITORY_TAB_TAGS_GROUP && tagsExpanded}
@@ -666,11 +661,6 @@
     height: 100%;
     display: flex;
     background: var(--win);
-  }
-
-  .icon.small {
-    width: 14px;
-    height: 14px;
   }
 
   /* The main window's sidebar: the full height of the window, a line on its right. */
@@ -815,10 +805,6 @@
     padding: 0 14px 0 11px;
   }
 
-  .pill .icon {
-    color: var(--icon);
-  }
-
   h1 {
     margin: 0;
     font-size: var(--text-heading);
@@ -848,10 +834,7 @@
     white-space: nowrap;
   }
 
-  .json-title h1 span {
-    font-family: var(--mono);
-    color: var(--icon);
-  }
+  .json-title h1 :global(svg) { vertical-align: -2px; }
 
   .json-folder {
     min-width: 0;
@@ -905,7 +888,6 @@
   .jump { display: flex; align-items: center; gap: var(--space-1); text-align: left; }
   mark { color: inherit; background: var(--found-bg); }
   .jump:hover { color: var(--accent-text); }
-  .jump .icon { color: var(--icon); }
   h2[id^="keys-"] { scroll-margin-top: 48px; }
 
   .group-heading > :global(.setting-gear) {

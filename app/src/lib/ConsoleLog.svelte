@@ -1,8 +1,8 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { tick, untrack } from "svelte";
   import { clock, duration, consoleEntryKey as keyOf } from "./console";
   import { anchoredTop, scrollAnchor, rowEntry, logRows, visibleRows, hitAt, status, type Layout, type Shown, type Result } from "./consoleView";
-  import { menuPaths } from "./icons";
   import ConsoleMatch from "./ConsoleMatch.svelte";
 
   let { entries, layout, narrow, all, nameOf, selected, current, following, pause, pick, context,
@@ -143,7 +143,7 @@
         {#if row.kind === "day"}
           <button class="day" aria-expanded={!!pattern || !folded.has(row.key)} disabled={!!pattern} onclick={() => toggle(row.key, true)}>
             {row.label}
-            <svg class="icon" viewBox="0 0 16 16"><path d={!pattern && folded.has(row.key) ? "M6 4l4 4-4 4" : "M4 6l4 4 4-4"} /></svg>
+            <LucideIcon name={!pattern && folded.has(row.key) ? "chevron-right" : "chevron-down"} size={16} />
             <span>{row.count.toLocaleString("en-US")} {row.count === 1 ? "entry" : "entries"}</span>
           </button>
         {:else}
@@ -161,9 +161,10 @@
               {#if compact && layout.timestamps}<span class="time">{clock(entry.time)}</span>{/if}
               {#if entry.running}<span class="spinner" aria-label="Running"></span>
               {:else}
-                <svg class="icon" class:warning={entry.failed} viewBox="0 0 16 16" aria-label={state || "Done"}>
-                  <path d={entry.stopped ? menuPaths.bad : entry.failed ? "M8 2.2 14.2 13H1.8zM8 6.4v3M8 11.2v.1" : menuPaths.good} />
-                </svg>
+                <LucideIcon
+                  name={entry.stopped ? "x" : entry.failed ? "triangle-alert" : "check"}
+                  size={16} color={entry.failed ? "var(--orange)" : "var(--text2)"} label={state || "Done"}
+                />
               {/if}
               <span class="title">{entry.title}</span>
               {#if state && !entry.running}<span class="badge" class:warning={entry.failed}>{state}</span>{/if}
@@ -180,7 +181,7 @@
           </button>
           {#if group && row.repeats > 1}
             <button class="repeat" aria-label="Group of {row.repeats} repeated operations" aria-expanded={expanded.has(group)} onclick={() => toggle(group, false)}>
-              <svg class="icon" viewBox="0 0 16 16"><path d={expanded.has(group) ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} /></svg>
+              <LucideIcon name={expanded.has(group) ? "chevron-down" : "chevron-right"} size={16} />
             </button>
           {/if}
         {/if}
@@ -199,8 +200,8 @@
   .day, .summary { display: flex; align-items: center; gap: 8px; }
   .day { font-weight: 600; font-size: var(--text-body); }
   .day span, .elapsed { margin-left: auto; font-size: var(--text-small); color: var(--text2); font-weight: 400; }
-  .day svg { opacity: 0; }
-  .day:not(:disabled):hover svg, .day:focus-visible svg, .day[aria-expanded="false"] svg { opacity: 1; }
+  .day :global(svg) { opacity: 0; }
+  .day:not(:disabled):hover :global(svg), .day:focus-visible :global(svg), .day[aria-expanded="false"] :global(svg) { opacity: 1; }
   .entry { display: flex; flex-direction: column; justify-content: center; gap: 4px; white-space: nowrap; border-radius: var(--radius-m); }
   .entry:hover { background: var(--row-hover); }
   .entry.picked { background: color-mix(in srgb, var(--accent) 23%, var(--side)); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -208,13 +209,11 @@
   .title, .meta, .preview, .repository { min-width: 0; text-overflow: ellipsis; overflow: hidden; }
   .title { font-weight: 550; }
   .entry.picked .title { color: var(--term-git); }
-  .summary .icon { color: var(--text2); flex-shrink: 0; }
   .meta, .preview { margin-left: 24px; max-width: calc(100% - 24px); }
   .meta, .repository, .time { font-size: var(--text-small); color: var(--text2); }
   .preview, .time { font: var(--text-small) var(--term-font); }
   .badge { background: var(--field); padding: 1px 5px; font-size: var(--text-caption); border-radius: var(--radius-xs); }
-  .warning { color: var(--orange) !important; }
-  .badge.warning { background: var(--orange-soft); }
+  .badge.warning { color: var(--orange); background: var(--orange-soft); }
   .repeat { position: absolute; right: 4px; top: 0; height: 100%; width: 26px; }
   .entry:has(+ .repeat) { padding-right: 32px; }
   .compact .day, .compact .summary { font-size: var(--text-small); }

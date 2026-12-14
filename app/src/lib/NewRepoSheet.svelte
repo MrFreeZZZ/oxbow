@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // New Repository: git init in a new or existing folder, starter files, and the first commit,
   // with the exact commands. A folder that is a repository already is opened instead.
 
@@ -270,7 +271,7 @@
       <span class="label">Where</span>
       <div class="row">
         <div class="where" title={path}>
-          <svg class="icon" viewBox="0 0 16 16"><path d="M1.5 4.5a1 1 0 0 1 1-1H6l1.5 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" /></svg>
+          <LucideIcon name="folder" size={16} color="var(--accent)" />
           <span class="clip"><span class="grey">{tilde(parent, home)}{parent.endsWith("/") || parent.endsWith("\\") ? "" : "/"}</span>{name.trim()}</span>
         </div>
         <button class="button" onclick={choose}>Choose…</button>
@@ -279,7 +280,7 @@
       {#if plan?.repository}
         <span></span>
         <div class="note warn">
-          <svg viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.5v.1" /></svg>
+          <LucideIcon name="triangle-alert" size={13} />
           <span>{plan.repository === plan.path ? "This folder is a Git repository already." : `This folder is inside the repository ${tilde(plan.repository, home)}.`} Open it instead.</span>
         </div>
       {:else}
@@ -511,10 +512,6 @@
     background: var(--field);
     border: 0.5px solid var(--glass-border);
   }
-  .where .icon {
-    color: var(--accent);
-    flex-shrink: 0;
-  }
   .clip {
     white-space: nowrap;
     overflow: hidden;
@@ -611,17 +608,7 @@
   .note.warn {
     color: var(--orange);
   }
-  .note svg {
-    width: 13px;
-    height: 13px;
-    margin-top: 1px;
-    flex-shrink: 0;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
+  .note :global(svg) { margin-top: 1px; }
   .failed {
     font-size: var(--text-small);
     line-height: 1.4;

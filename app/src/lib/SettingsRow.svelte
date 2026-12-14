@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // One row of the Settings window: its label and sub line, the gear with its menu, and its
   // control (segments, popup, switch, a value with Edit, a button or a command's keys).
 
@@ -83,7 +84,7 @@
   {#if row.file}
     {@const file = row.file()}
     <span class="file" class:missing={file.missing} aria-hidden="true">
-      <svg class="icon" viewBox="0 0 16 16"><path d={file.missing ? "M8 4.5v7M4.5 8h7" : "M4 1.8h5l3 3v9.4H4zM9 1.8v3h3"} /></svg>
+      <LucideIcon name={file.missing ? "plus" : "file-text"} size={14} />
     </span>
   {/if}
   {#if row.image?.()}<img class="avatar" src={row.image()} alt="" />{/if}
@@ -143,7 +144,7 @@
           <option value={String(option.value)}>{option.label}</option>
         {/each}
       </select>
-      <svg class="icon" viewBox="0 0 16 16"><path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3" /></svg>
+      <LucideIcon name="chevrons-up-down" size={12} color="var(--text2)" />
     </span>
   {:else if control?.type === "menu"}
     {@const value = control.value()}
@@ -155,7 +156,7 @@
           const step = popupArrowStep(event);
           if (step) control.step(step);
         }}><span>{value}</span></button>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3" /></svg>
+      <LucideIcon name="chevrons-up-down" size={12} color="var(--text2)" />
     </span>
   {:else if control?.type === "switch"}
     <button class="switch" class:off role="switch" aria-checked={control.get()} aria-label={text(row.label)} disabled={off} onclick={() => control.set(!control.get())}>
@@ -344,11 +345,6 @@
     flex-shrink: 0;
   }
 
-  .file .icon {
-    width: 14px;
-    height: 14px;
-  }
-
   .file.missing {
     background: none;
     border: 1px dashed var(--glass-border);
@@ -409,7 +405,6 @@
     font-size: var(--text-small);
   }
 
-
   .popup {
     position: relative;
     flex-shrink: 0;
@@ -455,12 +450,9 @@
     background: var(--hover-wash);
   }
 
-  .popup .icon {
+  .popup > :global(svg) {
     position: absolute;
     right: 7px;
-    width: 12px;
-    height: 12px;
-    color: var(--text2);
     pointer-events: none;
   }
 
