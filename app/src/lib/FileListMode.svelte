@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { listView, setTree } from "./listView.svelte";
   import { actionIcons } from "./icons";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
@@ -23,7 +24,7 @@
     else at = { x: box.right, y: box.bottom + 4 };
   }}
 >
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r=".6" /><circle cx="8" cy="8" r=".6" /><circle cx="12.5" cy="8" r=".6" /></svg>
+  <LucideIcon name="ellipsis" size={15} />
 </button>
 {#if at}
   <Menu x={at.x} y={at.y} label="File list view" {entries} onClose={close} alignRight />
@@ -40,5 +41,4 @@
     place-items: center;
   }
   button:hover, button[aria-expanded="true"] { color: var(--text); background: var(--field); }
-  .icon { width: 15px; height: 15px; }
 </style>

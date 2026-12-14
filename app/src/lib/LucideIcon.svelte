@@ -6,15 +6,17 @@
     | "history" | "file-diff" | "archive" | "git-pull-request" | "message-square-text" | "scroll-text" | "file-clock"
     | "layers" | "folder" | "house" | "globe" | "tag" | "git-commit-horizontal" | "git-branch" | "box" | "hard-drive"
     | "triangle-alert" | "plus" | "ellipsis" | "download" | "lock" | "chevron-down" | "chevron-right" | "chevron-up"
-    | "panel-left" | "chevron-left" | "git-branch-plus" | "code-xml" | "search" | "x" | "refresh-cw"
+    | "panel-left" | "panel-right" | "chevron-left" | "git-branch-plus" | "code-xml" | "search" | "x" | "refresh-cw"
+    | "check" | "circle-help" | "info" | "cloud" | "chevrons-down-up" | "chevrons-up-down"
     | "arrow-down" | "arrow-up" | "upload" | "external-link" | "undo-2" | "life-buoy"
     | "square-terminal" | "terminal" | "settings" | "shield-alert";
 
-  let { name, size = 18, color, label }: {
+  let { name, size = 18, color, label, paneFilled = false }: {
     name: Name;
     size?: number;
     color?: string;
     label?: string;
+    paneFilled?: boolean;
   } = $props();
 </script>
 
@@ -158,6 +160,18 @@
     <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
     <path d="M12 9v4" />
     <path d="M12 17h.01" />
+  {:else if name === "check"}
+    <path d="M20 6 9 17l-5-5" />
+  {:else if name === "circle-help"}
+    <circle cx="12" cy="12" r="10" />
+    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+    <path d="M12 17h.01" />
+  {:else if name === "info"}
+    <circle cx="12" cy="12" r="10" />
+    <path d="M12 16v-4" />
+    <path d="M12 8h.01" />
+  {:else if name === "cloud"}
+    <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
   {:else if name === "plus"}
     <path d="M5 12h14" />
     <path d="M12 5v14" />
@@ -178,9 +192,20 @@
     <path d="m9 18 6-6-6-6" />
   {:else if name === "chevron-up"}
     <path d="m18 15-6-6-6 6" />
-  {:else if name === "panel-left"}
+  {:else if name === "chevrons-down-up"}
+    <path d="m7 20 5-5 5 5" />
+    <path d="m7 4 5 5 5-5" />
+  {:else if name === "chevrons-up-down"}
+    <path d="m7 15 5 5 5-5" />
+    <path d="m7 9 5-5 5 5" />
+  {:else if name === "panel-left" || name === "panel-right"}
     <rect width="18" height="18" x="3" y="3" rx="2" />
-    <path d="M9 3v18" />
+    <path d={name === "panel-left" ? "M9 3v18" : "M15 3v18"} />
+    {#if paneFilled}
+      <path fill="currentColor" stroke="none" d={name === "panel-left"
+        ? "M9 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4Z"
+        : "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4Z"} />
+    {/if}
   {:else if name === "chevron-left"}
     <path d="m15 18-6-6 6-6" />
   {:else if name === "git-branch-plus"}

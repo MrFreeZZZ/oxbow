@@ -235,6 +235,14 @@ export const SCENARIOS = [
         const controls = async (...labels) => {
           await page.until(() => page.all(`${toolbar} button`).filter(visible)
             .map((button) => button.ariaLabel).join("|") === labels.join("|"), labels.join(", "));
+          for (const button of page.all(`${toolbar} button`)) {
+            const icon = button.querySelector("svg");
+            const pane = [...icon.querySelectorAll("path")].find(path => getComputedStyle(path).fill !== "none");
+            if (!!pane !== button.ariaLabel.startsWith("Hide "))
+              throw new Error(`${button.ariaLabel} should fill only a visible panel`);
+            if (pane && (pane.getBBox().x < icon.viewBox.baseVal.width / 2) !== (button.ariaLabel === "Hide Graph"))
+              throw new Error(`${button.ariaLabel} fills the wrong side`);
+          }
         };
         const collapse = () => page.button("Collapse All File Lists");
         const expectCollapseBesideHelp = () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { popoverEscape } from "./popoverEscape";
   // "How to Read the Graph": what each mark of the graph means, each with an example from the
   // open repository that a click selects.
@@ -79,7 +80,7 @@
 
 <span class="anchor">
   <button class="legend-button" class:on={open} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" title="How to Read the Graph">
-    <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3" /><path d="M6.3 6.3a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.4M8 11.4v.1" /></svg>
+    <LucideIcon name="circle-help" size={15} />
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -201,10 +202,6 @@
   .legend-button.on {
     background: var(--field);
     color: var(--text);
-  }
-  .legend-button .icon {
-    width: 15px;
-    height: 15px;
   }
   .catcher {
     position: fixed;

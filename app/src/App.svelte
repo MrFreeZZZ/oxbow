@@ -2463,17 +2463,11 @@
   <div class="history-view-actions" role="group" aria-label="History view">
     <button class="bar-button" aria-label={graphLabel} aria-expanded={!expanded} disabled={detailsChrome.detailsHidden}
       title={withKeys(graphLabel, combo("expand"))} onclick={toggleExpanded}>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-        <rect x="2" y="3" width="12" height="10" rx="2" />
-        {#if expanded}<path d="M7 3v10" />{:else}<path class="pane-fill" d="M7 3H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3Z" />{/if}
-      </svg>
+      <LucideIcon name="panel-left" size={15} paneFilled={!expanded} />
     </button>
     <button class="bar-button" aria-label={diffLabel} aria-expanded={!detailsChrome.detailsHidden} disabled={expanded}
       title={withKeys(diffLabel, combo("details"))} data-history-diff-toggle onclick={toggleHistoryDiff}>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-        <rect x="2" y="3" width="12" height="10" rx="2" />
-        {#if detailsChrome.detailsHidden}<path d="M9 3v10" />{:else}<path class="pane-fill" d="M9 3h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9Z" />{/if}
-      </svg>
+      <LucideIcon name="panel-right" size={15} paneFilled={!detailsChrome.detailsHidden} />
     </button>
   </div>
 {/snippet}
@@ -2960,7 +2954,7 @@
               {#if cleanWorktree}
                 <div class="history-clean" style:color={lane(headColor)} style:visibility={showCleanWorktree ? undefined : "hidden"}
                   aria-busy={changesPhase === "loading"}>
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
+                  <LucideIcon name="check" size={13} />
                   <span>No uncommitted changes</span>
                 </div>
               {:else}
@@ -2975,7 +2969,7 @@
                     onclick={() => setFocusOnly(!focusOnly)}
                     title={focusOnly ? "Show All Branches" : `Show only ${history.head.branch ?? "HEAD"}, its upstream and ${history.trunk ?? "its base"}`}
                   >
-                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="3.8" r="1.6" /><circle cx="5" cy="12.2" r="1.6" /><circle cx="11" cy="6.4" r="1.6" /><path d="M5 5.4v5.2M11 8c0 2-3 2.2-5.4 3.2" /></svg>
+                    <LucideIcon name="git-branch" size={13} />
                     <span>Current Branch Only</span>
                   </button>
                 {/if}
@@ -3035,7 +3029,7 @@
           {#snippet searchNote()}
             {#if offSearch}
               <div class="off-search" role="status">
-                <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+                <LucideIcon name="search" size={14} />
                 <span class="grow">{matches.length ? "This commit doesn't match the search." : "No commit matches the search."} It stays here from before.</span>
                 <button class="button small" onclick={() => search.clear()}>Clear Search</button>
               </div>
@@ -3682,10 +3676,6 @@
     font-size: var(--text-small);
     line-height: 1.2;
   }
-  .history-clean .icon {
-    width: var(--graph-status-icon);
-    height: var(--graph-status-icon);
-  }
   .graph-context,
   .graph-note {
     min-width: 0;
@@ -3730,10 +3720,6 @@
     text-align: left;
     white-space: normal;
   }
-  .focus-toggle .icon {
-    width: 13px;
-    height: 13px;
-  }
   .focus-toggle:hover {
     background: var(--field);
     color: var(--text);
@@ -3773,11 +3759,6 @@
     font-size: var(--text-small);
     color: var(--text2);
   }
-  .off-search .icon {
-    flex-shrink: 0;
-    width: 14px;
-    height: 14px;
-  }
   .off-search .grow {
     flex-grow: 1;
     min-width: 0;
@@ -3793,10 +3774,6 @@
     align-items: center;
     flex-shrink: 0;
     gap: 2px;
-  }
-  .bar-button .pane-fill {
-    fill: currentColor;
-    stroke: none;
   }
   /* The width limit follows the actual content width while the sidebar slides. */
   .panel {

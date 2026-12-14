@@ -1,4 +1,6 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
+
   // Collapse All and Expand All for the diffs under a list of changed files.
 
   let { onFold, disabled = false }: { onFold: (fold: boolean) => void; disabled?: boolean } = $props();
@@ -6,10 +8,10 @@
 
 <span class="fold-all" role="group" aria-label="Fold diffs">
   <button {disabled} onclick={() => onFold(true)} aria-label="Collapse all files" title="Collapse All Files">
-    <svg class="icon" viewBox="0 0 16 16"><path d="M5 2.5 8 5.5l3-3M5 13.5l3-3 3 3" /></svg>
+    <LucideIcon name="chevrons-down-up" size={14} />
   </button>
   <button {disabled} onclick={() => onFold(false)} aria-label="Expand all files" title="Expand All Files">
-    <svg class="icon" viewBox="0 0 16 16"><path d="M5 5.5 8 2.5l3 3M5 10.5l3 3 3-3" /></svg>
+    <LucideIcon name="chevrons-up-down" size={14} />
   </button>
 </span>
 
@@ -34,9 +36,5 @@
   button:disabled {
     opacity: 0.45;
     cursor: default;
-  }
-  .icon {
-    width: 14px;
-    height: 14px;
   }
 </style>

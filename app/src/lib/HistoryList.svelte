@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { withKeys } from "./keys";
   import { tick, untrack, type Snippet } from "svelte";
@@ -635,12 +636,12 @@
                 {@const twin = label.kind === "local" ? remoteTwin(row, label.name) : null}
                 {#if label.kind === "tag"}
                   <span class="pill tag" style:flex-shrink={label === fit.last ? 1 : 0} class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `Not on ${history.defaultRemote} yet` : undefined}>
-                    <svg class="icon tiny" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
+                    <LucideIcon name="tag" size={10} />
                     {label.name}
                   </span>
                 {:else if label.kind === "stash"}
                   <span class="pill" style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:background={tint(label.color, "label")}>
-                    <svg class="icon tiny" viewBox="0 0 16 16"><rect x="3" y="6.5" width="10" height="7" rx="1.5" /><path d="M4.5 4.5h7M6 2.5h4" /></svg>
+                    <LucideIcon name="archive" size={10} />
                     {label.name}
                   </span>
                 {:else if label.kind === "head" && pill === "testing"}
@@ -651,7 +652,7 @@
                   <span class="pill" class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:border-color="color-mix(in srgb, {lane(label.color)} 40%, transparent)" title={label.name}>{label.name}</span>
                 {:else}
                   <!-- Only the last capsule gives way, with an ellipsis; the others show whole. -->
-                  <span class="pill" class:head={label.head} class:twin class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:background={tint(label.color, "label")} title={twin ? `${label.name}, same as ${twin}` : label.name}>{#if twin}<svg class="icon tiny" viewBox="0 0 16 16"><path d="M4.5 12.5h7a3 3 0 0 0 .4-6 4 4 0 0 0-7.6-1A3.5 3.5 0 0 0 4.5 12.5z" /></svg>{/if}{label.name}</span>
+                  <span class="pill" class:head={label.head} class:twin class:production={label.color === 0 && isProduction(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:background={tint(label.color, "label")} title={twin ? `${label.name}, same as ${twin}` : label.name}>{#if twin}<LucideIcon name="cloud" size={10} />{/if}{label.name}</span>
                 {/if}
               {/each}
               {#if fit.folded.length}
@@ -672,7 +673,7 @@
                 {@const note = foundNote(row)}
                 {#if note}
                   <span class="found-note">
-                    <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="M10.3 10.3 14 14" /></svg>
+                    <LucideIcon name="search" size={10} />
                     {note}
                   </span>
                 {/if}
@@ -796,7 +797,7 @@
         </div>
       {:else if shallowEnd}
         <div class="end" style:top="{rowTop(rows.length) + 8}px">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" /><path d="M8 7.2v4M8 4.9v.1" /></svg>
+          <LucideIcon name="info" size={15} color="var(--text2)" />
           <span class="end-text">
             History ends here
             <span class="sub">This is a shallow clone: it has only the latest {history.loaded.toLocaleString()} {history.loaded === 1 ? "commit" : "commits"}.</span>
@@ -807,7 +808,7 @@
     </div>
     {#if only && !matchingRows.length}
       <div class="none" class:after-selection={!!outsideMatch}>
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+        <LucideIcon name="search" size={26} />
         <strong>No matching commits</strong>
         <span>Nothing in the history matches the search. In Graph keeps the commits in place and fades them instead.</span>
         {#if onClearSearch}<button class="button small" onclick={onClearSearch}>Clear Search</button>{/if}
@@ -821,7 +822,7 @@
 
   {#if scrollTop > ROW * 3}
     <button class="top" onclick={toTop} aria-label="Go to the newest commit" title={withKeys("Go to the Newest Commit", "Home")}>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 8 8 3.5 12.5 8" /></svg>
+      <LucideIcon name="arrow-up" size={16} />
     </button>
   {/if}
 </div>
@@ -956,12 +957,6 @@
     border: 0.5px solid var(--glass-border);
     font-size: var(--text-body);
   }
-  .end .icon {
-    width: 15px;
-    height: 15px;
-    flex-shrink: 0;
-    color: var(--text2);
-  }
   .end-text {
     display: flex;
     flex-direction: column;
@@ -1003,9 +998,7 @@
     line-height: 1.45;
     font-size: var(--text-small);
   }
-  .none .icon {
-    width: 26px;
-    height: 26px;
+  .none > :global(svg) {
     margin-bottom: 2px;
   }
   .none .button {
@@ -1119,7 +1112,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .pill .tiny {
+  .pill > :global(svg) {
     vertical-align: -1px;
     margin-right: 3px;
   }
@@ -1185,10 +1178,6 @@
   /* Not on the remote yet, like an unpushed commit's dashed line. */
   .pill.tag.local {
     border-style: dashed;
-  }
-  .tiny {
-    width: 10px;
-    height: 10px;
   }
   .byline {
     color: var(--text2);
