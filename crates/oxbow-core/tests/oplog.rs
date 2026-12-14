@@ -1,5 +1,6 @@
 mod support;
 
+use oxbow_core::oplog::OperationSource;
 use oxbow_core::{Action, Repo, ResetMode};
 use support::Fixture;
 
@@ -132,6 +133,95 @@ fn stage_more_paths_than_the_command_line_can_hold_with_undo() {
 }
 
 #[test]
+fn operation_changes_are_frozen_and_distinct_from_the_restore_preview() {
+    let mut fx = Fixture::new();
+    let root = fx.commit("config", "original\n", "Start");
+    fx.write("config", "committed\n");
+    fx.write("existing", "already here\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let paths = vec!["config".to_owned()];
+    repo.perform(&Action::Stage { paths: paths.clone() }).unwrap();
+    repo.perform(&Action::Unstage { paths: paths.clone() }).unwrap();
+    repo.perform(&Action::Stage { paths }).unwrap();
+    let mut action = Action::Commit {
+        message: "Change config".into(),
+        amend: false,
+        empty: false,
+        no_verify: false,
+        allow_secrets: false,
+        skip_checks: false,
+        sign_off: false,
+        changelist: None,
+    };
+    repo.perform(&action).unwrap();
+    let log = repo.operation_log().unwrap();
+    let tip = fx.git(&["rev-parse", "HEAD"]);
+    fx.write("later", "only now\n");
+    let commit = repo.operation_changes(&log[0].id, OperationSource::Commit).unwrap();
+    assert_eq!((&commit.from, &commit.target_id), (&root, &tip));
+    assert_eq!(commit.files.len(), 1);
+    assert_eq!(commit.files[0].file.path, "config");
+    let live = repo.compare_snapshot(&log[0].id, true).unwrap().comparison;
+    assert_eq!(live.files.len(), 1);
+    assert_eq!(live.files[0].file.path, "later");
+
+    let stage = repo.operation_changes(&log[3].id, OperationSource::Index).unwrap();
+    let unstage = repo.operation_changes(&log[2].id, OperationSource::Index).unwrap();
+    assert_eq!(stage.files[0].file.path, "config");
+    assert_eq!(stage.from, unstage.target_id);
+    assert_eq!(stage.target_id, unstage.from);
+    assert!(
+        repo.operation_changes(&log[3].id, OperationSource::Worktree)
+            .unwrap()
+            .files
+            .is_empty()
+    );
+    assert!(repo.operation_changes("unknown", OperationSource::Worktree).is_err());
+
+    fx.git(&["add", "later"]);
+    if let Action::Commit { amend, .. } = &mut action {
+        *amend = true;
+    }
+    repo.perform(&action).unwrap();
+    let id = &repo.operation_log().unwrap()[0].id;
+    assert_eq!(repo.operation_changes(id, OperationSource::Commit).unwrap().from, root);
+    assert_eq!(repo.operation_changes(id, OperationSource::Head).unwrap().from, tip);
+    assert_eq!(
+        repo.operation_changes(&log[0].id, OperationSource::Commit)
+            .unwrap()
+            .target_id,
+        tip
+    );
+}
+
+#[test]
+fn operation_changes_from_an_unborn_head_start_at_the_empty_tree() {
+    let mut fx = Fixture::new();
+    fx.write("first", "new file\n");
+    fx.git(&["add", "first"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&Action::Commit {
+        message: "Initial commit".into(),
+        amend: false,
+        empty: false,
+        no_verify: false,
+        allow_secrets: false,
+        skip_checks: false,
+        sign_off: false,
+        changelist: None,
+    })
+    .unwrap();
+    let id = repo.operation_log_tip().unwrap().unwrap();
+    for source in [OperationSource::Head, OperationSource::Commit] {
+        let changes = repo.operation_changes(&id, source).unwrap();
+        assert_eq!(changes.target_id, fx.git(&["rev-parse", "HEAD"]));
+        assert_eq!(changes.files.len(), 1);
+        assert_eq!(changes.files[0].file.path, "first");
+        assert_eq!(changes.files[0].file.status, oxbow_core::FileStatus::Added);
+    }
+}
+
+#[test]
 fn undo_restores_the_state_before_an_empty_commit() {
     for unborn in [false, true] {
         let mut fx = Fixture::new();
@@ -153,6 +243,13 @@ fn undo_restores_the_state_before_an_empty_commit() {
             changelist: None,
         })
         .unwrap();
+        let id = &repo.operation_log().unwrap()[0].id;
+        assert!(
+            repo.operation_changes(id, OperationSource::Commit)
+                .unwrap()
+                .files
+                .is_empty()
+        );
         undo_last(&repo);
 
         assert_eq!(repo.head().unwrap().commit, head);
@@ -184,9 +281,20 @@ fn many_tracked_edits() -> Fixture {
 
 #[cfg(unix)]
 fn stage_with_trace(repo: &Repo) -> Vec<String> {
+    action_with_trace(repo, &stage("stage-me"))
+}
+
+#[cfg(unix)]
+fn action_with_trace(repo: &Repo, action: &Action) -> Vec<String> {
+    let (result, commands) = trace_action(repo, action);
+    result.unwrap();
+    commands
+}
+
+fn trace_action(repo: &Repo, action: &Action) -> (oxbow_core::Result<String>, Vec<String>) {
     let commands = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let observed = commands.clone();
-    oxbow_core::console::observe(
+    let result = oxbow_core::console::observe(
         move |entry| {
             if !entry.running {
                 observed
@@ -198,17 +306,267 @@ fn stage_with_trace(repo: &Repo) -> Vec<String> {
             oxbow_core::console::scope(
                 Some(repo.workdir()),
                 oxbow_core::console::EntryKind::Action,
-                "Stage file",
-                || {
-                    repo.perform(&Action::Stage {
-                        paths: vec!["stage-me".into()],
-                    })
-                },
+                "Perform action",
+                || repo.perform(action),
             )
-            .unwrap()
         },
     );
-    std::rc::Rc::try_unwrap(commands).unwrap().into_inner()
+    (result, std::rc::Rc::try_unwrap(commands).unwrap().into_inner())
+}
+
+#[cfg(unix)]
+fn tracked_files(count: usize) -> Fixture {
+    let mut fx = Fixture::new();
+    for i in 1..count {
+        fx.write(&format!("files/{i}"), "base\n");
+    }
+    fx.commit("stage-me", "old\n", "Base");
+    fx.write("stage-me", "new\n");
+    fx
+}
+
+#[cfg(unix)]
+#[test]
+fn cold_stage_resolves_the_index_once() {
+    let fx = tracked_files(20);
+    let repo = Repo::open(fx.path()).unwrap();
+    let commands = stage_with_trace(&repo);
+    let lookups: Vec<_> = commands
+        .iter()
+        .filter(|cmd| cmd.contains("--git-path index") || cmd.ends_with("--git-path oxbow"))
+        .collect();
+    assert_eq!(lookups.len(), 1, "{lookups:?}");
+    assert!(lookups[0].contains("--git-path index") && lookups[0].contains("--git-path oxbow"));
+}
+
+#[test]
+fn cold_stage_uses_the_linked_worktree_index_and_keeps_the_main_one_intact() {
+    let mut fx = Fixture::new();
+    fx.commit("stage-me", "old\n", "Base");
+    let linked = fx.path().with_file_name("linked tree");
+    fx.git(&["worktree", "add", "--detach", linked.to_str().unwrap()]);
+    fx.write("stage-me", "main\n");
+    fx.git(&["add", "stage-me"]);
+    std::fs::write(linked.join("stage-me"), "linked\n").unwrap();
+    let repo = Repo::open(&linked).unwrap();
+    repo.perform(&stage("stage-me")).unwrap();
+    assert_eq!(fx.git(&["show", ":stage-me"]), "main");
+    assert_eq!(fx.git(&["-C", linked.to_str().unwrap(), "show", ":stage-me"]), "linked");
+    let log = repo.operation_log().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].before.index, Some(fx.git(&["rev-parse", "HEAD^{tree}"])));
+    assert_eq!(log[0].after.index.as_ref(), Some(&log[0].before.worktree));
+    drop(repo);
+    undo_last(&Repo::open(&linked).unwrap());
+    assert_eq!(fx.git(&["-C", linked.to_str().unwrap(), "show", ":stage-me"]), "old");
+    assert_eq!(fx.git(&["show", ":stage-me"]), "main");
+}
+
+#[cfg(unix)]
+#[test]
+fn cold_stage_paths_can_be_retried_after_failure_and_stop() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        process::Command,
+        sync::{Arc, atomic::AtomicBool},
+    };
+    // Keep the Git wrapper local to this test process.
+    const CHILD: &str = "OXBOW_COLD_PATHS_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cold_stage_paths_can_be_retried_after_failure_and_stop",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let mut fx = Fixture::new();
+    fx.write("stage-me", "new\n");
+    let wrapper = fx.path().join(".git/test-git");
+    fx.write(
+        ".git/test-git",
+        r#"#!/bin/sh
+case "$*" in
+    *"rev-parse --git-path index"*)
+        if test -f .git/fail; then exit 71; fi
+        case "$*" in
+            *"index --git-path oxbow")
+                if test -f .git/ambiguous; then
+                    printf 'bad\npath\n.git/oxbow\n'
+                    exit 0
+                fi ;;
+        esac
+        if mkdir .git/first 2>/dev/null; then sleep 20; fi ;;
+esac
+exec git "$@"
+"#,
+    );
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    oxbow_core::config::set_git_program(Some(wrapper));
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write(".git/fail", "");
+    assert!(matches!(
+        repo.perform(&stage("stage-me")),
+        Err(oxbow_core::Error::NoUndo(_))
+    ));
+    std::fs::remove_file(fx.path().join(".git/fail")).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let entered = fx.path().join(".git/first");
+    // A concurrent snapshot must finish while Stage is still waiting for its own Git.
+    let other = repo.reopen().unwrap();
+    let stopper = stop_when(&cancel, move || entered.exists() && other.snapshot().is_ok());
+    let started = std::time::Instant::now();
+    let result = repo.perform_with(&stage("stage-me"), &mut |_| {}, &cancel);
+    stopper.join().unwrap();
+    assert!(matches!(result, Err(oxbow_core::Error::Cancelled)), "{result:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(!fx.path().join(".git/index").exists());
+    assert!(repo.operation_log().unwrap().is_empty());
+    repo.perform(&stage("stage-me")).unwrap();
+    assert_eq!(fx.git(&["show", ":stage-me"]), "new");
+    assert_eq!(repo.operation_log().unwrap().len(), 1);
+
+    // A newline in a path makes the combined answer ambiguous. Read each path separately.
+    let index = fx.git(&["write-tree"]);
+    fx.write(".git/ambiguous", "");
+    let repo = Repo::open(fx.path()).unwrap();
+    let commands = action_with_trace(
+        &repo,
+        &Action::Unstage {
+            paths: vec!["stage-me".into()],
+        },
+    );
+    assert!(commands.iter().any(|cmd| cmd.ends_with("--git-path index")));
+    assert_eq!(repo.operation_log().unwrap()[0].before.index, Some(index));
+}
+
+#[cfg(unix)]
+#[test]
+fn few_edits_do_not_repeat_pack_probes_on_stage() {
+    for count in [20, 12_000] {
+        let mut fx = tracked_files(count);
+        fx.write("files/1", "edit\n");
+        fx.write("files/2", "edit\n");
+        let repo = Repo::open(fx.path()).unwrap();
+        let unstage = Action::Unstage {
+            paths: vec!["stage-me".into()],
+        };
+        let probes = |commands: Vec<String>| {
+            commands
+                .into_iter()
+                .filter(|cmd| {
+                    cmd.starts_with("git config --includes --null --get-regexp")
+                        || cmd.contains("check-attr --all")
+                        || cmd.contains("diff-files")
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = probes(stage_with_trace(&repo));
+        assert_eq!(first.len(), if count == 20 { 0 } else { 3 }, "{first:?}");
+        let mut repeated = probes(action_with_trace(&repo, &unstage));
+        fx.write("outside", "extra\n");
+        repeated.extend(probes(stage_with_trace(&repo)));
+        assert!(repeated.is_empty(), "{count}: {repeated:?}");
+        let log = repo.operation_log().unwrap();
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[1].before, log[2].after);
+        assert_eq!(log[1].after, log[2].before);
+        assert_eq!(log[0].before.worktree, log[0].after.worktree);
+        assert_eq!(
+            fx.git(&["show", &format!("{}:outside", log[0].before.worktree)]),
+            "extra"
+        );
+        if count == 20 {
+            continue;
+        }
+        let discard = Action::Discard {
+            paths: vec!["outside".into()],
+        };
+        assert_eq!(probes(action_with_trace(&repo, &discard)).len(), 6);
+
+        // A jump past both thresholds must not leave the session on the slow path.
+        for i in 3..=10_000 {
+            fx.write(&format!("files/{i}"), "edit\n");
+        }
+        let growth = action_with_trace(&repo, &unstage);
+        assert!(growth.iter().any(|cmd| cmd.contains("fast-import")));
+        assert_eq!(scratch_entries(fx.path()).len(), 1);
+        stage_with_trace(&repo);
+        let warm = action_with_trace(&repo, &unstage);
+        assert!(
+            !warm
+                .iter()
+                .any(|cmd| cmd.contains("diff-files") || cmd.contains("fast-import"))
+        );
+        let entry = repo.operation_log().unwrap().remove(0);
+        assert_eq!(entry.before.worktree, entry.after.worktree);
+        assert_eq!(
+            fx.git(&["show", &format!("{}:files/10000", entry.before.worktree)]),
+            "edit"
+        );
+        drop(repo);
+        fx.write("files/10000", "later\n");
+        undo_last(&Repo::open(fx.path()).unwrap());
+        assert_eq!(fx.git(&["write-tree"]), entry.before.index.unwrap());
+        assert_eq!(read(&fx, "files/10000").as_deref(), Some("edit\n"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn alternating_edits_trigger_packing_on_the_first_stage_after_growth() {
+    let mut fx = tracked_files(2048);
+    let repo = Repo::open(fx.path()).unwrap();
+    stage_with_trace(&repo);
+    // Sorted pairs of generated files: only the second of each pair changes.
+    for path in fx.git(&["ls-files"]).lines().skip(1).step_by(2) {
+        fx.write(path, "updated\n");
+    }
+    let growth = stage_with_trace(&repo);
+    assert!(growth.iter().any(|cmd| cmd.contains("fast-import")));
+    assert_eq!(scratch_entries(fx.path()).len(), 1);
+    assert_eq!(fx.git(&["show", ":stage-me"]), "updated");
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_scratch_and_pack_thresholds_still_apply_after_few_edits() {
+    let fx = tracked_files(1_100);
+    for i in 1..127 {
+        fx.write(&format!("files/{i}"), "edit\n");
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    stage_with_trace(&repo);
+    assert!(scratch_entries(fx.path()).is_empty());
+    fx.write("files/127", "edit\n");
+    fx.write("stage-me", "another\n");
+    stage_with_trace(&repo);
+    fx.write("stage-me", "again\n");
+    stage_with_trace(&repo);
+    assert_eq!(scratch_entries(fx.path()).len(), 1);
+    drop(repo);
+    for i in 128..1023 {
+        fx.write(&format!("files/{i}"), "edit\n");
+    }
+    for count in [1023, 1024] {
+        if count == 1024 {
+            fx.write("files/1023", "edit\n");
+        }
+        fx.write("stage-me", &format!("{count}\n"));
+        let repo = Repo::open(fx.path()).unwrap();
+        let commands = stage_with_trace(&repo);
+        assert_eq!(commands.iter().any(|cmd| cmd.contains("fast-import")), count == 1024);
+    }
 }
 
 #[cfg(unix)]
@@ -378,6 +736,11 @@ fn packed_cold_snapshot_keeps_a_reusable_index_and_persists_undo() {
             .iter()
             .any(|cmd| cmd.contains("fast-import") || cmd.starts_with("git add -u -- "))
     );
+    assert_eq!(
+        commands.iter().filter(|cmd| cmd.contains("check-attr --all")).count(),
+        2,
+        "{commands:?}"
+    );
     assert_eq!(scratch(), kept);
     let second = repo.operation_log().unwrap().remove(0);
     assert_eq!(
@@ -388,6 +751,9 @@ fn packed_cold_snapshot_keeps_a_reusable_index_and_persists_undo() {
     assert!(scratch().is_empty());
 
     let reopened = Repo::open(fx.path()).unwrap();
+    undo_last(&reopened);
+    assert_eq!(fx.git(&["write-tree"]), second.before.index.unwrap());
+    assert_eq!(read(&fx, "keep/4/50").as_deref(), Some("update\n"));
     reopened
         .perform(&Action::Restore {
             id: first.id,
@@ -397,6 +763,185 @@ fn packed_cold_snapshot_keeps_a_reusable_index_and_persists_undo() {
     assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
     assert_eq!(read(&fx, "stage-me").as_deref(), Some("new\n"));
     assert_eq!(read(&fx, "keep/4/50").as_deref(), Some("edited\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn untracked_files_keep_the_tracked_snapshot_warm() {
+    let mut fx = many_tracked_edits();
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.warm_undo_index(&Default::default()).unwrap();
+    let kept = scratch_entries(fx.path());
+    assert_eq!(kept.len(), 1);
+    fx.write("new-outside", "external\n");
+    let mut commands = stage_with_trace(&repo);
+    commands.extend(action_with_trace(
+        &repo,
+        &Action::Unstage {
+            paths: vec!["stage-me".into()],
+        },
+    ));
+    commands.extend(stage_with_trace(&repo));
+    let log = repo.operation_log().unwrap();
+    assert_eq!(log.len(), 3);
+    for step in &log {
+        assert_eq!(step.before.worktree, log[0].before.worktree);
+        assert_eq!(step.before.worktree, step.after.worktree);
+        for (path, expected) in [("keep/4/50", "edited"), ("new-outside", "external")] {
+            assert_eq!(fx.git(&["show", &format!("{}:{path}", step.before.worktree)]), expected);
+        }
+    }
+    let repeated: Vec<_> = commands
+        .iter()
+        .filter(|cmd| cmd.contains("fast-import") || cmd.contains("diff-files"))
+        .collect();
+    assert!(repeated.is_empty(), "{repeated:?}");
+    assert_eq!(scratch_entries(fx.path()), kept);
+    let cached = std::process::Command::new("git")
+        .current_dir(fx.path())
+        .env("GIT_INDEX_FILE", &kept[0])
+        .args(["ls-files", "--", "new-outside", "stage-me"])
+        .output()
+        .unwrap();
+    assert!(cached.status.success());
+    assert_eq!(cached.stdout, b"stage-me\n");
+    drop(repo);
+    assert!(scratch_entries(fx.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn each_untracked_version_is_restorable_after_the_session_closes() {
+    let mut fx = many_tracked_edits();
+    let repo = Repo::open(fx.path()).unwrap();
+    let file = fx.path().join("outside");
+    let mut steps = Vec::new();
+    for change in ["new", "edited", "deleted", "recreated", "renamed", "ignored", "tracked"] {
+        match change {
+            "deleted" => std::fs::remove_file(&file).unwrap(),
+            "renamed" => std::fs::rename(&file, fx.path().join("moved")).unwrap(),
+            "ignored" => {
+                std::fs::rename(fx.path().join("moved"), &file).unwrap();
+                fx.write(".git/info/exclude", "outside\n");
+            }
+            "tracked" => {
+                fx.git(&["add", "-f", "outside"]);
+                fx.write("outside", "worktree");
+            }
+            _ => fx.write("outside", change),
+        }
+        fx.write("stage-me", change);
+        let index = fx.git(&["write-tree"]);
+        repo.perform(&stage("stage-me")).unwrap();
+        let entry = repo.operation_log().unwrap().remove(0);
+        assert_eq!(entry.before.index.as_ref(), Some(&index));
+        assert_eq!(entry.before.worktree, entry.after.worktree);
+        assert_eq!(scratch_entries(fx.path()).len(), 1);
+        let expected = match change {
+            "deleted" | "ignored" | "renamed" => None,
+            "tracked" => Some("worktree"),
+            _ => Some(change),
+        };
+        let moved = (change == "renamed").then_some("recreated");
+        steps.push((entry.id, index, change, expected, moved));
+    }
+    drop(repo);
+    assert!(scratch_entries(fx.path()).is_empty());
+    fx.write(".git/info/exclude", "");
+    let repo = Repo::open(fx.path()).unwrap();
+    assert_eq!(repo.operation_log().unwrap().len(), steps.len());
+    for (id, index, change, expected, moved) in steps.into_iter().rev() {
+        repo.perform(&Action::Restore { id, after: false }).unwrap();
+        assert_eq!(fx.git(&["write-tree"]), index);
+        assert_eq!(read(&fx, "stage-me").as_deref(), Some(change));
+        assert_eq!(read(&fx, "outside").as_deref(), expected, "{change}");
+        assert_eq!(read(&fx, "moved").as_deref(), moved);
+        assert_eq!(read(&fx, "keep/4/50").as_deref(), Some("edited\n"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn untracked_size_links_and_directory_replacements_are_checked_each_time() {
+    let mut fx = many_tracked_edits();
+    let large = std::fs::File::create(fx.path().join("large")).unwrap();
+    let limit = 50 * 1024 * 1024;
+    large.set_len(limit).unwrap();
+    fx.write("dir/child", "inside\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.warm_undo_index(&Default::default()).unwrap();
+    let kept = scratch_entries(fx.path());
+    assert_eq!(kept.len(), 1);
+    repo.perform(&stage("stage-me")).unwrap();
+    let first = repo.operation_log().unwrap().remove(0).before.worktree;
+    assert_eq!(
+        fx.git(&["cat-file", "-s", &format!("{first}:large")]),
+        limit.to_string()
+    );
+    assert_eq!(fx.git(&["show", &format!("{first}:dir/child")]), "inside");
+    large.set_len(limit + 1).unwrap();
+    std::fs::remove_file(fx.path().join("dir/child")).unwrap();
+    std::fs::remove_dir(fx.path().join("dir")).unwrap();
+    std::os::unix::fs::symlink("keep", fx.path().join("dir")).unwrap();
+    fx.write("stage-me", "changed\n");
+    repo.perform(&stage("stage-me")).unwrap();
+    let second = repo.operation_log().unwrap().remove(0).before.worktree;
+    assert_eq!(fx.git(&["ls-tree", &second, "large"]), "");
+    assert!(fx.git(&["ls-tree", &second, "dir"]).starts_with("120000 "));
+    assert_eq!(fx.git(&["show", &format!("{second}:dir")]), "keep");
+    assert_eq!(scratch_entries(fx.path()), kept);
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_snapshots_reread_untracked_files_changed_by_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fx = many_tracked_edits();
+    fx.write("outside", "before\n");
+    fx.write(".git/hooks/pre-commit", "#!/bin/sh\necho during > outside\n");
+    fx.write(
+        ".git/hooks/post-commit",
+        "#!/bin/sh\necho after > outside\necho saved > keep/4/50\n",
+    );
+    for hook in ["pre-commit", "post-commit"] {
+        std::fs::set_permissions(
+            fx.path().join(".git/hooks").join(hook),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&stage("stage-me")).unwrap();
+    let commands = action_with_trace(
+        &repo,
+        &Action::Commit {
+            message: "Only the selected file".into(),
+            amend: false,
+            empty: false,
+            no_verify: false,
+            allow_secrets: false,
+            skip_checks: false,
+            sign_off: false,
+            changelist: None,
+        },
+    );
+    let entry = repo.operation_log().unwrap().remove(0);
+    for (tree, outside, neighbor) in [
+        (&entry.before.worktree, "before", "edited"),
+        (&entry.after.worktree, "after", "saved"),
+    ] {
+        assert_eq!(fx.git(&["show", &format!("{tree}:outside")]), outside);
+        assert_eq!(fx.git(&["show", &format!("{tree}:keep/4/50")]), neighbor);
+    }
+    assert_eq!(fx.git(&["diff", "--name-only", "HEAD^", "HEAD"]), "stage-me");
+    assert!(!commands.iter().any(|cmd| cmd.contains("fast-import")));
+    drop(repo);
+    let reopened = Repo::open(fx.path()).unwrap();
+    undo_last(&reopened);
+    assert_eq!(read(&fx, "outside").as_deref(), Some("before\n"));
+    assert_eq!(read(&fx, "keep/4/50").as_deref(), Some("edited\n"));
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "stage-me");
 }
 
 #[cfg(unix)]
@@ -427,23 +972,39 @@ fn a_cold_snapshot_without_prewrite_keeps_its_worktree_index() {
 #[cfg(unix)]
 #[test]
 fn large_sparse_and_filtered_snapshots_use_the_regular_path() {
-    for mode in ["sparse", "filter", "coarse"] {
+    for (mode, warm) in ["sparse", "filter", "attributes", "coarse"]
+        .into_iter()
+        .flat_map(|mode| [(mode, false), (mode, true)])
+    {
         let mut fx = many_tracked_edits();
+        let warmed = warm.then(|| {
+            fx.write("outside", "new file\n");
+            let repo = Repo::open(fx.path()).unwrap();
+            repo.warm_undo_index(&Default::default()).unwrap();
+            assert_eq!(scratch_entries(fx.path()).len(), 1);
+            repo
+        });
         match mode {
             "sparse" => {
                 fx.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "keep"]);
                 assert!(!fx.path().join("omit/saved").exists());
             }
-            "filter" => {
-                fx.write(".git/info/attributes", "keep/4/50 filter=upper\n");
+            "filter" | "attributes" => {
+                let file = if mode == "filter" {
+                    ".git/info/attributes"
+                } else {
+                    ".gitattributes"
+                };
+                fx.write(file, "keep/4/50 filter=upper\n");
                 fx.git(&["config", "filter.upper.clean", "tr a-z A-Z"]);
             }
             _ => {
                 fx.git(&["config", "core.checkStat", "minimal"]);
             }
         }
-        let repo = Repo::open(fx.path()).unwrap();
+        let repo = warmed.unwrap_or_else(|| Repo::open(fx.path()).unwrap());
         let commands = stage_with_trace(&repo);
+        assert!(scratch_entries(fx.path()).is_empty());
         assert!(
             !commands
                 .iter()
@@ -451,6 +1012,12 @@ fn large_sparse_and_filtered_snapshots_use_the_regular_path() {
             "{commands:?}"
         );
         let entry = repo.operation_log().unwrap().remove(0);
+        if warm {
+            assert_eq!(
+                fx.git(&["show", &format!("{}:outside", entry.before.worktree)]),
+                "new file"
+            );
+        }
         if mode == "sparse" {
             assert_eq!(
                 fx.git(&["show", &format!("{}:omit/saved", entry.before.worktree)]),
@@ -460,7 +1027,11 @@ fn large_sparse_and_filtered_snapshots_use_the_regular_path() {
         } else {
             assert_eq!(
                 fx.git(&["show", &format!("{}:keep/4/50", entry.before.worktree)]),
-                if mode == "filter" { "EDITED" } else { "edited" }
+                if matches!(mode, "filter" | "attributes") {
+                    "EDITED"
+                } else {
+                    "edited"
+                }
             );
         }
     }
@@ -899,6 +1470,241 @@ fn deleted_branches_tags_and_stashes_come_back() {
     assert_eq!(fx.git(&["stash", "list"]), "stash@{0}: On main: keep me");
 }
 
+fn assert_pruned(fx: &Fixture, oid: &str) {
+    let output = std::process::Command::new("git")
+        .current_dir(fx.path())
+        .args(["cat-file", "-e", oid])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{oid} still exists after gc");
+}
+
+#[test]
+fn restoring_an_earlier_step_recovers_an_annotated_tag_pruned_after_a_later_deletion() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Start");
+    fx.git(&["tag", "-a", "v1", "-m", "Original annotation"]);
+    let tag = fx.git(&["rev-parse", "refs/tags/v1"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("a", "changed\n");
+    repo.perform(&stage("a")).unwrap();
+    let id = repo.operation_log_tip().unwrap().unwrap();
+    repo.perform(&Action::DeleteTag {
+        name: "v1".into(),
+        remote: None,
+    })
+    .unwrap();
+    fx.git(&["gc", "--prune=now"]);
+    assert_pruned(&fx, &tag);
+    repo.perform(&Action::Restore { id, after: true }).unwrap();
+    assert_eq!(fx.git(&["rev-parse", "refs/tags/v1"]), tag);
+    assert_eq!(fx.git(&["show", ":a"]), "changed");
+}
+
+#[test]
+fn pruned_steps_disappear_from_the_log_tip_and_restore_without_touching_other_steps() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Start");
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("a", "first\n");
+    repo.perform(&stage("a")).unwrap();
+    let id = repo.operation_log_tip().unwrap().unwrap();
+    // First pack the object and read it while this repository stays open.
+    fx.git(&["gc", "--prune=now"]);
+    assert_eq!(repo.operation_log_tip().unwrap().as_ref(), Some(&id));
+    fx.git(&["reflog", "expire", "--expire=all", "refs/oxbow/oplog"]);
+    fx.git(&["gc", "--prune=now"]);
+    assert_pruned(&fx, &id);
+    assert!(repo.operation_log().unwrap().is_empty());
+    assert_eq!(repo.operation_log_tip().unwrap(), None);
+    assert!(repo.operation_changes(&id, OperationSource::Index).is_err());
+    let err = repo.perform(&Action::Restore { id, after: false }).unwrap_err();
+    assert!(err.to_string().contains("no longer in the Operation Log"), "{err}");
+    assert_eq!(fx.git(&["show", ":a"]), "first");
+    fx.write("a", "second\n");
+    repo.perform(&stage("a")).unwrap();
+    let log = repo.operation_log().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(repo.operation_log_tip().unwrap().as_ref(), Some(&log[0].id));
+    undo_last(&repo);
+    assert_eq!(fx.git(&["show", ":a"]), "first");
+}
+
+#[test]
+fn writes_compact_expired_steps_without_redirecting_legacy_duplicate_selectors() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Start");
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.write("a", "first\n");
+    repo.perform(&stage("a")).unwrap();
+    let file = fx.path().join(".git/oxbow/oplog.jsonl");
+    let original = std::fs::read_to_string(&file).unwrap();
+    let mut step = repo.operation_log().unwrap().remove(0);
+    step.time = 0;
+    let expired = serde_json::to_string(&step).unwrap();
+    std::fs::write(&file, format!("{expired}\n{original}")).unwrap();
+    let late = format!("{}:1", step.id);
+    assert_eq!(repo.operation_log_tip().unwrap().as_ref(), Some(&late));
+    fx.write("a", "second\n");
+    repo.perform(&stage("a")).unwrap();
+    repo.operation_changes(&late, OperationSource::Index).unwrap();
+    assert!(repo.operation_changes(&step.id, OperationSource::Index).is_err());
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(&original, &format!("{expired}\n"))).unwrap();
+    let second = repo.operation_log_tip().unwrap();
+    fx.write("a", "third\n");
+    repo.perform(&stage("a")).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert!(!text.contains(&expired));
+    assert!(repo.operation_changes(&late, OperationSource::Index).is_err());
+    assert_eq!(Some(&repo.operation_log().unwrap()[1].id), second.as_ref());
+}
+
+#[test]
+fn repeated_steps_keep_distinct_snapshot_commits() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "base\n", "Root");
+    fx.write("a", "edit\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    let before = repo.snapshot().unwrap();
+    fx.git(&["add", "a"]);
+    let after = repo.snapshot().unwrap();
+    let mut ids = std::collections::BTreeSet::new();
+    for _ in 0..4 {
+        let entry = repo.record(&stage("a"), &before, &after, false).unwrap().unwrap();
+        assert!(ids.insert(entry.id));
+    }
+    drop(repo);
+    let log = Repo::open(fx.path()).unwrap().operation_log().unwrap();
+    assert_eq!(log.len(), 4);
+    for step in log {
+        assert!(ids.remove(&step.id));
+        assert_eq!(fx.git(&["cat-file", "-t", &step.id]), "commit");
+    }
+    assert_eq!(fx.git(&["log", "--all", "--format=%s"]), "Root");
+}
+
+#[test]
+fn repeated_steps_in_an_old_log_restore_their_own_refs_stash_and_index() {
+    let mut fx = Fixture::new();
+    let head = fx.commit("a", "base\n", "Root");
+    fx.git(&["branch", "topic"]);
+    fx.write("a", "stashed\n");
+    fx.git(&["stash", "push", "-m", "saved"]);
+    let stash = fx.git(&["rev-parse", "refs/stash"]);
+    fx.write("a", "edit\n");
+    fx.write("new", "untracked\n");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&stage("a")).unwrap();
+    repo.perform(&Action::Unstage {
+        paths: vec!["a".into()],
+    })
+    .unwrap();
+    repo.perform(&Action::DeleteBranch {
+        name: "topic".into(),
+        force: false,
+        upstream: None,
+    })
+    .unwrap();
+    repo.perform(&Action::StashDrop {
+        index: 0,
+        id: stash.clone(),
+    })
+    .unwrap();
+    repo.perform(&stage("a")).unwrap();
+    drop(repo);
+
+    // Both Stage commits used to be identical within a second. Recreate that log regardless
+    // of the clock. The trees are identical, but the intervening steps matter for Restore.
+    let path = fx.path().join(".git/oxbow/oplog.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<_> = text.lines().collect();
+    lines[4] = lines[0];
+    let old = lines.join("\n") + "\n";
+    std::fs::write(&path, &old).unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    let log = repo.operation_log().unwrap();
+    assert_eq!(log.len(), 5);
+    let (early, late) = (&log[4].id, &log[0].id);
+    assert_ne!(early, late);
+    let mut first: oxbow_core::OpEntry = serde_json::from_str(lines[0]).unwrap();
+    assert!(repo.plan_restore(&first.id, true).is_err());
+    assert!(repo.operation_changes(&first.id, OperationSource::Index).is_err());
+    for id in [early, late] {
+        assert_eq!(
+            repo.operation_changes(id, OperationSource::Index).unwrap().files.len(),
+            1
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+
+    for after in [false, true] {
+        for (id, topic) in [(early, true), (late, false)] {
+            let repo = Repo::open(fx.path()).unwrap();
+            let comparison = repo.compare_snapshot(id, after).unwrap();
+            assert_eq!(comparison.refs.len(), 1);
+            assert_eq!(comparison.refs[0].name, "refs/heads/topic");
+            assert_eq!(comparison.refs[0].before.is_some(), topic);
+            fx.write("a", "outside\n");
+            fx.write("new", "outside\n");
+            repo.perform(&Action::Restore { id: id.clone(), after }).unwrap();
+            assert_eq!(fx.git(&["rev-parse", "HEAD"]), head);
+            assert_eq!(
+                fx.git(&["for-each-ref", "--format=%(objectname)", "refs/heads/topic"]),
+                if topic { &head } else { "" }
+            );
+            assert_eq!(
+                fx.git(&["stash", "list", "--format=%H"]),
+                if topic { &stash } else { "" }
+            );
+            assert_eq!(fx.git(&["show", ":a"]), if after { "edit" } else { "base" });
+            assert_eq!(std::fs::read(fx.path().join("a")).unwrap(), b"edit\n");
+            assert_eq!(std::fs::read(fx.path().join("new")).unwrap(), b"untracked\n");
+        }
+    }
+
+    // Expiring the first occurrence must not redirect a stale request to the second.
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with(&old));
+    first.time = 0;
+    std::fs::write(
+        &path,
+        text.replacen(lines[0], &serde_json::to_string(&first).unwrap(), 1),
+    )
+    .unwrap();
+    assert!(repo.compare_snapshot(early, false).is_err());
+    assert!(repo.plan_restore(early, true).is_err());
+    repo.compare_snapshot(late, false).unwrap();
+    // A malformed line containing a selector instead of an object ID cannot claim it.
+    let mut invalid = log[0].clone();
+    invalid.id = early.clone();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text + &serde_json::to_string(&invalid).unwrap() + "\n").unwrap();
+    assert!(repo.compare_snapshot(early, true).is_err());
+
+    let saved = std::fs::read(&path).unwrap();
+    let before = repo.snapshot().unwrap();
+    for id in [early.clone(), format!("{}:999", first.id), first.id.clone()] {
+        let (result, commands) = trace_action(&repo, &Action::Restore { id, after: true });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("no longer in the Operation Log")
+        );
+        assert!(commands.iter().any(|cmd| cmd.contains("write-tree")));
+        assert!(
+            !commands
+                .iter()
+                .any(|cmd| cmd.contains("ls-tree") && cmd.contains(&first.id)),
+            "{commands:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(repo.snapshot().unwrap(), before);
+    }
+}
+
 #[test]
 fn the_log_adds_nothing_to_the_history_and_skips_steps_that_changed_nothing() {
     let mut fx = Fixture::new();
@@ -1109,7 +1915,17 @@ fn pack_snapshot_handles_stop_external_edits_and_git_failure() {
     // The test Git program is process-wide. Other Operation Log tests keep running real Git.
     const CHILD: &str = "OXBOW_TEST_PACK_SNAPSHOT";
     let Ok(scenario) = std::env::var(CHILD) else {
-        for scenario in ["stop", "edit", "failure", "attrs-before", "attrs-after"] {
+        for scenario in [
+            "stop",
+            "edit",
+            "failure",
+            "attrs-before",
+            "attrs-after",
+            "warm-stop",
+            "add-stop",
+            "add-retry",
+            "copy-failure",
+        ] {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -1121,14 +1937,16 @@ fn pack_snapshot_handles_stop_external_edits_and_git_failure() {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "{scenario}: {}",
-                String::from_utf8_lossy(&output.stdout)
+                "{scenario}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
             );
         }
         return;
     };
 
     let mut fx = many_tracked_edits();
+    fx.write("outside", "new file\n");
     let wrapper = fx.path().join(".git/test-git");
     let edited = fx.path().join("keep/4/50");
     let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000);
@@ -1158,7 +1976,26 @@ set -e
 attributes() {
     printf 'keep/4/50 filter=upper\n' > .git/info/attributes
 }
+# copy_index preserves the mode, so reopening the copy to set its mtime fails.
+# Git itself can still replace the tracked index via its lock file.
+if [ "$OXBOW_TEST_PACK_SNAPSHOT" = copy-failure ] && [ -n "${GIT_INDEX_FILE:-}" ]; then
+    case "$*" in
+        *"add -u")
+            git "$@"
+            chmod 400 "$GIT_INDEX_FILE"
+            printf '%s' "$GIT_INDEX_FILE" > .git/tracked-index
+            exit 0 ;;
+        *"add --pathspec-from-file=- --pathspec-file-nul")
+            printf '%s' "$GIT_INDEX_FILE" > .git/untracked-index ;;
+    esac
+fi
 case "${GIT_INDEX_FILE:-}:$*" in
+    ?*:*"add --pathspec-from-file=- --pathspec-file-nul")
+        case "$OXBOW_TEST_PACK_SNAPSHOT" in
+            add-stop) touch .git/add-entered; sleep 20 ;;
+            add-retry) if mkdir .git/failed-once 2>/dev/null; then git "$@"; exit 88; fi ;;
+        esac
+        ;;
     */snapshot-marked-*.index:*"add -u")
         git show :keep/4/50 > .git/marked-content
         if [ "$OXBOW_TEST_PACK_SNAPSHOT" = attrs-after ]; then
@@ -1173,6 +2010,7 @@ for arg; do
         touch .git/pack-entered
         case "$OXBOW_TEST_PACK_SNAPSHOT" in
             stop) sleep 20 ;;
+            warm-stop) if mkdir .git/warming 2>/dev/null; then sleep 20; fi ;;
             edit) git "$@"; printf 'update\n' > keep/4/50; touch -r .git/reference-time keep/4/50; exit 0 ;;
             failure) exit 88 ;;
             attrs-before) git "$@"; attributes; exit 0 ;;
@@ -1187,7 +2025,68 @@ exec git "$@"
     let repo = Repo::open(fx.path()).unwrap();
     let before = fx.git(&["write-tree"]);
     let entered = fx.path().join(".git/pack-entered");
-    if scenario != "stop" {
+    let cancel = Arc::new(AtomicBool::new(false));
+    if scenario == "copy-failure" {
+        // Root can reopen read-only files for writing.
+        if Command::new("id").arg("-u").output().unwrap().stdout == b"0\n" {
+            return;
+        }
+        let commands = stage_with_trace(&repo);
+        assert_eq!(commands.iter().filter(|cmd| cmd.contains("add -u")).count(), 1);
+        let tracked = read(&fx, ".git/tracked-index").unwrap();
+        assert_eq!(read(&fx, ".git/untracked-index").unwrap(), tracked);
+        assert!(scratch_entries(fx.path()).is_empty());
+        let step = repo.operation_log().unwrap().remove(0);
+        assert_eq!(
+            fx.git(&["show", &format!("{}:outside", step.before.worktree)]),
+            "new file"
+        );
+        assert_eq!(
+            fx.git(&["show", &format!("{}:keep/4/50", step.before.worktree)]),
+            "edited"
+        );
+        return;
+    }
+    if scenario == "warm-stop" {
+        std::thread::scope(|scope| {
+            let warmup = scope.spawn(|| repo.warm_undo_index(&cancel));
+            let started = std::time::Instant::now();
+            while !fx.path().join(".git/warming").exists() {
+                assert!(started.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            fx.write("outside", "during warmup\n");
+            repo.perform(&stage("stage-me")).unwrap();
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(matches!(warmup.join().unwrap(), Err(oxbow_core::Error::Cancelled)));
+        });
+        let step = repo.operation_log().unwrap().remove(0);
+        assert_eq!(
+            fx.git(&["show", &format!("{}:outside", step.before.worktree)]),
+            "during warmup"
+        );
+        assert_eq!(scratch_entries(fx.path()).len(), 1);
+        drop(repo);
+        assert!(scratch_entries(fx.path()).is_empty());
+        return;
+    }
+    if scenario.starts_with("add-") {
+        repo.warm_undo_index(&Default::default()).unwrap();
+        assert_eq!(scratch_entries(fx.path()).len(), 1);
+    }
+    if scenario == "add-retry" {
+        let commands = stage_with_trace(&repo);
+        assert!(fx.path().join(".git/failed-once").exists());
+        assert_eq!(commands.iter().filter(|cmd| cmd.contains("add -u")).count(), 2);
+        let step = repo.operation_log().unwrap().remove(0);
+        assert_eq!(
+            fx.git(&["show", &format!("{}:outside", step.before.worktree)]),
+            "new file"
+        );
+        assert_eq!(scratch_entries(fx.path()).len(), 1);
+        return;
+    }
+    if !scenario.ends_with("stop") {
         let commands = stage_with_trace(&repo);
         assert!(entered.exists());
         let step = repo.operation_log().unwrap().remove(0);
@@ -1213,8 +2112,11 @@ exec git "$@"
         return;
     }
 
-    let cancel = Arc::new(AtomicBool::new(false));
-    let marker = entered.clone();
+    let marker = if scenario == "add-stop" {
+        fx.path().join(".git/add-entered")
+    } else {
+        entered.clone()
+    };
     let stopper = stop_when(&cancel, move || marker.exists());
     let started = std::time::Instant::now();
     let result = repo.perform_with(
@@ -1879,4 +2781,48 @@ fn a_snapshot_keeps_absent_sparse_files_and_edits_outside_the_cone() {
             assert!(!fx.path().join("omit/c.txt").exists());
         }
     }
+}
+
+#[test]
+fn reftable_undo_restores_the_branch_index_and_original_tag_object() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("base", "a", "Base");
+    let tip = fx.commit("local", "b", "Local");
+    fx.git(&["branch", "other", &base]);
+    fx.git(&["tag", "-am", "Annotation", "saved"]);
+    let tag = fx.git(&["rev-parse", "refs/tags/saved"]);
+    fx.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main"]);
+    if !fx.migrate_to_reftable() {
+        return;
+    }
+    let repo = Repo::open(fx.path()).unwrap();
+    let history = repo.history(&Default::default()).unwrap();
+    assert_eq!(history.refs.len(), 3);
+    assert!(history.refs.iter().any(|r| r.name == "saved" && r.target == tip));
+    assert!(history.refs.iter().any(|r| r.name == "other" && r.target == base));
+    repo.perform(&Action::Reset {
+        commit: base.clone(),
+        mode: ResetMode::Hard,
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), base);
+    undo_last(&repo);
+    assert_eq!(fx.git(&["rev-parse", "refs/heads/main"]), tip);
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), tip);
+    assert_eq!(fx.git(&["status", "--porcelain"]), "");
+    assert_eq!(read(&fx, "local").as_deref(), Some("b"));
+    repo.perform(&Action::DeleteTag {
+        name: "saved".into(),
+        remote: None,
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["tag", "-l"]), "");
+    undo_last(&repo);
+    assert_eq!(fx.git(&["rev-parse", "refs/tags/saved"]), tag);
+
+    fx.git(&["switch", "--detach", &base]);
+    let head = repo.head().unwrap();
+    assert_eq!(head.branch, None);
+    assert_eq!(head.commit, Some(base));
+    repo.snapshot().unwrap();
 }

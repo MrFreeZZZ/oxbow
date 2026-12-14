@@ -131,7 +131,7 @@ export function fileMenu(scope: RepoScope, repo: string, file: FileChange, group
   entries.push({ kind: "sep" });
   if (file.status !== "untracked" && file.status !== "added") entries.push({ kind: "item", label: "File History", icon: menuIcons.history, run: () => scope.nav.openFile(file.path) });
   // Saved versions of any file, new or deleted ones too.
-  entries.push({ kind: "item", label: "Local History", icon: menuIcons.history, run: () => scope.nav.openFile(file.path, NEWEST_SAVED) });
+  entries.push({ kind: "item", label: "Local History", icon: menuIcons.localHistory, run: () => scope.nav.openFile(file.path, NEWEST_SAVED) });
   if (side === "unstaged") {
     entries.push({ kind: "sep" });
     entries.push({ kind: "item", label: file.status === "untracked" ? "Delete File…" : "Discard Changes…", icon: menuIcons.drop, danger: true, run: () => a.discard([file]) });
@@ -200,7 +200,7 @@ export function commitFileMenu(scope: RepoScope, repo: string, file: FileChange,
   if (file.status !== "deleted") {
     entries.push({ kind: "item", label: revealLabel, icon: menuIcons.reveal, run: () => scope.api.revealFile(file.path).catch((err) => scope.confirm.fail(err)) });
   }
-  entries.push({ kind: "item", label: "Local History", icon: menuIcons.history, run: () => scope.nav.openFile(file.path, NEWEST_SAVED) });
+  entries.push({ kind: "item", label: "Local History", icon: menuIcons.localHistory, run: () => scope.nav.openFile(file.path, NEWEST_SAVED) });
   entries.push(copyMenu(scope, repo, [file.path]));
   return { entries, label: `${name} menu` };
 }

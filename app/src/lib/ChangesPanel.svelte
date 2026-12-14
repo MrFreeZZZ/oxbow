@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import FileFilter from "./FileFilter.svelte";
   import { tick, untrack, type Snippet } from "svelte";
@@ -8,11 +9,10 @@
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import { type Part, type Request } from "./confirm.svelte";
   import type { Action, ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
-  import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
+  import { lane, plate, shortId, splitPath, tint, fileDeletionWidth } from "./format";
   import { tabStepper } from "./tabs";
   import { activateFile, fileFocusDirection, moveHistoryFileFocus } from "./diffFileNavigation";
   import ChangesDiff from "./ChangesDiff.svelte";
-  import CommitChain from "./CommitChain.svelte";
   import { cancelDiffEndAnchor, diffScroll, diffTopBehavior } from "./diffScroll";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import {
@@ -57,7 +57,6 @@
     operationInProgress = false,
     branch,
     head,
-    lookup,
     onSelect,
     locked = null,
     changes,
@@ -88,9 +87,8 @@
     row: HistoryRow | null;
     operationInProgress?: boolean;
     branch: string | null;
-    /** The checked-out commit, for Amend. */
+    /** The checked-out commit, when loaded. */
     head: HistoryRow | null;
-    lookup: (id: string) => HistoryRow | undefined;
     onSelect: (id: string) => void;
     /** The protected branch whose last commit is already pushed: Amend stays off. */
     locked?: string | null;
@@ -112,6 +110,7 @@
     onResolve?: () => void;
   } = $props();
   const color = $derived(row?.graph.color ?? head?.graph.color ?? 0);
+  const headId = $derived(head?.id ?? row?.parents[0]);
   const draft = $derived(draftFor(repo));
   const amending = $derived(draft.amend && !!head && head.id === draft.amendOn ? head.id : null);
 
@@ -498,7 +497,14 @@
   });
 
   $effect(() => {
+    if (scope.isActive()) return;
+    reads.suspendCounts();
+    return () => { if (scope.isActive()) reads.resumeCounts(); };
+  });
+
+  $effect(() => {
     const history = backgroundHistory;
+    void reads.countRetry;
     if (reads.snapshot === null || reads.snapshot !== snapshot || confirm.indexUpdate === "running") return;
     if ((mainDiff && shown && !reads.diffSettled) || (allDiffs && visibleSections.some(({ read }) => !read.diffSettled))) return;
     let nextFrame = 0;
@@ -700,6 +706,7 @@
     show(next);
     return true;
   });
+  const canStepFiles = $derived(!!(conflicted.length || tracked.length || grouped.lists.some((group) => group.files.length) || untracked.length || staged.length));
 
   /** The files Stage & Next File goes through: the unstaged edits, each changelist's, then the
    *  new files; each as its list and its path. */
@@ -887,6 +894,7 @@
     const review = reviewChoice;
     if (editsIndex) {
       confirm.indexUpdate = "running";
+      reads.suspendCounts();
       indexFeedback = { action, group, read, updatingFrom: null };
     }
     let done: boolean;
@@ -913,7 +921,10 @@
         }
       }
     } finally {
-      if (editsIndex && confirm.indexUpdate === "running") confirm.indexUpdate = null;
+      if (editsIndex) {
+        if (confirm.indexUpdate === "running") confirm.indexUpdate = null;
+        reads.resumeCounts();
+      }
     }
     if (!done) return false;
     if (!editsIndex) void onChanged();
@@ -1347,7 +1358,7 @@
 
 {#snippet dropRow(label: string)}
   <div class="drop-row" aria-hidden="true">
-    <svg class="icon" viewBox="0 0 16 16"><path d="M8 3v9M4.5 8.5 8 12l3.5-3.5" /></svg>{label}
+    <LucideIcon name="arrow-down" size={14} />{label}
   </div>
 {/snippet}
 
@@ -1359,11 +1370,18 @@
         <span class="head-title" title={row?.summary}>{row?.summary ?? "Uncommitted changes"}</span>
         {#if branch}
           <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branch}>
-            <svg class="icon tiny" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
+            <LucideIcon name="git-branch" size={12} />
             <span class="branch-name">{branch}</span>
           </span>
         {/if}
       </h1>
+      {#if headId}
+        {@const id = headId}
+        <button type="button" class="head-link" disabled={!head} onclick={() => onSelect(id)}
+          title={head ? `${shortId(id)} ${head.summary}` : `${id} is not loaded`}>
+          HEAD <span class="mono">{shortId(id)}</span>
+        </button>
+      {/if}
       {#if showSummary && tree}
         <span class="sub">{worktreeCountParts(summaryCounts).map((part) => part.text).join(" · ")}</span>
       {/if}
@@ -1386,7 +1404,6 @@
       {/if}
       {@render panelActions?.()}
     </div>
-    {#if row}<div class="head-chain"><CommitChain {row} childIds={[]} {lookup} {onSelect} /></div>{/if}
   </div>
   {@render searchNote?.()}
 
@@ -1561,13 +1578,13 @@
   {#snippet filesPane(view: HistoryFilesViewport)}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="files history-file-list" use:registerHistoryFiles={view} bind:this={filesBox} aria-label="Working copy"
-      data-steps use:tabStepper={stepper} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
+      data-steps use:tabStepper={{ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
       style:--selection-fill={tint(color, "head")} onkeydown={(event) => moveHistoryFileFocus(event, view)}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
       <div class="tools">
         <div class="filter"><FileFilter bind:value={filter} {color} /></div>
         <button class="button icon-only small" onclick={() => newList()} aria-label="New Changelist…" title="New Changelist: a named group of unstaged changes, committed on its own">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 4h7M2.5 8h7M2.5 12h4.5M12 9.5v5M9.5 12h5" /></svg>
+          <LucideIcon name="list-plus" size={13} />
         </button>
       </div>
 
@@ -1717,7 +1734,7 @@
     min-height: 40px;
     padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
     display: grid;
-    grid-template: "meta chain actions" / fit-content(45%) minmax(0, 1fr) max-content;
+    grid-template: "meta actions" / minmax(0, 1fr) max-content;
     align-items: center;
     flex-shrink: 0;
     gap: var(--space-2) var(--space-4);
@@ -1739,18 +1756,24 @@
     gap: 2px;
     justify-self: end;
   }
-  .head-chain {
-    grid-area: chain;
-    min-width: 0;
+  .head-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 22px;
+    font-size: var(--text-small);
+    color: var(--text2);
   }
-  @container changes-panel (width < 900px) {
-    .head {
-      grid-template: "meta actions" "chain chain" / minmax(0, 1fr) max-content;
-    }
+  .head-link:not(:disabled) .mono {
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .head-link:hover:not(:disabled) .mono {
+    text-decoration: underline;
   }
   @container changes-panel (width < 460px) {
     .head {
-      grid-template: "meta" "actions" "chain" / minmax(0, 1fr);
+      grid-template: "meta" "actions" / minmax(0, 1fr);
     }
   }
   .file-tools {
@@ -1796,11 +1819,6 @@
     line-height: 1;
     white-space: nowrap;
   }
-  .tiny {
-    width: 12px;
-    height: 12px;
-    flex-shrink: 0;
-  }
   .sub {
     min-width: 0;
     font-size: var(--text-caption);
@@ -1840,17 +1858,20 @@
     align-items: center;
   }
   .all-changes {
-    gap: 10px;
+    gap: 6px;
     min-height: 34px;
     padding-top: var(--space-2);
     padding-bottom: var(--space-1);
     flex-shrink: 0;
   }
   .heading-slot {
-    flex: 1;
-    min-width: 0;
+    flex: 1 0 auto;
     display: flex;
     align-items: center;
+  }
+  /* Let the section links wrap before the fixed All Changes label is shortened. */
+  .heading-slot :global(.diff-section-heading) {
+    max-width: none;
   }
   .section-jumps {
     display: flex;
@@ -1881,7 +1902,7 @@
     outline: 1px solid color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
     outline-offset: -1px;
     box-shadow: none;
-    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
+    background-color: color-mix(in srgb, var(--lane) var(--tint-head), transparent);
   }
   @media (forced-colors: active) {
     .section-jumps .button:focus-visible,
@@ -1969,10 +1990,6 @@
     font-size: var(--text-small);
     font-weight: 600;
     color: var(--accent-ink);
-  }
-  .drop-row .icon {
-    width: 14px;
-    height: 14px;
   }
   .files.dragging {
     cursor: grabbing;

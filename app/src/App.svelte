@@ -3,6 +3,7 @@
   import { settings, type RepoNotice } from "./lib/api";
   import { WORKTREE_ID, type Gone, type History, type HistoryRow, type ReadPart, type RecentRepo, type ReflogEntry, type RepoSummary } from "./lib/types";
   import { RepoSession } from "./lib/repoSession.svelte";
+  import LucideIcon, { type LucideName } from "./lib/LucideIcon.svelte";
   import Sidebar from "./lib/Sidebar.svelte";
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
@@ -25,18 +26,20 @@
   import OperationBanner from "./lib/OperationBanner.svelte";
   import { abortRequest, continueRequest, describe, skipRequest } from "./lib/merge";
   import { applyPatchesRequest as applyPatchesRequestInRepo, choosePatchFiles, savePatchesRequest as savePatchesRequestInRepo, type PatchTarget } from "./lib/patches";
-  import { stashRequest } from "./lib/stash";
+  import { stashRequest, restoreRequest as restoreStashRequest } from "./lib/stash";
+  import { openInFileManagerLabel } from "./lib/openFile";
   import { newWorktreeRequest as newWorktreeRequestInRepo } from "./lib/worktrees";
   import StashesView from "./lib/StashesView.svelte";
-  import { ancestors } from "./lib/commits";
+  import { ancestors, cherryPickRequest } from "./lib/commits";
+  import { patchRange } from "./lib/historyAncestry";
   import { lockedCommit } from "./lib/protect";
   import type { Operation } from "./lib/types";
   import Menu, { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
   import { fetchRequest as fetchRequestInRepo, pullRequest as pullRequestInRepo, pushRequest as pushRequestInRepo, syncBlock, unshallowRequest as unshallowRequestInRepo, type RemoteContext, type SyncFix } from "./lib/remote";
   import SyncButtons from "./lib/SyncButtons.svelte";
   import Welcome from "./lib/Welcome.svelte";
-  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome } from "./lib/detailsChrome.svelte";
-  import { DETAILS_PANEL_MIN } from "./lib/detailsChrome";
+  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar, setSidebarWidth } from "./lib/detailsChrome.svelte";
+  import { clampSidebarWidth, DETAILS_PANEL_MIN, SIDEBAR_MAX } from "./lib/detailsChrome";
   import { useRepoScope } from "./lib/repoScope";
   import { repoTabDigit } from "./lib/repoTabNumbers";
   import { autoFetchScheduled, repoWorkOnFocus } from "./lib/tabWork";
@@ -106,6 +109,7 @@
   import type { CompareMode } from "./lib/types";
   import { startPublish as startPublishInRepo, startPublishGitLab as startPublishGitLabInRepo } from "./lib/publish";
   import OperationLog from "./lib/OperationLog.svelte";
+  import OperationLogScreen from "./lib/OperationLogScreen.svelte";
   import { shortcut, withKeys } from "./lib/keys";
   import { cannotRestore, isRedo, lostRow, undoRequest } from "./lib/oplog.svelte";
   import { canBack, canForward, crumbs, detailOfPlace, moveToPlace, nameOfPlace, newNavigationTrail, placeKey, recordPlace, resetNavigationTrail, type HistoryFileSelection, type HistoryPosition, type Place } from "./lib/backStack";
@@ -118,7 +122,7 @@
   import { confirmedClean } from "./lib/reads";
   import type { WorktreeCounts } from "./lib/changesView";
   import TipCard from "./lib/TipCard.svelte";
-  import { fixChoices, fixRequest, fixStateLine, loadFixState as loadFixStateInRepo, type FixContext, type FixId } from "./lib/fixes";
+  import { fixChoices, fixRequest, fixStateLine, loadFixState as loadFixStateInRepo, type FixContext, type FixChoice } from "./lib/fixes";
   import { bisectMarkRequest, bisectResetRequest } from "./lib/bisect";
   import { keys, mac } from "./lib/keys";
   import type { BisectMark, OpEntry } from "./lib/types";
@@ -331,6 +335,8 @@
   }
 
   let searchField = $state<SearchField>();
+  let operationScreen = $state<OperationLogScreen>();
+  let operationSearch = $state<HTMLInputElement>();
   let findField = $state<FindField>();
   let browseView = $state<BrowseScreen>();
   let stashesView = $state<StashesView>();
@@ -397,28 +403,33 @@
   const PANEL_MIN = DETAILS_PANEL_MIN;
   const panelMaxWidth = `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`;
   const SIDEBAR = 280;
-  const SETTINGS_ICON =
-    "M12.78 6.52L14.44 6.56L14.44 9.44L12.78 9.48L12.42 10.33L13.57 11.54L11.54 13.57L10.33 12.42L9.48 12.78L9.44 14.44L6.56 14.44L6.52 12.78L5.67 12.42L4.46 13.57L2.43 11.54L3.58 10.33L3.22 9.48L1.56 9.44L1.56 6.56L3.22 6.52L3.58 5.67L2.43 4.46L4.46 2.43L5.67 3.58L6.52 3.22L6.56 1.56L9.44 1.56L9.48 3.22L10.33 3.58L11.54 2.43L13.57 4.46L12.42 5.67zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4";
-  const CONSOLE_ICON = "M1.8 4a1.5 1.5 0 0 1 1.5-1.5h9.4A1.5 1.5 0 0 1 14.2 4v8a1.5 1.5 0 0 1-1.5 1.5H3.3A1.5 1.5 0 0 1 1.8 12zM4.8 6.2 6.8 8l-2 1.8M8.3 10H11";
-  const COMMANDS_ICON = "M2 5l3 3-3 3M8 4h6M8 8h6M8 12h6";
-  const NEW_BRANCH_ICON = "M3 3.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M3 12.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M4.5 5v6M11.5 2.5v6M8.5 5.5h6";
+  // Keep the repository picker and search usable when they share the toolbar.
+  const TOOLBAR_MIN = NARROW - SIDEBAR;
+  const sidebarLimit = $derived(narrow || tabStrip ? SIDEBAR_MAX : Math.min(SIDEBAR_MAX, windowWidth - TOOLBAR_MIN));
+  const sidebarWidth = $derived(Math.min(detailsChrome.sidebarWidth ?? SIDEBAR, sidebarLimit));
+
+  function startSidebarResize(event: PointerEvent) {
+    const start = sidebarWidth;
+    resizeSidebar(event, (delta) => clampSidebarWidth(Math.min(start + delta, sidebarLimit)));
+  }
+
   const updateInMore = $derived(narrow && !tabStrip ? updates.actionLabel : null);
   const openUpdates = () => api.openSettings("updates").catch((error) => confirm.fail(error));
   /** New Branch, Console and Settings, which a narrow window's toolbar has no room for. */
   function moreEntries(): MenuEntry[] {
     const entries: MenuEntry[] = [];
-    if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: SETTINGS_ICON, run: openUpdates });
-    if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: NEW_BRANCH_ICON, run: newBranch });
-    if (compactHistoryToolbar && history?.head.branch && history.head.commit && !history.remotes.length) {
+    if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: "settings", run: openUpdates });
+    if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: menuIcons.newBranch, run: newBranch });
+    if ((compactHistoryToolbar || logToolbar) && history?.head.branch && history.head.commit && !history.remotes.length) {
       entries.push({ kind: "item", label: "Publish to GitHub…", icon: menuIcons.push, run: publishToGitHub });
       if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: menuIcons.push, run: publishToGitLab });
     }
-    entries.push({ kind: "item", label: "Custom Commands…", icon: CONSOLE_ICON, run: manageCommands });
+    entries.push({ kind: "item", label: "Custom Commands…", icon: menuIcons.terminal, run: manageCommands });
     for (const command of commandsFor(prefs.get("oxbow.commands"), repo?.path ?? "")) {
-      entries.push({ kind: "item", label: command.name, icon: CONSOLE_ICON, run: () => void runCustom(command) });
+      entries.push({ kind: "item", label: command.name, icon: menuIcons.terminal, run: () => void runCustom(command) });
     }
-    entries.push({ kind: "item", label: "Console", icon: CONSOLE_ICON, keys: shortcut("console") || undefined, run: () => api.openConsole() });
-    entries.push({ kind: "item", label: "Settings…", icon: SETTINGS_ICON, keys: shortcut("settings") || undefined, run: () => api.openSettings() });
+    entries.push({ kind: "item", label: "Console", icon: menuIcons.terminal, keys: shortcut("console") || undefined, run: () => api.openConsole() });
+    entries.push({ kind: "item", label: "Settings…", icon: "settings", keys: shortcut("settings") || undefined, run: () => api.openSettings() });
     return entries;
   }
   /** The diff uses the whole width when the graph is out. Both History views share that choice. */
@@ -465,17 +476,18 @@
     showDetails();
     pick(WORKTREE_ID);
   }
-  const contentWidth = $derived(windowWidth - (narrow || sideHidden ? 0 : SIDEBAR));
+  const contentWidth = $derived(windowWidth - (narrow || sideHidden ? 0 : sidebarWidth));
   const panelMax = $derived(Math.max(PANEL_MIN, contentWidth - GRAPH_MIN));
   /** A hidden sidebar's room goes to the details panel, as in Mail: the graph keeps its width and only moves to the edge. */
-  const panelBonus = $derived(!narrow && sideHidden ? SIDEBAR : 0);
+  const panelBonus = $derived(!narrow && sideHidden ? sidebarWidth : 0);
   const shownPanelWidth = $derived.by(() =>
     detailsChrome.panelWidth === null ? panelMax : Math.min(Math.max(detailsChrome.panelWidth + panelBonus, PANEL_MIN), panelMax),
   );
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
   const compactHistoryToolbar = $derived(narrow && !tabStrip && view === "history" && !showConflicts);
-  const showBranchPicker = $derived((view !== "file" && view !== "browse") || showConflicts);
+  const logToolbar = $derived(view === "oplog" && !showConflicts);
+  const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
   let stackBranch = $state<string | null>(null);
 
@@ -574,6 +586,7 @@
     untrack(() => {
       const becameActive = active && !wasActive;
       if (!active && wasActive) {
+        moveRequest++;
         returnToHistory = navigation.scroll;
         cancelAnimationFrame(refreshOnReturn);
       }
@@ -655,17 +668,17 @@
   const placeName = (p: Place) => nameOfPlace(p, (branch, forge) => github.pullOf(branch, forge));
   const placeDetail = (p: Place) => detailOfPlace(p, (id) => rowsById.get(id), history?.head.branch ?? null);
 
-  const placeIcons: Record<Place["view"], string> = {
-    history: menuIcons.branch,
+  const placeIcons: Record<Place["view"], LucideName> = {
+    history: menuIcons.history,
     file: menuIcons.history,
     stashes: menuIcons.stash,
-    oplog: menuIcons.undo,
-    local: menuIcons.history,
+    oplog: "scroll-text",
+    local: menuIcons.localHistory,
     compare: menuIcons.compare,
     series: menuIcons.compare,
-    pull: menuIcons.merge,
+    pull: menuIcons.pullRequest,
     stack: menuIcons.rebase,
-    reviews: menuIcons.merge,
+    reviews: "message-square-text",
     browse: menuIcons.folder,
   };
 
@@ -817,6 +830,7 @@
     });
   }
   const rowsById = $derived(loader.rowsById);
+  const historyRows = $derived(history?.rows);
   $effect(() => {
     if (!history) return;
     for (const id of openFiles) {
@@ -836,10 +850,9 @@
   const pickedSubmodule = $derived(submoduleSel ? (history?.submodules.find((s) => s.path === submoduleSel) ?? null) : null);
   const pair = $derived.by(() => {
     const other = second ? rowsById.get(second) : undefined;
-    if (!history || !selectedRow || selectedRow.worktree || !other || other.worktree || other.id === selectedRow.id) return null;
+    if (!historyRows || !selectedRow || selectedRow.worktree || !other || other.worktree || other.id === selectedRow.id) return null;
     // Rows are newest first, so the later one in the list is the older commit.
-    const rows = history.rows;
-    return rows.indexOf(other) > rows.indexOf(selectedRow) ? { older: other, newer: selectedRow } : { older: selectedRow, newer: other };
+    return historyRows.indexOf(other) > historyRows.indexOf(selectedRow) ? { older: other, newer: selectedRow } : { older: selectedRow, newer: other };
   });
   /** The details panel shows the working copy. */
   const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
@@ -990,6 +1003,7 @@
    *  latest commit is selected, as in the design. */
   /** Confirm and run an action, then reload. True when it ran and succeeded. */
   async function run(pending: Request | Promise<Request>): Promise<boolean> {
+    const comparisonBefore = oplog.compare;
     let request: Request;
     try {
       request = await pending;
@@ -1017,7 +1031,10 @@
     // A stash made or put back is the newest, and the Stashes screen shows it.
     if (ok && (request.action?.kind === "stashPush" || request.action?.kind === "stashHunk" || request.action?.kind === "stashStore")) stashSel = history?.stashes[0]?.id ?? null;
     const after = history?.head;
-    if (after?.commit && (after.branch !== before?.branch || after.commit !== before?.commit)) (after.branch !== before?.branch ? jump : select)(after.commit);
+    const newComparison = kind === "restore" && oplog.compare && oplog.compare !== comparisonBefore;
+    if (!newComparison && after?.commit && (after.branch !== before?.branch || after.commit !== before?.commit)) {
+      (after.branch !== before?.branch ? jump : select)(after.commit);
+    }
     openConflicts(opBefore);
     return ok;
   }
@@ -1031,7 +1048,7 @@
   let toldUnreadable = false;
   $effect(() => {
     const failure = prefs.failure;
-    if (!failure) return;
+    if (!failure || !scope.isActive() || (failure.key === "oxbow.operationLog.layout" && view === "oplog")) return;
     settingsNote = { text: `Couldn’t save the setting, so it is back to how it was. ${failure.error}`, tone: "error" };
     prefs.failure = null;
   });
@@ -1048,6 +1065,7 @@
 
   /** ⌘Z: back to before the newest step of the Operation Log. */
   async function undoLatest() {
+    if (logToolbar && operationScreen) return operationScreen.undoLatest(false);
     oplog.open = false;
     const latest = await oplog.newest();
     if (latest instanceof Error) confirm.say(`${latest.message} Nothing was undone.`, "error");
@@ -1058,6 +1076,7 @@
 
   /** ⇧⌘Z: redo, when the newest step of the Operation Log is an undo. */
   async function redoLatest() {
+    if (logToolbar && operationScreen) return operationScreen.undoLatest(true);
     oplog.open = false;
     const latest = await oplog.newest();
     if (latest instanceof Error) confirm.say(`${latest.message} Nothing was redone.`, "error");
@@ -1097,17 +1116,22 @@
       const rightInset = right ? right.left + right.width / 2 - trail.getBoundingClientRect().left : 0;
       searchBalance = leftInset + rightInset;
     };
-    const resized = new ResizeObserver(measure);
+    let balanceFrame = 0;
+    const schedule = () => {
+      balanceFrame ||= requestAnimationFrame(() => { balanceFrame = 0; measure(); });
+    };
+    const resized = new ResizeObserver(schedule);
     const observeControls = () => {
       resized.disconnect();
       for (const element of [lead, ...lead.children, trail, ...trail.children]) resized.observe(element);
-      measure();
+      schedule();
     };
     const changed = new MutationObserver(observeControls);
     changed.observe(lead, { childList: true });
     changed.observe(trail, { childList: true });
     observeControls();
     return () => {
+      cancelAnimationFrame(balanceFrame);
       changed.disconnect();
       resized.disconnect();
     };
@@ -1124,21 +1148,46 @@
 
   /** What the menu bar shows of this window last, so only changes go to it. */
   let menuShown = "";
+  let menuRevision = 0;
+  const menuAvailability = $derived.by((): Available => new Map(paletteCommands().map((c) => [c.id, c.title])));
   /** The menu bar shows the commands of the window in front (appMenu.ts). */
   function showMenu() {
     if (!mac) return;
+    const revision = ++menuRevision;
     if (!scope.isActive()) {
       menuShown = "";
       return;
     }
-    const available: Available = new Map(paletteCommands().map((c) => [c.id, c.title]));
+    const available = new Map(menuAvailability);
     available.set("palette", undefined);
-    if (history) for (const id of ["findNext", "findPrevious", "nextTab", "previousTab"]) available.set(id, undefined);
-    const menus = menuBar(available, (id) => commandOf(id).title, (id) => bindingsOf(id));
-    const text = JSON.stringify(menus);
-    if (text === menuShown || !document.hasFocus()) return;
-    menuShown = text;
-    api.setMenu(menus).catch(() => {});
+    if (available.has("find")) {
+      available.set("find", menuFindTitle);
+      if (canStepFind) for (const id of ["findNext", "findPrevious"]) available.set(id, undefined);
+    }
+    const inline = selected !== null && openFiles.has(selected);
+    const keys = prefs.get("oxbow.keyboard.shortcuts");
+    // Reading the set's iterator tracks lists that mount after their asynchronous file load.
+    const hasFileSteppers = !scope.fileSteppers.values().next().done;
+    void tick().then(() => {
+      if (revision !== menuRevision || !scope.isActive() || !document.hasFocus()) return;
+      if (available.has("find")) {
+        const files = navigationFiles(inline);
+        if (files && stepperOf(files)) {
+          if (hasFileSteppers && scope.fileSteppers.has(files)) {
+            available.set("nextTab", "Next File");
+            available.set("previousTab", "Previous File");
+          }
+        } else if (detailTabs().length > 1) {
+          available.set("nextTab", undefined);
+          available.set("previousTab", undefined);
+        }
+      }
+      const menus = menuBar(available, (id) => commandOf(id).title, (id) => bindingsOf(id, keys));
+      const text = JSON.stringify(menus);
+      if (text === menuShown) return;
+      menuShown = text;
+      api.setMenu(menus).catch(() => {});
+    });
   }
   $effect(showMenu);
 
@@ -1263,16 +1312,23 @@
     changesPanel?.openCommit();
   }
 
-  /** The next or the previous tab of the details panel, as ⌥⌘→ steps through VS Code's editors. */
-  function stepTab(by: 1 | -1): boolean {
-    if (showConflicts) return false;
-    const files = view === "compare" || view === "stashes" || view === "series"
-      ? document.querySelector("[data-comparison-files]:not([inert] *)")
-      : content?.querySelector("aside.panel [data-comparison-files]") ?? content?.querySelector(".history .inline-files.active [data-steps]")
+  function navigationFiles(inline = selected !== null && openFiles.has(selected)) {
+    if (showConflicts) return null;
+    return view === "compare" || view === "stashes" || view === "series"
+      ? repoWindow?.querySelector("[data-comparison-files]:not([inert] *)")
+      : content?.querySelector("aside.panel [data-comparison-files]") ?? (inline ? content?.querySelector(".history .inline-files.active [data-steps]") : null)
         ?? content?.querySelector("aside.panel [data-steps]");
-    const steps = stepperOf(files);
+  }
+
+  function detailTabs() {
+    return showConflicts ? [] : Array.from(content?.querySelectorAll<HTMLElement>('aside.panel [role="tablist"] [role="tab"]') ?? []);
+  }
+
+  /** The next or the previous file or detail tab, as ⌥⌘→ steps through VS Code's editors. */
+  function stepTab(by: 1 | -1): boolean {
+    const steps = stepperOf(navigationFiles());
     if (steps) return steps(by, true);
-    const tabs = [...(content?.querySelectorAll<HTMLElement>('aside.panel [role="tablist"] [role="tab"]') ?? [])];
+    const tabs = detailTabs();
     if (!tabs.length) return false;
     const focused = document.activeElement && tabs.includes(document.activeElement as HTMLElement);
     // File tabs go by their whole list: of thousands of files only some tabs are drawn.
@@ -1321,6 +1377,39 @@
     resolving = false;
     requestAnimationFrame(() => stashesView?.focusFilter());
   }
+
+  const searchTarget = $derived(!showConflicts && view === "file" ? "file"
+    : !showConflicts && view === "browse" ? "browse"
+    : logToolbar ? "oplog"
+    : !showConflicts && view === "stashes" && history?.stashes.length ? "stashes" : "history");
+  const menuFindTitle = $derived(searchTarget === "file" ? "Find in File"
+    : searchTarget === "browse" ? browseView?.findTitle() ?? "Find File"
+    : searchTarget === "oplog" ? "Find in Operation Log"
+    : searchTarget === "stashes" ? "Find in Stashes" : "Find in History");
+
+  function searchLog(text: string, typing = false) {
+    const screen = oplog.screen;
+    if (screen.tab === "reflog") screen.updateReflog({ text }, typing);
+    else if (screen.tab === "deep") screen.filterDeep({ text });
+    else screen.steps.filters = { ...screen.steps.filters, text };
+  }
+
+  function findHere() {
+    if (searchTarget === "file") findField?.focus();
+    else if (searchTarget === "browse") browseView?.focusFind();
+    else if (searchTarget === "oplog") {
+      operationSearch?.focus();
+      operationSearch?.select();
+    }
+    else if (searchTarget === "stashes") stashesView?.focusFilter();
+    else findInHistory();
+  }
+
+  const canStepFind = $derived.by(() => {
+    if (searchTarget === "file") return !!findField && (nav.found.count > 0 || !!nav.find.text);
+    if (searchTarget === "browse") return browseView?.canStepFind() ?? false;
+    return view === "history" && !showConflicts && matches.length > 0;
+  });
 
   /** Activity, under Fetch: what runs in the background, what failed, and Reload. */
   function showActivity() {
@@ -1377,8 +1466,10 @@
     const h = history;
     const t = h.tracking;
     const busy = !!h.operation || !!h.bisect;
-    add("closeRepo", closeRepo);
+    add("closeRepo", closeRepo, tabStrip ? "Close Repository Tab" : undefined);
     add("reload", () => void reload());
+    add("openInFileManager", () => void api.openInFileManager().catch((err) => confirm.fail(err)), openInFileManagerLabel());
+    add("openInTerminal", () => void api.openInTerminal().catch((err) => confirm.fail(err)));
     add("quickOpen", () => (nav.quickOpen = true));
     add("goToBranch", () => openObjects("branches"));
     if (h.refs.some((r) => r.kind === "tag")) add("goToTag", () => openObjects("tags"));
@@ -1388,7 +1479,8 @@
     if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseCommitLabel(browseRow)));
     if (h.worktrees.length > 1) add("openWorktree", () => openObjects("worktrees"));
     if (h.submodules.length) add("openSubmodule", () => openObjects("submodules"));
-    add("find", view === "browse" ? () => browseView?.focusFind() : () => findInHistory(),
+    if (searchTarget === "oplog") add("find", findHere, menuFindTitle);
+    else add("find", view === "browse" ? () => browseView?.focusFind() : () => findInHistory(),
       view === "browse" ? "Find in File" : undefined);
     add("findCode", () => findInHistory("code"));
     if (h.stashes.length) add("findStashes", findInStashes, undefined, view === "stashes" ? "find" : undefined);
@@ -1410,7 +1502,7 @@
       add("focusOnly", () => void setFocusOnly(!focusOnly), focusOnly ? "Show All Branches" : "Show Current Branch Only");
     }
     add("commit", () => void commitChanges());
-    if (h.rows.some((r) => r.worktree)) {
+    if (h.rows[0]?.worktree) {
       add("changes", () => ((view = "history"), (resolving = false), showChanges()));
       add("newChangelist", newChangelist);
       add("commitChangelist", commitChangelist);
@@ -1440,7 +1532,7 @@
     }
     if (!busy) {
       add("checkout", () => {
-        view = view === "file" || view === "browse" ? "history" : view;
+        view = view === "file" || view === "browse" || view === "oplog" ? "history" : view;
         resolving = false;
         requestAnimationFrame(() => branchPicker?.show());
       });
@@ -1451,7 +1543,7 @@
       const row = selectedRow;
       add("splitCommit", () => openSplit(row));
     }
-    const saving = selectedRow && !selectedRow.worktree && !h.stashes.some((s) => s.id === selectedRow.id) ? patchTarget(selectedRow) : null;
+    const saving = selectedPatchTarget;
     if (saving) add("savePatches", () => void run(savePatchesRequest(saving)), saving.count === 1 && !saving.since ? "Save as Patch…" : undefined);
     if (!busy) add("applyPatches", () => void applyPatches());
     if (operation?.conflicted) add("resolve", () => (resolving = true));
@@ -1550,12 +1642,7 @@
         else openObjects("branches");
         return true;
       case "find":
-        // In File History, ⌘F finds in the file.
-        if (view === "file" && !showConflicts) findField?.focus();
-        else if (view === "browse" && !showConflicts) browseView?.focusFind();
-        // In Stashes, it filters the stashes.
-        else if (view === "stashes" && !showConflicts && history.stashes.length) stashesView?.focusFilter();
-        else findInHistory();
+        findHere();
         return true;
       case "findCode":
         findInHistory("code");
@@ -1614,7 +1701,7 @@
       case "changes":
         view = "history";
         resolving = false;
-        if (history.rows.some((r) => r.worktree)) showChanges();
+        if (history.rows[0]?.worktree) showChanges();
         else if (changesPhase === "ready" && history.changes) confirm.say("No uncommitted changes.");
         else if (changesPhase === "loading") confirm.say("Reading uncommitted changes…");
         else confirm.say("Uncommitted changes aren’t known.", "warn");
@@ -1714,35 +1801,59 @@
     return fc;
   }
 
-  /** Open the sheet of the fix picked in Fix a Mistake. `fc` is taken before the picker closes. */
-  function pickFix(fc: FixContext, id: FixId) {
+  function recoverDeletedStash() {
+    oplog.screen.tab = "deep";
+    oplog.screen.filterDeep({ text: "" }, "stashes");
+    view = "oplog";
+    resolving = false;
+  }
+
+  function pickFix(fc: FixContext, id: FixChoice["id"]) {
     fixing = null;
-    void run(fixRequest(fc, id));
+    switch (id) {
+      case "deletedStash": return recoverDeletedStash();
+      case "lostFiles": view = "local"; break;
+      case "deletedBranch":
+        oplog.screen.tab = "steps";
+        view = "oplog";
+        break;
+      case "lostCommits":
+      case "remoteRewrite":
+        oplog.screen.filter(id === "remoteRewrite" ? "remote" : "", "", "", id === "remoteRewrite");
+        oplog.screen.tab = "reflog";
+        view = "oplog";
+        break;
+      default: void run(fixRequest(fc, id)); return;
+    }
+    resolving = false;
   }
 
   /** Why no fix can run now: something git is in the middle of comes first. */
   const fixBusy = $derived(operation ? `Finish or abort the ${describe(operation).noun.toLowerCase()} in progress first.` : history?.bisect ? "Finish the bisect first." : null);
 
-  /** The commits Save as Patches writes for `row`: the pair picked with ⌘-click when `row` is
-   *  one of them and the older one is before the newer, else `row` alone. */
+  const pairPatchTarget = $derived.by((): PatchTarget | null => {
+    if (!pair) return null;
+    const { older, newer } = pair;
+    const range = patchRange(rowsById, older, newer);
+    if (!range) return null;
+    return {
+      to: newer.id,
+      ...range,
+      name: newer.labels.find((l) => l.kind === "local")?.name ?? newer.summary,
+      what: ["The commits from ", { code: older.id.slice(0, 7) }, " ", { quote: older.summary }, " to ", { code: newer.id.slice(0, 7) }, " ", { quote: newer.summary }],
+    };
+  });
+
+  /** Use the picked range for either of its endpoints, and a single patch everywhere else. */
   function patchTarget(row: HistoryRow): PatchTarget {
-    if (pair && history && (row.id === pair.older.id || row.id === pair.newer.id)) {
-      const { older, newer } = pair;
-      const since = older.parents[0];
-      if (since && ancestors(history, newer.id).has(older.id)) {
-        const before = ancestors(history, since);
-        const count = [...ancestors(history, newer.id)].filter((id) => !before.has(id) && (rowsById.get(id)?.parents.length ?? 1) < 2).length;
-        return {
-          to: newer.id,
-          since,
-          count,
-          name: newer.labels.find((l) => l.kind === "local")?.name ?? newer.summary,
-          what: ["The commits from ", { code: older.id.slice(0, 7) }, " ", { quote: older.summary }, " to ", { code: newer.id.slice(0, 7) }, " ", { quote: newer.summary }],
-        };
-      }
+    if (pair && (row.id === pair.older.id || row.id === pair.newer.id) && pairPatchTarget) {
+      return pairPatchTarget;
     }
     return { to: row.id, since: null, count: 1, name: row.summary, what: ["Commit ", { code: row.id.slice(0, 7) }, " ", { quote: row.summary }] };
   }
+  const selectedPatchTarget = $derived(
+    selectedRow && !selectedRow.worktree && !history?.stashes.some((s) => s.id === selectedRow.id) ? patchTarget(selectedRow) : null,
+  );
 
   /** Apply Patches: pick the files, then the sheet shows what they bring. */
   async function applyPatches() {
@@ -2025,6 +2136,7 @@
   }
 
   function select(id: string, reveal = true) {
+    moveRequest++;
     commitOnClean = false;
     unhide(id);
     if (id !== selected) {
@@ -2045,18 +2157,25 @@
 
   /** A commit from git's reflog: selected in History when it is there, otherwise shown on its
    *  own in the details panel. */
+  let moveRequest = 0;
   async function showMove(entry: ReflogEntry) {
+    const request = ++moveRequest;
+    const ticket = session.tickets.take();
+    const previous = selected, lost = oplog.lost;
     const leap = view === "history" && !showConflicts;
     second = null;
     oplog.compare = null;
     view = "history";
     resolving = false;
     showDetails();
-    if (await ensureLoaded(entry.id)) {
+    const found = await ensureLoaded(entry.id);
+    if (!alive || !scope.isActive() || !session.tickets.current(ticket) || request !== moveRequest ||
+      view !== "history" || showConflicts || selected !== previous || oplog.lost !== lost || oplog.compare || second) return;
+    if (found) {
       oplog.lost = null;
       if (leap && entry.id !== selected) navigation.jumping = list?.position() ?? navigation.scroll;
       selected = entry.id;
-      requestAnimationFrame(() => list?.reveal(entry.id));
+      requestAnimationFrame(() => { if (selected === entry.id && request === moveRequest) list?.reveal(entry.id); });
     } else {
       oplog.lost = entry;
     }
@@ -2074,7 +2193,7 @@
 
   /** From the lost commit's panel: a parent History has, or another lost commit. */
   function selectFromLost(id: string) {
-    const other = oplog.reflog.find((e) => e.id === id);
+    const other = oplog.reflog.find((e) => e.id === id) ?? oplog.recovery?.commits.find((e) => e.id === id);
     if (rowsById.has(id) || !other) jump(id);
     else oplog.lost = other;
   }
@@ -2085,10 +2204,35 @@
     return branch ? colorOf(entry.source) : headColor;
   }
 
+  async function recoverStash(entry: ReflogEntry) {
+    const current = repo;
+    const scan = oplog.recovery;
+    const request = restoreStashRequest({ id: entry.id, message: entry.summary, title: entry.summary }, true);
+    request.always = true;
+    request.title = "Restore stash?";
+    request.button = "Restore Stash";
+    request.note = "Your working files stay unchanged. Review the stash before applying it.";
+    // Leaving Deep Recovery would also stop a newer scan started during the refresh.
+    if (await run(request) && current === repo && scan && scan === oplog.recovery) {
+      oplog.recovery = { ...scan, stashes: scan.stashes.filter((s) => s.id !== entry.id) };
+      stashSel = entry.id;
+      oplog.lost = null;
+      view = "stashes";
+      resolving = false;
+    }
+  }
+
   /** New Branch at a commit from the reflog, staying where you are. */
-  function branchAtMove(entry: ReflogEntry) {
+  async function branchAtMove(entry: ReflogEntry) {
     if (!branchCtx) return;
-    run(newBranchRequest(branchCtx, undefined, rowsById.get(entry.id) ?? lostRow(entry, moveColor(entry)), false));
+    const scan = oplog.recovery;
+    const kept = await run(newBranchRequest(branchCtx, undefined, entry.id, false));
+    // The branch sheet allows changing the base. Only dismiss the original result
+    // when a local branch actually keeps that commit.
+    if (!kept || !history?.refs.some((ref) => ref.kind === "local" && ref.target === entry.id)) return;
+    if (scan && scan === oplog.recovery) {
+      oplog.recovery = { ...scan, commits: scan.commits.filter((commit) => commit.id !== entry.id) };
+    }
   }
 
   // Once a branch keeps the lost commit shown, History has it: select it there.
@@ -2104,6 +2248,7 @@
   /** Picking a commit from the sidebar goes back to History, which mounts the graph again.
    *  `missing` says why History can't show it, when no branch or tag reaches it. */
   function pick(id: string, missing?: string, openFileList = true) {
+    moveRequest++;
     const before = selected;
     if (id !== WORKTREE_ID) commitOnClean = false;
     const clean = id === WORKTREE_ID && commitOnClean;
@@ -2155,6 +2300,7 @@
     if (scope.isActive() && launched && !(welcome && (loading || openingPath))) fitWindow(welcome);
   });
 
+  let repoWindow = $state<HTMLDivElement>();
   let content = $state<HTMLDivElement>();
   // The commit list has the keyboard when History opens and nothing else asked for it, so ↑ ↓
   // work at once and the selection shows in its branch color.
@@ -2302,6 +2448,9 @@
       bisectKey(bisectPressed(event)!);
     } else if (event.key === "Escape" && sideShown && !confirm.request && !event.defaultPrevented) {
       sideShown = false;
+    } else if (logToolbar && event.key === "Escape" && !event.defaultPrevented && !isImeEscape(event)
+      && !picker && !nav.quickOpen && windowCommandsFree() && operationScreen?.escape(event, operationSearch)) {
+      event.preventDefault();
     } else if (event.key === "Escape" && submoduleSel && view === "history" && !confirm.request && !event.defaultPrevented) {
       submoduleSel = null;
     } else if (event.key === "Escape" && (oplog.compare || oplog.lost) && view === "history" && !confirm.request && !event.defaultPrevented) {
@@ -2325,17 +2474,11 @@
   <div class="history-view-actions" role="group" aria-label="History view">
     <button class="bar-button" aria-label={graphLabel} aria-expanded={!expanded} disabled={detailsChrome.detailsHidden}
       title={withKeys(graphLabel, combo("expand"))} onclick={toggleExpanded}>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-        <rect x="2" y="3" width="12" height="10" rx="2" />
-        {#if expanded}<path d="M7 3v10" />{:else}<path class="pane-fill" d="M7 3H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3Z" />{/if}
-      </svg>
+      <LucideIcon name="panel-left" size={15} paneFilled={!expanded} />
     </button>
     <button class="bar-button" aria-label={diffLabel} aria-expanded={!detailsChrome.detailsHidden} disabled={expanded}
       title={withKeys(diffLabel, combo("details"))} data-history-diff-toggle onclick={toggleHistoryDiff}>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-        <rect x="2" y="3" width="12" height="10" rx="2" />
-        {#if detailsChrome.detailsHidden}<path d="M9 3v10" />{:else}<path class="pane-fill" d="M9 3h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9Z" />{/if}
-      </svg>
+      <LucideIcon name="panel-right" size={15} paneFilled={!detailsChrome.detailsHidden} />
     </button>
   </div>
 {/snippet}
@@ -2380,20 +2523,20 @@
     {/if}
   {/snippet}
 {:else}
-  <div class="window" class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
-    style:--sidebar-width={`${SIDEBAR}px`}>
+  <div class="window" bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
+    style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} title={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
-      <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" /><path d="M6 3v10" /></svg>
+      <LucideIcon name="panel-left" />
     </button>
     {#if !showConflicts}
       <!-- Back and Forward, as in Safari and Finder: a right-click lists the places that way. They
          stay beside the sidebar button, out or not. -->
       <div class="joined steps" role="group" aria-label="Back and Forward">
         <button class="toolbar-control" onclick={goBack} oncontextmenu={(event) => showPlaces(event, false)} disabled={!stepBack} aria-label={stepBack ? `Back to ${stepBack}` : "Back"} title={withKeys(stepBack ? `Back to ${stepBack}` : "Back", combo("back"))}>
-          <svg class="icon" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+          <LucideIcon name="chevron-left" />
         </button>
         <button class="toolbar-control" onclick={goForward} oncontextmenu={(event) => showPlaces(event, true)} disabled={!stepForward} aria-label={stepForward ? `Forward to ${stepForward}` : "Forward"} title={withKeys(stepForward ? `Forward to ${stepForward}` : "Forward", combo("forward"))}>
-          <svg class="icon" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+          <LucideIcon name="chevron-right" />
         </button>
       </div>
     {/if}
@@ -2434,6 +2577,16 @@
       onReload={reload}
       onActivity={history.remotes.length && remoteCtx ? showActivity : null}
     />
+    {#if sideOut && !sliding}
+      <button class="vertical-splitter sidebar-grip" title="Drag to resize"
+        onkeydown={event => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          event.stopPropagation();
+          setSidebarWidth(clampSidebarWidth(Math.min(sidebarWidth + (event.key === "ArrowLeft" ? -16 : 16), sidebarLimit)));
+        }}
+        onpointerdown={startSidebarResize} aria-label="Resize sidebar"></button>
+    {/if}
     {#if tabStrip}
       <div class="repo-tabs">
         {@render tabStrip(
@@ -2445,18 +2598,24 @@
       </div>
     {/if}
     <div class="main">
-      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file") && !showConflicts}
+      <header bind:this={toolbarEl} class:has-search={(view === "history" || view === "file" || logToolbar) && !showConflicts} class:log-toolbar={logToolbar}
         class:history-search={view === "history" && !showConflicts} style:--search-balance={`${searchBalance}px`}
+        class:tight={contentWidth < (tabStrip ? TOOLBAR_MIN : NARROW)}
         class:has-update={!tabStrip && !narrow && !!updates.actionLabel} data-tauri-drag-region>
         <div class="lead" bind:this={toolbarLeadEl} data-tauri-drag-region>
-          {#if view !== "history" || showConflicts}
+          {#if logToolbar}
+            <div class="log-title" data-tauri-drag-region>
+              <LucideIcon name="scroll-text" />
+              <span>Operation Log</span>
+            </div>
+          {:else if view !== "history" || showConflicts}
             <WindowTitle title={titleOf(repo, history)} steps={trailPath} onStep={goTo} />
           {/if}
           {#if !tabStrip}
             <button class="toolbar-control toolbar-picker repo-picker" onclick={(event) => sidebar?.repoMenu(event)} oncontextmenu={(event) => { event.preventDefault(); void sidebar?.repoMenu(event); }} aria-label={`Repository ${repo.name}`} aria-haspopup="menu" title={`${repo.path}\n${branchCount} ${branchCount === 1 ? "branch" : "branches"}`}>
-              <svg class="icon" viewBox="0 0 16 16" style:color={history.trunk ? lane(0) : undefined}><path d={menuIcons.folder} /></svg>
+              <LucideIcon name="folder" color={history.trunk ? lane(0) : undefined} />
               <span>{repo.name}</span>
-              <svg class="icon small" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
+              <LucideIcon name="chevron-down" size={12} />
             </button>
           {/if}
           {#if repo.restricted.length}
@@ -2473,14 +2632,14 @@
                   title={folderEditorName ? `Open in ${folderEditorName}`
                     : editorButtonOff ? "No installed editor can open repository folders"
                     : "Open Repository in Editor"}>
-                  <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 4.5 1 8l3.5 3.5m7-7L15 8l-3.5 3.5M9.7 3l-3.4 10" /></svg>
+                  <LucideIcon name="code-xml" />
                 </button>
               {/if}
               {#if showBranchPicker}
                 <BranchPicker bind:this={branchPicker} {history} {colorOf} onPick={(name) => branchCtx && run(switchRequest(branchCtx, name))} />
                 {#if !narrow}
                   <button class="toolbar-control" onclick={newBranch} aria-label="New branch" title={history.head.branch ? "New Branch…" : "Create a branch at HEAD…"}>
-                    <svg class="icon" viewBox="0 0 16 16"><path d={NEW_BRANCH_ICON} /></svg>
+                    <LucideIcon name="git-branch-plus" />
                   </button>
                 {/if}
               {/if}
@@ -2494,12 +2653,36 @@
           {/if}
           {#if showConflicts}
             <button class="toolbar-control" onclick={() => (resolving = false)} title={view === "stashes" ? "Back to Stashes" : "Back to the commit graph"}>
-              <svg class="icon" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>{view === "stashes" ? "Stashes" : "History"}
+              <LucideIcon name="chevron-left" />{view === "stashes" ? "Stashes" : "History"}
             </button>
           {/if}
         </div>
         <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
-          {#if view === "file" && !showConflicts}
+          {#if logToolbar}
+            {@const reflog = oplog.screen.tab === "reflog"}
+            {@const deep = oplog.screen.tab === "deep"}
+            {@const filters = oplog.screen[oplog.screen.tab].filters}
+            {@const placeholder = deep ? (oplog.screen.deep.category === "files" ? "Search by object ID" : "Search SHA or description")
+              : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"}
+            <div class="search-control log-search">
+              <LucideIcon name="search" size={13} />
+              <input bind:this={operationSearch} value={filters.text} aria-label={deep ? placeholder : reflog ? "Search reflog" : "Search operations"} title={withKeys("Find in Operation Log", combo("find"))}
+                {placeholder} spellcheck="false" autocomplete="off"
+                oninput={e => searchLog(e.currentTarget.value, true)}
+                onkeydown={e => {
+                  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                    e.preventDefault();
+                    operationScreen?.focusRow();
+                  }
+                }} />
+              {#if filters.text}
+                <button class="clear" aria-label="Clear search" onclick={() => {
+                  searchLog("");
+                  operationSearch?.focus();
+                }}><LucideIcon name="x" size={14} /></button>
+              {/if}
+            </div>
+          {:else if view === "file" && !showConflicts}
             <FindField bind:this={findField} />
           {/if}
           {#if view === "history" && !showConflicts}
@@ -2531,7 +2714,7 @@
             <SyncButtons
               {history}
               bind:fetchButton
-              compact={compactHistoryToolbar}
+              compact={compactHistoryToolbar || logToolbar}
               color={headColor}
               remote={remoteCtx}
               {pullBlock}
@@ -2543,14 +2726,18 @@
               onReload={reload}
               onFix={fixSync}
             />
+          {:else if logToolbar}
+            <button class="toolbar-control" aria-label="Reload" title={withKeys("Reload", combo("reload"))} onclick={() => reload()}>
+              <LucideIcon name="refresh-cw" />
+            </button>
           {:else if history.head.branch && history.head.commit && !compactHistoryToolbar}
             <button class="toolbar-control" onclick={publishToGitHub} title="Make a repository on GitHub and push {history.head.branch} there">
-              <svg class="icon" viewBox="0 0 16 16"><path d="M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10" /></svg>
+              <LucideIcon name="upload" />
               Publish to GitHub
             </button>
             {#if labSignedIn}
               <button class="toolbar-control" onclick={publishToGitLab} title="Make a project on GitLab and push {history.head.branch} there">
-                <svg class="icon" viewBox="0 0 16 16"><path d="M8 12V3M4.5 6.5 8 3l3.5 3.5M3 14h10" /></svg>
+                <LucideIcon name="upload" />
                 Publish to GitLab
               </button>
             {/if}
@@ -2562,25 +2749,26 @@
               onclick={() => void (lab ? api.openGitLab(shownPull!.htmlUrl) : api.openGitHub(shownPull!.htmlUrl)).catch(() => {})}
               title={lab ? "Open the merge request on GitLab" : "Open the pull request on GitHub"}
             >
-              <svg class="icon" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5 8 8M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" /></svg>
+              <LucideIcon name="external-link" />
               Open on {lab ? "GitLab" : "GitHub"}
             </button>
           {/if}
-          {#if (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit && !compactHistoryToolbar) || (view === "pull" && shownPull && !showConflicts)}
+          {#if logToolbar || (history.remotes.length && remoteCtx) || (history.head.branch && history.head.commit && !compactHistoryToolbar) || (view === "pull" && shownPull && !showConflicts)}
             <span class="divider"></span>
           {/if}
           <!-- Undo and Fix a Mistake: the two ways back, side by side. -->
           <div class="joined" role="group" aria-label="Undo">
             <OperationLog
+              {version}
               repo={repo.name}
               run={(request) => void run(request)}
               onShow={showMove}
-              onBranch={branchAtMove}
+              onBranch={branchAtMove} onRestore={recoverStash}
               onCompare={compareStep}
               onSeries={seriesOfStep}
             />
             <button class="toolbar-control" onclick={() => openFixes()} aria-label="Fix a mistake" title={withKeys("Fix a Mistake…", combo("fixMistake"))}>
-              <svg class="icon" viewBox="0 0 16 16"><path d="M8 1.8a6.2 6.2 0 1 0 0 12.4a6.2 6.2 0 1 0 0-12.4M8 5.4a2.6 2.6 0 1 0 0 5.2a2.6 2.6 0 1 0 0-5.2M3.6 3.6l2.6 2.6M12.4 3.6 9.8 6.2M3.6 12.4l2.6-2.6M12.4 12.4 9.8 9.8" /></svg>
+              <LucideIcon name="life-buoy" />
             </button>
           </div>
           <span class="divider"></span>
@@ -2598,20 +2786,20 @@
               title={updateInMore ? updates.notice.title
                 : (view !== "file" && view !== "browse") || showConflicts ? "New Branch, Console, Settings" : "Console, Settings"}
             >
-              <svg class="icon" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".6" /><circle cx="8" cy="8" r=".6" /><circle cx="12.5" cy="8" r=".6" /></svg>
+              <LucideIcon name="ellipsis" />
             </button>
           {:else}
             <div class="joined" role="group" aria-label="Console and commands">
               <button class="toolbar-control" onclick={() => api.openConsole()} aria-label="Console" title={withKeys("Console", combo("console"))}>
-                <svg class="icon" viewBox="0 0 16 16"><path d={CONSOLE_ICON} /></svg>
+                <LucideIcon name="square-terminal" />
               </button>
               <button class="toolbar-control" onclick={() => { nav.quickOpen = false; picker = { kind: "commands", initial: "Custom:" }; }} aria-label="Run Command" title="Run or manage custom commands">
-                <svg class="icon" viewBox="0 0 16 16"><path d={COMMANDS_ICON} /></svg>
+                <LucideIcon name="terminal" />
               </button>
             </div>
             <span class="divider"></span>
             <button class="toolbar-control" onclick={() => api.openSettings()} aria-label="Settings" title={withKeys("Settings", combo("settings"))}>
-              <svg class="icon" viewBox="0 0 16 16"><path d={SETTINGS_ICON} /></svg>
+              <LucideIcon name="settings" />
             </button>
           {/if}
           {#if !tabStrip && !narrow && updates.actionLabel}{@render updateButton()}{/if}
@@ -2757,11 +2945,14 @@
         {/key}
       {:else if view === "oplog"}
         {#key repo.path}
-          <OperationLog screen repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onCompare={compareStep} onSeries={seriesOfStep} />
+          <OperationLogScreen bind:this={operationScreen} {version} {colorOf} {moveColor} branchName={history.head.branch} lookup={id => rowsById.get(id)} repo={repo.name} {run}
+            onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep}
+            copy={copyText} onCommit={id => pick(id, notInHistory(id))}
+            onBranchAt={id => { if (branchCtx) void run(newBranchRequest(branchCtx, undefined, id, false)); }} />
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}
-          <StashesView bind:this={stashesView} {history} ctx={branchCtx} {colorOf} bind:selected={stashSel} {version} {run} copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)} panelWidth={shownPanelWidth} onGrip={startResize} />
+          <StashesView onRecover={recoverDeletedStash} bind:this={stashesView} {history} ctx={branchCtx} {colorOf} bind:selected={stashSel} {version} {run} copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)} panelWidth={shownPanelWidth} onGrip={startResize} />
         {/key}
       {:else}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2780,7 +2971,7 @@
               {#if cleanWorktree}
                 <div class="history-clean" style:color={lane(headColor)} style:visibility={showCleanWorktree ? undefined : "hidden"}
                   aria-busy={changesPhase === "loading"}>
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d={menuIcons.good} /></svg>
+                  <LucideIcon name="check" size={13} />
                   <span>No uncommitted changes</span>
                 </div>
               {:else}
@@ -2795,7 +2986,7 @@
                     onclick={() => setFocusOnly(!focusOnly)}
                     title={focusOnly ? "Show All Branches" : `Show only ${history.head.branch ?? "HEAD"}, its upstream and ${history.trunk ?? "its base"}`}
                   >
-                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="3.8" r="1.6" /><circle cx="5" cy="12.2" r="1.6" /><circle cx="11" cy="6.4" r="1.6" /><path d="M5 5.4v5.2M11 8c0 2-3 2.2-5.4 3.2" /></svg>
+                    <LucideIcon name="git-branch" size={13} />
                     <span>Current Branch Only</span>
                   </button>
                 {/if}
@@ -2855,7 +3046,7 @@
           {#snippet searchNote()}
             {#if offSearch}
               <div class="off-search" role="status">
-                <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+                <LucideIcon name="search" size={14} />
                 <span class="grow">{matches.length ? "This commit doesn't match the search." : "No commit matches the search."} It stays here from before.</span>
                 <button class="button small" onclick={() => search.clear()}>Clear Search</button>
               </div>
@@ -2893,15 +3084,19 @@
                 onClose={() => (oplog.compare = null)}
               />
             {:else if oplog.lost}
-              {@const lost = oplog.lost}
-              <LostCommitPanel.component
-                entry={lost}
-                color={moveColor(lost)}
-                lookup={(id) => rowsById.get(id)}
-                onSelect={selectFromLost}
-                onBranch={branchAtMove}
-                onClose={() => (oplog.lost = null)}
-              />
+              <!-- Keep the entry stable while a refresh removes the lost panel. -->
+              {#each oplog.lost ? [oplog.lost] : [] as lost (lost.id)}
+                <LostCommitPanel.component
+                  entry={lost}
+                  color={moveColor(lost)}
+                  lookup={(id) => rowsById.get(id)}
+                  onSelect={selectFromLost}
+                  onBranch={branchAtMove} onRestore={recoverStash}
+                  onCompare={history.head.commit ? () => openCompare(history!.head.commit!, lost.id, "tips") : undefined}
+                  onPick={branchCtx && !operation && !history.bisect ? () => run({ ...cherryPickRequest(branchCtx!, lostRow(lost, moveColor(lost))), always: true }) : undefined}
+                  onClose={() => (oplog.lost = null)}
+                />
+              {/each}
             {:else if pair}
               <PairPanel.component
                 older={pair.older}
@@ -2920,7 +3115,6 @@
                 row={rowsById.get(WORKTREE_ID) ?? null}
                 branch={history.head.branch}
                 head={headRow}
-                lookup={(id) => rowsById.get(id)}
                 onSelect={chainJump}
                 historyOpen={openFiles.has(WORKTREE_ID)}
                 showDetails={onChanges}
@@ -2943,7 +3137,7 @@
               />
             {/if}
             {#each commitPanels as row (row.id)}
-              <CommitPanel {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} localTags={history.localTags} {version}
+              <CommitPanel alignReplacements {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} localTags={history.localTags} {version}
                 panelActions={panelLabel ? undefined : panelActions}
                 searchNote={panelLabel ? undefined : searchNote}
                 inHistory={showInlineFiles && (!focusIds || focusIds.has(row.id) || outsideMatchId === row.id)}
@@ -3018,8 +3212,8 @@
     repo={repo.name}
     branch={history.head.branch ?? operation?.branch ?? null}
     color={headColor}
-    toastTop={tabStrip ? 104 : mac ? 48 : 64}
-    toastInsetLeft={!narrow && !sideHidden ? SIDEBAR : 0}
+    toastTop={tabStrip ? 92 : mac ? 48 : 52}
+    toastInsetLeft={!narrow && !sideHidden ? sidebarWidth : 0}
     toastHeader={toolbarEl ?? null}
     toastAnchor={toolbarCenterEl ?? null}
   />
@@ -3066,6 +3260,8 @@
 
 <style>
   .window {
+    --toolbar-height: 44px;
+    --window-controls-height: var(--toolbar-height);
     --toolbar-control-height: 28px;
     position: relative;
     height: 100%;
@@ -3091,8 +3287,8 @@
   /* Keep the window controls centered on their row while the sidebar moves. */
   .window :is(.side-toggle, .steps) {
     position: absolute;
-    z-index: 21;
-    top: calc((var(--window-controls-height, 56px) - var(--toolbar-control-height)) / 2);
+    z-index: 22;
+    top: calc((var(--window-controls-height) - var(--toolbar-control-height)) / 2);
   }
   .window .side-toggle {
     left: 14px;
@@ -3108,16 +3304,28 @@
   .window.mac .steps {
     left: 138px;
   }
-  .window > :global(nav),
-  .main,
-  header {
+  .sidebar-grip {
+    left: calc(var(--sidebar-width) - 4px);
+  }
+  .window.narrow .sidebar-grip {
+    z-index: 23;
+  }
+  .window.sliding > :global(nav),
+  .window.sliding .main,
+  .window.sliding header {
     transition:
       transform 0.22s ease,
       left 0.22s ease,
       padding-left 0.22s ease;
   }
-  .window:not(.narrow) .repo-tabs > :global(.strip) {
+  .window.sliding .repo-tabs {
+    transition: margin-left 0.22s ease;
+  }
+  .window.sliding .repo-tabs > :global(.strip) {
     transition: padding-left 0.22s ease;
+  }
+  .sidebar-grip:global([data-resizing]) ~ .main {
+    transition: none;
   }
   .window.sliding :global(aside.panel) {
     transition: width 0.22s ease;
@@ -3127,7 +3335,13 @@
   .window.side-hidden .main {
     left: 0;
   }
-  .window.narrow > :global(nav),
+  /* A narrow window opens its drawer without the wide layout's sliding class. */
+  .window.narrow > :global(nav) {
+    z-index: 21;
+    background: linear-gradient(var(--side), var(--side)), var(--win);
+    transition: transform 0.22s ease;
+  }
+  .window.narrow:not(.side-shown) > :global(nav),
   .window.side-hidden > :global(nav) {
     transform: translateX(-100%);
     visibility: hidden;
@@ -3135,34 +3349,26 @@
       transform 0.22s ease,
       visibility 0s linear 0.22s;
   }
-  /* Over a narrow window the sidebar slides in on an opaque background, and slides out once
-     something in it is picked or the content is clicked. */
-  .window.narrow > :global(nav) {
-    z-index: 20;
-    background: linear-gradient(var(--side), var(--side)), var(--win);
-  }
   .window.narrow.side-shown > :global(nav) {
-    transform: none;
-    visibility: visible;
     box-shadow: var(--overlay-shadow);
-    transition: transform 0.22s ease;
   }
   @media (prefers-reduced-motion: reduce) {
-    .window > :global(nav),
+    .window.sliding > :global(nav),
     .window.narrow > :global(nav),
+    .window.narrow:not(.side-shown) > :global(nav),
     .window.side-hidden > :global(nav),
-    .window.narrow.side-shown > :global(nav),
     .window.sliding :global(aside.panel),
-    .window:not(.narrow) .repo-tabs > :global(.strip),
-    .main,
-    header {
+    .window.sliding .repo-tabs,
+    .window.sliding .repo-tabs > :global(.strip),
+    .window.sliding .main,
+    .window.sliding header {
       transition: none;
     }
   }
   .side-catcher {
     position: absolute;
     inset: 0;
-    z-index: 19;
+    z-index: 21;
   }
   /* The search gives way down to 200 px, and the buttons on the right keep their size. */
   .window.narrow .lead {
@@ -3207,24 +3413,20 @@
     flex-shrink: 0;
   }
   .window.with-repo-tabs .main,
-  .window.with-repo-tabs > :global(nav),
+  .window.narrow.with-repo-tabs > :global(nav),
+  .window.narrow.with-repo-tabs .sidebar-grip,
   .window.with-repo-tabs .side-catcher {
     top: var(--repo-tabs-height);
   }
-  .window.with-repo-tabs > :global(nav > .lights) {
+  .window.narrow.with-repo-tabs > :global(nav > .lights) {
     display: none;
   }
   .window .repo-tabs {
-    --repo-tabs-leading: calc(var(--sidebar-width) + var(--space-2));
+    --repo-tabs-leading: var(--space-2);
     position: relative;
   }
-  .window:not(.narrow, .side-hidden) .repo-tabs::after {
-    content: "";
-    position: absolute;
-    inset: 0 auto 0 calc(var(--sidebar-width) - 1px);
-    width: 1px;
-    background: var(--sep);
-    pointer-events: none;
+  .window:not(.narrow, .side-hidden) .repo-tabs {
+    margin-left: var(--sidebar-width);
   }
   .window.with-repo-tabs:is(.narrow, .side-hidden) header {
     padding-left: 14px;
@@ -3241,15 +3443,14 @@
   header {
     position: relative;
     background: var(--surface-main);
-    height: 56px;
+    height: var(--toolbar-height);
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 0 12px 0 14px;
     flex-shrink: 0;
   }
-  .window.mac:not(.with-repo-tabs) header,
-  .window.mac:not(.with-repo-tabs) > :global(nav > .lights) {
+  .window.mac:not(.with-repo-tabs) header {
     height: var(--window-controls-height);
   }
   .lead,
@@ -3267,13 +3468,36 @@
     color: var(--text);
     white-space: nowrap;
   }
+  .log-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-heading);
+    font-weight: 600;
+    min-width: 0;
+  }
+  .log-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header :global(.search-control > .clear) {
+    display: grid;
+    place-items: center;
+  }
+  .log-search {
+    --search-focus-shadow: inset 0 0 0 0.5px var(--glass-border), var(--glass-shadow);
+    width: 100%;
+    max-width: 350px;
+  }
+  .log-search input { font-size: var(--text-body); }
+  header.log-toolbar .repo-picker,
+  header.tight.history-search .repo-picker,
   .window.narrow .repo-picker,
   header.has-update .repo-picker {
     display: inline-grid;
-    grid-template-columns: 16px minmax(0, 1fr) 12px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     flex-shrink: 1;
     min-width: min-content;
   }
+  header.log-toolbar .repo-picker span,
+  header.tight.history-search .repo-picker span,
   .window.narrow .repo-picker span,
   header.has-update .repo-picker span {
     min-width: 0;
@@ -3282,13 +3506,6 @@
   }
   header.has-update .joined.branch {
     min-width: 44px;
-  }
-  .repo-picker .icon {
-    flex-shrink: 0;
-  }
-  .repo-picker .small {
-    width: 12px;
-    height: 12px;
   }
   .lead {
     min-width: 0;
@@ -3304,6 +3521,9 @@
     display: flex;
     align-items: center;
     align-self: stretch;
+  }
+  header .center :global(.search-control) {
+    --search-height: 30px;
   }
   /* File History centers its search between the available groups of controls. */
   header.has-search .lead {
@@ -3340,26 +3560,27 @@
   }
   /* Without tabs, the window controls and repository picker share the narrow toolbar. */
   .window.narrow:not(.with-repo-tabs) header.history-search .lead {
-    min-width: min-content;
     gap: var(--space-1);
   }
   .window.narrow:not(.with-repo-tabs) header.history-search .center {
     margin-inline: var(--space-1);
   }
-  .window.narrow:not(.with-repo-tabs) header.history-search .repo-picker {
-    min-width: 56px;
+  .window header.tight.history-search .repo-picker {
+    min-width: 58px;
   }
-  .window.narrow:not(.with-repo-tabs) header.history-search .joined.branch {
+  /* Keep the usual 32px button width with 18px icons when space is tight. */
+  header.tight .trail :global(.toolbar-control) {
+    padding-inline: 7px;
+  }
+  .window header.tight.history-search .lead,
+  .window header.tight.history-search .joined.branch {
     min-width: min-content;
   }
-  .window.narrow:not(.with-repo-tabs) header.history-search .branch :global(.picker) {
+  .window header.tight.history-search .branch :global(.picker) {
     /* Reserve the icon and chevron without letting the branch name set the minimum. */
     flex: 1 1 0;
-    min-width: 58px;
+    min-width: 60px;
     contain: inline-size;
-  }
-  .window.narrow:not(.with-repo-tabs) header.history-search .branch :global(.toolbar-picker .icon) {
-    flex-shrink: 0;
   }
   .joined.steps > button {
     min-width: 32px;
@@ -3400,8 +3621,11 @@
   .divider {
     flex-shrink: 0;
     width: 1px;
-    height: 16px;
+    height: 14px;
     background: var(--sep);
+  }
+  :global(:root:not([data-contrast="more"])) .divider {
+    opacity: 0.7;
   }
   .segmented button {
     height: calc(var(--toolbar-control-height) - 4px);
@@ -3466,10 +3690,6 @@
     font-size: var(--text-small);
     line-height: 1.2;
   }
-  .history-clean .icon {
-    width: var(--graph-status-icon);
-    height: var(--graph-status-icon);
-  }
   .graph-context,
   .graph-note {
     min-width: 0;
@@ -3514,10 +3734,6 @@
     text-align: left;
     white-space: normal;
   }
-  .focus-toggle .icon {
-    width: 13px;
-    height: 13px;
-  }
   .focus-toggle:hover {
     background: var(--field);
     color: var(--text);
@@ -3557,11 +3773,6 @@
     font-size: var(--text-small);
     color: var(--text2);
   }
-  .off-search .icon {
-    flex-shrink: 0;
-    width: 14px;
-    height: 14px;
-  }
   .off-search .grow {
     flex-grow: 1;
     min-width: 0;
@@ -3577,10 +3788,6 @@
     align-items: center;
     flex-shrink: 0;
     gap: 2px;
-  }
-  .bar-button .pane-fill {
-    fill: currentColor;
-    stroke: none;
   }
   /* The width limit follows the actual content width while the sidebar slides. */
   .panel {

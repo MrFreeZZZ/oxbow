@@ -8,7 +8,7 @@ import type { PatchTarget } from "../src/lib/patches.ts";
 import type { History, HistoryRow } from "../src/lib/types.ts";
 import type { MenuEntry } from "../src/lib/Menu.svelte";
 import { compareHead, compareLabel, compareRef } from "../src/lib/compareRefs.ts";
-import { ancestors } from "../src/lib/historyAncestry.ts";
+import { ancestors, patchRange } from "../src/lib/historyAncestry.ts";
 import { dropsPushed, lockedCommit, lockedNote, protectedHead } from "../src/lib/protect.ts";
 
 // Load the menu without its Tauri/Svelte imports, keeping the actual menu construction.
@@ -160,6 +160,22 @@ test("Save for a range forwards the original patch target to the export handler"
   assert.equal(savePatchesRequest.mock.calls[0].arguments[1], target);
   assert.equal(run.mock.callCount(), 1);
   assert.equal(run.mock.calls[0].arguments[0], saveRequest);
+});
+
+test("the patch range counts both sides of a merge without counting the merge or its base", () => {
+  const root = { ...row, id: "root" };
+  const older = { ...row, id: "older", parents: ["root"] };
+  const side = { ...row, id: "side", parents: ["root"] };
+  const merge = { ...row, id: "merge", parents: ["older", "side"] };
+  const newer = { ...row, id: "newer", parents: ["merge"] };
+  const loaded = new Map([root, older, side, merge, newer].map((r) => [r.id, r]));
+  assert.deepEqual(patchRange(loaded, older, newer), { since: "root", count: 3 });
+  assert.equal(patchRange(loaded, root, newer), null);
+  assert.equal(patchRange(loaded, side, older), null);
+  const partial = new Map([[root.id, root], [older.id, older], [newer.id, newer]]);
+  assert.equal(patchRange(partial, older, newer), null);
+  partial.set(merge.id, merge).set(side.id, side);
+  assert.deepEqual(patchRange(partial, older, newer), { since: "root", count: 3 });
 });
 
 for (const found of [null, row.id]) {

@@ -175,13 +175,33 @@ export interface WordPiece {
 }
 
 const TOKENS = /\w+|\s+|[^\w\s]/g;
+let graphemes: Intl.Segmenter | undefined;
 /** Longer lines are marked as a whole: word by word costs too much there. */
 const MAX_TOKENS = 400;
 
+/** Keep the usual word and space runs, but never split a flag, combining mark
+ *  or other multi-code-unit grapheme across two highlight spans. */
+function wordTokens(text: string, keepGraphemes: boolean): string[] {
+  if (!keepGraphemes || !/[^\x00-\x7f]/.test(text)) return text.match(TOKENS) ?? [];
+  if (typeof Intl.Segmenter !== "function") return [text];
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const tokens: string[] = [];
+  let start = 0;
+  for (const { segment, index } of graphemes.segment(text)) {
+    if (segment.length === 1) continue;
+    if (index > start) tokens.push(...(text.slice(start, index).match(TOKENS) ?? []));
+    tokens.push(segment);
+    if (tokens.length > MAX_TOKENS) return tokens;
+    start = index + segment.length;
+  }
+  if (start < text.length) tokens.push(...(text.slice(start).match(TOKENS) ?? []));
+  return tokens;
+}
+
 /** The words two versions of a line don't share, marked on each. */
-export function wordDiff(a: string, b: string): [WordPiece[], WordPiece[]] {
-  const x = a.match(TOKENS) ?? [];
-  const y = b.match(TOKENS) ?? [];
+export function wordDiff(a: string, b: string, keepGraphemes = false): [WordPiece[], WordPiece[]] {
+  const x = wordTokens(a, keepGraphemes);
+  const y = wordTokens(b, keepGraphemes);
   if (x.length > MAX_TOKENS || y.length > MAX_TOKENS) return [[{ text: a, changed: true }], [{ text: b, changed: true }]];
   // Longest common subsequence of tokens, from the end.
   const n = x.length;

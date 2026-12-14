@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // A review comment's text with its suggested changes: the lines it is on, and the lines
   // suggested in their place, with Apply Suggestion for whoever has the branch checked out.
   import { bodyParts, type BodyPart } from "./suggestion";
@@ -30,7 +31,7 @@
     {@const old = before(part)}
     <div class="suggestion">
       <div class="head">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4 5.5h8M8 1.5v8M4 13.5h8" /></svg>
+        <LucideIcon name="diff" size={13} />
         <span>Suggested change</span>
         <span class="grow"></span>
         {#if onApply}
@@ -74,14 +75,6 @@
   }
   .grow {
     flex-grow: 1;
-  }
-  .icon {
-    width: 13px;
-    height: 13px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.4;
-    stroke-linecap: round;
   }
   .lines {
     padding: 4px 0;

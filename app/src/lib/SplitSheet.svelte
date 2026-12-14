@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
   // Split Commit: the commit's files on the left, each with a checkbox; the open file's diff on
@@ -138,7 +139,7 @@
 <div class="dim">
   <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId}>
     <div class="top">
-      <span class="tile"><svg class="icon" viewBox="0 0 16 16"><path d="M8 1.5v4M8 5.5 4 9.5v5M8 5.5l4 4v5" /></svg></span>
+      <span class="tile"><LucideIcon name="split" size={22} /></span>
       <div class="words">
         <span class="title" id={titleId}>Split Commit</span>
         <span class="body">
@@ -245,11 +246,6 @@
     justify-content: center;
     background: color-mix(in srgb, var(--lane-0) var(--tint-label), transparent);
     color: var(--plate-0);
-  }
-  .tile .icon {
-    width: 22px;
-    height: 22px;
-    stroke-width: 1.4;
   }
   .words {
     flex-grow: 1;

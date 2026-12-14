@@ -114,7 +114,7 @@ async fn open(
         repositories.opening_target(&canonical, label, single)
     };
     if let Some(target) = found {
-        return duplicate(app, session, label, replacing, &repo, target);
+        return duplicate(app, session, label, replacing, &repo, target).await;
     }
     // Before anything else runs git there: its settings could run programs on the first read.
     let (found, allowed) = {
@@ -160,12 +160,9 @@ async fn open(
     };
     let address = match session.finish_open(label, replacing, repo.clone())? {
         Opened::New(address) => address,
-        Opened::Existing(target) => return duplicate(app, session, label, replacing, &repo, target),
+        Opened::Existing(target) => return duplicate(app, session, label, replacing, &repo, target).await,
     };
-    if legacy {
-        remember_main(app, label, &summary.path);
-    }
-    remember_repo(app, &summary.path);
+    remember_open(app, label, &summary.path, legacy).await;
     watch_repo(app.clone(), address.clone(), repo);
     changed(app);
     Ok(TabOpen::Opened {
@@ -174,7 +171,18 @@ async fn open(
     })
 }
 
-fn duplicate(
+async fn remember_open(app: &AppHandle, label: &str, path: &str, legacy: bool) {
+    let (app, label, path) = (app.clone(), label.to_owned(), path.to_owned());
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if legacy {
+            remember_main(&app, &label, &path);
+        }
+        remember_repo(&app, &path);
+    })
+    .await;
+}
+
+async fn duplicate(
     app: &AppHandle,
     session: &Session,
     label: &str,
@@ -188,8 +196,7 @@ fn duplicate(
         if replacing.is_some() {
             session.activate(address, replacing)?;
             let path = repo.workdir().display().to_string();
-            remember_main(app, label, &path);
-            remember_repo(app, &path);
+            remember_open(app, label, &path, true).await;
             changed(app);
         }
         return Ok(existing_repo(repo, address));

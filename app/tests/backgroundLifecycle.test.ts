@@ -66,21 +66,25 @@ function fixture(render = true) {
       return work.promise;
     }
   }
+  const preview = runtime.state<number | null>(null);
+  const windowPhoto = { opacity: 0 };
   const prefs = {
-    get: (key: string) => runtime.get(selection)[key.endsWith("source") ? "source" : "image"],
+    get: (key: string) => key.endsWith("intensity") ? 40 : runtime.get(selection)[key.endsWith("source") ? "source" : "image"],
     pending: () => runtime.get(selection).pending,
   };
   const api = { backgroundImageVersion: async () => version, backgroundImage: () => { const read = deferred<Uint8Array>(); reads.push(read); return read.promise; } };
   const module = Function("emit", "listen", "$", "api", "prefs", "backgroundType", "MAX_PIXELS", "pictureSize", "Urls", "inTurn", "Image", "window", "spring", "summer", "autumn", "winter",
+    "windowPhoto", "backgroundIntensity", "backgroundOpacity", "effectiveLook",
     `${compiled}; return { background, followBackground, followBackgroundStatus, retryBackground };`)(
     emit, listen, { ...runtime, effect_root: (fn: () => void) => { const stop = runtime.effect_root(fn); roots.push(stop); return stop; } },
     api, prefs, backgroundType, MAX_PIXELS, pictureSize, OwnedUrls, inTurn, Image, window, "spring.webp", "summer.webp", "autumn.webp", "winter.webp",
+    windowPhoto, { get value() { return runtime.get(preview); } }, backgroundOpacity, () => "light",
   );
   if (render) module.followBackground();
   else roots.push(runtime.effect_root(() => module.followBackgroundStatus()));
   runtime.flush();
   return {
-    ...module, reads, decodes, live, window, events, handlers,
+    ...module, reads, decodes, live, window, events, handlers, windowPhoto, preview,
     version(value: string) { version = value; },
     select(source: string, image = "", pending = false) { runtime.set(selection, { source, image, pending }); runtime.flush(); },
     stop() { roots.forEach((stop) => stop()); assert.equal(live.size, 0); },
@@ -213,15 +217,43 @@ test("unchanged custom files do not reread or decode on focus; Retry still force
   } finally { f.stop(); }
 });
 
+test("Settings uses the displayed photo and slider preview for palette contrast without decoding again", async () => {
+  const main = fixture();
+  const settings = fixture(false);
+  try {
+    main.select("autumn");
+    settings.select("autumn");
+    await settle();
+    const report = settings.handlers.get("background-status")!;
+    const status = () => main.events.filter((event) => event.name === "background-status").at(-1)!;
+    report(status());
+    await settle();
+    assert.equal(settings.windowPhoto.opacity, 0);
+    main.decodes[0].work.resolve();
+    await settle();
+    report(status());
+    await settle();
+    assert.equal(settings.windowPhoto.opacity, backgroundOpacity(40, false));
+    runtime.set(settings.preview, 80);
+    runtime.flush();
+    assert.equal(settings.windowPhoto.opacity, backgroundOpacity(80, false));
+    settings.select("none");
+    report(status());
+    await settle();
+    assert.equal(settings.windowPhoto.opacity, 0);
+    assert.equal(settings.decodes.length, 0);
+  } finally { main.stop(); settings.stop(); }
+});
+
 test("Settings observes decode errors, ignores stale selections, and forwards Retry without decoding", async () => {
   const f = fixture(false);
   try {
     f.select("custom", "/photo.png");
     await settle();
     const report = f.handlers.get("background-status")!;
-    report({ payload: { selection: JSON.stringify(["custom", "/old.png"]), loading: false, problem: "stale" } });
+    report({ payload: { selection: JSON.stringify(["custom", "/old.png"]), decoded: true, loading: false, problem: "stale" } });
     assert.equal(f.background.problem, "");
-    report({ payload: { selection: JSON.stringify(["custom", "/photo.png"]), loading: false, problem: "Decode failed" } });
+    report({ payload: { selection: JSON.stringify(["custom", "/photo.png"]), decoded: false, loading: false, problem: "Decode failed" } });
     assert.equal(f.background.problem, "Decode failed");
     f.retryBackground();
     await settle();

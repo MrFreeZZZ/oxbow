@@ -1,6 +1,6 @@
 mod support;
 
-use oxbow_core::{Action, FileStatus, LineKind, Repo, Side};
+use oxbow_core::{Action, FileStatus, LineKind, Repo, Side, console};
 use support::Fixture;
 
 fn lines(n: usize, changed: &[usize]) -> String {
@@ -75,6 +75,21 @@ fn history_status_preserves_the_index_when_refreshing_file_stats() {
     fx.write("unstaged.txt", "unstaged\n");
     fx.write("untracked.txt", "untracked\n");
     let repo = Repo::open(fx.path()).unwrap();
+    console::scope(Some(repo.workdir()), console::EntryKind::Read, "Plan Unstage", || {
+        repo.plan(&Action::Unstage {
+            paths: vec!["staged.txt".into()],
+        })
+    })
+    .unwrap();
+    let entries = console::entries(Some(repo.workdir()));
+    assert!(
+        entries
+            .last()
+            .unwrap()
+            .commands
+            .iter()
+            .any(|c| c.display.contains("status --porcelain"))
+    );
     let active = repo.working_files().unwrap();
     assert_eq!(
         active
@@ -312,24 +327,206 @@ fn staged_rename_reports_line_endings_from_head_and_index() {
 }
 
 #[test]
+fn unstage_modified_file_skips_full_worktree_status() {
+    for paths in [vec!["a.txt"], vec!["a.txt", "dir/[b] file"]] {
+        let mut fx = Fixture::new();
+        fx.write("a.txt", "base\n");
+        fx.write("dir/[b] file", "base\n");
+        fx.commit("dir/b file", "base\n", "Root");
+        for name in ["a.txt", "dir/[b] file", "dir/b file"] {
+            fx.write(name, "staged\n");
+        }
+        fx.git(&["add", "-A"]);
+        fx.write("a.txt", "working\n");
+        let before = fx.git(&["write-tree"]);
+        let repo = Repo::open(fx.path()).unwrap();
+        let action = Action::Unstage {
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+        };
+        let mut expected = vec!["restore".to_owned(), "--staged".into(), "--".into()];
+        expected.push("a.txt".into());
+        if paths.len() > 1 {
+            expected.push(":(literal)dir/[b] file".into());
+        }
+        console::scope(Some(repo.workdir()), console::EntryKind::Action, "Unstage", || {
+            assert_eq!(repo.plan(&action)?.commands[0].args, expected);
+            repo.perform(&action)
+        })
+        .unwrap();
+        let entries = console::entries(Some(repo.workdir()));
+        let commands: Vec<_> = entries
+            .last()
+            .unwrap()
+            .commands
+            .iter()
+            .map(|c| c.display.as_str())
+            .collect();
+        assert!(commands.iter().any(|c| c.contains("restore --staged")), "{commands:?}");
+        assert!(
+            !commands.iter().any(|c| c.contains("status --porcelain")),
+            "{commands:?}"
+        );
+        assert_eq!(fx.git(&["show", ":a.txt"]), "base");
+        assert_eq!(
+            fx.git(&["show", ":dir/[b] file"]),
+            if paths.len() == 1 { "staged" } else { "base" }
+        );
+        assert_eq!(fx.git(&["show", ":dir/b file"]), "staged");
+        assert_eq!(std::fs::read_to_string(fx.path().join("a.txt")).unwrap(), "working\n");
+        let reopened = Repo::open(fx.path()).unwrap();
+        reopened
+            .perform(&Action::Restore {
+                id: reopened.operation_log().unwrap()[0].id.clone(),
+                after: false,
+            })
+            .unwrap();
+        assert_eq!(fx.git(&["write-tree"]), before);
+        assert_eq!(std::fs::read_to_string(fx.path().join("a.txt")).unwrap(), "working\n");
+    }
+}
+
+#[test]
+fn unstage_checks_status_for_non_ascii_and_file_type_changes() {
+    let mut fx = Fixture::new();
+    fx.write("текст", "original\n");
+    fx.commit("regular", "original\n", "Start");
+    fx.write("текст", "changed\n");
+    fx.git(&["add", "текст"]);
+    // Set just the index mode, even on machines that cannot create a symlink.
+    let blob = fx.git(&["rev-parse", ":regular"]);
+    fx.git(&["update-index", "--cacheinfo", &format!("120000,{blob},regular")]);
+    let repo = Repo::open(fx.path()).unwrap();
+    for path in ["текст", "regular"] {
+        let action = Action::Unstage {
+            paths: vec![path.into()],
+        };
+        console::scope(Some(repo.workdir()), console::EntryKind::Action, "Unstage", || {
+            repo.perform(&action)
+        })
+        .unwrap();
+        let log = console::entries(Some(repo.workdir()));
+        assert!(
+            log.last()
+                .unwrap()
+                .commands
+                .iter()
+                .any(|cmd| cmd.display.contains("status --porcelain"))
+        );
+    }
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "");
+    assert_eq!(std::fs::read_to_string(fx.path().join("текст")).unwrap(), "changed\n");
+}
+
+#[test]
+fn unstaging_a_large_flat_directory_lists_status_once() {
+    let mut fx = Fixture::new();
+    let paths: Vec<_> = (0..2000).map(|i| format!("f{i:04}")).collect();
+    for path in &paths {
+        fx.write(path, "base\n");
+    }
+    fx.commit("other", "base\n", "Root");
+    for path in &paths {
+        fx.write(path, "edited\n");
+    }
+    fx.write("other", "keep staged\n");
+    fx.git(&["add", "-A"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    console::scope(Some(repo.workdir()), console::EntryKind::Action, "Unstage", || {
+        repo.perform(&Action::Unstage { paths })
+    })
+    .unwrap();
+    let entries = console::entries(Some(repo.workdir()));
+    let commands = &entries.last().unwrap().commands;
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.display.contains("status --porcelain"))
+            .count(),
+        1
+    );
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "other");
+    assert_eq!(fx.git(&["diff", "--name-only"]).lines().count(), 2000);
+    assert_eq!(std::fs::read_to_string(fx.path().join("f1999")).unwrap(), "edited\n");
+}
+
+#[test]
 fn unstaging_a_rename_unstages_both_paths() {
     let mut fx = Fixture::new();
-    fx.commit("old.txt", "keep me\n", "Root");
-    fx.git(&["mv", "old.txt", "new.txt"]);
+    fx.commit("src/old.txt", "keep me\n", "Root");
+    fx.write("dst/new.txt", "first version\n");
+    fx.git(&["add", "dst/new.txt"]);
     let repo = Repo::open(fx.path()).unwrap();
+    let action = Action::Unstage {
+        paths: vec!["dst/new.txt".into()],
+    };
+    assert_eq!(
+        repo.plan(&action).unwrap().commands[0].args,
+        ["restore", "--staged", "--", "dst/new.txt"]
+    );
+    // The index changed outside Oxbow after confirmation. The same destination
+    // is now a rename. Performing the action must discover its other half.
+    fx.git(&["mv", "-f", "src/old.txt", "dst/new.txt"]);
     let renamed = &repo.working_tree().unwrap().staged[0];
     assert_eq!(
         (renamed.path.as_str(), renamed.old_path.as_deref()),
-        ("new.txt", Some("old.txt"))
+        ("dst/new.txt", Some("src/old.txt"))
     );
-
-    repo.perform(&Action::Unstage {
-        paths: vec!["new.txt".into()],
+    let before = fx.git(&["write-tree"]);
+    repo.perform(&action).unwrap();
+    assert_eq!(fx.git(&["diff", "--cached", "--name-status"]), "");
+    assert_eq!(
+        std::fs::read_to_string(fx.path().join("dst/new.txt")).unwrap(),
+        "keep me\n"
+    );
+    repo.perform(&Action::Restore {
+        id: repo.operation_log().unwrap()[0].id.clone(),
+        after: false,
     })
     .unwrap();
-    // Nothing is left for the next commit, and the file on disk keeps its new name.
-    assert_eq!(fx.git(&["diff", "--cached", "--name-status"]), "");
-    assert!(fx.path().join("new.txt").exists());
+    assert_eq!(fx.git(&["write-tree"]), before);
+}
+
+#[test]
+fn unstage_keeps_unborn_case_copy_and_directory_replacement_semantics() {
+    let mut fx = Fixture::new();
+    fx.write("a.txt", "base\n");
+    fx.git(&["add", "a.txt"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let unstage = |path: &str| Action::Unstage {
+        paths: vec![path.to_owned()],
+    };
+    let args = |path: &str| repo.plan(&unstage(path)).unwrap().commands.remove(0).args;
+    assert_eq!(args("a.txt"), ["rm", "--cached", "-r", "--quiet", "--", "a.txt"]);
+    repo.perform(&unstage("a.txt")).unwrap();
+    assert_eq!(fx.git(&["ls-files"]), "");
+    fx.commit("a.txt", "base\n", "Root");
+    fx.git(&["mv", "a.txt", "temp"]);
+    fx.git(&["mv", "temp", "A.txt"]);
+    assert_eq!(args("A.txt"), ["restore", "--staged", "--", "A.txt", "a.txt"]);
+    fx.git(&["mv", "A.txt", "temp"]);
+    fx.git(&["mv", "temp", "a.txt"]);
+    fx.git(&["config", "status.renames", "copies"]);
+    fx.write("a.txt", "other\n");
+    fx.write("copy.txt", "base\n");
+    fx.git(&["add", "-A"]);
+    assert_eq!(
+        repo.working_files()
+            .unwrap()
+            .staged
+            .iter()
+            .find(|f| f.path == "copy.txt")
+            .unwrap()
+            .status,
+        FileStatus::Copied
+    );
+    assert_eq!(args("copy.txt"), ["restore", "--staged", "--", "copy.txt", "a.txt"]);
+    fx.git(&["rm", "-f", "copy.txt", "a.txt"]);
+    fx.write("a.txt/nested", "base\n");
+    fx.git(&["add", "-A"]);
+    assert_eq!(
+        args("a.txt/nested"),
+        ["restore", "--staged", "--", "a.txt/nested", "a.txt"]
+    );
 }
 
 #[test]

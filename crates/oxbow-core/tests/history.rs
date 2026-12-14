@@ -936,6 +936,109 @@ fn a_clean_read_has_no_problems() {
 }
 
 #[test]
+fn quiet_history_rechecks_the_confirmed_index_snapshot() {
+    let mut fx = Fixture::new();
+    fx.commit("a.txt", "base\n", "First");
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut cache = oxbow_core::HistoryCache::default();
+    let quiet = HistoryOptions {
+        quiet: true,
+        seen: Some(12),
+        worktree_seen: Some(7),
+        ..Default::default()
+    };
+    let clean = repo.history_with(&quiet, &mut cache, None).unwrap();
+    let status = |h: &History| h.reads.iter().any(|c| c.starts_with("git status"));
+    fx.write("a.txt", "edited\n");
+    fx.git(&["add", "a.txt"]);
+    let mut index = repo.working_changes(1, quiet.worktree_seen).unwrap();
+    cache.after_index_write(Some(&index));
+    let dirty = repo.history_with(&quiet, &mut cache, Some(&clean.key)).unwrap();
+    assert!(status(&dirty));
+    assert_eq!(dirty.rows[0].worktree.unwrap().staged, 1);
+
+    // Every case starts with the same offered snapshot, not the previous test's refresh.
+    let read = |index: &oxbow_core::history::WorkingChanges, options: &HistoryOptions| {
+        let mut next = cache.clone();
+        next.after_index_write(Some(index));
+        repo.history_with(options, &mut next, Some(&dirty.key)).unwrap()
+    };
+    let stable = read(&index, &quiet);
+    assert!(!status(&stable));
+    assert!(std::sync::Arc::ptr_eq(stable.changes.as_ref().unwrap(), &index.changes));
+    assert!(status(&read(
+        &index,
+        &HistoryOptions {
+            quiet: false,
+            ..quiet.clone()
+        }
+    )));
+    assert!(status(&read(
+        &index,
+        &HistoryOptions {
+            quiet: true,
+            ..Default::default()
+        }
+    )));
+    assert!(status(&read(&repo.working_changes(2, None).unwrap(), &quiet)));
+    let mut invalid = index.clone();
+    invalid.invalidate();
+    assert!(status(&read(&invalid, &quiet)));
+
+    fx.git(&["branch", "other"]);
+    let refs = read(
+        &index,
+        &HistoryOptions {
+            seen: Some(13),
+            ..quiet.clone()
+        },
+    );
+    assert!(!status(&refs) && !refs.unchanged);
+    assert!(refs.refs.iter().any(|r| r.name == "other"));
+    fx.git(&["symbolic-ref", "HEAD", "refs/heads/other"]);
+    assert!(status(&read(&index, &quiet)));
+    index = repo.working_changes(3, quiet.worktree_seen).unwrap();
+    fx.git(&["commit", "--allow-empty", "--only", "-qm", "Next"]);
+    assert!(status(&read(&index, &quiet)));
+
+    index = repo.working_changes(4, quiet.worktree_seen).unwrap();
+    fx.write("new.txt", "new\n");
+    let more = read(
+        &index,
+        &HistoryOptions {
+            worktree_seen: Some(8),
+            ..quiet.clone()
+        },
+    );
+    assert!(status(&more));
+    assert_eq!(more.changes.unwrap().unstaged[0].path, "new.txt");
+    fx.write("a.txt", "changed before the watch noticed\n");
+    let edited = read(&index, &quiet);
+    assert!(status(&edited));
+    assert_eq!(edited.rows[0].worktree.unwrap().unstaged, 2);
+
+    index = repo.working_changes(5, quiet.worktree_seen).unwrap();
+    fx.git(&["add", "a.txt"]);
+    let staged = read(&index, &quiet);
+    assert!(status(&staged));
+    assert_eq!(staged.rows[0].worktree.unwrap().unstaged, 1);
+
+    fx.git(&["restore", "--staged", "--worktree", "a.txt"]);
+    std::fs::remove_file(fx.path().join("new.txt")).unwrap();
+    index = repo.working_changes(6, quiet.worktree_seen).unwrap();
+    let back = read(&index, &quiet);
+    assert!(status(&back));
+    assert!(back.rows[0].worktree.is_none());
+    fx.write("a.txt", "dirty again\n");
+    index = repo.working_changes(7, quiet.worktree_seen).unwrap();
+    std::fs::write(fx.path().join(".git/index"), "broken").unwrap();
+    assert!(repo.working_changes(8, quiet.worktree_seen).is_err());
+    let broken = read(&index, &quiet);
+    assert!(status(&broken));
+    assert!(broken.changes.is_none() && broken.rows[0].worktree.unwrap().unknown);
+}
+
+#[test]
 fn a_quiet_refresh_with_nothing_changed_runs_no_git() {
     let mut fx = Fixture::new();
     fx.commit("a.txt", "1\n", "Root");

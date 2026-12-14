@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Finish Review: the summary, the verdict, and Submit, which sends the review with its comments
   // and replies. The summary and verdict stay with the draft while it waits.
   import { useRepoScope } from "./repoScope";
@@ -70,7 +71,7 @@
   </div>
   {#if what || problem || behind}
     <div class="info" class:warn={!!session.pending}>
-      <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 7.5v3M8 5.3v.2" /></svg>
+      <LucideIcon name="info" size={14} color="var(--text2)" />
       <span>
         {#if session.pending}
           {problem}
@@ -188,12 +189,8 @@
   .info.warn {
     background: var(--orange-soft);
   }
-  .info .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
+  .info > :global(svg) {
     margin-top: 1px;
-    color: var(--text2);
   }
   .buttons {
     display: flex;

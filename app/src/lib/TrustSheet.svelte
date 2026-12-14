@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // «Do you really want to let it run these programs?»: a repository Oxbow didn't clone or
   // create has settings that make git run programs. Opening, it can open Restricted; once open
   // Restricted, the title bar's capsule brings the same list back to trust it.
@@ -47,7 +48,7 @@
 <div class="dim">
   <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} bind:this={box}>
     <div class="top">
-      <span class="tile"><svg class="icon" viewBox="0 0 16 16"><path d="M8 1.6 2.8 3.5v4c0 3.2 2.2 5.7 5.2 6.9 3-1.2 5.2-3.7 5.2-6.9v-4z" /><path d="M8 5.2v3.4M8 10.6v.1" /></svg></span>
+      <span class="tile"><LucideIcon name="shield-alert" size={22} /></span>
       <div class="words">
         <span class="title" id={titleId}>Do you really want to let “{name}” run these programs?</span>
         {#if opening}
@@ -68,7 +69,7 @@
     </div>
     {#if opening}
       <div class="note">
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M8 7.2v3.6M8 5.2v.01" /></svg>
+        <LucideIcon name="info" size={14} />
         <span>Restricted opens it with these settings and hooks off. Your own Git settings still apply, so fetch, commit and push work. You can trust it later from the title bar.</span>
       </div>
     {/if}
@@ -123,11 +124,6 @@
     justify-content: center;
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent);
-  }
-  .tile .icon {
-    width: 22px;
-    height: 22px;
-    stroke-width: 1.4;
   }
   .words {
     flex-grow: 1;
@@ -199,12 +195,7 @@
     line-height: 1.4;
     color: var(--text2);
   }
-  .note .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
-    margin-top: 1px;
-  }
+  .note :global(svg) { margin-top: 1px; }
   .foot {
     display: flex;
     gap: 8px;

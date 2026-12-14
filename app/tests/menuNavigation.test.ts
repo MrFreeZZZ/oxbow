@@ -35,3 +35,19 @@ test("menu keyboard navigation handles missing focus, empty menus, and wrapping"
   assert.equal(nextMenuIndex("Home", 2, 4), 0);
   assert.equal(nextMenuIndex("End", 1, 4), 3);
 });
+
+test("entering a swatch group focuses the checked color or the first choice", async () => {
+  const { readFileSync } = await import("node:fs");
+  const ts = await import("typescript");
+  const source = readFileSync(new URL("../src/lib/Menu.svelte", import.meta.url), "utf8");
+  const behavior = source.slice(source.indexOf("      const checkedSwatch ="), source.indexOf("      (checkedSwatch || item)?.focus();") + "      (checkedSwatch || item)?.focus();".length);
+  const focus = Function("item", ts.transpile(behavior));
+  for (const checked of [false, true]) {
+    let selected = "";
+    focus({
+      classList: { contains: () => true },
+      querySelector: (query: string) => query === "button" || checked ? { focus: () => selected = query } : null,
+    });
+    assert.equal(selected, checked ? 'button[aria-checked="true"]' : "button");
+  }
+});

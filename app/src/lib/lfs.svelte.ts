@@ -210,7 +210,7 @@ export function downloadRequest(scope: RepoScope, pattern: LfsPattern | null, pa
   return {
     title: `Download ${what}?`,
     body,
-    icon: "fetch",
+    icon: "download",
     button: "Download",
     always,
     list,
@@ -255,7 +255,7 @@ function downloadRecovery(scope: RepoScope, failure: Failure): Recovery | null {
   return {
     title: done ? `Downloaded ${done} of ${plural(parts.length, "file")}` : parts.length === 1 ? `Couldn’t download ${name(parts[0].name)}` : `None of the ${plural(parts.length, "file")} could be downloaded`,
     body,
-    icon: "fetch",
+    icon: "download",
     tone: "warn",
     button: {
       label: one ? "Try Again" : `Try ${failed.length} Again`,

@@ -20,6 +20,7 @@
   import { exactPerson, matchLabels, squashChosen } from "./mrForm";
   import PullFiles from "./PullFiles.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
+  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import ReviewThread from "./ReviewThread.svelte";
   import FinishReview from "./FinishReview.svelte";
   import { ReviewSession } from "./review.svelte";
@@ -388,17 +389,17 @@
     commented: { action: "reviewed", badge: null, tone: "grey" },
     dismissed: { action: "reviewed (dismissed)", badge: "Dismissed", tone: "grey" },
   };
-  const ICONS: Record<string, string> = {
-    ok: "M3.5 8.5 6.5 11.5 12.5 4.5",
-    fail: "M5 5l6 6M11 5l-6 6",
-    run: "M8 4.5v3.5l2 1.5",
-    skip: "M4.5 8h7",
-    push: "M8 12V4M5 7l3-3 3 3",
-    review: "M3 8h10M8 3v10",
-    draft: "M4 12l1-3 6-6 2 2-6 6z",
-    dot: "M8 8h.01",
-    next: "M6.5 4.5 10 8l-3.5 3.5",
-    warn: "M8 4.5v4M8 11.2v.1",
+  const ICONS: Record<string, LucideName> = {
+    ok: "check",
+    fail: "x",
+    run: "clock",
+    skip: "minus",
+    push: "arrow-up",
+    review: "message-square-plus",
+    draft: "pencil",
+    dot: "dot",
+    next: "chevron-right",
+    warn: "triangle-alert",
   };
 
   const reviewers = $derived.by(() => {
@@ -477,7 +478,7 @@
     if (!pr) return;
     const p = pr;
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const item = (label: string, icon: string, run: () => void, danger = false): MenuEntry => ({ kind: "item", label, icon, run, danger });
+    const item = (label: string, icon: LucideName, run: () => void, danger = false): MenuEntry => ({ kind: "item", label, icon, run, danger });
     const entries: MenuEntry[] = [];
     const may = p.settings.canPush || mine;
     if (p.state === "open" && may) {
@@ -562,15 +563,14 @@
     for (const id of plan.drop) draft.acts[id] = "drop";
     draft.items = draft.items.filter((item) => !(item.kind === "branch" && item.name === merged.head));
     const forced = plan.preview.branches.filter((b) => b.forcePush);
-    const ups = plan.stack.branches.filter((b) => b.upstream && forced.some((f) => f.name === b.name));
-    const remote = ups[0]?.upstream?.remote ?? null;
+    const remote = forced[0]?.forcePush?.remote ?? null;
     const kept: Restack = {
       merged: merged.number,
       base: merged.base,
       branches: plan.stack.branches.filter((b) => b.name !== merged.head).map((b) => b.name),
       drop: plan.drop,
       remote,
-      push: ups.filter((b) => b.upstream!.remote === remote).map((b) => ({ branch: b.name, upstream: b.upstream!.branch })),
+      push: forced.filter((b) => b.forcePush!.remote === remote).map((b) => ({ branch: b.name, upstream: b.forcePush!.branch, lease: b.forcePush!.lease })),
       retarget: plan.retarget.map((p) => p.number),
       failed: null,
     };
@@ -584,6 +584,10 @@
   /** The restack's push and new base, or the ones of them still to go. */
   async function pushAndRetarget(kept: Restack, state: RestackState | null) {
     const left = state ? kept.push.filter((p) => state.unpushed.includes(p.branch)) : kept.push;
+    if (left.some((p) => !p.lease)) {
+      confirm.say("This saved restack has no expected remote commits. Review and push the branches individually before continuing.", "error");
+      return;
+    }
     const push: (Action & { kind: "pushBranches" }) | null = kept.remote && left.length ? { kind: "pushBranches", remote: kept.remote, branches: left } : null;
     const retarget = (state ? stillToRetarget(state, pulls) : kept.retarget).map((number) => ({ number, base: kept.base }));
     const next = await restackPushRequest(
@@ -741,7 +745,7 @@
 
 {#snippet finishButton(r: ReviewSession)}
   <button class="button primary small" bind:this={finishAt} onclick={() => (r.finishing = !r.finishing)} aria-expanded={r.finishing}>
-    <svg class="icon small" viewBox="0 0 16 16"><path d="M3 4a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 13 4v5a1.5 1.5 0 0 1-1.5 1.5H7L4.5 13v-2.5A1.5 1.5 0 0 1 3 9z" /></svg>
+    <LucideIcon name="message-square" size={14} />
     Finish Review
     {#if r.count}<span class="finish-count">{r.count}</span>{/if}
   </button>
@@ -749,7 +753,7 @@
 
 {#snippet dot(icon: string, bg: string, fg: string)}
   <span class="dot" style:background={bg} style:color={fg}>
-    <svg viewBox="0 0 16 16"><path d={ICONS[icon] ?? ICONS.dot} /></svg>
+    <LucideIcon name={ICONS[icon] ?? ICONS.dot} size={10} />
   </span>
 {/snippet}
 
@@ -781,7 +785,7 @@
   <section class="main" aria-label="Pull request">
     {#if stackNames.length}
       <div class="stack-head">
-        <svg class="icon small" viewBox="0 0 16 16" style:color={lane(colorOf(branch))}><rect x="3" y="6.5" width="10" height="7" rx="1.5" /><path d="M4.5 4.5h7M6 2.5h4" /></svg>
+        <LucideIcon name="layers" size={14} color={lane(colorOf(branch))} />
         <span class="grow">Stack {stack?.top}</span>
         <span>{stackNames.indexOf(branch) + 1} of {stackNames.length}</span>
       </div>
@@ -837,13 +841,13 @@
           {/if}
           {#if pr.state !== "merged" && (pr.settings.canPush || mine)}
           <button class="button icon-only small more" onclick={openMore} aria-label="More" title="More">
-            <svg class="icon small" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" /></svg>
+            <LucideIcon name="ellipsis" size={13} />
           </button>
           {/if}
         </div>
         <div class="meta-row">
           {@render capsule(pr.head)}
-          <svg class="icon small" viewBox="0 0 16 16"><path d="M13 8H3.5M7 4.5 3.5 8 7 11.5" /></svg>
+          <LucideIcon name="arrow-left" size={14} />
           {@render capsule(pr.base)}
           <span class="ellipsis">{pr.author.login} opened {relativeTime(pr.created).toLowerCase()} · {plural(pr.commitCount, "commit")} · {plural(pr.changedFiles, "file")}{#if !pr.gitlab || pr.gitlab.lineCounts}{` · +${pr.additions} −${pr.deletions}`}{/if}</span>
         </div>
@@ -867,13 +871,13 @@
           {/if}
         {:else if worktreeLabel && pr.state === "open"}
           <button class="rewrite keep" onclick={checkOut} title={worktreeLabel === "Open Its Worktree" ? `${pr.head} is checked out in another worktree` : `A working folder of its own with ${w.mark}${pr.number} checked out`}>
-            <svg class="icon small" viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM8 7.5v3.5M6.25 9.25h3.5" /></svg>
+            <LucideIcon name="folder-plus" size={14} />
             {worktreeLabel}
           </button>
         {/if}
         {#if rewrite}
           <button class="rewrite" onclick={openSeries} title="{rewriteText}: each commit before and after, side by side (git range-diff)">
-            <svg class="icon small" viewBox="0 0 16 16"><path d="M2.5 5h8M8 2.5 10.5 5 8 7.5M13.5 11h-8M8 8.5 5.5 11 8 13.5" /></svg>
+            <LucideIcon name="arrow-left-right" size={14} />
             <span class="rewrite-why">{rewriteText} ·</span> Compare Series
           </button>
         {/if}
@@ -1037,7 +1041,7 @@
             {#each form.reviewers as r (r)}
               <span class="chip on person">
                 {@render avatar(r, "", 18)}{r}
-                <button class="remove" aria-label="Remove {r}" onclick={() => form && (form.reviewers = form.reviewers.filter((x) => x !== r))}>×</button>
+                <button class="remove" aria-label="Remove {r}" onclick={() => form && (form.reviewers = form.reviewers.filter((x) => x !== r))}><LucideIcon name="x" size={13} /></button>
               </span>
             {/each}
             <input
@@ -1185,9 +1189,7 @@
       {#if baseLine}
         {@const [bg, fg] = baseLine.tone === "stack" ? [tint(colorOf(pr.head)), plate(colorOf(pr.head))] : toneOf(baseLine.tone)}
         <div class="base-line" style:background={bg}>
-          <svg class="icon small" viewBox="0 0 16 16" style:color={fg}
-            ><path d={baseLine.tone === "ok" ? ICONS.ok : baseLine.tone === "stack" ? "M3 6.5h10v7H3zM4.5 4.5h7M6 2.5h4" : "M8 3.5v5.5M8 12.2v.1"} /></svg
-          >
+          <LucideIcon name={baseLine.tone === "ok" ? "check" : baseLine.tone === "stack" ? "layers" : "triangle-alert"} size={14} color={fg} />
           <span class="grow">{baseLine.text}</span>
         </div>
       {/if}
@@ -1224,7 +1226,7 @@
     {:else if pr && pr.state === "merged"}
       {@const kept = history.refs.some((r) => r.kind === "local" && r.name === pr!.head)}
       <div class="merged">
-        <span class="merged-icon"><svg viewBox="0 0 16 16"><path d={ICONS.ok} /></svg></span>
+        <span class="merged-icon"><LucideIcon name="check" size={14} /></span>
         <span class="merged-text">
           <span class="merged-title">Merged into {pr.base}</span>
           <span class="muted">{pr.mergeCommit ? shortId(pr.mergeCommit) : ""}{pr.mergedBy ? ` · by ${pr.mergedBy}` : ""} · {kept ? `${pr.head} kept here` : `${pr.head} deleted here`}</span>
@@ -1358,20 +1360,6 @@
   }
   .mono {
     font-family: var(--mono);
-  }
-  .icon {
-    width: 16px;
-    height: 16px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    flex-shrink: 0;
-  }
-  .icon.small {
-    width: 14px;
-    height: 14px;
   }
   .empty {
     flex-grow: 1;
@@ -1677,15 +1665,6 @@
     justify-content: center;
     flex-shrink: 0;
   }
-  .dot svg {
-    width: 10px;
-    height: 10px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
   .code {
     border-radius: var(--radius-m);
     overflow: hidden;
@@ -1853,9 +1832,10 @@
     padding-left: 3px;
   }
   .remove {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     color: var(--text2);
-    font-size: var(--text-heading);
-    line-height: 1;
   }
   .add-reviewer {
     width: 90px;
@@ -2151,15 +2131,6 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-  }
-  .merged-icon svg {
-    width: 14px;
-    height: 14px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .merged-text {
     flex-grow: 1;

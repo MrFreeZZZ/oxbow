@@ -86,8 +86,6 @@ export async function untrack(scope: RepoScope, paths: string[]) {
   await scope.confirm.run(untrackRequest(paths));
 }
 
-const FILE_ICON = "M4 1.8h5l3 3v9.4H4zM9 1.8v3h3M6 8h4M6 10.5h4";
-
 function fileRow(kind: RepoFileKind): Row {
   const file = () => repoFiles.list?.files.find((f) => f.kind === kind);
   const gitlab = () => repoFiles.list?.gitlab ?? false;
@@ -114,8 +112,6 @@ function fileRow(kind: RepoFileKind): Row {
 export const repoFilesSection: Section = {
   id: "repoFiles",
   label: "Repository Files",
-  color: "var(--section-blue)",
-  icon: FILE_ICON,
   child: true,
   groups: () => [
     {

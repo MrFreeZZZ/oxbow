@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Every change between the two sides of Compare, or the diff of a selected file.
 
   import { useRepoScope } from "./repoScope";
@@ -17,6 +18,9 @@
 
   let {
     comparison: c,
+    embedded = false,
+    copy,
+    alignReplacements = false,
     base,
     target,
     color,
@@ -24,6 +28,9 @@
     header,
   }: {
     comparison: Comparison;
+    embedded?: boolean;
+    copy?: (text: string, done: string) => void;
+    alignReplacements?: boolean;
     base: string;
     target: string;
     color: number;
@@ -33,15 +40,21 @@
     header?: Snippet;
   } = $props();
 
+  let pane = $state<ComparisonDiffPane>();
   let diffView = $state<DiffView>();
+
+  export function savePosition() {
+    return pane?.savePosition();
+  }
 
   /** Lines of diff a page of the Summary brings, about what the diff shows at first. */
   const PAGE_LINES = 4000;
   /** Lanes of this view's reads: a newer read in a lane stops the older one. */
-  const COUNTS = "compare-counts";
-  const DIFF = "compare-diff";
+  const lane = untrack(() => embedded ? "oplog-compare" : "compare");
+  const COUNTS = lane + "-counts";
+  const DIFF = lane + "-diff";
   /** Show Diff Anyway: a whole diff past the limits, asked for on purpose. */
-  const FULL = "compare-full";
+  const FULL = lane + "-full";
 
   let tab = $state<string | null>(null);
   let whole = $state(wholeByDefault());
@@ -83,11 +96,11 @@
     api.stopReads([COUNTS, DIFF, FULL]).catch(() => {});
   });
 
-  // A new comparison starts on Summary.
+  // The compact viewer opens a file directly. Its Files heading opens the paged summary.
   $effect(() => {
     comparisonKey;
     untrack(() => {
-      tab = null;
+      tab = embedded ? c.files[0]?.path ?? null : null;
       shownTab = null;
       diffs = [];
       // A whole diff of the comparison before is no longer wanted.
@@ -198,7 +211,7 @@
 <div class="panel">
   {#if header}
     {@render header()}
-  {:else}
+  {:else if !embedded}
     <div class="head">
       <h1>
         {#if c.mode === "split"}
@@ -223,8 +236,22 @@
     {/if}
   {/snippet}
 
+  {#snippet fileActions(diff: FileDiff)}
+    <button class="toolbar-control" title="Copy File Path" aria-label="Copy File Path"
+      onclick={() => copy?.(diff.file.path, "Copied the file path.")}>
+      <LucideIcon name="copy" size={16} />
+    </button>
+    {#each [-1, 1] as by}
+      {@const label = by === -1 ? "Previous File" : "Next File"}
+      <button class="toolbar-control" title={label} aria-label={label} disabled={!pane?.canStep(by)}
+        onclick={() => pane?.stepFile(by === -1 ? -1 : 1, false)}>
+        <LucideIcon name={by === -1 ? "chevron-up" : "chevron-down"} size={16} />
+      </button>
+    {/each}
+  {/snippet}
+
   {#key comparisonKey}
-    <ComparisonDiffPane {files} {color} path={tab} shownPath={shownTab} onOpen={(path) => (tab = path)}
+    <ComparisonDiffPane bind:this={pane} {embedded} {files} {color} path={tab} shownPath={shownTab} onOpen={(path) => (tab = path)}
       {whole} onToggleWhole={() => (whole = !whole)} {totals} {metadata}
       counted={(file) => !!totals || known.has(file.path)}
       onFold={shownTab === null && diffs.length > 1 ? (fold) => diffView?.setAll(fold) : undefined}>
@@ -241,6 +268,8 @@
         </p>
       {/if}
       <DiffView
+        {alignReplacements}
+        fileActions={embedded && shownTab !== null ? fileActions : undefined}
         bind:this={diffView}
         foldable={shownTab === null}
         tools={false}
@@ -258,6 +287,7 @@
 </div>
 
 <style>
+  .toolbar-control { padding-inline: var(--space-1); }
   .panel {
     position: absolute;
     inset: 0;

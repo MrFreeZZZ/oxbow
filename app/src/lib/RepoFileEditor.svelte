@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
   import { Annotation, Compartment, EditorState, RangeSetBuilder, StateEffect, Transaction } from "@codemirror/state";
   import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, lineNumbers, type ViewUpdate } from "@codemirror/view";
@@ -417,11 +418,7 @@
       {#each checked.problems as problem, i (i)}
         <div class="problem {problem.level}" class:current={current === problem} role="listitem">
           <button class="where" onclick={() => goTo(problem)} title={problem.line ? "Go to it" : undefined}>
-            <svg class="icon mark" viewBox="0 0 16 16"
-              ><path
-                d={problem.level === "error" ? "M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM8 4.8v3.8M8 11h.01" : "M8 2.2 14.3 13.3H1.7zM8 6.3v3.3M8 11.4h.01"}
-              /></svg
-            >
+            <LucideIcon name={problem.level === "error" ? "circle-alert" : "triangle-alert"} size={14} color={problem.level === "error" ? "var(--danger)" : "var(--orange)"} />
             <span class="line-no">{problem.line ? `Line ${problem.line}` : "File"}</span>
             <span class="msg">{#each messageParts(problem.message) as part, j (j)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}</span>
           </button>
@@ -601,19 +598,6 @@
     gap: 9px;
     align-self: stretch;
     padding-left: 12px;
-  }
-
-  .mark {
-    width: 14px;
-    height: 14px;
-  }
-
-  .error .mark {
-    color: var(--danger);
-  }
-
-  .warn .mark {
-    color: var(--orange);
   }
 
   .line-no {

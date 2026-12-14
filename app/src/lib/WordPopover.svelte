@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // The popover of a clicked word in a terminal block (lens.svelte.ts), over everything else,
   // sheets included. Escape or a click elsewhere closes it, and only it.
 
@@ -102,7 +103,7 @@
           </span>
         {/if}
         <span class="lit">
-          <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" /><circle cx="8" cy="8" r="6" /></svg>
+          <LucideIcon name="target" size={12} />
           Lit up in History
         </span>
       {:else}
@@ -222,12 +223,5 @@
     margin-top: 2px;
     font-size: var(--text-caption);
     color: var(--text2);
-  }
-  .lit svg {
-    width: 12px;
-    height: 12px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.3;
   }
 </style>

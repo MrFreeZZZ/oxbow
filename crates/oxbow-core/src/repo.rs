@@ -21,6 +21,7 @@ pub struct Repo {
     pub(crate) untracked: crate::worktree::UntrackedCounts,
     pub(crate) pair_changes: crate::commit::PairChangesCache,
     pub(crate) unpushed: crate::history::UnpushedAnswers,
+    pub(crate) reflog_cache: crate::reflog::ReflogCache,
     pub(crate) remote_tags: crate::tags::RemoteTagsCache,
     pub(crate) conflict_chunks: crate::operation::ConflictChunksCache,
     /// Where git keeps its files (`git rev-parse --git-path`), asked once each: that never
@@ -160,6 +161,7 @@ impl Repo {
             untracked: Default::default(),
             pair_changes: Default::default(),
             unpushed: Default::default(),
+            reflog_cache: Default::default(),
             remote_tags: Default::default(),
             conflict_chunks: Default::default(),
             git_paths: Default::default(),
@@ -182,6 +184,7 @@ impl Repo {
             fresh.unpushed = self.unpushed.clone();
             fresh.diff = self.diff;
             if fresh.shared.git_dir() == self.shared.git_dir() {
+                fresh.reflog_cache = self.reflog_cache.clone();
                 fresh.remote_tags = self.remote_tags.clone();
                 fresh.conflict_chunks = self.conflict_chunks.clone();
                 fresh.git_paths = self.git_paths.clone();
@@ -223,10 +226,34 @@ impl Repo {
         repo
     }
 
+    pub(crate) fn uses_reftable(&self) -> bool {
+        self.shared
+            .refs
+            .common_dir()
+            .unwrap_or_else(|| self.shared.git_dir())
+            .join("reftable/tables.list")
+            .is_file()
+    }
+
     pub fn head(&self) -> Result<HeadInfo> {
         let repo = self.local();
-        let branch = repo
-            .head_name()
+        let name = repo.head_name();
+        if name.is_err() && self.uses_reftable() {
+            // The on-disk HEAD is a placeholder for the files backend.
+            let read = |args: &[&str]| -> Result<Option<String>> {
+                let out = self.spawn(&crate::cli::GitCommand::new(args.iter().copied()), None)?;
+                match out.status.code() {
+                    Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
+                    Some(1) => Ok(None), // Detached HEAD or an unborn branch.
+                    _ => Err(Error::Git(String::from_utf8_lossy(&out.stderr).trim().to_owned())),
+                }
+            };
+            return Ok(HeadInfo {
+                branch: read(&["symbolic-ref", "--quiet", "HEAD"])?.map(|name| branch_label(&name).to_owned()),
+                commit: read(&["rev-parse", "--verify", "--quiet", "HEAD"])?,
+            });
+        }
+        let branch = name
             .map_err(Error::git)?
             .map(|name| name.shorten().to_str_lossy().into_owned());
         let commit = repo.head_id().ok().map(|id| id.to_string());
@@ -236,39 +263,49 @@ impl Repo {
     /// All local branches, remote branches and tags. Symbolic refs like `origin/HEAD` are skipped.
     pub fn refs(&self) -> Result<Vec<RefInfo>> {
         let repo = self.local();
-        Self::read_refs(&repo, |_, _| {})
+        self.read_refs(&repo, |_, _| {})
+    }
+
+    /// Read direct object IDs, including unpeeled tags. The files backend in gix
+    /// sees an empty iterator on reftable, even for a populated repository.
+    pub(crate) fn table_refs(&self, mut visit: impl FnMut(&str, gix::ObjectId, bool)) -> Result<()> {
+        self.read_raw_records(
+            &crate::cli::GitCommand::new(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"]),
+            None,
+            |line| {
+                let line = std::str::from_utf8(line)
+                    .map_err(Error::git)?
+                    .trim_end_matches(['\r', '\n']);
+                let invalid = || Error::Git("Could not read all repository references.".into());
+                let (name, rest) = line.split_once('\0').ok_or_else(invalid)?;
+                let (id, symbolic) = rest.split_once('\0').ok_or_else(invalid)?;
+                visit(
+                    name,
+                    gix::ObjectId::from_hex(id.as_bytes()).map_err(Error::git)?,
+                    !symbolic.is_empty(),
+                );
+                Ok(())
+            },
+        )
     }
 
     pub(crate) fn read_refs(
+        &self,
         repo: &gix::Repository,
         mut tag_object: impl FnMut(&str, gix::ObjectId),
     ) -> Result<Vec<RefInfo>> {
-        let platform = repo.references().map_err(Error::git)?;
-        let mut out = Vec::new();
-        for reference in platform.all().map_err(Error::git)? {
-            let Ok(mut reference) = reference else { continue };
-            let gix::refs::TargetRef::Object(object) = reference.target() else {
-                continue;
-            };
-            let object = object.to_owned();
-            let Some((category, short)) = reference.name().category_and_short_name() else {
-                continue;
-            };
+        let label = |name: &gix::refs::FullNameRef| {
+            let (category, short) = name.category_and_short_name()?;
             let kind = match category {
                 Category::LocalBranch => RefKind::Local,
                 Category::RemoteBranch => RefKind::Remote,
                 Category::Tag => RefKind::Tag,
-                _ => continue,
+                _ => return None,
             };
-            let name = short.to_str_lossy().into_owned();
-            let Ok(id) = reference.peel_to_id() else { continue };
-            // Tags may point at trees or blobs; only commits belong in the history.
-            let is_commit = repo
-                .find_header(id)
-                .is_ok_and(|header| header.kind() == gix::object::Kind::Commit);
-            if !is_commit {
-                continue;
-            }
+            Some((kind, short.to_str_lossy().into_owned()))
+        };
+        let mut out = Vec::new();
+        let mut add = |(kind, name): (RefKind, String), object: gix::ObjectId, id: gix::ObjectId| {
             if kind == RefKind::Tag {
                 tag_object(&name, object);
             }
@@ -280,6 +317,45 @@ impl Repo {
                 remote,
                 tracking: None,
             });
+        };
+        if self.uses_reftable() {
+            self.table_refs(|name, object, symbolic| {
+                if symbolic {
+                    return;
+                }
+                let Some(label) = <&gix::refs::FullNameRef>::try_from(name).ok().and_then(label) else {
+                    return;
+                };
+                match repo.find_header(object).map(|h| h.kind()) {
+                    Ok(gix::object::Kind::Commit) => add(label, object, object),
+                    Ok(gix::object::Kind::Tag) => {
+                        if let Ok(tag) = repo.find_object(object)
+                            && let Ok(commit) = tag.peel_to_commit()
+                        {
+                            add(label, object, commit.id);
+                        }
+                    }
+                    _ => {}
+                }
+            })?;
+        } else {
+            let platform = repo.references().map_err(Error::git)?;
+            for reference in platform.all().map_err(Error::git)? {
+                let Ok(mut reference) = reference else { continue };
+                let gix::refs::TargetRef::Object(object) = reference.target() else {
+                    continue;
+                };
+                let Some(label) = label(reference.name()) else { continue };
+                let object = object.to_owned();
+                let Ok(id) = reference.peel_to_id() else { continue };
+                // Tags may point at trees or blobs; only commits belong in the history.
+                if repo
+                    .find_header(id)
+                    .is_ok_and(|header| header.kind() == gix::object::Kind::Commit)
+                {
+                    add(label, object, id.detach());
+                }
+            }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
@@ -294,23 +370,14 @@ impl Repo {
     /// Stash entries, newest (`stash@{0}`) first.
     pub fn stashes(&self) -> Result<Vec<StashInfo>> {
         let repo = self.local();
-        let Some(reference) = repo.try_find_reference("refs/stash").map_err(Error::git)? else {
-            return Ok(Vec::new());
-        };
-        let mut platform = reference.log_iter();
-        let Some(lines) = platform.rev().map_err(Error::git)? else {
-            return Ok(Vec::new());
-        };
         let mut out = Vec::new();
-        for (index, line) in lines.enumerate() {
-            let line = line.map_err(Error::git)?;
-            let message = line.message.to_str_lossy().into_owned();
+        let mut append = |oid: gix::ObjectId, message: String| -> Result<()> {
             let (branch, title) = split_stash_message(&message);
-            let commit = repo.find_commit(line.new_oid).map_err(Error::git)?;
+            let commit = repo.find_commit(oid).map_err(Error::git)?;
             let parents: Vec<String> = commit.parent_ids().map(|p| p.to_string()).collect();
             out.push(StashInfo {
-                index,
-                id: line.new_oid.to_string(),
+                index: out.len(),
+                id: oid.to_string(),
                 branch,
                 title,
                 base: parents.first().cloned().unwrap_or_default(),
@@ -318,6 +385,32 @@ impl Repo {
                 time: commit.time().map(|t| t.seconds).unwrap_or_default(),
                 message,
             });
+            Ok(())
+        };
+        if self.uses_reftable() {
+            let listing = self.run(&crate::cli::GitCommand::new([
+                "stash",
+                "list",
+                "--no-color",
+                "--no-show-signature",
+                "--format=%H%x00%gs",
+            ]))?;
+            for line in listing.stdout.lines() {
+                let (id, message) = line
+                    .split_once('\0')
+                    .ok_or_else(|| Error::Git("Could not read the Git stash list.".into()))?;
+                append(
+                    gix::ObjectId::from_hex(id.as_bytes()).map_err(Error::git)?,
+                    message.to_owned(),
+                )?;
+            }
+        } else if let Some(reference) = repo.try_find_reference("refs/stash").map_err(Error::git)?
+            && let Some(lines) = reference.log_iter().rev().map_err(Error::git)?
+        {
+            for line in lines {
+                let line = line.map_err(Error::git)?;
+                append(line.new_oid, line.message.to_str_lossy().into_owned())?;
+            }
         }
         Ok(out)
     }

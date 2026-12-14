@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { objectIconNames } from "./icons";
+  import LucideIcon from "./LucideIcon.svelte";
   // The bar under the toolbar while searching: how many commits matched, filters for author,
   // branch and date, the same search as a `git log` command, and In Graph / Only Matches.
 
   import { useRepoScope } from "./repoScope";
   import type { History } from "./types";
-  import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
-  import { actionIcons } from "./icons";
+  import Menu, { type MenuEntry } from "./Menu.svelte";
   import { shortcut } from "./keys";
   import type { ObjectItem, ObjectKind } from "./objects";
   import { SINCE } from "./search.svelte";
@@ -42,10 +43,8 @@
     onObjects?: () => void;
   } = $props();
 
-  const ICONS: Record<ObjectKind, string> = { branches: menuIcons.branch, tags: menuIcons.tag, stashes: menuIcons.stash, worktrees: menuIcons.folder, submodules: actionIcons.box };
   const ONE: Record<ObjectKind, string> = { branches: "branch", tags: "tag", stashes: "stash", worktrees: "worktree", submodules: "submodule" };
 
-  const CHECK = "M3.5 8.5l3 3 6-7";
   let menu = $state<{ x: number; y: number; label: string; entries: MenuEntry[] } | null>(null);
 
   const mode = $derived(search.parsed.mode);
@@ -69,7 +68,7 @@
     menu = { x: box.left, y: box.bottom + 6, label, entries };
   }
 
-  const item = (label: string, on: boolean, run: () => void): MenuEntry => ({ kind: "item", label, icon: on ? CHECK : "", run });
+  const item = (label: string, on: boolean, run: () => void): MenuEntry => ({ kind: "item", label, icon: on ? "check" : undefined, run });
 
   function authorMenu(event: MouseEvent) {
     open(event, "Author", [
@@ -121,7 +120,7 @@
     <span class="lead">Go to</span>
     {#each named.items as item (item.key)}
       <button class="pill object" onclick={() => onObject?.(item)} title="Show {ONE[item.kind]} {item.name} in History">
-        <svg class="icon" class:tag={item.kind === "tags"} viewBox="0 0 16 16"><path d={ICONS[item.kind]} /></svg>
+        <LucideIcon name={objectIconNames[item.kind]} size={16} color={item.kind === "tags" ? "var(--tag-border)" : "var(--text2)"} />
         <span class="kind">{ONE[item.kind]}</span>
         <span class="name">{item.name}</span>
       </button>
@@ -162,17 +161,17 @@
   {#if mode !== "author" && mode !== "sha"}
     <button class="pill" class:set={!!search.author} onclick={authorMenu} aria-haspopup="menu">
       Author: <b>{search.author ?? "Anyone"}</b>
-      <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+      <LucideIcon name="chevron-down" size={11} />
     </button>
   {/if}
   {#if mode !== "sha"}
     <button class="pill" class:set={!!search.branch} onclick={branchMenu} aria-haspopup="menu">
       Branches: <b>{search.branch ?? "All"}</b>
-      <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+      <LucideIcon name="chevron-down" size={11} />
     </button>
     <button class="pill" class:set={search.since !== "any"} onclick={dateMenu} aria-haspopup="menu">
       Date: <b>{SINCE.find((s) => s.since === search.since)?.label}</b>
-      <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+      <LucideIcon name="chevron-down" size={11} />
     </button>
   {/if}
   <span class="spacer"></span>
@@ -183,9 +182,9 @@
         {#each words as w, i (i)}<span class:bold={w.bold} style:color={w.color}>{w.text}</span>{" "}{/each}
       </span>
       {#if copied}
-        <svg class="icon copy" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>
+        <LucideIcon name="check" size={13} color="var(--term-dim)" />
       {:else}
-        <svg class="icon copy" viewBox="0 0 16 16"><path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" /></svg>
+        <LucideIcon name="copy" size={13} color="var(--term-dim)" />
       {/if}
     </button>
   {/if}
@@ -254,13 +253,6 @@
   .pill.object .name {
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .pill.object .icon {
-    flex-shrink: 0;
-    color: var(--text2);
-  }
-  .pill.object .icon.tag {
-    color: var(--tag-border);
   }
   .more {
     display: flex;
@@ -348,10 +340,6 @@
   .pill.set b {
     font-weight: 600;
   }
-  .chevron {
-    width: 11px;
-    height: 11px;
-  }
   .spacer {
     flex-grow: 1;
   }
@@ -380,12 +368,6 @@
   }
   .bold {
     font-weight: 700;
-  }
-  .copy {
-    width: 13px;
-    height: 13px;
-    color: var(--term-dim);
-    flex-shrink: 0;
   }
   .segmented button {
     height: 26px;

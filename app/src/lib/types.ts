@@ -645,7 +645,7 @@ export type ChangelistEdit =
   | { kind: "move"; moving: Moving; to: string | null }
   | { kind: "activate"; id: string | null };
 
-export type Action =
+export type Action = (
   | { kind: "stage"; paths: string[] }
   | { kind: "unstage"; paths: string[] }
   | { kind: "discard"; paths: string[] }
@@ -719,7 +719,7 @@ export type Action =
   | { kind: "stashHunk"; path: string; header: string; check: string; lines?: number[] | null; message: string | null }
   | { kind: "stashApply"; index: number; id: string; pop: boolean; keepIndex: boolean }
   | { kind: "stashDrop"; index: number; id: string }
-  | { kind: "stashStore"; id: string; message: string }
+  | { kind: "stashStore"; id: string; message: string; recovery?: boolean }
   | { kind: "stashBranch"; index: number; id: string; name: string }
   | { kind: "addRemote"; name: string; url: string }
   | { kind: "setRemoteUrl"; name: string; url: string }
@@ -737,7 +737,7 @@ export type Action =
   | { kind: "clearOperationLog" }
   | { kind: "editStack"; plan: StackPlan }
   | { kind: "addToCommit"; commit: string; allowSecrets?: boolean; skipChecks?: boolean }
-  | { kind: "pushBranches"; remote: string; branches: { branch: string; upstream: string }[] }
+  | { kind: "pushBranches"; remote: string; branches: { branch: string; upstream: string; lease: string | null }[] }
   | { kind: "pullRequestMerged"; remote: string; base: string; branch: string }
   /** Only while `branch` is still at `sha`, the commit GitHub merged. */
   | { kind: "deleteMergedBranch"; base: string; branch: string; sha: string }
@@ -764,7 +764,8 @@ export type Action =
   | { kind: "submoduleAdd"; url: string; path: string; branch: string | null }
   | { kind: "submoduleRemove"; path: string }
   /** A way out of a typical mistake, planned when the repository looked like `expect`. */
-  | { kind: "fix"; fix: Fix; expect: FixExpect };
+  | { kind: "fix"; fix: Fix; expect: FixExpect }
+) & { expectedLogTip?: string; backup?: { name: string; source: string | null; commit: string } };
 
 /** One way out of a typical mistake (Fix a Mistake), with what was picked in its sheet. */
 export type Fix =
@@ -1194,6 +1195,8 @@ export interface GitCommand {
   before: string | null;
   /** The todo list Oxbow hands an interactive rebase. */
   todo: string | null;
+  /** Recheck this ref after the preceding fetch before moving any local branches. */
+  pullTracking?: string;
 }
 
 export interface Plan {
@@ -1681,6 +1684,7 @@ export interface ReflogEntry {
   id: string;
   /** "HEAD" or the branch whose reflog has the entry. */
   source: string;
+  remote: boolean;
   /** As git names the entry, e.g. "HEAD@{3}". */
   selector: string;
   /** When the ref moved there, seconds since the epoch. */
@@ -1699,9 +1703,11 @@ export interface ReflogEntry {
   lostCount: number;
   /** A lost commit in the list whose history has this one. */
   within: string | null;
-  /** For a lost commit, until when git keeps it, seconds since the epoch; null = never expires. */
+  /** Approximate reflog expiry in seconds, when known. */
   expires: number | null;
 }
+
+export type OperationSource = "commit" | "head" | "index" | "worktree";
 
 /** The repository now beside how it was at a step of the log. */
 export interface SnapshotComparison {
@@ -1733,7 +1739,7 @@ export interface Restack {
   /** The merged commits the rebase leaves out. */
   drop: string[];
   remote: string | null;
-  push: { branch: string; upstream: string }[];
+  push: { branch: string; upstream: string; lease: string | null }[];
   /** Pull requests that went into the merged branch and go into `base` next. */
   retarget: number[];
   /** The step that failed last, until it runs again. */
@@ -1857,7 +1863,7 @@ export interface BranchAfter {
   tipFrom: string;
   /** That commit keeps its SHA. */
   sameSha: boolean;
-  forcePush: RemoteBranch | null;
+  forcePush: (RemoteBranch & { lease: string }) | null;
 }
 
 // --- Pull requests ---------------------------------------------------------------------------

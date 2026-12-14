@@ -218,15 +218,10 @@ impl Repo {
             });
         }
         changed.sort_by(|a, b| a.path.cmp(&b.path));
-        let lost = self
-            .reflog_entries()
-            .unwrap_or_default()
-            .into_iter()
-            // Only HEAD's reflog has it: it was committed on no branch, or its branch is gone.
-            // Amends and rebases leave old versions behind too; those are not work to save.
-            .filter(|e| e.lost && e.within.is_none() && e.source == "HEAD" && e.kind == "commit")
-            .take(5)
-            .collect();
+        let lost = match self.detached_commits() {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            result => result.unwrap_or_default(),
+        };
         Ok(FixState {
             expect: self.fix_expect_from(&tree)?,
             changed,
@@ -290,10 +285,10 @@ impl Repo {
         )))
     }
 
-    pub(crate) fn plan_fix(&self, fix: &Fix) -> Result<FixPlan> {
+    pub(crate) fn plan_fix(&self, fix: &Fix, preview: bool) -> Result<FixPlan> {
         match fix {
             Fix::MoveCommits { count, to, create } => self.plan_move(*count, to, *create),
-            Fix::AddToLast { paths, skip_checks, .. } => self.plan_add_to_last(paths, *skip_checks),
+            Fix::AddToLast { paths, skip_checks, .. } => self.plan_add_to_last(paths, preview && !skip_checks),
             Fix::UndoLast { mode } => {
                 let head = self
                     .head()?
@@ -489,7 +484,7 @@ impl Repo {
         Ok(plan)
     }
 
-    fn plan_add_to_last(&self, paths: &[String], skip_checks: bool) -> Result<FixPlan> {
+    fn plan_add_to_last(&self, paths: &[String], show_checks: bool) -> Result<FixPlan> {
         if self.head()?.commit.is_none() {
             return Err(Error::Git("there is no commit yet".into()));
         }
@@ -516,7 +511,7 @@ impl Repo {
         }
         let mut amend = GitCommand::new(args).comment(comment);
         amend.secrets_check = true;
-        if !skip_checks {
+        if show_checks {
             amend.before = self.checks_before();
         }
         plan.step(StepKind::Amend, vec![amend]);

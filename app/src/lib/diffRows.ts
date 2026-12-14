@@ -3,15 +3,110 @@
 // drawn or not.
 
 import { cancelDiffEndAnchor } from "./diffScroll.ts";
-import type { DiffLine, Hunk, SourceLine, SourceLines } from "./types";
+import { wordDiff } from "./series.ts";
+import type { DiffLine, HistoryRow, Hunk, SourceLine, SourceLines, WordPart } from "./types";
 
 /** A row of Side by Side: the line on the old side and the line on the new side, by index in
  *  the hunk. An unchanged line is on both sides; null leaves that side empty. */
-export type Row = { left: number | null; right: number | null };
+export type Row = {
+  left: number | null;
+  right: number | null;
+  /** Omitted uses the original words. Null clears them on a line left unpaired. */
+  leftWords?: WordPart[] | null;
+  rightWords?: WordPart[] | null;
+};
 
-/** Rows of the first `count` lines: removed lines face the added lines that follow them, one to
- *  one, and whichever run is longer leaves the other side empty. */
-export function pairRows(lines: DiffLine[], count = lines.length): Row[] {
+/** Stashes also appear as graph commits. Historical versions beyond the loaded
+ *  graph may have no row, but active stashes are always included in history. */
+export function canAlignReplacements(...rows: (Pick<HistoryRow, "worktree" | "labels"> | undefined)[]): boolean {
+  return !rows.some(row => row?.worktree || row?.labels.some(label => label.kind === "stash"));
+}
+
+const MAX_SIDE = 32;
+const MAX_TEXT = 8192;
+
+function similarity(left: Set<string>, right: Set<string>): number {
+  let shared = 0;
+  for (const token of left) if (right.has(token)) shared++;
+  const total = left.size + right.size;
+  return shared >= 2 && 3 * shared >= total ? 2 * shared / total : 0;
+}
+
+type Match = { i: number; j: number; score: number; shift: number; next?: Match };
+
+/** Maximize total similarity, then minimize total displacement. Keep the first
+ *  choice on a tie, allowing for rounding when summing fractional scores. */
+function better(a: Match | undefined, b: Match | undefined) {
+  if (!a || !b) return a ?? b;
+  if (Math.abs(a.score - b.score) < 1e-12) return a.shift <= b.shift ? a : b;
+  return a.score > b.score ? a : b;
+}
+
+/** Find and Copy need only the indices. Share one word diff between the two
+ *  halves when a visible row first needs highlighting. */
+class MatchedRow implements Row {
+  readonly left: number;
+  readonly right: number;
+  #lines: DiffLine[];
+  #words?: [WordPart[], WordPart[]];
+
+  constructor(lines: DiffLine[], left: number, right: number) {
+    this.#lines = lines;
+    this.left = left;
+    this.right = right;
+  }
+
+  get #parts() {
+    return this.#words ??= wordDiff(this.#lines[this.left].text, this.#lines[this.right].text, true);
+  }
+
+  get leftWords() { return this.#parts[0]; }
+  get rightWords() { return this.#parts[1]; }
+}
+
+/** Each cell holds the best chain of pairs for the suffixes starting at i and j.
+ *  Skipping on either side keeps the chain ordered without forcing a weak match. */
+function alignBlock(lines: DiffLine[], removed: number[], added: number[], rows: Row[]): boolean {
+  const n = removed.length;
+  const m = added.length;
+  if (!n || !m || (n === 1 && m === 1) || n > MAX_SIDE || m > MAX_SIDE) return false;
+  let length = 0;
+  for (const side of [removed, added]) {
+    for (const at of side) length += lines[at].text.length;
+  }
+  if (length > MAX_TEXT) return false;
+
+  const tokens = (at: number) => new Set(lines[at].text.match(/[\p{L}\p{M}\p{N}_$]+/gu));
+  const left = removed.map(tokens);
+  const right = added.map(tokens);
+  const best = Array.from({ length: n + 1 }, () => new Array<Match | undefined>(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      const score = similarity(left[i], right[j]);
+      const skip = better(best[i + 1][j], best[i][j + 1]);
+      const next = best[i + 1][j + 1];
+      best[i][j] = score ? better({
+        i, j, score: score + (next?.score ?? 0), shift: Math.abs(i - j) + (next?.shift ?? 0), next,
+      }, skip) : skip;
+    }
+  }
+
+  let pair = best[0][0];
+  if (!pair || (n === m && !pair.shift)) return false;
+  let i = 0;
+  let j = 0;
+  for (;;) {
+    while (i < (pair?.i ?? n)) rows.push({ left: removed[i++], right: null, leftWords: null });
+    while (j < (pair?.j ?? m)) rows.push({ left: null, right: added[j++], rightWords: null });
+    if (!pair) return true;
+    rows.push(new MatchedRow(lines, removed[i++], added[j++]));
+    pair = pair.next;
+  }
+}
+
+/** Only realign complete change blocks. A cut through a block keeps positional
+ *  pairing until Show More reveals the rest. */
+export function pairRows(lines: DiffLine[], count = lines.length, alignReplacements = false): Row[] {
   const rows: Row[] = [];
   let i = 0;
   while (i < count) {
@@ -24,27 +119,33 @@ export function pairRows(lines: DiffLine[], count = lines.length): Row[] {
     const added: number[] = [];
     while (i < count && lines[i].kind === "removed") removed.push(i++);
     while (i < count && lines[i].kind === "added") added.push(i++);
+    if (alignReplacements && (i < count || i === lines.length || lines[i].kind === "context")
+      && alignBlock(lines, removed, added, rows)) continue;
     for (let k = 0; k < Math.max(removed.length, added.length); k++) rows.push({ left: removed[k] ?? null, right: added[k] ?? null });
   }
   return rows;
 }
 
-const paired = new WeakMap<DiffLine[], Map<number, Row[]>>();
+type CachedRows = { count: number; rows: Row[] };
+const positional = new WeakMap<DiffLine[], CachedRows>();
+const aligned = new WeakMap<DiffLine[], CachedRows>();
 
-/** `pairRows` of a hunk, made once for each hunk and count. */
-export function rowsOf(hunk: Hunk, count = hunk.lines.length): Row[] {
-  let byCount = paired.get(hunk.lines);
-  if (!byCount) paired.set(hunk.lines, (byCount = new Map()));
-  let rows = byCount.get(count);
-  if (!rows) byCount.set(count, (rows = pairRows(hunk.lines, count)));
+/** Keep only the current prefix per layout. Folding other files or showing more
+ *  lines changes the budget without replacing the hunk. */
+export function rowsOf(hunk: Hunk, count = hunk.lines.length, alignReplacements = false): Row[] {
+  const cache = alignReplacements ? aligned : positional;
+  const cached = cache.get(hunk.lines);
+  if (cached?.count === count) return cached.rows;
+  const rows = pairRows(hunk.lines, count, alignReplacements);
+  cache.set(hunk.lines, { count, rows });
   return rows;
 }
 
 /** Text of a virtual block in visual order, omitting missing halves but keeping blank lines. */
-export function blockText(hunk: Hunk, count: number, start: number, size: number, side?: "left" | "right"): string[] {
+export function blockText(hunk: Hunk, count: number, start: number, size: number, side?: "left" | "right", alignReplacements = false): string[] {
   if (!side) return hunk.lines.slice(start, Math.min(count, start + size)).map((line) => line.text);
   const lines: string[] = [];
-  for (const row of rowsOf(hunk, count).slice(start, start + size)) {
+  for (const row of rowsOf(hunk, count, alignReplacements).slice(start, start + size)) {
     const at = row[side];
     if (at !== null) lines.push(lineText(hunk.lines[at], side));
   }

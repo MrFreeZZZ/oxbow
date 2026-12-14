@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
   import FileFilter from "./FileFilter.svelte";
@@ -472,7 +473,7 @@
             {#if session.dismissed.has(file.path)}<span class="changed" title="Changed since you viewed it">changed</span>{:else if reviewed && changed?.has(file.path)}<span class="changed" title="Changed since your review started">changed</span>{/if}
           </button>
           {#if talk.get(file.path)}
-            <span class="talk" title="Comments on it"><svg viewBox="0 0 16 16"><path d="M3 4a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 13 4v5a1.5 1.5 0 0 1-1.5 1.5H7L4.5 13v-2.5A1.5 1.5 0 0 1 3 9z" /></svg>{talk.get(file.path)}</span>
+            <span class="talk" title="Comments on it"><LucideIcon name="message-square" size={12} />{talk.get(file.path)}</span>
           {/if}
           <span class="counts"><FileBadge {file} /></span>
         </div>
@@ -482,7 +483,7 @@
   <div class="diff diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
     {#if reviewed}
       <div class="pushed">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M8 13V3.5M4.5 7 8 3.5 11.5 7" /></svg>
+        <LucideIcon name="arrow-up" size={14} color="var(--accent-ink)" />
         <div class="pushed-text">
           <span><b>{pushedText(pr, reviewed)}</b> Your comments stay on {shortId(reviewed)}, the version you read.</span>
           <div class="segmented" role="radiogroup" aria-label="Changes shown">
@@ -646,14 +647,6 @@
     color: var(--text2);
     flex-shrink: 0;
   }
-  .talk svg {
-    width: 12px;
-    height: 12px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.3;
-    stroke-linejoin: round;
-  }
   .write {
     display: flex;
     flex-direction: column;
@@ -691,12 +684,8 @@
     font-size: var(--text-small);
     line-height: 1.4;
   }
-  .pushed .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
+  .pushed > :global(svg) {
     margin-top: 1px;
-    color: var(--accent-ink);
   }
   .pushed-text {
     display: flex;

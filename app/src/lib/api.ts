@@ -74,6 +74,7 @@ import type {
   ReflogEntry,
   FixState,
   SnapshotComparison,
+  OperationSource,
   Landing,
   Restack,
   RestackState,
@@ -300,7 +301,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   workingSnapshot: () => invoke<{ snapshot: number; changes: WorkingTree; changesStamp: string }>("working_snapshot"),
   /** The files of reading `snapshot` with their changed lines counted; null once a newer reading
    *  came in. A newer request in the same `lane` stops this one. */
-  workingCounts: (snapshot: number, lane: string | null = null) => invoke<WorkingTree | null>("working_counts", { snapshot, lane }),
+  workingCounts: (snapshot: number, lane: string | null = null) => invoke<Record<Side, Pick<FileChange, "additions" | "deletions" | "binary" | "newSize" | "lfs" | "uncounted">[]> | null>("working_counts", { snapshot, lane }),
   changelists: (snapshot: number | null) => invoke<Changelists>("changelists", { snapshot }),
   editChangelists: (edit: ChangelistEdit) => invoke<Changelists>("edit_changelists", { edit }),
   /** Your latest commit messages, newest first, for ↑ in the commit message box. */
@@ -374,10 +375,10 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
     }
   },
   splitFiles: (commit: string) => invoke<FileDiff[]>("split_files", { commit }),
-  planAction: (action: Action) => invoke<Plan>("plan_action", { action }),
+  planAction: ({ backup, expectedLogTip: _tip, ...action }: Action) => invoke<Plan>("plan_action", { action, backup }),
   /** Rejects with a `Failure`. */
   /** `withoutUndo`: run even when the state before can't be saved for Undo, once that was chosen. */
-  performAction: (action: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo }),
+  performAction: ({ backup, expectedLogTip, ...action }: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo, backup, expectedLogTip }),
   stopAction: () => invoke<void>("stop_action"),
   getSetting: <T>(key: string) => invoke<T | null>("get_setting", { key }),
   allSettings: () => invoke<AllSettings>("all_settings"),
@@ -468,11 +469,34 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   operationLog: () => invoke<OpEntry[]>("operation_log"),
   series: (old: string, next: string, rewritten: string[]) => invoke<Series>("series", { old, new: next, rewritten }),
   lastRewrite: (branch: string) => invoke<Rewrite | null>("last_rewrite", { branch }),
-  /** Newest first, each commit once. */
-  reflogEntries: () => invoke<ReflogEntry[]>("reflog_entries"),
+  recoveryScan: (progress: (stage: string) => void) => {
+    const onProgress = new Channel<string>();
+    onProgress.onmessage = progress;
+    type Results = { commits: ReflogEntry[]; stashes: ReflogEntry[]; files: { id: string; size: number }[] };
+    const results: Results = { commits: [], stashes: [], files: [] };
+    // Channel delivery and the command reply can finish in either order.
+    return new Promise<Results>((resolve, reject) => {
+      let received = 0, expected = -1;
+      const onResults = new Channel<Results>(chunk => {
+        results.commits.push(...chunk.commits);
+        results.stashes.push(...chunk.stashes);
+        results.files.push(...chunk.files);
+        if (++received === expected) resolve(results);
+      });
+      invoke<number>("recovery_scan", { onProgress, onResults }).then(count => {
+        expected = count;
+        if (received === expected) resolve(results);
+      }, reject);
+    });
+  },
+  lostFileText: (id: string, menu = false) => invoke<string | null>("lost_file_text", { id, menu }),
+  saveLostFile: (id: string, to: string) => invoke<void>("save_lost_file", { id, to }),
+  reflogEntries: (query: { source: string; kind: string; text: string; allMoves: boolean; limit: number; from?: number; until?: number }) =>
+    invoke<{ entries: ReflogEntry[]; total: number; lostTotal: number; empty: boolean }>("reflog_entries", { query }),
   /** What Fix a Mistake plans from. */
   fixState: () => invoke<FixState>("fix_state"),
   compareSnapshot: (id: string, after: boolean) => invoke<SnapshotComparison>("compare_snapshot", { id, after }),
+  operationChanges: (id: string, source: OperationSource) => invoke<Comparison>("operation_changes", { id, source }),
   /** A newer search in the same `lane` stops this one. */
   search: (query: SearchQuery, lane: string | null = null) => invoke<SearchResult>("search", { query, lane }),
   settingsText: () => invoke<string | null>("settings_text"),
@@ -555,6 +579,7 @@ export const api = apiWithInvoke(tauriInvoke);
 /** Keys of `settings.json`. */
 export const settings = {
   detailsWidth: "oxbow.history.detailsWidth",
+  sidebarWidth: "oxbow.sidebar.width",
   sidebarHidden: "oxbow.sidebar.hidden",
   detailsHidden: "oxbow.history.detailsHidden",
   changesWidth: "oxbow.changes.width",

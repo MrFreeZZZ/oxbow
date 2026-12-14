@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Under the toolbar while HEAD is not on a branch: what that means and the two ways out.
 
   import type { History } from "./types";
@@ -27,7 +28,7 @@
   style:border-color="color-mix(in srgb, {lane(color)} 30%, transparent)"
 >
   <span class="tile" style:background={tint(color, "bar")} style:color={plate(color)}>
-    <svg class="icon" viewBox="0 0 16 16"><path d="M2 8h3M11 8h3M5 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0" /></svg>
+    <LucideIcon name="git-commit-horizontal" size={16} />
   </span>
   <span class="words">
     <span class="title">{lost.length ? "HEAD is not on a branch" : `HEAD is at ${tag ?? shortId(commit)}, not on a branch`}</span>
@@ -94,5 +95,4 @@
   .button {
     min-width: 120px;
   }
-
 </style>

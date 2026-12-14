@@ -527,10 +527,80 @@ struct CachedChanges {
     summary: WorktreeSummary,
 }
 
+/// A confirmed list of changes, read independently of the graph after an index write.
+#[derive(Clone, Default)]
+pub struct WorkingChanges {
+    pub snapshot: u64,
+    pub changes: Arc<WorkingTree>,
+    pub stamp: String,
+    pub head: Option<String>,
+    pub summary: WorktreeSummary,
+    key: Option<u64>,
+}
+
+impl WorkingChanges {
+    pub fn from_history(history: &History) -> Option<Self> {
+        Some(Self {
+            snapshot: history.snapshot,
+            changes: history.changes.clone()?,
+            stamp: history.changes_stamp.clone(),
+            head: history.head.commit.clone(),
+            summary: history.rows.first().and_then(|row| row.worktree).unwrap_or_default(),
+            key: None,
+        })
+    }
+
+    /// The watch changed during the read. The panel can still use the result,
+    /// but History has to ask Git again.
+    pub fn invalidate(&mut self) {
+        self.key = None;
+    }
+}
+
 impl HistoryCache {
     /// Nothing was read yet.
     pub fn is_empty(&self) -> bool {
         self.last.is_none()
+    }
+
+    /// Offer only the snapshot already accepted by Changes. Never fall back to
+    /// the pre-write list if this one cannot be reused.
+    pub fn after_index_write(&mut self, index: Option<&WorkingChanges>) {
+        self.asked.changes = index.and_then(|index| {
+            let dirty = self
+                .last
+                .as_ref()?
+                .1
+                .rows
+                .first()
+                .is_some_and(|row| row.worktree.is_some());
+            if dirty == index.changes.is_empty() {
+                return None;
+            }
+            Some(Arc::new(CachedChanges {
+                key: index.key?,
+                tree: index.changes.clone(),
+                head: index.head.clone(),
+                stamp: index.stamp.clone(),
+                summary: index.summary,
+            }))
+        });
+    }
+
+    /// Update the shared snapshot in place, copying only if a concurrent reader
+    /// still holds it. The cache's own reference should not force a copy.
+    pub fn apply_counts(&mut self, kept: &mut WorkingChanges, counts: &crate::worktree::WorkingCounts) {
+        if let Some(cached) = &mut self.asked.changes
+            && Arc::ptr_eq(&cached.tree, &kept.changes)
+        {
+            let cached = Arc::make_mut(cached);
+            cached.tree = Arc::default();
+            counts.apply(Arc::make_mut(&mut kept.changes));
+            cached.tree = kept.changes.clone();
+        } else {
+            counts.apply(Arc::make_mut(&mut kept.changes));
+            self.keep_counts(&kept.changes, &kept.stamp, kept.head.as_deref());
+        }
     }
 
     /// `counted`, the files of the last read with their lines counted, for the next read to
@@ -654,6 +724,34 @@ fn fill_worktree_row(
 }
 
 impl Repo {
+    fn changes_key(&self, seen: u64, head: &HeadInfo, staged: Option<u64>) -> u64 {
+        keyed(&(self.workdir(), seen, &head.branch, &head.commit, staged))
+    }
+
+    /// Confirm staging with a passive status. Only a stable, readable index and
+    /// HEAD on both sides of that read can seed the next quiet History refresh.
+    pub fn working_changes(&self, snapshot: u64, seen: Option<u64>) -> Result<WorkingChanges> {
+        let repo = self.local();
+        let mut cache = crate::watch::StagedCache::default();
+        let mut staged = || cache.read(&repo.index_path(), repo.object_hash());
+        let before = seen.and_then(|_| Some((self.head().ok()?, staged()?)));
+        let changes = Arc::new(self.working_files_passive()?);
+        let index = staged();
+        let stamp = self.files_stamp(&changes, index);
+        let head = self.head()?;
+        let key = seen
+            .filter(|_| before.as_ref().is_some_and(|(h, i)| *h == head && Some(*i) == index))
+            .map(|seen| self.changes_key(seen, &head, index));
+        Ok(WorkingChanges {
+            snapshot,
+            summary: changes.as_ref().into(),
+            changes,
+            stamp,
+            head: head.commit,
+            key,
+        })
+    }
+
     /// The same working-copy stamp used by History, for a status read without the graph.
     pub fn working_changes_stamp(&self, tree: &WorkingTree) -> String {
         let repo = self.local();
@@ -711,15 +809,21 @@ impl Repo {
     /// the refs, where the history stops, and the settings of branches and remotes.
     fn state_print(&self, head: &HeadInfo, refs: &[RefInfo], boundary: u64) -> u64 {
         let refs: Vec<_> = refs.iter().map(|r| (&r.name, r.kind as u8, &r.target)).collect();
-        keyed(&(&head.branch, &head.commit, refs, boundary, self.upstream_settings(head)))
+        keyed(&(
+            &head.branch,
+            &head.commit,
+            refs,
+            boundary,
+            self.settings_sections(head, &["branch", "remote"]),
+        ))
     }
 
-    /// The `branch.*` and `remote.*` settings as git takes them now: from the repository's files,
+    /// The requested settings as git takes them now: from the repository's files,
     /// the files they include, the user's and the system's. Read from the files each time, not
     /// from what was read when the repository was opened, so an upstream set in an included file
     /// counts as soon as it is written. When they can't be read, the repository's files as they
     /// are.
-    fn upstream_settings(&self, head: &HeadInfo) -> Vec<Vec<u8>> {
+    pub(crate) fn settings_sections(&self, head: &HeadInfo, sections: &[&str]) -> Vec<Vec<u8>> {
         let local = self.local();
         let files = [
             (local.common_dir().join("config"), gix::config::Source::Local),
@@ -761,7 +865,7 @@ impl Repo {
             Some(all) => all
                 .sections()
                 .filter(|s| {
-                    ["branch", "remote"]
+                    sections
                         .iter()
                         .any(|n| s.header().name().eq_ignore_ascii_case(n.as_bytes()))
                 })
@@ -822,7 +926,7 @@ impl Repo {
         let repo = self.local();
         let head = self.head()?;
         let mut tag_objects = std::collections::BTreeMap::new();
-        let mut refs = Self::read_refs(&repo, |name, object| {
+        let mut refs = self.read_refs(&repo, |name, object| {
             tag_objects.insert(name.to_owned(), object);
         })?;
         // A deeper fetch moves where the history stops without moving any ref.
@@ -900,7 +1004,7 @@ impl Repo {
         let changes_key = options
             .worktree_seen
             .or(options.seen)
-            .map(|seen| keyed(&(seen, &head.branch, &head.commit, staged)));
+            .map(|seen| self.changes_key(seen, &head, staged));
         // The first read may have started before the watch was ready. Read the files in that
         // case too, and let the app keep the snapshot only if the fresh result still matches.
         let previous = cache.asked.changes.as_ref();

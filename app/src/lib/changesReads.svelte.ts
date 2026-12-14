@@ -11,6 +11,8 @@ import { sameShown, type Shown } from "./changesView";
 const PAGE_LINES = 4000;
 /** Lanes of the diff reads of each side: a newer read in a lane stops the older one. */
 const LANES: Record<Side | "counts", string> = { unstaged: "changes-unstaged", staged: "changes-staged", counts: "changes-counts" };
+// A reopened panel shares the tab's lane. Its first count must not race the previous Stop.
+const stoppingCounts = new WeakMap<RepoScope["api"], Promise<void>>();
 
 /** What the diffs shown were asked for: later pages must be of the same. */
 interface Ask {
@@ -41,6 +43,8 @@ export class ChangesReads {
   diffError = $state<string | null>(null);
   /** Goes up with each reading of the files, so the diffs are read again. */
   loads = $state(0);
+  /** One retry after paint if the native tab changed before the UI saw the switch. */
+  countRetry = $state(0);
   /** Which history snapshot the displayed files and changelists have caught up with. */
   snapshot = $state<number | null>(null);
   /** The diffs in the diff column, and what they were read for. While a new read is pending,
@@ -69,7 +73,9 @@ export class ChangesReads {
   #request: { snapshot: number; revision: number; count: boolean } | null = null;
   #inFlightSnapshot: number | null = null;
   #load = 0;
-  #countLoad = 0;
+  #countPauses = 0;
+  #countWanted = 0;
+  #count: { load: number; running: boolean } | null = null;
   #asked: Ask | null = null;
   #loadingMore = false;
   #listed: (next: WorkingTree) => void;
@@ -153,9 +159,30 @@ export class ChangesReads {
 
   count() {
     const read = this.#reading;
-    if (read === null || this.tree?.counted || this.#countLoad === this.#load) return;
-    this.#countLoad = this.#load;
-    void this.#countLines(read, this.#load);
+    if (read === null || this.tree?.counted || this.#count?.load === this.#load) return;
+    this.#countWanted = this.#load;
+    if (this.#countPauses) return;
+    this.#count = { load: this.#load, running: false };
+    void this.#countLines(read, this.#count);
+  }
+
+  /** An index write and an inactive tab can overlap. Neither interrupts the diff lanes. */
+  suspendCounts() {
+    this.#countPauses++;
+    const running = this.#count?.running;
+    this.#count = null;
+    if (running) {
+      const stop = this.api.stopReads([LANES.counts]).catch(() => {});
+      stoppingCounts.set(this.api, stop);
+      void stop.then(() => {
+        if (stoppingCounts.get(this.api) === stop) stoppingCounts.delete(this.api);
+      });
+    }
+  }
+
+  resumeCounts() {
+    // A replacement snapshot waits for its own diff and paint before requesting counts.
+    if (--this.#countPauses === 0 && this.#countWanted === this.#load) this.count();
   }
 
   acceptsHunk(side: Side, path: string, header: string, check: string) {
@@ -165,10 +192,22 @@ export class ChangesReads {
 
   /** The changed lines of the files of reading `read`, which the history lists before they are
    *  counted: the list shows at once, and the counts come after. */
-  async #countLines(read: number, mine: number) {
+  async #countLines(read: number, mine: { load: number; running: boolean }) {
+    const stop = stoppingCounts.get(this.api);
+    if (stop) await stop;
+    if (mine !== this.#count || mine.load !== this.#load) return;
+    mine.running = true;
     const counted = await this.api.workingCounts(read, LANES.counts).catch(() => null);
-    // A newer reading has counts of its own coming.
-    if (counted && mine === this.#load && this.#reading === read) this.tree = counted;
+    mine.running = false;
+    if (mine !== this.#count || mine.load !== this.#load || this.#reading !== read) return;
+    this.#count = null;
+    const tree = this.tree;
+    if (!tree || !counted || tree.staged.length !== counted.staged.length || tree.unstaged.length !== counted.unstaged.length) {
+      this.countRetry = mine.load;
+      return;
+    }
+    const apply = (side: Side) => tree[side].map((file, i) => ({ ...file, ...counted[side][i] }));
+    this.tree = { ...tree, staged: apply("staged"), unstaged: apply("unstaged"), counted: true };
   }
 
   /** Read the diffs of `target` for the diff column; `needle` filters every file of a side. Runs
@@ -283,6 +322,7 @@ export class ChangesReads {
     this.#inFlightSnapshot = null;
     this.#pendingFiles = null;
     this.#start(null);
-    this.api.stopReads(this.sectionOf ? [this.sectionOf.lane] : Object.values(LANES)).catch(() => {});
+    if (!this.sectionOf) this.suspendCounts();
+    this.api.stopReads(this.sectionOf ? [this.sectionOf.lane] : [LANES.unstaged, LANES.staged]).catch(() => {});
   }
 }

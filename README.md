@@ -13,11 +13,11 @@
 </p>
 
 <p align="center">
-  A fast, modern desktop Git client.<br>
-  Open changed files right in the commit graph, stage the lines you want, and see the Git command before a risky operation runs.
+  A fast desktop Git client for macOS, Linux and Windows.<br>
+  Open changed files right in the commit graph, stage the lines you want, and recover lost commits from the Operation Log.
 </p>
 
-<p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> for macOS, Linux and Windows</p>
+<p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> · <a href="#find-a-lost-commit">Find a lost commit</a> · <a href="#make-oxbow-yours">Make Oxbow yours</a></p>
 
 <p align="center">
   <picture>
@@ -37,7 +37,11 @@
 
 <p align="center"><sub>Keep staged, unstaged and untracked files in view while you review a diff and write your commit message. The Autumn background is available in Settings → Appearance.</sub></p>
 
-Oxbow brings the commit graph, diffs, code review and recovery into one window. It reads commits and diffs in the app to keep large histories responsive. Fetch, push and rebase use your system Git, SSH and credentials. Oxbow’s trust and hook settings govern when repository hooks can run.
+## Why Oxbow
+
+Oxbow reads history and diffs directly to keep large repositories responsive. Fetch, push and rebase use your system Git, SSH and credentials. When a repository has hooks or settings that run programs, **Open Restricted** lets you work with those disabled.
+
+By default, you see the exact Git command before a risky operation runs. If a reset takes a branch back too far, you can inspect the old tip and keep it on a new branch without disturbing your checkout.
 
 ## Browse changed files right in History
 
@@ -51,104 +55,155 @@ Expand unchanged lines around a hunk when you need more context. Use **Show All*
 
 ## What you can do
 
-**Switch between repositories.** Open a recent or local repository in a tab, and drag tabs to reorder them. Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one. Change either in **Settings → Keyboard Shortcuts → Tabs**. Hold Command on macOS or Ctrl on Windows and Linux to see the numbers on the first nine visible repository tabs. Press that key with 1–9 to select a tab. The numbered shortcuts are fixed. When you switch back, Oxbow returns you to the same screen and place in History, with your commit draft. Closing Oxbow Home returns you to the last selected repository. Worktrees can open in their own windows. Turn off **Show repository tabs** in **Settings → General → Windows** to use one repository per window.
+**Switch between repositories.** Drag tabs to reorder them. Ctrl+Tab and Ctrl+Shift+Tab move between tabs. Hold Command on macOS or Ctrl on Windows and Linux to see the numbers on the first nine visible tabs, then press a number to switch. You can change the cycling shortcuts in **Settings → Keyboard Shortcuts → Tabs**. The numbered shortcuts are fixed.
 
-With reopening enabled, Oxbow restores the main window’s tab order and loads the selected repository first. A folder passed at launch takes priority and the saved tabs keep their order.
+Oxbow remembers your place in History and your commit draft for each working folder. With reopening enabled, it restores the main window’s tab order and loads the selected repository first. A folder passed at launch takes priority. To use one repository per window, turn off **Show repository tabs** in **Settings → General → Windows**.
 
-Right-click a repository tab to color its folder icon. Tags stay with each working folder, including linked worktrees. To edit the palette, choose **Customize Folder Tags…** from the tab menu.
+**Group tabs into projects.** Keep an API and its worker together, for example, and collapse them under one label while you work on the frontend. Drag a tab into a group or drag the label to move the whole project. Right-click the label to rename the project, change its color or add a repository. **Close Project** saves the group for later. Reopen it from **Projects** in the repository menu. Closing the last tab individually removes the saved group.
 
-**Group tabs into projects.** A project is a named run of neighboring repository tabs. Click its label to collapse or expand the group; the strip keeps its height, and an expanded group draws a colored line under its tabs. The color comes from the folder-tag palette, and folder tags stay on the tabs. Right-click the label to rename the project, pick a color, open a repository into it, ungroup the tabs, close it, or delete it. Add a tab from the tab’s menu, or drag it into the group; drag the label to move the whole project. **Close Project** keeps the saved group. Open it again from **Projects** in the repository menu. If it is already open, Oxbow shows the window that has it. Closing the last tab of an open project removes the saved group. One tab belongs to one project, and Oxbow Home stays outside projects.
+Right-click a tab to color its folder icon. Each working folder, including a linked worktree, keeps its own tag. Choose **Customize Folder Tags…** to edit the palette.
 
-**Follow the history.** The trunk of the graph is the production branch: `main` or `master`, unless you choose another in **Settings → This Repository → Branches**. The checked-out branch takes the left column down to the commit it forked from, and the trunk stays on the left when that branch is the one checked out. Every other branch keeps its own column and a stable color for as long as its line runs. Yellow is reserved for tags. A thin outer ring in the color of the commit's line marks a merge or a branch point. A commit that is both also has a small light center. Dashed lines show commits the remote does not have yet, with a thin hollow dot for ordinary commits. Compare branches and commits or search history and changed code. Back and Forward return you to the same place in History.
+**Read the graph.** The checked-out branch runs down the left to its fork point. The production branch is the trunk, usually `main` or `master`. Each branch keeps its color along its line. Yellow marks tags, rings mark merges and forks, and dashed lines show commits the remote doesn’t have yet. The **Branches** sidebar shows how far each local branch is ahead of or behind its upstream. Click a branch to locate its tip or double-click to check it out.
 
-The **Branches** sidebar shows how far local branches are ahead of or behind their upstreams. Double-click a local branch to check it out.
+Search commit messages or changed code, compare branches or commits, then use **Back** and **Forward** to return to your place. Drag the sidebar edge to resize it. Oxbow remembers the width across tabs.
 
-**Trace a file.** Use **Browse Files at This Commit** to open the full tree at a revision, filter it by path and read files with syntax highlighting. Compare a file with the working copy or save a copy of that revision. In **File History**, use **Select for Compare** and **Compare with Selected** to compare two committed versions. **Blame** shows which commit last changed each line.
+**Trace a file.** Choose **Browse Files at This Commit** to see a revision’s full tree. Filter paths or switch from **Files** to **Content** to find text across files in that snapshot. Compare a file with your working copy or save a copy of that revision. In **File History**, use **Select for Compare** and **Compare with Selected** to compare two versions. **Blame** shows which commit last changed each line.
 
-**Shape the commit.** Stage by file, hunk or line. Amend replaces the last commit. Changelists group files and runs of lines, then commit them from an index of their own. Start a message from Git’s `commit.template` and return to your draft when you reopen the working folder. Oxbow checks staged lines for secrets by default and runs the repository’s configured commit checks. View diffs side by side or in one column, see line endings when available, and copy selected code in one click. Oxbow remembers the History layout across tabs and restarts.
+**Shape a commit.** Stage by file, hunk or line. Changelists group files and runs of lines and use a separate index when you commit them. Start a message from Git’s `commit.template`, amend the last commit or return to a saved draft. Oxbow checks staged lines for secrets by default and runs configured commit checks.
 
-In **Uncommitted changes**, open the commit form with **Commit…** or its default shortcut, Command+Shift+Enter on macOS and Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes** from **What to commit**. In the full-width diff, review and stage changes by section.
+In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes**. Review and stage changes by section in the full-width diff.
 
-**Step back.** A confirmation for a risky action explains the effect and shows the exact Git command. The Console and Activity show what ran. When a Git error offers **Open in Console**, it takes you to the corresponding entry. The Operation Log records supported local actions and can undo them, including commits, rebases, merges, deleted branches, dropped stashes, hard resets and discards. Lost commits and the other ways back are described below.
+**Compare revisions.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. You can also check line endings where available and copy selected code.
 
-**Edit a stack.** Branches built one on another are rewritten together. Reorder, reword, edit, squash, fixup or drop commits, move a commit into another branch of the stack, split one commit into two, or move the stack onto the newest commit of the trunk. Before anything runs, Oxbow replays the plan and reports the first conflict, commits that would become empty, and which branches would need a force push. Every branch of the stack moves with its commits.
+**Edit a stack.** Reorder, reword, edit, squash, fix up or drop commits across branches built on one another. Move a commit to another branch in the stack, split it in two or move the stack onto the latest trunk commit. Oxbow previews the rewrite and reports the first conflict, commits that would become empty and branches that would need a force push.
 
-**Review on GitHub and GitLab.** Sign in to GitHub, or connect GitLab with a personal access token. A pull request and a merge request open on the same screen: the diff, comments, CI status and a draft review. Mark files viewed. Apply Suggestion puts the suggested lines in place of the ones the comment is on.
+**Review on GitHub and GitLab.** Sign in to GitHub or connect GitLab with a personal access token. Review a pull request or merge request alongside its diff, comments and CI status. Mark files as viewed, draft a review or use **Apply Suggestion** to replace the lines a comment refers to.
 
 GitLab integration has automated tests against a local test server. Live GitLab validation is pending.
 
-**Find the breaking commit.** Bisect starts from a commit that worked and one that is broken. Good and Bad narrow the remaining range; Skip moves past a commit you cannot test. Bisect finds the first bad commit, or reports several possible commits if skipped ones prevent a single answer. Git keeps the bisect, so one started in a terminal shows here too.
+**Find the breaking commit.** Start Bisect with a known good commit and a bad one. Mark each revision **Good** or **Bad**, or **Skip** one you can’t test. Git narrows the range to the first bad commit or, if you skipped revisions, a set of candidates. You can continue a bisect started in the terminal.
 
-**Keep the rest in one window.** Merge, rebase, cherry-pick and revert, and resolve conflicts in a three-way editor. Pull, push and fetch, with an explanation when a remote refuses. Clone a repository or initialize one. Publish a branch, or the repository itself, to GitHub or GitLab. Create a worktree and open it on its own. Create, delete and push tags. Stash what is staged, or a hunk or selected lines of a file; everything else stays, and Stashes brings it back. Save commits as patch files, or apply them: a mailbox of patches becomes commits, and a plain diff goes into the files uncommitted. Git LFS files are shown as pointers and downloaded into place when git-lfs is available; a tracking rule is written into `.gitattributes`. A submodule can be cloned, opened, updated to the commit this repository records, or pulled to the latest commit of the branch it follows. Open a file from its diff, or open the current checkout in your editor using the code button in the repository toolbar. Enable the button in **Settings → General → Windows**. Open the repository in a terminal from the sidebar. Choose your editor and terminal in **Settings → External Tools**. Run your own commands with live output and a Stop button. A repository does not run its own programs until you trust it. Recent repositories are in the same app.
+### Work with repositories
 
-**Shared rules.** Protected branches, by default `main`, `master` and the production branch, are never force-pushed. Commits a remote already has are not rewritten on them: Amend, Edit Stack, rebase and reset leave those commits, and Revert undoes one. Commits not pushed yet stay editable. Change the list in **Settings → This Repository → Branches**. Shared files such as `.gitignore`, `.gitattributes`, `.mailmap` and `CODEOWNERS` are edited in Settings, checked as they are typed, and saved into the working copy so they show up in Changes.
+- Clone or initialize a repository, publish it on GitHub or GitLab, and fetch, pull or push. Create worktrees and open them in separate windows. Create, delete and push tags.
+- Merge, rebase, cherry-pick or revert. If Git stops for conflicts, resolve them in the three-way editor or abort the operation.
+- Stash staged changes, a hunk or selected lines. Save commits as patches or apply a patch series as commits. A plain diff goes into the working copy.
+- Inspect Git LFS pointers, download files with `git-lfs` and add tracking rules to `.gitattributes`. Clone and open submodules, check out their recorded commits or pull from the branches they follow.
+- Open a file from its diff or enable **Show Open in Editor button** in **Settings → General → Windows** to open the checkout from the toolbar. Open a terminal from the sidebar. Choose both apps in **Settings → External Tools**.
+- Run custom commands with live output and a **Stop** button. Search the **Console** by command or output, filter errors and copy selected operations. **Open in Console** on a Git error takes you to the matching entry.
 
-## Why Oxbow
-
-- Fast where you spend the time: history, the graph and diffs.
-- Modern and calm: one window, a command palette, shortcuts, light and dark themes.
-- Precise: a risky change shows your git command before it runs.
-- Recoverable: lost commits stay findable, and a supported local mistake can be undone. The limit is stated.
-- Careful: a repository does not run its own programs until you trust it.
-
-## Make Oxbow yours
-
-Search Settings to go straight to the control you need. **General** covers startup, repository tabs and updates. Choose your theme, background and branch colors in **Appearance**, then set your diff layout and code font in **Diff & Text**. Remap keyboard shortcuts, pick your editor and terminal, and add commands for tasks you run often. Set defaults for confirmations and recovery, and configure the production branch, protected branches and commit checks for each repository.
-
-In **Settings → Appearance → Code theme**, keep **Detect system color mode** on to save a separate theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use a single theme regardless of the system mode. The selected theme colors the window and code views. Shiki applies the theme’s syntax colors in diffs, Browse Files, Blame and code editors. The history graph shares the sidebar background, and **Branch palette** sets the colors of the branches.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-general-dark.png">
-    <img src="docs/images/settings-general-light.png" width="940" alt="Oxbow Settings on the General page, with search, section navigation, and controls for startup, windows, updates, and Git tips">
-  </picture>
-</p>
-
-In Settings, choose **Reset Setting** from the gear menu to restore an Oxbow setting or group to its defaults. Oxbow asks before resetting a customized list such as branch prefixes or keyboard shortcuts.
-
-If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports the conflict and keeps your edits in the editor. **Save** stays off while the JSON has an error.
-
-## Find a lost commit
-
-A commit can leave every branch and still be in git's reflog: after a reset, a deleted branch, a rebase, or work done in a terminal or another app. Open the Operation Log and choose **Git Reflog**. It reads git's own log, marks commits that no branch, tag or remote-tracking branch still has, and can show the commit and its changes. **Create Branch…** keeps that commit, and the commits before it, without moving HEAD. The date beside a lost commit is when git may delete it.
-
-**Fix a Mistake** starts from the repository as it is now and plans one of the usual ways out, with the Git commands visible before they run:
-
-- I committed to the wrong branch
-- I forgot a file in the last commit
-- Undo the last commit, and keep its changes
-- Undo a commit that is already pushed, by adding a commit that reverses it
-- Save work from a detached HEAD, including commits no branch has any more
-
-If the damage is a file rather than a commit, **Local History** keeps eligible saves from any editor while the repository is open. A version from between commits can be compared and restored. If a merge, rebase, cherry-pick or revert stops, finish it in the conflict editor or abort it. Undo is not available while that operation is still in progress. After it, the Operation Log can still bring the repository back, within the limits below.
+**Shared rules.** Oxbow protects `main`, `master` and the production branch by default. It blocks force pushes and rewrites of pushed commits on those branches. Use **Revert** to reverse a published change. You can still edit unpublished commits. Configure protected branches under **Branches** in the repository’s settings. Edit shared files such as `.gitignore`, `.gitattributes`, `.mailmap` and `CODEOWNERS` in **Repository Files**. Oxbow checks them as you type and saves them to the working copy for review.
 
 ## Recovery, with the details visible
+
+Before a hard reset, the confirmation shows how many commits will leave the branch and warns about uncommitted files. Review the Git command and select **Create a backup branch** to keep the original tip. Save uncommitted changes separately.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/confirm-dark.png">
-    <img src="docs/images/confirm-light.png" width="720" alt="Oxbow explaining a hard reset and showing the exact Git command before confirmation">
+    <img src="docs/images/confirm-light.png" width="720" alt="Hard reset confirmation for feature/retries with three commits at risk, one uncommitted file and an optional backup branch">
   </picture>
 </p>
 
-<p align="center"><sub>Before a hard reset, Oxbow shows what will be discarded and the command it plans to run.</sub></p>
+If the reset was a mistake, **Undo** in the notification or **Operation Log** lets you review the commands that will restore the branch, staging area and working files.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/undo-dark.png">
-    <img src="docs/images/undo-light.png" width="720" alt="Oxbow explaining how it will undo a supported hard reset and showing the restore commands">
+    <img src="docs/images/undo-light.png" width="720" alt="Undo preview showing how Oxbow will return feature/retries to 7977a02 and restore the index and working files">
   </picture>
 </p>
 
-<p align="center"><sub>For a supported action, Undo shows how the local repository will be restored.</sub></p>
+**Backup branches** are also available before a rebase, a stack rewrite or deletion of a branch with unique commits. For a stack, the backup keeps the top branch’s tip. Oxbow recognizes generated backup names and keeps those branches out of automatic stack updates. When a rebase could move a backup, Oxbow turns off Git’s automatic ref updates for that rebase.
 
-Undo covers supported local actions, not remote changes or arbitrary custom scripts. Conflict
-resolution cannot be undone as a conflict: snapshots do not preserve unmerged index stages,
-operation metadata or Git's shared rerere cache. The Operation Log can still expose saved file
-copies through **Compare with Now → Browse Saved Files → Save As**. Save a copy before replacing
-current files. Undo and Restore are unavailable while a Git operation is in progress.
+**Force pushes** check the expected remote commit for each branch, even if a background fetch has run since the preview. Pushing several branches of a stack together requires a server that supports atomic pushes. If the server rejects one branch, none of them change.
 
-Undo history is kept for 30 days by default. Git can expire the objects sooner. Files Oxbow moves aside stay for 30 days. Local History keeps eligible files up to 1 MiB for seven days by default, with a 256 MiB limit per worktree. Both history retention periods are configurable. Local History captures saves only while the repository is open.
+**Recovery limits.** Undo covers supported local actions, including merges, rebases, discarded changes, deleted branches and dropped stashes. It can’t reverse remote changes or arbitrary scripts. Snapshots exclude ignored files and untracked files over 50 MiB. Finish or abort an in-progress Git operation before using Undo or Restore. Snapshots can’t recreate conflict stages, operation metadata or Git’s shared rerere cache. You can still open **Saved Files** and use **Save As…** to recover an available copy.
+
+Undo history defaults to 30 days. Git can remove objects sooner. Files Oxbow moves aside stay for 30 days. **Local History** records eligible saves from any editor while the repository is open. It keeps files up to 1 MiB for seven days by default, with a 256 MiB limit per worktree. Adjust both history periods in **Settings → Safety & Recovery**.
+
+## Find a lost commit
+
+Open **Operation Log** in the sidebar. If you want to keep a lost commit without changing your checkout, go straight to [Git Reflog](#keep-the-commits-with-git-reflog). To reverse an action you took in Oxbow, start on the **Oxbow** tab. If neither log has the work, try [Deep Recovery](#search-local-objects-with-deep-recovery).
+
+### Review a step in Oxbow
+
+In this example, a hard reset moved `feature/retries` back three commits. Search by operation, branch or SHA. Filter by action, branch or date, or turn on **Only risky** or **Failed**. Expand a row to see where HEAD moved and whether the staging area changed.
+
+- **Overview** shows the recovery point. **Undo…** returns to the state *before* the latest step. **Redo…** is available when the latest step is an undo. For an older step, **Restore to Here…** returns to the state *after* that step and undoes every later step, including those hidden by filters.
+- **Changes** shows what the selected step did. For a commit, that’s the committed diff. For Stage or Unstage, it’s the change to the index.
+- **Compare with Now** compares the recovery point with your current working files and flags differences in the index.
+- **Saved Files** lets you browse the snapshot and save individual files without restoring the whole repository.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/operation-log-dark.png">
+    <img src="docs/images/operation-log-light.png" width="100%" alt="Operation Log timeline from commit 7977a02 through Stage and Hard reset, with a warning that restoring would undo two steps">
+  </picture>
+</p>
+
+<p align="center"><sub>Restoring to the commit would undo both Stage and Hard reset. To keep the staged test as well, undo just the reset.</sub></p>
+
+### Keep the commits with Git Reflog
+
+**Git Reflog** also shows moves made in a terminal or another Git client. Start with **Lost only** to find commits left behind by a reset, rebase or branch deletion. Turn it off to see the sequence of moves, including repeated visits to a commit.
+
+1. Search by SHA, author or message. Narrow the results by source, action or date. The sources are HEAD, local branches and remote-tracking branches. Remote entries cover only updates this local repository observed.
+2. Expand a row and check **Changes**. Return to **Overview** to see how many commits you can keep. For a comparison with HEAD or a cherry-pick, open **Show in History** and choose **Compare** or **Cherry-Pick…**.
+3. To keep the original commits, choose **Create Branch…** on the newest lost commit in the chain. Enter a name and leave **Switch to the new branch** off to stay on your current branch.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/reflog-dark.png">
+    <img src="docs/images/reflog-light.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at 7977a02">
+  </picture>
+</p>
+
+<p align="center"><sub>A new branch at <code>7977a02</code> keeps all three commits. The checked-out branch stays at <code>13865de</code>.</sub></p>
+
+The expiry date is an estimate based on Git’s retention rules for that entry. Git can expire the log entry and prune the commit at different times. Recover important work before running cleanup.
+
+### Search local objects with Deep Recovery
+
+If the logs don’t contain the work, choose **Deep Recovery → Scan**. The scan runs on demand, can be stopped and leaves your files and branches untouched. It can only find objects Git still stores locally.
+
+- **Commits** lets you preview a commit and create a branch at it.
+- **Stashes** lists likely deleted stashes. **Restore Stash…** puts one back in the stash list so you can review it before applying it.
+- **Files** can find content you staged but never committed. Filter by size or object ID. Preview and copy small UTF-8 files or use **Save As…** to export the original bytes.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/deep-recovery-dark.png">
+    <img src="docs/images/deep-recovery-light.png" width="100%" alt="Deep Recovery preview of a staged test file with an unknown name, its Git object ID, Copy Contents and Save As">
+  </picture>
+</p>
+
+<p align="center"><sub>Git kept the test code without its filename. Check the preview and choose a name when you save it.</sub></p>
+
+**Fix a Mistake** links to these recovery tools and guides you through moving a commit to the right branch, adding a forgotten file, undoing the last commit while keeping its changes, reverting a pushed commit or saving work from a detached HEAD.
+
+## Make Oxbow yours
+
+Open **Settings** and search for `font size` to find the controls for code and terminal text. Oxbow highlights matching words. Click a result heading to jump to that group, then use **Back** and **Forward** to return to your place in each section.
+
+A dot marks a setting or group saved in `settings.json`, even if the file explicitly lists the default value. Select **Changed** to see just those settings. You can narrow the list further by typing in the search field.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-general-dark.png">
+    <img src="docs/images/settings-general-light.png" width="940" alt="General settings with grouped sidebar navigation, the Changed filter and a dot beside Show Open in Editor button">
+  </picture>
+</p>
+
+**General** covers startup, repository tabs, updates and Git tips. Under **Git & Accounts**, manage sign-ins, branch defaults, confirmations and recovery. **Tools** lets you choose an editor and terminal and add custom commands. Under **This Repository**, select the repository name to configure its production branch, protected branches and commit checks.
+
+In **Appearance**, keep **Detect system color mode** on to remember a theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use one theme in both modes. Click **Preview** next to **Theme** to see a sample diff, or next to **Notifications** to try the current style and position. The swatches beside **Branch palette** reflect your theme and background. **Repository Tab Tags → Customize…** lets you rename tags and change their colors.
+
+Choose the diff layout and code font in **Diff & Text**. Shiki applies the theme’s syntax colors in diffs, Browse Files, Blame and code editors. In **Keyboard Shortcuts**, search by command name or use **Record Keys** to find the command assigned to a key combination.
+
+Open the gear menu beside an Oxbow setting or group to see its default. Choose **Reset Setting** to restore it. Oxbow asks before resetting a customized list such as branch prefixes or keyboard shortcuts.
+
+If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports the conflict and keeps your edits in the editor. **Save** stays off while the JSON has an error.
 
 ## Downloads and updates
 

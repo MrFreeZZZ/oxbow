@@ -405,7 +405,7 @@ export async function createRequest(scope: RepoScope, ctx: BranchContext, pull: 
   return {
     title: `Open a ${w.noun} for ${pull.branch}?`,
     body,
-    icon: "push",
+    icon: "pullRequest",
     button,
     status: pull.push ? `Pushing ${pull.branch}…` : `Opening the ${w.noun}…`,
     invalid: pull.title.trim() ? null : "Give it a title",
@@ -481,7 +481,7 @@ export async function restackPushRequest(scope: RepoScope,
   if (push) {
     body.push("Sends the restacked ");
     push.branches.forEach((b, i) => body.push(...(i ? [i === push.branches.length - 1 ? " and " : ", "] : []), chip(ctx, b.branch)));
-    body.push(` to ${push.remote}, replacing the commits the rebase rewrote.`);
+    body.push(` to ${push.remote} only if each branch still points to its reviewed commit. ${push.branches.map((b) => b.upstream + " at " + b.lease?.slice(0, 7)).join(", ")}.`);
   }
   if (retarget.length) body.push(` ${retarget.map((r) => `${w.mark}${r.number}`).join(", ")} then ${retarget.length === 1 ? "goes" : "go"} into `, chip(ctx, retarget[0].base), ".");
   return {

@@ -2,13 +2,44 @@
 //! blame, search, the Operation Log and Edit Stack.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use oxbow_core::recovery::Recovery;
 use oxbow_core::{CommitDetail, DiffContext, DiffPage, FileDiff, FolderState, History, HistoryOptions};
 use tauri::State;
 
 use crate::CommandResult;
 use crate::session::{Cached, RepoRequest, Session, at, blocking, current, current_full, read};
+
+fn check_cancel(cancel: &AtomicBool) -> oxbow_core::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(oxbow_core::Error::Cancelled);
+    }
+    Ok(())
+}
+
+fn in_lane<T>(cancel: &Arc<AtomicBool>, work: impl FnOnce() -> oxbow_core::Result<T>) -> oxbow_core::Result<T> {
+    check_cancel(cancel)?;
+    let result = oxbow_core::cli::stoppable(cancel, work);
+    check_cancel(cancel)?;
+    result
+}
+
+fn read_history<T>(
+    repo: oxbow_core::Repo,
+    refresh: bool,
+    cancel: &Arc<AtomicBool>,
+    work: impl FnOnce(&oxbow_core::Repo) -> oxbow_core::Result<T>,
+) -> oxbow_core::Result<(oxbow_core::Repo, T)> {
+    in_lane(cancel, || {
+        // The first page already has a freshly opened repository. Refresh config on
+        // subsequent reads, then check Stop again before starting the walk.
+        let repo = if refresh { repo.reopen().unwrap_or(repo) } else { repo };
+        check_cancel(cancel)?;
+        let result = work(&repo)?;
+        Ok((repo, result))
+    })
+}
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -30,22 +61,22 @@ pub(crate) async fn history(
         .slot(&window, |slot| {
             let (repo, number) = slot.start_history();
             let seen = slot.watch.as_ref().and_then(oxbow_core::Watch::seen);
-            let worktree_seen = slot.watch.as_ref().and_then(oxbow_core::Watch::worktree_seen);
+            let worktree_seen = slot.worktree_seen();
             let cancel = match lane {
                 Some(lane) => slot.lane(lane),
                 None => slot.close_cancel.clone(),
             };
-            (repo, number, seen, worktree_seen, slot.history.clone(), cancel)
+            (
+                repo,
+                number,
+                seen,
+                worktree_seen,
+                slot.history_cache(known_snapshot),
+                cancel,
+            )
         })
         .ok_or("No repository is open")?;
-    let repo = repo.ok_or("No repository is open")?;
-    // Open afresh to see configuration a Git command or Settings changed.
-    let old = repo.clone();
-    let fresh = blocking(move || old.reopen()).await.unwrap_or(repo);
-    if session.slot(&window, |slot| slot.keep_repo(number, &fresh)).is_none() {
-        return Err(oxbow_core::Error::Cancelled.to_string());
-    }
-    let mut repo = fresh;
+    let mut repo = repo.ok_or("No repository is open")?;
     repo.set_diff_options(*session.diff.lock().expect("session lock"));
     let options = HistoryOptions {
         limit: limit.unwrap_or(oxbow_core::PAGE),
@@ -55,16 +86,18 @@ pub(crate) async fn history(
         worktree_seen,
         quiet: quiet.unwrap_or(false),
     };
+    let refresh = !cache.is_empty() || known.is_some() || seen.is_some_and(|seen| seen > 0);
     let title = if cache.is_empty() {
         "Read the repository"
     } else {
         "Read the repository again"
     };
-    let (mut history, cache) = read(&window, at(&repo), title, move || {
-        // Stopped by a newer read of the history or another repository: the git it runs is too.
-        let history =
-            oxbow_core::cli::stoppable(&cancel, || repo.history_with(&options, &mut cache, known.as_deref()))?;
-        Ok((history, cache))
+    let stop = cancel.clone();
+    let (fresh, (mut history, cache)) = read(&window, at(&repo), title, move || {
+        read_history(repo, refresh, &stop, |repo| {
+            let history = repo.history_with(&options, &mut cache, known.as_deref())?;
+            Ok((history, cache))
+        })
     })
     .await?;
     // The diffs the Changes panel asks for next are of these files; when nothing changed, the
@@ -72,6 +105,10 @@ pub(crate) async fn history(
     let folders = Arc::new((history.worktrees.clone(), history.submodules.clone()));
     session
         .slot(&window, |slot| {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            slot.keep_repo(number, &fresh);
             slot.keep_history(number, cache, &mut history, snapshot, folders)
         })
         .filter(|kept| *kept)
@@ -121,6 +158,23 @@ pub(crate) async fn folder_states(
     .await
 }
 
+/// A deeper fetch can change the parent of a shallow commit without moving a ref.
+/// Read the shallow file off the executor even on a cache hit.
+async fn commit_key(repo: &oxbow_core::Repo, cancel: &Arc<AtomicBool>, request: String) -> CommandResult<String> {
+    let (repo, cancel) = (repo.clone(), cancel.clone());
+    blocking(move || {
+        in_lane(&cancel, || {
+            Ok(format!(
+                "{request}\0{}\0{:?}\0{}",
+                repo.workdir().display(),
+                repo.diff_options(),
+                repo.shallow_stamp()
+            ))
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn commit_detail(
     window: RepoRequest,
@@ -129,28 +183,24 @@ pub(crate) async fn commit_detail(
     quick: Option<bool>,
     count_from: Option<usize>,
     lane: Option<String>,
-) -> CommandResult<CommitDetail> {
+) -> CommandResult<Arc<CommitDetail>> {
     let repo = current(&session, &window)?;
     let cancel = session.lane(&window, lane);
     // Files before `count_from` are counted by the diffs shown of them.
     let count = (quick != Some(true)).then_some(count_from.unwrap_or(0));
     // A commit where a shallow clone stops shows no parent until a deeper fetch.
-    let key = format!(
-        "detail\0{}\0{id}\0{count:?}\0{:?}\0{}",
-        repo.workdir().display(),
-        repo.diff_options(),
-        repo.shallow_stamp()
-    );
+    let key = commit_key(&repo, &cancel, format!("detail\0{id}\0{count:?}")).await?;
     if let Some(Cached::Detail(detail)) = session.slot(&window, |slot| slot.commits.get(&key)).flatten() {
-        return Ok((*detail).clone());
+        return Ok(detail);
     }
     let detail = read(&window, at(&repo), "Read a commit", move || {
         repo.commit_detail_with(&id, count, &cancel)
     })
     .await?;
+    let detail = Arc::new(detail);
     // What a submodule says depends on its clone here, which changes.
     if !detail.files.iter().any(|f| f.submodule.is_some()) {
-        let cached = Cached::Detail(Arc::new(detail.clone()));
+        let cached = Cached::Detail(detail.clone());
         session.slot(&window, |slot| slot.commits.put(key, cached));
     }
     Ok(detail)
@@ -166,7 +216,7 @@ pub(crate) async fn commit_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
-) -> CommandResult<Vec<FileDiff>> {
+) -> CommandResult<Arc<Vec<FileDiff>>> {
     let repo = current_full(&session, &window, full)?;
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
@@ -174,21 +224,17 @@ pub(crate) async fn commit_diff(
     } else {
         DiffContext::Compact
     };
-    let key = format!(
-        "diff\0{}\0{id}\0{path:?}\0{whole_file}\0{:?}\0{}",
-        repo.workdir().display(),
-        repo.diff_options(),
-        repo.shallow_stamp()
-    );
+    let key = commit_key(&repo, &cancel, format!("diff\0{id}\0{path:?}\0{whole_file}")).await?;
     if let Some(Cached::Diffs(diffs)) = session.slot(&window, |slot| slot.commits.get(&key)).flatten() {
-        return Ok((*diffs).clone());
+        return Ok(diffs);
     }
     let diffs = read(&window, at(&repo), "Read a commit's changes", move || {
         repo.commit_diff_with(&id, path.as_deref(), context, &cancel)
     })
     .await?;
+    let diffs = Arc::new(diffs);
     if !diffs.iter().any(|d| d.submodule.is_some()) {
-        let cached = Cached::Diffs(Arc::new(diffs.clone()));
+        let cached = Cached::Diffs(diffs.clone());
         session.slot(&window, |slot| slot.commits.put(key, cached));
     }
     Ok(diffs)
@@ -205,7 +251,7 @@ pub(crate) async fn commit_diff_page(
     budget: usize,
     whole_file: bool,
     lane: Option<String>,
-) -> CommandResult<DiffPage> {
+) -> CommandResult<Arc<DiffPage>> {
     let repo = current(&session, &window)?;
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
@@ -213,21 +259,17 @@ pub(crate) async fn commit_diff_page(
     } else {
         DiffContext::Compact
     };
-    let key = format!(
-        "page\0{}\0{id}\0{from}\0{budget}\0{whole_file}\0{:?}\0{}",
-        repo.workdir().display(),
-        repo.diff_options(),
-        repo.shallow_stamp()
-    );
+    let key = commit_key(&repo, &cancel, format!("page\0{id}\0{from}\0{budget}\0{whole_file}")).await?;
     if let Some(Cached::Page(page)) = session.slot(&window, |slot| slot.commits.get(&key)).flatten() {
-        return Ok((*page).clone());
+        return Ok(page);
     }
     let page = read(&window, at(&repo), "Read a commit's changes", move || {
         repo.commit_diff_page(&id, from, budget, context, &cancel)
     })
     .await?;
+    let page = Arc::new(page);
     if !page.diffs.iter().any(|d| d.submodule.is_some()) {
-        let cached = Cached::Page(Arc::new(page.clone()));
+        let cached = Cached::Page(page.clone());
         session.slot(&window, |slot| slot.commits.put(key, cached));
     }
     Ok(page)
@@ -682,14 +724,109 @@ pub(crate) async fn operation_log(
     .await
 }
 
-/// Lost work: the commits git's reflog of `HEAD` and the local branches points at, newest first.
+const RECOVERY_BATCH: usize = 128;
+
+/// A channel and the command reply can arrive in either order. The reply counts the
+/// batches so the receiver can wait for the last one, including an empty scan.
+fn send_recovery(
+    result: Recovery,
+    cancel: &AtomicBool,
+    mut send: impl FnMut(Recovery) -> oxbow_core::Result<()>,
+) -> oxbow_core::Result<usize> {
+    let mut commits = result.commits.into_iter();
+    let mut stashes = result.stashes.into_iter();
+    let mut files = result.files.into_iter();
+    let mut sent = 0;
+    while commits.len() + stashes.len() + files.len() != 0 {
+        check_cancel(cancel)?;
+        let commits: Vec<_> = commits.by_ref().take(RECOVERY_BATCH).collect();
+        let stashes: Vec<_> = stashes.by_ref().take(RECOVERY_BATCH - commits.len()).collect();
+        let files = files
+            .by_ref()
+            .take(RECOVERY_BATCH - commits.len() - stashes.len())
+            .collect();
+        send(Recovery {
+            commits,
+            stashes,
+            files,
+        })?;
+        sent += 1;
+    }
+    Ok(sent)
+}
+
+#[tauri::command]
+pub(crate) async fn recovery_scan(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    on_progress: tauri::ipc::Channel<String>,
+    on_results: tauri::ipc::Channel<Recovery>,
+) -> CommandResult<usize> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some("deepRecovery".into()));
+    read(&window, at(&repo), "Find lost work", move || {
+        in_lane(&cancel, || {
+            let result = repo.recovery_scan(|stage| {
+                let _ = on_progress.send(stage.into());
+            })?;
+            send_recovery(result, &cancel, |batch| {
+                on_results
+                    .send(batch)
+                    .map_err(|err| oxbow_core::Error::Git(err.to_string()))
+            })
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn lost_file_text(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    id: String,
+    menu: Option<bool>,
+) -> CommandResult<Option<String>> {
+    let repo = current(&session, &window)?;
+    // The full screen and Undo popover may both have an expanded file.
+    let lane = if menu == Some(true) {
+        "menuLostFileText"
+    } else {
+        "lostFileText"
+    };
+    let cancel = session.lane(&window, Some(lane.into()));
+    read(&window, at(&repo), "Preview lost file", move || {
+        in_lane(&cancel, || repo.lost_file_text(&id))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn save_lost_file(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    id: String,
+    to: String,
+) -> CommandResult<()> {
+    let repo = current(&session, &window)?;
+    read(&window, at(&repo), "Save lost file", move || {
+        repo.save_lost_file(&id, std::path::Path::new(&to))
+    })
+    .await
+}
+
+/// Filter the complete local reflogs before paging.
 #[tauri::command]
 pub(crate) async fn reflog_entries(
     window: RepoRequest,
     session: State<'_, Session>,
-) -> CommandResult<Vec<oxbow_core::ReflogEntry>> {
+    query: oxbow_core::reflog::ReflogQuery,
+) -> CommandResult<oxbow_core::reflog::ReflogPage> {
     let repo = current(&session, &window)?;
-    read(&window, at(&repo), "Read the reflog", move || repo.reflog_entries()).await
+    let cancel = session.lane(&window, Some("reflog".into()));
+    read(&window, at(&repo), "Read the reflog", move || {
+        in_lane(&cancel, || repo.reflog_page(&query))
+    })
+    .await
 }
 
 /// What Fix a Mistake plans from: the state to check again before a fix runs, the changed files
@@ -698,6 +835,22 @@ pub(crate) async fn reflog_entries(
 pub(crate) async fn fix_state(window: RepoRequest, session: State<'_, Session>) -> CommandResult<oxbow_core::FixState> {
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Look for mistakes to fix", move || repo.fix_state()).await
+}
+
+/// The recorded sides of one operation, independent of the current working copy.
+#[tauri::command]
+pub(crate) async fn operation_changes(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    id: String,
+    source: oxbow_core::oplog::OperationSource,
+) -> CommandResult<oxbow_core::Comparison> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some("operationChanges".into()));
+    read(&window, at(&repo), "Show operation changes", move || {
+        in_lane(&cancel, || repo.operation_changes(&id, source))
+    })
+    .await
 }
 
 /// The repository now beside how it was before step `id`, or right after it with `after`.
@@ -709,8 +862,9 @@ pub(crate) async fn compare_snapshot(
     after: bool,
 ) -> CommandResult<oxbow_core::SnapshotComparison> {
     let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some("compareSnapshot".into()));
     read(&window, at(&repo), "Compare with a step of Undo", move || {
-        repo.compare_snapshot(&id, after)
+        in_lane(&cancel, || repo.compare_snapshot(&id, after))
     })
     .await
 }
@@ -871,4 +1025,150 @@ pub(crate) async fn resolve_commit(
         Ok(repo.resolve_commit(&prefix))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxbow_core::cli::{GitCommand, private_temp_folder, run_in};
+    use oxbow_core::{Action, Error, Repo};
+
+    #[test]
+    fn cancelled_history_does_not_start_the_walk() {
+        let dir = private_temp_folder("oxbow-cancel-history-").unwrap();
+        run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let cancel = Arc::new(AtomicBool::new(true));
+        let result = read_history(repo, true, &cancel, |_| -> oxbow_core::Result<()> {
+            panic!("started history")
+        });
+        assert!(matches!(result, Err(Error::Cancelled)));
+    }
+
+    #[test]
+    fn recovery_batches_preserve_order_and_stop_sending_on_cancel() {
+        let files = || Recovery {
+            files: (0..RECOVERY_BATCH * 2 + 1)
+                .map(|i| oxbow_core::recovery::LostFile {
+                    id: i.to_string(),
+                    size: i as u64,
+                })
+                .collect(),
+            ..Recovery::default()
+        };
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            send_recovery(Recovery::default(), &cancel, |_| panic!("empty batch")).unwrap(),
+            0
+        );
+        let mut received = 0;
+        let batches = send_recovery(files(), &cancel, |batch| {
+            assert!(batch.files.len() <= RECOVERY_BATCH);
+            for file in batch.files {
+                assert_eq!(file.size, received);
+                received += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(batches, 3);
+        assert_eq!(received, (RECOVERY_BATCH * 2 + 1) as u64);
+        let result = send_recovery(files(), &cancel, |_| {
+            assert!(!cancel.swap(true, Ordering::Relaxed));
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Cancelled)));
+    }
+
+    #[test]
+    fn recovery_reads_a_lost_blob_and_exports_its_original_bytes() {
+        let dir = private_temp_folder("oxbow-recovery-ipc-").unwrap();
+        run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        let run = |args: &[&str]| {
+            repo.run(&GitCommand::new(args.iter().copied()))
+                .unwrap()
+                .stdout
+                .trim()
+                .to_owned()
+        };
+        run(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "initial",
+            "--allow-empty",
+        ]);
+        let content = "lost\r\n";
+        let id = repo
+            .run_with_input(
+                &GitCommand::new(["hash-object", "-w", "--stdin"]),
+                Some(content.as_bytes()),
+            )
+            .unwrap()
+            .stdout
+            .trim()
+            .to_owned();
+        let cancel = Arc::default();
+        let mut stages = Vec::new();
+        let result = in_lane(&cancel, || repo.recovery_scan(|stage| stages.push(stage.to_owned()))).unwrap();
+        assert!(!stages.is_empty());
+        let mut found = false;
+        let batches = send_recovery(result, &cancel, |batch| {
+            found |= batch.files.iter().any(|file| file.id == id);
+            Ok(())
+        })
+        .unwrap();
+        assert!(batches > 0 && found);
+        let text = in_lane(&cancel, || repo.lost_file_text(&id)).unwrap();
+        assert_eq!(text.as_deref(), Some(content));
+        let destination = dir.path().join("saved");
+        repo.save_lost_file(&id, &destination).unwrap();
+        assert_eq!(std::fs::read(destination).unwrap(), content.as_bytes());
+        assert!(repo.save_lost_file(&id, &dir.path().join(".git/config")).is_err());
+        let query = oxbow_core::reflog::ReflogQuery {
+            all_moves: true,
+            limit: 1,
+            ..Default::default()
+        };
+        let page = in_lane(&cancel, || repo.reflog_page(&query)).unwrap();
+        assert_eq!(page.entries[0].id, run(&["rev-parse", "HEAD"]));
+        cancel.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            in_lane(&cancel, || repo.lost_file_text(&id)),
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            in_lane(&cancel, || repo.reflog_page(&query)),
+            Err(Error::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn a_new_operation_read_cancels_only_its_own_lane() {
+        let dir = private_temp_folder("oxbow-operation-ipc-").unwrap();
+        run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+        let repo = Repo::open(dir.path()).unwrap();
+        std::fs::write(dir.path().join("staged"), "change\n").unwrap();
+        repo.perform(&Action::Stage {
+            paths: vec!["staged".to_owned()],
+        })
+        .unwrap();
+        let tip = repo.operation_log_tip().unwrap().unwrap();
+        let mut slot = crate::session::Slot::default();
+        let first = slot.lane("operationChanges".into());
+        let live = slot.lane("compareSnapshot".into());
+        let newer = slot.lane("operationChanges".into());
+        let changes = || repo.operation_changes(&tip, oxbow_core::oplog::OperationSource::Index);
+        assert!(matches!(in_lane(&first, changes), Err(Error::Cancelled)));
+        assert_eq!(in_lane(&newer, changes).unwrap().files[0].file.path, "staged");
+        assert!(
+            in_lane(&live, || repo.compare_snapshot(&tip, false))
+                .unwrap()
+                .staging_differs
+        );
+    }
 }

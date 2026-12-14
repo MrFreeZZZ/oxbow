@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // The terminal block of the sheets that run git outside a repository (Clone, New Repository):
   // the exact commands, then what git prints while they run.
 
@@ -40,7 +41,7 @@
     <span class="light"></span><span class="light"></span><span class="light"></span>
     <span class="where">{where}</span>
     <button class="copy" onclick={copyAll} disabled={!copy.length}>
-      <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" /></svg>
+      <LucideIcon name="copy" size={11} />
       {copied ? "Copied" : "Copy"}
     </button>
   </div>
@@ -99,10 +100,6 @@
     font-size: var(--text-caption);
     color: var(--term-dim);
     background: var(--term-button);
-  }
-  .copy .icon {
-    width: 11px;
-    height: 11px;
   }
   .lines {
     padding: 10px 14px 12px;

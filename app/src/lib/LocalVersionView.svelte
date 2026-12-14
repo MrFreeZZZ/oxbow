@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { diffScroll } from "./diffScroll";
   // A version of Local History beside what it changed: since the version saved before it (the
@@ -80,7 +81,7 @@
 
 <div class="head">
   <span class="badge" aria-hidden="true">
-    <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5M8 5v3l2 1.5M2.5 3v2.5H5" /></svg>
+    <LucideIcon name="history" size={16} />
   </span>
   <span class="who">
     <span class="title">Saved {whenSaved(v.at)}</span>
@@ -91,7 +92,7 @@
   </button>
   <button class="button" onclick={() => restoreVersion(v)} disabled={!v.kept} title="Put the file on disk back as it was saved; Undo takes it back">Restore…</button>
   <button class="button more" onclick={openMenu} aria-label="More for this version" title="Restore, Compare, Save As">
-    <svg class="icon" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" /></svg>
+    <LucideIcon name="ellipsis" size={13} />
   </button>
 </div>
 {#if !v.kept}
@@ -138,10 +139,6 @@
     background: var(--field);
     color: var(--text2);
   }
-  .badge .icon {
-    width: 16px;
-    height: 16px;
-  }
   .who {
     flex-grow: 1;
     min-width: 0;
@@ -165,10 +162,6 @@
   .button.on {
     background: var(--accent-quiet);
     color: var(--accent-ink);
-  }
-  .button .icon {
-    width: 13px;
-    height: 13px;
   }
   .note {
     margin: 8px 16px 0;

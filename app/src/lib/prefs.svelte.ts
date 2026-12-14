@@ -94,6 +94,15 @@ export const defaults = {
   "oxbow.console.fontSize": 12,
   /** Line height of commands, as a multiple of the font size. */
   "oxbow.console.lineHeight": 1.6,
+  "oxbow.console.layout": {
+    timestamps: true, duration: true, days: true, repeated: true, compact: false,
+    numbers: true, wrap: true, helpers: true, width: 350, height: 136,
+  },
+  "oxbow.operationLog.layout": {
+    compact: true, days: true, seconds: false,
+    time: true, branch: true, head: true, snapshot: true, actions: true,
+    timeWidth: 80, branchWidth: 146, headWidth: 88, snapshotWidth: 138, actionsWidth: 64,
+  },
   "oxbow.git.englishOutput": true,
   "oxbow.git.path": "",
   "oxbow.git.runHooks": true,
@@ -181,7 +190,7 @@ export const rules: Partial<Record<PrefKey, Rule>> = {
 };
 
 /** Keys Oxbow keeps in settings.json by itself, e.g. the width of a panel, with their type. */
-export const internal: Record<string, "number" | "boolean"> = { "oxbow.history.detailsWidth": "number", "oxbow.sidebar.hidden": "boolean", "oxbow.history.detailsHidden": "boolean", "oxbow.changes.width": "number", "oxbow.changes.expanded": "boolean", "oxbow.window.zoomLevel": "number" };
+export const internal: Record<string, "number" | "boolean"> = { "oxbow.history.detailsWidth": "number", "oxbow.sidebar.width": "number", "oxbow.sidebar.hidden": "boolean", "oxbow.history.detailsHidden": "boolean", "oxbow.changes.width": "number", "oxbow.changes.expanded": "boolean", "oxbow.window.zoomLevel": "number" };
 
 const named = (type: string) => (type === "null" ? "null" : type === "boolean" ? "true or false" : `${/^[aeiou]/.test(type) ? "an" : "a"} ${type}`);
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(", ");
@@ -200,6 +209,22 @@ export function problemOf(key: string, value: unknown): string | null {
   if (!expected) return `Oxbow has no setting “${key}”`;
   const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
   if (actual !== expected) return `Expected ${named(expected)}, not ${named(actual)}`;
+  if (key === "oxbow.operationLog.layout") {
+    const layout = defaults[key];
+    for (const [name, field] of Object.entries(value as object)) {
+      if (!Object.hasOwn(layout, name)) return `Unknown Operation Log layout option “${name}”`;
+      if (typeof field !== typeof layout[name as keyof typeof layout]) return `Invalid Operation Log layout option “${name}”`;
+      if (typeof field === "number" && (!Number.isFinite(field) || field < 56 || field > 480)) return "Expected a column width from 56 to 480";
+    }
+  }
+  if (key === "oxbow.console.layout") {
+    const layout = defaults[key];
+    for (const [name, field] of Object.entries(value as object)) {
+      if (!Object.hasOwn(layout, name)) return `Unknown Console layout option “${name}”`;
+      if (typeof field !== typeof layout[name as keyof typeof layout]) return `Invalid Console layout option “${name}”`;
+      if (typeof field === "number" && (!Number.isFinite(field) || field <= 0)) return "Expected a positive panel size";
+    }
+  }
   if (key === "oxbow.commands") return commandsProblem(value as unknown[]);
   if (key === "oxbow.secrets.patterns") return patternsProblem(value as unknown[]);
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);

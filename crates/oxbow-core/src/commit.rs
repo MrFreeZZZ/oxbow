@@ -510,7 +510,13 @@ impl Repo {
             .stashes()?
             .into_iter()
             .find(|s| s.id == id)
-            .and_then(|s| s.untracked);
+            .and_then(|s| s.untracked)
+            .or_else(|| {
+                // A deleted stash in Deep Recovery is no longer in refs/stash.
+                commit.parent_ids().nth(2)?;
+                let parents: Vec<_> = commit.parent_ids().map(|p| p.to_string()).collect();
+                crate::recovery::stash_shape(repo, &parents).then(|| parents[2].clone())
+            });
         if let Some(untracked) = untracked {
             let untracked = tree_changes(repo, None, &from_tree(repo, &untracked)?)?;
             // A staged deletion can leave an untracked file at the same path.

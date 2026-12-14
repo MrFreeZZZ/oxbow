@@ -4,11 +4,78 @@
 import { api as windowApi } from "./api";
 import type { Icon, Request } from "./confirm.svelte";
 import { relativeTime } from "./format";
-import { actionIcons } from "./icons";
-import { errorLine } from "./reads";
+import { actionIconNames } from "./icons";
+import type { LucideName } from "./LucideIcon.svelte";
+import { sameTarget, stepTarget } from "./operationLogView";
+import { stepDates, type SizeBand, type StepDate } from "./operationLogFilters";
+import { errorLine, ReadLane } from "./reads";
 import type { HistoryRow, OpEntry, ReflogEntry } from "./types";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function rowState() {
+  return {
+    selected: null as string | null,
+    expanded: null as string | null,
+    details: "overview" as "overview" | "changes" | "now" | "saved",
+    anchor: null as { key: string; offset: number } | null,
+    collapsed: [] as string[],
+  };
+}
+
+function reflogPage(loading = false) {
+  return {
+    entries: [] as ReflogEntry[], limit: 80, total: 0, lostTotal: 0, empty: false, loading, loaded: false,
+    error: null as string | null,
+  };
+}
+
+/** The screen and the toolbar can be open at the same time, with different queries. */
+class LogView {
+  tab = $state<"steps" | "reflog" | "deep">("steps");
+  steps = $state({
+    ...rowState(),
+    date: "Any date" as StepDate,
+    filters: { text: "", kind: "", branch: "", risky: false, failed: false },
+  });
+  deep = $state({
+    ...rowState(),
+    category: "commits" as "commits" | "stashes" | "files",
+    filters: { text: "", size: "all" as SizeBand },
+    limit: 60,
+  });
+  reflog = $state({
+    ...rowState(),
+    date: "Any date" as StepDate,
+    filters: { source: "", kind: "", text: "", allMoves: false },
+    ...reflogPage(),
+  });
+  asked = 0;
+  debounce?: typeof this.reflog.filters;
+
+  clearStepFilters() {
+    this.steps.filters = { text: "", kind: "", branch: "", risky: false, failed: false };
+    this.steps.date = "Any date";
+  }
+
+  filterDeep(filters: Partial<typeof this.deep.filters>, category = this.deep.category) {
+    this.deep = { ...rowState(), category, filters: { ...this.deep.filters, ...filters }, limit: 60 };
+  }
+
+  filter(source = "", kind = "", text = "", allMoves = false, date: StepDate = "Any date") {
+    this.asked++;
+    this.reflog = {
+      ...rowState(), date, filters: { source, kind, text, allMoves },
+      ...reflogPage(true),
+    };
+  }
+
+  updateReflog(change: Partial<typeof this.reflog.filters> & { date?: StepDate }, typing = false) {
+    const { source, kind, text, allMoves, date } = { ...this.reflog.filters, date: this.reflog.date, ...change };
+    this.filter(source, kind, text, allMoves, date);
+    if (typing) this.debounce = this.reflog.filters;
+  }
+}
 
 export class OplogState {
   constructor(private readonly api: typeof windowApi = windowApi) {}
@@ -19,27 +86,95 @@ export class OplogState {
   /** Compare with Now: the step, and which side of it (`after` for Restore to Here), shown in
    *  the details panel of History. */
   compare = $state<{ entry: OpEntry; after: boolean } | null>(null);
-  /** The popover's tab: Oxbow's own steps, or git's reflog. */
-  tab = $state<"steps" | "reflog">("steps");
-  /** Where HEAD and the local branches have been, from git's reflog, newest first. */
+  screen = $state(new LogView());
+  menu = $state(new LogView());
+  /** The moves from which History opened the lost commit, for navigating its parents. */
   reflog = $state<ReflogEntry[]>([]);
-  /** Every move in the reflog, not only the commits no branch has. */
-  allMoves = $state(false);
   /** A commit from the reflog that History doesn't have, shown in its details panel. */
   lost = $state<ReflogEntry | null>(null);
   /** Why the steps couldn't be read the last time, null when they could. `entries` is then the
    *  last list read, if any, and nothing is undone from it. */
   entriesError = $state<string | null>(null);
-  /** Why git's reflog couldn't be read the last time; `reflog` is then the last one read. */
-  reflogError = $state<string | null>(null);
-  /** Being read, for Retry. */
   loading = $state(false);
-  loadingReflog = $state(false);
-  #asked = 0;
-  #askedReflog = 0;
+  recovery = $state.raw<Awaited<ReturnType<typeof windowApi.recoveryScan>> | null>(null);
+  scanning = $state("");
+  scanError = $state("");
+  scanCompleted = $state<number | null>(null);
+  scanStopped = $state(false);
+  filePreview = $state.raw<{ id: string; loading: boolean; text: string | null; error?: string } | null>(null);
+  #scan: { owner: LogView } | null = null;
 
-  async load() {
-    const mine = ++this.#asked;
+  readonly snapshotRead = new ReadLane(() => this.api.stopReads(["compareSnapshot"]));
+  readonly changesRead = new ReadLane(() => this.api.stopReads(["operationChanges"]));
+  readonly menuPreviewRead = new ReadLane(() => this.api.stopReads(["menuLostFileText"]));
+  #previewRead = new ReadLane(() => this.api.stopReads(["lostFileText"]));
+
+  clearFilePreview() {
+    this.#previewRead.cancel();
+    this.filePreview = null;
+  }
+
+  previewFile(id: string) {
+    const mine = { id, loading: true, text: null };
+    this.filePreview = mine;
+    return this.#previewRead.run(
+      () => this.api.lostFileText(id),
+      text => { this.filePreview = { id, loading: false, text }; },
+      error => { this.filePreview = { ...mine, loading: false, error: String(error) }; },
+    );
+  }
+
+  async scan(owner: LogView) {
+    if (this.#scan) return;
+    const mine = { owner };
+    this.#scan = mine;
+    this.scanning = "Reading local logs…";
+    this.scanError = "";
+    this.scanStopped = false;
+    this.scanCompleted = null;
+    this.clearFilePreview();
+    this.screen.filterDeep({});
+    this.recovery = null;
+    try {
+      const result = await this.api.recoveryScan((stage) => {
+        if (mine === this.#scan && this.scanning) this.scanning = stage;
+      });
+      if (mine === this.#scan) {
+        this.recovery = result;
+        this.scanCompleted = Date.now();
+      }
+    } catch (error) {
+      if (mine === this.#scan) this.scanError = String(error);
+    } finally {
+      if (mine === this.#scan) {
+        this.#scan = null;
+        this.scanning = "";
+      }
+    }
+  }
+
+  /** Only the owner stops a scan on leaving Deep Recovery. Explicit Stop works anywhere. */
+  stopScan(owner?: LogView) {
+    if (!this.#scan || (owner && this.#scan.owner !== owner)) return;
+    this.#scan = null;
+    this.scanning = "";
+    this.scanStopped = true;
+    void this.api.stopReads(["deepRecovery"]).catch(() => {});
+  }
+
+  #asked = 0;
+
+  /** History may already have started the read for this repository. */
+  loadOnOpen() {
+    if (!this.loading) void this.load();
+  }
+
+  #latest?: Promise<void>;
+  load() {
+    return this.#latest = this.#load(++this.#asked);
+  }
+
+  async #load(mine: number) {
     this.loading = true;
     try {
       const entries = await this.api.operationLog();
@@ -51,39 +186,130 @@ export class OplogState {
       if (mine === this.#asked) this.entriesError = String(err);
     }
     if (mine === this.#asked) this.loading = false;
-    if (this.open && this.tab === "reflog") this.loadReflog();
   }
 
-  async loadReflog() {
-    const mine = ++this.#askedReflog;
-    this.loadingReflog = true;
+  /** A menu captures the original log. Never turn its Undo into Restore or change the
+   *  steps covered by the confirmation. A null id asks to clear the entire log. */
+  async prepareWrite(captured: readonly OpEntry[], id: string | null): Promise<Request | null> {
+    if (!captured.length || this.entriesError || this.loading) return null;
+    const mine = this.#asked + 1;
+    await this.load();
+    if (mine !== this.#asked || this.entriesError) return null;
+    const all = this.entries;
+    if (all.length !== captured.length || all.some((entry, i) => entry.id !== captured[i].id)) return null;
+    let request: Request;
+    if (id === null) request = clearRequest(all.length);
+    else {
+      const expected = stepTarget(captured, id);
+      const current = stepTarget(all, id);
+      if (!current || !expected || !sameTarget(expected, current)) return null;
+      const entry = all[current.later];
+      if (cannotRestore(entry, current.after)) return null;
+      request = current.after ? restoreRequest(entry, current.later) : undoRequest(entry);
+    }
+    return { ...request, action: { ...request.action!, expectedLogTip: all[0].id } };
+  }
+
+  // Tauri cancels the previous reflog read in this session when another starts.
+  #reading: Promise<void> | null = null;
+  #reader: LogView | null = null;
+  #menuReads = $derived(this.open && this.menu.tab === "reflog");
+
+  watchReflog(view: LogView) {
+    if (view === this.menu ? !this.#menuReads : view.tab !== "reflog") return;
+    const delay = view.reflog.filters === view.debounce ? 200 : 0;
+    view.debounce = undefined;
+    const pending = setTimeout(() => this.loadReflog(view), delay);
+    return () => {
+      clearTimeout(pending);
+      view.asked++;
+      if (this.#reader === view) void this.api.stopReads(["reflog"]).catch(() => {});
+    };
+  }
+
+  async loadReflog(view: LogView) {
+    const mine = ++view.asked;
+    view.reflog.loading = true;
+    while (this.#reading) {
+      await this.#reading;
+      if (mine !== view.asked) return;
+    }
+    this.#reader = view;
+    const reading = this.#readReflog(view, mine);
+    this.#reading = reading;
+    await reading;
+    if (this.#reading === reading) {
+      this.#reading = null;
+      this.#reader = null;
+    }
+  }
+
+  async #readReflog(view: LogView, mine: number) {
+    const log = view.reflog;
     try {
-      const entries = await this.api.reflogEntries();
-      if (mine === this.#askedReflog) {
-        this.reflog = entries;
-        this.reflogError = null;
+      const bounds = stepDates(log.date, new Date());
+      if (!bounds) throw new Error("Choose a valid date range.");
+      const { entries, total, lostTotal, empty } = await this.api.reflogEntries({ ...log.filters, ...bounds, limit: log.limit });
+      if (mine === view.asked) {
+        log.entries = entries;
+        log.loaded = true;
+        log.total = total;
+        log.lostTotal = lostTotal;
+        log.empty = empty;
+        log.error = null;
       }
     } catch (err) {
-      if (mine === this.#askedReflog) this.reflogError = String(err);
+      if (mine === view.asked) log.error = String(err);
     }
-    if (mine === this.#askedReflog) this.loadingReflog = false;
+    if (mine === view.asked) log.loading = false;
   }
 
   /** The newest step, read again: null when there is none, an error when the log can't be read. */
   async newest(): Promise<OpEntry | null | Error> {
-    await this.load();
+    const screen = this.screen;
+    let pending = this.load();
+    while (true) {
+      await pending;
+      if (this.screen !== screen || !this.#latest) return null;
+      if (pending === this.#latest) break;
+      pending = this.#latest;
+    }
     return this.entriesError === null ? (this.entries[0] ?? null) : new Error(unreadable(this.entriesError));
+  }
+
+  deactivate() {
+    this.open = false;
+    this.stopScan();
+    this.recovery = null;
+    this.scanCompleted = null;
+    this.clearFilePreview();
+    if (!this.lost) this.reflog = [];
+    for (const view of [this.screen, this.menu]) {
+      view.asked++;
+      Object.assign(view.reflog, reflogPage(), { limit: view.reflog.limit });
+    }
   }
 
   forget() {
     this.#asked++;
-    this.#askedReflog++;
+    this.#latest = undefined;
+    if (this.#reader) void this.api.stopReads(["reflog"]).catch(() => {});
+    this.stopScan();
+    this.recovery = null;
+    this.scanError = "";
+    this.scanStopped = false;
+    this.scanCompleted = null;
+    this.clearFilePreview();
+    this.screen.asked++;
+    this.menu.asked++;
+    this.#reading = null;
+    this.#reader = null;
+    this.screen = new LogView();
+    this.menu = new LogView();
     this.entries = [];
     this.reflog = [];
     this.entriesError = null;
-    this.reflogError = null;
     this.loading = false;
-    this.loadingReflog = false;
     this.open = false;
     this.compare = null;
     this.lost = null;
@@ -99,18 +325,24 @@ export function unreadable(error: string): string {
 }
 
 /** The icon of a step; an unknown kind gets the undo arrow. */
-export function entryIcon(entry: OpEntry): string {
-  return actionIcons[entry.kind as Icon] ?? actionIcons.undo;
+export function entryIcon(entry: OpEntry): LucideName {
+  return Object.hasOwn(actionIconNames, entry.kind) ? actionIconNames[entry.kind as Icon] : actionIconNames.undo;
 }
 
-/** "Undo “Commit to main”" undone again is a redo. */
+/** Each time Restore runs with after=false, the core wraps the previous title in Undo “…”,
+ *  including when we called the action Redo. Only an odd number of undos needs a redo. */
+function undoTarget(entry: OpEntry) {
+  let title = entry.title;
+  let redo = false;
+  while (entry.kind === "undo" && title.startsWith("Undo “") && title.endsWith("”")) {
+    title = title.slice("Undo “".length, -1);
+    redo = !redo;
+  }
+  return { title, redo };
+}
+
 export function isRedo(entry: OpEntry): boolean {
-  return undoneTitle(entry) !== null;
-}
-
-function undoneTitle(entry: OpEntry): string | null {
-  const m = /^Undo “(.*)”$/.exec(entry.title);
-  return entry.kind === "undo" && m ? m[1] : null;
+  return undoTarget(entry).redo;
 }
 
 /** "2 min ago", "just now", "yesterday 17:05", "on 12 Mar". */
@@ -120,12 +352,11 @@ function when(time: number): string {
   return /ago$/.test(text) ? text : `on ${text}`;
 }
 
-/** Back to before the newest step: Undo in the popover, ⌘Z, and Undo on a toast. */
+/** Undo and Redo must still target the newest step when the repository queue reaches them. */
 export function undoRequest(entry: OpEntry, later = 0): Request {
-  const redo = undoneTitle(entry);
-  const what = redo ?? entry.title;
-  const action = { kind: "restore", id: entry.id, after: false } as const;
-  if (redo !== null)
+  const { title: what, redo } = undoTarget(entry);
+  const action = { kind: "restore", id: entry.id, after: false, expectedLogTip: entry.id } as const;
+  if (redo)
     return {
       title: `Redo “${what}”?`,
       body: [`Takes back the undo from ${when(entry.time)}, so “${what}” is done again: branches, tags, stashes and files go back to how it left them.`],
@@ -207,7 +438,7 @@ export function clearRequest(count: number): Request {
     icon: "discard",
     button: "Clear Log",
     danger: true,
-    note: "Git deletes the snapshots in its next clean-up.",
+    note: "Git may remove the snapshots during cleanup.",
     done: "Cleared the Operation Log.",
     action: { kind: "clearOperationLog" },
   };
@@ -220,11 +451,6 @@ export function cannotRestore(entry: OpEntry, after: boolean): string | null {
   return trees.index ? null : `Can’t ${after ? "restore" : "undo"}: the index had conflict stages ${after ? "right after" : "before"} this step. Use Compare with Now → Browse Saved Files → Save As to recover a file copy; conflict stages and rerere records cannot be restored.`;
 }
 
-/** The reflog's list: lost commits only, a newer lost one standing for those it keeps, or every move. */
-export function reflogRows(entries: ReflogEntry[], all: boolean): ReflogEntry[] {
-  return all ? entries : entries.filter((e) => e.lost && !e.within);
-}
-
 /** What git wrote for the move, without the commit's subject it repeats: "commit (amend)",
  *  "reset: moving to HEAD~2". */
 export function moveText(entry: ReflogEntry): string {
@@ -232,17 +458,17 @@ export function moveText(entry: ReflogEntry): string {
   return entry.summary && entry.message.endsWith(tail) ? entry.message.slice(0, -tail.length) : entry.message;
 }
 
-/** The icon of a reflog move; an amend is a commit, anything unknown gets the undo arrow. */
-export function moveIcon(entry: ReflogEntry): string {
-  const kind = entry.kind === "amend" ? "commit" : entry.kind;
-  return actionIcons[kind as Icon] ?? actionIcons.undo;
+export function moveIcon(entry: ReflogEntry): LucideName {
+  if (entry.kind === "amend") return actionIconNames.commit;
+  if (entry.kind === "forcePush") return "arrow-up-from-line";
+  return Object.hasOwn(actionIconNames, entry.kind) ? actionIconNames[entry.kind as Icon] : "move-right";
 }
 
 /** "until 14 Nov" for a lost commit; "may go soon" once git's expiry passed but no clean-up ran. */
 export function lostUntil(entry: ReflogEntry): string {
   if (entry.expires === null) return "";
   if (entry.expires * 1000 < Date.now()) return "may go soon";
-  return keptUntil({ expires: entry.expires });
+  return keptUntil({ expires: entry.expires }).replace("until ", "est. ");
 }
 
 /** A History row for a commit History doesn't show, so the commit panel can show it. */

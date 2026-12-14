@@ -8,17 +8,19 @@
   import { prefs } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
 
-  let { path, text, matches, at, jump, scrollToFind }: {
+  let { path, text, matches, at, jump, scrollToFind, wrap = false }: {
     path: string;
     text: string;
     matches: BrowseMatches | null;
     at: number;
     jump: BrowseJump | null;
     scrollToFind: boolean;
+    wrap?: boolean;
   } = $props();
   let host = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
   const tabs = new Compartment();
+  const wrapping = new Compartment();
   const scope = useRepoScope();
 
   const searchHit = Decoration.mark({ class: "browse-find-hit" });
@@ -83,6 +85,7 @@
         EditorView.editable.of(false),
         EditorView.contentAttributes.of({ tabindex: "0", "aria-label": name, "aria-readonly": "true" }),
         tabs.of(EditorState.tabSize.of(untrack(() => prefs.get("oxbow.text.tabWidth")))),
+        wrapping.of(untrack(() => wrap) ? EditorView.lineWrapping : []),
         EditorState.lineSeparator.of("\n"),
         codeEditorSyntax(name, undefined, scope.isActive),
         findState,
@@ -102,7 +105,10 @@
 
   $effect(() => {
     const width = prefs.get("oxbow.text.tabWidth");
-    editor?.dispatch({ effects: tabs.reconfigure(EditorState.tabSize.of(width)) });
+    editor?.dispatch({ effects: [
+      tabs.reconfigure(EditorState.tabSize.of(width)),
+      wrapping.reconfigure(wrap ? EditorView.lineWrapping : []),
+    ] });
   });
 
   let lastView: EditorView | undefined;

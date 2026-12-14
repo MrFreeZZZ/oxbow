@@ -98,6 +98,18 @@ pub(crate) fn worktree_removed(app: &AppHandle, session: &Session, path: &Path) 
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn help_menu<T>(mut menus: impl Iterator<Item = T>, title: impl Fn(&T) -> Option<String>) -> Option<T> {
+    menus.find(|menu| title(menu).as_deref() == Some("Help"))
+}
+
+#[test]
+fn help_menu_ignores_system_items_after_help_and_missing_help() {
+    let title = |item: &&str| Some(item.to_string());
+    assert_eq!(help_menu(["File", "Help", "Window"].into_iter(), title), Some("Help"));
+    assert_eq!(help_menu(["File", "Window"].into_iter(), title), None);
+}
+
 /// The default macOS menu, with Check for Updates… and Settings… (⌘,) after About. About shows the
 /// version, the commit the build is of and when it was built (build.rs).
 #[cfg(target_os = "macos")]
@@ -125,6 +137,18 @@ pub(crate) fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri
             true,
             Some("CmdOrCtrl+Q"),
         )?)?;
+    }
+    let items = menu.items()?;
+    if let Some(help) = help_menu(items.iter().filter_map(|item| item.as_submenu()), |menu| {
+        menu.text().ok()
+    }) {
+        for (id, title) in [
+            ("help-keys", "Keyboard Shortcuts…"),
+            ("help-release-notes", "Release Notes"),
+            ("help-report-bug", "Report a Bug…"),
+        ] {
+            help.append(&tauri::menu::MenuItem::with_id(app, id, title, true, None::<&str>)?)?;
+        }
     }
     // Oxbow's menus, before the window loads; menu.json can't be broken, a UI test writes it.
     let _ = crate::menu::put_at_start(app, &menu);

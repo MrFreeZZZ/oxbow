@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import LucideIcon from "./LucideIcon.svelte";
   import { prefs, type PrefKey } from "./prefs.svelte";
 
   let { label, setting, note, actions, oncontextmenu, children }: {
@@ -24,9 +25,7 @@
       aria-controls={id}
       onclick={() => void prefs.set(setting, expanded)}
     >
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-        <path d={expanded ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4"} />
-      </svg>
+      <LucideIcon name={expanded ? "chevron-down" : "chevron-right"} size={13} />
       {label}
       {#if note}<span class="note">{note}</span>{/if}
     </button>
@@ -63,10 +62,6 @@
   .toggle:hover {
     background: var(--side-sel);
     color: var(--text);
-  }
-  .icon {
-    width: 12px;
-    height: 12px;
   }
   .note {
     overflow: hidden;

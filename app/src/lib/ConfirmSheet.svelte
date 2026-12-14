@@ -1,8 +1,9 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { modal } from "./modal";
   import { type Part } from "./confirm.svelte";
-  import { actionIcons as icons } from "./icons";
+  import { actionIconNames as icons } from "./icons";
   import { withKeys } from "./keys";
   import { isImeEscape } from "./shortcuts";
   import { plate, tint } from "./format";
@@ -17,7 +18,7 @@
   import { type TipId } from "./tips.svelte";
   import { bytes } from "./unusual";
   import { errorLine } from "./reads";
-  import { commandForCopy, stdinPaths, visiblePath } from "./term";
+  import { commandsForCopy, stdinPaths, visiblePath } from "./term";
   import type { Action, NotKept } from "./types";
 
   const scope = useRepoScope();
@@ -278,7 +279,7 @@
 
   async function copy() {
     const commands = failed ? confirm.recoveryCommands : confirm.commands;
-    await navigator.clipboard.writeText(commands.map(commandForCopy).join("\n")).catch(() => {});
+    await navigator.clipboard.writeText(commandsForCopy(commands)).catch(() => {});
     copied = true;
     setTimeout(() => (copied = false), 1500);
   }
@@ -371,7 +372,7 @@
           style:background={shown.tone === "err" ? "var(--danger-soft)" : shown.tone === "warn" ? "var(--orange-soft)" : tint(color, "label")}
           style:color={shown.tone === "err" ? "var(--red)" : shown.tone === "warn" ? "var(--orange)" : plate(color)}
         >
-          <svg class="icon" viewBox="0 0 16 16"><path d={icons[shown.icon]} /></svg>
+          <LucideIcon name={icons[shown.icon]} size={22} />
         </span>
         <div class="words">
           <span class="title" id={titleId}>{shown.title}</span>
@@ -391,7 +392,7 @@
           {#each recovery.secrets as found, i (i)}
             <div class="secret">
               <div class="secret-head">
-                <svg class="lock" viewBox="0 0 16 16"><path d="M4.5 7.5h7v6h-7zM6 7.5V5.5a2 2 0 0 1 4 0v2" /></svg>
+                <LucideIcon name="lock" size={13} color="var(--orange)" />
                 <span class="mono where-line">{found.path}<span class="line-no">:{found.line}</span></span>
                 <span class="kind">{found.kind}</span>
               </div>
@@ -504,7 +505,7 @@
         <div class="gaps" role="note">
           <div class="gap">
             <div class="gap-head">
-              <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5l6 11H2zM8 6.5v3.5M8 12v.01" /></svg>
+              <LucideIcon name="triangle-alert" size={14} />
               <span class="gap-title">{request.warning.title}</span>
             </div>
             <p class="gap-why">
@@ -537,9 +538,9 @@
             <div class="part {part.state}">
               <span class="part-mark">
                 {#if part.state === "done"}
-                  <svg class="icon" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>
+                  <LucideIcon name="check" size={14} />
                 {:else if part.state === "failed"}
-                  <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5l6 11H2zM8 6.5v3.5M8 12v.01" /></svg>
+                  <LucideIcon name="triangle-alert" size={14} />
                 {:else}
                   <span class="dot"></span>
                 {/if}
@@ -598,7 +599,7 @@
           {#each confirm.notKept as gap, i (i)}
             <div class="gap">
               <div class="gap-head">
-                <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5l6 11H2zM8 6.5v3.5M8 12v.01" /></svg>
+                <LucideIcon name="triangle-alert" size={14} />
                 <span class="gap-title">{gapTitle(gap)}</span>
               </div>
               <p class="gap-why">{gapWhy(gap)}</p>
@@ -632,9 +633,9 @@
       {#if note && confirm.phase === "ask"}
         <div class="back">
           {#if /\bUndo\b|\bback\b/.test(note)}
-            <svg class="icon" viewBox="0 0 16 16"><path d={icons.undo} /></svg>
+            <LucideIcon name={icons.undo} size={14} />
           {:else}
-            <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M8 7.2v3.6" /><path d="M8 5.2v.01" /></svg>
+            <LucideIcon name="info" size={14} />
           {/if}
           <span>{note}</span>
         </div>
@@ -650,7 +651,7 @@
           <span class="light"></span><span class="light"></span><span class="light"></span>
           <span class="where">{request.local || !repo ? "zsh" : `zsh · ${repo}`}</span>
           <button class="copy" onclick={copy} disabled={!(failed ? confirm.recoveryCommands : confirm.commands).length}>
-            <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 5.5h7v8h-7zM3.5 10.5v-8h7" /></svg>
+            <LucideIcon name="copy" size={11} />
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
@@ -711,7 +712,7 @@
               onclick={() => {
                 confirm.cancel();
                 back.run();
-              }}><svg class="icon" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>{back.label}</button
+              }}><LucideIcon name="chevron-left" size={14} />{back.label}</button
             >
           {/if}
           {#if recovery?.alt}
@@ -772,7 +773,7 @@
       <span class="words">{toast.text}</span>
       {#if confirm.toastUndo}<button class="undo" onclick={() => confirm.undo()}>Undo</button>{/if}
       <button class="close" title="Close" aria-label="Close" onclick={() => confirm.dismiss()}>
-        <svg viewBox="0 0 16 16" width="11" height="11"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        <LucideIcon name="x" size={11} />
       </button>
       {#if confirm.toastTime}<span class="time" style:animation-duration="{confirm.toastTime}ms"></span>{/if}
     </div>
@@ -824,11 +825,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-  }
-  .tile .icon {
-    width: 22px;
-    height: 22px;
-    stroke-width: 1.4;
   }
   .words {
     flex-grow: 1;
@@ -903,10 +899,6 @@
     font-size: var(--text-caption);
     color: var(--term-dim);
     background: var(--term-button);
-  }
-  .copy .icon {
-    width: 11px;
-    height: 11px;
   }
   .lines {
     padding: 10px 14px 12px;
@@ -1136,10 +1128,6 @@
     justify-content: center;
     color: var(--text2);
   }
-  .part-mark .icon {
-    width: 14px;
-    height: 14px;
-  }
   .part.done .part-mark {
     color: var(--accent-text);
   }
@@ -1224,11 +1212,6 @@
     gap: 6px;
     color: var(--orange);
   }
-  .gap-head .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
-  }
   .gap-title {
     font-weight: 600;
     font-size: var(--text-body);
@@ -1288,15 +1271,6 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
-  }
-  .lock {
-    width: 13px;
-    height: 13px;
-    flex-shrink: 0;
-    fill: none;
-    stroke: var(--orange);
-    stroke-width: 1.4;
-    stroke-linejoin: round;
   }
   .where-line {
     font-size: var(--text-small);
@@ -1576,11 +1550,6 @@
     outline: 2px solid var(--toast-focus);
     outline-offset: 2px;
   }
-  .toast .close svg {
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-  }
   .toast .time {
     position: absolute;
     left: var(--toast-stripe);
@@ -1615,10 +1584,7 @@
     line-height: 1.4;
     color: var(--text2);
   }
-  .back .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
+  .back > :global(svg) {
     margin-top: 1px;
   }
   .note {
@@ -1684,10 +1650,6 @@
     display: flex;
     align-items: center;
     gap: 4px;
-  }
-  .back-button .icon {
-    width: 14px;
-    height: 14px;
   }
 
   .button {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // The Conflicts screen: conflicted files on the left; for the open file, both sides on top
   // (named by branch, never "ours" and "theirs"), with the version they started from when asked,
   // and the actual working result underneath, including rerere and partial external edits.
@@ -1027,9 +1028,9 @@
             {#if choice === null || asText}
               <!-- The base and the text: nothing to take from here. -->
             {:else if chosen}
-              <span class="in" style:color={plate(color)}>✓ In result</span>
+              <span class="in" style:color={plate(color)}><LucideIcon name="check" size={13} /> In result</span>
             {:else if isMerged(decision)}
-              <span class="in" style:color={plate(color)}>✓ Merged in result</span>
+              <span class="in" style:color={plate(color)}><LucideIcon name="check" size={13} /> Merged in result</span>
             {:else if decision !== null && typeof decision === "object"}
               <span class="in muted">Typed in the result</span>
             {:else}
@@ -1039,7 +1040,7 @@
         {:else if item.kind === "empty"}
           <div class="line inblock end" style:background={tint(color, "soft")}><span class="no"></span><span class="text gone">Nothing here: {choice === null ? "these lines weren’t there" : `${label} removed these lines`}</span></div>
         {:else if item.kind === "fold"}
-          <div class="fold">⋯ {item.count} unchanged {item.count === 1 ? "line" : "lines"}</div>
+          <div class="fold"><LucideIcon name="ellipsis" size={13} /> {item.count} unchanged {item.count === 1 ? "line" : "lines"}</div>
         {:else}
           {@const sourceLine = syntax?.lines[item.no - 1] ?? item.no}
           <div class="line" class:inblock={item.k !== null} class:end={item.end} style:background={item.k !== null ? tint(color, "soft") : undefined}>
@@ -1140,7 +1141,7 @@
         {@const strays = texts.get(path)?.stray ?? 0}
         {@const what = current === path && kind && kind.short !== "Text" ? kind.short : null}
         <button class="file" class:on={current === path} onclick={() => open(path)}>
-          <span class="mark warn">!</span>
+          <span class="mark warn"><LucideIcon name="triangle-alert" size={12} /></span>
           <span class="fwords">
             <span class="ellipsis"><span class="dir">{p.dir}</span>{p.name}</span>
             <span class="sub ellipsis" class:orange={left !== 0 || strays > 0} class:green={left === 0 && !strays}>
@@ -1153,7 +1154,7 @@
       {#each resolved as path (path)}
         {@const p = splitPath(path)}
         <div class="file done">
-          <span class="mark ok">✓</span>
+          <span class="mark ok"><LucideIcon name="check" size={12} /></span>
           <span class="fwords">
             <span class="ellipsis"><span class="dir">{p.dir}</span>{p.name}</span>
             <span class="sub green">Resolved · staged</span>
@@ -1165,7 +1166,7 @@
         <div class="ghead sub-head"><span>Merged automatically</span></div>
         {#each automatic as path (path)}
           {@const p = splitPath(path)}
-          <div class="auto"><span class="check">✓</span><span class="ellipsis"><span class="dir">{p.dir}</span>{p.name}</span></div>
+          <div class="auto"><span class="check"><LucideIcon name="check" size={13} /></span><span class="ellipsis"><span class="dir">{p.dir}</span>{p.name}</span></div>
         {/each}
       {/if}
     </div>
@@ -1189,7 +1190,7 @@
       <!-- Reading the files and the draft. -->
     {:else if !current}
       <div class="empty">
-        <span class="big">✓</span>
+        <span class="big"><LucideIcon name="check" size={28} /></span>
         <span class="title">Every conflict is resolved</span>
         <span>{op.kind === "merge" || op.kind === "squash" ? "Commit the merge" : op.kind === "stashApply" ? "Finish" : "Continue"} with the button in the banner above.</span>
       </div>
@@ -1245,10 +1246,10 @@
               {#if asText && asText.text === file.worktree}<span class="small note">· Working file</span>{/if}
               <span class="stepper">
                 <button class="step" aria-label="Previous conflict" title="Previous conflict (⇧⌥F5)" disabled={!stepCount} onclick={() => stepConflict(-1)}>
-                  <svg class="icon" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+                  <LucideIcon name="chevron-left" size={13} />
                 </button>
                 <button class="step" aria-label="Next conflict" title="Next conflict (⌥F5)" disabled={!stepCount} onclick={() => stepConflict(1)}>
-                  <svg class="icon" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+                  <LucideIcon name="chevron-right" size={13} />
                 </button>
                 <span class="small note">
                   {#if at >= 0 && at < stepCount}Conflict {at + 1} of {stepCount}{:else}{stepCount} {stepCount === 1 ? "conflict" : "conflicts"}{/if}
@@ -1419,8 +1420,6 @@
     flex-shrink: 0;
     margin-top: 1px;
     border-radius: var(--radius-pill);
-    font-size: var(--text-caption);
-    font-weight: 700;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1479,6 +1478,7 @@
     color: var(--text2);
   }
   .check {
+    display: flex;
     color: var(--green);
   }
   .tip {
@@ -1618,6 +1618,10 @@
     font-size: var(--text-caption);
     font-weight: 600;
   }
+  .in :global(svg),
+  .fold :global(svg) {
+    vertical-align: -2px;
+  }
   .in {
     font-weight: 500;
     padding-right: 6px;
@@ -1739,10 +1743,6 @@
     justify-content: center;
     color: var(--icon);
   }
-  .step .icon {
-    width: 13px;
-    height: 13px;
-  }
   .step:disabled {
     opacity: 0.4;
   }
@@ -1804,7 +1804,7 @@
     color: var(--text);
   }
   .empty .big {
-    font-size: var(--text-display);
+    display: inline-flex;
     color: var(--green);
   }
   .explain {
@@ -1821,5 +1821,4 @@
     gap: 8px;
     margin-top: 8px;
   }
-
 </style>

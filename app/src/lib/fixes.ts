@@ -14,9 +14,11 @@ import { lockedCommit } from "./protect";
 
 export type FixId = "move" | "forgot" | "undo" | "revert" | "detached";
 
-/** A row of the list of fixes; `off` says why it can't be used now. */
+type RecoveryDestination = "lostCommits" | "deletedBranch" | "deletedStash" | "lostFiles" | "remoteRewrite";
+
+/** A row of the list of fixes. `off` says why it cannot be used now. */
 export interface FixChoice {
-  id: FixId;
+  id: FixId | RecoveryDestination;
   title: string;
   sub: string;
   icon: Icon;
@@ -143,7 +145,14 @@ export function fixChoices(fc: FixContext, busy: string | null): FixChoice[] {
       off: branch && !state.lost.length ? `You are on ${branch}, and no commits were left without a branch lately.` : null,
     },
   ];
-  return choices.map((c) => (busy ? { ...c, off: busy } : c));
+  return [
+    ...choices.map((c) => (busy ? { ...c, off: busy } : c)),
+    { id: "lostCommits", title: "I lost some commits", sub: "Find commits in Git Reflog and inspect the changes.", icon: "commit", off: null },
+    { id: "deletedBranch", title: "I deleted a branch", sub: "Check Undo in the Operation Log, or find the old tip in Git Reflog.", icon: "branch", off: null },
+    { id: "deletedStash", title: "I lost a stash", sub: "Look for a deleted stash in Deep Recovery.", icon: "stash", off: null },
+    { id: "lostFiles", title: "I lost uncommitted changes", sub: "Browse file versions saved in Local History.", icon: "edit", off: null },
+    { id: "remoteRewrite", title: "Someone force-pushed my branch", sub: "Check local logs of remote-tracking branches.", icon: "fetch", off: null },
+  ];
 }
 
 /** The sheet of one fix, with its first choices. */
@@ -631,7 +640,7 @@ function detachedSheet(fc: FixContext, s: Rescue): Request {
   }
   const entry = state.lost.find((e) => e.id === s.commit) ?? state.lost[0];
   const body: Part[] = ["Creates ", nameChip, " at ", { code: shortId(entry.id) }, " ", { quote: entry.summary }, ", a commit no branch has any more."];
-  body.push(entry.expires ? ` Only git’s reflog keeps it, until about ${new Date(entry.expires * 1000).toLocaleDateString("en-US", { month: "long", day: "numeric" })}.` : " Only git’s reflog keeps it.");
+  body.push(" Git may remove it during cleanup. Create a branch to keep it.");
   if (s.switchTo) body.push(ctx.uncommitted ? ` Then switches to it; your ${plural(ctx.uncommitted, "uncommitted file")} come along.` : " Then switches to it.");
   return {
     ...common,

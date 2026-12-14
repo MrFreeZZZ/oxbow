@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { shortcut, withKeys } from "./keys";
   import { combo } from "./shortcuts";
@@ -43,7 +44,7 @@
       const half = panel.getBoundingClientRect().width / 2;
       const center = Math.max(8 + half, Math.min(box.left + box.width / 2, window.innerWidth - 8 - half));
       menuCenter = center - box.left;
-      menuRoom = Math.max(0, window.innerHeight - box.top - 40 - 8);
+      menuRoom = Math.max(0, window.innerHeight - box.bottom - 6 - 8);
     }
     position();
     const observer = new ResizeObserver(position);
@@ -132,11 +133,11 @@
 
 <div class="field" bind:this={field} class:has-query={search.input.length > 0} class:search-menu-open={menu}>
   <div class="control search-control" class:search-menu-open={menu}>
-    <svg class="icon glass" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+    <LucideIcon name="search" size={13} />
     <!-- Keep the field focused: macOS WebKit does not focus a button on a mouse click. -->
     <button class="token" onmousedown={(event) => { if (event.button === 0) event.preventDefault(); }} onclick={openMenu} aria-haspopup="menu" aria-expanded={menu} aria-label="Search in {label}">
       {label}
-      <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+      <LucideIcon name="chevron-down" size={11} color="var(--text2)" />
     </button>
     <input
       bind:this={input}
@@ -161,12 +162,12 @@
         {/if}
       </span>
       <button class="arrow" onclick={() => step(-1)} disabled={!matches.length} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 9.5 8 6l3.5 3.5" /></svg>
+        <LucideIcon name="chevron-up" size={16} />
       </button>
       <button class="arrow" onclick={() => step(1)} disabled={!matches.length} aria-label="Next match" title={withKeys("Next Match", "Enter")}>
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+        <LucideIcon name="chevron-down" size={16} />
       </button>
-      <button class="clear" onclick={() => search.clear()} aria-label="Clear search">×</button>
+      <button class="clear" onclick={() => search.clear()} aria-label="Clear search"><LucideIcon name="x" size={14} /></button>
     {/if}
   </div>
 
@@ -177,7 +178,7 @@
       <div class="heading">{parsed.text ? `Search “${parsed.text}” in` : "Search in"}</div>
       {#each modes as m (m.mode)}
         <button class="mode" class:on={m.mode === parsed.mode} role="menuitemradio" aria-checked={m.mode === parsed.mode} onclick={() => pick(m.mode)}>
-          <span class="check">{m.mode === parsed.mode ? "✓" : ""}</span>
+          <span class="check">{#if m.mode === parsed.mode}<LucideIcon name="check" size={14} />{/if}</span>
           <span class="what">
             <span class="name">{m.menu}</span>
             <span class="sub">{m.sub}</span>
@@ -215,7 +216,7 @@
               input?.focus();
             }}
           >
-            <svg class="icon clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.2l2 1.3" /></svg>
+            <LucideIcon name="clock" size={16} color="var(--text2)" />
             <span class="chip">{MODES.find((m) => m.mode === r.mode)?.label}</span>
             <span class="name">{r.text}</span>
           </button>
@@ -234,17 +235,12 @@
     width: 300px;
     flex-shrink: 1;
     min-width: 200px;
-    --search-height: 34px;
   }
   /* Keep the input and its controls above the menu dismissal layer. */
   .control {
     position: relative;
     z-index: 20;
     width: 100%;
-  }
-  .glass {
-    flex-shrink: 0;
-    color: var(--text2);
   }
   .token {
     display: none;
@@ -263,11 +259,6 @@
   .field.has-query .token,
   .field.search-menu-open .token {
     display: flex;
-  }
-  .chevron {
-    width: 11px;
-    height: 11px;
-    color: var(--text2);
   }
   .place {
     font-size: var(--text-caption);
@@ -315,7 +306,7 @@
     position: absolute;
     left: 50%;
     transform: translateX(-50%);
-    top: 40px;
+    top: calc(100% + 6px);
     z-index: 20;
     width: min(380px, calc(100vw - 16px));
     overflow-y: auto;
@@ -359,6 +350,8 @@
     background: var(--side-sel);
   }
   .check {
+    display: grid;
+    place-items: center;
     width: 14px;
     font-size: var(--text-small);
     font-weight: 700;
@@ -393,10 +386,6 @@
     padding: 2px 6px;
     min-width: 52px;
     text-align: center;
-  }
-  .clock {
-    color: var(--text2);
-    flex-shrink: 0;
   }
   .chip {
     font-size: var(--text-caption);

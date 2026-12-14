@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { popoverEscape } from "./popoverEscape";
   // The title bar of a repository open Restricted: a capsule that says so, and under it what
   // git runs with off, with the way to trust it.
@@ -24,7 +25,7 @@
 
 <div class="place">
   <button class="restricted" class:open onclick={() => (open = !open)} aria-expanded={open}>
-    <svg class="icon" viewBox="0 0 16 16"><path d="M8 1.6 2.8 3.5v4c0 3.2 2.2 5.7 5.2 6.9 3-1.2 5.2-3.7 5.2-6.9v-4z" /></svg>Restricted
+    <LucideIcon name="shield-alert" size={14} />Restricted
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -63,10 +64,6 @@
     color: var(--accent);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     font-weight: 500;
-  }
-  .restricted .icon {
-    width: 14px;
-    height: 14px;
   }
   .restricted.open {
     outline: 2px solid var(--accent);

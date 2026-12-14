@@ -1,4 +1,5 @@
 import { lane } from "./format.ts";
+import { lucideArrowUp } from "./icons.ts";
 import type { Hunk } from "./types";
 
 /** Editable controls own Escape while focused. A dismissed preview consumes the key. */
@@ -150,10 +151,10 @@ function createDiffTopButton(): HTMLButtonElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("class", "icon");
-  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", "M8 13V3.5M3.5 8 8 3.5 12.5 8");
+  path.setAttribute("d", lucideArrowUp);
   svg.append(path);
 
   button.append(svg);

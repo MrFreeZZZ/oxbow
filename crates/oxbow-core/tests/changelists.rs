@@ -437,6 +437,79 @@ fn the_active_list_stays_after_its_commit_and_takes_new_files() {
 }
 
 #[test]
+fn undo_after_partial_staging_and_a_changelist_restores_each_save() {
+    let (mut fx, repo) = setup();
+    for i in 0..1024 {
+        fx.write(&format!("files/{i}"), "unchanged\n");
+    }
+    fx.commit(
+        "neighbor",
+        if cfg!(unix) { "base\n" } else { "original\n" },
+        "More files",
+    );
+    fx.write("a.txt", &both_changed());
+    fx.write("b.txt", "list\n");
+    fx.write("c.txt", "stage first\n");
+    let list = create(&repo, "Login", &["b.txt"]);
+    repo.perform(&Action::Stage {
+        paths: vec!["c.txt".into()],
+    })
+    .unwrap();
+    let hunk = &repo.working_diff("a.txt", Side::Unstaged, false).unwrap().hunks[0];
+    let partial = Action::StageHunk {
+        path: "a.txt".into(),
+        header: hunk.header.clone(),
+        check: hunk.check.clone(),
+        lines: None,
+    };
+    let stage_list = Action::StageChangelist {
+        list: Some(list),
+        paths: vec!["b.txt".into()],
+    };
+    let neighbor = fx.path().join("neighbor");
+    #[cfg(unix)]
+    let modified = neighbor.metadata().unwrap().modified().unwrap();
+    let mut steps = Vec::new();
+    for (action, text) in [(partial, "one!\n"), (stage_list, "two!\n")] {
+        let index = fx.git(&["write-tree"]);
+        fx.write("neighbor", text);
+        #[cfg(unix)]
+        std::fs::File::options()
+            .write(true)
+            .open(&neighbor)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        repo.perform(&action).unwrap();
+        let entry = repo.operation_log().unwrap().remove(0);
+        assert_eq!(entry.before.index.as_ref(), Some(&index));
+        assert_eq!(entry.after.index, Some(fx.git(&["write-tree"])));
+        assert_eq!(entry.before.worktree, entry.after.worktree);
+        assert_eq!(
+            fx.git(&["show", &format!("{}:neighbor", entry.before.worktree)]),
+            text.trim()
+        );
+        steps.push((entry.id, index, text));
+    }
+    let mut expected = lines();
+    expected[1] = "line 2 for login".into();
+    assert_eq!(fx.git(&["show", ":a.txt"]) + "\n", text(&expected));
+    assert_eq!(fx.git(&["show", ":b.txt"]), "list");
+    drop(repo);
+    fx.write("neighbor", "later\n");
+    let reopened = Repo::open(fx.path()).unwrap();
+    for (id, index, saved) in steps.into_iter().rev() {
+        reopened.perform(&Action::Restore { id, after: false }).unwrap();
+        assert_eq!(fx.git(&["write-tree"]), index);
+        assert_eq!(std::fs::read_to_string(&neighbor).unwrap(), saved);
+        assert_eq!(
+            std::fs::read_to_string(fx.path().join("a.txt")).unwrap(),
+            both_changed()
+        );
+    }
+}
+
+#[test]
 fn a_list_stages_and_discards_only_its_part() {
     let (mut fx, repo) = setup();
     fx.write("a.txt", &both_changed());

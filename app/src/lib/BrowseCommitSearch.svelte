@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { tick, type Snippet } from "svelte";
   import HistoryFileRows from "./HistoryFileRows.svelte";
   import HistoryIcon from "./HistoryIcon.svelte";
@@ -128,7 +129,7 @@
 
 <div class="controls">
   <div class="search-control">
-    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+    <LucideIcon name="search" size={13} />
     <input bind:this={input} bind:value={query} placeholder="Search in commit" aria-label="Search in commit"
       spellcheck="false" autocomplete="off" onkeydown={(event) => {
         if (event.key === "Escape" && query) {
@@ -138,7 +139,7 @@
       }} />
     <button class="case" class:on={matchCase} aria-label="Match case" aria-pressed={matchCase}
       title={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
-    {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the search">×</button>{/if}
+    {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the search"><LucideIcon name="x" size={13} /></button>{/if}
   </div>
   {@render modeControl()}
 </div>

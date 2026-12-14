@@ -25,6 +25,11 @@ pub(crate) fn open_oxbow_github() -> CommandResult<()> {
     open_in::open_url(OXBOW_GITHUB)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn open_release_notes() -> CommandResult<()> {
+    open_in::open_url(&format!("{OXBOW_GITHUB}/releases"))
+}
+
 #[tauri::command]
 pub(crate) async fn report_oxbow_bug(app: AppHandle) -> CommandResult<()> {
     let version = app.package_info().version.to_string();

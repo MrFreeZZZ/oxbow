@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import BrowseCode from "./BrowseCode.svelte";
   import BrowseCommitSearch from "./BrowseCommitSearch.svelte";
@@ -191,6 +192,14 @@
       fail();
     }
   });
+
+  export function findTitle() {
+    return readerText === null ? "Find File" : "Find in File";
+  }
+
+  export function canStepFind() {
+    return findPending || !!matches?.count;
+  }
 
   export function stepFind(by: 1 | -1) {
     if (findPending) {
@@ -471,12 +480,14 @@
   }
 
   async function saveAs(target: string) {
+    // Keep the tab's bound command and revision even if the user switches while choosing a path.
+    const { saveFileAt } = api;
     const at = rev;
     const name = splitPath(target).name;
-    const to = await save({ title: `Save ${name} as it is in ${shortId(at)}`, defaultPath: name });
-    if (!to) return;
     try {
-      await api.saveFileAt(at, target, to);
+      const to = await save({ title: `Save ${name} as it is in ${shortId(at)}`, defaultPath: name });
+      if (!to) return;
+      await saveFileAt(at, target, to);
       confirm.say(`Saved ${name} of ${shortId(at)}.`, "done");
     } catch (err) {
       confirm.say(String(err), "error");
@@ -497,7 +508,7 @@
     if (item.kind !== "folder" && item.kind !== "submodule") {
       if (!snapshot) entries.push({ kind: "item", label: "File History", icon: menuIcons.history, run: () => fileHistory(item.path) });
       entries.push(
-        { kind: "item", label: "Local History", icon: menuIcons.history, run: () => nav.openFile(item.path, NEWEST_SAVED) },
+        { kind: "item", label: "Local History", icon: menuIcons.localHistory, run: () => nav.openFile(item.path, NEWEST_SAVED) },
         { kind: "item", label: "Save As…", icon: menuIcons.patch, run: () => saveAs(item.path) },
       );
       if (!snapshot) entries.push(
@@ -621,7 +632,7 @@
         {#if file}<span class="muted">{bytes(file.size)}{lineCount !== null ? ` · ${lineCount.toLocaleString()} ${lineCount === 1 ? "line" : "lines"}` : ""}</span>{/if}
         <span class="spacer"></span>
         {#if !snapshot}<button class="button" onclick={() => fileHistory(path)} title="The commits that changed it, from {shortId(rev)} back">
-          <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3l2 1.5" /></svg>File History
+          <LucideIcon name="history" size={13} />File History
         </button>{/if}
         <button class="button" onclick={() => saveAs(path)} title="Write it somewhere as it is in {shortId(rev)}">Save As…</button>
       </div>
@@ -794,10 +805,6 @@
   }
   .spacer {
     flex-grow: 1;
-  }
-  .button .icon {
-    width: 13px;
-    height: 13px;
   }
   .picture {
     flex-grow: 1;

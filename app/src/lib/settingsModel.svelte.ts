@@ -2,15 +2,17 @@
 // --list` (whose keys are lower case), this repository's, the GitHub and GitLab accounts and the
 // trusted repositories, with the rows that show and write them.
 
+import { resolveCodeTheme } from "./themes";
 import { Latest } from "./latest";
 import { api } from "./api";
-import { prefs, type PrefKey } from "./prefs.svelte";
-import type { Option, Row, Setting, Text, Value } from "./settingsRows";
+import { defaults, prefs, type PrefKey } from "./prefs.svelte";
+import { prefKey, type Option, type Row, type Setting, type Text, type Value } from "./settingsRows";
 import type { ConfigScope, GitHubAccount, GitLabAccount, GitSettings, RepoSettings, TrustedRepo } from "./types";
 
 export const model = $state({
   /** The window's search, over every section. */
   query: "",
+  changedOnly: false,
   loading: false,
   worktreeFilesSaving: false,
   git: null as GitSettings | null,
@@ -58,7 +60,42 @@ export function copy(id: string, value: string) {
   navigator.clipboard.writeText(value).then(() => {
     model.copied = id;
     setTimeout(() => model.copied === id && (model.copied = null), 1500);
-  });
+  }).catch(() => {});
+}
+
+/** Show the default without resetting it. Use the same names as the control. */
+export function defaultLabel(row: Row): string | undefined {
+  const { setting, control } = row;
+  if (setting?.kind === "prefGroup") {
+    switch (setting.keys[0]) {
+      case "oxbow.theme.detectSystem": {
+        const light = resolveCodeTheme(defaults["oxbow.theme.light"], "light");
+        const dark = resolveCodeTheme(defaults["oxbow.theme.dark"], "dark");
+        return "System color mode, " + light.name + " and " + dark.name;
+      }
+      case "oxbow.background.source": return "None, " + defaults["oxbow.background.intensity"] + "% intensity";
+      case "oxbow.commands": return "No custom commands";
+      case "oxbow.secrets.patterns": return "No custom patterns";
+      case "oxbow.branch.prefixes": return defaults["oxbow.branch.prefixes"].map((item) => item.prefix).join(", ");
+      case "oxbow.keyboard.shortcuts": return "Built-in shortcuts";
+      case "oxbow.repositoryTabTags.styles": return "Built-in tag names and colors";
+      default: return;
+    }
+  }
+  if (setting?.kind !== "pref") return;
+  const key = prefKey(setting.key);
+  const value = defaults[key];
+  if (typeof value === "boolean") return value ? "On" : "Off";
+  if (key === "oxbow.git.path") return "Automatic";
+  if (key === "oxbow.openIn.editor") return model.git?.editors.find((editor) => editor.id === model.git?.defaultEditor)?.name ?? "No editor selected";
+  if (key === "oxbow.openIn.terminal") return model.git?.terminals[0]?.name ?? "No terminal selected";
+  if (control?.type === "menu") return resolveCodeTheme(String(value), "dark").name;
+  if (control?.type === "seg" || control?.type === "popup") {
+    const option = control.options().find((item) => item.value === value);
+    if (option) return option.label;
+  }
+  if (control?.type === "range") return String(value) + (control.suffix ?? "");
+  return value === "" ? "None" : String(value);
 }
 
 // Oxbow's own settings.

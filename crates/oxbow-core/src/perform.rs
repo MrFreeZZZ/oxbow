@@ -46,7 +46,7 @@ impl Repo {
         on_event: &mut dyn FnMut(ActionEvent),
         cancel: &Arc<AtomicBool>,
     ) -> Result<String> {
-        self.perform_logged(action, on_event, cancel, false)
+        self.perform_with_backup(action, on_event, cancel, false, None)
     }
 
     /// [`Repo::perform_with`] once it was chosen to go on without Undo: the state before is
@@ -57,15 +57,16 @@ impl Repo {
         on_event: &mut dyn FnMut(ActionEvent),
         cancel: &Arc<AtomicBool>,
     ) -> Result<String> {
-        self.perform_logged(action, on_event, cancel, true)
+        self.perform_with_backup(action, on_event, cancel, true, None)
     }
 
-    fn perform_logged(
+    pub fn perform_with_backup(
         &self,
         action: &Action,
         on_event: &mut dyn FnMut(ActionEvent),
         cancel: &Arc<AtomicBool>,
         without_undo: bool,
+        backup: Option<&crate::plan::BackupBranch>,
     ) -> Result<String> {
         // Nothing force pushes a protected branch or rewrites its pushed commits.
         self.check_protected(action)?;
@@ -81,13 +82,13 @@ impl Repo {
         | Action::TakeFile { .. }
         | Action::ResolveWorking { .. } = action
         {
-            self.plan(action)?;
+            self.execution_plan(action, None)?;
         }
         if let Action::Resolve { path, stages, .. } = action {
             self.verify_conflict(path, stages.as_deref())?;
         }
         if matches!(action, Action::Commit { empty: true, .. }) {
-            self.check_empty_commit_state(&self.plan(action)?.commands[0])?;
+            self.check_empty_commit_state(&self.execution_plan(action, None)?.commands[0])?;
         }
         if let Action::Commit { amend, .. } = action {
             self.check_commit_identity(*amend, cancel)?;
@@ -108,7 +109,7 @@ impl Repo {
                     // A changelist's commit adds what the list holds, not what is staged.
                     Action::Commit {
                         changelist: Some(_), ..
-                    } => self.changelist_secrets(&self.plan(action)?.commands),
+                    } => self.changelist_secrets(&self.execution_plan(action, None)?.commands),
                     _ => self.staged_secrets(),
                 })
             })?;
@@ -127,7 +128,7 @@ impl Repo {
             ..
         } = action
         {
-            let added = self.perform_unlogged(action, on_event, cancel);
+            let added = self.perform_unlogged(action, on_event, cancel, None);
             return self.copy_to_new_worktree(path, branch, copy, added, on_event, cancel);
         }
         // Loading a key or saving patches changes nothing in the repository. A worktree is a folder: undoing the
@@ -154,17 +155,17 @@ impl Repo {
             {
                 return self.update_submodules(paths, *latest, on_event, cancel);
             }
-            return self.perform_unlogged(action, on_event, cancel);
+            return self.perform_unlogged(action, on_event, cancel, None);
         }
         // A bisect step only checks out a commit to test, and undoing one would not take back
         // git's notes on the answers; the stash made before it stays in the list until Finish.
         if let Action::BisectStart { .. } | Action::BisectMark { .. } | Action::BisectReset = action {
-            let result = self.perform_unlogged(action, on_event, cancel);
+            let result = self.perform_unlogged(action, on_event, cancel, None);
             self.forget_bisect_stash();
             return result;
         }
         if let Action::ClearOperationLog = action {
-            let out = self.perform_unlogged(action, on_event, cancel)?;
+            let out = self.perform_unlogged(action, on_event, cancel, None)?;
             self.clear_operation_log()?;
             return Ok(out);
         }
@@ -176,7 +177,9 @@ impl Repo {
         // count of what it heard says the files are still as a step before had them.
         let required =
             matches!(action, Action::UseRemoteTag { .. }) || (!without_undo && !matches!(action, Action::Fetch { .. }));
-        let before = match crate::console::role(UNDO_SNAPSHOT, || crate::cli::stoppable(cancel, || self.snapshot())) {
+        let before = match crate::console::role(UNDO_SNAPSHOT, || {
+            crate::cli::stoppable(cancel, || self.snapshot_before(action))
+        }) {
             Ok(before) => Some(before),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(err) if required => return Err(Error::NoUndo(err.to_string())),
@@ -207,8 +210,8 @@ impl Repo {
             }
             return Ok(output);
         }
-        if let Action::Restore { id, .. } = action {
-            self.prepare_restore(id)?;
+        if let Action::Restore { id, after } = action {
+            self.prepare_restore(id, *after)?;
         }
         // Copy and Push writes down what it copies first: a copy resolved by hand after a
         // conflict has other changes, and must not be copied again.
@@ -240,7 +243,7 @@ impl Repo {
             }
         )
         .then(head);
-        let result = self.perform_unlogged(action, on_event, cancel);
+        let result = self.perform_unlogged(action, on_event, cancel, backup);
         // A list's commit made, then the index failed to follow: what the list held is in the
         // commit, while the index still has what it had before.
         let list_committed = result.is_err() && list_head.is_some_and(|before| before != head());
@@ -316,6 +319,7 @@ impl Repo {
         action: &Action,
         on_event: &mut dyn FnMut(ActionEvent),
         cancel: &Arc<AtomicBool>,
+        backup: Option<&crate::plan::BackupBranch>,
     ) -> Result<String> {
         if let Action::Commit { message, .. } | Action::Reword { message, .. } = action
             && message.trim().is_empty()
@@ -323,7 +327,7 @@ impl Repo {
             return Err(Error::Git("the commit message is empty".into()));
         }
         if matches!(action, Action::Commit { empty: true, .. }) {
-            let command = self.plan(action)?.commands.remove(0);
+            let command = self.execution_plan(action, None)?.commands.remove(0);
             return self.perform_empty_commit(command, on_event, cancel);
         }
         // Each file is a part, with its progress, and one that fails doesn't stop the others.
@@ -396,7 +400,8 @@ impl Repo {
                     _ => None,
                 };
                 let tag_target_before = self.tag_mutation_target(action);
-                let commands = self.plan(action)?.commands;
+                let commands = self.execution_plan(action, backup)?.commands;
+                let mut pull_fork = None;
                 for (at, command) in commands.iter().enumerate() {
                     if let Some((ancestor, of)) = &command.only_if_ancestor
                         && !self.is_ancestor(ancestor, of)
@@ -438,12 +443,23 @@ impl Repo {
                     }
                     self.write_todo(command)?;
                     updated_submodules |= command.args.first().is_some_and(|a| a == "submodule");
-                    let command = crate::ssh::interactive(command.clone());
+                    if let Some(next) = commands.get(at + 1)
+                        && let Some(tracking) = &next.pull_tracking
+                    {
+                        // Like git pull, look for a previous upstream tip before the branch fetch.
+                        self.check_pull_worktree(next)?;
+                        pull_fork = self.pull_fork_point(tracking);
+                    }
+                    let command = match &command.pull_tracking {
+                        Some(tracking) => self.rebase_fetched_branch(tracking, pull_fork.as_deref(), command)?,
+                        None => command.clone(),
+                    };
+                    let command = crate::ssh::interactive(command);
                     on_event(ActionEvent::Command {
                         display: command.display(),
                     });
-                    let is_pull = command.args.first().is_some_and(|arg| arg == "pull")
-                        && command.args.get(1).is_some_and(|arg| arg == "--rebase");
+                    let is_pull =
+                        command.subcommand() == Some("pull") && command.args.iter().any(|arg| arg == "--rebase");
                     let git_dir = is_pull.then(|| self.git_dir());
                     let before_pull = git_dir.as_deref().map(crate::remote::fetch_head_diagnostics);
                     // Patches and path lists both go in on stdin and share the action's Stop.

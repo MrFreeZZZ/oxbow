@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use oxbow_core::Repo;
@@ -33,6 +33,7 @@ pub(crate) const MAX_FETCH_INTERVAL: u64 = 1440;
 #[derive(Default)]
 pub struct Turns {
     running: Mutex<HashMap<TurnKey, Vec<Running>>>,
+    changed: Condvar,
     next: AtomicU64,
     paused: AtomicBool,
     // None is a reserved fetch, including while it waits for its repository turn.
@@ -330,7 +331,7 @@ impl Turns {
     ) -> Option<Turn> {
         let mut told = None;
         loop {
-            let other = {
+            let (id, other) = {
                 let mut running = self.running.lock().expect("turns lock");
                 if self.paused.load(Ordering::SeqCst) {
                     return None;
@@ -357,9 +358,10 @@ impl Turns {
                     }
                 }
                 // One stopped for this change ends in a moment: not worth saying.
-                list.iter()
-                    .find(|r| r.gives_way.is_none() || change.gives_way.is_some())
-                    .cloned()
+                let visible = list
+                    .iter()
+                    .find(|r| r.gives_way.is_none() || change.gives_way.is_some());
+                (list[0].id, visible.cloned())
             };
             if let Some(other) = other
                 && told != Some(other.id)
@@ -370,8 +372,26 @@ impl Turns {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            // The owner can finish inside on_wait. Recheck under the lock before sleeping.
+            // A timeout also observes callers that only set their own cancellation flag.
+            let running = self.running.lock().expect("turns lock");
+            let _wait = self
+                .changed
+                .wait_timeout_while(running, Duration::from_millis(250), |running| {
+                    !cancel.load(Ordering::Relaxed)
+                        && running
+                            .get(&key)
+                            .and_then(|list| list.first())
+                            .is_some_and(|owner| owner.id == id)
+                })
+                .expect("turns lock");
         }
+    }
+
+    /// Pair an external Stop with the waiter's cancellation check.
+    pub(crate) fn wake_waiters(&self) {
+        let _running = self.running.lock().expect("turns lock");
+        self.changed.notify_all();
     }
 
     /// What a window other than `window` is changing in the repository at `common` now.
@@ -392,6 +412,7 @@ impl Drop for Turn {
             list.retain(|r| r.id != self.id);
             if list.is_empty() {
                 running.remove(&self.key);
+                self.turns.changed.notify_all();
             }
         }
     }

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
+  import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
   // File History: the commits that changed one file, across renames, with either what each one
@@ -234,7 +236,6 @@
     if (mode !== "blame" || !scope.isActive()) {
       if (mode !== "blame" || untrack(() => loadedBlame?.key) !== blameKey) clearBlame();
       blameCode = undefined;
-      void api.stopReads([BLAME]).catch(() => {});
       return;
     }
     const target = blameAt;
@@ -264,7 +265,8 @@
     else {
       clearBlame();
       blameCode = undefined;
-      api.blame(target.path, target.rev, options, BLAME).then(
+      void scope.blameRead.run(
+        () => api.blame(target.path, target.rev, options, BLAME),
         (b) => {
           if (!current()) return;
           showCode(b);
@@ -273,10 +275,12 @@
         (err) => {
           if (current() && !stopped(err)) blameError = String(err);
         },
+        request,
       );
     }
     return () => {
       request.abort();
+      scope.blameRead.cancel(request);
       cancelAnimationFrame(frame);
       syntax?.dispose();
     };
@@ -312,7 +316,7 @@
   const VERSIONS = "history-versions";
   // Its reads stop when it closes, and Show Diff Anyway's when another commit is picked.
   $effect(() => () => {
-    api.stopReads([DIFF, FULL, LOG, BLAME, LINE, PICKAXE, VERSIONS]).catch(() => {});
+    api.stopReads([DIFF, FULL, LOG, LINE, PICKAXE, VERSIONS]).catch(() => {});
   });
   $effect(() => {
     selected;
@@ -807,9 +811,7 @@
       <span class="summary-line">
         <span class="summary">{c.summary}</span>
         {#if compareSelection?.id === c.id}
-          <svg class="icon compare-mark" viewBox="0 0 16 16" role="img" aria-label="Selected for Compare">
-            <title>Selected for Compare</title><path d={menuIcons.compare} />
-          </svg>
+          <LucideIcon name="git-compare-arrows" size={13} color="var(--accent-text)" label="Selected for Compare" />
         {/if}
       </span>
       <span class="byline">{c.authorName} · {relativeTime(c.time)}{#if other && lookup(c.id)?.graph.branch} · on {lookup(c.id)?.graph.branch}{/if}</span>
@@ -821,7 +823,7 @@
   </button>
   {#if renamedAt(c)}
     <div class="renamed">
-      <svg class="icon" viewBox="0 0 16 16"><path d="M5 13V6.5a2 2 0 0 1 2-2h5.5M10 2l2.5 2.5L10 7" /></svg>
+      <LucideIcon name="corner-up-right" size={12} />
       Renamed from <span class="mono">{c.oldPath}</span>
     </div>
   {/if}
@@ -849,24 +851,24 @@
       <div class="top">
         <span title={base ?? undefined}>{file.commits.length}{file.more ? "+" : ""} {file.commits.length === 1 ? "change" : "changes"} {base ? `through ${shortId(base)}` : "to this file"}</span>
         <span class="follows" title="git log --follow">
-          <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 5.5h9M9 3l2.5 2.5L9 8M13.5 10.5h-9M7 8l-2.5 2.5L7 13" /></svg>Follows renames
+          <LucideIcon name="corner-up-right" size={12} />Follows renames
         </span>
       </div>
       {#if line}
         <div class="chip">
           <span><b>Line {line.no}</b> · changed in {line.ids.length} {line.ids.length === 1 ? "commit" : "commits"}</span>
-          <button onclick={() => (line = null)} aria-label="Show all commits">×</button>
+          <button onclick={() => (line = null)} aria-label="Show all commits"><LucideIcon name="x" size={13} /></button>
         </div>
       {/if}
       {#if finding}
         <div class="chip">
           <span><b>“{finding.text}”</b> · {finding.ids.length ? `added or removed in ${finding.ids.length} ${finding.ids.length === 1 ? "commit" : "commits"}` : "no commit added or removed it"}</span>
-          <button onclick={() => (nav.find = { ...nav.find, text: "" })} aria-label="Stop finding">×</button>
+          <button onclick={() => (nav.find = { ...nav.find, text: "" })} aria-label="Stop finding"><LucideIcon name="x" size={13} /></button>
         </div>
       {/if}
       {#if file.elsewhere.length}
         <div class="elsewhere">
-          <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" stroke-dasharray="2 2" /></svg>
+          <LucideIcon name="circle-dashed" size={12} color="var(--text2)" />
           <span>{file.elsewhere.length} more {file.elsewhere.length === 1 ? "change" : "changes"} {base ? "outside this history" : "on other branches"}</span>
           <button onclick={() => (showElsewhere = !showElsewhere)}>{showElsewhere ? "Hide" : "Show"}</button>
         </div>
@@ -916,6 +918,7 @@
         </div>
         <div class="scroll" use:diffScroll={color}>
           <DiffView
+            alignReplacements={canAlignReplacements(lookup(pair.left.id), lookup(pair.right.id))}
             diffs={versionDiffs}
             {color}
             {whole}
@@ -946,7 +949,7 @@
           </span>
           <button class="button" onclick={() => blameHere(pick)} disabled={pick.status === "deleted"}>Blame Here</button>
           <button class="button more" onclick={(e) => changeMenu(e, pick)} aria-label="More for this change" title="File actions">
-            <svg class="icon" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" /></svg>
+            <LucideIcon name="ellipsis" size={13} />
           </button>
         </div>
         {#if pick.status === "added"}<p class="note">This commit created the file.</p>{/if}
@@ -954,6 +957,7 @@
         {#if outsideHistory(pick)}<p class="note">{base ? `This change is outside the history through ${shortId(base)}.` : `This change is on another branch, not on ${headName}.`}</p>{/if}
         <div class="scroll" use:diffScroll={color}>
           <DiffView
+            alignReplacements={canAlignReplacements(lookup(pick.id))}
             {diffs}
             {color}
             {whole}
@@ -983,7 +987,7 @@
             <button class="button" onclick={() => blameHere(pick)} disabled={pick.status === "deleted"}>Blame Here</button>
           {:else if pick.parents[0] && pick.status !== "added"}
             <button class="button" onclick={() => blameBefore(pick)}>
-              <svg class="icon" viewBox="0 0 16 16"><path d="M3 6.5h7a3.5 3.5 0 0 1 0 7H6M5.5 4 3 6.5 5.5 9" /></svg>Blame Before
+              <LucideIcon name="undo-2" size={13} />Blame Before
             </button>
           {/if}
         </div>
@@ -1025,7 +1029,7 @@
           aria-label="Ignore whitespace"
           title={blameSpaces ? "A line whose only change was whitespace keeps the commit before it (git blame -w). Click to blame whitespace changes too" : "Ignore whitespace: a line whose only change was whitespace keeps the commit before it (git blame -w)"}
         >
-          <svg class="icon" viewBox="0 0 16 16"><path d="M3.5 5.5v5h9v-5" /><path d="M2 13.5h12" /></svg>
+          <LucideIcon name="space" size={15} />
         </button>
         {#if blame}<button class="mono cmd" onclick={() => copy(blame!.command)} title="Copy the command">$ git {blame.command.replace(/^git /, "")}</button>{/if}
         <span class="legend">Older <span class="heat">{#each [0.25, 0.45, 0.65, 0.85, 1] as o (o)}<i style:opacity={o}></i>{/each}</span> Newer</span>
@@ -1091,10 +1095,6 @@
     gap: 4px;
     font-weight: 400;
   }
-  .follows .icon {
-    width: 12px;
-    height: 12px;
-  }
   .chip,
   .elsewhere {
     display: flex;
@@ -1119,14 +1119,9 @@
     width: 22px;
     height: 22px;
     border-radius: var(--radius-pill);
-    font-size: var(--text-heading);
+    display: grid;
     color: var(--text2);
-    text-align: center;
-  }
-  .elsewhere .icon {
-    width: 12px;
-    height: 12px;
-    color: var(--text2);
+    place-items: center;
   }
   .elsewhere button {
     height: 24px;
@@ -1251,12 +1246,6 @@
     align-items: center;
     gap: 5px;
   }
-  .compare-mark {
-    width: 13px;
-    height: 13px;
-    flex-shrink: 0;
-    color: var(--accent-text);
-  }
   .summary,
   .title {
     white-space: nowrap;
@@ -1298,10 +1287,6 @@
     padding: 6px 12px 6px 34px;
     font-size: var(--text-caption);
     color: var(--text2);
-  }
-  .renamed .icon {
-    width: 12px;
-    height: 12px;
   }
   .mono {
     font-family: var(--mono);
@@ -1390,10 +1375,6 @@
     color: var(--text);
   }
 
-  .button .icon {
-    width: 13px;
-    height: 13px;
-  }
   .note {
     margin: 8px 16px 0;
     font-size: var(--text-small);
@@ -1456,10 +1437,6 @@
   .tool.on {
     background: var(--side-sel);
     color: var(--text);
-  }
-  .tool .icon {
-    width: 15px;
-    height: 15px;
   }
   .skip {
     height: 24px;

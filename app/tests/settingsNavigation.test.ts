@@ -4,8 +4,10 @@ import { settingsRoute, settingsSection } from "../src/lib/settingsNavigation.ts
 
 test("first Settings load and an existing window resolve the same destination", () => {
   const destinations = {
+    "undo-history": { section: "safety", group: "undo-history" },
     updates: { section: "general" },
     commands: { section: "commands" },
+    keys: { section: "keys" },
     general: { section: "general" },
     "repository-tab-tags": { section: "theme", group: "repository-tab-tags" },
   };

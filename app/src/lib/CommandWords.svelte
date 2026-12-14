@@ -2,6 +2,7 @@
   // The words of one command in a terminal block, colored. A subcommand or flag the dictionary
   // knows, a branch name and a SHA open a popover on click: what it means, or which commit it is.
 
+  import type { Snippet } from "svelte";
   import { useRepoScope } from "./repoScope";
   import { manual, meaning } from "./gitWords";
   import { type Look } from "./lens.svelte";
@@ -10,12 +11,13 @@
   const scope = useRepoScope();
   const { lens } = scope;
 
-  let { text }: { text: string } = $props();
+  let { text, decorate }: { text: string; decorate?: Snippet<[string, number]> } = $props();
 
   const parts = $derived.by(() => {
     const list = tokens(text);
     const all = list.map((t) => t.word);
     const git = all[0]?.text === "git";
+    let end = 0;
     return list.map((token) => {
       const { word } = token;
       let look: Look | null = null;
@@ -25,7 +27,10 @@
       } else if (git && word.kind === "arg") {
         look = lens.find(word.text);
       }
-      return { ...token, look };
+      const gap = end;
+      const offset = decorate ? text.indexOf(token.text, gap) : gap;
+      end = offset + token.text.length;
+      return { ...token, look, offset, gap };
     });
   });
 
@@ -35,14 +40,24 @@
   }
 </script>
 
-{#each parts as part, k (k)}{#if part.look}{@const look = part.look}<button
+{#snippet word(value: string, offset: number)}
+  {#if decorate}{@render decorate(value, offset)}{:else}{value}{/if}
+{/snippet}
+
+{#each parts as part, k (k)}{#if decorate && part.offset > part.gap}
+  {@render decorate(text.slice(part.gap, part.offset), part.gap)}
+{/if}{#if part.look}{@const look = part.look}<button
       class="word"
       class:ref={look.kind !== "word"}
       style:color={part.color}
       class:bold={part.bold}
       aria-haspopup="dialog"
-      onclick={(e) => open(e, look)}>{part.text}</button
-    >{:else}<span style:color={part.color} class:bold={part.bold}>{part.text}</span>{/if}{" "}{/each}
+      onclick={(e) => open(e, look)}>{@render word(part.text, part.offset)}</button
+    >{:else}<span style:color={part.color} class:bold={part.bold}>{@render word(part.text, part.offset)}</span>{/if}{#if !decorate}{" "}{/if}{/each}{#if decorate && parts.length}
+  {@const last = parts[parts.length - 1]}
+  {@const end = last.offset + last.text.length}
+  {#if end < text.length}{@render decorate(text.slice(end), end)}{/if}
+{/if}
 
 <style>
   .word {

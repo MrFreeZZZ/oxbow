@@ -10,8 +10,8 @@ import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, notificationPreviewText, t
 import { activeCodeThemeSetting, effectiveCodeTheme, prefs, selectCodeTheme, stepCodeTheme } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
 import { model, prefRow } from "./settingsModel.svelte";
-import { REPOSITORY_TAB_TAGS_GROUP } from "./settingsNavigation";
-import { GEAR, opts, type Group, type Option, type Section } from "./settingsRows";
+import { REPOSITORY_TAB_TAGS_GROUP, UNDO_HISTORY_GROUP } from "./settingsNavigation";
+import { opts, type Group, type Option, type Section } from "./settingsRows";
 import { codeThemeEntries, compareThemeNames } from "./themes";
 import { tips, TIP_COUNT } from "./tips.svelte";
 import type { OpenApp } from "./types";
@@ -26,7 +26,7 @@ function warmCodeTheme(theme: string) {
   themeWarmup = setTimeout(() => { void api.warmCodeTheme(theme).catch(() => {}); }, 100);
 }
 
-function previewNotification() {
+export function previewNotification() {
   confirm.say(
     notificationPreviewText(
       prefs.get("oxbow.notifications.position"),
@@ -66,9 +66,8 @@ const apps = (list: OpenApp[] | undefined): Option[] => (list?.length ? list.map
 
 export const generalSection: Section = {
   id: "general",
+  head: "Application",
   label: "General",
-  color: "var(--section-grey)",
-  icon: GEAR,
   groups: () => [
     {
       title: "Startup",
@@ -144,6 +143,7 @@ export const confirmationGroup = (): Group => ({
 
 export const recoveryGroups = (): Group[] => [
   {
+    id: UNDO_HISTORY_GROUP,
     title: "Undo history",
     rows: [
       prefRow("oxbow.undo.keepDays", "Keep undo history for", "seg", {
@@ -171,6 +171,7 @@ export const recoveryGroups = (): Group[] => [
   },
 ];
 
+const branchSwatches = BRANCH_PALETTES[0].light.lines.map((_, i) => ({ color: "var(--lane-" + i + ")" }));
 const branchPaletteOptions = BRANCH_PALETTES
   .map((palette) => ({ value: palette.id, label: palette.name }))
   .sort((a, b) => compareThemeNames(a.label, b.label));
@@ -178,10 +179,53 @@ const branchPaletteOptions = BRANCH_PALETTES
 export const themeSection: Section = {
   id: "theme",
   label: "Appearance",
-  color: "var(--section-pink)",
-  icon: "M8 1.8a6.2 6.2 0 1 0 0 12.4c1 0 1.4-.6 1.4-1.3 0-.9-.8-1.2-.8-2s.7-1.3 1.6-1.3h1.4a2.6 2.6 0 0 0 2.6-2.6C14.2 4.2 11.4 1.8 8 1.8M4.9 7.3v.1M6.9 4.7v.1M9.9 4.7v.1",
   groups: () => {
     return [
+      {
+        title: "Theme",
+        preview: "theme",
+        setting: {
+          kind: "prefGroup", keys: ["oxbow.theme.detectSystem", "oxbow.theme.manual", "oxbow.theme.light", "oxbow.theme.dark"],
+          retiredKeys: ["oxbow.theme.variant", "oxbow.theme.textContrast"],
+        },
+        rows: [
+          prefRow("oxbow.theme.detectSystem", "Detect system color mode", "switch", {
+            setting: { kind: "pref", key: "oxbow.theme.detectSystem", resetWithGroup: true },
+            off: () => prefs.pending("oxbow.theme.detectSystem"),
+          }),
+          {
+            id: "theme",
+            label: "Theme",
+            sub: () => {
+              const key = activeCodeThemeSetting();
+              return key === "oxbow.theme.manual" ? "" : key === "oxbow.theme.light" ? "For light mode" : "For dark mode";
+            },
+            setting: { kind: "pref", key: activeCodeThemeSetting, resetWithGroup: true },
+            off: () => prefs.pending("oxbow.theme.detectSystem"),
+            control: {
+              type: "menu",
+              value: () => effectiveCodeTheme().name,
+              entries: () => codeThemeEntries(effectiveCodeTheme(), (theme) => {
+                clearTimeout(themeWarmup);
+                selectCodeTheme(theme);
+              }, warmCodeTheme),
+              step: stepCodeTheme,
+            },
+          },
+        ],
+      },
+      {
+        title: "Branches & graph",
+        foot: "Branch names pick their color. Set the production branch per repository in This Repository.",
+        rows: [
+          prefRow("oxbow.branchPalette", "Branch palette", "popup", {
+            stepPopupWithArrows: true,
+            swatches: branchSwatches,
+            sub: () => branchPaletteById(prefs.get("oxbow.branchPalette")).note,
+            options: () => branchPaletteOptions,
+          }),
+        ],
+      },
       {
         title: "Interface",
         rows: [
@@ -196,6 +240,7 @@ export const themeSection: Section = {
       },
       {
         title: "Notifications",
+        preview: "notifications",
         rows: [
           prefRow("oxbow.notifications.position", "Position", "popup", {
             sub: "Where floating notifications appear",
@@ -222,45 +267,6 @@ export const themeSection: Section = {
                 previewNotification();
               },
             },
-          }),
-        ],
-      },
-      {
-        title: "Code theme",
-        setting: {
-          kind: "prefGroup", keys: ["oxbow.theme.detectSystem", "oxbow.theme.manual", "oxbow.theme.light", "oxbow.theme.dark"],
-          retiredKeys: ["oxbow.theme.variant", "oxbow.theme.textContrast"],
-        },
-        rows: [
-          prefRow("oxbow.theme.detectSystem", "Detect system color mode", "switch", {
-            setting: { kind: "pref", key: "oxbow.theme.detectSystem", resetWithGroup: true },
-            off: () => prefs.pending("oxbow.theme.detectSystem"),
-          }),
-          {
-            id: "theme",
-            label: "Theme",
-            setting: { kind: "pref", key: activeCodeThemeSetting, resetWithGroup: true },
-            off: () => prefs.pending("oxbow.theme.detectSystem"),
-            control: {
-              type: "menu",
-              value: () => effectiveCodeTheme().name,
-              entries: () => codeThemeEntries(effectiveCodeTheme(), (theme) => {
-                clearTimeout(themeWarmup);
-                selectCodeTheme(theme);
-              }, warmCodeTheme),
-              step: stepCodeTheme,
-            },
-          },
-        ],
-      },
-      {
-        title: "Branches & graph",
-        foot: "Branch names pick their color. Set the production branch per repository in This Repository.",
-        rows: [
-          prefRow("oxbow.branchPalette", "Branch palette", "popup", {
-            stepPopupWithArrows: true,
-            sub: () => branchPaletteById(prefs.get("oxbow.branchPalette")).note,
-            options: () => branchPaletteOptions,
           }),
         ],
       },
@@ -327,8 +333,6 @@ export const themeSection: Section = {
 export const diffSection: Section = {
   id: "diff",
   label: "Diff & Text",
-  color: "var(--section-green)",
-  icon: "M4.5 2.5v5M2 5h5M9 11.5h5M2.5 13.5 13.5 2.5",
   groups: () => [
     {
       title: "Diff display",
@@ -429,9 +433,8 @@ export const diffSection: Section = {
 
 export const integrationsSection: Section = {
   id: "integrations",
+  head: "Tools",
   label: "External Tools",
-  color: "var(--section-purple)",
-  icon: "M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M9 11.5l-1 1a2.5 2.5 0 0 1-3.5-3.5l1-1",
   groups: () => [
     {
       title: "Open in",

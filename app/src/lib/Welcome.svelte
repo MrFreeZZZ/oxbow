@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { onMount, onDestroy, untrack, type Snippet } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -8,7 +9,6 @@
   import { shortcut } from "./keys";
   import { tilde } from "./term";
   import { OverviewReader, overviewFacts, selectedOverview, trackingNote, overviewStatus } from "./overview";
-  import { actionIcons } from "./icons";
   import { menuIcons } from "./Menu.svelte";
   import { plate, tint, relativeTime } from "./format";
   import SettingsRow from "./SettingsRow.svelte";
@@ -175,10 +175,10 @@
   }
 
   const actions = [
-    { label: "Clone Repository…", keys: shortcut("clone"), icon: "M8 2.5v8M5 7.5l3 3 3-3M3 13.5h10", run: () => start.clone() },
-    { label: "Open Local Repository…", keys: shortcut("open"), icon: "M1.5 4.5a1 1 0 0 1 1-1H6l1.5 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z", run: () => onOpen() },
-    { label: "New Repository…", keys: shortcut("newRepo"), icon: "M8 3v10M3 8h10", run: () => start.newRepo() },
-  ];
+    { label: "Clone Repository…", keys: shortcut("clone"), icon: "download", run: () => start.clone() },
+    { label: "Open Local Repository…", keys: shortcut("open"), icon: "folder-open", run: () => onOpen() },
+    { label: "New Repository…", keys: shortcut("newRepo"), icon: "folder-plus", run: () => start.newRepo() },
+  ] as const;
 </script>
 <svelte:window onpaste={onPaste} />
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -193,7 +193,7 @@
     <div class="actions">
       {#each actions as action (action.label)}
         <button class="action" onclick={action.run} disabled={loading}>
-          <span class="action-icon"><svg class="icon" viewBox="0 0 16 16"><path d={action.icon} /></svg></span>
+          <span class="action-icon"><LucideIcon name={action.icon} size={16} /></span>
           <span class="action-label">{action.label}</span>
           <span class="keys">{action.keys}</span>
         </button>
@@ -209,7 +209,7 @@
         {#each env as row, i (i)}
           <div class="env-row" class:warn={!row.ok}>
             <span class="dot">
-              <svg viewBox="0 0 16 16"><path d={row.ok ? "M3.5 8.5 6.5 11.5 12.5 4.5" : "M8 4v5M8 11.5v.1"} /></svg>
+              <LucideIcon name={row.ok ? "check" : "info"} size={10} />
             </span>
             <span class="env-text" title={row.text}>{row.text}</span>
             {#if row.action}<button class="env-action" onclick={row.action.run}>{row.action.label}</button>{/if}
@@ -240,12 +240,12 @@
       <div class="head">
         <span class="title">Recent Repositories</span>
         <label class="filter search-control">
-          <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+          <LucideIcon name="search" size={13} />
           <input bind:value={filter} placeholder="Filter" aria-label="Filter repositories" spellcheck="false" autocomplete="off" />
-      {#if filter}<button type="button" class="clear" onclick={() => { filter = ""; }} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+          {#if filter}<button type="button" class="clear" onclick={() => { filter = ""; }} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
         </label>
         <button class="button icon-only small" onclick={refresh} disabled={busy || loading} aria-label="Refresh repositories" title={busy ? "Refreshing…" : "Refresh local snapshots"}>
-          <svg class="icon" viewBox="0 0 16 16"><path d={actionIcons.fetch} /></svg>
+          <LucideIcon name="refresh-cw" size={13} />
         </button>
       </div>
       <!-- svelte-ignore a11y_interactive_supports_focus -->
@@ -259,12 +259,12 @@
             tabindex={selected?.repository.path === r.path ? 0 : -1} onclick={() => (selectedPath = r.path)}
             ondblclick={() => activate(row)} oncontextmenu={(event) => rowMenu(event, row)}>
             <span class="folder" style:background={r.missing || !s ? "var(--field)" : tint(s.color, "label")} style:color={r.missing || !s ? "var(--text2)" : plate(s.color)}>
-              <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.folder} /></svg>
+              <LucideIcon name="folder" size={16} />
             </span>
             <span class="words"><span class="name">{r.name}</span><span class="where" title={r.path}>{tilde(r.path, home)} · {relativeTime(r.opened)}</span></span>
             <span class="side">
               {#if s}<span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} title={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>{/if}
-              <span class="status" class:warn={state.warn} title={state.text}>{#if state.warn}<svg viewBox="0 0 16 16"><path d={actionIcons.warn} /></svg>{/if}{state.text}
+              <span class="status" class:warn={state.warn} title={state.text}>{#if state.warn}<LucideIcon name="triangle-alert" size={11} />{/if}{state.text}
                 {#if r.missing}
                   <!-- svelte-ignore a11y_click_events_have_key_events -->
                   <span class="locate" role="button" tabindex="-1" onclick={(event) => { event.stopPropagation(); selectedPath = r.path; onLocate(r.path); }}>Locate…</span>
@@ -277,7 +277,7 @@
         {:else if rows && !shown.length}
           {#if rows.length}<p class="none">No repository matches your filter.</p>{:else}
       <div class="empty">
-        <span class="empty-icon"><svg viewBox="0 0 16 16"><path d="M1.5 4.5a1 1 0 0 1 1-1H6l1.5 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" /></svg></span>
+        <span class="empty-icon"><LucideIcon name="folder" size={28} /></span>
         <div class="empty-title">No repositories yet</div>
         <div class="empty-sub">Clone one, open a folder that already has Git, or drop it onto this window.</div>
       </div>
@@ -286,7 +286,7 @@
       </div>
       </div>
       {#if needsIdentity}{@render identity()}{/if}
-      <div class="foot"><svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 13.5h10" /></svg>Double-click to open · drop a folder or a Git URL anywhere in this window</div>
+      <div class="foot"><LucideIcon name="download" size={16} />Double-click to open · drop a folder or a Git URL anywhere in this window</div>
       </div>
     {/if}
   </section>
@@ -305,7 +305,7 @@
               {/if}
             </div>
             {#if s.operation}<p class="warn">{s.operation}</p>{/if}
-            {#if s.conflicts}<p class="warn conflicts"><svg class="icon" viewBox="0 0 16 16"><path d={actionIcons.warn} /></svg>{s.conflicts} conflict{s.conflicts === 1 ? "" : "s"} to resolve</p>{/if}
+            {#if s.conflicts}<p class="warn conflicts"><LucideIcon name="triangle-alert" size={14} />{s.conflicts} conflict{s.conflicts === 1 ? "" : "s"} to resolve</p>{/if}
             <div class="facts" title={s.upstream ?? "No upstream"}>
               {#each overviewFacts(s) as row (row.id)}
                 <SettingsRow {row} menuOn={false} onMenu={() => {}} editing={null} />
@@ -484,15 +484,6 @@
   .warn .dot {
     background: var(--orange-soft);
     color: var(--orange);
-  }
-  .dot svg {
-    width: 10px;
-    height: 10px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .env-text {
     flex-grow: 1;
@@ -693,15 +684,6 @@
   .status.warn {
     color: var(--orange);
   }
-  .status svg {
-    width: 11px;
-    height: 11px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
   .locate {
     font-weight: 600;
     color: var(--accent-text);
@@ -742,15 +724,6 @@
     justify-content: center;
     background: var(--field);
     color: var(--text2);
-  }
-  .empty-icon svg {
-    width: 28px;
-    height: 28px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .empty-title {
     font-size: var(--text-heading);
@@ -849,7 +822,7 @@
   .head .title { white-space: nowrap; }
   .side { min-width: 0; }
   .status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: block; }
-  .status svg { vertical-align: -1px; margin-right: 4px; }
+  .status :global(svg) { vertical-align: -1px; margin-right: 4px; }
   .foot { text-align: center; padding: 0 8px; font-size: var(--text-caption); }
   aside { width: clamp(300px, 28vw, 380px); flex-shrink: 0; border-left: 0.5px solid var(--sep); background: var(--surface-main); overflow: auto; }
   .inspector { padding: 32px 28px; }
@@ -859,7 +832,6 @@
   .inspector .branch { max-width: 100%; }
   .inspector > .warn { color: var(--orange); margin: 12px 0 0; font-size: var(--text-small); }
   .conflicts { display: flex; align-items: center; gap: 8px; }
-  .conflicts .icon { width: 14px; height: 14px; flex-shrink: 0; }
   .facts { margin-top: 24px; border-radius: var(--radius-l); background: var(--panel); border: 0.5px solid var(--panel-border); }
   .snapshot { margin-top: 16px; color: var(--text2); font-size: var(--text-caption); line-height: 1.5; }
   .snapshot summary { cursor: pointer; }

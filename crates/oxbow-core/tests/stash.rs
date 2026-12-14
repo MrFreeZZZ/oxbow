@@ -147,6 +147,7 @@ fn a_dropped_stash_can_be_put_back() {
     .unwrap();
     assert!(repo.stashes().unwrap().is_empty());
     repo.perform(&Action::StashStore {
+        recovery: false,
         id: stash.id.clone(),
         message: stash.message.clone(),
     })

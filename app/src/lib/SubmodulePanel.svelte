@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // A submodule picked in the sidebar, in place of the commit's details: the commit this
   // repository records against the one its folder has, the commits between them, and the way to
   // bring the folder in line.
@@ -170,7 +171,7 @@
       </p>
     </div>
     <button class="close" onclick={onClose} aria-label="Close" title="Close (Esc)">
-      <svg class="icon" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+      <LucideIcon name="x" size={12} />
     </button>
   </div>
 
@@ -182,23 +183,23 @@
   {#if why}
     <p class="note" class:warn={why.warn}>
       {#if why.warn}
-        <svg class="icon small" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>
+        <LucideIcon name="triangle-alert" size={14} />
       {:else}
-        <svg class="icon small" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
+        <LucideIcon name="info" size={14} />
       {/if}
       {why.text}
     </p>
   {/if}
   {#if unknown !== null && sub.cloned}
     <p class="note warn" title={unknown}>
-      <svg class="icon small" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>
+      <LucideIcon name="triangle-alert" size={14} />
       Couldn’t compare the two commits in the folder’s clone: {errorLine(unknown)}
       <button class="link" disabled={comparing} onclick={() => asked++}>{comparing ? "Reading…" : "Retry"}</button>
     </p>
   {/if}
   {#if staged}
     <p class="note">
-      <svg class="icon small" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
+      <LucideIcon name="info" size={14} />
       Staged: the next commit records {shortId(sub.recorded ?? "")}; {sub.committed ? `the last one recorded ${shortId(sub.committed)}` : "it is new"}.
     </p>
   {/if}
@@ -214,19 +215,19 @@
       <button class="button small" onclick={reveal}>Show in Finder</button>
     {/if}
     <button class="button small more" onclick={more} aria-label="More actions for {sub.title}" title="More actions">
-      <svg class="icon" viewBox="0 0 16 16"><path d="M3.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M7.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0M11.2 8a.8.8 0 1 0 1.6 0a.8.8 0 1 0-1.6 0" /></svg>
+      <LucideIcon name="ellipsis" size={14} />
     </button>
   </div>
   <!-- What each one does, unless the notes around say it already. -->
   {#if update && latest && !caution && move?.moved !== "forward"}
     <p class="note">
-      <svg class="icon small" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
+      <LucideIcon name="info" size={14} />
       {update.label} goes back to the commit {repoName} records. Pull Latest takes the newest commit of {followsWord(sub)} instead, for you to record.
     </p>
   {/if}
   {#if caution}
     <p class="note warn">
-      <svg class="icon small" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>
+      <LucideIcon name="triangle-alert" size={14} />
       {caution.text}
     </p>
   {/if}
@@ -251,26 +252,26 @@
   {#if sub.cloned && !pending}
     {#if sub.statusError !== null}
       <p class="note warn" title={sub.statusError}>
-        <svg class="icon small" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>
+        <LucideIcon name="triangle-alert" size={14} />
         {#if sub.changed === null}Couldn’t check for changes inside:{:else}The last check found {sub.changed ? plural(sub.changed, "changed file") : "no changes"} inside; checking again failed:{/if}
         {errorLine(sub.statusError)}
         <button class="link" onclick={onRetry}>Retry</button>
       </p>
     {:else if sub.changed}
       <p class="note">
-        <svg class="icon small" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
+        <LucideIcon name="info" size={14} />
         {plural(sub.changed, "file")} changed inside. They are committed in {sub.title}, not here:
         <button class="link" onclick={openWindow}>open it in a new window</button>.
       </p>
     {:else if move && move.path === sub.path}
       <p class="note">
-        <svg class="icon small" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>
+        <LucideIcon name="check" size={14} />
         No uncommitted changes inside{#if sub.current && !move.unpushed && currentCommit}&nbsp;· {shortId(sub.current)} is on its remote{/if}
       </p>
     {/if}
     {#if move?.unpushed && sub.current}
       <p class="note warn">
-        <svg class="icon small" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>
+        <LucideIcon name="triangle-alert" size={14} />
         {shortId(sub.current)} isn’t on {sub.title}’s remote yet. Push it there before pushing a commit that records it.
       </p>
     {/if}
@@ -339,10 +340,6 @@
   .close:hover {
     background: var(--field);
   }
-  .close .icon {
-    width: 12px;
-    height: 12px;
-  }
   .tiles {
     display: flex;
     gap: 10px;
@@ -396,11 +393,7 @@
   .note.warn {
     color: var(--orange);
   }
-  /* Only the icons: a small button shares the class name. */
-  .icon.small {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
+  .note > :global(svg) {
     margin-top: 1px;
   }
   .link {
@@ -420,11 +413,6 @@
     width: 30px;
     min-width: 0;
     padding: 0;
-  }
-  .more .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
   }
 
   .list-label {

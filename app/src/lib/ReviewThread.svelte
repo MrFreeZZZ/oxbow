@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // A thread of review comments on GitHub or GitLab with the replies of the review written here, and a
   // reply: into the review, or sent at once. Resolve folds it away on GitHub or GitLab. A suggested
   // change in a comment shows as one, with Apply Suggestion while its lines are the newest.
@@ -68,7 +69,7 @@
           <button class="reply" onclick={() => (session.editing = { kind: "reply", thread: thread.id, body: "" })}>Reply…</button>
           {#if resolve && thread.node}
             <button class="button small text" onclick={() => session.resolve(thread)} title={thread.resolved ? "Open the thread again" : `Fold the thread away on ${session.words.name}`}>
-              <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M5.8 8.2 7.3 9.7 10.4 6.4" /></svg>
+              <LucideIcon name="circle-check" size={13} />
               {thread.resolved ? "Unresolve" : "Resolve"}
             </button>
           {/if}
@@ -132,9 +133,5 @@
     color: var(--text2);
     text-align: left;
     font-size: var(--text-body);
-  }
-  .icon {
-    width: 13px;
-    height: 13px;
   }
 </style>

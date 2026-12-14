@@ -1,4 +1,9 @@
 <script lang="ts">
+  import OperationList from "./OperationList.svelte";
+  import LucideIcon from "./LucideIcon.svelte";
+  import { save } from "@tauri-apps/plugin-dialog";
+  import { bytes } from "./unusual";
+  import { untrack } from "svelte";
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
   // The toolbar's Undo button and its popover: every step Oxbow ran here, newest first. The top
@@ -7,7 +12,9 @@
   // no branch has any more.
 
   import type { Request } from "./confirm.svelte";
-  import { cannotRestore, clearRequest, entryIcon, isRedo, keptUntil, lostUntil, moveIcon, moveText, reflogRows, restoreRequest, undoRequest } from "./oplog.svelte";
+  import { cannotRestore, entryIcon, isRedo, keptUntil, lostUntil, moveIcon, moveText } from "./oplog.svelte";
+  import { reflogKey } from "./operationLogFilters";
+  import { stepTarget } from "./operationLogView";
   import { relativeTime } from "./format";
   import { errorLine } from "./reads";
   import { prefs } from "./prefs.svelte";
@@ -18,6 +25,7 @@
 
   const scope = useRepoScope();
   const { oplog } = scope;
+  let stepList = $state<HTMLDivElement>();
 
   let {
     repo,
@@ -25,8 +33,9 @@
     onCompare,
     onShow,
     onBranch,
+    onRestore,
     onSeries,
-    screen = false,
+    version = 0,
   }: {
     repo: string;
     run: (request: Request) => void;
@@ -37,13 +46,17 @@
     onShow: (entry: ReflogEntry) => void;
     /** Keep a commit from the reflog on a new branch. */
     onBranch: (entry: ReflogEntry) => void;
+    onRestore: (entry: ReflogEntry) => void;
     /** The commits a rebase, an amend or Edit Stack rewrote, before beside after. */
     onSeries: (entry: OpEntry) => void;
-    /** Shown as a screen of its own, opened from the sidebar, instead of the toolbar's popover. */
-    screen?: boolean;
+    version?: number;
   } = $props();
 
+  const view = $derived(oplog.menu);
+  const reflog = $derived(view.reflog);
+  const filters = $derived(reflog.filters);
   const latest = $derived(oplog.entries[0] ?? null);
+  const busy = $derived(oplog.loading || !!scope.confirm.request);
   /** Nothing is undone or restored from a list that couldn't be read again: it may be out of date. */
   const unread = $derived(oplog.entriesError ? "The Operation Log can’t be read now" : null);
   /** Steps that throw work away get the warning tint, as the design has for a reset. */
@@ -54,19 +67,65 @@
   }
 
   $effect(() => {
-    if (oplog.open || screen) oplog.load();
-    if (screen && oplog.tab === "reflog") oplog.loadReflog();
+    if (oplog.open) untrack(() => oplog.loadOnOpen());
   });
 
-  const moves = $derived(reflogRows(oplog.reflog, oplog.allMoves));
+  $effect(() => {
+    version;
+    return oplog.watchReflog(view);
+  });
 
-  function setTab(tab: "steps" | "reflog") {
-    oplog.tab = tab;
-    if (tab === "reflog") oplog.loadReflog();
+  function setTab(tab: "steps" | "reflog" | "deep") {
+    if (view.tab === "deep" && tab !== "deep") oplog.stopScan(view);
+    view.tab = tab;
+  }
+
+  function applyFilter(source: string, kind: string, text: string, all = filters.allMoves, typing = false) {
+    view.updateReflog({ source, kind, text, allMoves: all }, typing);
+  }
+
+  let pageSize = $state(60);
+  let preview = $state<{ id: string; text: string | null; loading: boolean } | null>(null);
+  $effect(() => {
+    if (!oplog.open || view.tab !== "deep") return;
+    const owner = view;
+    return () => {
+      oplog.stopScan(owner);
+      clearPreview();
+      pageSize = 60;
+    };
+  });
+
+  function clearPreview() {
+    oplog.menuPreviewRead.cancel();
+    preview = null;
+  }
+
+  const groups = { commits: "Commits", stashes: "Stashes", files: "Files" } as const;
+  const categories = Object.keys(groups) as (keyof typeof groups)[];
+  function previewFile(id: string) {
+    if (preview?.id === id) return clearPreview();
+    preview = { id, text: null, loading: true };
+    void oplog.menuPreviewRead.run(
+      () => scope.api.lostFileText(id, true),
+      text => { preview = { id, text, loading: false }; },
+      err => { preview = null; scope.confirm.fail(err); },
+    );
+  }
+
+  async function saveFile(id: string) {
+    try {
+      const to = await save({ title: "Save recovered file", defaultPath: "recovered-" + id.slice(0, 7) });
+      if (to) {
+        await scope.api.saveLostFile(id, to);
+        scope.confirm.say("Saved recovered file.", "done");
+      }
+    } catch (err) { scope.confirm.fail(err); }
   }
 
   function show(entry: ReflogEntry) {
     oplog.open = false;
+    oplog.reflog = view.tab === "deep" ? oplog.recovery?.commits ?? [] : reflog.entries;
     onShow(entry);
   }
 
@@ -75,9 +134,26 @@
     onBranch(entry);
   }
 
-  function compare(entry: OpEntry, after: boolean) {
+  function compare(entry: OpEntry) {
+    const target = stepTarget(oplog.entries, entry.id);
+    if (!target) return;
     oplog.open = false;
-    onCompare(entry, after);
+    onCompare(entry, target.after);
+  }
+
+  async function write(id: string | null, after = false) {
+    const opened = stepList;
+    if (!opened || !oplog.open || busy || unread || !scope.isActive()) return;
+    const entries = oplog.entries;
+    if (id !== null && stepTarget(entries, id)?.after !== after) return;
+    const request = await oplog.prepareWrite(entries, id);
+    if (opened !== stepList || !opened.isConnected || !oplog.open || view.tab !== "steps" || !scope.isActive() || scope.confirm.request) return;
+    if (!request) {
+      if (!oplog.entriesError) scope.confirm.say("The Operation Log changed. Review the steps and try again.", "warn");
+      return;
+    }
+    oplog.open = false;
+    run(request);
   }
 
   function series(entry: OpEntry) {
@@ -85,16 +161,11 @@
     onSeries(entry);
   }
 
-  function go(request: Request) {
-    oplog.open = false;
-    run(request);
-  }
-
 </script>
 
 {#snippet failed(what: string, error: string, kept: boolean, loading: boolean, retry: () => void)}
   <div class="read-note" role="alert" title={errorLine(error)}>
-    <svg class="icon" viewBox="0 0 16 16"><path d="M8 2.5 14 13H2zM8 6.5v3M8 11.2v.1" /></svg>
+    <LucideIcon name="triangle-alert" size={14} />
     <span class="grow">
       <span class="what">{kept ? `Can’t read ${what} again, so this list may be out of date` : `${what[0].toUpperCase()}${what.slice(1)} can’t be read`}</span>
       <span class="why">{errorLine(error)}</span>
@@ -105,29 +176,107 @@
 
 {#snippet body()}
   <div class="head">
-    <!-- On the screen the toolbar already names it. -->
-    {#if !screen}
-      <span class="h">Operation Log</span>
-      <span class="repo">{repo}</span>
-    {/if}
+    <span class="h">Operation Log</span>
+    <span class="repo">{repo}</span>
     <span class="grow"></span>
     <div class="segmented" role="tablist" aria-label="Source">
-      <button role="tab" aria-selected={oplog.tab === "steps"} class:on={oplog.tab === "steps"} onclick={() => setTab("steps")} title="Every step Oxbow ran here, with Undo">Oxbow</button>
-      <button role="tab" aria-selected={oplog.tab === "reflog"} class:on={oplog.tab === "reflog"} onclick={() => setTab("reflog")} title="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
+      <button role="tab" aria-selected={view.tab === "steps"} class:on={view.tab === "steps"} onclick={() => setTab("steps")} title="Every step Oxbow ran here, with Undo">Oxbow</button>
+      <button role="tab" aria-selected={view.tab === "reflog"} class:on={view.tab === "reflog"} onclick={() => setTab("reflog")} title="Where HEAD and your branches have been, from git's reflog">Git Reflog</button>
+      <button role="tab" aria-selected={view.tab === "deep"} class:on={view.tab === "deep"} onclick={() => setTab("deep")}>Deep Recovery</button>
     </div>
   </div>
-  {#if oplog.tab === "reflog"}
+  {#if view.tab === "deep"}
+    {@const result = oplog.recovery}
+    <p class="intro">Search local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
+    <div class="filters">
+      {#each categories as group}
+        <button class="button small" aria-pressed={group === view.deep.category} onclick={() => { view.deep.category = group; clearPreview(); pageSize = 60; }}>
+          {groups[group]}{result ? " · " + result[group].length : ""}
+        </button>
+      {/each}
+      <span class="grow"></span>
+      {#if oplog.scanning}
+        <button class="button small" onclick={() => oplog.stopScan()}>Stop</button>
+      {:else}
+        <button class="button small primary" onclick={() => { clearPreview(); pageSize = 60; void oplog.scan(view); }}>{result ? "Scan Again" : "Scan"}</button>
+      {/if}
+    </div>
+    {#if oplog.scanning}<div class="intro" role="status">{oplog.scanning}</div>{/if}
+    {#if oplog.scanError}<div class="intro" role="alert">{errorLine(oplog.scanError)}</div>{/if}
+    {#if result}
+      {#if !result[view.deep.category].length}
+          <div class="empty">No {groups[view.deep.category].toLowerCase()} found in this scan.</div>
+        {:else if view.deep.category === "files"}
+        <OperationList items={result.files.slice(0, pageSize)} keyOf={item => item.id}>
+          {#snippet children(file)}
+            <div class="row">
+              <span class="words"><span class="title mono" title={file.id}>{file.id.slice(0, 12)} · {bytes(file.size)}</span><span class="detail">Original name unknown</span></span>
+              <button class="button small" onclick={() => previewFile(file.id)}>{preview?.id === file.id ? "Close" : "Preview"}</button>
+              <button class="button small" onclick={() => saveFile(file.id)}>Save As…</button>
+            </div>
+            {#if preview?.id === file.id}
+              {#if preview.loading}<p class="intro">Reading…</p>
+              {:else if preview.text === null}<p class="intro">Binary, non-UTF-8 or too large to preview. Save As keeps the original bytes.</p>
+              {:else}
+                {@const text = preview.text}
+                <button class="link" onclick={() => navigator.clipboard.writeText(text).then(() => scope.confirm.say("Copied contents.", "done"), (err) => scope.confirm.fail(err))}>Copy Contents</button>
+                <pre class="blob">{text || "Empty file"}</pre>
+              {/if}
+            {/if}
+          {/snippet}
+        </OperationList>
+        {:else}
+        {#key view.deep.category}
+          <OperationList items={result[view.deep.category].slice(0, pageSize)} keyOf={item => item.id}>
+            {#snippet children(entry)}
+              <div class="row">
+                <span class="tile"><LucideIcon name={moveIcon(entry)} size={15} /></span>
+                <span class="words">
+                  <span class="title" title={entry.summary}>{entry.summary || entry.selector}</span>
+                  <span class="detail" title={entry.id}>{entry.selector} · {relativeTime(entry.time)} · {entry.kind === "stash" ? "Possible stash" : entry.authorName}</span>
+                </span>
+                <button class="button small" onclick={() => show(entry)}>Preview</button>
+                {#if entry.kind === "stash"}
+                  <button class="button small" disabled={busy} onclick={() => { oplog.open = false; onRestore(entry); }}>Restore Stash…</button>
+                {:else}
+                  <button class="button small" disabled={busy} onclick={() => branch(entry)}>Create Branch…</button>
+                {/if}
+              </div>
+            {/snippet}
+          </OperationList>
+        {/key}
+      {/if}
+      <div class="foot">
+        <span>Only objects still stored locally can be recovered.</span>
+        {#if result[view.deep.category].length > pageSize}
+          <button class="link" onclick={() => pageSize += 60}>Load More</button>
+        {/if}
+      </div>
+    {/if}
+  {:else if view.tab === "reflog"}
     <p class="intro">
-      Where HEAD and your branches have been, from git's own log, including what a terminal or another app did.
-      {#if !oplog.allMoves}Commits no branch has any more are listed here, so you can keep them on a branch.{/if}
+      Search local logs of HEAD, branches and remote-tracking branches.
     </p>
-    {#if oplog.reflogError}{@render failed("git's reflog", oplog.reflogError, oplog.reflog.length > 0, oplog.loadingReflog, () => oplog.loadReflog())}{/if}
-    <div class="list">
-      {#each moves as entry (entry.id)}
+    <div class="filters">
+      <select class="button small" aria-label="Reflog source" value={filters.source} onchange={(e) => applyFilter(e.currentTarget.value, filters.kind, filters.text)}>
+        <option value="">All sources</option><option value="head">HEAD</option><option value="local">Local branches</option><option value="remote">Remote branches</option>
+      </select>
+      <select class="button small" aria-label="Reflog action" value={filters.kind} onchange={(e) => applyFilter(filters.source, e.currentTarget.value, filters.text)}>
+        <option value="">All actions</option>
+        {#each ["Reset", "Amend", "Rebase", "Checkout", "Merge", "Commit", "Pull", "Branch", "Revert"] as action}
+          <option value={action.toLowerCase()}>{action}</option>
+        {/each}
+        <option value="cherry">Cherry-pick</option><option value="forcePush">Force Push</option>
+      </select>
+      <input type="search" aria-label="Search reflog" placeholder="Search SHA, author or message" value={filters.text} oninput={(e) => applyFilter(filters.source, filters.kind, e.currentTarget.value, filters.allMoves, true)} />
+    </div>
+    {#if reflog.error}{@render failed("git's reflog", reflog.error, reflog.entries.length > 0, reflog.loading, () => oplog.loadReflog(view))}{/if}
+    <OperationList items={reflog.entries} keyOf={reflogKey}>
+      {#snippet children(entry)}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div class="row move" onclick={() => show(entry)}>
           <span class="tile" class:warn={entry.lost}>
-            <svg class="icon" viewBox="0 0 16 16"><path d={moveIcon(entry)} /></svg>
+            <LucideIcon name={moveIcon(entry)} size={15} />
           </span>
           <span class="words">
             <span class="line">
@@ -136,10 +285,10 @@
                 <span class="lost" title={entry.lostCount === 1 ? "No branch, tag or remote branch has this commit" : `No branch, tag or remote branch has this commit or the ${entry.lostCount - 1} before it`}>{entry.lostCount > 1 ? `Lost · ${entry.lostCount}` : "Lost"}</span>
               {/if}
             </span>
-            <span class="detail" title={`${entry.selector} · ${moveText(entry)}`}><span class="mono">{entry.selector}</span> · {moveText(entry)}</span>
+            <span class="detail" title={`${entry.selector} · ${moveText(entry)}`}><span class="mono">{entry.selector} · {entry.id.slice(0, 7)}</span> · {moveText(entry)}</span>
           </span>
-          <span class="when" title={entry.lost ? "Git keeps this commit at least until then" : undefined}>
-            <span>{relativeTime(entry.time)}</span>
+          <span class="when" title={new Date(entry.time * 1000).toLocaleString()}>
+            <span>{new Date(entry.time * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
             {#if entry.lost && entry.expires !== null}<span class="until">{lostUntil(entry)}</span>{/if}
           </span>
           <span class="actions">
@@ -149,27 +298,31 @@
             {/if}
           </span>
         </div>
-      {:else}
-        {#if !oplog.reflogError}
+      {/snippet}
+      {#snippet empty()}
+        {#if !reflog.error}
           <div class="empty">
-            {#if oplog.allMoves || !oplog.reflog.length}Git's reflog is empty here.{:else}Nothing is lost: every commit in git's reflog is on a branch.{/if}
+            {#if reflog.loading}Reading Git Reflog…{:else if reflog.empty}No local reflog entries found.{:else if filters.allMoves}No matching moves.{:else}No lost commits found in the selected logs. Try Show All Moves or Deep Recovery.{/if}
           </div>
         {/if}
-      {/each}
-    </div>
+      {/snippet}
+    </OperationList>
     <div class="foot">
-      <span>Git may delete a lost commit after the date beside it.</span>
-      <button class="link" onclick={() => (oplog.allMoves = !oplog.allMoves)}>{oplog.allMoves ? "Only Lost Commits" : "Show All Moves"}</button>
+      <span>{reflog.entries.length} of {reflog.total} · Estimated log expiry. Git cleanup may remove lost work.</span>
+      {#if reflog.entries.length < reflog.total}
+        <button class="link" disabled={reflog.loading} onclick={() => { reflog.limit += 80; oplog.loadReflog(view); }}>Load More</button>
+      {/if}
+      <button class="link" onclick={() => applyFilter(filters.source, filters.kind, filters.text, !filters.allMoves)}>{filters.allMoves ? "Only Lost Commits" : "Show All Moves"}</button>
     </div>
   {:else}
   <p class="intro">Supported changes are recorded with file snapshots. Snapshots taken during a Git operation can be browsed, but its conflict stages, metadata and rerere records cannot be restored.</p>
   {#if oplog.entriesError}{@render failed("the Operation Log", oplog.entriesError, oplog.entries.length > 0, oplog.loading, () => oplog.load())}{/if}
-  <div class="list">
-    {#each oplog.entries as entry, i (entry.id)}
+  <OperationList items={oplog.entries} keyOf={item => item.id} bind:viewport={stepList}>
+    {#snippet children(entry, i)}
       {@const blocked = unread ?? cannotRestore(entry, i > 0)}
       <div class="row" class:top={i === 0}>
         <span class="tile" class:warn={warn.has(entry.kind)}>
-          <svg class="icon" viewBox="0 0 16 16"><path d={entryIcon(entry)} /></svg>
+          <LucideIcon name={entryIcon(entry)} size={15} />
         </span>
         <span class="words">
           <span class="title" title={entry.title}>{entry.title}</span>
@@ -185,100 +338,62 @@
             class="button small compare"
             title={i === 0 ? "Compare the files before this step with now" : "Compare the files right after this step with now"}
             aria-label="Compare {i === 0 ? 'before' : 'after'} “{entry.title}” with now"
-            onclick={() => compare(entry, i > 0)}>Compare</button
+            onclick={() => compare(entry)}>Compare</button
           >
           {#if entry.rewrites?.length}
             <button class="button small compare" title="The commits this step rewrote, before beside after (git range-diff)" aria-label="Compare the series “{entry.title}” rewrote" onclick={() => series(entry)}>Compare Series</button>
           {/if}
           {#if i > 0}
-            <button class="button small restore" disabled={!!blocked} title={blocked ?? "Back to right after this step"} aria-label="Restore to right after “{entry.title}”" onclick={() => go(restoreRequest(entry, i))}>Restore to Here</button>
+            <button class="button small restore" disabled={!!blocked || busy} title={blocked ?? "Back to right after this step"} aria-label="Restore to right after “{entry.title}”" onclick={() => write(entry.id, true)}>Restore to Here</button>
           {/if}
         </span>
         {#if i === 0}
-          <button class="button small primary" disabled={!!blocked} title={blocked ?? undefined} onclick={() => go(undoRequest(entry))}>
+          <button class="button small primary" disabled={!!blocked || busy} title={blocked ?? undefined} onclick={() => write(entry.id)}>
             {isRedo(entry) ? "Redo" : "Undo"}{#if shortcut("undo")}<span class="key">{shortcut("undo")}</span>{/if}
           </button>
         {/if}
       </div>
-    {:else}
+    {/snippet}
+    {#snippet empty()}
       {#if !oplog.entriesError}
         <div class="empty">No recorded steps yet. Supported changes Oxbow makes show up here. Git Reflog shows commit and branch moves from other apps.</div>
       {/if}
-    {/each}
-  </div>
+    {/snippet}
+  </OperationList>
   <div class="foot">
     <span>Snapshots are kept for {prefs.get("oxbow.undo.keepDays")} days. Untracked files over 50 MB and files git ignores are not in them.</span>
     {#if oplog.entries.length && !unread}
-      <button class="link" onclick={() => go(clearRequest(oplog.entries.length))}>Clear Log…</button>
+      <button class="link" disabled={busy} onclick={() => write(null)}>Clear Log…</button>
     {/if}
   </div>
   {/if}
 {/snippet}
 
-{#if screen}
-  <!-- From the sidebar: a screen of its own, like Stashes. -->
-  <section class="screen" aria-label="Operation Log">
-    {@render body()}
-  </section>
-{:else}
-  <div class="anchor">
-    <button
-      class="toolbar-control"
-      onclick={toggle}
-      aria-haspopup="dialog"
-      aria-expanded={oplog.open}
-      aria-label={latest && !cannotRestore(latest, false) ? `Undo ${latest.title}, open operation log` : "Open operation log"}
-      title={latest && !cannotRestore(latest, false) ? withKeys(isRedo(latest) ? "Redo, from the Operation Log" : `Undo “${latest.title}”`, combo("undo")) : "Operation Log"}
-    >
-      <svg class="icon" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h6.5a3.5 3.5 0 0 1 0 7H7" /></svg>
-      <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>
-    </button>
-    {#if oplog.open}
-      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class="catcher" onclick={() => (oplog.open = false)}></div>
-      <div class="pop" role="dialog" use:popoverEscape={() => (oplog.open = false)} aria-label="Operation Log">
-        {@render body()}
-      </div>
-    {/if}
-  </div>
-{/if}
+<div class="anchor">
+  <button
+    class="toolbar-control"
+    onclick={toggle}
+    aria-haspopup="dialog"
+    aria-expanded={oplog.open}
+    aria-label={latest && !cannotRestore(latest, false) ? `Undo ${latest.title}, open operation log` : "Open operation log"}
+    title={latest && !cannotRestore(latest, false) ? withKeys(isRedo(latest) ? "Redo, from the Operation Log" : `Undo “${latest.title}”`, combo("undo")) : "Operation Log"}
+  >
+    <LucideIcon name="undo-2" />
+    <LucideIcon name="chevron-down" size={12} color="var(--text2)" />
+  </button>
+  {#if oplog.open}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="catcher" onclick={() => (oplog.open = false)}></div>
+    <div class="pop" role="dialog" use:popoverEscape={() => (oplog.open = false)} aria-label="Operation Log">
+      {@render body()}
+    </div>
+  {/if}
+</div>
 
 <style>
   .anchor {
     position: relative;
     display: flex;
-  }
-  /* The screen: the popover's content with room to breathe, under a hairline like Stashes. */
-  .screen {
-    flex-grow: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    border-top: 1px solid var(--sep);
-    padding: var(--space-4) var(--space-4) 0;
-  }
-  .screen > * {
-    width: 100%;
-    max-width: 880px;
-  }
-  .screen .list {
-    flex-grow: 1;
-    max-height: none;
-  }
-  .screen .row {
-    border-radius: var(--radius-m);
-  }
-  .screen .row:hover {
-    background: var(--row-hover);
-  }
-  .screen .foot {
-    margin-top: 0;
-    padding: var(--space-3) 10px;
-  }
-  .chevron {
-    width: 12px;
-    height: 12px;
-    color: var(--text2);
   }
   .catcher {
     position: fixed;
@@ -290,7 +405,8 @@
     right: 0;
     top: calc(100% + 6px);
     z-index: 20;
-    width: 480px;
+    width: 520px;
+    max-height: calc(100vh - 100px);
     max-width: calc(100vw - 32px);
     padding: 14px 8px 8px;
     border-radius: var(--radius-sheet);
@@ -328,11 +444,43 @@
   }
   .segmented button {
     height: 22px;
-    min-width: 64px;
+    min-width: 54px;
     padding: 0 10px;
     font-size: var(--text-small);
     font-weight: 500;
     white-space: nowrap;
+  }
+  .filters button[aria-pressed="true"] { background: var(--side-sel); }
+  .blob {
+    margin: 6px 10px;
+    padding: var(--space-3);
+    background: var(--field);
+    border-radius: var(--radius-m);
+    font: var(--text-small) var(--mono);
+    max-height: 220px;
+    flex-shrink: 0;
+    user-select: text;
+    overflow: auto;
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 0 10px 8px;
+  }
+  .filters select {
+    border: 0;
+  }
+  .filters input {
+    flex: 1 1 160px;
+    min-width: 0;
+    border: 0;
+    border-radius: var(--radius-m);
+    background: var(--field);
+    color: var(--text);
+    padding: 0 8px;
+    height: 26px;
+    font-size: var(--text-small);
   }
   .move {
     cursor: default;
@@ -368,13 +516,6 @@
     line-height: 1.4;
     color: var(--text2);
   }
-  .list {
-    max-height: 400px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
   .row {
     display: flex;
     align-items: center;
@@ -402,12 +543,8 @@
     background: var(--orange-soft);
     color: var(--orange);
   }
-  .tile .icon {
-    width: 15px;
-    height: 15px;
-  }
   .words {
-    flex-grow: 1;
+    flex: 1 1 0;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -491,11 +628,6 @@
     background: color-mix(in srgb, var(--orange) 9%, transparent);
     color: var(--orange);
     font-size: var(--text-small);
-  }
-  .read-note .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
   }
   .read-note .grow {
     min-width: 0;

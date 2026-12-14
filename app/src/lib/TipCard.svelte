@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // A one-time Git tip (tips.svelte.ts): shown until Got It, or until tips are turned off.
 
   import { useRepoScope } from "./repoScope";
@@ -23,7 +24,7 @@
 {#if tips.shows(id)}
   <div class="tip" class:wide role="note" aria-label="Git tip: {tip.title}">
     <span class="bulb" aria-hidden="true">
-      <svg viewBox="0 0 16 16"><path d="M6 12.5h4M6.5 14.5h3M5.8 10.6C4.7 9.8 4 8.6 4 7.2a4 4 0 0 1 8 0c0 1.4-.7 2.6-1.8 3.4l-.2 1.4H6z" /></svg>
+      <LucideIcon name="lightbulb" size={15} />
     </span>
     <div class="words">
       <span class="title">{tip.title}</span>
@@ -69,15 +70,6 @@
     justify-content: center;
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent);
-  }
-  .bulb svg {
-    width: 15px;
-    height: 15px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.3;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .words {
     display: flex;

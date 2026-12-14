@@ -1,3 +1,4 @@
+import { offerBackup } from "./backup.ts";
 import type { RepoScope } from "./repoScope";
 // Edit Stack: a stack's commits and branch lines as a plan the user rearranges, the plan as git
 // gets it, and the sheets that carry it out. The commit menu's Drop, Squash into Previous, Edit
@@ -182,7 +183,7 @@ export function editStackRequest(ctx: BranchContext, stack: Stack, draft: Draft,
   if (draft.onto) body.push(" and replays it on top of ", chip(ctx, stack.trunk), ` ${shortId(stack.trunkTip.id)}`);
   body.push(", oldest first, by the list below.", ...parts);
   if (preview.edits) body.push(` It stops at ${plural(preview.edits, "commit")} for you to change; Continue Rebase goes on.`);
-  return {
+  return offerBackup({
     title: `Rebase the ${stack.top} stack?`,
     body,
     icon: "rebase",
@@ -194,24 +195,24 @@ export function editStackRequest(ctx: BranchContext, stack: Stack, draft: Draft,
     resolveConflicts: true,
     recover: (failure) => stoppedOnConflicts(failure, "rebase"),
     action: { kind: "editStack", plan },
-  };
+  }, ctx.history);
 }
 
 /** Push the branches the rebase rewrote, each to its upstream. Protected ones aren't force pushed. */
-export function pushBranchesRequest(ctx: BranchContext, stack: Stack, names: string[]): Request | null {
-  const branches = stack.branches.filter((b) => names.includes(b.name) && b.upstream && !isProtected(ctx.history.protected, b.upstream.branch));
+export function pushBranchesRequest(ctx: BranchContext, reviewed: StackPreview["branches"]): Request | null {
+  const branches = reviewed.filter((b) => b.forcePush && !isProtected(ctx.history.protected, b.forcePush.branch));
   if (!branches.length) return null;
-  const remote = branches[0].upstream!.remote;
-  const same = branches.filter((b) => b.upstream!.remote === remote);
+  const remote = branches[0].forcePush!.remote;
+  const same = branches.filter((b) => b.forcePush!.remote === remote);
   return {
     title: `Push ${plural(same.length, "branch")} to ${remote}?`,
-    body: ["Sends ", ...chips(ctx, same.map((b) => b.name)), ` to ${remote}, replacing the commits the rebase rewrote. If someone else pushed to one of them since your last fetch, that one is refused and nothing of theirs is lost.`],
+    body: ["Sends ", ...chips(ctx, same.map((b) => b.name)), ` to ${remote}. All selected branches update together if each is still at its reviewed commit. ${same.map((b) => b.forcePush!.branch + " at " + shortId(b.forcePush!.lease)).join(", ")}.`],
     icon: "push",
     tone: "warn",
     button: "Force Push",
     status: `Pushing to ${remote}…`,
     done: `Pushed ${plural(same.length, "branch")} to ${remote}.`,
-    action: { kind: "pushBranches", remote, branches: same.map((b) => ({ branch: b.name, upstream: b.upstream!.branch })) },
+    action: { kind: "pushBranches", remote, branches: same.map((b) => ({ branch: b.name, upstream: b.forcePush!.branch, lease: b.forcePush!.lease })) },
   };
 }
 
@@ -234,7 +235,7 @@ function oneStepRequest(ctx: BranchContext, stack: Stack, draft: Draft, preview:
   const body: Part[] = [...opening];
   if (above > 0) body.push(` ${plural(above, "commit")} above it get${above === 1 ? "s" : ""} a new SHA.`);
   body.push(...parts);
-  return {
+  return offerBackup({
     title: "",
     body,
     icon: "rebase",
@@ -245,7 +246,7 @@ function oneStepRequest(ctx: BranchContext, stack: Stack, draft: Draft, preview:
     recover: (failure) => stoppedOnConflicts(failure, "rebase"),
     action: { kind: "editStack", plan: planOf(stack, draft) },
     ...extra,
-  };
+  }, ctx.history);
 }
 
 const commitParts = (row: { id: string; summary: string }): Part[] => [{ code: shortId(row.id) }, " ", { quote: row.summary }];

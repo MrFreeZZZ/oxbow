@@ -1093,7 +1093,10 @@ impl Repo {
                 // Branches stacked on this one move along, unless rebase.updateRefs is off.
                 let mut comment = format!("replays {here}’s own commits on top of {branch}, as new commits");
                 // --update-refs needs git 2.38.
-                let args = if self.config_value("rebase.updateRefs").is_none() && crate::config::git_at_least(2, 38) {
+                let args = if crate::config::git_at_least(2, 38) && self.backup_in_range(Some(&reference))? {
+                    comment.push_str(". Only the current branch moves to protect existing backups.");
+                    vec!["rebase", "--no-update-refs", &reference]
+                } else if self.config_value("rebase.updateRefs").is_none() && crate::config::git_at_least(2, 38) {
                     comment.push_str("; --update-refs: branches stacked on it move along");
                     vec!["rebase", "--update-refs", &reference]
                 } else {

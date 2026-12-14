@@ -147,10 +147,22 @@ fn main() {
             if updates::restarting(app) {
                 return;
             }
-            if event.id() == "settings" {
+            if event.id() == "settings" || event.id() == "help-keys" {
+                let section = (event.id() == "help-keys").then_some("keys");
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = preferences::show_settings_at(&app, None).await;
+                    let _ = preferences::show_settings_at(&app, section).await;
+                });
+            }
+            #[cfg(target_os = "macos")]
+            if event.id() == "help-release-notes" {
+                let _ = outside::open_release_notes();
+            }
+            #[cfg(target_os = "macos")]
+            if event.id() == "help-report-bug" {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = outside::report_oxbow_bug(app).await;
                 });
             }
             #[cfg(target_os = "macos")]
@@ -358,8 +370,12 @@ fn main() {
             history::series,
             history::last_rewrite,
             history::reflog_entries,
+            history::recovery_scan,
+            history::lost_file_text,
+            history::save_lost_file,
             history::fix_state,
             history::compare_snapshot,
+            history::operation_changes,
             preferences::monospace_fonts,
             actions::refresh_remote_tags,
             history::search,

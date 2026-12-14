@@ -8,7 +8,6 @@ import type { Group, Row, Section } from "./settingsRows";
 import { fits, nameOf, shortcutEdit } from "./shortcutEdit.svelte";
 import { bindingsOf, changedKeys, commandIds, commandOf, defaultsOf, startsWith, strokeOf, type ShortcutId } from "./shortcuts";
 
-export const KEYBOARD = "M1.8 4.5h12.4v7H1.8zM4 6.6h.1M6 6.6h.1M8 6.6h.1M10 6.6h.1M12 6.6h.1M4.5 9.3h7";
 const KEY_GROUPS: { title: string; categories: string[]; foot?: string }[] = [
   { title: "File", categories: ["Preferences", "File"] },
   { title: "Go", categories: ["Go"] },
@@ -41,16 +40,17 @@ function keyRow(id: ShortcutId): Row {
   const kept = commandOf(id).fixed === true;
   return {
     id: `keys:${id}`,
-    label: () => (model.query.trim() ? nameOf(id) : commandOf(id).title),
+    label: () => (model.changedOnly || model.query.trim() ? nameOf(id) : commandOf(id).title),
     sub: () => (kept ? "Can’t be changed" : shortcutEdit.note(id)?.text ?? ""),
     subTone: () => (kept ? undefined : shortcutEdit.note(id)?.tone),
     control: { type: "keys", id },
+    changed: () => changedKeys(id),
     ...(kept ? {} : { more: () => {
       const combos = bindingsOf(id);
       const fallback = defaultsOf(id);
       return [
         ...combos.map((c): MenuEntry => ({ kind: "item", label: `Change ${keys(c)}…`, icon: menuIcons.edit, run: () => shortcutEdit.start(id, c) })),
-        { kind: "item", label: combos.length ? "Add Another Key…" : "Add Key…", icon: "M8 3.5v9M3.5 8h9", run: () => shortcutEdit.start(id) },
+        { kind: "item", label: combos.length ? "Add Another Key…" : "Add Key…", icon: "plus", run: () => shortcutEdit.start(id) },
         ...combos.map((c): MenuEntry => ({ kind: "item", label: `Remove ${keys(c)}`, icon: menuIcons.drop, run: () => shortcutEdit.remove(id, c) })),
         { kind: "sep" },
         { kind: "item", label: "Copy Command ID", icon: menuIcons.copy, run: () => copy(id, id) },
@@ -84,14 +84,15 @@ export function searchKey(event: KeyboardEvent) {
 export const keysSection: Section = {
   id: "keys",
   label: "Keyboard Shortcuts",
-  color: "var(--section-blue)",
-  icon: KEYBOARD,
   groups: () => {
+    if (model.changedOnly) return [{ ...overrides, detail: undefined, rows: commandIds().map(keyRow) }];
     const { query, stroke, changedOnly } = keySearch;
-    const shown = commandIds().filter((id) => model.query.trim() || (fits(id, query, mac) && (!stroke || bindingsOf(id).some((c) => startsWith(c, stroke))) && (!changedOnly || changedKeys(id))));
-    return [overrides, ...KEY_GROUPS.flatMap(({ title, categories, foot }) => {
+    const globalSearch = model.query.trim();
+    const shown = commandIds().filter((id) => globalSearch || (fits(id, query, mac) && (!stroke || bindingsOf(id).some((c) => startsWith(c, stroke))) && (!changedOnly || changedKeys(id))));
+    // Global search must be able to reveal a category hidden by the shortcut filter.
+    return [overrides, ...KEY_GROUPS.flatMap(({ title, categories, foot }, index) => {
       const ids = shown.filter((id) => categories.includes(commandOf(id).category));
-      return ids.length ? [{ title, foot, rows: ids.map(keyRow) }] : [];
+      return ids.length ? [{ id: "keys-category-" + index, title, foot, rows: ids.map(keyRow) }] : [];
     })];
   },
 };

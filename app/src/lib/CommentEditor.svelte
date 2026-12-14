@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Writing a comment or a reply: it goes into the review, or to GitHub at once. On new lines,
   // Suggest Change writes the lines it is on as a suggestion, to edit into what they should be.
   import { onMount, tick } from "svelte";
@@ -61,7 +62,7 @@
   <div class="buttons">
     {#if suggest}
       <button class="button small text suggest" onclick={suggestChange} title="Write the lines as a suggestion, then change them to what they should be">
-        <svg class="icon" viewBox="0 0 16 16"><path d="M4 5.5h8M8 1.5v8M4 13.5h8" /></svg>
+        <LucideIcon name="diff" size={13} />
         Suggest Change
       </button>
     {/if}
@@ -99,14 +100,6 @@
   }
   .suggest {
     margin-right: auto;
-  }
-  .icon {
-    width: 13px;
-    height: 13px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.4;
-    stroke-linecap: round;
   }
   .why {
     flex-grow: 1;

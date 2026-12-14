@@ -20,6 +20,13 @@ use crate::repo::{Repo, branch_label, local_branch_ref};
 use crate::tags;
 use crate::worktree::Side;
 
+/// Execution builds fresh commands but never needs the sheet's description of commit checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlanPurpose {
+    Preview,
+    Execute,
+}
+
 /// Put uncommitted changes, new files included, aside before switching to `branch`.
 pub(crate) fn stash_before(branch: &str) -> GitCommand {
     GitCommand::new([
@@ -73,10 +80,174 @@ pub(crate) fn paragraphs(message: &str) -> Vec<String> {
     out
 }
 
+fn push_lease(branch: &str, lease: Option<&str>) -> Result<String> {
+    let Some(id) = lease.filter(|id| !branch.contains(':') && crate::cli::is_oid(id) && id.bytes().any(|c| c != b'0'))
+    else {
+        return Err(Error::Git(format!(
+            "Review {branch} again before pushing. Its expected remote commit is missing."
+        )));
+    };
+    Ok(format!("--force-with-lease={}:{id}", local_branch_ref(branch)))
+}
+
+/// Match the two naming schemes from offerBackup, including collision suffixes.
+/// Ordinary user branches such as backup/release are still part of the stack.
+pub(crate) fn is_backup_branch(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("backup/").or_else(|| name.strip_prefix("backup-")) else {
+        return false;
+    };
+    let Some((source, purpose)) = rest.rsplit_once("-before-") else {
+        return false;
+    };
+    let reason = match purpose.split_once('-') {
+        Some((reason, n)) if n.parse::<u32>().is_ok_and(|n| n >= 2) => reason,
+        _ => purpose,
+    };
+    !source.is_empty() && matches!(reason, "reset" | "stack" | "delete" | "rebase")
+}
+
+#[derive(serde::Deserialize)]
+pub struct BackupBranch {
+    pub name: String,
+    pub source: Option<String>,
+    pub commit: String,
+}
+
 impl Repo {
+    /// A bare updateRefs key is true, whereas updateRefs = is false.
+    pub(crate) fn rebase_updates_refs(&self) -> bool {
+        self.run(&GitCommand::new(["config", "--bool", "--get", "rebase.updateRefs"]))
+            .is_ok_and(|out| out.stdout.trim() == "true")
+    }
+
+    // Check both loose and packed branches. Any failure leaves the decision to Git.
+    fn may_have_backup(&self) -> bool {
+        if self.uses_reftable() {
+            return true;
+        }
+        let repo = self.local();
+        let Ok(refs) = repo.references() else { return true };
+        let Ok(mut branches) = refs.local_branches() else {
+            return true;
+        };
+        branches.any(|r| match r {
+            Ok(branch) => branch.name().as_bstr().starts_with(b"refs/heads/backup"),
+            Err(_) => true,
+        })
+    }
+
+    /// Git cannot exclude individual refs from --update-refs. Only turn it off
+    /// when a saved tip is actually in the range that can be rewritten.
+    pub(crate) fn backup_in_range(&self, base: Option<&str>) -> Result<bool> {
+        if !self.may_have_backup() || self.head()?.commit.is_none() {
+            return Ok(false);
+        }
+        let mut args = vec!["for-each-ref", "--format=%(refname:strip=2)", "--merged=HEAD"];
+        if let Some(base) = base {
+            args.extend(["--no-merged", base]);
+        }
+        args.extend(["refs/heads/backup/", "refs/heads/backup-*"]);
+        Ok(self.run(&GitCommand::new(args))?.stdout.lines().any(is_backup_branch))
+    }
+
+    /// The same source and SHA must still be current when execution acquires its turn.
+    pub fn plan_with_backup(&self, action: &Action, backup: Option<&BackupBranch>) -> Result<Plan> {
+        self.plan_for(action, backup, PlanPurpose::Preview)
+    }
+
+    pub(crate) fn execution_plan(&self, action: &Action, backup: Option<&BackupBranch>) -> Result<Plan> {
+        self.plan_for(action, backup, PlanPurpose::Execute)
+    }
+
+    fn plan_for(&self, action: &Action, backup: Option<&BackupBranch>, purpose: PlanPurpose) -> Result<Plan> {
+        let mut plan = self.build_plan(action, purpose)?;
+        let Some(backup) = backup else { return Ok(plan) };
+        let (source, commit) = match action {
+            Action::Reset {
+                mode: crate::ResetMode::Hard,
+                ..
+            }
+            | Action::Merge {
+                method: crate::MergeMethod::Rebase,
+                ..
+            } => {
+                let head = self.head()?;
+                (head.branch, head.commit)
+            }
+            Action::EditStack {
+                plan: crate::StackPlan { top: name, .. },
+            }
+            | Action::DeleteBranch { name, force: true, .. } => {
+                (Some(name.clone()), Some(self.commit_id(&local_branch_ref(name))?))
+            }
+            _ => return Err(Error::Git("This operation cannot create a backup branch.".into())),
+        };
+        if backup.source != source || commit.as_ref() != Some(&backup.commit) {
+            return Err(Error::Git(
+                "The branch changed. Review the operation again before creating a backup.".into(),
+            ));
+        }
+        let name = backup.name.as_str();
+        if !is_backup_branch(name)
+            || self
+                .run(&GitCommand::new(["check-ref-format", "--branch", name]))
+                .is_err()
+            || self
+                .local()
+                .try_find_reference(&local_branch_ref(name))
+                .map_err(Error::git)?
+                .is_some()
+        {
+            return Err(Error::Git(format!(
+                "Cannot create {name}. Review the backup branch name."
+            )));
+        }
+        // Git's automatic update-refs would move the backup to the rewritten tip too.
+        // Edit Stack's explicit update-ref instructions still run.
+        if crate::config::git_at_least(2, 38) {
+            for command in &mut plan.commands {
+                if command.args.first().is_some_and(|s| s == "rebase") {
+                    command.args.retain(|a| a != "--update-refs" && a != "--no-update-refs");
+                    command.args.insert(1, "--no-update-refs".to_owned());
+                    if matches!(action, Action::Merge { .. }) {
+                        command.comment =
+                            Some("Only the current branch moves. The backup stays at the original commit.".into());
+                    }
+                }
+            }
+        }
+        plan.commands.insert(
+            0,
+            GitCommand::new(["branch", "--no-track", name, &backup.commit])
+                .comment("keeps the original commits without switching branches"),
+        );
+        Ok(plan)
+    }
+
+    fn unstage_paths(&self, paths: &[String]) -> Result<Vec<String>> {
+        let mut selected = paths.to_vec();
+        if !self.ordinary_index_edits(paths) {
+            // A rename is a deletion of the old path too: unstage both halves.
+            for file in self.working_files()?.staged {
+                if let Some(old) = file.old_path
+                    && selected.contains(&file.path)
+                    && !selected.contains(&old)
+                {
+                    selected.push(old);
+                }
+            }
+        }
+        Ok(selected)
+    }
+
     /// The commands `action` will run.
     pub fn plan(&self, action: &Action) -> Result<Plan> {
+        self.build_plan(action, PlanPurpose::Preview)
+    }
+
+    fn build_plan(&self, action: &Action, purpose: PlanPurpose) -> Result<Plan> {
         self.check_protected(action)?;
+        let preview = purpose == PlanPurpose::Preview;
         let paths = |args: &[&str], paths: &[String]| {
             GitCommand::new(
                 args.iter()
@@ -105,16 +276,7 @@ impl Repo {
             }
             Action::Unstage { paths: p } => {
                 if self.head()?.commit.is_some() {
-                    // A rename is a deletion of the old path too: unstage both halves.
-                    let tree = self.working_files()?;
-                    let mut p = p.clone();
-                    for file in &tree.staged {
-                        if let Some(old) = file.old_path.as_ref().filter(|_| p.contains(&file.path))
-                            && !p.contains(old)
-                        {
-                            p.push(old.clone());
-                        }
-                    }
+                    let p = self.unstage_paths(p)?;
                     vec![
                         paths(&["restore", "--staged"], &p).comment("take them out of the next commit, keep the edits"),
                     ]
@@ -241,7 +403,7 @@ impl Repo {
                     args.push(paragraph);
                 }
                 let mut cmd = GitCommand::new(args);
-                if !skip_checks {
+                if preview && !skip_checks {
                     cmd.before = self.checks_before();
                 }
                 if let Some(id) = changelist {
@@ -284,7 +446,7 @@ impl Repo {
                 if *fetch_first {
                     plan.push(self.fetch_command(Some(remote)).with_progress());
                 }
-                plan.push(self.pull_command(remote, branch, *mode));
+                plan.extend(self.pull_commands(remote, branch, *mode)?);
                 if *submodules {
                     plan.extend(self.submodules_after_pull(remote, branch));
                 }
@@ -320,15 +482,14 @@ impl Repo {
                 }
                 match (force, lease) {
                     (true, Some(lease)) => {
-                        args.push(format!("--force-with-lease={upstream}:{lease}"));
+                        args.push(push_lease(upstream, Some(lease))?);
                         notes.push(format!(
                             "--force-with-lease: overwrite only if {remote}/{upstream} is still {}",
                             short_id(lease)
                         ));
                     }
                     (true, None) => {
-                        args.push("--force".to_owned());
-                        notes.push("--force: overwrite whatever the remote has".to_owned());
+                        return Err(Error::Git("Force push requires the expected remote commit.".into()));
                     }
                     _ => {}
                 }
@@ -356,12 +517,13 @@ impl Repo {
                     push.push("--no-verify".to_owned());
                 }
                 push.extend([remote.clone(), refspec(branch, upstream)]);
-                vec![
-                    self.pull_command(remote, upstream, None),
+                let mut plan = self.pull_commands(remote, upstream, None)?;
+                plan.push(
                     GitCommand::new(push)
                         .comment("then send your commits on top")
                         .with_progress(),
-                ]
+                );
+                plan
             }
             Action::ReplayAndPush {
                 remote,
@@ -685,10 +847,16 @@ impl Repo {
                 GitCommand::new(["stash".to_owned(), "drop".to_owned(), self.stash_ref(*index, id)?])
                     .comment("later stashes move up one number"),
             ],
-            Action::StashStore { id, message } => vec![
-                GitCommand::new(["stash", "store", "-m", message, id])
-                    .comment("puts the dropped stash back as stash@{0}"),
-            ],
+            Action::StashStore { id, message, recovery } => {
+                if !crate::cli::is_oid(id) {
+                    return Err(Error::Git("Expected a stash commit ID.".into()));
+                }
+                if *recovery {
+                    self.check_recovered_stash(id)?;
+                }
+                vec![GitCommand::new(["stash", "store", "-m", message, "--", id])
+                    .comment("puts the dropped stash back as stash@{0}")]
+            }
             Action::StashBranch { index, id, name } => vec![
                 GitCommand::new([
                     "stash".to_owned(),
@@ -737,20 +905,29 @@ impl Repo {
             Action::AddToCommit { commit, skip_checks, .. } => {
                 let mut commands = self.plan_add_to_commit(commit)?;
                 // The checks run before anything: shown before the first command.
-                if !skip_checks && let Some(first) = commands.first_mut().filter(|c| c.before.is_none()) {
+                if preview && !skip_checks && let Some(first) = commands.first_mut().filter(|c| c.before.is_none()) {
                     first.before = self.checks_before();
                 }
                 commands
             }
             Action::PushBranches { remote, branches } => {
-                let mut args = vec!["push".to_owned(), "--force-with-lease".to_owned()];
+                if branches.is_empty() {
+                    return Err(Error::Git("Select branches to push.".into()));
+                }
+                let mut args = vec!["push".to_owned()];
+                if branches.len() > 1 {
+                    args.push("--atomic".to_owned());
+                }
+                for branch in branches {
+                    args.push(push_lease(&branch.upstream, branch.lease.as_deref())?);
+                }
                 if !config::run_hooks() {
                     args.push("--no-verify".to_owned());
                 }
                 args.push(remote.clone());
                 args.extend(branches.iter().map(|b| refspec(&b.branch, &b.upstream)));
                 let comment = format!(
-                    "--force-with-lease: each one only if {remote} still has what was fetched last, so nobody else’s new commits get overwritten"
+                    "Update the selected branches together only if each still points to its reviewed commit on {remote}"
                 );
                 vec![GitCommand::new(args).comment(comment).with_progress()]
             }
@@ -786,7 +963,7 @@ impl Repo {
             Action::SubmoduleAdd { url, path, branch } => self.plan_submodule_add(url, path, branch.as_deref()),
             Action::SubmoduleRemove { path } => self.plan_submodule_remove(path),
             Action::Fix { fix, .. } => {
-                let plan = self.plan_fix(fix)?;
+                let plan = self.plan_fix(fix, preview)?;
                 steps = plan.steps;
                 plan.commands
             }
@@ -891,7 +1068,7 @@ impl Repo {
         if no_verify || !config::run_hooks() {
             push.push("--no-verify".to_owned());
         }
-        push.push(format!("--force-with-lease={upstream}:{lease}"));
+        push.push(push_lease(upstream, Some(lease))?);
         push.extend([remote.to_owned(), refspec(branch, upstream)]);
         commands.push(
             GitCommand::new(push)
@@ -905,7 +1082,7 @@ impl Repo {
     }
 
     /// `mode` is the one picked for this pull; without it, the repository's setting.
-    fn pull_command(&self, remote: &str, branch: &str, mode: Option<PullMode>) -> GitCommand {
+    fn pull_commands(&self, remote: &str, branch: &str, mode: Option<PullMode>) -> Result<Vec<GitCommand>> {
         let (mode, note) = match mode.unwrap_or_else(|| self.pull_mode()) {
             PullMode::FastForward => ("--ff-only", "--ff-only: only if your branch has no commits of its own"),
             PullMode::Merge => (
@@ -914,15 +1091,42 @@ impl Repo {
             ),
             PullMode::Rebase => ("--rebase", "--rebase: no merge commit, your commits go on top"),
         };
+        let branch_ref = local_branch_ref(branch);
+        let autostash = self.pull_autostash();
+        let protect = mode == "--rebase" && self.backup_in_range(None)? && self.rebase_updates_refs();
+        if protect
+            && config::git_at_least(2, 38)
+            && let Some(tip) = self.remote_tip(remote, branch)
+        {
+            // Pull fetches again even after Fetch All. Separate that fetch so the range
+            // check and the rebase use the same commit, including after a force push.
+            let tracking = format!("refs/remotes/{remote}/{branch}");
+            let refspec = format!("+{branch_ref}:{tracking}");
+            let fetch = GitCommand::new(["fetch", remote, &refspec]).with_progress();
+            let mut args = vec!["rebase", if autostash { "--autostash" } else { "--no-autostash" }];
+            if self.backup_in_range(Some(&tip))? {
+                args.push("--no-update-refs");
+            }
+            args.push("FETCH_HEAD");
+            let mut rebase = GitCommand::new(args).comment(
+                "Fast-forward when possible. After fetching, disable update-refs only if a backup would move.",
+            );
+            rebase.pull_tracking = Some(tracking);
+            return Ok(vec![fetch, rebase]);
+        }
         let mut args = vec!["pull", mode];
         let mut comment = note.to_owned();
-        if self.pull_autostash() {
+        if autostash {
             args.push("--autostash");
             comment.push_str("; --autostash: keep uncommitted files");
         }
-        let branch_ref = local_branch_ref(branch);
         args.extend([remote, &branch_ref]);
-        GitCommand::new(args).comment(comment).with_progress()
+        if protect {
+            // No tracking ref to verify the fetched branch against, or an older Git.
+            args.splice(0..0, ["-c", "rebase.updateRefs=false"]);
+            comment.push_str(". Only the current branch moves to protect existing backups.");
+        }
+        Ok(vec![GitCommand::new(args).comment(comment).with_progress()])
     }
 }
 

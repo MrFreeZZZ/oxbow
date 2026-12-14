@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // The Stashes screen: every stash on the left, the picked one on the right with whether it
   // applies to the checked-out branch, its actions, its files and their diffs.
   import { useRepoScope } from "./repoScope";
@@ -30,6 +31,7 @@
     copy,
     panelWidth,
     onGrip,
+    onRecover,
   }: {
     history: History;
     ctx: BranchContext;
@@ -43,6 +45,7 @@
     /** The details panel's width, the same as beside History, so the list keeps the graph's width. */
     panelWidth: number;
     onGrip: (event: PointerEvent) => void;
+    onRecover: () => void;
   } = $props();
 
   let diffView = $state<DiffView>();
@@ -278,8 +281,9 @@
   {#if !stashes.length}
   <!-- No stashes at all: one message across the screen, not a list beside empty details. -->
   <section class="empty whole" aria-label="Stashes">
-    <svg class="icon big" viewBox="0 0 16 16"><path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3" /></svg>
+    <span class="big"><LucideIcon name="archive" size={32} /></span>
     <strong>No stashes</strong>
+    <button class="button small" onclick={onRecover}>Recover Deleted Stashes…</button>
     <span>A stash puts uncommitted changes aside, so you can switch branches without committing them, and bring them back later.</span>
     {#if ctx.uncommitted}
       <button class="button primary" onclick={() => run(stashRequest(ctx))} disabled={busy} title={busy ? "Finish or abort what is under way first" : "Stash your uncommitted changes"}>
@@ -295,14 +299,15 @@
   <section class="list" aria-label="Stashes">
     <div class="list-head">
       <span class="grow">{stashes.length} {stashes.length === 1 ? "stash" : "stashes"}{stashes.length > 1 ? " · newest first" : ""}</span>
+      <button class="link" onclick={onRecover} title="Recover Deleted Stashes…" aria-label="Recover Deleted Stashes…">Recover…</button>
       <button class="stash-now" onclick={() => run(stashRequest(ctx))} disabled={!ctx.uncommitted || busy} title={ctx.uncommitted ? "Stash your uncommitted changes" : changesUnknown(ctx) ? "Oxbow couldn’t read the uncommitted changes: git status failed" : "No uncommitted changes to stash"}>
-        <svg class="icon small" viewBox="0 0 16 16"><path d="M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3" /></svg>
+        <LucideIcon name="archive" size={14} />
         {ctx.uncommitted ? `Stash ${plural(ctx.uncommitted, "Change")}` : "Stash Changes"}
       </button>
     </div>
     {#if stashes.length}
       <label class="filter search-control">
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+        <LucideIcon name="search" size={13} />
         <input
           bind:this={filterInput}
           bind:value={filter}
@@ -321,7 +326,7 @@
             }
           }}
         />
-        {#if filter}<span class="found">{shown.length} of {stashes.length}</span><button class="clear" onclick={() => (filter = "")} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+        {#if filter}<span class="found">{shown.length} of {stashes.length}</span><button class="clear" onclick={() => (filter = "")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
       </label>
     {/if}
     {#if stashes.length && !shown.length}
@@ -425,7 +430,7 @@
         </div>
         {#if !busy}
           <p class="explain">
-            <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" /><path d="M8 7.2v3.6M8 5.1v.1" /></svg>
+            <LucideIcon name="info" size={14} />
             <span><b>Apply</b> brings the changes back and keeps the stash. <b>Pop</b> does the same, then drops the stash once it applies without conflicts. <b>New Branch…</b> pops it onto a new branch made at {shortId(stash.base)}.</span>
           </p>
         {/if}
@@ -620,10 +625,7 @@
     line-height: 1.4;
     color: var(--text2);
   }
-  .explain .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
+  .explain > :global(svg) {
     margin-top: 1px;
   }
   .explain b {
@@ -650,13 +652,8 @@
     font-size: var(--text-heading);
   }
   .big {
-    width: 32px;
-    height: 32px;
+    display: flex;
     margin-bottom: 4px;
-  }
-  .small {
-    width: 14px;
-    height: 14px;
   }
   .detail {
     position: relative;

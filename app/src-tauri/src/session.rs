@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oxbow_core::console;
-use oxbow_core::history::WorktreeSummary;
+use oxbow_core::history::WorkingChanges;
 use oxbow_core::{
     CommitDetail, DiffOptions, DiffPage, FileDiff, FolderCache, History, HistoryCache, Repo, Submodule, WorkingTree,
     Worktree,
@@ -53,6 +53,7 @@ pub(crate) struct Stops {
     running: Mutex<HashMap<StopScope, Vec<Arc<AtomicBool>>>>,
     paused: AtomicBool,
     undo_idle: Mutex<UndoIdle>,
+    idle_changed: tokio::sync::Notify,
 }
 
 const UNDO_IDLE_DELAY: Duration = Duration::from_millis(750);
@@ -62,13 +63,13 @@ const UNDO_IDLE_DELAY: Duration = Duration::from_millis(750);
 struct UndoIdle {
     readers: usize,
     last_activity: Option<Instant>,
-    warming: Option<Arc<AtomicBool>>,
+    warming: Option<(PathBuf, Arc<AtomicBool>)>,
 }
 
 impl UndoIdle {
     fn interrupt(&mut self) {
         self.last_activity = Some(Instant::now());
-        if let Some(cancel) = &self.warming {
+        if let Some((_, cancel)) = &self.warming {
             cancel.store(true, Ordering::Relaxed);
         }
     }
@@ -81,6 +82,9 @@ impl Drop for ForegroundRead<'_> {
         let mut idle = self.0.undo_idle.lock().expect("Undo idle lock");
         idle.readers -= 1;
         idle.last_activity = Some(Instant::now());
+        if idle.readers == 0 {
+            self.0.idle_changed.notify_waiters();
+        }
     }
 }
 
@@ -92,6 +96,7 @@ struct UndoWarmupRun {
 impl Drop for UndoWarmupRun {
     fn drop(&mut self) {
         self.stops.undo_idle.lock().expect("Undo idle lock").warming = None;
+        self.stops.idle_changed.notify_waiters();
     }
 }
 
@@ -123,13 +128,18 @@ impl Stops {
         if !running.is_empty() {
             return false;
         }
+        let mut idle = self.undo_idle.lock().expect("Undo idle lock");
+        idle.interrupt();
+        if idle.warming.is_some() {
+            return false;
+        }
         self.paused.store(true, Ordering::SeqCst);
-        self.undo_idle.lock().expect("Undo idle lock").interrupt();
         true
     }
 
     pub(crate) fn resume(&self) {
         self.paused.store(false, Ordering::SeqCst);
+        self.idle_changed.notify_waiters();
     }
 
     /// A Stop of its own for a run starting now in `window`: a run after it never clears it,
@@ -186,6 +196,16 @@ impl Stops {
         if running.keys().any(|scope| scope.removing.as_deref() == Some(path)) {
             return Err("Oxbow is removing this worktree. Try again when it finishes.".into());
         }
+        if removing {
+            let mut idle = self.undo_idle.lock().expect("Undo idle lock");
+            if idle.warming.as_ref().is_some_and(|(workdir, _)| workdir == path) {
+                idle.interrupt();
+                return Err(format!(
+                    "Oxbow is preparing Undo in {}. Try again when it finishes.",
+                    path.display()
+                ));
+            }
+        }
         if removing && let Some(scope) = running.keys().find(|scope| scope.worktree.as_deref() == Some(path)) {
             let reason = if scope.change == Some(RepoChange::Draft) {
                 "a draft is still being saved"
@@ -204,18 +224,26 @@ impl Stops {
         ForegroundRead(self)
     }
 
-    fn try_undo_warmup(self: &Arc<Self>, delay: Duration) -> Option<UndoWarmupRun> {
+    /// On contention wait for a notification, or for the remaining quiet period.
+    fn try_undo_warmup(self: &Arc<Self>, workdir: &Path, delay: Duration) -> Result<UndoWarmupRun, Option<Duration>> {
         let running = self.running.lock().expect("stops lock");
         if !running.is_empty() || self.paused.load(Ordering::SeqCst) {
-            return None;
+            return Err(None);
         }
         let mut idle = self.undo_idle.lock().expect("Undo idle lock");
-        if idle.readers != 0 || idle.warming.is_some() || idle.last_activity.is_some_and(|at| at.elapsed() < delay) {
-            return None;
+        if idle.readers != 0 || idle.warming.is_some() {
+            return Err(None);
+        }
+        if let Some(wait) = idle
+            .last_activity
+            .and_then(|at| delay.checked_sub(at.elapsed()))
+            .filter(|d| !d.is_zero())
+        {
+            return Err(Some(wait));
         }
         let cancel = Arc::default();
-        idle.warming = Some(Arc::clone(&cancel));
-        Some(UndoWarmupRun {
+        idle.warming = Some((workdir.to_owned(), Arc::clone(&cancel)));
+        Ok(UndoWarmupRun {
             stops: Arc::clone(self),
             cancel,
         })
@@ -229,6 +257,9 @@ impl Drop for RunStop {
             list.retain(|cancel| !Arc::ptr_eq(cancel, &self.cancel));
             if list.is_empty() {
                 running.remove(&self.scope);
+                if running.is_empty() {
+                    self.stops.idle_changed.notify_waiters();
+                }
             }
             self.stops.undo_idle.lock().expect("Undo idle lock").last_activity = Some(Instant::now());
         }
@@ -280,15 +311,6 @@ enum UndoWarmup {
     Waiting,
     Running(Arc<AtomicBool>),
     Done,
-}
-
-#[derive(Clone)]
-pub(crate) struct WorkingChanges {
-    pub(crate) snapshot: u64,
-    pub(crate) changes: Arc<WorkingTree>,
-    pub(crate) stamp: String,
-    pub(crate) head: Option<String>,
-    pub(crate) summary: WorktreeSummary,
 }
 
 impl Slot {
@@ -343,6 +365,18 @@ impl Slot {
         (self.repo.clone(), self.history_reads)
     }
 
+    pub(crate) fn history_cache(&self, known_snapshot: Option<u64>) -> HistoryCache {
+        let mut cache = self.history.clone();
+        if let Some(index) = &self.index_changes {
+            cache.after_index_write((known_snapshot == Some(index.snapshot)).then_some(index));
+        }
+        cache
+    }
+
+    pub(crate) fn worktree_seen(&self) -> Option<u64> {
+        self.watch.as_ref().and_then(oxbow_core::Watch::worktree_seen)
+    }
+
     pub(crate) fn keep_repo(&mut self, number: u64, fresh: &Repo) {
         if number == self.history_reads {
             self.repo = Some(fresh.clone());
@@ -363,10 +397,6 @@ impl Slot {
         if number <= self.history_kept {
             return false;
         }
-        let followed_index_read = self
-            .index_changes
-            .as_ref()
-            .is_some_and(|index| snapshot > index.snapshot && !history.unchanged);
         let index = self.index_changes.as_ref().filter(|index| {
             let worktree_row = history.rows.first().is_some_and(|row| row.worktree.is_some());
             if worktree_row == index.changes.is_empty() {
@@ -379,7 +409,13 @@ impl Slot {
                     && index.stamp == history.changes_stamp)
         });
         if let Some(index) = index {
-            history.unchanged &= history.changes_stamp == index.stamp;
+            // The first adoption is still a change for History and the Operation Log,
+            // even when Git did not need to list the files a second time.
+            history.unchanged &= history.changes_stamp == index.stamp
+                && self
+                    .changes
+                    .as_ref()
+                    .is_some_and(|kept| kept.snapshot == index.snapshot);
             history.snapshot = index.snapshot;
             history.changes = Some(index.changes.clone());
             history.changes_stamp = index.stamp.clone();
@@ -402,15 +438,14 @@ impl Slot {
             cache.keep_counts(&kept.changes, &kept.stamp, kept.head.as_deref());
         } else {
             history.snapshot = snapshot;
-            self.changes = history.changes.as_ref().map(|tree| WorkingChanges {
-                snapshot,
-                changes: tree.clone(),
-                stamp: history.changes_stamp.clone(),
-                head: history.head.commit.clone(),
-                summary: history.rows.first().and_then(|row| row.worktree).unwrap_or_default(),
-            });
+            self.changes = WorkingChanges::from_history(history);
         }
-        if followed_index_read {
+        if !history.unchanged
+            && self
+                .index_changes
+                .as_ref()
+                .is_some_and(|index| snapshot > index.snapshot)
+        {
             self.index_changes = None;
         }
         self.history_kept = number;
@@ -442,13 +477,58 @@ impl Slot {
             .map(|kept| kept.changes.clone())
     }
 
-    pub(crate) fn keep_working_counts(&mut self, snapshot: u64, counted: &Arc<WorkingTree>) {
-        if let Some(index) = self.index_changes.as_mut().filter(|index| index.snapshot == snapshot) {
-            index.changes = counted.clone();
+    /// Diffs may still address the old History list while the index is ahead.
+    /// Only the latest list can be counted against the live index.
+    pub(crate) fn count_snapshot(&self, snapshot: u64) -> Option<Arc<WorkingTree>> {
+        self.changes
+            .iter()
+            .chain(&self.index_changes)
+            .max_by_key(|kept| kept.snapshot)
+            .filter(|kept| kept.snapshot == snapshot)
+            .map(|kept| kept.changes.clone())
+    }
+
+    pub(crate) fn keep_working_counts(
+        &mut self,
+        snapshot: u64,
+        cancel: &AtomicBool,
+        counts: &oxbow_core::worktree::WorkingCounts,
+    ) -> bool {
+        if cancel.load(Ordering::Relaxed) || self.count_snapshot(snapshot).is_none() {
+            return false;
         }
+        let index = self.index_changes.as_mut().filter(|index| index.snapshot == snapshot);
         if let Some(kept) = self.changes.as_mut().filter(|kept| kept.snapshot == snapshot) {
-            kept.changes = counted.clone();
-            self.history.keep_counts(counted, &kept.stamp, kept.head.as_deref());
+            // History may already have adopted the index snapshot. Release both
+            // cache references during the update to avoid cloning every path.
+            if let Some(index) = index {
+                index.changes = Arc::default();
+                self.history.apply_counts(kept, counts);
+                index.changes = kept.changes.clone();
+            } else {
+                self.history.apply_counts(kept, counts);
+            }
+        } else if let Some(index) = index {
+            counts.apply(Arc::make_mut(&mut index.changes));
+        }
+        true
+    }
+
+    /// Keep the watch for Local History, even when the tab is out of sight.
+    fn deactivate(&mut self) {
+        if let Some(repo) = &self.repo {
+            repo.clear_reflog_cache();
+        }
+        // Activation can be rolled back before the UI switches tabs. Mounted views
+        // stop their reads when actually hidden. Only counts require an active slot.
+        if let Some(cancel) = self.lanes.remove("changes-counts") {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.commits.inactive = true;
+        self.commits.trim();
+        self.folder_cache = FolderCache::default();
+        if let Some(UndoWarmup::Running(cancel)) = &self.undo_warmup {
+            cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -504,11 +584,22 @@ pub(crate) enum Cached {
 pub(crate) struct CommitCache {
     entries: std::collections::VecDeque<(String, Cached, usize)>,
     bytes: usize,
+    inactive: bool,
 }
 
 impl CommitCache {
     /// About what the cached answers take, in bytes.
     const BUDGET: usize = 64 * 1024 * 1024;
+
+    const INACTIVE_BUDGET: usize = 4 * 1024 * 1024;
+
+    fn budget(&self) -> usize {
+        if self.inactive {
+            Self::INACTIVE_BUDGET
+        } else {
+            Self::BUDGET
+        }
+    }
 
     pub(crate) fn get(&mut self, key: &str) -> Option<Cached> {
         let at = self.entries.iter().position(|(k, ..)| k == key)?;
@@ -519,13 +610,15 @@ impl CommitCache {
     }
 
     pub(crate) fn put(&mut self, key: String, value: Cached) {
-        let size = match &value {
-            Cached::Detail(detail) => 1024 + detail.files.len() * 256 + detail.body.len(),
-            Cached::Diffs(diffs) => diffs_size(diffs),
-            Cached::Page(page) => diffs_size(&page.diffs),
-        };
-        // One answer bigger than a quarter of the budget would push out everything else.
-        if size > Self::BUDGET / 4 {
+        let size = key.len()
+            + 128
+            + match &value {
+                Cached::Detail(detail) => 1024 + detail.files.len() * 256 + detail.body.len() + detail.summary.len(),
+                Cached::Diffs(diffs) => diffs_size(diffs),
+                Cached::Page(page) => diffs_size(&page.diffs),
+            };
+        // Never admit a single result larger than the inactive budget or a quarter of the active one.
+        if size > (Self::BUDGET / 4).min(self.budget()) {
             return;
         }
         if let Some(at) = self.entries.iter().position(|(k, ..)| *k == key)
@@ -535,7 +628,11 @@ impl CommitCache {
         }
         self.bytes += size;
         self.entries.push_back((key, value, size));
-        while self.bytes > Self::BUDGET {
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        while self.bytes > self.budget() {
             let Some((.., old)) = self.entries.pop_front() else {
                 break;
             };
@@ -906,33 +1003,47 @@ impl Session {
 
     /// True while the selected repository is still waiting for a quiet period.
     async fn warm_undo_when_idle(&self, address: &Address) -> bool {
-        tokio::time::sleep(UNDO_IDLE_DELAY).await;
-        let (repo, run) = {
-            let mut repositories = self.repositories.lock().expect("session lock");
-            let active = repositories.active(&address.window).as_ref() == Some(address);
-            let Some(slot) = repositories.slots.get_mut(&address.id) else {
-                return false;
+        let (repo, run) = loop {
+            // Subscribe before checking readiness, so a finishing command cannot be missed.
+            let changed = self.stops.idle_changed.notified();
+            let wait = {
+                let mut repositories = self.repositories.lock().expect("session lock");
+                let active = repositories.active(&address.window).as_ref() == Some(address);
+                let Some(slot) = repositories.slots.get_mut(&address.id) else {
+                    return false;
+                };
+                let Some(repo) = slot.repo.as_ref().filter(|_| active) else {
+                    slot.undo_warmup = None;
+                    return false;
+                };
+                match self.stops.try_undo_warmup(&slot.workdir, UNDO_IDLE_DELAY) {
+                    Ok(run) => {
+                        slot.undo_warmup = Some(UndoWarmup::Running(run.cancel.clone()));
+                        break (repo.clone(), run);
+                    }
+                    Err(wait) => wait,
+                }
             };
-            let Some(repo) = slot.repo.as_ref().filter(|_| active).cloned() else {
-                slot.undo_warmup = None;
-                return false;
-            };
-            let Some(run) = self.stops.try_undo_warmup(UNDO_IDLE_DELAY) else {
-                return true;
-            };
-            slot.undo_warmup = Some(UndoWarmup::Running(run.cancel.clone()));
-            (repo, run)
+            if let Some(delay) = wait {
+                tokio::time::sleep(delay).await;
+            } else {
+                changed.await;
+            }
         };
         let cancel = run.cancel.clone();
         let _ = logged(
             Some(at(&repo)),
             console::EntryKind::Read,
             "Prepare Undo snapshot",
-            move || repo.warm_undo_index(&cancel),
+            move || {
+                // Keep the reservation until Git exits even if the awaiting task is dropped.
+                let result = repo.warm_undo_index(&run.cancel);
+                drop(run);
+                result
+            },
         )
         .await;
-        let interrupted = run.cancel.load(Ordering::Relaxed);
-        drop(run);
+        let interrupted = cancel.load(Ordering::Relaxed);
         self.with_slot(address, |slot| {
             slot.undo_warmup = Some(if interrupted {
                 UndoWarmup::Waiting
@@ -969,6 +1080,15 @@ impl Session {
             .slots
             .get_mut(&address.id)
             .map(f)
+    }
+
+    /// Background counts belong only to the visible tab. Check and publish under the same lock.
+    pub(crate) fn with_active_slot<T>(&self, address: &Address, f: impl FnOnce(&mut Slot) -> T) -> Option<T> {
+        let mut repositories = self.repositories.lock().expect("session lock");
+        if repositories.active(&address.window).as_ref() != Some(address) {
+            return None;
+        }
+        repositories.slots.get_mut(&address.id).map(f)
     }
 
     pub(crate) fn live(&self, address: &Address) -> bool {
@@ -1209,9 +1329,13 @@ impl Session {
         }
         self.check_tab_writes(&repositories, ids, true)?;
         before()?;
+        if let Some(old) = previous.filter(|&id| active != Some(id) && !ids.contains(&id)) {
+            repositories.slots.get_mut(&old).expect("previous tab").deactivate();
+        }
         let path = active.map(|id| {
             let slot = repositories.slots.get_mut(&id).expect("active tab");
             slot.published = true;
+            slot.commits.inactive = false;
             slot.workdir.clone()
         });
         let revision = repositories.next_id();
@@ -1298,6 +1422,7 @@ impl Session {
             self.stops.stop_where(|scope| scope.session == Some(id));
             slot.close();
         }
+        self.turns.wake_waiters();
     }
 
     /// Reserve the canonical working directory under the same lock used to publish tabs.
@@ -1398,12 +1523,16 @@ impl Session {
 
     pub(crate) fn publish_tab(&self, address: &Address) -> CommandResult<()> {
         let mut repositories = self.repositories.lock().expect("session lock");
+        let active = repositories.active(&address.window).as_ref() == Some(address);
         let slot = repositories
             .slots
             .get_mut(&address.id)
             .filter(|slot| slot.owner == address.window && slot.repo.is_some())
             .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
         slot.published = true;
+        if !active {
+            slot.deactivate();
+        }
         Ok(())
     }
 
@@ -1430,6 +1559,7 @@ impl Session {
             .ok_or_else(|| oxbow_core::Error::Cancelled.to_string())?;
         let legacy = replacing.is_some();
         slot.legacy |= legacy;
+        slot.commits.inactive = false;
         slot.published = true;
         if repositories.windows[&address.window].active == Some(address.id) {
             return Ok(());
@@ -1438,6 +1568,12 @@ impl Session {
         let owner = repositories.windows.get_mut(&address.window).expect("owner window");
         owner.replacing = revision;
         let previous = owner.active.replace(address.id);
+        if let Some(slot) = previous
+            .filter(|_| !legacy)
+            .and_then(|id| repositories.slots.get_mut(&id))
+        {
+            slot.deactivate();
+        }
         let old = previous
             .filter(|_| legacy)
             .and_then(|id| self.detach(&mut repositories, id));
@@ -1451,6 +1587,7 @@ impl Session {
     fn detach(&self, repositories: &mut Repositories, id: u64) -> Option<Slot> {
         let slot = repositories.slots.remove(&id)?;
         self.stops.stop_where(|scope| scope.session == Some(id));
+        self.turns.wake_waiters();
         self.forget_closed_fetch_pauses(repositories, &slot);
         Some(slot)
     }
@@ -1650,6 +1787,7 @@ pub(crate) fn stop_reads(window: RepoRequest, session: State<'_, Session>, lanes
             }
         }
     });
+    session.turns.wake_waiters();
 }
 
 /// Stop the action running in this window's sheet.
@@ -1663,6 +1801,7 @@ pub(crate) fn stop_action(window: RepoRequest, session: State<'_, Session>) {
             .stops
             .stop_where(|scope| scope.window == window.label() && scope.session == id);
     }
+    session.turns.wake_waiters();
 }
 
 #[cfg(test)]
@@ -1674,23 +1813,44 @@ mod tests {
     fn undo_warmup_yields_to_reads_and_writes_without_waiting_for_it_to_finish() {
         let stops = Arc::new(Stops::default());
         let quiet = std::time::Duration::ZERO;
+        let path = Path::new("worktree");
         let open_diff = stops.foreground_read();
-        assert!(stops.try_undo_warmup(quiet).is_none());
+        assert!(stops.try_undo_warmup(path, quiet).is_err());
         drop(open_diff);
-        assert!(stops.try_undo_warmup(std::time::Duration::from_secs(1)).is_none());
-        let warming = stops.try_undo_warmup(quiet).unwrap();
+        assert!(stops.try_undo_warmup(path, std::time::Duration::from_secs(1)).is_err());
+        let warming = stops.try_undo_warmup(path, quiet).unwrap();
         let next_diff = stops.foreground_read();
         assert!(warming.cancel.load(Ordering::Relaxed));
-        assert!(stops.try_undo_warmup(quiet).is_none());
+        assert!(stops.try_undo_warmup(path, quiet).is_err());
         drop(next_diff);
         drop(warming);
-        let warming = stops.try_undo_warmup(quiet).unwrap();
+        let warming = stops.try_undo_warmup(path, quiet).unwrap();
         let stage = stops.start("main");
         assert!(warming.cancel.load(Ordering::Relaxed));
         drop(warming);
-        assert!(stops.try_undo_warmup(quiet).is_none());
+        assert!(stops.try_undo_warmup(path, quiet).is_err());
         drop(stage);
-        assert!(stops.try_undo_warmup(quiet).is_some());
+        assert!(stops.try_undo_warmup(path, quiet).is_ok());
+    }
+
+    #[test]
+    fn restart_and_worktree_removal_wait_for_the_undo_process_to_exit() {
+        let stops = Arc::new(Stops::default());
+        let path = Path::new("worktree");
+        let warming = stops.try_undo_warmup(path, Duration::ZERO).unwrap();
+        assert!(!stops.pause_if_idle());
+        assert!(warming.cancel.load(Ordering::Relaxed));
+        assert!(stops.check_worktree(path, true).is_err());
+        assert!(stops.check_worktree(Path::new("other"), true).is_ok());
+        assert!(stops.check_worktree(path, false).is_ok());
+        drop(warming);
+        assert!(stops.check_worktree(path, true).is_ok());
+        assert!(stops.pause_if_idle());
+        assert!(stops.try_undo_warmup(path, Duration::ZERO).is_err());
+        stops.resume();
+        let warming = stops.try_undo_warmup(path, Duration::ZERO).unwrap();
+        assert!(stops.check_worktree(path, true).is_err());
+        assert!(warming.cancel.load(Ordering::Relaxed));
     }
 
     /// A repository with one commit in a folder of its own.
@@ -1753,10 +1913,10 @@ mod tests {
             history
         };
         let first = read(&mut slot, false, None, None);
-        let mut counted = (**first.changes.as_ref().unwrap()).clone();
-        repo.count_lines(&mut counted).unwrap();
-        let counted = Arc::new(counted);
-        slot.keep_working_counts(first.snapshot, &counted);
+        let counted = repo.working_counts(first.changes.as_ref().unwrap()).unwrap();
+        assert!(slot.keep_working_counts(first.snapshot, &AtomicBool::new(false), &counted));
+        let counted = slot.working_snapshot(first.snapshot).unwrap();
+        assert!(counted.counted);
         let unchanged = read(&mut slot, true, Some(1), Some(1));
         repo.run(&oxbow_core::cli::GitCommand::new([
             "update-ref",
@@ -1791,26 +1951,18 @@ mod tests {
         repo.run(&oxbow_core::cli::GitCommand::new(["add", "--", "a.txt"]))
             .unwrap();
         std::fs::write(repo.workdir().join("new.txt"), "new").unwrap();
-        let changes = Arc::new(repo.working_files().unwrap());
-        let stamp = repo.working_changes_stamp(&changes);
-        let head = repo.head().unwrap().commit;
+        let index = repo.working_changes(2, None).unwrap();
         std::fs::remove_dir_all(repo.workdir()).unwrap();
 
         for (snapshot, unchanged) in [(1, false), (3, true)] {
             let mut slot = Slot::default();
             let (_, number) = slot.start_history();
-            assert!(slot.keep_index_changes(WorkingChanges {
-                snapshot: 2,
-                changes: changes.clone(),
-                stamp: stamp.clone(),
-                head: head.clone(),
-                summary: changes.as_ref().into(),
-            }));
+            assert!(slot.keep_index_changes(index.clone()));
             let mut history = before.clone();
             history.unchanged = unchanged;
             assert!(keep_history(&mut slot, number, cache.clone(), &mut history, snapshot));
             assert_eq!(history.snapshot, 2);
-            assert_eq!(history.changes_stamp, stamp);
+            assert_eq!(history.changes_stamp, index.stamp);
             let worktree = history.rows[0].worktree.as_ref().unwrap();
             assert_eq!(worktree.files, 2);
             assert_eq!(worktree.staged, 1);
@@ -1823,13 +1975,7 @@ mod tests {
 
         let mut slot = Slot::default();
         let (_, number) = slot.start_history();
-        assert!(slot.keep_index_changes(WorkingChanges {
-            snapshot: 2,
-            summary: changes.as_ref().into(),
-            changes,
-            stamp,
-            head,
-        }));
+        assert!(slot.keep_index_changes(index));
         assert!(keep_history(&mut slot, number, cache, &mut clean, 1));
         assert_eq!(clean.snapshot, 1);
         assert!(clean.changes.unwrap().is_empty());
@@ -1837,33 +1983,145 @@ mod tests {
     }
 
     #[test]
+    fn late_counts_cannot_change_history_after_a_newer_index_snapshot() {
+        let repo = repo("late-counts");
+        std::fs::write(repo.workdir().join("a.txt"), "edited\nmore\n").unwrap();
+        let mut slot = Slot::default();
+        slot.open(repo.clone());
+        read_history(&mut slot, |_| {});
+        let old = slot.changes.as_ref().unwrap().clone();
+        let counted = repo.working_counts(&old.changes).unwrap();
+        repo.run(&oxbow_core::cli::GitCommand::new(["add", "--", "a.txt"]))
+            .unwrap();
+        let snapshot = old.snapshot + 1;
+        assert!(slot.keep_index_changes(repo.working_changes(snapshot, None).unwrap()));
+        assert!(!slot.keep_working_counts(old.snapshot, &AtomicBool::new(false), &counted));
+        assert!(Arc::ptr_eq(&slot.working_snapshot(old.snapshot).unwrap(), &old.changes));
+        assert!(!slot.working_snapshot(snapshot).unwrap().counted);
+    }
+
+    #[test]
+    fn only_the_active_tabs_latest_count_can_publish() {
+        let session = Session::default();
+        let repo_a = repo("counts-a");
+        let repo_b = repo("counts-b");
+        let a = open(&session, "main", &repo_a, false);
+        let b = open(&session, "main", &repo_b, false);
+        session.activate(&a, None).unwrap();
+        std::fs::write(repo_a.workdir().join("a.txt"), "new\nmore\n").unwrap();
+        let index = repo_a.working_changes(1, None).unwrap();
+        let counted = repo_a.working_counts(&index.changes).unwrap();
+        let lane = |slot: &mut Slot| slot.lane("changes-counts".into());
+        let other = session.with_slot(&b, lane).unwrap();
+        let (old, diff) = session
+            .with_slot(&a, |slot| {
+                assert!(slot.keep_index_changes(index));
+                (lane(slot), slot.lane("changes-unstaged".into()))
+            })
+            .unwrap();
+        let latest = session.with_slot(&a, lane).unwrap();
+        let publish =
+            |cancel: &AtomicBool| session.with_active_slot(&a, |slot| slot.keep_working_counts(1, cancel, &counted));
+        assert_eq!(publish(&old), Some(false));
+        session.activate(&b, None).unwrap();
+        assert_eq!(publish(&latest), None);
+        assert!(latest.load(Ordering::Relaxed));
+        assert!(!other.load(Ordering::Relaxed));
+        session.activate(&a, None).unwrap();
+        let fresh = session.with_slot(&a, lane).unwrap();
+        assert_eq!(publish(&latest), Some(false));
+        assert_eq!(publish(&fresh), Some(true));
+        let tree = session.with_slot(&a, |slot| slot.count_snapshot(1)).flatten().unwrap();
+        assert_eq!((tree.unstaged[0].additions, tree.unstaged[0].deletions), (2, 1));
+        assert!(!diff.load(Ordering::Relaxed) && other.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn rolled_back_activation_keeps_reads_of_the_still_visible_view() {
+        let session = Session::default();
+        let visible = repo("visible");
+        let transient = repo("transient");
+        let a = open(&session, "main", &visible, false);
+        let b = open(&session, "main", &transient, false);
+        session.activate(&a, None).unwrap();
+        let reads = session
+            .with_slot(&a, |slot| {
+                ["history-blame", "browseContent", "reflog", "deepRecovery"].map(|lane| slot.lane(lane.into()))
+            })
+            .unwrap();
+        session.activate(&b, None).unwrap();
+        session.activate(&a, None).unwrap();
+        assert!(reads.iter().all(|read| !read.load(Ordering::Relaxed)));
+        session.with_slot(&a, Slot::stop_reads).unwrap();
+        assert!(reads.iter().all(|read| read.load(Ordering::Relaxed)));
+        std::fs::remove_dir_all(visible.workdir()).unwrap();
+        std::fs::remove_dir_all(transient.workdir()).unwrap();
+    }
+
+    #[test]
+    fn inactive_tabs_trim_old_diffs_and_limit_late_results() {
+        let mut slot = Slot::default();
+        let size = CommitCache::INACTIVE_BUDGET;
+        let repo = repo("inactive-cache");
+        let mut detail = repo.commit_detail(&repo.head().unwrap().commit.unwrap()).unwrap();
+        detail.body = "x".repeat(size / 2);
+        let entry = Cached::Detail(Arc::new(detail));
+        slot.commits.put("old".into(), entry.clone());
+        slot.commits.put("recent".into(), entry.clone());
+        assert!(slot.commits.bytes > size);
+        let diff = slot.lane("changes-unstaged".into());
+        slot.deactivate();
+        assert!(slot.commits.get("old").is_none());
+        assert!(slot.commits.get("recent").is_some());
+        assert_eq!(slot.commits.budget(), size);
+        slot.commits.put("late".into(), entry);
+        assert!(slot.commits.get("recent").is_none());
+        assert!(slot.commits.get("late").is_some());
+        assert!(slot.commits.bytes <= size);
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
+        assert!(!diff.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn adopting_counted_index_files_warms_the_history_cache() {
         let repo = repo("counted-index");
         std::fs::write(repo.workdir().join("a.txt"), "edited\n").unwrap();
-        repo.run(&oxbow_core::cli::GitCommand::new(["add", "--", "a.txt"]))
-            .unwrap();
         let mut slot = Slot::default();
         slot.open(repo.clone());
-        let mut cache = HistoryCache::default();
         let options = HistoryOptions {
             seen: Some(1),
+            quiet: true,
             ..HistoryOptions::default()
         };
-        let mut history = repo.history_with(&options, &mut cache, None).unwrap();
-        let changes = history.changes.as_ref().unwrap();
-        let mut counted = (**changes).clone();
-        repo.count_lines(&mut counted).unwrap();
-        let counted = Arc::new(counted);
-        assert!(slot.keep_index_changes(WorkingChanges {
-            snapshot: 1,
-            changes: changes.clone(),
-            stamp: history.changes_stamp.clone(),
-            head: history.head.commit.clone(),
-            summary: changes.as_ref().into(),
-        }));
-        slot.keep_working_counts(1, &counted);
+        let before = repo.history_with(&options, &mut slot.history, None).unwrap();
+        repo.run(&oxbow_core::cli::GitCommand::new(["add", "--", "a.txt"]))
+            .unwrap();
+        let index = repo.working_changes(1, options.seen).unwrap();
+        let counted = repo.working_counts(&index.changes).unwrap();
+        assert!(slot.keep_index_changes(index));
+        assert!(slot.keep_working_counts(1, &AtomicBool::new(false), &counted));
+        let counted = slot.working_snapshot(1).unwrap();
+        assert!(counted.counted);
+        // A caller which has not adopted this snapshot must confirm it for itself.
+        for known in [None, Some(0)] {
+            let mut cache = slot.history_cache(known);
+            let fresh = repo.history_with(&options, &mut cache, Some(&before.key)).unwrap();
+            assert!(fresh.reads.iter().any(|c| c.starts_with("git status")));
+        }
         let (_, number) = slot.start_history();
+        let mut cache = slot.history_cache(Some(1));
+        let mut history = repo.history_with(&options, &mut cache, Some(&before.key)).unwrap();
+        assert!(
+            !history.reads.iter().any(|c| c.starts_with("git status")),
+            "{:?}",
+            history.reads
+        );
         assert!(keep_history(&mut slot, number, cache, &mut history, 2));
+        assert!(
+            !history.unchanged,
+            "the first refresh after staging must publish the change"
+        );
+        assert_eq!(history.rows[0].worktree.unwrap().staged, 1);
         assert_eq!(history.snapshot, 1);
         assert!(Arc::ptr_eq(history.changes.as_ref().unwrap(), &counted));
         let quiet = repo
@@ -1878,14 +2136,44 @@ mod tests {
     }
 
     #[test]
+    fn late_history_cannot_relabel_the_confirmed_index_with_a_new_watch_count() {
+        let repo = repo("index-watch-race");
+        let mut slot = Slot::default();
+        slot.open(repo.clone());
+        std::fs::write(repo.workdir().join("a.txt"), "edited\n").unwrap();
+        let (_, older) = slot.start_history();
+        let mut cache = slot.history.clone();
+        let mut options = HistoryOptions {
+            seen: Some(5),
+            quiet: true,
+            ..Default::default()
+        };
+        let mut history = repo.history_with(&options, &mut cache, None).unwrap();
+        repo.run(&oxbow_core::cli::GitCommand::new(["add", "--", "a.txt"]))
+            .unwrap();
+        let index = repo.working_changes(2, options.seen).unwrap();
+        std::fs::write(repo.workdir().join("new.txt"), "new\n").unwrap();
+        options.seen = Some(6);
+        assert!(slot.keep_index_changes(index));
+        assert!(keep_history(&mut slot, older, cache, &mut history, 1));
+        assert_eq!(history.snapshot, 2);
+        let (_, number) = slot.start_history();
+        let mut cache = slot.history_cache(Some(2));
+        let mut next = repo.history_with(&options, &mut cache, Some(&history.key)).unwrap();
+        assert!(next.reads.iter().any(|c| c.starts_with("git status")));
+        assert!(keep_history(&mut slot, number, cache, &mut next, 3));
+        assert_eq!(next.snapshot, 3);
+        assert_eq!(next.changes.unwrap().unstaged[0].path, "new.txt");
+        assert!(slot.working_snapshot(2).is_none());
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
+    }
+
+    #[test]
     fn an_older_index_read_cannot_replace_files_kept_by_history_or_another_index_read() {
-        let changes = Arc::new(WorkingTree::default());
-        let index = |snapshot| WorkingChanges {
-            snapshot,
-            changes: changes.clone(),
-            stamp: String::new(),
-            head: None,
-            summary: WorktreeSummary::default(),
+        let index = |snapshot| {
+            let mut index = WorkingChanges::default();
+            index.snapshot = snapshot;
+            index
         };
         let mut slot = Slot {
             changes: Some(index(2)),
@@ -2586,6 +2874,31 @@ mod tests {
                 .is_some()
         );
         std::fs::remove_dir_all(repo.workdir()).unwrap();
+    }
+
+    #[test]
+    fn removing_a_window_wakes_its_cancelled_turn_without_waiting_for_the_owner() {
+        let session = Session::default();
+        let common = Path::new("/nowhere/repo/.git");
+        let change = |window: &str| turns::Running::new(window, "repo".into(), "Commit".into());
+        let _owner = session
+            .turns
+            .take(common, change("owner"), &AtomicBool::default(), |_| {})
+            .unwrap();
+        let run = session.stops.start("other");
+        let turns = session.turns.clone();
+        let (waiting, ready) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let turn = turns.take(common, change("other"), &run.cancel, |_| waiting.send(()).unwrap());
+            done.send(turn.is_none()).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Let the waiter enter the condition variable's 250 ms fallback wait.
+        std::thread::sleep(Duration::from_millis(20));
+        session.remove_window("other");
+        assert!(finished.recv_timeout(Duration::from_millis(180)).unwrap());
+        waiter.join().unwrap();
     }
 
     #[test]

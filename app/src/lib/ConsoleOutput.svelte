@@ -1,7 +1,12 @@
 <script lang="ts">
   import { lineKind } from "./confirm.svelte";
   import type { ConsoleLine } from "./console";
-  let { lines }: { lines: ConsoleLine[] } = $props();
+  import ConsoleMatch from "./ConsoleMatch.svelte";
+  import type { Highlight } from "./consoleView";
+  let { lines, numbers = false, wrap = true, marks, command }: {
+    lines: ConsoleLine[]; numbers?: boolean; wrap?: boolean;
+    marks?: Map<string, Highlight[]>; command?: number;
+  } = $props();
   const MASK = "••••••";
   /** Parts of an output line: masked secrets and commit ids get their own color. */
   function parts(text: string): { text: string; kind: "text" | "mask" | "sha" }[] {
@@ -15,11 +20,12 @@
   }
 </script>
 
-<div class="out mono selectable">
+<div class="out mono selectable" class:numbers class:nowrap={!wrap}>
   {#each lines as line, i (i)}
     {@const kind = lineKind(line.t, !!line.e)}
-    <div class="line" class:hint={kind === "hint"} class:cut={/^⋯ \d+ more lines ⋯$/.test(line.t)}>
-      {#each parts(line.t) as part, k (k)}<span class={part.kind}>{part.text}</span>{/each}
+    {@const ranges = marks?.get(command + ":" + i)}
+    <div class="line" data-number={i + 1} class:hint={kind === "hint"} class:cut={/^⋯ \d+ more lines ⋯$/.test(line.t)}>
+      {#if ranges}<ConsoleMatch text={line.t} marks={ranges} />{:else}{#each parts(line.t) as part, k (k)}<span class={part.kind}>{part.text}</span>{/each}{/if}
     </div>
   {/each}
 </div>
@@ -35,6 +41,25 @@
     line-height: var(--term-line);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+  .out.nowrap { overflow-x: auto; white-space: pre; word-break: normal; }
+  .out.numbers { padding-left: 0; border: 0; }
+  .out:not(.nowrap) .line { content-visibility: auto; contain-intrinsic-block-size: auto 1lh; }
+  .numbers .line { position: relative; padding-left: 5ch; min-height: 1lh; }
+  .numbers .line::before {
+    content: attr(data-number);
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3ch;
+    padding-right: 1ch;
+    box-sizing: content-box;
+    color: var(--text2);
+    text-align: right;
+    border-right: 1px solid var(--term-border);
+    user-select: none;
+    -webkit-user-select: none;
   }
   .out .hint {
     color: var(--term-hint);

@@ -11,6 +11,7 @@ import { exerciseRepositoryProjects } from "./repoProjects.mjs";
 import commitSearch from "./browse-commit-search.mjs";
 import cloneExisting from "./clone-existing.mjs";
 import { commitTemplateScenarios } from "./commitTemplate.mjs";
+import { operationLogScenarios, savedFilesScenario } from "./operationLog.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
 import { git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
 
@@ -234,6 +235,14 @@ export const SCENARIOS = [
         const controls = async (...labels) => {
           await page.until(() => page.all(`${toolbar} button`).filter(visible)
             .map((button) => button.ariaLabel).join("|") === labels.join("|"), labels.join(", "));
+          for (const button of page.all(`${toolbar} button`)) {
+            const icon = button.querySelector("svg");
+            const pane = [...icon.querySelectorAll("path")].find(path => getComputedStyle(path).fill !== "none");
+            if (!!pane !== button.ariaLabel.startsWith("Hide "))
+              throw new Error(`${button.ariaLabel} should fill only a visible panel`);
+            if (pane && (pane.getBBox().x < icon.viewBox.baseVal.width / 2) !== (button.ariaLabel === "Hide Graph"))
+              throw new Error(`${button.ariaLabel} fills the wrong side`);
+          }
         };
         const collapse = () => page.button("Collapse All File Lists");
         const expectCollapseBesideHelp = () => {
@@ -526,6 +535,9 @@ export const SCENARIOS = [
         commit("Uncommitted changes").click();
         await page.until(() => document.querySelector('aside .all-diffs [aria-label="Unstaged changes"]') &&
           document.querySelector('aside .all-diffs [aria-label="Staged changes"]'), "worktree click restores the overall diff");
+        const label = document.querySelector("aside .all-changes .heading-slot .label");
+        if (!label || label.scrollWidth > label.clientWidth)
+          throw new Error("The working copy should show the full All Changes label");
         if (!document.querySelector('.history .inline-files [aria-label="Working copy"]') || document.querySelector(".history .name[aria-current=true]"))
           throw new Error("The first worktree click should clear the file selection and keep the list open");
         commit("Uncommitted changes").click();
@@ -544,7 +556,7 @@ export const SCENARIOS = [
         if (document.activeElement?.getAttribute("aria-label") !== "Commit summary") throw new Error("Commit lost Summary focus");
         commit("Uncommitted changes").click();
         await page.until(() => !document.querySelector('.history .inline-files [aria-label="Working copy"]'), "second click collapses");
-        await chain("parent");
+        (await page.until(() => document.querySelector("aside.panel .head-link:enabled"), "working copy HEAD")).click();
         await page.until(() => opened().length === 2 && isOpen("Many files") && active("Many files"), "parent of the working copy");
         (await page.until(() => page.all(".history button.diff-list-file", "README.md")[0], "README file")).click();
         await page.until(() => document.querySelector("aside.panel .diff-toolbar .caption")?.textContent.includes("File 1 of 301"), "single-file diff");
@@ -1034,8 +1046,20 @@ export const SCENARIOS = [
           const box = element.getBoundingClientRect();
           return box.left + box.width / 2;
         };
-        const sample = () => {
+        const sample = async () => {
+          // ResizeObserver can rebalance the toolbar over several frames after a checkout.
+          const positions = () => [editor, search, fetch].map(midpoint).join(",");
+          const deadline = performance.now() + 3000;
+          let previous;
+          do {
+            if (performance.now() > deadline) throw new Error("Toolbar positions did not settle");
+            previous = positions();
+            await page.paint();
+          } while (positions() !== previous);
           const field = search.getBoundingClientRect();
+          const height = toolbar.closest(".window.mac:not(.with-repo-tabs)") ? 40 : 44;
+          if (toolbar.offsetHeight !== height || field.height !== 30)
+            throw new Error(`Unexpected toolbar or search height at ${innerWidth}px`);
           if (field.width < 200 || picker.getBoundingClientRect().right > field.left)
             throw new Error(`The branch picker squeezed Search History at ${innerWidth}px`);
           return { search: midpoint(search), target: (midpoint(editor) + midpoint(fetch)) / 2 };
@@ -1049,7 +1073,7 @@ export const SCENARIOS = [
           await page.until(() => [toolbar, toolbar.parentElement].every((el) =>
             !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")),
           "the toolbar transition to finish");
-          const before = sample();
+          const before = await sample();
           picker.click();
           const branch = await page.until(() => page.all('[aria-label="Check out branch"] [role="menuitemradio"]', name)[0], name);
           if (branch.closest("[role=menu]").getBoundingClientRect().top < search.getBoundingClientRect().bottom)
@@ -1057,7 +1081,7 @@ export const SCENARIOS = [
           branch.click();
           await page.until(() => picker.textContent.trim() === name, `${name} checked out`);
           await page.paint();
-          const after = sample();
+          const after = await sample();
           if (Math.abs(after.search - before.search) > 1)
             throw new Error(`At ${width}px, the branch name shifted Search History from ${before.search} to ${after.search}`);
           for (const { search, target } of [before, after]) {
@@ -1079,7 +1103,7 @@ export const SCENARIOS = [
               field.dispatchEvent(new Event("input", { bubbles: true }));
               await page.until(() => !!toolbar.querySelector(".trail > .status") === !query, "the toolbar status to match the search");
               await page.paint();
-              const { search, target } = sample();
+              const { search, target } = await sample();
               if (width === 1440 && Math.abs(search - target) > 1)
                 throw new Error(`Changing tabs or search centered Search History at ${search} instead of ${target}`);
             }
@@ -1092,11 +1116,11 @@ export const SCENARIOS = [
                 !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")),
               "the toolbar transition to finish");
               await page.paint();
-              const before = sample();
+              const before = await sample();
               lead.append(repoPicker);
               try {
                 await page.paint();
-                const { search, target } = sample();
+                const { search, target } = await sample();
                 if (Math.abs(before.target - target) < 10)
                   throw new Error("Moving the repository picker did not shift the editor anchor");
                 if (Math.abs(search - target) > 1)
@@ -1120,14 +1144,26 @@ export const SCENARIOS = [
               const counts = [...document.querySelectorAll('.local-branch[data-ref="diverged"] .branch-counts > span')];
               if (counts.map((count) => count.textContent).join(" ") !== "1↑ 2↓")
                 throw new Error("The sidebar must show the counts before their tracking arrows");
+              if (toolbar.querySelector(".sync .count"))
+                throw new Error("The compact toolbar must hide sync counts");
             }
             const { left, right, top, height } = more.getBoundingClientRect();
             if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
               throw new Error(`More is clipped in the ${innerWidth}px toolbar on ${name} (right edge ${right})`);
-            sample();
+            await sample();
             more.click();
             await page.until(() => page.all('[role="menuitem"]', "Settings…").length, "Settings in More");
             more.click();
+          }
+          await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
+            label: "main", value: { Logical: { width: 1440, height: 860 } },
+          });
+          await page.until(() => toolbar.querySelectorAll(".sync .count").length === 2, "both sync counts on the wide toolbar");
+          for (const [action, expected] of [["Pull", "2"], ["Push", "1"]]) {
+            const button = toolbar.querySelector(`.sync button[aria-label^="${action}"]`);
+            const count = button.querySelector(".count");
+            if (count.textContent !== expected || count.getBoundingClientRect().right > button.querySelector("svg").getBoundingClientRect().left)
+              throw new Error(`${action} must show ${expected} before its arrow`);
           }
         }
       }, { long, tabs, unpublished });
@@ -1207,52 +1243,7 @@ export const SCENARIOS = [
       });
     },
   },
-  {
-    name: "reflog keeps files available with current branch only",
-    async run(ctx) {
-      const dir = repo(`${ctx.dir}/reflog-files`, 3);
-      git(dir, "switch", "-c", "side", "HEAD~1");
-      write(dir, "src/side.txt", "a file only on side\n");
-      write(dir, "src/other.txt", "another file only on side\n");
-      git(dir, "add", "-A");
-      git(dir, "commit", "-qm", "Side-only commit");
-      git(dir, "switch", "main");
-      const app = await ctx.start(dir);
-      await app.js(async (page) => {
-        const row = () => page.all('.history [role="treeitem"]', "Side-only commit")[0];
-        const focus = () => document.querySelector(".history .focus-toggle");
-        const collapse = () => page.button("Collapse All File Lists");
-        (await page.until(row, "commit on the side branch")).click();
-        await page.until(() => row()?.ariaExpanded === "true" && !collapse()?.disabled, "the side commit file list");
-        const graph = document.querySelector('[aria-label="Commits"]');
-        const key = page.all('.history [role="treeitem"]')[0] === row() ? "ArrowDown" : "ArrowUp";
-        graph.dispatchEvent(new KeyboardEvent("keydown", {
-          key, bubbles: true, cancelable: true,
-        }));
-        await page.until(() => row()?.ariaExpanded === "true" && row()?.ariaSelected === "false", "main selected without opening another file list");
-        focus().click();
-        await page.until(() => !row() && collapse()?.disabled, "no visible file lists with the filter on");
-        focus().click();
-        await page.until(() => row()?.ariaExpanded === "true" && !collapse()?.disabled, "the open side list is back");
-        await page.click("Collapse All File Lists");
-        focus().click();
-        await page.until(() => focus()?.getAttribute("aria-pressed") === "true" && !row(), "the branch filter hides the side commit");
-        const log = await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log in the sidebar");
-        log.click();
-        await page.click("Git Reflog");
-        await page.click("Show All Moves");
-        await page.click("Show Side-only commit");
-        await page.until(() => page.all("aside.panel h1", "Side-only commit").length, "the side commit in the details");
-        if (focus()?.getAttribute("aria-pressed") !== "true" || row()) throw new Error("Opening the reflog commit changed the branch filter");
-        const file = await page.until(() => document.querySelector('aside.panel .standalone-files button[title="src/side.txt"]'), "the selected commit's compact file list");
-        file.click();
-        const fileDiff = () => page.all("aside.panel .diff .diff-count", "File 2 of 2")[0];
-        await page.until(fileDiff, "the selected file's diff");
-        focus().click();
-        await page.until(() => row() && fileDiff() && !document.querySelector("aside.panel .standalone-files"), "the graph contains the commit and retains the selected file");
-      });
-    },
-  },
+  ...operationLogScenarios(openChanged),
   {
     name: "history saves graph and diff visibility across repository tabs and restarts",
     async run(ctx) {
@@ -1333,7 +1324,7 @@ export const SCENARIOS = [
           };
           const menu = strip.querySelector('[aria-label="Repository menu"]');
           const tab = strip.querySelector('[data-tab-id][aria-current="true"]');
-          const closeIcon = tab.parentElement.querySelector(".close .icon");
+          const closeIcon = tab.parentElement.querySelector(".close svg");
           const { width, height } = position(closeIcon);
           return {
             height: strip.getBoundingClientRect().height,
@@ -1684,6 +1675,7 @@ export const SCENARIOS = [
       return `an outside change shows in ${seen} ms; picked, then changed outside: ${last}`;
     },
   },
+  savedFilesScenario({ conflictFiles, openConflict, eventually }),
   {
     name: "conflicts kept over a restart",
     // A rebase stopped in conflicts: a side picked, lines typed, another screen, the app quit

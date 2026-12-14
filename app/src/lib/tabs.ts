@@ -17,15 +17,22 @@ export type TabStepper = (by: 1 | -1, wrap: boolean) => boolean;
 
 const steppers = new WeakMap<Element, TabStepper>();
 
-/** `use:tabStepper={step}` on a `role="tablist"`: ⌥⌘→, ⌥⌘← and the arrow keys go through it. */
-export function tabStepper(node: HTMLElement, step: TabStepper) {
-  steppers.set(node, step);
+type FileSteps = { step: TabStepper; canStep: boolean; available: Set<Element> };
+
+/** Register keyboard navigation and tell the repository's menu when files can be stepped through. */
+export function tabStepper(node: HTMLElement, initial: FileSteps) {
+  const { available } = initial;
+  function update({ step, canStep }: FileSteps) {
+    steppers.set(node, step);
+    if (canStep) available.add(node);
+    else available.delete(node);
+  }
+  update(initial);
   return {
-    update(next: TabStepper) {
-      steppers.set(node, next);
-    },
+    update,
     destroy() {
       steppers.delete(node);
+      available.delete(node);
     },
   };
 }

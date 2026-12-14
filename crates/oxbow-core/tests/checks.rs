@@ -1,6 +1,6 @@
 mod support;
 
-use oxbow_core::{Action, ActionEvent, CommitCheck, Error, FailureKind, Fix, Repo, TrustKind, trust};
+use oxbow_core::{Action, ActionEvent, CommitCheck, Error, FailureKind, Fix, Repo, TrustKind, console, trust};
 use std::sync::atomic::AtomicBool;
 use std::{fs, sync::Arc};
 use support::Fixture;
@@ -32,6 +32,126 @@ fn staged() -> Fixture {
     fx.write("b.txt", "b\n");
     fx.git(&["add", "b.txt"]);
     fx
+}
+
+fn check_reads(repo: &Repo, title: &str) -> usize {
+    let log = console::entries(Some(repo.workdir()));
+    let entry = log.last().unwrap();
+    assert_eq!(entry.title, title);
+    entry
+        .commands
+        .iter()
+        .filter(|c| c.display.ends_with("--get-all oxbow.check"))
+        .count()
+}
+
+fn perform_counting_checks(repo: &Repo, action: &Action, expected: usize) -> Result<String, Error> {
+    let result = console::scope(Some(repo.workdir()), console::EntryKind::Action, "Commit", || {
+        repo.perform(action)
+    });
+    assert_eq!(check_reads(repo, "Commit"), expected, "{action:?}");
+    result
+}
+
+#[test]
+fn commit_reads_checks_once_when_executing() {
+    let mut fx = staged();
+    let repo = Repo::open(fx.path()).unwrap();
+    perform_counting_checks(&repo, &commit(false), 1).unwrap();
+    assert_eq!(fx.git(&["show", "HEAD:b.txt"]), "b");
+}
+
+#[cfg(unix)]
+#[test]
+fn execution_reads_the_current_checks_and_logs_the_changes_by_checks_and_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fx = staged();
+    let repo = Repo::open(fx.path()).unwrap();
+    let action = commit(false);
+    repo.set_commit_checks(&[check("exit 1", true)]).unwrap();
+    let preview = console::scope(Some(fx.path()), console::EntryKind::Read, "Preview", || {
+        repo.plan(&action)
+    })
+    .unwrap();
+    assert_eq!(preview.commands[0].before.as_deref(), Some("exit 1"));
+    assert_eq!(check_reads(&repo, "Preview"), 1);
+    assert_eq!(
+        repo.plan_with_backup(&action, None).unwrap().commands[0].before,
+        preview.commands[0].before
+    );
+
+    repo.set_commit_checks(&[check("echo checked > b.txt", true), check("git add b.txt", true)])
+        .unwrap();
+    fx.write(
+        ".git/hooks/commit-msg",
+        "#!/bin/sh\necho rewritten > \"$1\"\necho later > b.txt\n",
+    );
+    fs::set_permissions(
+        fx.path().join(".git/hooks/commit-msg"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    perform_counting_checks(&repo, &action, 1).unwrap();
+    assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "rewritten");
+    assert_eq!(fx.git(&["show", "HEAD:b.txt"]), "checked");
+    let log = repo.operation_log().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].head_after.commit, Some(fx.git(&["rev-parse", "HEAD"])));
+    let tree = fx.git(&["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(log[0].before.index.as_ref(), Some(&tree));
+    assert_eq!(log[0].before.worktree, tree);
+    assert_eq!(log[0].after.index.as_ref(), Some(&tree));
+    assert_eq!(fx.git(&["show", &format!("{}:b.txt", log[0].after.worktree)]), "later");
+}
+
+#[test]
+fn internal_commit_plans_do_not_read_checks_again() {
+    use oxbow_core::changelists::{ChangelistEdit, Moving};
+
+    for kind in ["amend", "empty", "list"] {
+        let mut fx = staged();
+        let repo = Repo::open(fx.path()).unwrap();
+        let mut action = commit(false);
+        let Action::Commit {
+            amend,
+            empty,
+            changelist,
+            ..
+        } = &mut action
+        else {
+            unreachable!()
+        };
+        *amend = kind == "amend";
+        *empty = kind == "empty";
+        if kind == "list" {
+            fx.write("a.txt", "from list\n");
+            let view = repo
+                .edit_changelists(&ChangelistEdit::Create {
+                    name: "List".into(),
+                    moving: Some(Moving::Files {
+                        paths: vec!["a.txt".into()],
+                    }),
+                })
+                .unwrap();
+            *changelist = Some(view.lists[0].id.clone());
+        }
+        repo.set_commit_checks(&[check("echo ok", true)]).unwrap();
+        assert_eq!(
+            repo.plan(&action).unwrap().commands[0].before.as_deref(),
+            Some("echo ok")
+        );
+        perform_counting_checks(&repo, &action, 1).unwrap();
+        assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "Second");
+        assert_eq!(
+            fx.git(&["show", "HEAD:a.txt"]),
+            if kind == "list" { "from list" } else { "a" }
+        );
+        assert_eq!(
+            fx.git(&["diff", "--cached", "--name-only"]),
+            if kind == "amend" { "" } else { "b.txt" }
+        );
+    }
 }
 
 #[test]
@@ -164,7 +284,7 @@ fn a_failing_check_stops_the_commit_until_skipped() {
     assert_eq!(failure.check.as_deref(), Some(&failed.command));
     assert_eq!(failure.output, failed.output);
 
-    repo.perform(&commit(true)).unwrap();
+    perform_counting_checks(&repo, &commit(true), 0).unwrap();
     assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "Second");
     assert!(!fx.path().join("after-ran").exists());
 }
@@ -230,7 +350,7 @@ fn a_restricted_repository_runs_no_checks() {
 
     trust::restrict(fx.path(), &found).unwrap();
     let shown = repo.plan(&commit(false)).map(|p| p.commands[0].before.clone());
-    let done = repo.perform(&commit(false));
+    let done = perform_counting_checks(&repo, &commit(false), 0);
     trust::lift(fx.path());
     done.unwrap();
     assert_eq!(shown.unwrap(), None, "none is shown either");
@@ -261,11 +381,23 @@ fn adding_to_an_older_commit_and_to_the_last_one_runs_the_checks_too() {
         repo.plan(&add(false)).unwrap().commands[0].before.as_deref(),
         Some("exit 1")
     );
-    let err = repo.perform(&add(false)).unwrap_err();
+    let err = perform_counting_checks(&repo, &add(false), 1).unwrap_err();
     assert!(matches!(err, Error::Check(_)), "{err}");
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), top, "nothing was rewritten");
-    repo.perform(&add(true)).unwrap();
+    perform_counting_checks(&repo, &add(true), 0).unwrap();
     assert_eq!(fx.git(&["show", "--format=", "--name-only", "HEAD~1"]), "a.txt\nc.txt");
+
+    repo.set_commit_checks(&[check("echo success", true)]).unwrap();
+    fx.write("c.txt", "updated\n");
+    fx.git(&["add", "c.txt"]);
+    let update = Action::AddToCommit {
+        commit: fx.git(&["rev-parse", "HEAD~1"]),
+        allow_secrets: false,
+        skip_checks: false,
+    };
+    perform_counting_checks(&repo, &update, 1).unwrap();
+    assert_eq!(fx.git(&["show", "HEAD~1:c.txt"]), "updated");
+    repo.set_commit_checks(&[check("exit 1", true)]).unwrap();
 
     fx.write("d.txt", "d\n");
     let last = |skip_checks| Action::Fix {
@@ -276,7 +408,9 @@ fn adding_to_an_older_commit_and_to_the_last_one_runs_the_checks_too() {
         },
         expect: repo.fix_state().unwrap().expect,
     };
-    let err = repo.perform(&last(false)).unwrap_err();
+    let preview = repo.plan(&last(false)).unwrap();
+    assert_eq!(preview.commands.last().unwrap().before.as_deref(), Some("exit 1"));
+    let err = perform_counting_checks(&repo, &last(false), 1).unwrap_err();
     assert!(matches!(err, Error::Check(_)), "{err}");
     assert_eq!(fx.git(&["show", "--format=", "--name-only", "HEAD"]), "b.txt");
     repo.perform(&last(true)).unwrap();

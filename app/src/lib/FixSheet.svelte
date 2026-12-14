@@ -1,18 +1,19 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Fix a Mistake: what happened, in the words people search for. Picking a row opens that
   // fix's sheet, planned from the repository as it is; a row that can't be used says why.
 
   import { useRepoScope } from "./repoScope";
   import { modal } from "./modal";
   import type { Part } from "./confirm.svelte";
-  import type { FixChoice, FixId } from "./fixes";
-  import { actionIcons as icons } from "./icons";
+  import type { FixChoice } from "./fixes";
+  import { actionIconNames as icons } from "./icons";
   import { plate, tint } from "./format";
   import { withKeys } from "./keys";
 
   const scope = useRepoScope();
 
-  let { choices, summary, onPick, onClose }: { choices: FixChoice[]; summary: Part[]; onPick: (id: FixId) => void; onClose: () => void } = $props();
+  let { choices, summary, onPick, onClose }: { choices: FixChoice[]; summary: Part[]; onPick: (id: FixChoice["id"]) => void; onClose: () => void } = $props();
 
   let box = $state<HTMLDivElement>();
   $effect(() => {
@@ -42,7 +43,7 @@
 <div class="dim">
   <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} bind:this={box}>
     <div class="top">
-      <span class="tile"><svg class="icon" viewBox="0 0 16 16"><path d={icons.fix} /></svg></span>
+      <span class="tile"><LucideIcon name={icons.fix} size={22} /></span>
       <div class="words">
         <span class="title" id={titleId}>Fix a Mistake</span>
         <span class="body">Pick what happened. Oxbow looks at your repository and shows the steps, with their git commands, before anything runs.</span>
@@ -57,22 +58,22 @@
     <div class="fixes">
       {#each choices as choice (choice.id)}
         <button class="fix" class:off={!!choice.off} disabled={!!choice.off} onclick={() => onPick(choice.id)}>
-          <span class="fix-tile"><svg class="icon" viewBox="0 0 16 16"><path d={icons[choice.icon]} /></svg></span>
+          <span class="fix-tile"><LucideIcon name={icons[choice.icon]} size={16} /></span>
           <span class="fix-words">
-            <span class={titleId}>{choice.title}</span>
+            <span class="fix-title">{choice.title}</span>
             {#if choice.off}
-              <span class="fix-sub why"><svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" /><path d="M8 7.2v3.6M8 5.2v.01" /></svg>{choice.off}</span>
+              <span class="fix-sub why"><LucideIcon name="info" size={13} />{choice.off}</span>
             {:else}
               <span class="fix-sub">{choice.sub}</span>
             {/if}
           </span>
-          <svg class="icon chevron" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+          <span class="chevron"><LucideIcon name="chevron-right" size={16} /></span>
         </button>
       {/each}
     </div>
     <div class="back">
-      <svg class="icon" viewBox="0 0 16 16"><path d={icons.undo} /></svg>
-      <span>Every fix goes into the Operation Log, so Undo can take it back.</span>
+      <LucideIcon name={icons.undo} size={14} />
+      <span>Opening a recovery view leaves your files and branches unchanged.</span>
     </div>
     <div class="foot">
       <button class="button" onclick={onClose} title={withKeys("Cancel", "Escape")}>Cancel</button>
@@ -119,11 +120,6 @@
     background: color-mix(in srgb, var(--lane-0) var(--tint-label), transparent);
     color: var(--plate-0);
   }
-  .tile .icon {
-    width: 22px;
-    height: 22px;
-    stroke-width: 1.4;
-  }
   .words {
     flex-grow: 1;
     min-width: 0;
@@ -160,9 +156,10 @@
     border: 0.5px solid var(--panel-border);
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow-y: auto;
   }
   .fix {
+    flex-shrink: 0;
     display: flex;
     gap: 12px;
     align-items: center;
@@ -207,13 +204,11 @@
     gap: 5px;
     align-items: flex-start;
   }
-  .fix-sub.why .icon {
-    width: 13px;
-    height: 13px;
-    flex-shrink: 0;
+  .fix-sub.why > :global(svg) {
     margin-top: 1px;
   }
   .chevron {
+    display: flex;
     flex-shrink: 0;
     color: var(--text2);
   }
@@ -236,10 +231,7 @@
     line-height: 1.4;
     color: var(--text2);
   }
-  .back .icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
+  .back > :global(svg) {
     margin-top: 1px;
   }
   .foot {

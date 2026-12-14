@@ -106,6 +106,15 @@ fn the_console_keeps_no_secret() {
         || repo.perform(&commit(false)),
     );
     assert!(matches!(stopped, Err(Error::Secrets(_))));
+    assert!(repo.operation_log().unwrap().is_empty());
+    let entries = oxbow_core::console::entries(Some(fx.path()));
+    let action = entries.iter().find(|entry| entry.title == "Commit").unwrap();
+    assert!(
+        !action
+            .commands
+            .iter()
+            .any(|c| c.display.contains("oxbow.check") || c.role.is_none())
+    );
     // Other commands that print the file are masked line by line.
     repo.run(&oxbow_core::GitCommand::new(["diff", "--cached"])).unwrap();
     repo.run(&oxbow_core::GitCommand::new(["show", ":deploy.env"])).unwrap();

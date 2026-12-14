@@ -4,7 +4,6 @@
 
 import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
-import { actionIcons } from "./icons";
 import { confirm, type Request } from "./confirm.svelte";
 import { menuIcons, type MenuEntry } from "./Menu.svelte";
 import { prefs, type SecretPattern } from "./prefs.svelte";
@@ -373,9 +372,8 @@ async function checkSecretsOff() {
 
 export const accountsSection: Section = {
   id: "accounts",
+  head: "Git & Accounts",
   label: "Accounts",
-  color: "var(--section-blue)",
-  icon: "M8 8a2.6 2.6 0 1 0 0-5.2a2.6 2.6 0 1 0 0 5.2M3 13.8c.6-2.6 2.6-3.6 5-3.6s4.4 1 5 3.6",
   groups: () => [
     {
       title: "GitHub",
@@ -389,7 +387,7 @@ export const accountsSection: Section = {
               sub: () => `${model.account?.name ? `@${model.account.login} · ` : ""}${model.account?.method === "browser" ? "signed in with the browser" : "signed in with a token"} · the token is in the ${storeName}`,
               badge: () => "Connected",
               control: { type: "button", label: "Sign Out…", run: signOut },
-              more: () => [{ kind: "item", label: "Open Profile on GitHub", icon: menuIcons.reveal, run: () => model.account && api.openGitHub(model.account.htmlUrl) }],
+              more: () => [{ kind: "item", label: "Open Profile on GitHub", icon: menuIcons.open, run: () => model.account && api.openGitHub(model.account.htmlUrl) }],
             },
             ...(lacksRepo()
               ? [
@@ -428,9 +426,9 @@ export const accountsSection: Section = {
               ? { type: "button", label: "Sign In Again…", run: () => (model.gitlabSignIn = { server: account.web }) }
               : { type: "button", label: "Sign Out…", run: () => gitlabSignOut(account) },
             more: () => [
-              { kind: "item", label: "Open Profile on GitLab", icon: menuIcons.reveal, run: () => void api.gitlabOpenProfile(account.host) },
-              { kind: "item", label: "Sign In Again…", icon: menuIcons.fetch, run: () => void (model.gitlabSignIn = { server: account.web }) },
-              { kind: "item", label: "Sign Out…", icon: menuIcons.drop, run: () => void gitlabSignOut(account) },
+              { kind: "item", label: "Open Profile on GitLab", icon: menuIcons.open, run: () => void api.gitlabOpenProfile(account.host) },
+              { kind: "item", label: "Sign In Again…", icon: "log-in", run: () => void (model.gitlabSignIn = { server: account.web }) },
+              { kind: "item", label: "Sign Out…", icon: "log-out", run: () => void gitlabSignOut(account) },
             ],
           };
         }),
@@ -462,8 +460,6 @@ export const accountsSection: Section = {
 export const gitSection: Section = {
   id: "git",
   label: "Git",
-  color: "var(--section-orange)",
-  icon: "M4.5 2v12M4.5 11c0-3 7-2 7-5.5M11.5 5.5a1.6 1.6 0 1 0 0-.1",
   groups: () => [
     {
       title: "Commit identity",
@@ -593,8 +589,6 @@ export const gitSection: Section = {
 export const safetySection: Section = {
   id: "safety",
   label: "Safety & Recovery",
-  color: "var(--section-blue)",
-  icon: actionIcons.key,
   groups: () => [
     confirmationGroup(),
     {
@@ -661,8 +655,6 @@ export const repoSection: Section = {
   id: "repo",
   head: "This Repository",
   label: "",
-  color: "var(--section-teal)",
-  icon: "M1.8 4.5a1 1 0 0 1 1-1H6l1.5 1.5h5.7a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z",
   groups: () => {
     if (!model.repo) return [];
     const r = model.repo;

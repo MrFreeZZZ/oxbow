@@ -28,6 +28,11 @@
   const scope = createRepoScope(untrack(() => tab?.id ?? null), () => mounted && active && !blocked);
   provideRepoScope(scope);
 
+  // A close confirmation can temporarily block every tab without hiding this one.
+  $effect.pre(() => {
+    if (tab && !active) untrack(() => scope.oplog.deactivate());
+  });
+
   let screen: App;
   onMount(() => {
     const unregister = register(scope, screen);

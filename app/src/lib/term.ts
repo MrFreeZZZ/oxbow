@@ -1,6 +1,7 @@
 // Colors of a git command in the terminal blocks; they follow the app theme (--term-* in app.css).
 
 import { words, type Word } from "./gitWords.ts";
+import { quoteGitArg } from "./compareRefs.ts";
 import type { GitCommand } from "./types";
 
 const COLORS: Record<Word["kind"], string> = {
@@ -34,6 +35,52 @@ export function visiblePath(pathspec: string): string {
   return JSON.stringify(pathspec.replace(/^:\(literal\)/, "")).replace(controls, (char) =>
     char.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""),
   );
+}
+
+export function commandsForCopy(commands: readonly GitCommand[]): string {
+  const steps = commands.map(commandForCopy);
+  const at = commands.findIndex((command) => command.pullTracking !== undefined);
+  if (at < 0) return steps.join("\n");
+  // The branch fetch and its integration are one operation. Stop before push or
+  // submodule update if any part of the copied Pull fails.
+  const { pullTracking, args } = commands[at];
+  if (!pullTracking || commands[at - 1]?.args[0] !== "fetch") return "";
+  steps.splice(at - 1, 2, pullForCopy(steps[at - 1], pullTracking, args.includes("--autostash")));
+  return steps.join(" &&\n");
+}
+
+/** Match rebase_fetched_branch and is_backup_branch in oxbow-core. The preview
+ * cannot know which commits a force-push will put into the replay range. */
+function pullForCopy(fetch: string, tracking: string, autostash: boolean): string {
+  const check = autostash ? "" : `
+  changes=$(git --no-optional-locks status --porcelain --untracked-files=no --ignore-submodules=dirty) || exit 1
+  test -z "$changes" || { echo 'Commit or stash your changes before pulling with rebase.' >&2; exit 1; }`;
+  return `(
+  tracking=${quoteGitArg(tracking)}${check}
+  fork=$(git merge-base --fork-point "$tracking" HEAD) || fork=
+  ${fetch} || exit 1
+  tip=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || exit 1
+  remote=$(git show-ref --verify --hash "$tracking") || exit 1
+  test "$remote" = "$tip" || { echo 'The tracking branch changed. Fetch and try again.' >&2; exit 1; }
+  ${check}
+  if git merge-base --is-ancestor HEAD "$tip"; then
+    git merge --ff-only ${autostash ? "--autostash" : "--no-autostash"} "$tip"
+  else
+    test "$?" = 1 || exit 1
+    base=$tip
+    if test -n "$fork"; then
+      git merge-base --is-ancestor "$fork" "$tip" || { test "$?" = 1 || exit 1; base=$fork; }
+    fi
+    refs=$(git for-each-ref --format='%(refname:strip=2)' --merged=HEAD --no-merged "$base" refs/heads/backup/ 'refs/heads/backup-*') || exit 1
+    set -- ${autostash ? "--autostash" : "--no-autostash"}
+    if printf '%s\\n' "$refs" | LC_ALL=C grep -Eq '^backup[/-].+-before-(reset|stack|delete|rebase)(-[+]?0*([2-9]|[1-9][0-9]+))?$'; then
+      set -- "$@" --no-update-refs
+    else
+      test "$?" = 1 || exit 1
+    fi
+    git rebase "$@" --onto "$tip" "$base"
+  fi
+)`;
 }
 
 /** printf decodes control bytes inside the quoted operands, without pasting them into the shell. */

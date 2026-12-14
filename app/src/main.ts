@@ -9,7 +9,7 @@ import { followDisplay, followLook } from "./lib/prefs.svelte";
 const route = location.hash;
 const settings = settingsRoute(route) !== null;
 const auxiliary = settings || ["#about", "#console", "#command", "#commit-summary"].includes(route);
-followLook(!auxiliary);
+followLook(settings || !auxiliary);
 followDisplay();
 // Selected rows go grey while the window is in the background, as in macOS lists.
 const windowState = () => (document.documentElement.dataset.window = document.hasFocus() ? "active" : "inactive");

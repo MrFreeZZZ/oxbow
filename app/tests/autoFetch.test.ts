@@ -1,3 +1,4 @@
+import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
@@ -15,8 +16,10 @@ test("auxiliary popovers can use the fallback scope without subscribing to fetch
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   let created = 0;
   const globals = {
+    ReadLane,
     ...Object.fromEntries("api confirm draftSaves github lens lfs nav oplog search start tips".split(" ").map(key => [key, {}])),
     getContext: () => undefined,
+    SvelteSet: Set,
     KeptScreens: class {},
     Activity: class { constructor() { created++; } },
   };

@@ -429,6 +429,11 @@ impl Repo {
             }
         }
         let output = match error {
+            Error::Command { output, .. }
+                if matches!(action, Action::PushBranches { .. }) && output.contains("does not support --atomic") =>
+            {
+                "This server does not support atomic pushes. No branches changed. Review and push the branches individually.".to_owned()
+            }
             Error::Command { output, .. } | Error::StashKeptByIndexLock(output) => output.trim().to_owned(),
             // Nothing ran: the sheet lists the lines instead.
             Error::Secrets(_) => String::new(),
@@ -878,6 +883,72 @@ impl Repo {
         .filter(|id| !id.is_empty())
     }
 
+    /// Pull with rebase requires clean tracked files even when a fast-forward
+    /// could keep unrelated edits. Ignore untracked files and dirty submodule contents.
+    pub(crate) fn check_pull_worktree(&self, planned: &GitCommand) -> Result<()> {
+        if planned.args.iter().any(|arg| arg == "--autostash") {
+            return Ok(());
+        }
+        let status = self.run(&GitCommand::new([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            "--ignore-submodules=dirty",
+        ]))?;
+        if !status.stdout.is_empty() {
+            return Err(Error::Git(
+                "Commit or stash your changes before pulling with rebase.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pull_fork_point(&self, tracking: &str) -> Option<String> {
+        self.run(&GitCommand::new(["merge-base", "--fork-point", tracking, "HEAD"]))
+            .ok()
+            .map(|out| out.stdout.trim().to_owned())
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Finish a pull with one pinned target. A second network fetch could change the
+    /// range after the backup check. Keep pull's fast-forward and fork-point behavior.
+    pub(crate) fn rebase_fetched_branch(
+        &self,
+        tracking: &str,
+        fork: Option<&str>,
+        planned: &GitCommand,
+    ) -> Result<GitCommand> {
+        let tip = self.commit_id("FETCH_HEAD")?;
+        if self.compare_commit_id(tracking)? != tip {
+            return Err(Error::Git(format!(
+                "The fetched commit does not match {tracking}. Fetch and try again."
+            )));
+        }
+        let ff = self.ancestry("HEAD", &tip)?;
+        let mut args = if ff { vec!["merge", "--ff-only"] } else { vec!["rebase"] };
+        if planned.args.iter().any(|arg| arg == "--autostash") {
+            args.push("--autostash");
+        } else {
+            // Edits can appear during fetch. Respect the reviewed autostash setting.
+            self.check_pull_worktree(planned)?;
+            args.push("--no-autostash");
+        }
+        if ff {
+            args.push(&tip);
+        } else {
+            let base = match fork {
+                Some(old) if !self.ancestry(old, &tip)? => old,
+                _ => &tip,
+            };
+            if self.backup_in_range(Some(base))? {
+                args.push("--no-update-refs");
+            }
+            args.extend(["--onto", &tip, base]);
+        }
+        Ok(GitCommand::new(args))
+    }
+
     /// Whether a pre-push hook is installed, honoring `core.hooksPath`.
     pub(crate) fn has_pre_push_hook(&self) -> bool {
         self.has_hook("pre-push")
@@ -1060,7 +1131,7 @@ pub(crate) fn index_lock_path(error: &Error) -> Option<&str> {
 
 pub(crate) fn pull_multiple_branches(error: &Error) -> bool {
     matches!(error, Error::Command { command, output, .. }
-        if command.starts_with("git pull --rebase ")
+        if (command.starts_with("git pull --rebase ") || command.starts_with("git -c rebase.updateRefs=false pull --rebase "))
             && output.lines().any(|line| line.trim() == "fatal: Cannot rebase onto multiple branches."))
 }
 

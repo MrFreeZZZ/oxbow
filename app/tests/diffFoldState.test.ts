@@ -150,7 +150,7 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   const appCss = fs.readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
   assert.match(appCss, /--tint-head:\s*10%;/);
   assert.match(appCss, /--tint-head-border:\s*28%;/);
-  assert.match(appCss, /--diff-bar-fill:\s*var\(--tint-head\);/);
+  assert.match(appCss, /--diff-bar-fill:\s*6%;/);
   assert.match(appCss, /--diff-bar-border:\s*var\(--tint-head-border\);/);
   assert.match(appCss, /--diff-bar-shut-fill:\s*4\.5%;/);
   assert.match(appCss, /--diff-bar-shut-border:\s*14%;/);
@@ -158,7 +158,7 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   assert.match(appCss, /--diff-bar-stuck-fill:\s*12%;/);
   assert.match(appCss, /data-theme="dark"[\s\S]*--tint-head:\s*11%;/);
   assert.match(appCss, /data-theme="dark"[\s\S]*--tint-head-border:\s*30%;/);
-  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-fill:\s*var\(--tint-head\);/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-fill:\s*7%;/);
   assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-border:\s*var\(--tint-head-border\);/);
   assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-fill:\s*5\.5%;/);
   assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-border:\s*16%;/);
@@ -173,7 +173,7 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   assert.match(changesPanel, /\.diff-section\s*\+\s*\.diff-section\s*\{\s*margin-top:\s*5px;\s*\}/);
 });
 
-test("highlighted branch elements share --tint-head and --tint-head-border with expanded diff bars", () => {
+test("highlighted branch elements share --tint-head and --tint-head-border", () => {
   const read = (file: string) => fs.readFileSync(new URL(`../src/lib/${file}`, import.meta.url), "utf8");
 
   assert.doesNotMatch(read("DiffView.svelte"), /tint\([^)]*"head"\)/);

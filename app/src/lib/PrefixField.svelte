@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // A branch's Name box with its prefix as a pop-up at the start, whose menu says what each prefix
   // is for. The name stays one string: a known prefix typed or pasted in the box takes the pop-up's
   // place, and Backspace at the start of the box takes the prefix off. What is typed is cleaned
@@ -223,7 +224,7 @@
       onclick={() => (open ? hide() : show())}
     >
       {parts.prefix ?? "No prefix"}
-      <svg viewBox="0 0 10 10"><path d="M2.5 4l2.5 2.5L7.5 4" /></svg>
+      <LucideIcon name="chevron-down" size={10} color="var(--text2)" />
     </button>
   {/if}
   <input
@@ -280,7 +281,7 @@
   <div class="menu" role="menu" tabindex="-1" aria-label="Prefix" bind:this={menu} style:left="{at.left}px" style:top="{at.top}px" onkeydown={onMenuKey}>
     {#snippet item(p: BranchPrefix)}
       <button role="menuitemradio" aria-checked={parts.prefix === p.prefix} onclick={() => pick(p.prefix)}>
-        <span class="check">{#if parts.prefix === p.prefix}<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>{/if}</span>
+        <span class="check">{#if parts.prefix === p.prefix}<LucideIcon name="check" size={13} />{/if}</span>
         <span class="prefix">{p.prefix}</span>
         <span class="words">{p.words}</span>
       </button>
@@ -293,7 +294,7 @@
     {/if}
     {#if list.length}<span class="sep"></span>{/if}
     <button role="menuitemradio" aria-checked={!parts.prefix} onclick={() => pick(null)}>
-      <span class="check">{#if !parts.prefix}<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>{/if}</span>
+      <span class="check">{#if !parts.prefix}<LucideIcon name="check" size={13} />{/if}</span>
       <span>No prefix</span>
     </button>
   </div>
@@ -336,16 +337,6 @@
   .type.open {
     background: var(--accent-quiet);
     color: var(--accent-ink);
-  }
-  .type svg {
-    width: 10px;
-    height: 10px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    color: var(--text2);
   }
   .text {
     flex-grow: 1;
@@ -436,15 +427,6 @@
     flex-shrink: 0;
     display: flex;
     color: var(--accent);
-  }
-  .check svg {
-    width: 13px;
-    height: 13px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .prefix {
     width: 80px;

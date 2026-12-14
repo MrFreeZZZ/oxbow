@@ -23,6 +23,8 @@ export type Icon =
   | "discard"
   | "commit"
   | "fetch"
+  | "download"
+  | "pullRequest"
   | "pull"
   | "push"
   | "warn"
@@ -81,7 +83,7 @@ export interface Request {
   past?: string;
   /** Inputs above the commands, e.g. the name of a new branch. */
   fields?: Field[];
-  /** Checkboxes that change the commands, e.g. the lease of a force push. */
+  /** Checkboxes that change the commands, e.g. creating a backup branch. */
   options?: Choice[];
   /** Why the action button is off, e.g. an invalid branch name. */
   invalid?: string | null;
@@ -166,6 +168,7 @@ export interface PreviewRow {
 
 /** A checkbox of the sheet. */
 export interface Choice {
+  backup?: boolean;
   label: string;
   sub?: string;
   on: boolean;
@@ -265,7 +268,7 @@ const RISKY = new Set<Action["kind"]>([
 const GAPS = new Set<Action["kind"]>(["discard", "discardChangelist", "reset", "restore", "takeVersion", "restoreLocalVersion", "worktreeRemove", "submoduleRemove", "resolve", "resolveWorking", "takeFile", "continue", "abort", "skip"]);
 
 function isForcePush(action: Action): boolean {
-  return (action.kind === "push" && action.force) || action.kind === "replayAndPush";
+  return (action.kind === "push" && action.force) || action.kind === "replayAndPush" || action.kind === "pushBranches";
 }
 
 /** Whether to show the sheet before running, from the Confirmations settings. A sheet that needs

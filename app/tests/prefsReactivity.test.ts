@@ -1,4 +1,5 @@
 // Exercise the actual preference store with Svelte's real derived values and effects.
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import ts from "typescript";
@@ -929,3 +930,30 @@ runtime.flush();
 assert.deepEqual(themeEvents.slice(1), [["active", undefined], ["hidden", "ayu/dark"]]);
 stopActiveEditor();
 stopHiddenEditor();
+
+test("operation log layout validates partial settings", async () => {
+  const key = "oxbow.operationLog.layout";
+  assert.equal(realProblemOf(key, { compact: true }), null);
+  assert.equal(realProblemOf(key, { days: false, branchWidth: 250 }), null);
+  for (const invalid of [{ timeWidth: -10 }, { headWidth: Infinity }, { branchWidth: 99999 }, { foo: true }, { compact: "yes" }]) {
+    assert.ok(realProblemOf(key, invalid));
+  }
+  const store = new PalettePrefs();
+  await store.reload();
+  const original = store.get(key);
+  assert.equal(original.compact, true);
+  assert.equal(original.days, true);
+  assert.equal(original.seconds, false);
+  const custom = { ...original, compact: false, branchWidth: 256 };
+  assert.equal(await store.set(key, custom), true);
+  await store.reload();
+  assert.deepEqual(store.get(key), custom);
+  fail = true;
+  try {
+    assert.equal(await store.reset(key), false);
+    assert.deepEqual(store.get(key), custom);
+    assert.equal(store.failure?.key, key);
+  } finally { fail = false; }
+  assert.equal(await store.reset(key), true);
+  assert.equal(Object.hasOwn(stored, key), false);
+});

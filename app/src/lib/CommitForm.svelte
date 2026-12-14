@@ -2,6 +2,7 @@
   // The commit form above the files and diff: the summary and description, Amend, and Commit with
   // why it is grey and the way out when there is one.
 
+  import LucideIcon from "./LucideIcon.svelte";
   import { stagedPathInList } from "./changelists";
   import { useRepoScope } from "./repoScope";
   import { tick } from "svelte";
@@ -243,10 +244,10 @@
       : `${staged.length} ${staged.length === 1 ? "file" : "files"} staged`,
   );
   const readyIcon = $derived(
-    empty ? menuIcons.commit
-      : draft.amend ? menuIcons.edit
-      : target ? menuIcons.changelist
-      : menuIcons.stage,
+    empty ? "git-commit-horizontal"
+      : draft.amend ? "pencil"
+      : target ? "list-checks"
+      : "square-check",
   );
 
   async function commit() {
@@ -499,7 +500,7 @@
     <div class="head-to">
       <span class="to"
           >Commit <button class="target" class:list={!!target || empty} bind:this={targetButton} onclick={openTargets} aria-haspopup="menu" aria-expanded={!!menu} aria-label="What to commit"
-            >{empty ? "Without Changes" : (target?.name ?? "Staged")}<svg class="icon" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg></button
+            >{empty ? "Without Changes" : (target?.name ?? "Staged")}<LucideIcon name="chevron-down" size={10} /></button
           > to <b title={branch ?? "detached HEAD"} style:color={plate(color)}>{branch ?? "detached HEAD"}</b></span
         >
     </div>
@@ -516,7 +517,7 @@
     <span class="vsep" aria-hidden="true"></span>
     <button class="button mini text collapse" aria-expanded="true" onclick={collapseForm} title="Collapse (Esc)" aria-label="Collapse">
       <span class="collapse-label">Collapse</span>
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 9.5 8 6l3.5 3.5" /></svg>
+      <LucideIcon name="chevron-up" size={11} />
     </button>
   </div>
   <div class="body">
@@ -566,7 +567,7 @@
       <WhyNote text={commitHint.text} warn={commitHint.warn} grow />
     {:else}
       <span class="status-note" class:branch={!empty} class:empty-status={empty} style:color={!empty ? plate(color) : undefined} title={readyText}>
-        <svg class="icon status-icon" viewBox="0 0 16 16" aria-hidden="true"><path d={readyIcon} /></svg>
+        <LucideIcon name={readyIcon} size={14} />
         <span class="status-text">{readyText}</span>
       </span>
     {/if}
@@ -647,11 +648,6 @@
     border-radius: var(--radius-s);
     font-size: var(--text-caption);
   }
-  .collapse .icon {
-    width: 11px;
-    height: 11px;
-    stroke-width: 1.8;
-  }
   .body {
     padding: var(--space-2) var(--space-3);
     display: flex;
@@ -705,11 +701,6 @@
   }
   .status-note.branch {
     font-weight: 500;
-  }
-  .status-icon {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
   }
   .status-text {
     overflow: hidden;
@@ -816,12 +807,6 @@
   .target.list {
     color: var(--accent-ink);
     background: var(--accent-quiet);
-  }
-  .target .icon {
-    width: 10px;
-    height: 10px;
-    flex-shrink: 0;
-    stroke-width: 1.8;
   }
   .amend {
     display: flex;

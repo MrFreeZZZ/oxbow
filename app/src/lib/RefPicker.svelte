@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // A Base or Compare picker: branches, remote branches and tags, or any SHA typed in.
 
   import type { History } from "./types";
@@ -72,24 +73,24 @@
 <div class="picker">
   <button class="toolbar-control toolbar-picker field" onclick={toggle} aria-haspopup="listbox" aria-expanded={open}>
     {#if isTag}
-      <svg class="icon kind tag" viewBox="0 0 16 16"><path d="M2.5 2.5h5l6 6-5 5-6-6z" /><circle cx="5.5" cy="5.5" r="0.8" /></svg>
+      <LucideIcon name="tag" size={16} color="var(--tag-border)" />
     {:else}
-      <svg class="icon kind" viewBox="0 0 16 16" style:color={lane(colorOf(compareLabel(value)))}><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg>
+      <LucideIcon name="git-branch" size={16} color={lane(colorOf(compareLabel(value)))} />
     {/if}
     <span class="text">
       <span class="label">{label}</span>
       <span class="value">{compareLabel(value)}</span>
     </span>
-    <svg class="icon chevron" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5" /></svg>
+    <LucideIcon name="chevron-down" size={13} color="var(--text2)" />
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (open = false)}></div>
     <div class="pop">
       <div class="search search-control">
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+        <LucideIcon name="search" size={13} />
         <input bind:this={field} bind:value={filter} onkeydown={onKey} placeholder="Branch, tag or commit SHA" spellcheck="false" autocomplete="off" aria-label="Branch, tag or commit SHA" />
-      {#if filter}<button type="button" class="clear" onclick={() => { filter = ""; }} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+      {#if filter}<button type="button" class="clear" onclick={() => { filter = ""; }} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
       </div>
       <div class="list" role="listbox" aria-label={label}>
         {#if typedSha}
@@ -111,7 +112,7 @@
               {/if}
               <span class="name">{name}</span>
               <span class="note">{note(ref)}</span>
-              <span class="check">{ref === value ? "✓" : ""}</span>
+              <span class="check">{#if ref === value}<LucideIcon name="check" size={12} />{/if}</span>
             </button>
           {/each}
         {/each}
@@ -138,12 +139,6 @@
     padding: 0 10px 0 12px;
     text-align: left;
   }
-  .kind {
-    flex-shrink: 0;
-  }
-  .kind.tag {
-    color: var(--tag-border);
-  }
   .text {
     flex-grow: 1;
     min-width: 0;
@@ -160,12 +155,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .chevron {
-    width: 13px;
-    height: 13px;
-    color: var(--text2);
-    flex-shrink: 0;
   }
   .catcher {
     position: fixed;
@@ -256,9 +245,9 @@
     white-space: nowrap;
   }
   .check {
+    display: grid;
+    place-items: center;
     width: 12px;
-    font-size: var(--text-small);
-    font-weight: 700;
   }
   .empty {
     padding: 10px;

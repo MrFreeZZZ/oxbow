@@ -91,6 +91,9 @@ pub struct GitCommand {
     /// turn comes, after the commands before it ran; otherwise it is left out. For a
     /// fast-forward that depends on what a fetch before it brings.
     pub only_if_ancestor: Option<(String, String)>,
+    /// Pull's integration step follows a branch fetch. Check this tracking ref against
+    /// FETCH_HEAD and pin the rebase range before allowing Git to move other branches.
+    pub(crate) pull_tracking: Option<String>,
     /// Run only when the ref has moved from this commit (`None`: it did not exist) by the time
     /// the command's turn comes, e.g. a `stash pop` after a `stash push` that may save nothing.
     pub only_if_moved: Option<(String, Option<String>)>,
@@ -119,6 +122,7 @@ impl GitCommand {
             todo: None,
             program: None,
             only_if_ancestor: None,
+            pull_tracking: None,
             only_if_moved: None,
             secrets_check: false,
             quiet_limit: Some(QUIET_LIMIT),
@@ -224,6 +228,8 @@ impl Serialize for GitCommand {
             input: Option<&'a str>,
             before: &'a Option<String>,
             todo: &'a Option<String>,
+            #[serde(rename = "pullTracking", skip_serializing_if = "Option::is_none")]
+            pull_tracking: Option<&'a str>,
         }
         Shown {
             args: &self.args,
@@ -232,6 +238,7 @@ impl Serialize for GitCommand {
             input: self.input.as_deref().map(String::as_str),
             before: &self.before,
             todo: &self.todo,
+            pull_tracking: self.pull_tracking.as_deref(),
         }
         .serialize(serializer)
     }
@@ -302,6 +309,78 @@ impl Repo {
             stdout: waited.stdout,
             stderr: waited.stderr,
         })
+    }
+
+    /// Handle raw stdout as it arrives, keeping the usual Stop, stderr and process-group rules.
+    /// Binary output and long walks must not accumulate in memory or enter the Console.
+    pub(crate) fn read_stdout(
+        &self,
+        command: &GitCommand,
+        input: Option<&[u8]>,
+        mut consume: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        check_stop()?;
+        let dir = self.workdir();
+        let log = console::started(dir, &command.display());
+        let (mut child, log) = start(command_in(dir, command), input.is_some(), log)?;
+        let stop = current_stop();
+        let out = wait_for(
+            &mut child,
+            command,
+            log,
+            input,
+            stop.as_deref(),
+            Keep::Stream(&mut consume),
+        )?;
+        check_stop()?;
+        if !out.status.success() {
+            return Err(Error::Command {
+                command: command.display(),
+                code: out.status.code(),
+                output: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Stream newline-delimited records from a Git plumbing command.
+    pub(crate) fn read_records(
+        &self,
+        command: &GitCommand,
+        input: Option<&[u8]>,
+        mut consume: impl FnMut(&str),
+    ) -> Result<()> {
+        self.read_raw_records(command, input, |line| {
+            consume(String::from_utf8_lossy(line).trim_end_matches(['\r', '\n']));
+            Ok(())
+        })
+    }
+
+    /// Keep original bytes when a lossy conversion could change the name of a ref.
+    pub(crate) fn read_raw_records(
+        &self,
+        command: &GitCommand,
+        input: Option<&[u8]>,
+        mut consume: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let mut line = Vec::new();
+        self.read_stdout(command, input, |chunk| {
+            for part in chunk.split_inclusive(|&b| b == b'\n') {
+                line.extend_from_slice(part);
+                if line.len() > MAX_OUTPUT_BYTES {
+                    return Err(Error::Git("Git printed an oversized record.".into()));
+                }
+                if line.last() == Some(&b'\n') {
+                    consume(&line)?;
+                    line.clear();
+                }
+            }
+            Ok(())
+        })?;
+        if !line.is_empty() {
+            consume(&line)?;
+        }
+        Ok(())
     }
 
     /// Run `command`, passing each line it prints to `on_line` as it comes. Setting `cancel`
@@ -714,12 +793,13 @@ fn start(mut program: Command, input: bool, log: console::Started) -> Result<(Ch
 }
 
 /// What to keep of a command's standard output.
-#[derive(Clone, Copy)]
-enum Keep {
+enum Keep<'a> {
     /// All of it: past this many bytes the command is stopped and fails.
     All(usize),
     /// This many bytes from the start: past them the command is stopped and its output cut.
     First(usize),
+    /// Consume every chunk without buffering.
+    Stream(&'a mut dyn FnMut(&[u8]) -> Result<()>),
 }
 
 /// How a command ended, and what it printed.
@@ -748,7 +828,7 @@ fn wait_for(
     log: console::Started,
     input: Option<&[u8]>,
     cancel: Option<&AtomicBool>,
-    keep: Keep,
+    mut keep: Keep<'_>,
 ) -> Result<Waited> {
     let (send, receive) = mpsc::sync_channel(16);
     pump(child.stdout.take(), false, send.clone());
@@ -794,7 +874,7 @@ fn wait_for(
         match exited {
             Some(_) if open == 0 => break None,
             // Exited, but something it left running holds its output: what came is all.
-            Some((_, at)) if at.elapsed() >= AFTER_EXIT => {
+            Some((_, at)) if at.elapsed() >= AFTER_EXIT && !matches!(keep, Keep::Stream(_)) => {
                 while let Ok(piece) = receive.try_recv() {
                     match piece {
                         Piece::Out(bytes) => stdout.extend_from_slice(&bytes),
@@ -803,6 +883,9 @@ fn wait_for(
                     }
                 }
                 break None;
+            }
+            Some((_, at)) if at.elapsed() >= AFTER_EXIT && heard.elapsed() >= AFTER_EXIT => {
+                break Some("its output did not close".into());
             }
             None if command.quiet_limit.is_some_and(|limit| heard.elapsed() >= limit) => {
                 break Some(quiet_note(command.quiet_limit.unwrap_or_default()));
@@ -817,6 +900,18 @@ fn wait_for(
         match receive.recv_timeout(Duration::from_millis(20)) {
             Ok(Piece::Out(bytes)) => {
                 heard = Instant::now();
+                if let Keep::Stream(consume) = &mut keep {
+                    if let Err(error) = consume(&bytes) {
+                        if exited.is_none() {
+                            kill_tree(child);
+                            let _ = child.wait();
+                        }
+                        let output = log.output();
+                        log.stopped(output);
+                        return Err(error);
+                    }
+                    continue;
+                }
                 stdout.extend_from_slice(&bytes);
                 match keep {
                     Keep::All(max) if stdout.len() > max => {
@@ -1275,6 +1370,27 @@ mod tests {
         assert_eq!(shell_literal("/repo/{a,b}/hooks"), "'/repo/{a,b}/hooks'");
         assert_eq!(shell_literal("~owner"), "'~owner'");
         assert_eq!(shell_literal("owner's"), r#"'owner'\''s'"#);
+    }
+
+    #[test]
+    fn streaming_records_only_trim_line_endings() {
+        let dir = private_temp_folder("oxbow-records-").unwrap();
+        run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+        let id = run_in(
+            dir.path(),
+            &GitCommand::new(["hash-object", "-w", "--stdin"]),
+            Some(b"first   \r\nsecond\t\nlast \r"),
+        )
+        .unwrap()
+        .stdout;
+        let mut lines = Vec::new();
+        Repo::open(dir.path())
+            .unwrap()
+            .read_records(&GitCommand::new(["cat-file", "blob", id.trim()]), None, |line| {
+                lines.push(line.to_owned())
+            })
+            .unwrap();
+        assert_eq!(lines, ["first   ", "second\t", "last "]);
     }
 
     #[test]

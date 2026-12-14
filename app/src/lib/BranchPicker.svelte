@@ -1,6 +1,7 @@
 <script lang="ts">
   // The toolbar's branch button: a list of local branches, and picking one checks it out.
 
+  import LucideIcon from "./LucideIcon.svelte";
   import type { History } from "./types";
   import { lane, NO_BRANCH_COLOR, shortId, tint } from "./format";
   import { onNoBranch } from "./branches";
@@ -89,20 +90,18 @@
 
 <div class="picker">
   <button class="toolbar-control toolbar-picker" class:off={!!busy} onclick={toggle} aria-haspopup="menu" aria-expanded={open} title={busy ?? (open ? undefined : "Check out a branch")}>
-    <svg class="icon" viewBox="0 0 16 16" style:color={head ? lane(colorOf(head)) : lane(NO_BRANCH_COLOR)}
-      ><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4" /></svg
-    >
+    <LucideIcon name="git-branch" color={head ? lane(colorOf(head)) : lane(NO_BRANCH_COLOR)} />
     <span>{bisecting ?? head ?? (detachedAt ? `Detached at ${detachedAt}` : "No commits")}</span>
-    {#if !busy}<svg class="icon small" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" /></svg>{/if}
+    {#if !busy}<LucideIcon name="chevron-down" size={14} color="var(--text2)" />{/if}
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (open = false)}></div>
     <div class="pop" role="menu" aria-label="Check out branch">
       <label class="search search-control">
-        <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+        <LucideIcon name="search" size={13} />
         <input bind:this={field} bind:value={query} oninput={() => (active = 0)} onkeydown={onKey} placeholder="Switch to branch…" aria-label="Switch to branch" spellcheck="false" autocomplete="off" />
-      {#if query}<button type="button" class="clear" onclick={() => { query = ""; active = 0; }} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
+      {#if query}<button type="button" class="clear" onclick={() => { query = ""; active = 0; }} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
       </label>
       <div class="heading">Local branches</div>
       <div class="list">
@@ -125,7 +124,7 @@
             {#if worktree}<span class="note" title="Checked out in {worktree.name}">in {worktree.name}</span>{/if}
             <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} />
             {#if tracking.gone}<span class="note">gone</span>{/if}
-            <span class="check" style:color={lane(color)}>{current ? "✓" : ""}</span>
+            <span class="check" style:color={lane(color)}>{#if current}<LucideIcon name="check" size={14} />{/if}</span>
           </button>
         {:else}
           <div class="empty">No branch matches “{query.trim()}”.</div>
@@ -158,11 +157,6 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .small {
-    width: 14px;
-    height: 14px;
-    color: var(--text2);
   }
   .catcher {
     position: fixed;
@@ -238,6 +232,8 @@
     color: var(--text2);
   }
   .check {
+    display: grid;
+    place-items: center;
     width: 14px;
     flex-shrink: 0;
     font-size: var(--text-small);

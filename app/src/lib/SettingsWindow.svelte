@@ -7,6 +7,7 @@
   // SettingsRow.svelte.
 
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { followBackgroundStatus } from "./background.svelte";
   import { backgroundIntensity, discardIntensity, saveIntensity } from "./backgroundIntensity.svelte";
   import { listen } from "@tauri-apps/api/event";
   import { untrack, onDestroy } from "svelte";
@@ -23,20 +24,27 @@
   import { accountsSection, gitSection, repoSection, safetySection } from "./settingsGit";
   import { branchesSection } from "./settingsBranches";
   import SettingsJson from "./SettingsJson.svelte";
-  import { keysSection } from "./settingsKeys.svelte";
-  import { config, copy, load, model } from "./settingsModel.svelte";
+  import { keySearch, keysSection } from "./settingsKeys.svelte";
+  import { config, copy, defaultLabel, load, model } from "./settingsModel.svelte";
   import RepoFileEditor from "./RepoFileEditor.svelte";
   import { closeRepoFile, forgetRepoFiles, loadRepoFiles, repoFiles, repoFilesSection } from "./repoFileState.svelte";
+  import LucideIcon from "./LucideIcon.svelte";
   import SettingGear from "./SettingGear.svelte";
   import SettingsRow from "./SettingsRow.svelte";
   import { confirmSettingReset } from "./settingsReset";
   import { groupResetKeys, prefKey, text, type Group, type PrefGroup, type Row, type Section } from "./settingsRows";
-  import { diffSection, generalSection, integrationsSection, themeSection } from "./settingsSections";
+  import { diffSection, generalSection, integrationsSection, previewNotification, themeSection } from "./settingsSections";
   import ShortcutSearch from "./ShortcutSearch.svelte";
   import { shortcutEdit } from "./shortcutEdit.svelte";
   import { commandsSection } from "./settingsCommands";
   import UpdateStatusPanel from "./UpdateStatusPanel.svelte";
-  import { settingsRoute, settingsSection } from "./settingsNavigation";
+  import { filterGroup, highlightTerms, searchTerms, storedSetting } from "./settingsSearch";
+  import { REPOSITORY_TAB_TAGS_GROUP, settingsRoute, settingsSection } from "./settingsNavigation";
+
+  function disposeOnClose(registration: Promise<() => void>) {
+    const stop = registration.catch(() => undefined);
+    onDestroy(() => { void stop.then(unlisten => unlisten?.()).catch(() => {}); });
+  }
 
   // A close can arrive before the Intensity slider's final change event.
   let closingIntensity = false;
@@ -55,24 +63,30 @@
     } finally { closingIntensity = false; }
   });
   const flushIntensity = () => { void saveIntensity(); };
+  disposeOnClose(closing);
   window.addEventListener("blur", flushIntensity);
   onDestroy(() => {
     window.removeEventListener("blur", flushIntensity);
-    void closing.then((stop) => stop());
     flushIntensity();
   });
 
+  // The graph palette is also visible in search results without BackgroundChoices.
+  followBackgroundStatus();
   api.monospaceFonts().then((list) => (model.fonts = list), () => {});
   load();
-  listen("repo-changed", () => {
+  disposeOnClose(listen("repo-changed", () => {
     confirm.cancel();
     editing = null;
     load();
-  }).catch(() => {});
-  listen("account-changed", () => load()).catch(() => {});
-  listen("trust-changed", () => load()).catch(() => {});
+  }));
+  disposeOnClose(listen("account-changed", () => load()));
+  disposeOnClose(listen("trust-changed", () => load()));
 
-  const sections: Section[] = [generalSection, commandsSection, themeSection, accountsSection, gitSection, branchesSection, diffSection, safetySection, keysSection, integrationsSection, repoSection, repoFilesSection];
+  const sections: Section[] = [
+    generalSection, themeSection, diffSection, keysSection,
+    accountsSection, gitSection, branchesSection, safetySection,
+    integrationsSection, commandsSection, repoSection, repoFilesSection,
+  ];
 
   const shownSections = $derived(sections.filter((s) => (s.id !== "repo" && s.id !== "repoFiles") || model.repo));
   const labelOf = (section: Section) => (section.id === "repo" ? (model.repo?.name ?? "") : section.label);
@@ -82,69 +96,116 @@
 
   // Back and Forward walk the sections visited, like System Settings.
   const initial = settingsRoute(location.hash);
-  let visited = $state([initial?.section ?? "general"]);
+  let visited = $state([{ id: initial?.section ?? "general", top: 0 }]);
   let at = $state(0);
-  const current = $derived(shownSections.find((s) => s.id === visited[at]) ?? shownSections[0]);
+  const current = $derived(shownSections.find((s) => s.id === visited[at].id) ?? shownSections[0]);
   let pendingGroup = $state(initial?.group);
+  let pendingTop = $state<number>();
+  let tagsExpanded = $state(initial?.group === REPOSITORY_TAB_TAGS_GROUP);
+  let themePreview = $state(false);
   let navigationRevision = $state(0);
   let scroll = $state<HTMLDivElement>();
+  const terms = $derived(searchTerms(model.query));
+  const searching = $derived(terms.length > 0 || model.changedOnly);
 
-  function go(id: string, keepFile = false) {
+  function rememberPosition() {
+    if (scroll && !searching) visited[at].top = scroll.scrollTop;
+  }
+
+  function search(query: string, changedOnly = model.changedOnly) {
+    rememberPosition();
+    model.query = query;
+    model.changedOnly = changedOnly;
     pendingGroup = undefined;
+    pendingTop = searching ? 0 : visited[at].top;
+  }
+
+  function travel(index: number) {
+    rememberPosition();
+    at = index;
+    pendingGroup = undefined;
+    pendingTop = visited[at].top;
+  }
+
+  function go(id: string, group?: string, keepFile = false) {
+    rememberPosition();
+    navigationRevision++;
+    menu = null;
+    const showChangedKeys = model.changedOnly;
     model.query = "";
+    model.changedOnly = false;
     json = false;
     shortcutEdit.cancel();
     if (repoFiles.open && !keepFile) closeRepoFile();
     if (id === "repoFiles") loadRepoFiles();
-    if (id === visited[at]) return;
-    visited = [...visited.slice(0, at + 1), id];
-    at = visited.length - 1;
+    if (group === REPOSITORY_TAB_TAGS_GROUP) tagsExpanded = true;
+    if (id === "keys" && group) Object.assign(keySearch, { query: "", stroke: null, record: false, changedOnly: showChangedKeys });
+    if (id !== visited[at].id) {
+      visited = [...visited.slice(0, at + 1), { id, top: 0 }];
+      at = visited.length - 1;
+    }
+    pendingGroup = group;
+    pendingTop = 0;
   }
 
-  listen<string>("settings-section", (event) => {
+  disposeOnClose(listen<string>("settings-section", (event) => {
     const destination = settingsSection(event.payload);
-    if (!destination) return;
-    navigationRevision++;
-    go(destination.section);
-    pendingGroup = destination.group;
-    if (pendingGroup) menu = null;
-  }).catch(() => {});
+    if (destination) go(destination.section, destination.group);
+  }));
 
+  const stored = (key: string) => prefs.hasStored(key);
+  const pages = $derived((searching ? shownSections : [current]).map(section => ({ section, groups: section.groups() })));
+  const shown = $derived.by(() => {
+    return pages.flatMap(({ section, groups }) => groups.flatMap((source, i) => {
+      const group = searching ? filterGroup(labelOf(section), source, terms, model.changedOnly ? stored : undefined) : source;
+      if (!group) return [];
+      const key = group.id ?? section.id + "-" + i;
+      const title = searching ? [labelOf(section), group.title].filter(Boolean).join(" · ") : group.title;
+      const collapsed = !searching && group.id === REPOSITORY_TAB_TAGS_GROUP && !tagsExpanded;
+      const rows = collapsed ? [tagSummary(group.rows)] : group.rows;
+      return [{ ...group, key, title, section, rows }];
+    }));
+  });
+  const hits = $derived(new Set(shown.map((group) => group.section.id)));
+
+  const suggested = $derived.by(() => {
+    if (shown.length || model.changedOnly || !terms.length) return [];
+    const words = terms.filter((word) => word.length >= 3);
+    return pages.filter(({ section, groups }) => {
+      const topics = [labelOf(section), ...groups.map((group) => group.title)].join(" ").toLowerCase();
+      return words.some((word) => topics.includes(word));
+    }).slice(0, 3).map(page => page.section);
+  });
+
+  // Apply the position after the new section is rendered, including late repository data.
   $effect(() => {
-    if (!pendingGroup || confirm.request) return;
-    const heading = scroll?.querySelector<HTMLElement>(`#${pendingGroup}`);
+    if (!scroll || confirm.request) return;
+    if (pendingTop !== undefined) {
+      scroll.scrollTop = pendingTop;
+      pendingTop = undefined;
+    }
+    if (!pendingGroup || !shown.some((group) => group.key === pendingGroup)) return;
+    const heading = document.getElementById(pendingGroup);
     if (!heading) return;
     pendingGroup = undefined;
     heading.scrollIntoView({ block: "start" });
     heading.focus({ preventScroll: true });
   });
 
-  const needle = $derived(model.query.trim().toLowerCase());
-
-  const matches = (word: string) => word.toLowerCase().includes(needle);
-
-  /** Groups to show: the current section, or every row that matches the search. */
-  const shown = $derived.by(() => {
-    if (!needle) return current.groups().map((group, i) => ({ ...group, key: `${current.id}:${i}`, section: current }));
-    return shownSections.flatMap((section) =>
-      section
-        .groups()
-        .flatMap((group, i) => {
-          const groupMatch = [labelOf(section), group.title ?? "", ...(group.setting?.keys ?? [])].some(matches);
-          const rows = groupMatch ? group.rows : group.rows.filter((row) => [text(row.label), text(row.sub), row.id].some(matches));
-          if (!rows.length && !(groupMatch && group.setting)) return [];
-          return [{
-            ...group,
-            key: `${section.id}:${i}`,
-            title: group.title ? `${labelOf(section)} · ${group.title}` : labelOf(section),
-            foot: undefined,
-            section,
-            rows,
-          }];
-        }),
-    );
-  });
-  const hits = $derived(new Set(shown.map((group) => group.section.id)));
+  function tagSummary(rows: Row[]): Row {
+    return {
+      id: "tag-summary",
+      label: "Repository Tab Tags",
+      swatches: rows.map((row) => ({ label: text(row.label), color: row.swatch! })),
+      control: {
+        type: "button", label: "Customize…", ariaLabel: "Customize repository tab tags",
+        run: () => {
+          tagsExpanded = true;
+          pendingGroup = REPOSITORY_TAB_TAGS_GROUP;
+        },
+      },
+    };
+  }
 
   // A text value being edited.
   let editing = $state<{ id: string; value: string } | null>(null);
@@ -188,6 +249,8 @@
           run: () => setting.kind === "pref" ? prefs.reset(prefKey(setting.key)) : resetGroupSetting(setting, text(row.label)),
         }, { kind: "sep" });
       }
+      const fallback = defaultLabel(row);
+      if (fallback) entries.push({ kind: "note", label: "Default: " + fallback });
       entries.push(
         { kind: "item", label: "Copy Setting ID", icon: menuIcons.copy, run: () => copy(row.id, keys().join("\n")) },
         { kind: "item", label: "Copy Setting as JSON", icon: menuIcons.copy, run: () => copy(row.id, keys().map((key) => `"${key}": ${JSON.stringify(prefs.get(key))}`).join(",\n")) },
@@ -223,7 +286,7 @@
 
   // Repository Files: the file open in its editor, and the list read afresh for another
   // repository, whose drafts don't carry over.
-  const fileOpen = $derived(!needle && !json && current.id === "repoFiles" ? repoFiles.open : null);
+  const fileOpen = $derived(!searching && !json && current.id === "repoFiles" ? repoFiles.open : null);
   const openFile = $derived(fileOpen ? repoFiles.list?.files.find((f) => f.kind === fileOpen) : undefined);
   let filesFor: string | null = null;
   $effect(() => {
@@ -239,13 +302,13 @@
   $effect(() => {
     const open = repoFiles.open;
     untrack(() => {
-      if (open && (current.id !== "repoFiles" || needle)) go("repoFiles", true);
+      if (open && (current.id !== "repoFiles" || searching)) go("repoFiles", undefined, true);
     });
   });
 
   function back() {
     if (fileOpen) closeRepoFile();
-    else at -= 1;
+    else travel(at - 1);
   }
 
   async function openJson() {
@@ -359,46 +422,41 @@
 <div class="settings" class:mac>
   <nav aria-label="Settings sections">
     <div class="lights" data-tauri-drag-region></div>
-    <label class="search search-control">
-      <svg class="icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input type="search" aria-label="Search settings" placeholder="Search" bind:value={model.query} spellcheck="false" autofocus={!initial?.group} />
-      {#if model.query}<button type="button" class="clear" onclick={() => { model.query = ""; }} aria-label="Clear the filter" title="Clear the filter">×</button>{/if}
-    </label>
+    <div class="filters">
+      <label class="search search-control">
+        <LucideIcon name="search" size={13} />
+        <!-- svelte-ignore a11y_autofocus -->
+        <input type="search" aria-label="Search settings" disabled={json} placeholder="Search settings" value={model.query} oninput={(event) => search(event.currentTarget.value)} spellcheck="false" autofocus={!initial?.group} />
+        {#if model.query && !json}<button type="button" class="clear" onclick={() => search("")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
+      </label>
+      <button class="button small changed" aria-label="Changed settings" disabled={json} class:on={model.changedOnly} aria-pressed={model.changedOnly}
+        title="Show settings saved in settings.json" onclick={() => search(model.query, !model.changedOnly)}>Changed</button>
+    </div>
     <div class="sections">
       {#each shownSections as section (section.id)}
         {#if section.head}<div class="head">{section.head}</div>{/if}
         <button
           class="section"
           class:child={section.child}
-          class:current={!needle && !json && section.id === current.id}
-          class:miss={needle && !hits.has(section.id)}
-          aria-current={!needle && section.id === current.id ? "page" : undefined}
+          class:current={!searching && !json && section.id === current.id}
+          class:match={searching && hits.has(section.id)}
+          aria-current={!searching && !json && section.id === current.id ? "page" : undefined}
           onclick={() => go(section.id)}
         >
-          <span class="badge" style:background={section.color}>
-            <svg class="icon" viewBox="0 0 16 16"><path d={section.icon} /></svg>
-          </span>
+          <LucideIcon name={section.id} />
           <span class="label">{labelOf(section)}</span>
         </button>
       {/each}
     </div>
     <div class="support">
       <button type="button" class="section" onclick={() => api.openOxbowGitHub().catch((err) => confirm.fail(err))}>
-        <span class="badge github">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
-            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49C4 14.09 3.48 13.23 3.32 12.78c-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
-          </svg>
-        </span>
+        <svg viewBox="0 0 16 16" class="github" width="16" height="16" fill="currentColor" aria-hidden="true">
+          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49C4 14.09 3.48 13.23 3.32 12.78c-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+        </svg>
         GitHub
       </button>
       <button type="button" class="section" onclick={() => api.reportOxbowBug().catch((err) => confirm.fail(err))}>
-        <span class="badge bug">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="4.5" y="5" width="7" height="9" rx="3.5" />
-            <path d="m5 2 1.5 2.5M11 2 9.5 4.5M8 8v6M2 5l2.5 2M2 9h2.5M2 13l2.5-2m7-4L14 5m-2.5 4H14m-2.5 2 2.5 2" />
-          </svg>
-        </span>
+        <LucideIcon name="bug" />
         Report a Bug
       </button>
       {#if version}
@@ -410,11 +468,11 @@
   <div class="content">
     <header data-tauri-drag-region>
       <div class="nav-buttons">
-        <button class="toolbar-control" aria-label="Back" disabled={(at === 0 && !fileOpen) || !!needle || json} onclick={back}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+        <button class="toolbar-control" aria-label="Back" disabled={(at === 0 && !fileOpen) || searching || json} onclick={back}>
+          <LucideIcon name="chevron-left" size={14} />
         </button>
-        <button class="toolbar-control" aria-label="Forward" disabled={at === visited.length - 1 || !!needle || json} onclick={() => (at += 1)}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+        <button class="toolbar-control" aria-label="Forward" disabled={at === visited.length - 1 || searching || json} onclick={() => travel(at + 1)}>
+          <LucideIcon name="chevron-right" size={14} />
         </button>
       </div>
       {#if fileOpen}
@@ -423,36 +481,32 @@
         </h1>
         {#if openFile?.exists}
           <button class="folder" onclick={() => api.revealFile(openFile.path).catch((err) => confirm.fail(err))} title={revealLabel} aria-label={revealLabel}>
-            <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reveal} /></svg>
+            <LucideIcon name="folder-open" size={14} />
           </button>
         {/if}
       {:else if json}
         <div class="json-title">
-          <h1 data-tauri-drag-region><span aria-hidden="true">{`{}`}</span> settings.json</h1>
+          <h1 data-tauri-drag-region><LucideIcon name="file-json" size={16} color="var(--icon)" /> settings.json</h1>
           <button class="folder" onclick={reveal} title="Open Containing Folder" aria-label="Open Containing Folder">
-            <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reveal} /></svg>
+            <LucideIcon name="folder-open" size={14} />
           </button>
           <span class="json-folder selectable" title={jsonFolder}>{jsonFolder}</span>
         </div>
       {:else}
-        <h1 data-tauri-drag-region>{needle ? "Search" : labelOf(current)}</h1>
+        <h1 data-tauri-drag-region>{model.changedOnly ? "Changed" : searching ? "Search" : labelOf(current)}</h1>
       {/if}
       <span class="spacer" data-tauri-drag-region></span>
       {#if !fileOpen}
         <button class="button pill" onclick={restoreDefaults} disabled={!customized} title={customized ? "Put every Oxbow setting back to its default. Git’s own settings stay as they are" : "Every Oxbow setting is at its default"}>
-          <svg class="icon small" viewBox="0 0 16 16"><path d={menuIcons.reset} /></svg>Restore defaults
+          <LucideIcon name="rotate-ccw" size={14} color="var(--icon)" />Restore defaults
         </button>
         {#if json}
           <button class="button pill" onclick={() => (json = false)} title="Back to the Settings window">
-            <svg class="icon small" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" /></svg>Open Settings UI
+            <LucideIcon name="list" size={14} color="var(--icon)" />Open Settings UI
           </button>
         {:else}
           <button class="button pill" onclick={openJson} disabled={openingJson} title="The same settings as a JSON file">
-            <svg class="icon small" viewBox="0 0 16 16"
-              ><path
-                d="M5.5 2.5c-1.6 0-2 .7-2 2v1.6c0 .9-.5 1.5-1.5 1.9 1 .4 1.5 1 1.5 1.9v1.6c0 1.3.4 2 2 2M10.5 2.5c1.6 0 2 .7 2 2v1.6c0 .9.5 1.5 1.5 1.9-1 .4-1.5 1-1.5 1.9v1.6c0 1.3-.4 2-2 2"
-              /></svg
-            >Edit in settings.json
+            <LucideIcon name="file-json" size={14} color="var(--icon)" />Edit in settings.json
           </button>
         {/if}
       {/if}
@@ -467,13 +521,13 @@
     {:else}
       <div class="scroll" bind:this={scroll}>
         {#if model.problem}<p class="problem" role="alert">{model.problem}</p>{/if}
-        {#if !needle && current.id === "repoFiles" && repoFiles.problem}<p class="problem" role="alert">{repoFiles.problem}</p>{/if}
+        {#if !searching && current.id === "repoFiles" && repoFiles.problem}<p class="problem" role="alert">{repoFiles.problem}</p>{/if}
         {#if prefs.failure}
           <p class="problem with-actions" role="alert">
             <span class="grow">Couldn’t save {failedLabel ? `“${failedLabel}”` : prefs.failure.key}, so it is back to how it was. {prefs.failure.error}</span>
             <button class="button small" onclick={() => prefs.retry()}>Try Again</button>
             <button class="close" onclick={() => (prefs.failure = null)} aria-label="Close" title="Close">
-              <svg class="icon small" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+              <LucideIcon name="x" size={14} />
             </button>
           </p>
         {:else if prefs.unreadable}
@@ -483,30 +537,35 @@
           </p>
         {/if}
 
-        {#if !needle && current.id === "repoFiles"}
+        {#if !searching && current.id === "repoFiles"}
           <p class="section-note">These files are committed, so everyone who clones the repository gets them. Save only writes the file: it shows up in Changes, and you commit it yourself.</p>
         {/if}
         {#each shown as group (group.key)}
-          {#if !needle && group.detail === "shortcutSearch"}
+          {#if !searching && group.detail === "shortcutSearch"}
             {@render groupHeading(group)}
             <ShortcutSearch empty={shown.length === 1} />
           {:else}
             <section>
               {@render groupHeading(group)}
-              {#if !needle && group.preview === "background"}<div class="background-choices"><BackgroundChoices /></div>{/if}
-              {#if group.detail !== "shortcutSearch"}
+              {#if group.preview === "background" && (!searching || group.rows.some(row => row.id === "oxbow.background.source" || row.id === "oxbow.background.image"))}<div class="background-choices"><BackgroundChoices /></div>{/if}
+              {#if group.rows.length}
                 <div class="settings-panel">
                   {#each group.rows as row (row.id)}
-                    {#if needle || group.preview !== "background" || row.id === "oxbow.background.intensity"}
-                      <SettingsRow {row} {navigationRevision} menuOn={menu?.row.id === row.id} onMenu={(x, y, anchor) => openMenu(row, x, y, anchor)} bind:editing />
+                    {#if searching || group.preview !== "background" || row.id === "oxbow.background.intensity"}
+                      <SettingsRow
+                        {row} {terms} {navigationRevision} bind:editing
+                        changed={storedSetting(row.setting, stored) || row.changed?.()}
+                        menuOn={menu?.row.id === row.id}
+                        onMenu={(x, y, anchor) => openMenu(row, x, y, anchor)}
+                      />
                     {/if}
                   {/each}
                   {#if group.detail === "updates"}<UpdateStatusPanel />{/if}
                 </div>
               {/if}
-              {#if !needle && group.preview === "diff"}
+              {#if !searching && (group.preview === "diff" || (group.preview === "theme" && themePreview))}
                 <DiffPreview />
-              {:else if !needle && group.preview === "console"}
+              {:else if !searching && group.preview === "console"}
                 <div class="term-preview" aria-label="Git commands">
                   <div><span class="dim">%</span> <span class="git">git</span> push origin main</div>
                   <div class="dim">To github.com:acme/api.git</div>
@@ -517,20 +576,33 @@
             </section>
           {/if}
         {:else}
-          {#if needle}<p class="empty">No settings match “{model.query.trim()}”.</p>{/if}
+          {#if searching}
+            <p class="empty" role="status">
+              {#if terms.length}
+                {model.changedOnly ? "No changed settings" : "No settings"} match “{model.query.trim()}”.
+                {#if model.changedOnly}<button class="jump" onclick={() => search(model.query, false)}>Search all settings</button>{/if}
+                {#each suggested as section (section.id)}
+                  <button class="jump" onclick={() => go(section.id)}>Open {labelOf(section)}</button>
+                {/each}
+              {:else}
+                No settings in this window have been customized.
+              {/if}
+            </p>
+          {/if}
         {/each}
       </div>
     {/if}
   </div>
 </div>
 
-{#snippet groupHeading(group: Group & { key: string })}
+{#snippet groupHeading(group: Group & { key: string; section: Section })}
   {#if group.title}
-    <div class="group-heading" class:with-gear={!!group.setting}>
+    <div class="group-heading">
       {#if group.setting}
         {@const target = { id: group.key, label: group.title, setting: group.setting }}
         <SettingGear
           label={group.title}
+          changed={storedSetting(group.setting, stored)}
           on={menu?.row.id === target.id}
           open={(button) => {
             const box = button.getBoundingClientRect();
@@ -538,8 +610,26 @@
           }}
         />
       {/if}
-      {#if !needle && group.id}<h2 id={group.id} tabindex="-1">{group.title}</h2>
-      {:else}<h2>{group.title}</h2>{/if}
+      {#if searching}
+        <h2><button class="jump" title="Show in section" onclick={() => go(group.section.id, group.key)}>
+          <span>{#each highlightTerms(group.title, terms) as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}</span>
+          <LucideIcon name="chevron-right" size={14} color="var(--icon)" />
+        </button></h2>
+      {:else}
+        {#if group.id === REPOSITORY_TAB_TAGS_GROUP && tagsExpanded}
+          <!-- Direct navigation focuses the heading. Tab must reach the first Edit button. -->
+          <button class="preview collapse" aria-expanded="true" onclick={() => {
+            tagsExpanded = false;
+            pendingGroup = REPOSITORY_TAB_TAGS_GROUP;
+          }}>Collapse</button>
+        {/if}
+        <h2 id={group.key} tabindex="-1">{group.title}</h2>
+        {#if group.preview === "theme"}
+          <button class="preview" aria-expanded={themePreview} onclick={() => (themePreview = !themePreview)}>{themePreview ? "Hide Preview" : "Preview"}</button>
+        {:else if group.preview === "notifications"}
+          <button class="preview" onclick={previewNotification}>Preview</button>
+        {/if}
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -572,31 +662,10 @@
 
 <style>
   .settings {
-    --section-grey: #8e8e93;
-    --section-green: #6aae80;
-    --section-pink: #d58aa5;
-    --section-orange: #d99a62;
-    --section-purple: #a77bc9;
-    --section-teal: #5baeb6;
-    --section-blue: #6f8fae;
     position: relative;
     height: 100%;
     display: flex;
     background: var(--win);
-  }
-
-  :global(:root[data-theme="dark"]) .settings {
-    --section-grey: #7c7c82;
-    --section-green: #73be8c;
-    --section-pink: #db8aa6;
-    --section-orange: #d9965a;
-    --section-purple: #b48acf;
-    --section-teal: #69b9c4;
-  }
-
-  .icon.small {
-    width: 14px;
-    height: 14px;
   }
 
   /* The main window's sidebar: the full height of the window, a line on its right. */
@@ -614,7 +683,6 @@
   .sections, .support {
     display: flex;
     flex-direction: column;
-    gap: 2px;
   }
 
   .sections {
@@ -634,12 +702,11 @@
     margin: 0 var(--space-4) var(--space-2);
   }
 
-  .support .section:hover {
+  .section:not(.current):hover {
     background: var(--hover-wash);
   }
 
-  .github { background: var(--section-grey); }
-  .bug { background: var(--section-blue); }
+  .github { margin: 0 1px; flex: none; }
 
   .version {
     padding: var(--space-2) var(--space-4) 0;
@@ -658,25 +725,36 @@
     height: 44px;
   }
 
-  .search {
-    margin: 0 10px 8px;
-    flex-shrink: 0;
+  .filters {
+    display: flex;
+    gap: var(--space-2);
+    margin: 0 10px var(--space-2);
+    flex: none;
   }
 
+  .search { flex: 1; }
+  .filters .changed { min-width: 0; padding: 0 var(--space-2); }
+  .changed.on { background: var(--accent-quiet); color: var(--accent-ink); }
+
   .head {
-    font-size: var(--text-caption);
-    font-weight: 600;
+    font-size: var(--text-small);
+    font-weight: 500;
+    line-height: 16px;
     color: var(--text2);
-    padding: 14px 18px 4px;
+    padding: 11px 18px var(--space-1);
+  }
+
+  .head:first-child {
+    padding-top: 2px;
   }
 
   .section {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 11px;
     height: 32px;
     margin: 0 8px;
-    padding: 0 8px;
+    padding: 0 8px 0 9px;
     border-radius: var(--radius-m);
     flex-shrink: 0;
   }
@@ -687,28 +765,12 @@
 
   .section.current {
     background: var(--side-sel);
+    font-weight: 500;
+  }
+
+  .section.match {
+    color: var(--accent-text);
     font-weight: 600;
-  }
-
-  .section.miss {
-    opacity: 0.4;
-  }
-
-  .badge {
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-s);
-    color: #ffffff;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .badge .icon {
-    width: 14px;
-    height: 14px;
-    stroke-width: 1.5;
   }
 
   .label {
@@ -748,10 +810,6 @@
     padding: 0 14px 0 11px;
   }
 
-  .pill .icon {
-    color: var(--icon);
-  }
-
   h1 {
     margin: 0;
     font-size: var(--text-heading);
@@ -781,10 +839,7 @@
     white-space: nowrap;
   }
 
-  .json-title h1 span {
-    font-family: var(--mono);
-    color: var(--icon);
-  }
+  .json-title h1 :global(svg) { vertical-align: -2px; }
 
   .json-folder {
     min-width: 0;
@@ -818,12 +873,27 @@
     font-weight: 600;
   }
 
-  .group-heading.with-gear {
+  .group-heading {
     position: relative;
     display: flex;
     align-items: center;
     min-height: 20px;
   }
+
+  .preview {
+    margin-left: auto;
+    padding: 2px var(--space-3);
+    color: var(--accent-text);
+    font-size: var(--text-small);
+    border-radius: var(--radius-s);
+  }
+  .collapse { order: 1; }
+  .preview:hover { background: var(--hover-wash); }
+
+  .jump { display: flex; align-items: center; gap: var(--space-1); text-align: left; }
+  mark { color: inherit; background: var(--found-bg); }
+  .jump:hover { color: var(--accent-text); }
+  h2[id^="keys-"] { scroll-margin-top: 48px; }
 
   .group-heading > :global(.setting-gear) {
     position: absolute;
@@ -862,6 +932,8 @@
     line-height: 1.4;
     color: var(--text2);
   }
+
+  .empty .jump { margin-top: var(--space-2); color: var(--accent-text); }
 
   .empty {
     padding-top: 8px;
@@ -931,6 +1003,9 @@
   }
 
   @media (max-width: 780px) {
+    .filters { flex-direction: column; }
+    .search { flex: none; }
+
     nav {
       width: 170px;
     }
