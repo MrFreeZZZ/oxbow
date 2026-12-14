@@ -479,12 +479,14 @@
   }
 
   async function saveAs(target: string) {
+    // Keep the tab's bound command and revision even if the user switches while choosing a path.
+    const { saveFileAt } = api;
     const at = rev;
     const name = splitPath(target).name;
-    const to = await save({ title: `Save ${name} as it is in ${shortId(at)}`, defaultPath: name });
-    if (!to) return;
     try {
-      await api.saveFileAt(at, target, to);
+      const to = await save({ title: `Save ${name} as it is in ${shortId(at)}`, defaultPath: name });
+      if (!to) return;
+      await saveFileAt(at, target, to);
       confirm.say(`Saved ${name} of ${shortId(at)}.`, "done");
     } catch (err) {
       confirm.say(String(err), "error");

@@ -16,6 +16,11 @@ export function sameTarget(a: StepTarget, b: StepTarget): boolean {
   return a.id === b.id && a.after === b.after && a.later === b.later;
 }
 
+/** Even a conflicted index leaves a readable copy of the working files. */
+export function savedTree(entry: OpEntry, after: boolean): string {
+  return (after ? entry.after : entry.before).worktree;
+}
+
 /** From the selected step to the newest one, including steps hidden by filters. */
 export function timeline(all: readonly OpEntry[], id: string): OpEntry[] {
   const target = stepTarget(all, id);

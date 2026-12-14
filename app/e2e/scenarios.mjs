@@ -1235,6 +1235,12 @@ export const SCENARIOS = [
         steps()[0].click();
         await page.until(() => changes() && page.words(changes()).includes("Before unstage"), "the Unstage comparison");
         await page.click("Overview");
+        const stage = steps()[1];
+        stage.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 400, clientY: 260 }));
+        (await page.until(() => page.all('[role="menuitem"]', "Browse Saved Files")[0], "the Stage menu")).click();
+        await page.until(() => stage.ariaExpanded === "true" && stage.closest('[role="listitem"]')
+          .querySelector('[aria-label="Saved files"] [data-path="src"]'), "saved files of the Stage row");
+        await page.click("Overview");
       });
       const compare = (index, label, answer) => app.js(async (page, index, label, answer) => {
         const errors = [];
@@ -1794,6 +1800,53 @@ export const SCENARIOS = [
       assert.doesNotMatch(index(), /Z15/, "a line never shown was staged");
       const last = !clicked ? "the picks went when the file changed" : /X15/.test(index()) ? "the lines shown were staged" : "Stage was refused";
       return `an outside change shows in ${seen} ms; picked, then changed outside: ${last}`;
+    },
+  },
+  {
+    name: "Saved Files opens conflicted snapshots without changing the working files or stages",
+    async run(ctx) {
+      const dir = rebaseInConflict(`${ctx.dir}/saved-files`);
+      write(dir, "src/копия 1.txt", "from the snapshot\n");
+      write(dir, "src/data.bin", Buffer.from([0, 255, 0, 128]));
+      const app = await ctx.start(dir);
+      await conflictFiles(app, 2);
+      await openConflict(app, "a.txt");
+      await chooseConflictSides(app);
+      await app.js(async (page) => {
+        page.all(".result .open .pick", "feature")[0].click();
+        await page.until(() => page.button("Mark Resolved")?.disabled === false, "the selected side");
+        await page.act("Mark Resolved");
+      });
+      await eventually(() => git(dir, "ls-files", "-u", "--", "a.txt") === "", "the first resolution");
+      write(dir, "src/копия 1.txt", "new working copy\n");
+      const stages = git(dir, "ls-files", "-u");
+      assert.match(stages, /b\.txt/);
+      const status = git(dir, "status", "--porcelain");
+      const resolved = read(dir, "a.txt");
+      assert.doesNotMatch(resolved, /<<<<<<</);
+      await app.js(async (page) => {
+        (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0])).click();
+        const row = await page.until(() => page.button("Details for Resolve a.txt"), "the Resolve step");
+        row.click();
+        await page.until(() => row.closest('[role="listitem"]').querySelector(".buttons .primary:disabled"), "Undo disabled");
+        const viewer = '[aria-label="Operations"] section[aria-label="Saved files"]';
+        const pick = async (path) => (await page.until(() => page.all(viewer + ` [data-path="${path}"]`)[0], path)).click();
+        await page.click("Browse Saved Files");
+        await pick("a.txt");
+        await page.until(() => page.all(viewer + " .cm-content", "<<<<<<<").length, "the file before Resolve");
+        await page.click("Overview");
+        await page.click("Saved Files");
+        await pick("src");
+        await pick("src/копия 1.txt");
+        await page.until(() => page.all(viewer + ' .cm-content[aria-readonly="true"]', "from the snapshot").length, "saved text");
+        if (!page.button("Save As…") || page.button("File History")) throw new Error("Wrong snapshot actions");
+        await pick("src/data.bin");
+        await page.until(() => page.all(viewer + " .card", "A binary file").length, "binary preview");
+      });
+      assert.equal(git(dir, "ls-files", "-u"), stages);
+      assert.equal(git(dir, "status", "--porcelain"), status);
+      assert.equal(read(dir, "a.txt"), resolved);
+      assert.equal(read(dir, "src/копия 1.txt"), "new working copy\n");
     },
   },
   {

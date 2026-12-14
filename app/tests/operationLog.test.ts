@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type { OpEntry, SnapshotComparison } from "../src/lib/types.ts";
 import * as view from "../src/lib/operationLogView.ts";
 import { stepTarget } from "../src/lib/operationLogView.ts";
+import { shortId, splitPath } from "../src/lib/format.ts";
 
 const sha = "a".repeat(40);
 const head = { branch: "refs/heads/main", commit: sha };
@@ -24,6 +25,47 @@ test("target uses the full unfiltered log", () => {
   assert.deepEqual(stepTarget(entries, visible[0].id), { id: sha + ":7", after: true, later: 3 });
   assert.equal(stepTarget(entries, sha), null);
   assert.equal(stepTarget(entries, "missing"), null);
+});
+
+test("saved tree follows the restore side", () => {
+  for (const options of [{}, { index: null }, { operation: true }]) {
+    const [latest, older] = entries.slice(0, 2).map((entry, i) => ({
+      ...entry,
+      before: { ...entry.before, worktree: String(i + 5).repeat(40), ...options },
+      after: { ...entry.after, worktree: String(i + 7).repeat(40), ...options },
+    }));
+    assert.equal(view.savedTree(latest, false), latest.before.worktree);
+    assert.equal(view.savedTree(older, true), older.after.worktree);
+  }
+});
+
+test("Save As keeps the chosen snapshot while the dialog is open and reports only completed writes", async () => {
+  const browse = fs.readFileSync(new URL("../src/lib/BrowseView.svelte", import.meta.url), "utf8");
+  const action = browse.slice(browse.indexOf("  async function saveAs("), browse.indexOf("  function compare("));
+  const mount = Function("api", "confirm", "rev", "save", "shortId", "splitPath", ts.transpile(`
+    ${action}
+    return { saveAs, switchTree: value => rev = value };
+  `, { target: ts.ScriptTarget.ES2022 }));
+  const writes: string[][] = [];
+  const messages: string[] = [];
+  const dialog = Promise.withResolvers<string | null>();
+  const api = { saveFileAt: async (...args: string[]) => { writes.push(args); } };
+  const confirm = { say: (_text: string, tone: string) => messages.push(tone) };
+  const open = (save: () => Promise<string | null>) => mount(api, confirm, sha, save, shortId, splitPath);
+  const path = "src/копия 1.bin";
+  const viewer = open(() => dialog.promise);
+  const pending = viewer.saveAs(path);
+  viewer.switchTree("b".repeat(40));
+  api.saveFileAt = async () => { throw new Error("Other repository"); };
+  dialog.resolve("/copy.bin");
+  await pending;
+  assert.deepEqual(writes, [[sha, path, "/copy.bin"]]);
+  assert.deepEqual(messages, ["done"]);
+  await open(async () => null).saveAs(path);
+  assert.deepEqual(messages, ["done"]);
+  await open(async () => "/copy.bin").saveAs(path);
+  await open(async () => { throw new Error("No dialog"); }).saveAs(path);
+  assert.deepEqual(messages, ["done", "error", "error"]);
 });
 
 test("step headings keep multi-word actions together without the branch or SHA", () => {

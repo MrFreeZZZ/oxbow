@@ -11,6 +11,7 @@
   import OperationChanges from "./OperationChanges.svelte";
   import { SnapshotComparisonState } from "./snapshotComparison.svelte";
   import OperationOverview from "./OperationOverview.svelte";
+  import OperationSavedFiles from "./OperationSavedFiles.svelte";
   import OperationTable from "./OperationTable.svelte";
   import { dayGroup, nextOperationUpdate, snapshotLabel, stepTarget, type OperationColumn } from "./operationLogView";
   import { cannotRestore, entryIcon, isRedo, unreadable } from "./oplog.svelte";
@@ -20,7 +21,7 @@
   import type { OpEntry } from "./types";
 
   const scope = useRepoScope();
-  const { api, confirm, oplog, isActive, nav } = scope;
+  const { api, confirm, oplog, isActive } = scope;
   let { colorOf, settingsIcon, copy, onCommit, onBranchAt, ...props }: Omit<ComponentProps<typeof OperationLog>, "screen"> & {
     colorOf: (branch: string) => number; settingsIcon: string;
     copy: OperationActions["copy"];
@@ -237,7 +238,7 @@
       write: () => write(entries, entry.id),
       compare: () => { oplog.open = false; props.onCompare(entry, after); },
       series: () => { oplog.open = false; props.onSeries(entry); },
-      saved: () => nav.openBrowse((after ? entry.after : entry.before).worktree, "Saved files", null, { snapshot: true }),
+      saved: () => void reveal(entry.id, "saved"),
       copy, show: onCommit, branch: onBranchAt,
     };
   }
@@ -259,11 +260,12 @@
     menu = { x: event.clientX, y: event.clientY, entry, entries: oplog.entries };
   }
 
-  async function reveal(id: string) {
+  async function reveal(id: string, details: "overview" | "saved" = "overview") {
     const row = rows.find(row => row.key === id);
-    if (!row) return;
+    if (!row || !isActive() || view.tab !== "steps") return;
+    zoom = null;
     steps.collapsed = steps.collapsed.filter(key => key !== row.group?.key);
-    steps.details = "overview";
+    steps.details = details;
     steps.selected = steps.expanded = id;
     await tick();
     void table?.focusRow(id);
@@ -403,12 +405,12 @@
           <div style:height={zoom ? zoom.height + "px" : undefined}>
             <div class="detail-panel" class:zoomed={!!zoom} bind:this={panel}>
               <div class="tabs">
-                <button aria-current={changes ? undefined : "page"} onclick={() => { zoom = null; steps.details = "overview"; }}>Overview</button>
+                <button aria-current={steps.details === "overview" ? "page" : undefined} onclick={() => { zoom = null; steps.details = "overview"; }}>Overview</button>
                 <button aria-current={changes ? "page" : undefined} onclick={() => steps.details = "changes"}>
                   Changes
                   {#if !changes && comparison.result}<span>{comparison.result.comparison.files.length}</span>{/if}
                 </button>
-                <button onclick={actions.saved}>Saved Files</button>
+                <button aria-current={steps.details === "saved" ? "page" : undefined} onclick={actions.saved}>Saved Files</button>
                 {#if changes}
                   <div class="segmented" role="radiogroup" aria-label="Diff layout">
                     {#each ["unified", "split"] as mode}
@@ -422,7 +424,7 @@
                   <button class="toolbar-control" title={label} aria-label={label} onclick={toggleZoom}>
                     <svg class="icon" viewBox="0 0 16 16"><path d={zoom ? "M2 6h4V2M14 6h-4V2M2 10h4v4M14 10h-4v4" : "M6 2H2v4M10 2h4v4M2 10v4h4M14 10v4h-4"} /></svg>
                   </button>
-                {:else if entry.rewrites?.length}
+                {:else if steps.details === "overview" && entry.rewrites?.length}
                   <button class="series" onclick={actions.series}>
                     <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.compare} /></svg> Compare Series
                   </button>
@@ -430,6 +432,10 @@
               </div>
               {#if changes}
                 <OperationChanges bind:this={changesPane} {entry} {target} {actions} {comparison} color={colorOf(branch(entry))} {retry} />
+              {:else if steps.details === "saved"}
+                {#key target.after}
+                  <OperationSavedFiles {entry} after={target.after} {copy} />
+                {/key}
               {:else}
                 <OperationOverview {entry} {target} all={oplog.entries} {actions} {clock} {colorOf} onSelect={selectPoint} />
               {/if}
