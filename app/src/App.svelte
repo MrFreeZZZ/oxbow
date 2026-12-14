@@ -3089,7 +3089,6 @@
                 row={rowsById.get(WORKTREE_ID) ?? null}
                 branch={history.head.branch}
                 head={headRow}
-                lookup={(id) => rowsById.get(id)}
                 onSelect={chainJump}
                 historyOpen={openFiles.has(WORKTREE_ID)}
                 showDetails={onChanges}
@@ -3187,7 +3186,7 @@
     repo={repo.name}
     branch={history.head.branch ?? operation?.branch ?? null}
     color={headColor}
-    toastTop={tabStrip ? 104 : mac ? 48 : 64}
+    toastTop={tabStrip ? 92 : mac ? 48 : 52}
     toastInsetLeft={!narrow && !sideHidden ? SIDEBAR : 0}
     toastHeader={toolbarEl ?? null}
     toastAnchor={toolbarCenterEl ?? null}
@@ -3235,6 +3234,8 @@
 
 <style>
   .window {
+    --toolbar-height: 44px;
+    --window-controls-height: var(--toolbar-height);
     --toolbar-control-height: 28px;
     position: relative;
     height: 100%;
@@ -3261,7 +3262,7 @@
   .window :is(.side-toggle, .steps) {
     position: absolute;
     z-index: 21;
-    top: calc((var(--window-controls-height, 56px) - var(--toolbar-control-height)) / 2);
+    top: calc((var(--window-controls-height) - var(--toolbar-control-height)) / 2);
   }
   .window .side-toggle {
     left: 14px;
@@ -3410,15 +3411,14 @@
   header {
     position: relative;
     background: var(--surface-main);
-    height: 56px;
+    height: var(--toolbar-height);
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 0 12px 0 14px;
     flex-shrink: 0;
   }
-  .window.mac:not(.with-repo-tabs) header,
-  .window.mac:not(.with-repo-tabs) > :global(nav > .lights) {
+  .window.mac:not(.with-repo-tabs) header {
     height: var(--window-controls-height);
   }
   .lead,
@@ -3448,7 +3448,6 @@
   .log-title .icon { flex: none; }
   .log-search {
     --search-focus-shadow: inset 0 0 0 0.5px var(--glass-border), var(--glass-shadow);
-    --search-height: 34px;
     width: 100%;
     max-width: 350px;
   }
@@ -3492,6 +3491,9 @@
     display: flex;
     align-items: center;
     align-self: stretch;
+  }
+  header .center :global(.search-control) {
+    --search-height: 30px;
   }
   /* File History centers its search between the available groups of controls. */
   header.has-search .lead {
@@ -3588,8 +3590,11 @@
   .divider {
     flex-shrink: 0;
     width: 1px;
-    height: 16px;
+    height: 14px;
     background: var(--sep);
+  }
+  :global(:root:not([data-contrast="more"])) .divider {
+    opacity: 0.7;
   }
   .segmented button {
     height: calc(var(--toolbar-control-height) - 4px);

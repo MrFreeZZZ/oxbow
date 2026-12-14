@@ -1758,7 +1758,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: var(--diff-header-height);
+    height: 30px;
     padding: 0 var(--space-1) 0 var(--file-bar-inset);
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
     background-image:

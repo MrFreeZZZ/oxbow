@@ -108,11 +108,11 @@
   --tint-soft: 10%;
   --tint-label: 12%;
   --tint-bar: 16%;
-  /* Header branch badges, the current chain block, selected rows, and expanded diff file headers share this branch tint. */
+  /* Header branch badges, the current chain block and selected rows share this branch tint. */
   --tint-head: 10%;
   --tint-head-border: 28%;
-  /* Diff file headers: expanded bars match --tint-head, collapsed bars stay quiet, sticky bars stay legible over code. */
-  --diff-bar-fill: var(--tint-head);
+  /* Diff file headers stay subtle until they stick above the code. */
+  --diff-bar-fill: 6%;
   --diff-bar-border: var(--tint-head-border);
   --diff-bar-shut-fill: 4.5%;
   --diff-bar-shut-border: 14%;
@@ -304,7 +304,7 @@
   --tint-bar: 15%;
   --tint-head: 11%;
   --tint-head-border: 30%;
-  --diff-bar-fill: var(--tint-head);
+  --diff-bar-fill: 7%;
   --diff-bar-border: var(--tint-head-border);
   --diff-bar-shut-fill: 5.5%;
   --diff-bar-shut-border: 16%;

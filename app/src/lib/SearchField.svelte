@@ -43,7 +43,7 @@
       const half = panel.getBoundingClientRect().width / 2;
       const center = Math.max(8 + half, Math.min(box.left + box.width / 2, window.innerWidth - 8 - half));
       menuCenter = center - box.left;
-      menuRoom = Math.max(0, window.innerHeight - box.top - 40 - 8);
+      menuRoom = Math.max(0, window.innerHeight - box.bottom - 6 - 8);
     }
     position();
     const observer = new ResizeObserver(position);
@@ -234,7 +234,6 @@
     width: 300px;
     flex-shrink: 1;
     min-width: 200px;
-    --search-height: 34px;
   }
   /* Keep the input and its controls above the menu dismissal layer. */
   .control {
@@ -315,7 +314,7 @@
     position: absolute;
     left: 50%;
     transform: translateX(-50%);
-    top: 40px;
+    top: calc(100% + 6px);
     z-index: 20;
     width: min(380px, calc(100vw - 16px));
     overflow-y: auto;

@@ -8,11 +8,10 @@
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import { type Part, type Request } from "./confirm.svelte";
   import type { Action, ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
-  import { lane, plate, splitPath, tint, fileDeletionWidth } from "./format";
+  import { lane, plate, shortId, splitPath, tint, fileDeletionWidth } from "./format";
   import { tabStepper } from "./tabs";
   import { activateFile, fileFocusDirection, moveHistoryFileFocus } from "./diffFileNavigation";
   import ChangesDiff from "./ChangesDiff.svelte";
-  import CommitChain from "./CommitChain.svelte";
   import { cancelDiffEndAnchor, diffScroll, diffTopBehavior } from "./diffScroll";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import {
@@ -57,7 +56,6 @@
     operationInProgress = false,
     branch,
     head,
-    lookup,
     onSelect,
     locked = null,
     changes,
@@ -88,9 +86,8 @@
     row: HistoryRow | null;
     operationInProgress?: boolean;
     branch: string | null;
-    /** The checked-out commit, for Amend. */
+    /** The checked-out commit, when loaded. */
     head: HistoryRow | null;
-    lookup: (id: string) => HistoryRow | undefined;
     onSelect: (id: string) => void;
     /** The protected branch whose last commit is already pushed: Amend stays off. */
     locked?: string | null;
@@ -112,6 +109,7 @@
     onResolve?: () => void;
   } = $props();
   const color = $derived(row?.graph.color ?? head?.graph.color ?? 0);
+  const headId = $derived(head?.id ?? row?.parents[0]);
   const draft = $derived(draftFor(repo));
   const amending = $derived(draft.amend && !!head && head.id === draft.amendOn ? head.id : null);
 
@@ -1376,6 +1374,13 @@
           </span>
         {/if}
       </h1>
+      {#if headId}
+        {@const id = headId}
+        <button type="button" class="head-link" disabled={!head} onclick={() => onSelect(id)}
+          title={head ? `${shortId(id)} ${head.summary}` : `${id} is not loaded`}>
+          HEAD <span class="mono">{shortId(id)}</span>
+        </button>
+      {/if}
       {#if showSummary && tree}
         <span class="sub">{worktreeCountParts(summaryCounts).map((part) => part.text).join(" · ")}</span>
       {/if}
@@ -1398,7 +1403,6 @@
       {/if}
       {@render panelActions?.()}
     </div>
-    {#if row}<div class="head-chain"><CommitChain {row} childIds={[]} {lookup} {onSelect} /></div>{/if}
   </div>
   {@render searchNote?.()}
 
@@ -1729,7 +1733,7 @@
     min-height: 40px;
     padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
     display: grid;
-    grid-template: "meta chain actions" / fit-content(45%) minmax(0, 1fr) max-content;
+    grid-template: "meta actions" / minmax(0, 1fr) max-content;
     align-items: center;
     flex-shrink: 0;
     gap: var(--space-2) var(--space-4);
@@ -1751,18 +1755,24 @@
     gap: 2px;
     justify-self: end;
   }
-  .head-chain {
-    grid-area: chain;
-    min-width: 0;
+  .head-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 22px;
+    font-size: var(--text-small);
+    color: var(--text2);
   }
-  @container changes-panel (width < 900px) {
-    .head {
-      grid-template: "meta actions" "chain chain" / minmax(0, 1fr) max-content;
-    }
+  .head-link:not(:disabled) .mono {
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .head-link:hover:not(:disabled) .mono {
+    text-decoration: underline;
   }
   @container changes-panel (width < 460px) {
     .head {
-      grid-template: "meta" "actions" "chain" / minmax(0, 1fr);
+      grid-template: "meta" "actions" / minmax(0, 1fr);
     }
   }
   .file-tools {
@@ -1852,17 +1862,20 @@
     align-items: center;
   }
   .all-changes {
-    gap: 10px;
+    gap: 6px;
     min-height: 34px;
     padding-top: var(--space-2);
     padding-bottom: var(--space-1);
     flex-shrink: 0;
   }
   .heading-slot {
-    flex: 1;
-    min-width: 0;
+    flex: 1 0 auto;
     display: flex;
     align-items: center;
+  }
+  /* Let the section links wrap before the fixed All Changes label is shortened. */
+  .heading-slot :global(.diff-section-heading) {
+    max-width: none;
   }
   .section-jumps {
     display: flex;
@@ -1893,7 +1906,7 @@
     outline: 1px solid color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
     outline-offset: -1px;
     box-shadow: none;
-    background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
+    background-color: color-mix(in srgb, var(--lane) var(--tint-head), transparent);
   }
   @media (forced-colors: active) {
     .section-jumps .button:focus-visible,

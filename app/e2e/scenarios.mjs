@@ -527,6 +527,9 @@ export const SCENARIOS = [
         commit("Uncommitted changes").click();
         await page.until(() => document.querySelector('aside .all-diffs [aria-label="Unstaged changes"]') &&
           document.querySelector('aside .all-diffs [aria-label="Staged changes"]'), "worktree click restores the overall diff");
+        const label = document.querySelector("aside .all-changes .heading-slot .label");
+        if (!label || label.scrollWidth > label.clientWidth)
+          throw new Error("The working copy should show the full All Changes label");
         if (!document.querySelector('.history .inline-files [aria-label="Working copy"]') || document.querySelector(".history .name[aria-current=true]"))
           throw new Error("The first worktree click should clear the file selection and keep the list open");
         commit("Uncommitted changes").click();
@@ -545,7 +548,7 @@ export const SCENARIOS = [
         if (document.activeElement?.getAttribute("aria-label") !== "Commit summary") throw new Error("Commit lost Summary focus");
         commit("Uncommitted changes").click();
         await page.until(() => !document.querySelector('.history .inline-files [aria-label="Working copy"]'), "second click collapses");
-        await chain("parent");
+        (await page.until(() => document.querySelector("aside.panel .head-link:enabled"), "working copy HEAD")).click();
         await page.until(() => opened().length === 2 && isOpen("Many files") && active("Many files"), "parent of the working copy");
         (await page.until(() => page.all(".history button.diff-list-file", "README.md")[0], "README file")).click();
         await page.until(() => document.querySelector("aside.panel .diff-toolbar .caption")?.textContent.includes("File 1 of 301"), "single-file diff");
@@ -1037,6 +1040,9 @@ export const SCENARIOS = [
         };
         const sample = () => {
           const field = search.getBoundingClientRect();
+          const height = toolbar.closest(".window.mac:not(.with-repo-tabs)") ? 40 : 44;
+          if (toolbar.offsetHeight !== height || field.height !== 30)
+            throw new Error(`Unexpected toolbar or search height at ${innerWidth}px`);
           if (field.width < 200 || picker.getBoundingClientRect().right > field.left)
             throw new Error(`The branch picker squeezed Search History at ${innerWidth}px`);
           return { search: midpoint(search), target: (midpoint(editor) + midpoint(fetch)) / 2 };

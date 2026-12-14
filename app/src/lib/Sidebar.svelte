@@ -1183,7 +1183,7 @@
     overflow: hidden;
   }
   .lights {
-    height: 56px;
+    height: var(--window-controls-height);
     flex-shrink: 0;
   }
   .small {
