@@ -28,7 +28,7 @@
   import { config, copy, defaultLabel, load, model } from "./settingsModel.svelte";
   import RepoFileEditor from "./RepoFileEditor.svelte";
   import { closeRepoFile, forgetRepoFiles, loadRepoFiles, repoFiles, repoFilesSection } from "./repoFileState.svelte";
-  import SettingsIcon from "./SettingsIcon.svelte";
+  import LucideIcon from "./LucideIcon.svelte";
   import SettingGear from "./SettingGear.svelte";
   import SettingsRow from "./SettingsRow.svelte";
   import { confirmSettingReset } from "./settingsReset";
@@ -438,7 +438,7 @@
           aria-current={!searching && !json && section.id === current.id ? "page" : undefined}
           onclick={() => go(section.id)}
         >
-          <SettingsIcon name={section.id} />
+          <LucideIcon name={section.id} />
           <span class="label">{labelOf(section)}</span>
         </button>
       {/each}
@@ -451,7 +451,7 @@
         GitHub
       </button>
       <button type="button" class="section" onclick={() => api.reportOxbowBug().catch((err) => confirm.fail(err))}>
-        <SettingsIcon name="bug" />
+        <LucideIcon name="bug" />
         Report a Bug
       </button>
       {#if version}
