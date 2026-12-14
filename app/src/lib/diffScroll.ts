@@ -535,11 +535,20 @@ export function diffScroll(root: HTMLElement, color: number) {
   }
 
   const changed = new MutationObserver(records => {
-    // ResizeObserver measures size changes from lazy rows without rescanning the diff structure.
-    if (records.some(({ target, type }) => !anchor.contains(target)
-      && (type !== "childList" || !(target instanceof Element && target.closest(".lazy"))))) schedule(true, true);
+    const structure = "section.file, [data-diff-change]";
+    let movedFiles = false;
+    for (const { target, type, addedNodes, removedNodes } of records) {
+      if (anchor.contains(target)) continue;
+      if (type === "attributes") return schedule(true, true);
+      if (target instanceof Element && target.closest(".lazy, .hunk, [data-context-fold]")) continue;
+      if ([...addedNodes, ...removedNodes].some(node =>
+        node instanceof Element && (node.matches(structure) || node.querySelector(structure)))) return schedule(true, true);
+      // Content between files, such as the Amend list, can move files without resizing them.
+      if (!(target instanceof Element && target.closest("section.file"))) movedFiles = true;
+    }
+    if (movedFiles) schedule(true);
   });
-  changed.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-diff-change"] });
+  changed.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-diff-change", "data-diff-expanded"] });
   const onScroll = () => {
     if (scrollingToTop && root.scrollTop <= 0) clearScrollingToTop();
     if (!scrollingToTop) endAnchor.sync();

@@ -1,5 +1,3 @@
-import type { HistoryFileSelection } from "./backStack";
-
 export const HISTORY_FILE_ROW = 24;
 export type HistoryFileRow = { key: string };
 export type HistoryFilePosition = { key: string; index: number };
@@ -14,12 +12,8 @@ export type HistoryFilesViewport = {
   scrollPadding?: number;
   scrollTo(top: number): void;
   lists: Map<HTMLElement, HistoryFileBlock>;
+  onBoundary?: (direction: 1 | -1) => void;
 };
-
-export function shouldCloseHistoryFiles(isSelected: boolean, isOpen: boolean, file: HistoryFileSelection | null): boolean {
-  const hasDiffSelection = file && ("path" in file || "shown" in file && (file.shown !== null || file.amend !== null));
-  return isSelected && isOpen && !hasDiffSelection;
-}
 
 export const historyFileKey = (group: string, value: string) => JSON.stringify([group, value]);
 
@@ -38,14 +32,22 @@ export function historyListTop(view: HistoryFilesViewport, node: HTMLElement): n
   return scroller ? node.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop : 0;
 }
 
-export function historyFileAt(view: HistoryFilesViewport, top: number): { key: string; top: number } | undefined {
+export function historyFileAt(view: HistoryFilesViewport, top: number, nearest = false) {
   const height = view.rowHeight ?? HISTORY_FILE_ROW;
+  type Hit = { key: string; top: number; location: HistoryFileLocation };
+  let closest: Hit | undefined;
   for (const [node, block] of view.lists) {
-    const start = historyListTop(view, node);
-    const i = Math.floor((top - start) / height);
-    const row = block.rows()[i];
-    if (row) return { key: row.key, top: start + i * height };
+    const start = block.top();
+    const rows = block.rows();
+    const at = Math.floor((top - start) / height);
+    const index = nearest ? Math.max(0, Math.min(at, rows.length - 1)) : at;
+    const row = rows[index];
+    if (!row) continue;
+    const hit = { key: row.key, top: start + index * height, location: { block: node, index } };
+    if (index === at) return hit;
+    if (!closest || Math.abs(hit.top - top) < Math.abs(closest.top - top)) closest = hit;
   }
+  return closest;
 }
 
 export function historyFileTop(view: HistoryFilesViewport, key: string, location?: HistoryFileLocation): number | undefined {

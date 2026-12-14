@@ -11,7 +11,7 @@
   import type { Action, ChangelistEdit, FileChange, FileDiff, FilePart, Hunk, HistoryRow, Moving, Side, WorkingTree } from "./types";
   import { lane, plate, shortId, splitPath, tint, fileDeletionWidth } from "./format";
   import { tabStepper } from "./tabs";
-  import { activateFile, fileFocusDirection, moveHistoryFileFocus } from "./diffFileNavigation";
+  import { activateFile, fileFocusDirection, moveHistoryFileFocus, plainEnter } from "./diffFileNavigation";
   import ChangesDiff from "./ChangesDiff.svelte";
   import { cancelDiffEndAnchor, diffScroll, diffTopBehavior } from "./diffScroll";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
@@ -23,7 +23,7 @@
   } from "./diffFoldState";
   import DiffTools from "./DiffTools.svelte";
   import FoldAll from "./FoldAll.svelte";
-  import DiffView, { type LinePicker } from "./DiffView.svelte";
+  import DiffView, { DIFF_RENDER_BUDGET, type LinePicker } from "./DiffView.svelte";
   import ChangesAmendFiles from "./ChangesAmendFiles.svelte";
   import ChangesGroupHeading from "./ChangesGroupHeading.svelte";
   import CommitForm from "./CommitForm.svelte";
@@ -38,7 +38,7 @@
   import { discardRequest, stageRequest, stashFilesRequest, unstageRequest } from "./changes";
   import { discardPartRequest, groupFiles, hunkLists, idOf, keyOf, listName, nameRequest, originalHunk, runList, runsOfLines, shareOf, stagePartRequest, type ListKey } from "./changelists";
   import type { Changelist } from "./types";
-  import { countedFile, keepShown, lineCounts, nextAfter, pickRange, sameShown, stepShown, worktreeCountParts, type Shown, type WorktreeCounts } from "./changesView";
+  import { countedFile, keepShown, lineCounts, nextAfter, pickRange, sameShown, shareDiffBudget, stepShown, worktreeCountParts, type Shown, type WorktreeCounts } from "./changesView";
   import { draftFor, saveDraft } from "./commitDrafts.svelte";
   import { ChangesReads } from "./changesReads.svelte";
   import type { HistoryFileSelection } from "./backStack";
@@ -334,6 +334,9 @@
     ? sections.map((section) => ({ ...section, files: section.files.filter((file) => matchesPath(file, diffNeedle)) }))
     : sections);
   const visibleSections = $derived(filteredSections.filter(({ files }) => files.length > 0));
+  // Keep the budget of the diff still on screen while the next snapshot is read.
+  const sectionBudgets = $derived(shareDiffBudget(DIFF_RENDER_BUDGET, visibleSections.map(({ key, read }) =>
+    read.pending ? Infinity : (sectionDiffs[key]?.renderDemand() ?? 0))));
   const diffFileCount = $derived(diffNeedle ? new Set(visibleSections.flatMap(({ files }) => files.map((file) => file.path))).size : fileCount);
   const diffLineTotals = $derived.by(() => {
     if (!allDiffs || !tree?.counted) return null;
@@ -496,13 +499,19 @@
     };
   });
 
+  let countsPausedForTab = false;
   $effect(() => {
-    if (scope.isActive()) return;
-    reads.suspendCounts();
-    return () => { if (scope.isActive()) reads.resumeCounts(); };
+    const pause = !scope.isActive();
+    if (pause === countsPausedForTab) return;
+    countsPausedForTab = pause;
+    untrack(() => {
+      if (pause) reads.suspendCounts();
+      else reads.resumeCounts();
+    });
   });
 
   $effect(() => {
+    if (!scope.isActive()) return;
     const history = backgroundHistory;
     void reads.countRetry;
     if (reads.snapshot === null || reads.snapshot !== snapshot || confirm.indexUpdate === "running") return;
@@ -727,7 +736,7 @@
     show(fileShown(next.slice(at + 1), next.slice(0, at) as List));
   }
 
-  /** Enter acts on the checked files first, then the focused file or group. */
+  /** Stage or Unstage acts on the checked files first, then the focused file or group. */
   function stageOrUnstage(group: List | "conflicted" | undefined, path: string | undefined) {
     for (const key of Object.keys(ticked) as List[]) if (pickedFiles(key).length) return actOnPicked(key);
     if (!group || group === "conflicted") return;
@@ -745,17 +754,25 @@
     keysInList = true;
     if (fileFocusDirection(event)) return;
     const row = target.closest<HTMLElement>("[data-group]");
-    const group = row?.dataset.group as List | "conflicted" | undefined;
+    const amend = row?.dataset.group === "amend";
+    const group = amend ? undefined : row?.dataset.group as List | "conflicted" | undefined;
     const path = row?.dataset.path;
-    if (pressed("stageAndNext", event)) {
+    const stages = pressed("stageFile", event);
+    if (path && target.closest(".inline-files") && plainEnter(event) && (amend || !stages)) {
+      event.preventDefault();
+      if (!event.repeat) {
+        target.click();
+        void tick().then(() => (mainDiff ? diffScroller : allDiffsScroller)?.focus({ preventScroll: true }));
+      }
+    } else if (pressed("stageAndNext", event)) {
       event.preventDefault();
       if (group && unstagedList(group) && path) {
         const file = listOf(group).find((candidate) => candidate.path === path);
         if (file) void stageAndNext(file, group);
       }
-    } else if (pressed("stageFile", event)) {
+    } else if (stages) {
       event.preventDefault();
-      stageOrUnstage(group, path);
+      if (!event.repeat) stageOrUnstage(group, path);
     } else if (pressed("tickFile", event) || pressed("selectAllFiles", event)) {
       // On a heading, Shift+Space toggles the group's checkbox.
       event.preventDefault();
@@ -1446,7 +1463,7 @@
           <FoldAll onFold={foldAllSections} disabled={totalLoadedSectionDiffs === 0} />
           <DiffTools {whole} onToggleWhole={() => (whole = !whole)} working />
         </div>
-        <div class="all-diffs diff-paint-contained" bind:this={allDiffsScroller} use:diffScroll={color}>
+        <div class="all-diffs diff-paint-contained" tabindex="-1" bind:this={allDiffsScroller} use:diffScroll={color}>
           {#if error}<p class="empty" role="alert">{error}</p>{/if}
           {#if amending}
             <div class="wide-amend">
@@ -1463,7 +1480,7 @@
           {#if tree && !diffFileCount && !(diffNeedle && amending && wideLastFiles.length)}
             <p class="empty">{fileCount ? "No files match the filter." : "No uncommitted changes."}</p>
           {/if}
-          {#each visibleSections as { key, title, group, files, read } (key)}
+          {#each visibleSections as { key, title, group, files, read }, index (key)}
             {@const list = idOf(group)}
             {@const progress = groupFeedback(group)}
             {@const sectionExpanded = sectionDiffs[key]?.hasExpanded() ?? false}
@@ -1493,6 +1510,7 @@
                 {...diffProps}
                 bind:this={sectionDiffs[key]}
                 embedded
+                lineBudget={sectionBudgets[index]}
                 blocked={indexBlocked || !read.diffReady}
                 feedback={indexFeedbackIn(group, read)}
                 act={(request) => act(request, group === "conflicted" ? undefined : group, read)}

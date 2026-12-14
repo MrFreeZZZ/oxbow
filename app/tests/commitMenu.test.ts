@@ -199,8 +199,8 @@ for (const found of [null, row.id]) {
 
 // Exercise the existing App flow: picker -> preview request -> run, with cancel/stale guards.
 const appSource = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
-assert.match(appSource, /return commitMenuOf\(row, \{[^\n]*patchTarget, applyPatches, openPull/);
-assert.match(appSource, /return commitMenuOf\(row, \{[^\n]*selectedRow/);
+assert.match(appSource, /commitMenuOf\(row, \{[^\n]*patchTarget, applyPatches, openPull/);
+assert.match(appSource, /commitMenuOf\(row, \{[^\n]*selectedRow/);
 const flow = appSource.match(/async function applyPatches\(\) \{[\s\S]*?\n  \}/)![0];
 for (const mode of ["apply", "cancel", "stale"] as const) {
   const ctx = {};

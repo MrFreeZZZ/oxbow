@@ -10,6 +10,7 @@
 
 .diff-scroll {
   padding-left: var(--diff-rail-inset);
+  overflow-anchor: none;
 }
 .diff-paint-contained {
   /* Bound WebKit's backing stores to the viewport of a large diff. */

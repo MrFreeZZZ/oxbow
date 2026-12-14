@@ -3,6 +3,19 @@
 
 import type { FileChange, Side, WorktreeSummary } from "./types";
 
+/** Give each section a fair share and redistribute anything a short section doesn't need. */
+export function shareDiffBudget(total: number, demands: readonly number[]): number[] {
+  const sections = demands.map((demand, index) => ({ demand, index })).sort((a, b) => a.demand - b.demand);
+  const budgets = Array<number>(sections.length);
+  let left = total;
+  for (const [i, { demand, index }] of sections.entries()) {
+    const share = Math.min(demand, Math.floor(left / (sections.length - i)));
+    budgets[index] = share;
+    left -= share;
+  }
+  return budgets;
+}
+
 export type WorktreeCounts = Omit<WorktreeSummary, "unknown"> & { listed?: number; lists?: number };
 
 export function worktreeCountParts({ files, staged, unstaged, untracked, conflicted, listed, lists }: WorktreeCounts): { text: string; warn?: boolean }[] {

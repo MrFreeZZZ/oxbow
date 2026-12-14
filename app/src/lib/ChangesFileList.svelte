@@ -25,7 +25,7 @@
 </script>
 
 {#if tree}
-  <FileTree {...tree} {view} row={fileRow} />
+  <FileTree {...tree} {view} enterToggles={!!view} row={fileRow} />
 {:else}
   <HistoryFileRows rows={historyRows} {view}>
     {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}

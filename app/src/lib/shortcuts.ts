@@ -130,13 +130,13 @@ export const COMMANDS = {
   previousMessage: { category: "Changes", title: "Previous Commit Message", mac: ["Up"], other: ["Up"], scope: "changes" },
   nextMessage: { category: "Changes", title: "Next Commit Message", mac: ["Down"], other: ["Down"], scope: "changes" },
   // In changed file lists, ↑ and ↓ move focus, Space opens the diff, and ⇧Space toggles the
-  // checkbox. Enter stages or unstages, and ⌥Space stages and opens the next file.
+  // checkbox. Alt+Enter stages or unstages, and Alt+Space stages and opens the next file.
   nextFile: { category: "Changes", title: "Next File", mac: ["Down"], other: ["Down"], scope: "files" },
   previousFile: { category: "Changes", title: "Previous File", mac: ["Up"], other: ["Up"], scope: "files" },
   openFileDiff: { category: "Changes", title: "Open File Diff", mac: ["Space"], other: ["Space"], scope: "files" },
   tickFile: { category: "Changes", title: "Select or Unselect File", mac: ["Shift+Space"], other: ["Shift+Space"], scope: "files" },
   selectAllFiles: { category: "Changes", title: "Select All Files", mac: ["Mod+A"], other: ["Mod+A"], scope: "files" },
-  stageFile: { category: "Changes", title: "Stage or Unstage File", mac: ["Enter"], other: ["Enter"], scope: "files" },
+  stageFile: { category: "Changes", title: "Stage or Unstage File", mac: ["Alt+Enter"], other: ["Alt+Enter"], scope: "files" },
   stageAndNext: { category: "Changes", title: "Stage & Next File", mac: ["Alt+Space"], other: ["Alt+Space"], scope: "files" },
   // Edit Stack: ⌘↩ runs it; ⌥↑ and ⌥↓ as VS Code's Move Line Up and Down; a letter per action,
   // as git's own todo list names them.

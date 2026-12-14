@@ -12,7 +12,7 @@
   $effect(() => {
     // Measure after History has moved this list in response to a layout change.
     view.layout;
-    if (view.scrollPadding === undefined) view.top;
+    view.height;
     rows.length;
     start = block ? historyListTop(view, block) : 0;
   });

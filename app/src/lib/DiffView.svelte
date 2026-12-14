@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  export const DIFF_RENDER_BUDGET = 4_000;
   import LucideIcon from "./LucideIcon.svelte";
   import PathName from "./PathName.svelte";
   import type { Snippet as SnippetOf } from "svelte";
@@ -320,7 +321,7 @@
     color,
     whole,
     onToggleWhole,
-    lineBudget = 4000,
+    lineBudget = DIFF_RENDER_BUDGET,
     hunkBar,
     fileActions,
     openable = true,
@@ -356,8 +357,8 @@
     whole: boolean;
     onToggleWhole: () => void;
     lineBudget?: number;
-    /** Actions over each hunk, for the working copy. */
-    hunkBar?: Snippet<[FileDiff, Hunk]>;
+    /** The working copy hunk bar, with actions drawn once the file comes into view. */
+    hunkBar?: Snippet<[FileDiff, Hunk, boolean]>;
     /** Actions for the whole file on its header bar, for the working copy. */
     fileActions?: Snippet<[FileDiff]>;
     /** Offer to open the working copy in an external app. */
@@ -558,19 +559,59 @@
     openWorkingFile(diff.file.path, line ?? (first ? editorLine(diff, first) : null));
   }
 
+  /** Cost of this section before pagination. A large section needs at most the entire budget. */
+  export function renderDemand(): number {
+    let total = 0;
+    for (const diff of items) {
+      const folded = isFolded(diff);
+      total += fileRenderCost(diff, folded, folded ? null : special(diff));
+      if (total >= DIFF_RENDER_BUDGET) return DIFF_RENDER_BUDGET;
+    }
+    return total;
+  }
+
   /** Lines shown past `lineBudget`: each Show More adds a portion, never everything at once. */
   let extra = $state(0);
   const PORTION = 20_000;
   /** What a folded file's header, or a card in place of the code, costs of the budget, in lines. */
   const FOLDED_LINES = 8;
+  /** A short hunk still needs a block, a rail marker and often a toolbar and context controls. */
+  const MIN_HUNK_COST = 24;
+  const hunkCost = (lines: number) => Math.max(lines, MIN_HUNK_COST);
+  /** The most extra budget a text file can use before it is cut. */
+  const CUT_SLACK = 500;
   /** What a picture costs of the budget, in lines: about the room it takes. */
   const PICTURE_LINES = 24;
-  /** Files to render, cut off once the line budget is spent so huge commits stay responsive. A
+  const hunkCosts = new WeakMap<readonly Hunk[], number>();
+
+  function fileRenderCost(diff: FileDiff, folded: boolean, kind: ReturnType<typeof special>): number {
+    if (folded || diff.submodule) return FOLDED_LINES;
+    if (kind) return kind === "image" ? PICTURE_LINES : FOLDED_LINES;
+    let cost = hunkCosts.get(diff.hunks);
+    if (cost === undefined) {
+      cost = Math.max(FOLDED_LINES, diff.hunks.reduce((n, h) => n + hunkCost(h.lines.length), 0));
+      hunkCosts.set(diff.hunks, cost);
+    }
+    return cost;
+  }
+
+  function hunkPortion(hunks: readonly Hunk[], budget: number): number[] {
+    const lines: number[] = [];
+    for (const hunk of hunks) {
+      if (budget < MIN_HUNK_COST) break;
+      const take = Math.min(budget, hunk.lines.length);
+      lines.push(take);
+      budget -= hunkCost(take);
+    }
+    return lines;
+  }
+  /** Files to render, cut off once the render budget is spent so huge commits stay responsive. A
    *  file much longer than what is left of the budget is cut too: `cut` is how many lines of
    *  each of its hunks to draw, and `more` how many are left out. */
   const shown = $derived.by(() => {
-    type Cut = { diff: FileDiff; lines: number[]; more: number };
+    type Cut = { diff: FileDiff; lines: number[]; more: number; next: number };
     let budget = lineBudget + extra;
+    const slack = Math.min(CUT_SLACK, Math.floor(lineBudget / 8));
     const files: FileDiff[] = [];
     let cut: Cut | null = null;
     let foldedCount = 0;
@@ -586,24 +627,27 @@
       // A card or a picture takes room too: without a cost, a run of them would never spend
       // the budget, and pages would load on and on.
       const kind = special(diff);
+      const cost = fileRenderCost(diff, false, kind);
       if (kind || diff.submodule) {
-        budget -= kind === "image" && !diff.submodule ? PICTURE_LINES : FOLDED_LINES;
+        budget -= cost;
         continue;
       }
-      const drawn = diff.hunks.reduce((n, h) => n + h.lines.length, 0);
-      const total = Math.max(drawn, FOLDED_LINES);
-      if (drawn > budget + CUT_SLACK) {
-        let left = budget;
-        const lines = diff.hunks.map((h) => {
-          const take = Math.min(left, h.lines.length);
-          left -= take;
-          return take;
-        });
-        cut = { diff, lines, more: drawn - budget };
+      if (cost > budget + slack && diff.hunks.some(h => h.lines.length)) {
+        const lines = hunkPortion(diff.hunks, budget);
+        if (!lines.length) {
+          files.pop();
+          budget = 0;
+          break;
+        }
+        const count = lines.reduce((n, value) => n + value, 0);
+        const total = diff.hunks.reduce((n, h) => n + h.lines.length, 0);
+        const next = cost <= budget + PORTION + slack ? total
+          : hunkPortion(diff.hunks, budget + PORTION).reduce((n, value) => n + value, 0);
+        cut = { diff, lines, more: total - count, next: next - count };
         budget = 0;
         break;
       }
-      budget -= total;
+      budget -= cost;
     }
     return { files, hidden: items.length - files.length, cut, left: budget, foldedCount };
   });
@@ -826,8 +870,7 @@
     for (const fold of file.querySelectorAll<HTMLElement>(selector)) {
       const bounds = fold.getBoundingClientRect();
       if (bounds.bottom <= top || bounds.top >= bottom) continue;
-      const button = fold instanceof HTMLButtonElement ? fold :
-        fold.querySelector<HTMLElement>(`[data-context-step="${step ?? "all"}"]`) ?? fold.querySelector<HTMLElement>("button");
+      const button = fold.querySelector<HTMLElement>(`[data-context-step="${step ?? "all"}"]`) ?? fold.querySelector<HTMLElement>("button");
       button?.focus({ preventScroll: true });
       if (button) return;
     }
@@ -1059,9 +1102,6 @@
   $effect(() => {
     hits = found;
   });
-  /** A file is cut only when this many lines more than the budget allows would be left out. */
-  const CUT_SLACK = 500;
-
   /** How many of a file's hunks are drawn: all but those a cut leaves out. */
   const drawnHunks = (diff: FileDiff, cut: { lines: number[] } | null) => (cut ? cut.lines.filter((n) => n > 0).length : diff.hunks.length);
 
@@ -1285,36 +1325,45 @@
   {/if}
 {/snippet}
 
+{#snippet foldStep(diff: FileDiff, piece: FoldedPiece, step: "up" | "down" | "all", ready: boolean)}
+  {@const more = step !== "all"}
+  {@const caption = more ? `${STEP} More Lines` : "Show All"}
+  <span class="open" class:step-space={more}>
+    <span aria-hidden="true">{caption}</span>
+    {#if ready}
+      {@const title = step === "all" ? "Show every unchanged line here"
+        : `Show ${STEP} more lines ${step === "up" ? "over the code below" : "under the code above"}`}
+      <button class="fold-action" data-context-step={step} onclick={(e) => reveal(e, diff, piece,
+        step === "up" ? piece.to - STEP + 1 : piece.from,
+        step === "down" ? piece.from + STEP - 1 : piece.to)} aria-label={more ? title : caption} {title}>
+        {#if more}<LucideIcon name={step === "up" ? "arrow-up" : "arrow-down"} size={11} />{/if}
+      </button>
+    {/if}
+  </span>
+{/snippet}
+
 <!-- Unchanged lines still folded: a few more open next to the code above or below, or all of them. -->
-{#snippet foldBar(diff: FileDiff, piece: FoldedPiece)}
+{#snippet foldBar(diff: FileDiff, piece: FoldedPiece, ready: boolean)}
   {@const count = piece.to - piece.from + 1}
   {@const label = `${count.toLocaleString()} unchanged ${count === 1 ? "line" : "lines"}`}
-  {#if !diff.old}
-    <button class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to} onclick={onToggleWhole} title="Show whole file">
-      <span aria-hidden="true">⋯</span> {label}
-    </button>
-  {:else if count <= STEP}
-    <button class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to} onclick={(e) => reveal(e, diff, piece)}>
-      <span aria-hidden="true">⋯</span> Show {count.toLocaleString()} {count === 1 ? "Line" : "Lines"}
-    </button>
-  {:else}
-    <div class="fold" data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to}>
+  {@const single = !diff.old || count <= STEP}
+  <div class="fold" class:fold-single={single} data-context-fold data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.to}>
+    {#if single}
+      {@const caption = diff.old ? `Show ${count.toLocaleString()} ${count === 1 ? "Line" : "Lines"}` : label}
+      <span class="fold-caption" aria-hidden="true">{caption}</span>
+      {#if ready}
+        <button class="fold-action" aria-label={caption} title={diff.old ? undefined : "Show whole file"}
+          onclick={(event) => diff.old ? reveal(event, diff, piece) : onToggleWhole()}></button>
+      {/if}
+    {:else}
       <span class="grow"><span aria-hidden="true">⋯ </span>{label}</span>
       <div class="fold-actions">
-        {#if piece.above}
-          <button class="open" data-context-step="down" onclick={(e) => reveal(e, diff, piece, piece.from, piece.from + STEP - 1)} aria-label="Show {STEP} more lines under the code above" title="Show {STEP} more lines under the code above">
-            <LucideIcon name="arrow-down" size={11} />{STEP} More Lines
-          </button>
-        {/if}
-        {#if piece.below}
-          <button class="open" data-context-step="up" onclick={(e) => reveal(e, diff, piece, piece.to - STEP + 1, piece.to)} aria-label="Show {STEP} more lines over the code below" title="Show {STEP} more lines over the code below">
-            <LucideIcon name="arrow-up" size={11} />{STEP} More Lines
-          </button>
-        {/if}
-        <button class="open" data-context-step="all" onclick={(e) => reveal(e, diff, piece)} title="Show every unchanged line here">Show All</button>
+        {#if piece.above}{@render foldStep(diff, piece, "down", ready)}{/if}
+        {#if piece.below}{@render foldStep(diff, piece, "up", ready)}{/if}
+        {@render foldStep(diff, piece, "all", ready)}
       </div>
-    </div>
-  {/if}
+    {/if}
+  </div>
 {/snippet}
 
 <svelte:document
@@ -1398,7 +1447,7 @@
   {@const fileContext = !whole && !isShut && !kind && !diff.submodule && diff.hunks.length ? contextFor(diff) : null}
   {@const cut = shownCut?.diff === diff ? shownCut : null}
   {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext)}
-  <section class="file" class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path}>
+  <section class="file" class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
     <header class="background-sticky">
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1578,10 +1627,18 @@
       {@const cols = wrap ? null : columns(diff, fileContext)}
       {#if notes?.top}{@render notes.top(diff)}{/if}
       {#key wrap}
-      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${cols}:${digs}`}>
+      {@const near = reactiveSlot<boolean>()}
+      {@const focused = reactiveSlot(false)}
+      {@const onNear = (value: boolean) => { near.value = value; }}
+      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${cols}:${digs}`}
+        onfocusin={() => { focused.value = true; }}
+        onfocusout={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.value = false;
+        }}
+      >
         {#each filePieces as piece (piece.kind === "hunk" ? `h${piece.h}` : `${piece.kind}${piece.from}`)}
           {#if piece.kind === "folded"}
-            {@render foldBar(diff, piece)}
+            {@render foldBar(diff, piece, !!(near.value || focused.value))}
           {:else if piece.kind === "shown"}
             <!-- Never picked, but in line with the hunks' lines where those can be. -->
             <div data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.from + piece.hunk.lines.length - 1}>
@@ -1592,7 +1649,7 @@
             {@const picking = !!picker?.enabled(hunk)}
             {@const picked = picking ? picker!.picked(hunk) : []}
             <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} use:previewHunk={hunk}>
-            {#if hunkBar}{@render hunkBar(diff, hunk)}{/if}
+            {#if hunkBar}{@render hunkBar(diff, hunk, !!(near.value || focused.value))}{/if}
             {@render hunkLines(diff, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, picking, picked, openLabel)}
             </div>
           {/if}
@@ -1602,7 +1659,7 @@
       {/key}
       {#if cut}
         <button class="more lines" onclick={() => (extra += PORTION)}
-          >Show {Math.min(cut.more, PORTION).toLocaleString()} more {Math.min(cut.more, PORTION) === 1 ? "line" : "lines"}{#if cut.more > PORTION}<span class="of"> of {cut.more.toLocaleString()}</span>{/if}</button
+          >Show {cut.next.toLocaleString()} more {cut.next === 1 ? "line" : "lines"}{#if cut.more > cut.next}<span class="of"> of {cut.more.toLocaleString()}</span>{/if}</button
         >
       {/if}
     {/if}
@@ -2120,7 +2177,18 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  button.fold:hover {
+  .fold-single {
+    position: relative;
+    white-space: nowrap;
+  }
+  .fold-caption {
+    display: inline-flex;
+    gap: 4px;
+  }
+  .fold-caption::before {
+    content: "⋯";
+  }
+  .fold-single:has(.fold-action:hover) {
     color: var(--text);
   }
   .fold-actions {
@@ -2133,6 +2201,7 @@
   }
   /* Opens unchanged lines: a quiet capsule on the fold, lit on hover. */
   .open {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -2143,9 +2212,21 @@
     white-space: nowrap;
     flex-shrink: 0;
   }
-  .open:hover {
+  .open:has(.fold-action:hover) {
     background: var(--win);
     color: var(--text);
+  }
+  .fold-action {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    border-radius: inherit;
+  }
+  .step-space::before {
+    content: "";
+    width: 11px;
   }
   .more.lines {
     margin: 10px 8px 0;

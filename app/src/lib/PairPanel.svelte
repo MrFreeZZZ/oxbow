@@ -1,7 +1,7 @@
 <script lang="ts">
   import LucideIcon from "./LucideIcon.svelte";
-  // Two commits picked in History (click one, ⌘-click another): what changed from the older one to
-  // the newer one, as one diff. Swap reads it the other way; Open in Compare goes further.
+  // Two commits compared in History: what changed from the older one to the newer one, as one
+  // diff. Swap reads it the other way; Open in Compare goes further.
 
   import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";

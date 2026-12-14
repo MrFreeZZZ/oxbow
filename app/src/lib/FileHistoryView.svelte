@@ -1488,6 +1488,7 @@
   .code {
     flex-grow: 1;
     overflow: auto;
+    overflow-anchor: none;
     min-height: 0;
     margin: 0 12px 12px;
     font-family: var(--code-font);

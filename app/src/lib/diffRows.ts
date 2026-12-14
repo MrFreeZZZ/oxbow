@@ -400,6 +400,8 @@ export function registerChangeBlock(root: HTMLElement, node: HTMLElement, marks:
 }
 
 export function scrollerOf(el: Element): HTMLElement | null {
+  const diff = el.parentElement?.closest<HTMLElement>(".diff-scroll");
+  if (diff) return diff;
   for (let up = el.parentElement; up; up = up.parentElement) {
     const overflow = getComputedStyle(up).overflowY;
     if (overflow === "auto" || overflow === "scroll") return up;

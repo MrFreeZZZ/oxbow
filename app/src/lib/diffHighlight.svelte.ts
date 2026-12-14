@@ -73,18 +73,26 @@ function createRepoDiffHighlight(scope: RepoScope) {
       return () => { stop(); release(); };
     },
     rangesFor: (diff: FileDiff) => syntax.rangesFor(diff, diffSyntaxTheme),
-    watch(node: HTMLElement, shown: { diff: FileDiff; split: boolean }) {
+    watch(node: HTMLElement, shown: { diff: FileDiff; split: boolean; onNear?: (near: boolean) => void }) {
       const root = scrollerOf(node);
       return untrack(() => {
-        const update = (near: boolean) => syntax.attach(node, { ...shown, near });
+        let near: boolean;
+        const attach = () => syntax.attach(node, { diff: shown.diff, split: shown.split, near });
+        const update = (visible: boolean) => {
+          near = visible;
+          shown.onNear?.(near);
+          attach();
+        };
         update(nearNow(node, root));
         const stop = observeNear(node, root, update);
         const stopScroll = root && watchScroll(root);
         return {
           update(next: typeof shown) {
-            if (next.diff === shown.diff && next.split === shown.split) return;
+            const changed = next.diff !== shown.diff || next.split !== shown.split;
+            const newListener = next.onNear !== shown.onNear;
             shown = next;
-            untrack(() => update(nearNow(node, root)));
+            if (newListener) untrack(() => shown.onNear?.(near));
+            if (changed) untrack(attach);
           },
           destroy() {
             stop();

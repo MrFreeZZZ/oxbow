@@ -225,6 +225,7 @@ class ScrollNode extends EventTarget {
   append(...nodes: ScrollNode[]) { for (const node of nodes) this.insertBefore(node, null); }
   after(node: ScrollNode) { this.parentElement?.insertBefore(node, this.nextElementSibling); }
   matches(selector: string): boolean {
+    if (selector.includes(",")) return selector.split(",").some(part => this.matches(part.trim()));
     if (selector === "section.file:not(.shut)") return this.matches("section.file") && !this.classes.has("shut");
     if (selector === "section.file") return this.tag === "section" && this.classes.has("file");
     if (selector === "[data-diff-change]") return this.dataset.diffChange !== undefined;
@@ -299,7 +300,7 @@ function diffScrollFixture(t: TestContext) {
     activeElement: null as ScrollNode | null,
   });
   let resize = (_entries: { target: ScrollNode }[]) => {};
-  let mutate = (_records: { type: string; target: ScrollNode }[]) => {};
+  let mutate = (_records: { type: string; target: ScrollNode; addedNodes?: ScrollNode[]; removedNodes?: ScrollNode[] }[]) => {};
   const observed = new Set<ScrollNode>();
   const globals = {
     document: doc,
@@ -336,12 +337,16 @@ function diffScrollFixture(t: TestContext) {
     start() { destroy = diffScroll(root as unknown as HTMLElement, 0).destroy; flush(); },
     stop() { destroy(); destroy = () => {}; },
     resize(...targets: ScrollNode[]) { resize(targets.map(target => ({ target }))); flush(); },
-    mutate(target: ScrollNode) { mutate([{ type: "childList", target }]); flush(); },
+    mutate(target: ScrollNode, addedNodes: ScrollNode[] = [], removedNodes: ScrollNode[] = []) {
+      mutate([{ type: "childList", target, addedNodes, removedNodes }]);
+      flush();
+    },
+    changeAttribute(target: ScrollNode) { mutate([{ type: "attributes", target }]); flush(); },
   };
 }
 
 test("diff rail skips collapsed files and remeasures geometry without rebuilding on resize", (t) => {
-  const { root, owner, doc, observed, flush, start, stop, resize, mutate } = diffScrollFixture(t);
+  const { root, owner, doc, observed, flush, start, stop, resize, mutate, changeAttribute } = diffScrollFixture(t);
   const closed = new ScrollNode("section");
   const closedHeader = new ScrollNode("header");
   const open = new ScrollNode("section");
@@ -382,14 +387,26 @@ test("diff rail skips collapsed files and remeasures geometry without rebuilding
   assert.equal(closed.dataset.stuck, undefined);
   assert.equal(mark.boxReads, geometryReads + 1);
 
+  const hunk = new ScrollNode();
+  hunk.className = "hunk";
+  mark.append(hunk);
+  mutate(mark, [hunk]);
+  const action = new ScrollNode("button");
+  hunk.append(action);
+  mutate(hunk, [action]);
+  const fold = new ScrollNode();
+  open.append(fold);
+  mutate(open, [fold]);
+  assert.equal(root.queries, queries, "inline controls do not rebuild the rail");
+
   const extra = new ScrollNode();
   extra.dataset.diffChange = "file · Another change";
   open.append(extra);
-  mutate(open);
+  mutate(open, [extra]);
   doc.activeElement = button;
   const moves = button.moves;
   open.append(mark);
-  mutate(open);
+  mutate(open, [mark], [mark]);
   assert.equal(rail.children[1], button);
   assert.equal(button.moves, moves, "the active button stays connected during reordering");
   assert.equal(button.tabIndex, 0);
@@ -397,7 +414,7 @@ test("diff rail skips collapsed files and remeasures geometry without rebuilding
   open.classList.add("shut");
   mark.remove();
   extra.remove();
-  mutate(open);
+  changeAttribute(open);
   assert.equal(observed.has(open), false);
   assert.equal(open.dataset.stuck, undefined);
   assert.equal(rail.children.length, 0);
@@ -406,6 +423,42 @@ test("diff rail skips collapsed files and remeasures geometry without rebuilding
   assert.equal(preview.className, "diff-preview");
   stop();
   assert.deepEqual(owner.children, [root]);
+});
+
+test("expanding the Amend list updates rail positions without rescanning the files", (t) => {
+  const { root, start, mutate } = diffScrollFixture(t);
+  const amend = new ScrollNode();
+  const list = new ScrollNode();
+  const file = new ScrollNode("section");
+  file.className = "file";
+  file.box = { top: 20, height: 300 };
+  const header = new ScrollNode("header");
+  header.box = { top: 20, height: 34 };
+  const mark = new ScrollNode();
+  mark.box = { top: 70, height: 20 };
+  mark.dataset.diffChange = "file · Change";
+  file.append(header, mark);
+  root.append(amend, file);
+  root.scrollTop = 40;
+  start();
+  const button = root.querySelector(".diff-rail")!.children[0];
+  const queries = root.queries;
+  assert.equal(file.dataset.stuck, "");
+  assert.equal(button.classList.contains("visible"), true);
+
+  amend.append(list);
+  for (const node of [file, header, mark]) node.box.top += 140;
+  mutate(amend, [list]);
+  assert.equal(root.queries, queries);
+  assert.equal(file.dataset.stuck, undefined);
+  assert.equal(button.classList.contains("visible"), false);
+
+  list.remove();
+  for (const node of [file, header, mark]) node.box.top -= 140;
+  mutate(amend, [], [list]);
+  assert.equal(root.queries, queries);
+  assert.equal(file.dataset.stuck, "");
+  assert.equal(button.classList.contains("visible"), true);
 });
 
 test("diff rail tracks downstream files without rereading their marks after a local resize", (t) => {

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import { sameShown } from "../src/lib/changesView.ts";
+import { sameShown, shareDiffBudget } from "../src/lib/changesView.ts";
 
 function deferred() {
   let resolve!: (value: any) => void, reject!: (err: unknown) => void;
@@ -20,11 +20,11 @@ const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.u
 const paging = view.slice(view.indexOf("  /** Lines shown past"), view.indexOf("  /** Lines one click"))
   .replace(/^  const statusOf = .*\n/m, "");
 const js = ts.transpile(`${source}
-  function pagingView(state, { mode = "smart", allFolded } = {}) {
+  function pagingView(state, { mode = "smart", allFolded, lineBudget = 4000 } = {}) {
     const pending = $derived(state.pending);
     const items = $derived(state.diffs.map(diff => ({ hunks: [], ...diff })));
     const prefs = { get: () => mode };
-    const foldable = true, lineBudget = 4000, CUT_SLACK = 500;
+    const foldable = true;
     const isFolded = diff => allFolded ?? (mode === "collapsed" || !!diff.folded);
     const special = () => null;
     const onMore = () => state.loadMore();
@@ -544,6 +544,80 @@ test("the first Show More reveals the incoming page when the first one spent the
   } finally { stop(); }
 });
 
+test("short hunks spend the rendering budget even when there are few lines", async () => {
+  const { state, pagingView, reads, pages } = setup();
+  const tracked = Array.from({ length: 40 }, (_, i) => ({ path: `f-${i}` }));
+  const loaded = state.load({ ...tree(""), unstaged: tracked }, 1);
+  reads[0].resolve(null);
+  await loaded;
+  const hunks = Array.from({ length: 10 }, () => ({ lines: { length: 3 } }));
+  let clickMore!: (() => void) & { shown(): { files: { file: { path: string } }[]; hidden: number } };
+  const stop = runtime.effect_root(() => { clickMore = pagingView(state, { allFolded: false }); });
+  try {
+    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+    pages[0].reply.resolve({ diffs: tracked.map(file => ({ file, hunks })), files: tracked.length, next: null });
+    await turn();
+    assert.ok(clickMore.shown().hidden > 0);
+    clickMore();
+    assert.deepEqual(clickMore.shown().files.map(({ file }) => file), tracked);
+    assert.equal(pages.length, 1, "files beyond the render budget were already read");
+  } finally { stop(); }
+});
+
+test("short diff sections pass their unused render budget on to the other sections", () => {
+  assert.deepEqual(shareDiffBudget(4000, [24, 5000]), [24, 3976]);
+  assert.deepEqual(shareDiffBudget(4000, [5000, 24]), [3976, 24]);
+  assert.deepEqual(shareDiffBudget(4000, [Infinity, 24, 96, Infinity]), [1940, 24, 96, 1940]);
+  assert.deepEqual(shareDiffBudget(4000, [0, 24, 96]), [0, 24, 96]);
+  assert.equal(shareDiffBudget(4000, [Infinity, Infinity, Infinity]).reduce((sum, budget) => sum + budget), 4000);
+});
+
+test("the render budget cuts a single file with hundreds of short hunks", async () => {
+  const { state, pagingView, reads, pages } = setup();
+  const loaded = state.load(tree("part.txt"), 1);
+  reads[0].resolve(null);
+  await loaded;
+  const hunks = Array.from({ length: 400 }, () => ({ lines: { length: 3 } }));
+  let clickMore!: (() => void) & { shown(): { cut: { lines: number[]; more: number; next: number } | null } };
+  const stop = runtime.effect_root(() => { clickMore = pagingView(state, { allFolded: false }); });
+  try {
+    state.show({ kind: "file", side: "unstaged", path: "part.txt" }, false, "", {}, () => "");
+    pages[0].reply.resolve({ diffs: [{ file: { path: "part.txt" }, hunks }], files: 1, next: null });
+    await turn();
+    const cut = clickMore.shown().cut;
+    assert.ok(cut);
+    assert.equal(cut.lines.length, 166);
+    assert.equal(cut.more, (400 - 166) * 3);
+    assert.equal(cut.next, cut.more);
+  } finally { stop(); }
+});
+
+for (const lineBudget of [4000, 2000, 8]) {
+  test(`a render budget of ${lineBudget} defers a file when no hunk fits`, async () => {
+    const { state, pagingView, reads, pages } = setup();
+    const short = Array.from({ length: Math.floor(lineBudget / 24) }, (_, i) => ({ path: `f-${i}` }));
+    const last = { path: "last.txt" };
+    const tracked = [...short, last];
+    const loaded = state.load({ ...tree(""), unstaged: tracked }, 1);
+    reads[0].resolve(null);
+    await loaded;
+    const hunk = { lines: { length: 3 } };
+    const diffs = [...short.map(file => ({ file, hunks: [hunk] })), { file: last, hunks: Array(30).fill(hunk) }];
+    let clickMore!: (() => void) & { shown(): { files: typeof diffs; hidden: number; cut: unknown } };
+    const stop = runtime.effect_root(() => { clickMore = pagingView(state, { allFolded: false, lineBudget }); });
+    try {
+      state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+      pages[0].reply.resolve({ diffs, files: diffs.length, next: null });
+      await turn();
+      assert.equal(clickMore.shown().files.length, short.length);
+      assert.equal(clickMore.shown().cut, null);
+      assert.equal(clickMore.shown().hidden, 1);
+      clickMore();
+      assert.deepEqual(clickMore.shown().files.map(({ file }) => file), tracked);
+    } finally { stop(); }
+  });
+}
+
 test("Smart paging reads past a leading folded file but caps a run of folded headers", async () => {
   const { state, pagingView, reads, pages } = setup();
   const tracked = Array.from({ length: 12 }, (_, i) => ({ path: `f-${i}` }));
@@ -718,13 +792,48 @@ test("an older Stop cannot release a newer count lane, and counts preserve snaps
   assert.equal(second.tree.counted, true);
 });
 
-test("destroying an inactive Changes panel never resumes counts", () => {
+test("returning to Changes resumes the count, but closing an inactive panel does not", async () => {
   const code = fs.readFileSync(new URL("../src/lib/ChangesPanel.svelte", import.meta.url), "utf8");
-  const effect = code.match(/\$effect\(\(\) => \{\s*if \(scope.isActive\(\)\) return;\s*reads.suspendCounts\(\);[\s\S]*?\n  \}\);/)![0];
-  const calls: string[] = [];
-  const close = Function("$effect", "scope", "reads", "return " + effect)(
-    (fn: () => () => void) => fn(), { isActive: () => false },
-    { suspendCounts: () => calls.push("pause"), resumeCounts: () => calls.push("resume") });
-  close();
-  assert.deepEqual(calls, ["pause"]);
+  const end = code.lastIndexOf("  $effect(", code.indexOf("    const history = backgroundHistory;"));
+  const effect = code.slice(0, end).trimEnd().split("\n\n").at(-1)!;
+  const { state, reads, counts, stops } = setup();
+  const load = state.load(tree("part.txt", false), 1);
+  reads[0].resolve(null);
+  await load;
+  const active = runtime.state(true);
+  const close = runtime.effect_root(() => {
+    Function("$effect", "scope", "reads", "untrack", effect)(
+      runtime.render_effect, { isActive: () => runtime.get(active) }, state, runtime.untrack);
+  });
+  const activate = (value: boolean) => {
+    runtime.set(active, value);
+    runtime.flush();
+  };
+  try {
+    activate(false);
+    counts[0].resolve(totals(30, 20));
+    stops[0].resolve(null);
+    await turn();
+    assert.equal(state.tree.counted, false);
+    assert.equal(counts.length, 1);
+
+    activate(true);
+    assert.equal(counts.length, 2, "the current snapshot is counted again");
+    counts[1].resolve(totals(3, 2));
+    await turn();
+    assert.deepEqual(state.tree, totals(3, 2));
+
+    const fresh = state.load(tree("part.txt", false), 2);
+    reads[1].resolve(null);
+    await fresh;
+    assert.equal(counts.length, 3);
+  } finally {
+    activate(false);
+    close();
+  }
+  stops[1].resolve(null);
+  counts[2].resolve(totals(10, 4));
+  await turn();
+  assert.equal(counts.length, 3);
+  assert.equal(state.tree.counted, false);
 });
