@@ -429,7 +429,7 @@ impl Repo {
                 if *fetch_first {
                     plan.push(self.fetch_command(Some(remote)).with_progress());
                 }
-                plan.push(self.pull_command(remote, branch, *mode)?);
+                plan.extend(self.pull_commands(remote, branch, *mode)?);
                 if *submodules {
                     plan.extend(self.submodules_after_pull(remote, branch));
                 }
@@ -500,12 +500,13 @@ impl Repo {
                     push.push("--no-verify".to_owned());
                 }
                 push.extend([remote.clone(), refspec(branch, upstream)]);
-                vec![
-                    self.pull_command(remote, upstream, None)?,
+                let mut plan = self.pull_commands(remote, upstream, None)?;
+                plan.push(
                     GitCommand::new(push)
                         .comment("then send your commits on top")
                         .with_progress(),
-                ]
+                );
+                plan
             }
             Action::ReplayAndPush {
                 remote,
@@ -1061,7 +1062,7 @@ impl Repo {
     }
 
     /// `mode` is the one picked for this pull; without it, the repository's setting.
-    fn pull_command(&self, remote: &str, branch: &str, mode: Option<PullMode>) -> Result<GitCommand> {
+    fn pull_commands(&self, remote: &str, branch: &str, mode: Option<PullMode>) -> Result<Vec<GitCommand>> {
         let (mode, note) = match mode.unwrap_or_else(|| self.pull_mode()) {
             PullMode::FastForward => ("--ff-only", "--ff-only: only if your branch has no commits of its own"),
             PullMode::Merge => (
@@ -1070,19 +1071,43 @@ impl Repo {
             ),
             PullMode::Rebase => ("--rebase", "--rebase: no merge commit, your commits go on top"),
         };
+        let branch_ref = local_branch_ref(branch);
+        let autostash = self.pull_autostash();
+        let protect = mode == "--rebase" && self.rebase_updates_refs() && self.backup_in_range(None)?;
+        if protect
+            && config::git_at_least(2, 38)
+            && let Some(tip) = self.remote_tip(remote, branch)
+        {
+            // Pull fetches again even after Fetch All. Separate that fetch so the range
+            // check and the rebase use the same commit, including after a force push.
+            let fetch = GitCommand::new(["fetch", remote, &branch_ref]).with_progress();
+            let mut args = vec!["rebase"];
+            if autostash {
+                args.push("--autostash");
+            }
+            if self.backup_in_range(Some(&tip))? {
+                args.push("--no-update-refs");
+            }
+            args.push("FETCH_HEAD");
+            let mut rebase = GitCommand::new(args).comment(
+                "Fast-forward when possible. After fetching, disable update-refs only if a backup would move.",
+            );
+            rebase.pull_tracking = Some(format!("refs/remotes/{remote}/{branch}"));
+            return Ok(vec![fetch, rebase]);
+        }
         let mut args = vec!["pull", mode];
         let mut comment = note.to_owned();
-        if self.pull_autostash() {
+        if autostash {
             args.push("--autostash");
             comment.push_str("; --autostash: keep uncommitted files");
         }
-        let branch_ref = local_branch_ref(branch);
         args.extend([remote, &branch_ref]);
-        if mode == "--rebase" && self.rebase_updates_refs() && self.backup_in_range(None)? {
+        if protect {
+            // No tracking ref to verify the fetched branch against, or an older Git.
             args.splice(0..0, ["-c", "rebase.updateRefs=false"]);
             comment.push_str(". Only the current branch moves to protect existing backups.");
         }
-        Ok(GitCommand::new(args).comment(comment).with_progress())
+        Ok(vec![GitCommand::new(args).comment(comment).with_progress()])
     }
 }
 

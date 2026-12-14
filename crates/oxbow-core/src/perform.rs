@@ -401,6 +401,7 @@ impl Repo {
                 };
                 let tag_target_before = self.tag_mutation_target(action);
                 let commands = self.execution_plan(action, backup)?.commands;
+                let mut pull_fork = None;
                 for (at, command) in commands.iter().enumerate() {
                     if let Some((ancestor, of)) = &command.only_if_ancestor
                         && !self.is_ancestor(ancestor, of)
@@ -442,7 +443,18 @@ impl Repo {
                     }
                     self.write_todo(command)?;
                     updated_submodules |= command.args.first().is_some_and(|a| a == "submodule");
-                    let command = crate::ssh::interactive(command.clone());
+                    if let Some(next) = commands.get(at + 1)
+                        && let Some(tracking) = &next.pull_tracking
+                    {
+                        // Like git pull, look for a previous upstream tip before the branch fetch.
+                        self.check_pull_worktree(next)?;
+                        pull_fork = self.pull_fork_point(tracking);
+                    }
+                    let command = match &command.pull_tracking {
+                        Some(tracking) => self.rebase_fetched_branch(tracking, pull_fork.as_deref(), command)?,
+                        None => command.clone(),
+                    };
+                    let command = crate::ssh::interactive(command);
                     on_event(ActionEvent::Command {
                         display: command.display(),
                     });

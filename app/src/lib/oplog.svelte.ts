@@ -309,10 +309,10 @@ function when(time: number): string {
   return /ago$/.test(text) ? text : `on ${text}`;
 }
 
-/** Back to before the newest step: Undo in the popover, ⌘Z, and Undo on a toast. */
+/** Undo and Redo must still target the newest step when the repository queue reaches them. */
 export function undoRequest(entry: OpEntry, later = 0): Request {
   const { title: what, redo } = undoTarget(entry);
-  const action = { kind: "restore", id: entry.id, after: false } as const;
+  const action = { kind: "restore", id: entry.id, after: false, expectedLogTip: entry.id } as const;
   if (redo)
     return {
       title: `Redo “${what}”?`,

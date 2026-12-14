@@ -736,6 +736,17 @@ test("the row menu uses its own recovery commit and disables a missing commit", 
   }
 });
 
+test("Undo from a shortcut, toast or Edit Stack keeps the tip seen before another window writes", async () => {
+  let current = entries.slice(2);
+  const log = new OplogState({ operationLog: async () => current });
+  const latest = await log.newest();
+  const request = undoRequest(latest);
+  current = entries.slice(1);
+  await log.load();
+  assert.notEqual(log.entries[0].id, latest.id);
+  assert.deepEqual(request.action, { kind: "restore", id: latest.id, after: false, expectedLogTip: latest.id });
+});
+
 test("nested Undo log entries alternate Redo and Undo while targeting the newest snapshot", () => {
   const title = "Hard reset main to 6f3e169";
   let entry = { ...entries[0], kind: "reset", title };
@@ -745,6 +756,7 @@ test("nested Undo log entries alternate Redo and Undo while targeting the newest
     assert.equal(request.button, button);
     assert.equal(request.title, button + " “" + title + "”?");
     assert.equal(request.action.id, entry.id);
+    assert.equal(request.action.expectedLogTip, entry.id);
     entry = { ...entry, kind: "undo", title: "Undo “" + entry.title + "”", id: entry.id + ":1" };
   }
   assert.equal(isRedo({ ...entry, title: "Restore to after “Undo “Commit””" }), false);

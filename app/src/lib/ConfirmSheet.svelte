@@ -17,7 +17,7 @@
   import { type TipId } from "./tips.svelte";
   import { bytes } from "./unusual";
   import { errorLine } from "./reads";
-  import { commandForCopy, stdinPaths, visiblePath } from "./term";
+  import { commandsForCopy, stdinPaths, visiblePath } from "./term";
   import type { Action, NotKept } from "./types";
 
   const scope = useRepoScope();
@@ -278,7 +278,7 @@
 
   async function copy() {
     const commands = failed ? confirm.recoveryCommands : confirm.commands;
-    await navigator.clipboard.writeText(commands.map(commandForCopy).join("\n")).catch(() => {});
+    await navigator.clipboard.writeText(commandsForCopy(commands)).catch(() => {});
     copied = true;
     setTimeout(() => (copied = false), 1500);
   }

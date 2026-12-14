@@ -1195,6 +1195,8 @@ export interface GitCommand {
   before: string | null;
   /** The todo list Oxbow hands an interactive rebase. */
   todo: string | null;
+  /** Recheck this ref after the preceding fetch before moving any local branches. */
+  pullTracking?: string;
 }
 
 export interface Plan {

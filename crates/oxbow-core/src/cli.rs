@@ -91,6 +91,9 @@ pub struct GitCommand {
     /// turn comes, after the commands before it ran; otherwise it is left out. For a
     /// fast-forward that depends on what a fetch before it brings.
     pub only_if_ancestor: Option<(String, String)>,
+    /// Pull's integration step follows a branch fetch. Check this tracking ref against
+    /// FETCH_HEAD and pin the rebase range before allowing Git to move other branches.
+    pub(crate) pull_tracking: Option<String>,
     /// Run only when the ref has moved from this commit (`None`: it did not exist) by the time
     /// the command's turn comes, e.g. a `stash pop` after a `stash push` that may save nothing.
     pub only_if_moved: Option<(String, Option<String>)>,
@@ -119,6 +122,7 @@ impl GitCommand {
             todo: None,
             program: None,
             only_if_ancestor: None,
+            pull_tracking: None,
             only_if_moved: None,
             secrets_check: false,
             quiet_limit: Some(QUIET_LIMIT),
@@ -224,6 +228,8 @@ impl Serialize for GitCommand {
             input: Option<&'a str>,
             before: &'a Option<String>,
             todo: &'a Option<String>,
+            #[serde(rename = "pullTracking", skip_serializing_if = "Option::is_none")]
+            pull_tracking: Option<&'a str>,
         }
         Shown {
             args: &self.args,
@@ -232,6 +238,7 @@ impl Serialize for GitCommand {
             input: self.input.as_deref().map(String::as_str),
             before: &self.before,
             todo: &self.todo,
+            pull_tracking: self.pull_tracking.as_deref(),
         }
         .serialize(serializer)
     }

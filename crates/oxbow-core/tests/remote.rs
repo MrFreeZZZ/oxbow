@@ -1333,6 +1333,81 @@ fn pull_fetches_every_branch_first_when_asked() {
     );
 }
 
+fn rebase_pull(fetch_first: bool) -> Action {
+    Action::Pull {
+        remote: "origin".into(),
+        branch: "main".into(),
+        fetch_first,
+        submodules: false,
+        mode: Some(PullMode::Rebase),
+    }
+}
+
+#[test]
+fn pull_rebase_updates_local_branches_when_the_backup_is_already_upstream() {
+    let mut team = Team::new();
+    let base = team.me.git(&["rev-parse", "HEAD"]);
+    team.me.git(&["branch", "backup/main-before-rebase"]);
+    team.me.git(&["config", "rebase.updateRefs", "true"]);
+    let first = team.me.commit("b.txt", "mine\n", "First");
+    team.me.git(&["branch", "topic"]);
+    team.me.commit("b.txt", "more\n", "Second");
+    team.kirill.commit("c.txt", "new\n", "Upstream");
+    team.kirill.git(&["push", "-q", "origin", "main"]);
+
+    let repo = Repo::open(team.me.path()).unwrap();
+    let pull = rebase_pull(false);
+    let plan = repo.plan(&pull).unwrap();
+    let shown = serde_json::to_value(&plan.commands).unwrap();
+    assert_eq!(shown[0]["args"][0], "fetch");
+    assert_eq!(shown[1]["pullTracking"], "refs/remotes/origin/main");
+    assert!(plan.commands.iter().all(|command| {
+        !command
+            .args
+            .iter()
+            .any(|arg| arg == "--no-update-refs" || arg == "rebase.updateRefs=false")
+            && !command
+                .comment
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Only the current branch moves")
+    }));
+    repo.perform(&pull).unwrap();
+    assert_eq!(team.me.git(&["rev-parse", "backup/main-before-rebase"]), base);
+    let topic = team.me.git(&["rev-parse", "topic"]);
+    assert_ne!(topic, first);
+    assert_eq!(topic, team.me.git(&["rev-parse", "HEAD^"]));
+}
+
+#[test]
+fn pull_rebase_keeps_a_backup_when_the_remote_rewrites_the_shared_history() {
+    for fetch_first in [false, true] {
+        let mut team = Team::new();
+        let saved = team.me.commit("shared", "shared\n", "Shared");
+        team.me.git(&["branch", "backup/main-before-rebase"]);
+        team.me.git(&["switch", "-qc", "upstream"]);
+        team.me.commit("old", "old\n", "Old upstream");
+        team.me.git(&["push", "-q", "origin", "HEAD:main"]);
+        team.me.git(&["switch", "-q", "main"]);
+        team.me.commit("local", "local\n", "Local");
+        team.me.git(&["config", "rebase.updateRefs", "true"]);
+
+        // The backup was shared, but never a remote tip Git could use as a fork point.
+        let replacement = team.kirill.commit("new", "new\n", "Rewritten upstream");
+        team.kirill.git(&["push", "-qf", "origin", "main"]);
+        let repo = Repo::open(team.me.path()).unwrap();
+        repo.perform(&rebase_pull(fetch_first)).unwrap();
+        assert_eq!(team.me.git(&["rev-parse", "HEAD~2"]), replacement);
+        assert_eq!(team.me.git(&["show", "HEAD:local"]), "local");
+        assert_eq!(team.me.git(&["show", "HEAD:shared"]), "shared");
+        assert_eq!(
+            team.me.git(&["rev-parse", "backup/main-before-rebase"]),
+            saved,
+            "fetch_first={fetch_first}"
+        );
+    }
+}
+
 #[test]
 fn pull_rebase_keeps_a_backup_with_a_valueless_update_refs_setting() {
     let mut team = Team::new();
@@ -1344,16 +1419,178 @@ fn pull_rebase_keeps_a_backup_with_a_valueless_update_refs_setting() {
     team.kirill.commit("c.txt", "new\n", "Upstream");
     team.kirill.git(&["push", "-q", "origin", "main"]);
     let repo = Repo::open(team.me.path()).unwrap();
-    repo.perform(&Action::Pull {
-        remote: "origin".into(),
-        branch: "main".into(),
-        fetch_first: false,
-        submodules: false,
-        mode: Some(PullMode::Rebase),
-    })
-    .unwrap();
+    assert!(repo.plan(&rebase_pull(false)).unwrap().commands.iter().any(|command| {
+        command
+            .args
+            .iter()
+            .any(|arg| arg == "--no-update-refs" || arg == "rebase.updateRefs=false")
+    }));
+    repo.perform(&rebase_pull(false)).unwrap();
     assert_ne!(team.me.git(&["rev-parse", "HEAD"]), mine);
     assert_eq!(team.me.git(&["rev-parse", "backup/main-before-rebase"]), mine);
+}
+
+#[test]
+fn pull_rebase_does_not_resurrect_a_replaced_upstream_tip() {
+    let mut team = Team::new();
+    let old = team.me.commit("old", "old\n", "Former upstream");
+    team.me.git(&["push", "-q", "origin", "main"]);
+    team.me.git(&["branch", "backup/main-before-rebase"]);
+    team.me.git(&["config", "rebase.updateRefs", "true"]);
+    let local = team.me.commit("local", "local\n", "Local");
+    team.me.git(&["branch", "topic"]);
+    let new = team.kirill.commit("new", "new\n", "Replacement");
+    team.kirill.git(&["push", "-qf", "origin", "main"]);
+
+    let repo = Repo::open(team.me.path()).unwrap();
+    repo.perform(&rebase_pull(false)).unwrap();
+    assert_eq!(team.me.git(&["rev-parse", "HEAD^"]), new);
+    assert!(!team.me.path().join("old").exists());
+    assert_eq!(team.me.git(&["rev-parse", "backup/main-before-rebase"]), old);
+    assert_ne!(team.me.git(&["rev-parse", "topic"]), local);
+    assert_eq!(
+        team.me.git(&["rev-parse", "topic"]),
+        team.me.git(&["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn pull_and_push_uses_the_checked_commit_even_if_another_fetch_replaces_fetch_head() {
+    let mut team = Team::new();
+    team.me.git(&["branch", "backup/main-before-rebase"]);
+    team.me.git(&["config", "rebase.updateRefs", "true"]);
+    let saved = team.me.git(&["rev-parse", "HEAD"]);
+    team.me.commit("local", "local\n", "Local");
+    let incoming = team.kirill.commit("new", "new\n", "New upstream");
+    team.kirill.git(&["push", "-q", "origin", "main"]);
+    team.kirill.git(&["push", "-q", "origin", "HEAD^:refs/heads/other"]);
+    let repo = Repo::open(team.me.path()).unwrap();
+    let mut changed = false;
+    let mut on_event = |event| {
+        if let ActionEvent::Command { display } = event
+            && display.starts_with("git rebase ")
+        {
+            assert!(display.contains(&incoming));
+            team.me.git(&["fetch", "-q", "origin", "refs/heads/other"]);
+            assert_eq!(team.me.git(&["rev-parse", "FETCH_HEAD"]), saved);
+            changed = true;
+        }
+    };
+    let action = Action::PullAndPush {
+        remote: "origin".into(),
+        branch: "main".into(),
+        upstream: "main".into(),
+        no_verify: false,
+    };
+    repo.perform_with(&action, &mut on_event, &Default::default()).unwrap();
+    assert!(changed);
+    assert_eq!(team.me.git(&["rev-parse", "HEAD^"]), incoming);
+    assert_eq!(
+        team.me.git(&["rev-parse", "origin/main"]),
+        team.me.git(&["rev-parse", "HEAD"])
+    );
+    assert_eq!(team.me.git(&["rev-parse", "backup/main-before-rebase"]), saved);
+}
+
+#[test]
+fn pull_rebase_without_autostash_refuses_tracked_changes_before_fast_forward() {
+    for (staged, overlap) in [(false, false), (true, false), (false, true)] {
+        let mut team = Team::new();
+        let head = team.me.git(&["rev-parse", "HEAD"]);
+        team.me.git(&["branch", "backup/main-before-rebase"]);
+        team.me.git(&["config", "rebase.updateRefs", "true"]);
+        team.me.git(&["config", "rebase.autoStash", "false"]);
+        team.me
+            .git(&["config", "merge.autoStash", if overlap { "true" } else { "false" }]);
+        team.me.write("a.txt", "local\n");
+        if staged {
+            team.me.git(&["add", "a.txt"]);
+        }
+        let index = team.me.git(&["ls-files", "--stage"]);
+        team.kirill
+            .commit(if overlap { "a.txt" } else { "b.txt" }, "remote\n", "Upstream");
+        team.kirill.git(&["push", "-q", "origin", "main"]);
+
+        let repo = Repo::open(team.me.path()).unwrap();
+        let error = repo.perform(&rebase_pull(true)).unwrap_err();
+        assert!(error.to_string().contains("Commit or stash"), "{error}");
+        assert_eq!(team.me.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(team.me.git(&["rev-parse", "backup/main-before-rebase"]), head);
+        assert_eq!(team.me.git(&["ls-files", "--stage"]), index);
+        assert_eq!(std::fs::read(team.me.path().join("a.txt")).unwrap(), b"local\n");
+        assert!(!team.me.path().join("b.txt").exists());
+        assert!(team.me.git(&["stash", "list"]).is_empty());
+    }
+}
+
+#[test]
+fn pull_and_push_without_autostash_stops_if_a_file_changes_during_fetch() {
+    let mut team = Team::new();
+    let head = team.me.git(&["rev-parse", "HEAD"]);
+    team.me.git(&["branch", "backup/main-before-rebase"]);
+    team.me.git(&["config", "rebase.updateRefs", "true"]);
+    team.me.git(&["config", "rebase.autoStash", "false"]);
+    team.kirill.commit("b.txt", "remote\n", "Upstream");
+    team.kirill.git(&["push", "-q", "origin", "main"]);
+    let repo = Repo::open(team.me.path()).unwrap();
+    let action = Action::PullAndPush {
+        remote: "origin".into(),
+        branch: "main".into(),
+        upstream: "main".into(),
+        no_verify: false,
+    };
+    let mut on_event = |event| {
+        if let ActionEvent::Command { display } = event {
+            assert!(display.starts_with("git fetch "), "{display}");
+            team.me.write("a.txt", "edited during fetch\n");
+        }
+    };
+    let error = repo
+        .perform_with(&action, &mut on_event, &Default::default())
+        .unwrap_err();
+    assert!(error.to_string().contains("Commit or stash"), "{error}");
+    assert_eq!(team.me.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read(team.me.path().join("a.txt")).unwrap(),
+        b"edited during fetch\n"
+    );
+}
+
+#[test]
+fn pull_rebase_without_autostash_allows_unrelated_untracked_files() {
+    let mut team = Team::new();
+    team.me.git(&["branch", "backup/main-before-rebase"]);
+    team.me.git(&["config", "rebase.updateRefs", "true"]);
+    team.me.git(&["config", "rebase.autoStash", "false"]);
+    team.me.git(&["config", "merge.autoStash", "true"]);
+    team.me.write("notes", "draft\n");
+    let new = team.kirill.commit("a.txt", "remote\n", "Upstream");
+    team.kirill.git(&["push", "-q", "origin", "main"]);
+
+    let repo = Repo::open(team.me.path()).unwrap();
+    repo.perform(&rebase_pull(false)).unwrap();
+    assert_eq!(team.me.git(&["rev-parse", "HEAD"]), new);
+    assert_eq!(std::fs::read(team.me.path().join("notes")).unwrap(), b"draft\n");
+    assert!(team.me.git(&["stash", "list"]).is_empty());
+}
+
+#[test]
+fn pull_rebase_with_a_backup_fast_forwards_and_keeps_uncommitted_work() {
+    let mut team = Team::new();
+    let saved = team.me.git(&["rev-parse", "HEAD"]);
+    team.me.git(&["branch", "backup/main-before-rebase"]);
+    team.me.git(&["config", "rebase.updateRefs", "true"]);
+    team.me.write("a.txt", "unfinished\n");
+    let new = team.kirill.commit("new", "new\n", "New upstream");
+    team.kirill.git(&["push", "-q", "origin", "main"]);
+    let repo = Repo::open(team.me.path()).unwrap();
+    repo.perform(&rebase_pull(true)).unwrap();
+    assert_eq!(team.me.git(&["rev-parse", "HEAD"]), new);
+    assert_eq!(team.me.git(&["rev-parse", "backup/main-before-rebase"]), saved);
+    assert_eq!(
+        std::fs::read_to_string(team.me.path().join("a.txt")).unwrap(),
+        "unfinished\n"
+    );
 }
 
 #[test]
