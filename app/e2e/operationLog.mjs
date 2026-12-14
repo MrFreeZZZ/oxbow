@@ -1,0 +1,742 @@
+// Exercise the full-screen log with the same Git actions that create snapshots in the app.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { git, read, rebaseInConflict, repo, write } from "./fixtures.mjs";
+
+function fixture(dir) {
+  repo(dir, 2);
+  git(dir, "config", "user.name", "Fixture");
+  git(dir, "config", "user.email", "fixture@example.com");
+  return dir;
+}
+
+function state(dir) {
+  const files = git(dir, "ls-files", "--cached", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean);
+  return {
+    head: git(dir, "rev-parse", "HEAD"),
+    branch: git(dir, "symbolic-ref", "HEAD"),
+    refs: git(dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags"),
+    index: git(dir, "ls-files", "--stage"),
+    status: git(dir, "status", "--porcelain=v2", "-z", "--untracked-files=all"),
+    stashes: git(dir, "stash", "list", "--format=%H %gs"),
+    files: Object.fromEntries(files.map(file => {
+      const full = path.join(dir, file);
+      return [file, fs.existsSync(full) ? { bytes: fs.readFileSync(full), mode: fs.statSync(full).mode } : null];
+    })),
+  };
+}
+
+// Only for setting up the history. All recovery actions go through the UI and its confirmations.
+function record(app, dir, action) {
+  return app.js(async (page, path, action) => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const tab = await invoke("find_repo_tab", { path });
+    if (tab?.session == null) throw new Error("Missing fixture tab " + path);
+    try {
+      await invoke("perform_action", { repoSession: tab.session, action, withoutUndo: false });
+    } catch (error) {
+      throw new Error(action.kind + ": " + JSON.stringify(error));
+    }
+  }, dir, action);
+}
+
+async function openLog(page) {
+  (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log")).click();
+  await page.until(() => page.all('[aria-label="Operations"] .toggle').length, "recorded steps");
+}
+
+async function selectTab(page, path) {
+  (await page.until(() => page.all(".tab-button").find(button => button.title === path), path)).click();
+  await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.title === path), "active " + path);
+}
+
+async function acrossTabs(ctx) {
+  const first = fixture(path.join(ctx.dir, "orders"));
+  const other = fixture(path.join(ctx.dir, "notes"));
+  git(first, "tag", "stable");
+  git(first, "switch", "-c", "topic", "main~1");
+  write(first, "run.sh", "#!/bin/sh\necho original\n");
+  git(first, "add", "run.sh");
+  git(first, "commit", "-qm", "Start orders");
+  write(first, "note.txt", "keep this stash\n");
+  git(first, "stash", "push", "-u", "-m", "Unrelated draft");
+  let app = await ctx.start(first);
+  const initial = state(first);
+  await record(app, first, { kind: "merge", branch: "refs/heads/main", method: "rebase", message: null });
+  const rebased = state(first);
+  assert.notEqual(rebased.head, initial.head);
+  assert.equal(git(first, "rev-parse", "HEAD^"), git(first, "rev-parse", "main"));
+  assert.equal(rebased.status, "");
+
+  write(first, "run.sh", "#!/bin/sh\necho staged\n");
+  fs.chmodSync(path.join(first, "run.sh"), 0o755);
+  write(first, "src/f1.txt", "order details\n");
+  const unstaged = state(first);
+  await record(app, first, { kind: "stage", paths: ["run.sh", "src/f1.txt"] });
+  const staged = state(first);
+  assert.equal(staged.head, unstaged.head);
+  assert.deepEqual(staged.files, unstaged.files);
+  assert.notEqual(staged.index, unstaged.index);
+  assert.equal(git(first, "show", ":run.sh"), "#!/bin/sh\necho staged");
+  await record(app, first, { kind: "commit", message: "Add order details", amend: false });
+  const committed = state(first);
+  assert.notEqual(committed.head, staged.head);
+  assert.equal(committed.index, staged.index);
+  assert.equal(committed.status, "");
+  await record(app, first, { kind: "reset", mode: "hard", commit: rebased.head });
+  assert.deepEqual(state(first), rebased);
+  const log = () => read(first, ".git/oxbow/oplog.jsonl");
+  const originalLog = log();
+  assert.deepEqual(originalLog.trim().split("\n").map(line => JSON.parse(line).kind), ["rebase", "stage", "commit", "reset"]);
+
+  await app.js(openLog);
+  await app.js(async (page, before, after, other) => {
+    const rows = () => page.all('[aria-label="Operations"] .toggle');
+    await page.until(() => rows().length === 4, "four operations");
+    await page.click("Action: All actions");
+    await page.click("Rebase");
+    await page.click("Branch: All branches");
+    (await page.until(() => page.all('[role=menu] button', "topic")[0], "topic")).click();
+    await page.click("Date: Any date");
+    await page.click("Last 7 days");
+    const search = page.all('input[aria-label="Search operations"]')[0];
+    search.value = "onto";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    (await page.until(() => rows().length === 1 && page.all('[aria-label="Operations"] .toggle', "Rebase")[0], "filtered Rebase")).click();
+    await page.until(() => page.all(".detail-panel", "3 later steps").length && page.button("Compare Series"), "three hidden steps");
+    const heads = page.all('[aria-label="HEAD before and after"] .sha').map(button => button.title);
+    if (heads.join() !== ["Copy " + before, "Copy " + after].join()) throw new Error("Wrong rebase transition " + heads);
+    if (page.all('[aria-label="Operations"] .undo').length) throw new Error("Filtered Rebase promoted to Undo");
+    await page.click("Restore to Here…");
+    await page.until(() => page.all('[role=alertdialog]', "3 steps")[0], "Restore includes hidden steps");
+    await page.answer("Cancel");
+    await page.click("More Actions");
+    await page.click("Clear Log…");
+    await page.until(() => page.all('[role=alertdialog]', "all 4 steps")[0], "Clear includes hidden steps");
+    await page.answer("Cancel");
+    await window.__TAURI_INTERNALS__.invoke("plugin:event|emit_to", {
+      target: { kind: "AnyLabel", label: "main" }, event: "menu-open", payload: other,
+    });
+    await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.title === other), "second repository");
+  }, initial.head, rebased.head, other);
+  assert.equal(log(), originalLog);
+  assert.deepEqual(state(first), rebased);
+
+  // Same title and HEAD on every row. The middle snapshot is neither the oldest nor the latest.
+  const versions = [];
+  for (const text of ["first", "middle", "last"]) {
+    write(other, "src/f1.txt", text + "\n");
+    await record(app, other, { kind: "stage", paths: ["src/f1.txt"] });
+    assert.equal(git(other, "show", ":src/f1.txt"), text);
+    versions.push(state(other));
+  }
+  assert.equal(new Set(versions.map(v => v.head)).size, 1);
+  assert.equal(new Set(versions.map(v => v.index)).size, 3);
+  await app.js(openLog);
+  await app.js(async page => {
+    const search = page.all('input[aria-label="Search operations"]')[0];
+    if (search.value || !page.button("All actions")) throw new Error("Inherited filters from another tab");
+    search.value = "f1.txt";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    const rows = () => page.all('[aria-label="Operations"] .toggle', "Stage src/f1.txt");
+    await page.until(() => rows().length === 3, "three Stage rows");
+    rows()[1].click();
+    await page.click("Browse Saved Files");
+    const pick = async path => (await page.until(() => page.all('[aria-label="Saved files"] [data-path="' + path + '"]')[0], path)).click();
+    await pick("src");
+    await pick("src/f1.txt");
+    await page.until(() => page.all(".detail-panel .cm-content", "middle").length, "middle file contents");
+  });
+  await app.js(selectTab, first);
+  await app.js(async page => {
+    await page.until(() => page.all(".detail-panel", "3 later steps").length &&
+      page.all('input[aria-label="Search operations"]')[0]?.value === "onto" &&
+      page.button("Action: Rebase") && page.button("Branch: topic") && page.button("Date: Last 7 days"), "first tab filters and target");
+  });
+  await app.js(selectTab, other);
+  await app.js(async page => {
+    await page.until(() => page.all('input[aria-label="Search operations"]')[0]?.value === "f1.txt" &&
+      page.all('[aria-label="Operations"] .toggle')[1]?.ariaExpanded === "true", "second tab filters and target");
+    await page.click("Overview");
+    await page.click("Restore to Here…");
+    await page.answer("Restore");
+    await page.until(() => page.all('[aria-label="Operations"] .toggle', "Restore to after")[0], "middle Stage restored");
+  });
+  assert.deepEqual(state(other), versions[1]);
+  assert.deepEqual(state(first), rebased);
+  assert.equal(log(), originalLog);
+
+  await app.js(selectTab, first);
+  await app.js(async page => {
+    await page.click("Clear Filters");
+    await page.until(() => page.all('[aria-label="Operations"] .toggle').length === 4, "all steps");
+  });
+  for (const action of ["Undo", "Redo", "Undo", "Redo"]) {
+    await app.js(async (page, action) => {
+      const count = () => page.all('[aria-label="Operations"] .toggle').length;
+      const previous = count();
+      (await page.until(() => page.all('[aria-label="Operations"] .undo', action).find(button => !button.disabled), action)).click();
+      await page.answer(action);
+      await page.until(() => count() === previous + 1, action + " recorded");
+    }, action);
+    assert.deepEqual(state(first), action === "Undo" ? committed : rebased);
+  }
+  await app.js(async page => {
+    await page.click("Action: All actions");
+    await page.click("Stage");
+    (await page.until(() => page.button("Details for Stage 2 files"), "the Stage step")).click();
+    await page.click("Restore to Here…");
+    await page.until(() => page.all('[role=alertdialog]', "6 steps").length, "Restore after Stage counts all later steps");
+    await page.answer("Restore");
+    await page.click("Clear Filters");
+    await page.until(() => page.all('[aria-label="Operations"] .toggle', "Restore to after")[0], "Stage restored");
+  });
+  assert.deepEqual(state(first), staged);
+  assert.deepEqual(state(other), versions[1]);
+
+  app = await ctx.start(first);
+  await app.js(openLog);
+  await app.js(async page => {
+    await page.until(() => page.all('[aria-label="Operations"] .toggle')[0]?.ariaLabel.includes("Restore to after “Stage 2 files”"),
+      "the restored point after restart");
+  });
+  assert.deepEqual(state(first), staged);
+  assert.deepEqual(state(other), versions[1]);
+}
+
+// Pick a destination in place of the OS dialog. Keep the actual Save As button, snapshot
+// selection and file write intact. Tauri uses either fetch or WebKit IPC with production CSP.
+async function saveAs(page, to) {
+  const cmd = "plugin:dialog|save";
+  const tauri = window.__TAURI_INTERNALS__;
+  const url = tauri.convertFileSrc(cmd, "ipc");
+  const port = window.webkit?.messageHandlers?.ipc;
+  const post = port?.postMessage;
+  const fetch = window.fetch;
+  let opened = false;
+  try {
+    window.fetch = (input, init) => {
+      if (String(input) !== url) return fetch.call(window, input, init);
+      opened = true;
+      return Promise.resolve(new Response(JSON.stringify(to), {
+        headers: { "Tauri-Response": "ok", "Content-Type": "application/json" },
+      }));
+    };
+    if (port) port.postMessage = data => {
+      const message = typeof data === "string" && JSON.parse(data);
+      if (message.cmd !== cmd) return post.call(port, data);
+      opened = true;
+      queueMicrotask(() => tauri.runCallback(message.callback, to));
+    };
+    await page.click("Save As…");
+    await page.until(() => opened, "Save As dialog");
+  } finally {
+    window.fetch = fetch;
+    if (port) port.postMessage = post;
+  }
+}
+
+async function checkExport(app, to, bytes) {
+  await app.js(saveAs, to);
+  const end = Date.now() + 10_000;
+  while (!fs.existsSync(to) || fs.statSync(to).size < bytes.length) {
+    if (Date.now() > end) throw new Error("Missing or incomplete export " + to);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.ok(fs.readFileSync(to).equals(bytes), "Exported bytes differ: " + to);
+}
+
+async function recovery(ctx) {
+  const dir = fixture(path.join(ctx.dir, "recovery"));
+  const head = git(dir, "rev-parse", "HEAD");
+  const parent = git(dir, "rev-parse", "HEAD^");
+  write(dir, "src/f1.txt", "deleted draft\n");
+  write(dir, "scratch.txt", "untracked contents\n");
+  git(dir, "stash", "push", "-u", "-m", "Deleted draft");
+  const stashes = git(dir, "stash", "list", "--format=%H %gs");
+  git(dir, "stash", "drop");
+  const orphan = git(dir, "commit-tree", "HEAD^{tree}", "-p", head, "-m", "Unreferenced work");
+  write(dir, "lost.txt", "contents of lost commit\n");
+  git(dir, "add", "lost.txt");
+  git(dir, "commit", "-qm", "Lost invoice");
+  const lost = git(dir, "rev-parse", "HEAD");
+  git(dir, "reset", "--hard", head);
+  // Give each log a full page of newer moves. main sorts before HEAD on timestamp ties.
+  for (let i = 0; i < 40; i++) {
+    git(dir, "update-ref", "-m", "reset: back", "refs/heads/main", parent);
+    git(dir, "update-ref", "-m", "reset: forward", "refs/heads/main", head);
+  }
+  const total = git(dir, "log", "-g", "--format=%H", "HEAD", "refs/heads/main").split("\n").length;
+  assert.ok(total > 160 && total < 240);
+  const blobs = {
+    text: Buffer.from("Recovered text — пример\r\n"),
+    empty: Buffer.alloc(0),
+    binary: Buffer.from([0, 1, 0, 255]),
+    invalid: Buffer.from([255, 254, 64]),
+    large: Buffer.alloc(8 * 1024 * 1024 + 1, 65),
+  };
+  const ids = {};
+  for (const [name, bytes] of Object.entries(blobs)) {
+    write(ctx.dir, name, bytes);
+    ids[name] = git(dir, "hash-object", "-w", path.join(ctx.dir, name));
+  }
+  const before = state(dir);
+  const app = await ctx.start(dir);
+  await app.js(async (page, lost, total) => {
+    (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0])).click();
+    await page.click("Git Reflog");
+    const count = text => page.all('section[aria-label="Operation Log"] footer [role=status]', text).length;
+    const rows = () => page.all('[aria-label="Git Reflog"] .toggle');
+    await page.until(() => count("1 of 1 lost commit") && rows().length === 1 && page.words(rows()[0]).includes("Lost invoice"), "lost only");
+    await page.click("Lost only");
+    await page.until(() => count("80 of " + total + " moves") && page.all(".lost-count", "1 lost commit").length, "full lost count before paging");
+    // The table is virtualized. Check the actual backend order, including off-screen rows.
+    const { entries, lostTotal } = await window.__TAURI_INTERNALS__.invoke("reflog_entries", {
+      query: { allMoves: true, limit: total },
+    });
+    const positions = entries.flatMap((entry, index) => entry.id === lost ? [index] : []);
+    if (lostTotal !== 1 || positions.length !== 2 || positions.some(index => index < 80))
+      throw new Error("Expected one lost commit with both moves beyond page one, got " + lostTotal + " at " + positions);
+    for (const shown of [160, total]) {
+      await page.click("Load More");
+      await page.until(() => count(shown + " of " + total + " moves"), "reflog through move " + shown);
+    }
+    const search = page.all('input[aria-label="Search reflog"]')[0];
+    search.value = lost;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await page.until(() => count("2 of 2 moves") && rows().length === 2, "both moves to the same SHA");
+    for (const source of ["HEAD", "main"]) {
+      if (!rows().some(row => row.ariaLabel.includes(source + "@{"))) throw new Error("Missing " + source + " move");
+    }
+    await page.click("Date: Any date");
+    await page.click("Yesterday");
+    await page.until(() => count("0 of 0 moves") && page.all(".lost-count", "0 lost commits").length, "no moves yesterday");
+    await page.click("Date: Yesterday");
+    await page.click("Last 7 days");
+    await page.until(() => count("2 of 2 moves"), "both moves in the selected range");
+    await page.click("Open Deep Recovery");
+    await page.until(() => page.button("Scan"), "manual scan");
+    if (page.button("Stop") || page.button("Scan Again")) throw new Error("Automatic scan");
+    page.button("Scan").click();
+    (await page.until(() => page.button("Stop"), "running scan")).click();
+    await page.until(() => page.all('[role=status]', "Scan stopped").length, "scan stopped");
+    await page.click("Scan Again");
+    await page.until(() => page.all('[role=status]', "Scan complete").length, "completed scan");
+  }, lost, total);
+  await app.js(async (page, orphan, large) => {
+    const screen = page.all('section[aria-label="Operation Log"]')[0];
+    for (const category of ["Commits", "Stashes", "Files"]) {
+      page.all('.categories [role=tab]', category)[0].click();
+      await page.paint();
+      if (/All sources|All actions/.test(screen.outerHTML) || screen.querySelector('[aria-label^="Source:"], [aria-label^="Action:"]'))
+        throw new Error("Reflog filters in " + category);
+      if (category === "Commits") {
+        (await page.until(() => page.all('[aria-label="Commits"] .toggle', "Unreferenced work")[0], "orphan commit")).click();
+        await page.until(() => page.all(".summary", orphan).length, "full orphan ID");
+      }
+    }
+    await page.click("Size: All sizes");
+    await page.click("Over 8 MiB");
+    await page.until(() => page.all('[aria-label="Files"] .toggle').length === 1 && page.button("Details for " + large), "only large blob");
+    await page.click("Size: Over 8 MiB");
+    await page.click("All sizes");
+    const search = page.all('input[aria-label="Search by object ID"]')[0];
+    search.value = "no-such-object";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await page.until(() => page.all(".screen", "No matching files").length, "empty search");
+  }, orphan, ids.large);
+  for (const [name, id] of Object.entries(ids)) {
+    await app.js(async (page, name, id) => {
+      const search = page.all('input[aria-label="Search by object ID"]')[0];
+      search.value = id.toUpperCase();
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      (await page.until(() => page.button("Details for " + id), "file " + name)).click();
+      const expected = name === "text" ? "Recovered text — пример" : name === "empty" ? "Empty file" : "too large to preview";
+      await page.until(() => page.all(".file-panel", expected).length, name + " preview");
+      if (name === "text") {
+        const wrap = page.all(".file-panel input")[0];
+        wrap.click();
+        await page.until(() => !document.querySelector(".file-panel .cm-lineWrapping"), "wrap off");
+        wrap.click();
+        await page.until(() => document.querySelector(".file-panel .cm-lineWrapping"), "wrap on");
+        await page.click("Expand preview");
+        await page.click("Exit expanded view");
+      }
+    }, name, id);
+    await checkExport(app, path.join(ctx.dir, name + ".out"), blobs[name]);
+  }
+  assert.deepEqual(state(dir), before);
+  await app.js(async page => {
+    page.all('.categories [role=tab]', "Stashes")[0].click();
+    (await page.until(() => page.all('[aria-label="Stashes"] .toggle', "Deleted draft")[0], "lost stash")).click();
+    await page.click("Restore Stash…");
+    await page.answer("Restore Stash");
+    await page.until(() => !page.all('section[aria-label="Operation Log"]').length, "back to Stashes");
+  });
+  assert.deepEqual(state(dir), { ...before, stashes });
+  assert.equal(git(dir, "show", "refs/stash^3:scratch.txt"), "untracked contents");
+  assert.equal(git(dir, "show", "refs/stash:src/f1.txt"), "deleted draft");
+}
+
+async function viewAndRestore(ctx) {
+  const dir = fixture(path.join(ctx.dir, "view"));
+  const app = await ctx.start(dir);
+  const original = state(dir);
+  const paths = ["src/f1.txt", "src/f2.txt"];
+  write(dir, paths[0], "saved first\n");
+  write(dir, paths[1], "saved second\n");
+  await record(app, dir, { kind: "stage", paths });
+  await record(app, dir, { kind: "commit", message: "Keep both files", amend: false });
+  await record(app, dir, { kind: "reset", mode: "hard", commit: original.head });
+  const log = () => read(dir, ".git/oxbow/oplog.jsonl");
+  const steps = log();
+
+  await app.js(openLog);
+  await app.js(async page => {
+    const rows = () => page.all('[aria-label="Operations"] .toggle');
+    const key = async (target, key) => {
+      target.focus();
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      await page.paint();
+    };
+    await page.until(() => rows().length === 3 && rows()[0].offsetHeight === 32, "three compact rows");
+    await page.click("View Options");
+    await page.click("Comfortable");
+    await page.until(() => rows()[0].offsetHeight === 44, "comfortable rows");
+    const option = text => page.all('[aria-label="View Options"] label', text)[0].querySelector("input");
+    option("Show seconds").click();
+    await page.until(() => /\d\d:\d\d:\d\d/.test(page.words(rows()[0])), "time with seconds");
+    option("HEAD").click();
+    await page.until(() => !page.button("Resize HEAD"), "hidden HEAD column");
+    await page.click("Reset View");
+    await page.until(() => rows()[0].offsetHeight === 32 && page.button("Resize HEAD"), "default layout");
+    await key(page.button("Reset View"), "Escape");
+    await page.click("Collapse All");
+    await page.until(() => !rows().length, "folded days");
+    await page.click("Expand All");
+    await page.until(() => rows().length === 3, "open days");
+    await page.click("Date: Any date");
+    await page.click("Custom Range…");
+    const fields = page.all('[aria-label="Custom Range"] input');
+    for (const [index, value] of ["2026-12-14", "2026-12-13"].entries()) {
+      fields[index].value = value;
+      fields[index].dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    await page.until(() => page.button("Apply")?.disabled, "invalid reversed range");
+    await key(fields[0], "Escape");
+    if (document.activeElement !== page.button("Date: Any date")) throw new Error("Date focus lost");
+    await page.click("Only risky");
+    await page.until(() => rows().length === 1 && page.words(rows()[0]).includes("Hard reset"), "only reset");
+    await page.click("Failed");
+    await page.until(() => !rows().length, "no failed resets");
+    await page.click("Clear Filters");
+    await page.until(() => rows().length === 3, "all steps");
+    await key(rows()[0], "ArrowDown");
+    if (document.activeElement !== rows()[1]) throw new Error("ArrowDown missed Commit");
+    await key(rows()[1], "ArrowRight");
+    await page.until(() => rows()[1].ariaExpanded === "true", "expanded Commit");
+    await key(rows()[1], "ArrowLeft");
+    await page.until(() => rows()[1].ariaExpanded === "false", "collapsed Commit");
+    await key(rows()[1], "ArrowUp");
+    if (document.activeElement !== rows()[0]) throw new Error("ArrowUp missed Reset");
+    await key(rows()[0], " ");
+    await page.until(() => rows()[0].ariaExpanded === "true", "expanded Reset");
+    rows()[2].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 400, clientY: 260 }));
+    await page.click("Restore to Here…");
+    await page.until(() => page.all('[role=alertdialog]', "Stage 2 files").some(sheet => page.words(sheet).includes("2 steps")),
+      "context menu targets the unselected Stage");
+    await page.answer("Cancel");
+    await page.until(() => rows()[0].ariaExpanded === "true", "Reset stays open");
+  });
+  assert.deepEqual(state(dir), original);
+  assert.equal(log(), steps);
+  await app.js(async page => {
+    page.all(".detail-panel .tabs button", "Changes")[0].click();
+    const diff = text => page.all('[aria-label="Operation changes"] .diff-scroll', text).length;
+    await page.until(() => diff("saved first"), "first file");
+    await page.click("Side by Side");
+    await page.click("Next File");
+    await page.until(() => diff("saved second"), "second file");
+    await page.click("Expand changes");
+    await page.until(() => diff("saved second"), "same file in expanded view");
+    await page.click("Exit expanded view");
+    await page.click("Previous File");
+    await page.click("Unified");
+    await page.until(() => diff("saved first"), "first file in Unified");
+    (await page.until(() => page.all('[aria-label="Operation changes"] .primary:enabled', "Undo")[0], "Undo ready")).click();
+    await page.answer("Cancel");
+    await page.until(() => diff("saved first"), "same diff on Cancel");
+  });
+  assert.deepEqual(state(dir), original);
+  write(dir, paths[0], "external update\n");
+  const updated = state(dir);
+  await app.js(async page => {
+    await page.until(() => page.all(".detail-panel .diff-scroll", "external update").length, "external edit in diff");
+    await page.click("Browse Saved Files");
+    for (const file of ["src", "src/f1.txt"]) {
+      (await page.until(() => page.all('[aria-label="Saved files"] [data-path="' + file + '"]')[0], file)).click();
+    }
+    await page.until(() => page.all(".detail-panel .cm-content", "saved first").length, "snapshot before Reset");
+  });
+  await app.js(saveAs, null);
+  await checkExport(app, path.join(ctx.dir, "Копия с пробелами.txt"), Buffer.from("saved first\n"));
+  assert.deepEqual(state(dir), updated);
+  assert.equal(log(), steps);
+
+  await app.js(async page => {
+    await page.click("Overview");
+    await page.click("Details for Stage 2 files");
+    await page.click("Restore to Here…");
+    await page.until(() => page.all('[role=alertdialog]', "2 steps").length, "Restore ready to confirm");
+  });
+  // Another real action changes the tip while the original confirmation is open.
+  await record(app, dir, { kind: "stage", paths: [paths[0]] });
+  const newer = state(dir);
+  const newLog = log();
+  assert.notEqual(newer.index, updated.index);
+  assert.notEqual(newLog, steps);
+  await app.js(async page => {
+    await page.answer("Restore");
+    await page.until(() => page.words(document.body).includes("The Operation Log changed"), "stale confirmation refused");
+  });
+  assert.deepEqual(state(dir), newer);
+  assert.equal(log(), newLog);
+}
+
+export const operationLogScenarios = openChanged => [
+  {
+    name: "Compare with Now closes after Restore and Undo",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/compare-restore`, 1);
+      for (const file of ["a/1", "b/2", "c/3"]) write(dir, file, "original\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Folders");
+      write(dir, "src/f1.txt", "changed\n");
+      const app = await ctx.start(dir);
+      await openChanged(app, "f1.txt");
+      await app.js(async (page) => {
+        for (const label of ["Stage All", "Unstage All"]) {
+          await page.until(() => page.button(label)?.disabled === false, label);
+          await page.click(label);
+        }
+        await page.until(() => page.button("Stage All")?.disabled === false, "the file unstaged");
+        (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log")).click();
+        const steps = () => page.all('[role="list"][aria-label="Operations"] button[aria-label^="Details for "]');
+        const changes = () => page.all('[aria-label="Operation changes"]')[0];
+        (await page.until(() => steps()[1], "the Stage step")).click();
+        (await page.until(() => page.all('section[aria-label="Operation Log"] .tabs button', "Changes")[0], "the Changes tab")).click();
+        await page.until(() => changes() && page.words(changes()).includes("Index differs"), "staging-only comparison");
+        changes().querySelector("button.primary").click();
+        await page.answer("Cancel");
+        await page.until(() => changes() && page.words(changes()).includes("Index differs"), "Changes still open after Cancel");
+        steps()[0].click();
+        await page.until(() => changes() && page.words(changes()).includes("Before unstage"), "the Unstage comparison");
+        await page.click("Overview");
+        const stage = steps()[1];
+        stage.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 400, clientY: 260 }));
+        (await page.until(() => page.all('[role="menuitem"]', "Browse Saved Files")[0], "the Stage menu")).click();
+        await page.until(() => stage.ariaExpanded === "true" && stage.closest('[role="listitem"]')
+          .querySelector('[aria-label="Saved files"] [data-path="src"]'), "saved files of the Stage row");
+        await page.click("Overview");
+      });
+      const compare = (index, label, answer) => app.js(async (page, index, label, answer) => {
+        const errors = [];
+        const failed = (event) => errors.push(String(event.reason ?? event.message));
+        window.addEventListener("error", failed);
+        window.addEventListener("unhandledrejection", failed);
+        try {
+          const steps = () => page.all('[role="list"][aria-label="Operations"] button[aria-label^="Details for "]');
+          const step = await page.until(() => steps()[index], "recorded operation");
+          if (step.ariaExpanded !== "true") step.click();
+          const side = index ? "after" : "before";
+          (await page.until(() => document.querySelector(`section[aria-label="Operation Log"] button[aria-label^="Compare ${side} "]`), "Compare")).click();
+          await page.until(() => {
+            const header = page.button("Close the comparison")?.closest(".head");
+            const action = page.button(label);
+            return header && action && !action.disabled && header.contains(action);
+          }, "the action in Compare with Now");
+          await page.act(label, answer);
+          await page.until(() => !page.button("Close the comparison"), "Compare to close");
+          page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0].click();
+          await page.until(() => steps()[0]?.ariaLabel.startsWith("Details for " + answer), answer + " recorded");
+          await page.paint();
+          if (errors.length) throw new Error(errors.join("\n"));
+        } finally {
+          window.removeEventListener("error", failed);
+          window.removeEventListener("unhandledrejection", failed);
+        }
+      }, index, label, answer);
+      await compare(1, "Restore to Here…", "Restore");
+      assert.equal(git(dir, "show", ":src/f1.txt"), "changed");
+      await compare(0, "Undo…", "Undo");
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), "");
+      assert.equal(read(dir, "src/f1.txt"), "changed\n");
+      for (const file of ["a/1", "b/2", "c/3"]) write(dir, file, Array.from({ length: 160 }, (_, i) => file + i + "\n").join(""));
+      await app.js(async (page) => {
+        const panel = '[aria-label="Operation changes"]';
+        const shown = (path) => page.all(panel + ' .diff-scroll [data-path="' + path + '"]')[0];
+        const step = page.all('[aria-label="Operations"] button[aria-label^="Details for "]')[0];
+        if (step.ariaExpanded !== "true") step.click();
+        await page.paint();
+        const row = step.closest('[role="listitem"]');
+        (await page.until(() => step.ariaExpanded === "true" &&
+          [...row.querySelectorAll(".tabs button")].find(button => page.words(button).startsWith("Changes")), "Changes for Undo")).click();
+        (await page.until(() => page.all(panel + ' button[title="b/2"]')[0], "the second file")).click();
+        await page.until(() => shown("b/2"));
+        page.all(panel + ' button[title="b"]')[0].click();
+        await page.paint();
+        const scroller = () => page.all(panel + " .diff-scroll")[0];
+        scroller().scrollTop = 500;
+        await page.until(() => scroller().scrollTop === 500);
+        await page.click("Expand changes");
+        await page.click("Next File");
+        await page.until(() => shown("c/3"), "the file after the collapsed folder");
+        await page.click("Exit expanded view");
+        await page.until(() => shown("b/2") && scroller().scrollTop === 500, "original file and scroll offset");
+        await page.click("Previous File");
+        await page.until(() => shown("a/1"), "the file before the collapsed folder");
+      });
+    },
+  },
+  {
+    name: "reflog removes a rescued commit from Lost without reopening the screen",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/reflog-rescue`, 2);
+      const lost = git(dir, "rev-parse", "HEAD");
+      git(dir, "reset", "--hard", "HEAD~1");
+      const head = git(dir, "rev-parse", "HEAD");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log")).click();
+        await page.click("Git Reflog");
+        const row = () => page.all('[aria-label="Git Reflog"] .toggle', "Commit 2")[0];
+        (await page.until(row, "lost commit")).click();
+        await page.click("Create a branch for Commit 2");
+        await page.answer("Cancel");
+        await page.click("Create a branch for Commit 2");
+        await page.click("main (HEAD)");
+        const other = await page.until(() => page.all('[placeholder="csv-export"]')[0], "other branch name");
+        other.value = "other-base";
+        other.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.answer("Create Branch");
+        await page.until(() => page.all('nav[aria-label="Sidebar"]', "other-base")[0] && row()?.ariaExpanded === "true",
+          "the original result remains available after keeping another base");
+        await page.click("Create a branch for Commit 2");
+        const field = await page.until(() => page.all('[placeholder="csv-export"]')[0], "new branch name");
+        field.value = "restored";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.answer("Create Branch");
+        await page.until(() => page.words(document.body).includes("No lost commits found") &&
+          !page.button("Create a branch for Commit 2"), "the refreshed list of lost commits");
+      });
+      assert.equal(git(dir, "rev-parse", "refs/heads/feature/other-base"), head);
+      assert.equal(git(dir, "rev-parse", "refs/heads/feature/restored"), lost);
+      assert.equal(git(dir, "branch", "--show-current"), "main");
+      assert.equal(git(dir, "rev-parse", "HEAD"), head);
+    },
+  },
+  {
+    name: "reflog keeps files available with current branch only",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/reflog-files`, 3);
+      git(dir, "switch", "-c", "side", "HEAD~1");
+      write(dir, "src/side.txt", "a file only on side\n");
+      write(dir, "src/other.txt", "another file only on side\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Side-only commit");
+      git(dir, "switch", "main");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const row = () => page.all('.history [role="treeitem"]', "Side-only commit")[0];
+        const focus = () => document.querySelector(".history .focus-toggle");
+        const collapse = () => page.button("Collapse All File Lists");
+        (await page.until(row, "commit on the side branch")).click();
+        await page.until(() => row()?.ariaExpanded === "true" && !collapse()?.disabled, "the side commit file list");
+        const graph = document.querySelector('[aria-label="Commits"]');
+        const key = page.all('.history [role="treeitem"]')[0] === row() ? "ArrowDown" : "ArrowUp";
+        graph.dispatchEvent(new KeyboardEvent("keydown", {
+          key, bubbles: true, cancelable: true,
+        }));
+        await page.until(() => row()?.ariaExpanded === "true" && row()?.ariaSelected === "false", "main selected without opening another file list");
+        focus().click();
+        await page.until(() => !row() && collapse()?.disabled, "no visible file lists with the filter on");
+        focus().click();
+        await page.until(() => row()?.ariaExpanded === "true" && !collapse()?.disabled, "the open side list is back");
+        await page.click("Collapse All File Lists");
+        focus().click();
+        await page.until(() => focus()?.getAttribute("aria-pressed") === "true" && !row(), "the branch filter hides the side commit");
+        const log = await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log in the sidebar");
+        log.click();
+        await page.click("Git Reflog");
+        await page.click("Lost only");
+        (await page.until(() => page.all('[aria-label="Git Reflog"] .toggle', "Side-only commit")[0], "side move")).click();
+        (await page.until(() => page.all('[aria-label="Git Reflog"] .tabs button', "Changes")[0], "the move's Changes tab")).click();
+        await page.until(() => document.querySelector('[aria-label="Git Reflog"] .standalone-files button[title="src/side.txt"]'), "the move's own diff");
+        await page.click("Overview");
+        await page.click("Show in History");
+        await page.until(() => page.all("aside.panel h1", "Side-only commit").length, "the side commit in the details");
+        if (focus()?.getAttribute("aria-pressed") !== "true" || row()) throw new Error("Opening the reflog commit changed the branch filter");
+        const file = await page.until(() => document.querySelector('aside.panel .standalone-files button[title="src/side.txt"]'), "the selected commit's compact file list");
+        file.click();
+        const fileDiff = () => page.all("aside.panel .diff .diff-count", "File 2 of 2")[0];
+        await page.until(fileDiff, "the selected file's diff");
+        focus().click();
+        await page.until(() => row() && fileDiff() && !document.querySelector("aside.panel .standalone-files"), "the graph contains the commit and retains the selected file");
+      });
+    },
+  },
+  { name: "Operation Log across tabs and restart", run: acrossTabs },
+  { name: "Operation Log layout, Changes and stale confirmation", run: viewAndRestore },
+  { name: "Operation Log reflog paging and Deep Recovery", run: recovery },
+];
+
+export const savedFilesScenario = ({ conflictFiles, openConflict, chooseConflictSides, eventually }) => (
+  {
+    name: "Saved Files opens conflicted snapshots without changing the working files or stages",
+    async run(ctx) {
+      const dir = rebaseInConflict(`${ctx.dir}/saved-files`);
+      write(dir, "src/копия 1.txt", "from the snapshot\n");
+      write(dir, "src/data.bin", Buffer.from([0, 255, 0, 128]));
+      const app = await ctx.start(dir);
+      await conflictFiles(app, 2);
+      await openConflict(app, "a.txt");
+      await chooseConflictSides(app);
+      await app.js(async (page) => {
+        page.all(".result .open .pick", "feature")[0].click();
+        await page.until(() => page.button("Mark Resolved")?.disabled === false, "the selected side");
+        await page.act("Mark Resolved");
+      });
+      await eventually(() => git(dir, "ls-files", "-u", "--", "a.txt") === "", "the first resolution");
+      write(dir, "src/копия 1.txt", "new working copy\n");
+      const stages = git(dir, "ls-files", "-u");
+      assert.match(stages, /b\.txt/);
+      const status = git(dir, "status", "--porcelain");
+      const resolved = read(dir, "a.txt");
+      assert.doesNotMatch(resolved, /<<<<<<</);
+      await app.js(async (page) => {
+        (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0])).click();
+        const row = await page.until(() => page.button("Details for Resolve a.txt"), "the Resolve step");
+        row.click();
+        await page.until(() => row.closest('[role="listitem"]').querySelector(".buttons .primary:disabled"), "Undo disabled");
+        const viewer = '[aria-label="Operations"] section[aria-label="Saved files"]';
+        const pick = async (path) => (await page.until(() => page.all(viewer + ` [data-path="${path}"]`)[0], path)).click();
+        await page.click("Browse Saved Files");
+        await pick("a.txt");
+        await page.until(() => page.all(viewer + " .cm-content", "<<<<<<<").length, "the file before Resolve");
+        await page.click("Overview");
+        await page.click("Saved Files");
+        await pick("src");
+        await pick("src/копия 1.txt");
+        await page.until(() => page.all(viewer + ' .cm-content[aria-readonly="true"]', "from the snapshot").length, "saved text");
+        if (!page.button("Save As…") || page.button("File History")) throw new Error("Wrong snapshot actions");
+        await pick("src/data.bin");
+        await page.until(() => page.all(viewer + " .card", "A binary file").length, "binary preview");
+      });
+      assert.equal(git(dir, "ls-files", "-u"), stages);
+      assert.equal(git(dir, "status", "--porcelain"), status);
+      assert.equal(read(dir, "a.txt"), resolved);
+      assert.equal(read(dir, "src/копия 1.txt"), "new working copy\n");
+    },
+  }
+);
