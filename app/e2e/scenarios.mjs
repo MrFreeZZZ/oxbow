@@ -1211,6 +1211,9 @@ export const SCENARIOS = [
     name: "Compare with Now closes after Restore and Undo",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/compare-restore`, 1);
+      for (const file of ["a/1", "b/2", "c/3"]) write(dir, file, "original\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Folders");
       write(dir, "src/f1.txt", "changed\n");
       const app = await ctx.start(dir);
       await openChanged(app, "f1.txt");
@@ -1221,6 +1224,17 @@ export const SCENARIOS = [
         }
         await page.until(() => page.button("Stage All")?.disabled === false, "the file unstaged");
         (await page.until(() => page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0], "Operation Log")).click();
+        const steps = () => page.all('[role="list"][aria-label="Operations"] button[aria-label^="Details for "]');
+        const changes = () => page.all('[aria-label="Operation changes"]')[0];
+        (await page.until(() => steps()[1], "the Stage step")).click();
+        (await page.until(() => page.all('section[aria-label="Operation Log"] .tabs button', "Changes")[0], "the Changes tab")).click();
+        await page.until(() => changes() && page.words(changes()).includes("Index differs"), "staging-only comparison");
+        changes().querySelector("button.primary").click();
+        await page.answer("Cancel");
+        await page.until(() => changes() && page.words(changes()).includes("Index differs"), "Changes still open after Cancel");
+        steps()[0].click();
+        await page.until(() => changes() && page.words(changes()).includes("Before unstage"), "the Unstage comparison");
+        await page.click("Overview");
       });
       const compare = (index, label, answer) => app.js(async (page, index, label, answer) => {
         const errors = [];
@@ -1233,6 +1247,11 @@ export const SCENARIOS = [
           if (step.ariaExpanded !== "true") step.click();
           const side = index ? "after" : "before";
           (await page.until(() => document.querySelector(`section[aria-label="Operation Log"] button[aria-label^="Compare ${side} "]`), "Compare")).click();
+          await page.until(() => {
+            const header = page.button("Close the comparison")?.closest(".head");
+            const action = page.button(label);
+            return header && action && !action.disabled && header.contains(action);
+          }, "the action in Compare with Now");
           await page.act(label, answer);
           await page.until(() => !page.button("Close the comparison"), "Compare to close");
           page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0].click();
@@ -1249,6 +1268,31 @@ export const SCENARIOS = [
       await compare(0, "Undo…", "Undo");
       assert.equal(git(dir, "diff", "--cached", "--name-only"), "");
       assert.equal(read(dir, "src/f1.txt"), "changed\n");
+      for (const file of ["a/1", "b/2", "c/3"]) write(dir, file, Array.from({ length: 160 }, (_, i) => file + i + "\n").join(""));
+      await app.js(async (page) => {
+        const panel = '[aria-label="Operation changes"]';
+        const shown = (path) => page.all(panel + ' .diff-scroll [data-path="' + path + '"]')[0];
+        const step = page.all('[aria-label="Operations"] button[aria-label^="Details for "]')[0];
+        if (step.ariaExpanded !== "true") step.click();
+        await page.paint();
+        const row = step.closest('[role="listitem"]');
+        (await page.until(() => step.ariaExpanded === "true" &&
+          [...row.querySelectorAll(".tabs button")].find(button => page.words(button).startsWith("Changes")), "Changes for Undo")).click();
+        (await page.until(() => page.all(panel + ' button[title="b/2"]')[0], "the second file")).click();
+        await page.until(() => shown("b/2"));
+        page.all(panel + ' button[title="b"]')[0].click();
+        await page.paint();
+        const scroller = () => page.all(panel + " .diff-scroll")[0];
+        scroller().scrollTop = 500;
+        await page.until(() => scroller().scrollTop === 500);
+        await page.click("Expand changes");
+        await page.click("Next File");
+        await page.until(() => shown("c/3"), "the file after the collapsed folder");
+        await page.click("Exit expanded view");
+        await page.until(() => shown("b/2") && scroller().scrollTop === 500, "original file and scroll offset");
+        await page.click("Previous File");
+        await page.until(() => shown("a/1"), "the file before the collapsed folder");
+      });
     },
   },
   {

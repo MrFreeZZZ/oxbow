@@ -4,7 +4,7 @@ import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import { test } from "node:test";
-import type { OpEntry } from "../src/lib/types.ts";
+import type { OpEntry, SnapshotComparison } from "../src/lib/types.ts";
 import * as view from "../src/lib/operationLogView.ts";
 import { stepTarget } from "../src/lib/operationLogView.ts";
 
@@ -26,21 +26,123 @@ test("target uses the full unfiltered log", () => {
   assert.equal(stepTarget(entries, "missing"), null);
 });
 
+test("step headings keep multi-word actions together without the branch or SHA", () => {
+  for (const [title, name] of [
+    ["Check out topic", "Check out"], ["Force push main to origin", "Force push"],
+    ["Hard reset main to abc1234", "Hard reset"], ["Create branch sample", "Create branch"],
+    ["Pull and push main", "Pull and push"], ["Unstage src/file", "Unstage"],
+  ]) assert.equal(view.operationName({ ...entries[0], title }), name);
+});
+
 // Run the actual state with controlled replies from the repository.
 const source = fs.readFileSync(new URL("../src/lib/oplog.svelte.ts", import.meta.url), "utf8")
   .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const component = fs.readFileSync(new URL("../src/lib/OperationLog.svelte", import.meta.url), "utf8");
 const effects = component.slice(component.indexOf("  const view ="), component.indexOf("  const groups ="));
+const snapshotSource = fs.readFileSync(new URL("../src/lib/snapshotComparison.svelte.ts", import.meta.url), "utf8")
+  .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
+const panel = fs.readFileSync(new URL("../src/lib/SnapshotPanel.svelte", import.meta.url), "utf8");
+const panelEffects = panel.slice(panel.indexOf("  const comparison ="), panel.indexOf("  function copyCommand"));
 const compiled = compileModule(ts.transpile(`${source}
+  ${snapshotSource}
+  function mountSnapshot(scope, entry, after, version, run, onClose) {
+    const { oplog, confirm } = scope;
+    ${panelEffects}
+    return { comparison, goBack };
+  }
   function mount(oplog, screen) {
     let version = $state(0);
     ${effects}
     return { refresh: () => version++, setTab };
   }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
   { filename: "oplog.svelte.js", generate: "client" }).js.code.replace(/^import .*;$/gm, "");
-const { OplogState, mount, isRedo, undoRequest } = Function(
-  "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", compiled + "; return { OplogState, mount, isRedo, undoRequest };",
-)(runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now");
+const { OplogState, mount, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
+  "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "onDestroy",
+  compiled + "; return { OplogState, mount, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot };",
+)(runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", (cleanup: () => void) => runtime.user_effect(() => cleanup));
+
+function comparisonState(compareSnapshot: (id: string, after: boolean) => Promise<SnapshotComparison>) {
+  return new SnapshotComparisonState({ id: 1, api: { compareSnapshot } });
+}
+
+function comparison(commit: string): SnapshotComparison {
+  return {
+    comparison: {
+      baseId: sha, targetId: sha, mergeBase: null, ahead: [], behind: [], aheadCount: 0, behindCount: 0,
+      mode: "tips", from: sha, files: [], command: "",
+    },
+    refs: [], headThen: { ...head, commit }, headNow: head, stagingDiffers: true,
+  };
+}
+
+test("late comparison cannot replace another target", async () => {
+  const first = Promise.withResolvers<SnapshotComparison>();
+  const second = Promise.withResolvers<SnapshotComparison>();
+  const current = comparisonState((id, after) => {
+    assert.equal(after, true);
+    if (id === sha + ":8") return first.promise;
+    assert.equal(id, sha + ":7");
+    return second.promise;
+  });
+  const readingA = current.load(stepTarget(entries, entries[2].id)!, 1);
+  const readingB = current.load(stepTarget(entries, entries[3].id)!, 1);
+  assert.equal(current.loading, true);
+  const b = comparison("b".repeat(40));
+  second.resolve(b);
+  await readingB;
+  first.resolve(comparison(sha));
+  await readingA;
+  assert.equal(current.result?.headThen.commit, b.headThen.commit);
+  assert.equal(current.loading, false);
+  assert.equal(current.error, null);
+});
+
+test("a new side or version clears the snapshot and invalidation drops late errors", async () => {
+  const target = stepTarget(entries, entries[0].id)!;
+  const late = Promise.withResolvers<SnapshotComparison>();
+  const current = comparisonState(async (_, after) => after ? late.promise : comparison(sha));
+  await current.load(target, 1);
+  assert.equal(current.result?.stagingDiffers, true);
+  const refresh = current.load(target, 2);
+  assert.equal(current.result, null);
+  await refresh;
+  assert.equal(current.result?.stagingDiffers, true);
+  const pending = current.load({ ...target, after: true, later: 1 }, 2);
+  assert.equal(current.result, null);
+  current.invalidate();
+  late.reject("closed");
+  await pending;
+  assert.equal(current.loading, false);
+  assert.equal(current.error, null);
+  assert.equal(current.result, null);
+});
+
+test("refresh keeps the viewer for the same two trees and updates the index and refs", async () => {
+  const target = stepTarget(entries, entries[0].id)!;
+  const snapshot = comparison(sha);
+  const current = comparisonState(async () => structuredClone(snapshot));
+  await current.load(target, 1);
+  const files = current.result.comparison;
+  snapshot.stagingDiffers = false;
+  snapshot.refs = [{ name: "refs/heads/main", before: sha, after: null }];
+  const refresh = current.load(target, 2);
+  assert.equal(current.result, null);
+  assert.equal(current.preview?.comparison, files);
+  await refresh;
+  assert.equal(current.result.comparison, files);
+  assert.equal(current.result.stagingDiffers, false);
+  assert.deepEqual(current.result.refs, snapshot.refs);
+  snapshot.comparison.targetId = "b".repeat(40);
+  await current.load(target, 3);
+  assert.notEqual(current.result.comparison, files);
+  const second = current.result.comparison;
+  snapshot.comparison.from = "c".repeat(40);
+  await current.load(target, 4);
+  assert.notEqual(current.result.comparison, second);
+  const other = current.load(stepTarget(entries, entries[1].id)!, 4);
+  assert.equal(current.preview, null);
+  await other;
+});
 
 test("opening the log shares the History read and forget discards its reply", async () => {
   const request = Promise.withResolvers<OpEntry[]>();
@@ -294,6 +396,41 @@ test("confirmed writes carry the unfiltered tip and the exact recovery side", as
   assert.deepEqual((await log.prepareWrite(entries, entries[3].id)).action,
     { kind: "restore", id: sha + ":7", after: true, expectedLogTip });
   assert.deepEqual((await log.prepareWrite(entries, null)).action, { kind: "clearOperationLog", expectedLogTip });
+});
+
+test("History opens a snapshot, rechecks the log tip and cannot write from a replaced comparison", async t => {
+  const read = Promise.withResolvers<OpEntry[]>();
+  const oplog = new OplogState({ operationLog: () => read.promise });
+  oplog.entries = entries;
+  const entry = entries[0];
+  oplog.compare = { entry, after: false };
+  const sent: { action: unknown; after: () => void }[] = [];
+  let closed = 0;
+  const scope = {
+    id: 1, oplog, confirm: { say() {} }, isActive: () => true,
+    api: { compareSnapshot: async () => comparison(sha) },
+  };
+  let mounted!: { comparison: { result: SnapshotComparison | null }; goBack: () => Promise<void> };
+  t.after(runtime.effect_root(() => {
+    mounted = mountSnapshot(scope, entry, false, 1, (request: typeof sent[number]) => sent.push(request), () => closed++);
+  }));
+  runtime.flush();
+  await Promise.resolve();
+  assert.equal(mounted.comparison.result?.headThen.commit, sha);
+  const { goBack } = mounted;
+  const pending = goBack();
+  oplog.compare = { entry, after: false };
+  read.resolve(entries);
+  await pending;
+  assert.equal(sent.length, 0);
+  await goBack();
+  assert.deepEqual(sent[0].action, { kind: "restore", id: entry.id, after: false, expectedLogTip: entry.id });
+  oplog.compare = { entry, after: false };
+  sent[0].after();
+  assert.equal(closed, 0);
+  await goBack();
+  sent[1].after();
+  assert.equal(closed, 1);
 });
 
 test("a conflicted, unreadable or forgotten log cannot authorize a write", async () => {

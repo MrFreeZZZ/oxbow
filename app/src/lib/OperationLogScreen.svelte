@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack, type ComponentProps } from "svelte";
+  import { onDestroy, tick, untrack, type ComponentProps } from "svelte";
   import { lane } from "./format";
   import { actionIcons } from "./icons";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
@@ -8,6 +8,8 @@
   import OperationLogFilters from "./OperationLogFilters.svelte";
   import { filterSteps, riskyKinds, stepDates } from "./operationLogFilters";
   import { operationLogMenu, type OperationActions } from "./operationLogMenu";
+  import OperationChanges from "./OperationChanges.svelte";
+  import { SnapshotComparisonState } from "./snapshotComparison.svelte";
   import OperationOverview from "./OperationOverview.svelte";
   import OperationTable from "./OperationTable.svelte";
   import { dayGroup, nextOperationUpdate, snapshotLabel, stepTarget, type OperationColumn } from "./operationLogView";
@@ -17,7 +19,8 @@
   import { useRepoScope } from "./repoScope";
   import type { OpEntry } from "./types";
 
-  const { api, confirm, oplog, isActive, nav } = useRepoScope();
+  const scope = useRepoScope();
+  const { api, confirm, oplog, isActive, nav } = scope;
   let { colorOf, settingsIcon, copy, onCommit, onBranchAt, ...props }: Omit<ComponentProps<typeof OperationLog>, "screen"> & {
     colorOf: (branch: string) => number; settingsIcon: string;
     copy: OperationActions["copy"];
@@ -52,6 +55,11 @@
 
   let table = $state<OperationTable<OpEntry>>();
   let screen = $state<HTMLElement>();
+  const comparison = new SnapshotComparisonState(scope);
+  const target = $derived(steps.expanded ? stepTarget(oplog.entries, steps.expanded) : null);
+  let panel = $state<HTMLDivElement>();
+  let changesPane = $state<OperationChanges>();
+  let zoom = $state.raw<{ height: number; restore?: () => void } | null>(null);
   let legacy = $state<HTMLDivElement>();
   let jump = $state<HTMLButtonElement>();
   let options = $state(false);
@@ -84,6 +92,41 @@
     untrack(() => oplog.loadOnOpen());
   });
 
+  // Keep the last comparison for Overview only while the whole target still matches.
+  $effect.pre(() => {
+    const version = props.version ?? 0;
+    if (!target || view.tab !== "steps") {
+      comparison.invalidate();
+      zoom = null;
+      if (!steps.expanded) steps.details = "overview";
+    } else if (steps.details === "changes" && panel) {
+      void comparison.load(target, version);
+    } else if (!comparison.matches(target, version)) {
+      comparison.invalidate();
+    }
+  });
+  $effect(() => {
+    if (!panel) zoom = null;
+  });
+  onDestroy(() => comparison.invalidate());
+
+  function retry() {
+    if (!target) return;
+    comparison.invalidate();
+    void comparison.load(target, props.version ?? 0);
+  }
+
+  function toggleZoom() {
+    if (!panel) return;
+    if (!zoom) {
+      zoom = { height: panel.offsetHeight, restore: changesPane?.savePosition() };
+    } else {
+      const previous = zoom;
+      zoom = null;
+      previous.restore?.();
+    }
+  }
+
   let keepDays = $state(untrack(() => prefs.get("oxbow.undo.keepDays")));
 
   // Refresh after the backend's inclusive retention boundary, and update day headings at midnight.
@@ -110,6 +153,10 @@
     if (!(target instanceof HTMLElement)) return false;
     if (target !== search && (!screen?.contains(target) || target.closest("input, textarea, select, [contenteditable], [role=tree], [role=dialog]"))) return false;
     if (!window.getSelection()?.isCollapsed) return false;
+    if (zoom) {
+      toggleZoom();
+      return true;
+    }
     if (table?.closeDetails()) return true;
     if (!filters.text) return false;
     steps.filters = { ...filters, text: "" };
@@ -154,15 +201,21 @@
     if (busy || unread || !isActive()) return;
     const owner = view;
     const tab = owner.tab;
-    const { selected, expanded } = steps;
+    const { selected, expanded, details } = steps;
+    const opened = panel;
     const request = await oplog.prepareWrite(entries, id);
     if (!isActive() || !screen?.isConnected || view !== owner || view.tab !== tab || confirm.request ||
-        selected !== steps.selected || expanded !== steps.expanded) return;
+        selected !== steps.selected || expanded !== steps.expanded || details !== steps.details || opened !== panel) return;
     if (!request) {
       if (!oplog.entriesError) confirm.say("The Operation Log changed. Review the steps and try again.", "warn");
       return;
     }
     oplog.open = false;
+    if (opened && id === expanded && details === "changes") {
+      request.after = () => {
+        if (opened === panel && opened.isConnected && view === owner && steps.expanded === id && steps.details === details) table?.closeDetails();
+      };
+    }
     props.run(request);
   }
 
@@ -210,6 +263,7 @@
     const row = rows.find(row => row.key === id);
     if (!row) return;
     steps.collapsed = steps.collapsed.filter(key => key !== row.group?.key);
+    steps.details = "overview";
     steps.selected = steps.expanded = id;
     await tick();
     void table?.focusRow(id);
@@ -343,10 +397,44 @@
         {/if}
       {/snippet}
       {#snippet details(entry)}
-        {@const target = stepTarget(oplog.entries, entry.id)}
-        {#if target}
-          <OperationOverview {entry} {target} all={oplog.entries} actions={actionsFor(oplog.entries, entry, target.after)}
-            {clock} {colorOf} onSelect={selectPoint} />
+        {#if target && target.id === entry.id}
+          {@const actions = actionsFor(oplog.entries, entry, target.after)}
+          {@const changes = steps.details === "changes"}
+          <div style:height={zoom ? zoom.height + "px" : undefined}>
+            <div class="detail-panel" class:zoomed={!!zoom} bind:this={panel}>
+              <div class="tabs">
+                <button aria-current={changes ? undefined : "page"} onclick={() => { zoom = null; steps.details = "overview"; }}>Overview</button>
+                <button aria-current={changes ? "page" : undefined} onclick={() => steps.details = "changes"}>
+                  Changes
+                  {#if !changes && comparison.result}<span>{comparison.result.comparison.files.length}</span>{/if}
+                </button>
+                <button onclick={actions.saved}>Saved Files</button>
+                {#if changes}
+                  <div class="segmented" role="radiogroup" aria-label="Diff layout">
+                    {#each ["unified", "split"] as mode}
+                      <button role="radio" aria-checked={prefs.get("oxbow.diff.layout") === mode}
+                        onclick={() => prefs.set("oxbow.diff.layout", mode === "split" ? "split" : "unified")}>
+                        {mode === "split" ? "Side by Side" : "Unified"}
+                      </button>
+                    {/each}
+                  </div>
+                  {@const label = zoom ? "Exit expanded view" : "Expand changes"}
+                  <button class="toolbar-control" title={label} aria-label={label} onclick={toggleZoom}>
+                    <svg class="icon" viewBox="0 0 16 16"><path d={zoom ? "M2 6h4V2M14 6h-4V2M2 10h4v4M14 10h-4v4" : "M6 2H2v4M10 2h4v4M2 10v4h4M14 10v4h-4"} /></svg>
+                  </button>
+                {:else if entry.rewrites?.length}
+                  <button class="series" onclick={actions.series}>
+                    <svg class="icon" viewBox="0 0 16 16"><path d={menuIcons.compare} /></svg> Compare Series
+                  </button>
+                {/if}
+              </div>
+              {#if changes}
+                <OperationChanges bind:this={changesPane} {entry} {target} {actions} {comparison} color={colorOf(branch(entry))} {retry} />
+              {:else}
+                <OperationOverview {entry} {target} all={oplog.entries} {actions} {clock} {colorOf} onSelect={selectPoint} />
+              {/if}
+            </div>
+          </div>
         {/if}
       {/snippet}
     </OperationTable>
@@ -403,6 +491,24 @@
 <style>
   .screen, .legacy { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; }
   .screen { position: relative; border-top: 1px solid var(--sep); }
+  .detail-panel { padding: 0 var(--space-6) var(--space-3) 40px; margin-inline: 5px; box-shadow: inset 0 -0.5px var(--sep); }
+  .tabs, .tabs > button { display: flex; align-items: center; gap: var(--space-2); }
+  .tabs { gap: 0; border-bottom: 1px solid var(--sep); flex-wrap: wrap; }
+  .tabs > button:not(.toolbar-control) { padding-inline: var(--space-5); min-height: 32px; }
+  .tabs [aria-current] { box-shadow: inset 0 -2px var(--accent); font-weight: 600; }
+  .tabs button:hover { background: var(--row-hover); }
+  .tabs .segmented, .tabs > button.series { margin-left: auto; }
+  .tabs > button.series:not(.toolbar-control) { padding-inline: var(--space-2); color: var(--accent-text); }
+  .tabs .toolbar-control { margin-left: var(--space-2); }
+  .screen:has(.zoomed) { contain: layout; }
+  .screen:has(.zoomed) > :global(*) { visibility: hidden; }
+  .detail-panel.zoomed {
+    visibility: visible; position: fixed; inset: 0; z-index: 3; margin: 0; padding: var(--space-3);
+    display: flex; flex-direction: column; overflow: auto;
+  }
+  @media (max-width: 900px) {
+    .detail-panel, .tabs > button:not(.toolbar-control) { padding-inline: var(--space-2); }
+  }
   .legacy { padding: var(--space-4) var(--space-4) 0; }
   .legacy > :global(*) { width: 100%; max-width: 880px; }
   .legacy :global(.list) { flex-grow: 1; max-height: none; }

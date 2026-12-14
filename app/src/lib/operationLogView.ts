@@ -2,6 +2,10 @@ import type { OpEntry } from "./types";
 
 export type StepTarget = { id: string; after: boolean; later: number };
 
+export function operationName(step: OpEntry) {
+  return step.title.match(/^(?:(?:Soft|Mixed|Hard) reset|Check out|(?:Create|Delete) branch|Force push|Pull and push|Stop tracking|\S+)/)?.[0] ?? step.kind;
+}
+
 /** Only the first step of the original, newest-first log can be undone. */
 export function stepTarget(all: readonly OpEntry[], id: string): StepTarget | null {
   const later = all.findIndex(entry => entry.id === id);

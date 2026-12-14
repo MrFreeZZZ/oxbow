@@ -2,15 +2,17 @@
   // Compare with Now, from the Operation Log: the files as they were at a step beside the files
   // now, so it is plain what Undo or Restore to Here would take back before running it.
 
+  import { onDestroy } from "svelte";
   import { useRepoScope } from "./repoScope";
   import type { Request } from "./confirm.svelte";
-  import type { OpEntry, RefMove, SnapshotComparison } from "./types";
+  import type { OpEntry } from "./types";
+  import { refLine, SnapshotComparisonState } from "./snapshotComparison.svelte";
   import { relativeTime, shortId } from "./format";
-  import { cannotRestore, keptUntil, restoreRequest, undoRequest } from "./oplog.svelte";
+  import { cannotRestore, keptUntil } from "./oplog.svelte";
   import CompareChanges from "./CompareChanges.svelte";
 
   const scope = useRepoScope();
-  const { api, oplog, nav } = scope;
+  const { oplog, nav, confirm } = scope;
 
   let {
     entry,
@@ -32,48 +34,40 @@
     onClose: () => void;
   } = $props();
 
-  let result = $state<SnapshotComparison | null>(null);
-  let error = $state<string | null>(null);
+  const comparison = new SnapshotComparisonState(scope);
+  const result = $derived(comparison.preview);
+  const error = $derived(comparison.error);
+  const later = $derived(oplog.entries.findIndex((e) => e.id === entry.id));
   let copied = $state(false);
 
-  $effect(() => {
-    let live = true;
-    version;
-    error = null;
-    api.compareSnapshot(entry.id, after).then(
-      (r) => {
-        if (live) result = r;
-      },
-      (err) => {
-        if (!live) return;
-        result = null;
-        error = String(err);
-      },
-    );
-    return () => (live = false);
+  $effect.pre(() => {
+    void comparison.load({ id: entry.id, after, later }, version);
   });
 
   const c = $derived(result?.comparison ?? null);
   const then = $derived(after ? `Right after “${entry.title}”` : `Before “${entry.title}”`);
   const command = $derived(c ? `git diff ${shortId(c.from)} ${shortId(c.targetId)}` : "");
-  /** Steps newer than this one: an Undo of the top step, or Restore to Here, takes them back too. */
-  const later = $derived(oplog.entries.findIndex((e) => e.id === entry.id));
 
-  function refLine(move: RefMove): string {
-    const name = move.name.replace(/^refs\/heads\//, "").replace(/^refs\/tags\//, "tag ");
-    if (!move.before) return `${name} is new since then`;
-    if (!move.after) return `${name} was at ${shortId(move.before)}, deleted since`;
-    return `${name} was at ${shortId(move.before)}, now ${shortId(move.after)}`;
-  }
+  let live = true;
+  onDestroy(() => {
+    live = false;
+    comparison.invalidate();
+  });
 
-  function goBack() {
-    if (cannotRestore(entry, after)) return;
-    const comparison = oplog.compare;
-    const request = after ? restoreRequest(entry, later) : undoRequest(entry, later);
+  async function goBack() {
+    if (!comparison.result || cannotRestore(entry, after) || confirm.request || !scope.isActive()) return;
+    const opened = oplog.compare;
+    if (!opened || opened.entry.id !== entry.id || opened.after !== after) return;
+    const request = await oplog.prepareWrite(oplog.entries, entry.id);
+    if (!live || !scope.isActive() || oplog.compare !== opened || confirm.request) return;
+    if (request?.action?.kind !== "restore" || request.action.after !== opened.after) {
+      confirm.say("The Operation Log changed. Review the steps and try again.", "warn");
+      return;
+    }
     run({
       ...request,
       after: () => {
-        if (oplog.compare === comparison) onClose();
+        if (oplog.compare === opened) onClose();
       },
     });
   }
@@ -89,7 +83,7 @@
   <div class="head">
     <div class="top">
       <span class="count">Compare with Now</span>
-      <span class="hint">· snapshot kept {keptUntil(entry)}</span>
+      <span class="hint">· {comparison.loading ? "Comparing…" : "snapshot kept " + keptUntil(entry)}</span>
       <span class="grow"></span>
       <button class="close" onclick={onClose} aria-label="Close the comparison" title="Close (Esc)">
         <svg class="icon" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
@@ -108,7 +102,9 @@
         <span class="who">{result?.headNow.branch ? `on ${result.headNow.branch}` : "HEAD detached"}</span>
       </div>
     </div>
-    {#if c}
+    {#if error}
+      <button class="button small" onclick={() => nav.openBrowse((after ? entry.after : entry.before).worktree, "Saved files", null, { snapshot: true })}>Browse Saved Files</button>
+    {:else if c}
       <h1>
         {#if c.files.length}
           {c.files.length} {c.files.length === 1 ? "file differs" : "files differ"} from then
@@ -118,8 +114,8 @@
       </h1>
       <p class="sub">
         {#if cannotRestore(entry, after)}Conflict stages and rerere records cannot be restored. Browse the saved files and use Save As to recover a copy before replacing anything.
-        {:else if c.files.length}The diff reads from then to now: {after ? "Restore to Here" : "Undo"} takes these changes back.{:else}{after ? "Restore to Here" : "Undo"} would change no files{result?.refs.length ? ", only branches" : ""}.{/if}
-        {#if result?.stagingDiffers} What is staged differs too; the diff shows the files on disk.{/if}
+        {:else if c.files.length}The diff reads from then to now: {after ? "Restore to Here" : "Undo"} takes these changes back.{:else}{after ? "Restore to Here" : "Undo"} would change no files{result?.refs.length ? ", refs differ" : ""}.{/if}
+        {#if result?.stagingDiffers} The index differs. The diff shows files on disk.{/if}
       </p>
       {#if result?.refs.length}
         <ul class="refs">
@@ -140,7 +136,8 @@
         </button>
         <span class="grow"></span>
         <button class="button small" onclick={() => nav.openBrowse((after ? entry.after : entry.before).worktree, "Saved files", null, { snapshot: true })}>Browse Saved Files</button>
-        <button class="button small primary" disabled={!!cannotRestore(entry, after)} title={cannotRestore(entry, after) ?? undefined} onclick={goBack}>{after ? "Restore to Here…" : "Undo…"}</button>
+        <button class="button small primary" disabled={!comparison.result || !!cannotRestore(entry, after) || oplog.loading || !!oplog.entriesError || !!confirm.request}
+          title={cannotRestore(entry, after) ?? oplog.entriesError ?? undefined} onclick={goBack}>{after ? "Restore to Here…" : "Undo…"}</button>
       </div>
     {/if}
   </div>

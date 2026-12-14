@@ -2,7 +2,7 @@
   import { plate, shortId, tint } from "./format";
   import { menuIcons } from "./Menu.svelte";
   import type { OperationActions } from "./operationLogMenu";
-  import { indexSummary, timeline, timelinePoints, type StepTarget } from "./operationLogView";
+  import { indexSummary, operationName, timeline, timelinePoints, type StepTarget } from "./operationLogView";
   import type { OpEntry } from "./types";
   import WhyNote from "./WhyNote.svelte";
 
@@ -30,22 +30,10 @@
   const index = $derived(indexSummary(entry));
   const side = $derived(target.after ? "After" : "Before");
 
-  function name(step: OpEntry) {
-    return step.title.match(/^(?:(?:Soft|Mixed|Hard) reset|Check out|Create branch|\S+)/)?.[0] ?? step.kind;
-  }
 </script>
 
-<div class="overview">
-  <div class="tabs">
-    <span aria-current="page">Overview</span>
-    <button onclick={actions.compare}>Changes</button>
-    <button onclick={actions.saved}>Saved Files</button>
-    {#if entry.rewrites?.length}
-      <button class="series" onclick={actions.series}>{@render icon(menuIcons.compare)} Compare Series</button>
-    {/if}
-  </div>
   <div class="summary">
-    <h3>{side} {name(entry).toLowerCase()}</h3>
+    <h3>{side} {operationName(entry).toLowerCase()}</h3>
     {#if entry.failed}<span class="warning">This operation was interrupted.</span>{/if}
     <div class="facts">
       <div class="heads" role="group" aria-label="HEAD before and after">
@@ -105,7 +93,7 @@
               title={point.title + " · " + new Date(point.time * 1000).toLocaleString()}
               onclick={e => onSelect(point.id, e.currentTarget)}>
               <span class="dot"></span>
-              <span class="name">{name(point)}</span>
+              <span class="name">{operationName(point)}</span>
               <span class="mono">{clock.format(point.time * 1000)}</span>
             </button>
           {/if}
@@ -128,7 +116,6 @@
       </button>
     </div>
   </div>
-</div>
 
 {#snippet icon(path: string)}
   <svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><path d={path} /></svg>
@@ -151,15 +138,10 @@
 {/snippet}
 
 <style>
-  .overview { padding: 0 var(--space-6) var(--space-3) 40px; margin-inline: 5px; box-shadow: inset 0 -0.5px var(--sep); }
-  .tabs, .tabs > *, .facts, .heads, .index, .expiry, .chip, .buttons, .consequence {
+  .facts, .heads, .index, .expiry, .chip, .buttons, .consequence {
     display: flex; align-items: center; gap: var(--space-2);
   }
-  .tabs { gap: 0; border-bottom: 1px solid var(--sep); flex-wrap: wrap; }
-  .tabs > * { padding-inline: var(--space-5); min-height: 32px; }
-  .tabs [aria-current] { box-shadow: inset 0 -2px var(--accent); font-weight: 600; }
-  .tabs button:hover, .point:hover { background: var(--row-hover); }
-  .tabs .series { margin-left: auto; padding-inline: var(--space-2); color: var(--accent-text); }
+  .point:hover { background: var(--row-hover); }
   .summary { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) 0 0 var(--space-5); overflow-wrap: anywhere; }
   h3 { margin: 0; font-size: var(--text-title); font-weight: 600; }
   .facts, .heads, .buttons { flex-wrap: wrap; }
@@ -186,7 +168,6 @@
   .buttons { margin-top: var(--space-1); }
   .primary { margin-left: auto; }
   @media (max-width: 900px) {
-    .overview { padding-inline: var(--space-2); }
-    .summary, .tabs > * { padding-inline: var(--space-2); }
+    .summary { padding-inline: var(--space-2); }
   }
 </style>
