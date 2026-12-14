@@ -193,3 +193,71 @@ test("leaving Deep Recovery stops only the scan started in that view", async (t)
   assert.equal(stops, 3);
   assert.equal(log.recovery, null);
 });
+
+test("layout retains anchor across day folds", async () => {
+  const view = await import("../src/lib/operationLogView.ts");
+  const rows = entries.map((entry, i) => ({
+    key: entry.id, entry, group: { key: i < 2 ? "today" : "yesterday", label: i < 2 ? "Today" : "Yesterday" },
+  }));
+  const first = view.operationLayout(rows, [], true, rows[0].key, 200);
+  // Two headers and two rows before the first entry of yesterday, plus open details.
+  const anchor = view.operationAnchor(first, 333);
+  assert.deepEqual(anchor, { key: sha + ":8", offset: 5 });
+  const folded = view.operationLayout(rows, ["today"], true, rows[0].key, 200);
+  assert.equal(view.anchorTop(folded, anchor), 69);
+  assert.equal(folded.height, 128);
+  const larger = view.operationLayout(rows, ["today"], false, null, 0);
+  assert.equal(view.anchorTop(larger, { key: sha + ":7", offset: 3 }), 111);
+  assert.equal(view.anchorTop(larger, { key: rows[0].key, offset: 3 }), 0);
+  assert.equal(view.anchorTop(larger, null), 0);
+  const dayAnchor = view.operationAnchor(first, 301);
+  const flat = view.operationLayout(rows.map(({ key, entry }) => ({ key, entry })), [], true, null, 0);
+  assert.equal(view.anchorTop(flat, dayAnchor), 69, "a hidden header falls back to the first step of that day");
+});
+
+test("virtual scrolling keeps only the open panel outside the visible range", async () => {
+  const view = await import("../src/lib/operationLogView.ts");
+  const rows = Array.from({ length: 10_000 }, (_, i) => ({ key: String(i), entry: i }));
+  const model = view.operationLayout(rows, [], true, "10", 510);
+  assert.equal(model.height, 320510);
+  const visible = view.visibleOperations(model, 320190, 320);
+  assert.equal(visible[0].key, "10");
+  assert.equal(visible.at(-1)?.key, "9999");
+  assert.ok(visible.length < 50);
+  assert.equal(view.visibleOperations(model, 510, 100).filter(row => row.key === "10").length, 1);
+});
+
+test("day headings cross local midnight and snapshot labels count complete days", async () => {
+  const view = await import("../src/lib/operationLogView.ts");
+  const now = new Date(2026, 11, 14, 0, 0).getTime() / 1000;
+  assert.equal(view.dayGroup(now, now).label, "Today, Dec 14, 2026");
+  assert.equal(view.dayGroup(now - 1, now).label, "Yesterday, Dec 13, 2026");
+  assert.equal(view.dayGroup(now - 86401, now).label, "Dec 12, 2026");
+  assert.equal(view.snapshotLabel(now + 3 * 86400 - 1, now), "2 days left");
+  assert.equal(view.snapshotLabel(now + 86400, now), "1 day left");
+  assert.equal(view.snapshotLabel(now + 86399, now), "<1 day left");
+  assert.equal(view.snapshotLabel(now, now), "Expired");
+});
+
+test("narrow width temporarily drops secondary columns and preserves the operation", async () => {
+  const view = await import("../src/lib/operationLogView.ts");
+  const columns = [
+    { key: "time", label: "Time", width: 80, priority: 2 },
+    { key: "operation", label: "Operation" },
+    { key: "branch", label: "Branch", width: 160, priority: 1 },
+  ];
+  assert.deepEqual(view.visibleColumns(columns, 320).map(c => c.key), ["time", "operation"]);
+  assert.deepEqual(view.visibleColumns(columns, 160).map(c => c.key), ["operation"]);
+  assert.deepEqual(view.visibleColumns(columns, 900), columns);
+});
+
+test("shorter Git expiry does not cancel the later Oxbow retention refresh", async () => {
+  const view = await import("../src/lib/operationLogView.ts");
+  const time = new Date(2026, 11, 1, 12).getTime() / 1000;
+  const entry = { time, expires: time + 86400 };
+  const last = time + 7 * 86400;
+  assert.equal(view.nextOperationUpdate([entry], 7, entry.expires).refresh, entry.expires + 1);
+  assert.equal(view.nextOperationUpdate([entry], 7, entry.expires + 1).refresh, last + 1);
+  assert.deepEqual(view.nextOperationUpdate([entry], 7, last), { next: last + 1, refresh: last + 1 });
+  assert.equal(view.nextOperationUpdate([entry], 7, last + 1).refresh, Infinity, "do not re-read stale rows in a loop");
+});

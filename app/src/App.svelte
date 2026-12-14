@@ -2858,7 +2858,7 @@
         {/key}
       {:else if view === "oplog"}
         {#key repo.path}
-          <OperationLogScreen {version} repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep} />
+          <OperationLogScreen {version} {colorOf} settingsIcon={SETTINGS_ICON} repo={repo.name} run={(request) => void run(request)} onShow={showMove} onBranch={branchAtMove} onRestore={recoverStash} onCompare={compareStep} onSeries={seriesOfStep} />
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}

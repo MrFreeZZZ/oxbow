@@ -1228,11 +1228,15 @@ export const SCENARIOS = [
         window.addEventListener("error", failed);
         window.addEventListener("unhandledrejection", failed);
         try {
-          (await page.until(() => page.all('section[aria-label="Operation Log"] button.compare')[index], "Compare")).click();
+          const steps = () => page.all('[role="list"][aria-label="Operations"] button[aria-label^="Details for "]');
+          const step = await page.until(() => steps()[index], "recorded operation");
+          if (step.ariaExpanded !== "true") step.click();
+          const side = index ? "after" : "before";
+          (await page.until(() => document.querySelector(`section[aria-label="Operation Log"] button[aria-label^="Compare ${side} "]`), "Compare")).click();
           await page.act(label, answer);
           await page.until(() => !page.button("Close the comparison"), "Compare to close");
           page.all('nav[aria-label="Sidebar"] .item', "Operation Log")[0].click();
-          await page.until(() => page.all('section[aria-label="Operation Log"] .row.top .title', answer).length, answer + " recorded");
+          await page.until(() => steps()[0]?.ariaLabel.startsWith("Details for " + answer), answer + " recorded");
           await page.paint();
           if (errors.length) throw new Error(errors.join("\n"));
         } finally {

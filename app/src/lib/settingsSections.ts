@@ -10,7 +10,7 @@ import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, notificationPreviewText, t
 import { activeCodeThemeSetting, effectiveCodeTheme, prefs, selectCodeTheme, stepCodeTheme } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
 import { model, prefRow } from "./settingsModel.svelte";
-import { REPOSITORY_TAB_TAGS_GROUP } from "./settingsNavigation";
+import { REPOSITORY_TAB_TAGS_GROUP, UNDO_HISTORY_GROUP } from "./settingsNavigation";
 import { opts, type Group, type Option, type Section } from "./settingsRows";
 import { codeThemeEntries, compareThemeNames } from "./themes";
 import { tips, TIP_COUNT } from "./tips.svelte";
@@ -143,6 +143,7 @@ export const confirmationGroup = (): Group => ({
 
 export const recoveryGroups = (): Group[] => [
   {
+    id: UNDO_HISTORY_GROUP,
     title: "Undo history",
     rows: [
       prefRow("oxbow.undo.keepDays", "Keep undo history for", "seg", {
