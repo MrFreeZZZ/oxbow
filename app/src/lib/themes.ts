@@ -20,25 +20,15 @@ export interface Palette {
   com: string;
   add: string;
   del: string;
-  /** Diff colors of their own, used as they are instead of tints of `add` and `del`. */
-  diff?: DiffColors;
-}
-
-/** Changed lines and words, line numbers, the empty side of Side by Side, and the hidden
- *  lines bar. */
-export interface DiffColors {
-  addLine: string;
-  addWord: string;
-  delLine: string;
-  delWord: string;
-  ln: string;
-  filler: string;
-  hunk: string;
 }
 
 export type Look = "light" | "dark";
 
-export type DiffLayers = Partial<Pick<DiffColors, "addLine" | "delLine" | "addWord" | "delWord">> & {
+export type DiffLayers = {
+  addLine?: string;
+  delLine?: string;
+  addWord?: string;
+  delWord?: string;
   lineNumber?: string;
   foreground?: string;
 };
@@ -68,21 +58,10 @@ const p = (bg: string, fg: string, kw: string, str: string, type: string, fn: st
 // By default kw, str, type, fn, num and com read the last foreground for the exact upstream
 // scopes keyword, string, entity.name.type, entity.name.function, constant.numeric and comment.
 // Take add/del as a pair from gitDecoration added/deleted foregrounds, editorGutter added/deleted
-// backgrounds or markup.inserted/deleted foregrounds, in that order. Oxbow tints their RGB here.
+// backgrounds or markup.inserted/deleted foregrounds, preferring the .diff scopes to generic markup.
 export const CODE_THEMES: readonly CodeTheme[] = /* @__PURE__ */ (() => [
-  codeTheme(defaultCodeThemeId, "light", "Light 2026", p("#FFFFFF", "#202020", "#0550AE", "#0A3069", "#267F99", "#8250DF", "#098658", "#6E7781", "#587C0C", "#AD0707")),
-  codeTheme(defaultCodeThemeId, "dark", "Dark 2026", p("#121314", "#BBBEBF", "#569CD6", "#A5D6FF", "#4EC9B0", "#D2A8FF", "#B5CEA8", "#8B949E", "#72C892", "#F28772")),
-  // Estuary: Light was picked by eye from screenshots of a diff tool we like; Dark is the
-  // Oceanic Next palette by Dmitri Voronianski (MIT, credited in THIRD-PARTY-NOTICES.txt).
-  // One color for functions, called or declared.
-  codeTheme("estuary", "light", "Estuary Light", {
-    ...p("#FCFDFD", "#3A3A3A", "#894D89", "#579150", "#2B577E", "#2C5E5E", "#BB6D02", "#717171", "#4E9F45", "#C25450"),
-    diff: { addLine: "#CDF2C9", addWord: "#A8E2A1", delLine: "#F2C9C9", delWord: "#E6A6A6", ln: "#A2A2A2", filler: "#F3F5F5", hunk: "#E7EFF7" },
-  }),
-  codeTheme("estuary", "dark", "Estuary Dark", {
-    ...p("#343D46", "#D8DEE9", "#C594C5", "#99C794", "#EC5F67", "#6699CC", "#F99157", "#A7ADBA", "#5FB3B3", "#EC5F67"),
-    diff: { addLine: "#406B71", addWord: "#4F777C", delLine: "#65464E", delWord: "#866E74", ln: "#868E98", filler: "#3B454F", hunk: "#4C5966" },
-  }),
+  codeTheme(defaultCodeThemeId, "light", "Light 2026", p("#FFFFFF", "#202020", "#CF222E", "#0A3069", "#267F99", "#8250DF", "#098658", "#6E7781", "#587C0C", "#AD0707")),
+  codeTheme(defaultCodeThemeId, "dark", "Dark 2026", p("#121314", "#BBBEBF", "#FF7B72", "#A5D6FF", "#4EC9B0", "#D2A8FF", "#B5CEA8", "#8B949E", "#73C991", "#F48771")),
   codeTheme("github", "light", "GitHub Light Default", p("#FFFFFF", "#1F2328", "#CF222E", "#0A3069", "#953800", "#6639BA", "#0550AE", "#59636E", "#1A7F37", "#D1242F")),
   codeTheme("github", "dark", "GitHub Dark Default", p("#0D1117", "#F0F6FC", "#FF7B72", "#A5D6FF", "#FFA657", "#D2A8FF", "#79C0FF", "#9198A1", "#3FB950", "#F85149")),
   // Material Theme 34.4.0 colors adapted for Oxbow (Apache-2.0, see THIRD-PARTY-NOTICES.txt).
@@ -326,13 +305,11 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
   const dark = look === "dark";
   const packed = workbenchById[theme.id];
   const ui = !theme.workbench && Array.isArray(packed) ? unpackWorkbench(packed) : resolveWorkbench(theme);
-  const diff = palette.diff;
   const lineAlpha = dark ? 0.17 : 0.13;
   const wordAlpha = dark ? 0.38 : 0.30;
-  const addLine = diff?.addLine ?? blendHex(palette.bg, palette.add, lineAlpha);
-  const delLine = diff?.delLine ?? blendHex(palette.bg, palette.del, lineAlpha);
+  const addLine = blendHex(palette.bg, palette.add, lineAlpha);
+  const delLine = blendHex(palette.bg, palette.del, lineAlpha);
   const layers = theme.diffLayers ?? diffSources[theme.id];
-  const baseLayers = theme.diffLayers && diffSources[defaultCodeTheme(look)];
   const vars = {
     ...ui,
     "--theme-fg": layers?.foreground ?? palette.fg,
@@ -344,18 +321,17 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
     "--palette-com": palette.com,
     "--code-bg": palette.bg,
     "--palette-dim": palette.com,
-    ...(diff ? { "--code-filler": diff.filler } : {}),
     "--add": addLine,
     "--del": delLine,
-    "--add-word": diff?.addWord ?? blendHex(addLine, palette.add, wordAlpha),
-    "--del-word": diff?.delWord ?? blendHex(delLine, palette.del, wordAlpha),
+    "--add-word": blendHex(addLine, palette.add, wordAlpha),
+    "--del-word": blendHex(delLine, palette.del, wordAlpha),
     // VS Code draws the word layer over the line layer. Keep each alpha until rendering.
-    "--diff-add": vscodeDiffLayer(layers?.addLine ?? baseLayers?.addLine ?? "#9BB95533"),
-    "--diff-del": vscodeDiffLayer(layers?.delLine ?? baseLayers?.delLine ?? "#FF000033"),
-    "--diff-add-word": vscodeDiffLayer(layers?.addWord ?? baseLayers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40")),
-    "--diff-del-word": vscodeDiffLayer(layers?.delWord ?? baseLayers?.delWord ?? "#FF000033"),
-    "--diff-number": layers?.lineNumber ?? baseLayers?.lineNumber ?? diff?.ln ?? palette.com,
-    "--fold-bg": diff?.hunk ?? blendHex(palette.bg, palette.fg, 0.08),
+    "--diff-add": vscodeDiffLayer(layers?.addLine ?? "#9BB95533"),
+    "--diff-del": vscodeDiffLayer(layers?.delLine ?? "#FF000033"),
+    "--diff-add-word": vscodeDiffLayer(layers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40")),
+    "--diff-del-word": vscodeDiffLayer(layers?.delWord ?? "#FF000033"),
+    "--diff-number": layers?.lineNumber ?? diffSources[defaultCodeTheme(look)]?.lineNumber ?? palette.com,
+    "--fold-bg": blendHex(palette.bg, palette.fg, 0.08),
   };
   paletteVariables.set(theme, vars);
   return vars;

@@ -66,8 +66,6 @@ fn generate_code_theme_ids() {
             "missing default code theme {default_id}/{look}"
         );
     }
-    // Estuary Light is local and has no upstream source record.
-    variants.insert(("estuary", "light"));
     let mut ids = variants
         .into_iter()
         .map(|(id, look)| format!("{id}/{look}"))

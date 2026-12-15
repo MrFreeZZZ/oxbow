@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createThemeCatalog, newPackageId, renderKey, themeId, variantKey, type ThemeEntry, type ThemePayload } from "../src/lib/themeCatalog.ts";
 import { sameSyntaxLook, syntaxThemeKey } from "../src/lib/diffSyntaxThemes.ts";
 import { CODE_THEMES, defaultCodeTheme, resolveCodeTheme, sortedCodeThemes, themeVariables } from "../src/lib/themes.ts";
+import quietSyntax from "../src/lib/diffSyntaxThemes/quiet-light-light.json" with { type: "json" };
 import ink from "../src/lib/diffSyntaxColors.json" with { type: "json" };
 
 function dark(variantId: string, packageId = "p1"): ThemeEntry {
@@ -41,17 +42,17 @@ test("distinctDarkVariants", async () => {
   let reads = 0;
   const catalog = createThemeCatalog(async () => { reads++; return sample; });
   const initial = catalog.entries();
-  assert.equal(initial.length, 22);
+  assert.equal(initial.length, 20);
   catalog.update({ generation: 1, installed: [first, second] });
   const list = catalog.entries();
   assert.equal(list, catalog.entries());
-  assert.equal(list.length, 24);
+  assert.equal(list.length, 22);
   for (const look of ["light", "dark"] as const) {
     assert.equal(list.find(entry => entry.look === look)?.id, defaultCodeTheme(look));
   }
   assert.equal(list.filter(entry => entry.name === "Midnight").length, 2);
   assert.ok(list.every(entry => !("palette" in entry) && !("syntax" in entry)));
-  assert.equal(CODE_THEMES.length, 22);
+  assert.equal(CODE_THEMES.length, 20);
   assert.equal(reads, 0);
   assert.throws(() => catalog.update({ generation: 2, installed: [first, { ...first, name: "Other" }] }));
   const light = { ...first, look: "light" as const, id: themeId(first.packageId, first.variantId, "light") };
@@ -107,14 +108,32 @@ test("replaceRevisionKeepsId", async () => {
   const updated = themeVariables(after.theme);
   assert.equal(updated["--code-bg"], "#223344");
   const fallback = themeVariables(resolveCodeTheme(defaultCodeTheme("dark"), "dark"));
-  for (const role of ["--diff-add", "--diff-del", "--diff-add-word", "--diff-del-word", "--diff-number"]) {
-    assert.equal(updated[role], fallback[role], role);
-  }
+  assert.equal(updated["--diff-number"], fallback["--diff-number"]);
+  assert.equal(updated["--diff-add"], "rgba(155, 185, 85, 0.2)");
+  assert.equal(updated["--diff-del"], "rgba(255, 0, 0, 0.2)");
+  assert.equal(updated["--diff-add-word"], "rgba(156, 204, 44, 0.2)");
+  assert.equal(updated["--diff-del-word"], "rgba(255, 0, 0, 0.2)");
   assert.equal(after.key, renderKey(next));
   assert.equal(after.key, "user/p1/soft/r2/dark");
   assert.notEqual(syntaxThemeKey(before.key), syntaxThemeKey(after.key));
   assert.ok(sameSyntaxLook(before.key, after.key));
   await assert.rejects(catalog.loadTheme(original.id, original.revision));
+});
+
+test("Quiet Light uses its Diff markup colors and standard light overlays on import", async () => {
+  const entry = { ...dark("quiet"), id: themeId("p1", "quiet", "light"), look: "light" as const };
+  const catalog = createThemeCatalog(async () => ({ colors: { "editorLineNumber.foreground": "#6D705B" }, syntax: quietSyntax }));
+  catalog.update({ generation: 1, installed: [entry] });
+  const { theme } = await catalog.loadTheme(entry.id, entry.revision);
+  const builtin = resolveCodeTheme("quiet-light/light", "light");
+  assert.deepEqual(theme.palette, builtin.palette);
+  assert.equal(theme.palette.add, "#448C27");
+  assert.equal(theme.palette.del, "#C73D20");
+  const actual = themeVariables(theme);
+  for (const role of ["--diff-add", "--diff-del", "--diff-add-word", "--diff-del-word", "--diff-number"]) {
+    assert.equal(actual[role], themeVariables(builtin)[role], role);
+  }
+  assert.equal(actual["--diff-add-word"], "rgba(156, 204, 44, 0.25)");
 });
 
 test("removeFallsBack", async () => {

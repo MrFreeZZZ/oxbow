@@ -98,12 +98,39 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   try {
     await import("../src/lib/browseCode.worker.ts");
     worker.onmessage({ data: { ink: diffSyntaxColors } });
+    // TextMate checks Date.now() before each scan. Expire the first budget after "export".
+    let reads = 0;
+    const coldClock = t.mock.method(Date, "now", () => ++reads <= 2 ? 0 : 201);
+    const profile = "export const profile = {\n timeout:30\n};";
+    const cold = start(73, "client.ts", profile, undefined, undefined, undefined, undefined, "vscode-2026/dark");
+    await cold.complete;
+    coldClock.mock.restore();
+    const spans = syntaxRanges(cold.received[0].ranges, 0, profile.length);
+    for (const [token, ink] of [["export", "#C586C0"], ["const", "#FF7B72"], ["{", "#FFD700"], ["}", "#FFD700"]]) {
+      const span = spans.find(({ from, to }) => profile.slice(from, to) === token);
+      assert.equal(span && themeInk(span.style!), ink, token);
+    }
+    assert.equal(turns, 1, "the cold retry yields to newer requests");
+
+    let elapsed = 0;
+    const slowClock = t.mock.method(Date, "now", () => elapsed += 201);
+    await start(74, "slow.js", profile).complete;
+    await start(75, "slow.js", profile).complete;
+    assert.equal(turns, 2, "a slow grammar gets only one retry across lines and requests");
+    const cancelRetry = new Promise<void>((resolve) => done.set(77, resolve));
+    onYield = () => worker.onmessage({ data: { id: 77, cancel: true } });
+    const interruptedRetry = start(76, "slow.json", "{}");
+    await cancelRetry;
+    onYield = undefined;
+    slowClock.mock.restore();
+
     const first = ["/*", ...Array<string>(SYNTAX_BLOCK_LINES - 1).fill("a comment")].join("\n");
     const lastLine = "\tstill a comment 😀";
     const code = 'export const greeting = "after 🐱";';
     const document = browseText(`${first}\r\n${lastLine}\r\n*/\r\n${code}\r\n`);
     const browse = start(1, "example.ts", document);
     await browse.complete;
+    assert.deepEqual(interruptedRetry.received, [], "a cancelled retry emits no tokens");
     const run = codeRun({ start: 1, text: document })!;
     for (const { block, ranges } of browse.received) run.blocks[block].value = packDiffRanges(ranges);
     const comment = syntaxRoles.indexOf("com");
@@ -155,6 +182,18 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
       assert.equal(themeInk(range!.style!), commentColor);
     }
 
+    for (const [id, look, control, storage] of [
+      [70, "light", "#AF00DB", "#CF222E"], [71, "dark", "#C586C0", "#FF7B72"],
+    ] as const) {
+      const request = start(id, "example.ts", code, undefined, undefined, undefined, undefined, `vscode-2026/${look}`);
+      await request.complete;
+      const spans = syntaxRanges(request.received[0].ranges, 0, code.length);
+      for (const [word, color] of [["export", control], ["const", storage]]) {
+        const span = spans.find(({ from, to }) => code.slice(from, to) === word);
+        assert.equal(themeInk(span!.style!), color, `${look} ${word}`);
+      }
+    }
+
     const plainTheme = registerHooks({
       load(url, context, next) {
         if (!url.endsWith("/noctis-light.json")) return next(url, context);
@@ -191,7 +230,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     const closing = bracketTail.received[0].ranges;
     assert.deepEqual([...closing.slice(0, 2)], [boundary.length - 1, boundary.length], "delta offsets stay absolute after UTF-16 text");
     assert.equal(themeInk(closing[2]), "#FFD700", "the checkpoint brackets are still balanced across the delta");
-    const newTheme = start(46, "example.rs", boundary, undefined, 1, 104, undefined, "oxbow/light");
+    const newTheme = start(46, "example.rs", boundary, undefined, 1, 104, undefined, "vscode-2026/light");
     await newTheme.complete;
     const nextBlock = newTheme.received.find(({ block }) => block === 1)!;
     assert.equal(themeInk(nextBlock.ranges[2]), "#0431FA", "theme switch replays bracket context with the new palette");
@@ -629,7 +668,7 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
 
   const themedRead = (theme: string) => syntax.read("example.ts", "value", () => {}, { signal: noSignal, theme });
   const firstThemeWorker = workers.at(-1)!;
-  for (const theme of ["github/light", "github/dark", "atom-one/light", "atom-one/dark", "estuary/light"]) {
+  for (const theme of ["github/light", "github/dark", "atom-one/light", "atom-one/dark", "vscode-2026/light"]) {
     const request = themedRead(theme);
     const current = workers.at(-1)!;
     current.onmessage!({ data: { id: current.sent.at(-1)!.id, done: true } });

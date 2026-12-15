@@ -52,7 +52,33 @@ pub(crate) fn initialize_look(session: &Session, settings: &settings::Settings) 
     live.appearance = appearance(settings);
 }
 
-fn migrate_theme_settings(mut values: settings::Settings) -> settings::Settings {
+fn migrate_theme_settings(values: settings::Settings) -> settings::Settings {
+    // Fill missing slots first. An explicit choice still takes precedence over a stale pair.
+    let mut values = migrate_theme_pair(values);
+    for key in [LIGHT_THEME, DARK_THEME, MANUAL_THEME] {
+        let replacement = match values.get(key).and_then(Value::as_str) {
+            Some("estuary/light") => DEFAULT_LIGHT_THEME,
+            Some("estuary/dark") => DEFAULT_DARK_THEME,
+            _ => continue,
+        };
+        if replacement == theme_default(key) {
+            values.remove(key);
+        } else {
+            values.insert(key.into(), Value::String(replacement.into()));
+        }
+    }
+    values
+}
+
+fn theme_default(key: &str) -> &'static str {
+    if key == LIGHT_THEME {
+        DEFAULT_LIGHT_THEME
+    } else {
+        DEFAULT_DARK_THEME
+    }
+}
+
+fn migrate_theme_pair(mut values: settings::Settings) -> settings::Settings {
     let old_pair = values.remove("oxbow.theme");
     let old_mode = values.remove("oxbow.appearance");
     if old_pair.is_none() && old_mode.is_none() {
@@ -274,11 +300,7 @@ fn validate_setting(catalog: &themes::ThemeCatalog, key: &str, value: Value) -> 
             (value.is_boolean(), value.as_bool() == Some(true))
         } else {
             let id = value.as_str();
-            let default = if key == LIGHT_THEME {
-                DEFAULT_LIGHT_THEME
-            } else {
-                DEFAULT_DARK_THEME
-            };
+            let default = theme_default(key);
             (id.is_some_and(|id| known_theme(catalog, id)), id == Some(default))
         };
         if !valid {
@@ -1310,6 +1332,49 @@ fn removed_legacy_variant_falls_back_to_light_and_keeps_the_other_slot() {
 
 #[cfg(test)]
 #[test]
+fn retired_themes_migrate_by_variant_without_rewriting_settings() {
+    use serde_json::json;
+
+    let dir = oxbow_core::cli::private_temp_folder("oxbow-retired-theme-").unwrap();
+    let file = dir.path().join("settings.json");
+    for (mode, expected) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+        let original = json!({"oxbow.theme":"estuary", "oxbow.appearance":mode}).to_string();
+        std::fs::write(&file, &original).unwrap();
+        let (snapshot, _, _) = settings_snapshot(&Session::default(), settings::read(&file));
+        let values = snapshot.values;
+        assert_eq!(appearance(&values), Some(expected));
+        assert_eq!(
+            values.get(MANUAL_THEME),
+            (mode == "light").then_some(&json!(DEFAULT_LIGHT_THEME))
+        );
+        assert!(!values.contains_key(LIGHT_THEME) && !values.contains_key(DARK_THEME));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    let original = r#"{"oxbow.theme.detectSystem":false,"oxbow.theme.manual":"estuary/light",
+        "oxbow.theme.light":"estuary/dark","oxbow.theme.dark":"estuary/light"}"#;
+    std::fs::write(&file, original).unwrap();
+    let (snapshot, _, _) = settings_snapshot(&Session::default(), settings::read(&file));
+    assert_eq!(snapshot.values[MANUAL_THEME], DEFAULT_LIGHT_THEME);
+    assert_eq!(snapshot.values[LIGHT_THEME], DEFAULT_DARK_THEME);
+    assert_eq!(snapshot.values[DARK_THEME], DEFAULT_LIGHT_THEME);
+    assert_eq!(appearance(&snapshot.values), Some(Theme::Light));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+    let mixed = json!({
+        "oxbow.theme": "ayu", "oxbow.appearance": "light",
+        "oxbow.theme.manual": "estuary/dark", "oxbow.theme.light": "estuary/light",
+        "oxbow.theme.dark": "user/missing/estuary/light", "other": "estuary/dark"
+    });
+    let values = migrate_theme_settings(mixed.as_object().unwrap().clone());
+    assert_eq!(appearance(&values), Some(Theme::Dark));
+    assert!(!values.contains_key(MANUAL_THEME) && !values.contains_key(LIGHT_THEME));
+    assert_eq!(values[DARK_THEME], mixed[DARK_THEME]);
+    assert_eq!(values["other"], mixed["other"]);
+}
+
+#[cfg(test)]
+#[test]
 fn theme_settings_accept_null_and_omit_their_own_default_ids() {
     use serde_json::json;
 
@@ -1324,13 +1389,16 @@ fn theme_settings_accept_null_and_omit_their_own_default_ids() {
         validate_setting(&catalog, DETECT_SYSTEM, json!(true)).unwrap(),
         Value::Null
     );
-    assert_eq!(CODE_THEME_IDS.len(), 22);
-    assert!(CODE_THEME_IDS.contains(&"estuary/light"));
+    assert_eq!(CODE_THEME_IDS.len(), 20);
+    assert!(CODE_THEME_IDS.windows(2).all(|pair| pair[0] < pair[1]));
     for (key, default) in [
         (MANUAL_THEME, DEFAULT_DARK_THEME),
         (LIGHT_THEME, DEFAULT_LIGHT_THEME),
         (DARK_THEME, DEFAULT_DARK_THEME),
     ] {
+        for removed in ["estuary/light", "estuary/dark"] {
+            assert!(validate_setting(&catalog, key, json!(removed)).is_err());
+        }
         for &id in CODE_THEME_IDS {
             let expected = if id == default { Value::Null } else { json!(id) };
             assert_eq!(

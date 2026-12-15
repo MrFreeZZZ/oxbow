@@ -2034,7 +2034,7 @@
   }
   /* No line on this side: soft hatching, as VS Code marks it, so the eye keeps the rows level. */
   .half.empty {
-    background: repeating-linear-gradient(-45deg, transparent 0 6px, var(--empty-side) 6px 7px) var(--code-filler, transparent);
+    background: repeating-linear-gradient(-45deg, transparent 0 6px, var(--empty-side) 6px 7px);
   }
   /* Comments: a + on the line under the pointer, the lines one is written on lit in Steel. */
   .line[data-line],

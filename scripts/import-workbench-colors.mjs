@@ -9,7 +9,7 @@ import { packWorkbench, pickWorkbenchColors } from "../app/src/lib/workbenchThem
 const output = new URL("../app/src/lib/workbenchColors.json", import.meta.url);
 let ts;
 
-function inheritedColors(file, active = new Set()) {
+export function readWorkbenchSource(file, active = new Set()) {
   const path = realpathSync(file);
   if (active.has(path)) throw new Error(`Circular theme include: ${file}`);
   active.add(path);
@@ -17,12 +17,15 @@ function inheritedColors(file, active = new Set()) {
   const { config, error } = ts.parseConfigFileTextToJson(path, readFileSync(path, "utf8"));
   if (error) throw new Error(`${file}: ${ts.flattenDiagnosticMessageText(error.messageText, "\n")}`);
   if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Expected a theme object in ${file}`);
-  const parent = typeof config.include === "string" ? inheritedColors(resolve(dirname(path), config.include), active) : {};
-  return { ...parent, ...config.colors };
+  const parent = typeof config.include === "string" ? readWorkbenchSource(resolve(dirname(path), config.include), active) : null;
+  return {
+    colors: { ...parent?.colors, ...config.colors },
+    rules: (parent?.rules ?? []).concat(config.tokenColors ?? []),
+  };
 }
 
 export function readWorkbenchColors(file) {
-  return pickWorkbenchColors(inheritedColors(file));
+  return pickWorkbenchColors(readWorkbenchSource(file).colors);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

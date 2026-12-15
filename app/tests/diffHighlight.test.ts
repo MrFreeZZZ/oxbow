@@ -40,7 +40,7 @@ test("a full tab cache stops rereading visible sides and resumes when some leave
     diff: diffOf(blob(`old-${i}`), blob(`new-${i}`), `file-${i}.ts`),
     split: true, near: true,
   }));
-  syntax.theme("oxbow/light");
+  syntax.theme("vscode-2026/light");
   syntax.active(true);
   try {
     for (const [index, shown] of views.entries()) {
@@ -100,7 +100,7 @@ test("byte-blocked highlighting retries when retained source text expires", asyn
   const syntax = createDiffHighlight(async () => encode("let"), { cacheBytes: 748, retainedInputIdleMs: 50, readSyntax: readTokens });
   const diffs = Array.from({ length: 5 }, (_, i) => diffOf(null, blob(`source-${i}`)));
   const ranges = diffs.map((diff) => syntax.rangesFor(diff));
-  syntax.theme("oxbow/light");
+  syntax.theme("vscode-2026/light");
   syntax.active(true);
   try {
     for (const diff of diffs) {
@@ -127,7 +127,7 @@ test("theme switches reuse immutable inputs, ignore obsolete blocks and skip an 
   });
   const diff = diffOf(null, blob("same-source"));
   const ranges = syntax.rangesFor(diff);
-  syntax.theme("oxbow/light");
+  syntax.theme("vscode-2026/light");
   syntax.active(true);
   try {
     syntax.attach({}, { diff, split: false, near: true });
@@ -135,7 +135,7 @@ test("theme switches reuse immutable inputs, ignore obsolete blocks and skip an 
     await until(() => jobs.length === 1);
     jobs[0].finish();
     assert.equal(ranges(line, "right", "let")[0]?.role, "kw");
-    syntax.theme("estuary/light");
+    syntax.theme("vscode-2026/light");
     assert.equal(ranges(line, "right", "let")[0]?.role, "kw");
     await new Promise(resolve => setTimeout(resolve, 190));
     assert.equal(jobs.length, 1);
@@ -195,7 +195,7 @@ test("the current theme colors a shared source read that outlives the input cach
 test("the render only drops old ranges when the requested theme changes polarity", async () => {
   const syntax = createDiffHighlight(async () => encode("let"), { delayMs: 0, readSyntax: readTokens });
   const diff = diffOf(null, blob("same-source"));
-  let selected = "oxbow/light";
+  let selected = "vscode-2026/light";
   const ranges = syntax.rangesFor(diff, () => selected);
   syntax.theme(selected);
   syntax.active(true);
@@ -203,7 +203,7 @@ test("the render only drops old ranges when the requested theme changes polarity
     syntax.attach({}, { diff, split: false, near: true });
     syntax.need(diff, false, { right: [1, 1] });
     await until(() => ranges(line, "right", "let").length === 1);
-    selected = "estuary/light";
+    selected = "ayu/light";
     assert.equal(ranges(line, "right", "let").length, 1);
     selected = "github/light";
     assert.equal(ranges(line, "right", "let").length, 1);
@@ -224,7 +224,7 @@ test("retained text expires while colored blocks stay cached, and large inputs e
     const syntax = createDiffHighlight(async () => { reads++; return encode(text); }, { retainedInputIdleMs: 25, readSyntax: readTokens });
     const diff = diffOf(null, blob("same-source"));
     const ranges = syntax.rangesFor(diff);
-    syntax.theme("oxbow/light");
+    syntax.theme("vscode-2026/light");
     syntax.active(true);
     try {
       syntax.attach({}, { diff, split: false, near: true });

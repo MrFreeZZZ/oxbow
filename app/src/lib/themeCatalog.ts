@@ -71,6 +71,7 @@ export function prepareTheme(entry: ThemeEntry, { colors, syntax }: ThemePayload
   const [add, del] = [
     [workbench["gitDecoration.addedResourceForeground"], workbench["gitDecoration.deletedResourceForeground"]],
     [themeHex(colors["editorGutter.addedBackground"]), themeHex(colors["editorGutter.deletedBackground"])],
+    [scopes.get("markup.inserted.diff"), scopes.get("markup.deleted.diff")],
     [scopes.get("markup.inserted"), scopes.get("markup.deleted")],
   ].find((pair): pair is [string, string] => !!pair[0] && !!pair[1]) ?? [base.add, base.del];
 

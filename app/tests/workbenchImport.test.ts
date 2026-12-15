@@ -6,7 +6,7 @@ import path from "node:path";
 import { prepareTheme } from "../src/lib/themeCatalog.ts";
 import { themeVariables } from "../src/lib/themes.ts";
 import { packWorkbench } from "../src/lib/workbenchTheme.ts";
-import { readWorkbenchColors } from "../../scripts/import-workbench-colors.mjs";
+import { readWorkbenchColors, readWorkbenchSource } from "../../scripts/import-workbench-colors.mjs";
 
 test("the theme importer reads JSONC, resolves includes and honors local overrides", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxbow-theme-"));
@@ -17,12 +17,16 @@ test("the theme importer reads JSONC, resolves includes and honors local overrid
     "textLink.foreground": "#0055aa", "unknown": "#fff", "focusBorder": "url(untrusted)",
   };
   const overrides = { "tab.activeBorderTop": "#369f", "sideBar.background": null, "button.background": "#8fba" };
-  fs.writeFileSync(path.join(dir, "base.json"), JSON.stringify({ colors: base }));
+  const inherited = { scope: "keyword.control", settings: { foreground: "#AF00DB" } };
+  const local = { scope: "keyword", settings: { foreground: "#CF222E" } };
+  fs.writeFileSync(path.join(dir, "base.json"), JSON.stringify({ colors: base, tokenColors: [inherited] }));
   fs.writeFileSync(child, `{
     "include": "./base.json",
     // Override the border without having to duplicate the inherited background.
     "colors": ${JSON.stringify(overrides)},
+    "tokenColors": [${JSON.stringify(local)}],
   }`);
+  assert.deepEqual(readWorkbenchSource(child).rules, [inherited, local]);
   const imported = readWorkbenchColors(child);
   assert.deepEqual(imported, {
     "editor.background": "#EEFFEE", "tab.activeBorderTop": "#336699", "button.background": "#88FFBBAA",

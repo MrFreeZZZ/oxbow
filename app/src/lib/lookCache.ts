@@ -1,7 +1,7 @@
 // Startup cache of the look-only settings (theme, appearance, branch palette, toast style, code fonts)
 // so frame 0 renders with the user's saved choices while settings.json loads asynchronously.
 
-import type { CodeTheme } from "./themes.ts";
+import { defaultCodeTheme, type CodeTheme } from "./themes.ts";
 import { pickWorkbenchColors, themeHex } from "./workbenchTheme.ts";
 
 export type CachedTheme = { revision: string; theme: CodeTheme };
@@ -69,6 +69,10 @@ export function readLookCache(
     if (mode === "light" || mode === "dark") {
       record["oxbow.theme.detectSystem"] ??= false;
       record["oxbow.theme.manual"] ??= `${typeof pair === "string" ? pair : ""}/${mode}`;
+    }
+    for (const key of THEME_SLOTS) {
+      if (record[key] === "estuary/light") record[key] = defaultCodeTheme("light");
+      else if (record[key] === "estuary/dark") record[key] = defaultCodeTheme("dark");
     }
     const out: Partial<Record<LookKey, unknown>> = {};
     for (const key of LOOK_KEYS) {

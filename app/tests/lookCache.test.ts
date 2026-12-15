@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { prepareTheme } from "../src/lib/themeCatalog.ts";
-import { themeVariables } from "../src/lib/themes.ts";
+import { defaultCodeTheme, themeVariables } from "../src/lib/themes.ts";
 import type { CachedTheme } from "../src/lib/lookCache.ts";
 import { LOOK_CACHE_KEY, readLookCache, writeLookCache, type LookKey } from "../src/lib/lookCache.ts";
 
@@ -51,7 +51,7 @@ const filtered = readLookCache(
   (key, value) => key === "oxbow.text.fontSize" ? typeof value === "number" : typeof value === "string",
   storage,
 );
-assert.deepEqual(filtered, { "oxbow.theme.light": "estuary/light" });
+assert.deepEqual(filtered, { "oxbow.theme.light": defaultCodeTheme("light") });
 assert.equal(Object.hasOwn(filtered, "__proto__"), false);
 
 storage.setItem(LOOK_CACHE_KEY, JSON.stringify({ "oxbow.appearance": "light", "oxbow.theme": "dracula", "oxbow.theme.variant": "dark", "oxbow.theme.textContrast": 200 }));
@@ -75,10 +75,34 @@ storage.setItem(LOOK_CACHE_KEY, JSON.stringify({
 }));
 assert.deepEqual(readLookCache(acceptAll, storage), {
   "oxbow.theme.detectSystem": true,
-  "oxbow.theme.manual": "estuary/light",
+  "oxbow.theme.manual": defaultCodeTheme("light"),
   "oxbow.theme.light": "nightowl/dark",
   "oxbow.theme.dark": "ayu/dark",
 });
+
+for (const mode of ["light", "dark"] as const) {
+  storage.setItem(LOOK_CACHE_KEY, JSON.stringify({ "oxbow.theme": "estuary", "oxbow.appearance": mode }));
+  assert.deepEqual(readLookCache(acceptAll, storage), {
+    "oxbow.theme.detectSystem": false,
+    "oxbow.theme.manual": defaultCodeTheme(mode),
+    "oxbow.theme.light": defaultCodeTheme("light"),
+    "oxbow.theme.dark": defaultCodeTheme("dark"),
+  });
+}
+storage.setItem(LOOK_CACHE_KEY, JSON.stringify({
+  "oxbow.theme.manual": "user/missing/estuary/dark",
+  "oxbow.theme.light": "estuary/dark",
+  "oxbow.theme.dark": "estuary/light",
+  "oxbow.text.font": "estuary/light",
+}));
+const beforeRead = storage.writes;
+assert.deepEqual(readLookCache(acceptAll, storage), {
+  "oxbow.theme.manual": "user/missing/estuary/dark",
+  "oxbow.theme.light": defaultCodeTheme("dark"),
+  "oxbow.theme.dark": defaultCodeTheme("light"),
+  "oxbow.text.font": "estuary/light",
+});
+assert.equal(storage.writes, beforeRead);
 
 // Malformed and non-object payloads fail safely to {}.
 for (const bad of ["not-json", "[]", '"str"', "null", "42"]) {

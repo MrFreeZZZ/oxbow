@@ -269,13 +269,13 @@ async function highlight(
   shiki.setTheme(name);
   const imported = name !== theme;
   let grammar = loaded.get(language);
+  let cold = !grammar;
   if (!grammar) {
     const grammarsForLanguage = (await grammars[language]()).default;
     if (id !== latest) return true;
     const lang = grammarsForLanguage.at(-1)!.name;
     if (!shiki.getLoadedLanguages().includes(lang)) shiki.loadLanguageSync(grammarsForLanguage);
     grammar = shiki.getLanguage(lang);
-    loaded.set(language, grammar);
   }
 
   const key = resume === undefined ? undefined : syntaxResumeKey(resume, path, themeKey, skipBrackets);
@@ -314,7 +314,20 @@ async function highlight(
       const end = newline === -1 ? endOffset : newline + baseOffset;
       const length = end - offset;
       if (length > 0 && length < 2000) {
-        const { tokens, ruleStack, stoppedEarly } = grammar.tokenizeLine2(text.slice(offset - baseOffset, end - baseOffset), state, 200);
+        const source = text.slice(offset - baseOffset, end - baseOffset);
+        let result = grammar.tokenizeLine2(source, state, 200);
+        if (cold) {
+          cold = false;
+          loaded.set(language, grammar);
+          // Lazy regex compilation can exhaust the first budget before the line is tokenized.
+          if (result.stoppedEarly) {
+            await yieldTurn();
+            if (id !== latest) return true;
+            slice = performance.now();
+            result = grammar.tokenizeLine2(source, state, 200);
+          }
+        }
+        const { tokens, ruleStack, stoppedEarly } = result;
         state = ruleStack;
         if (stoppedEarly) brackets = undefined;
         if (emit || brackets) {

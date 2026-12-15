@@ -4,7 +4,7 @@
     "look": "light",
     "label": "Light 2026",
     "repository": "https://github.com/microsoft/vscode",
-    "commit": "fd90a6deb021003d28f232fd2199a70348aa3d28",
+    "commit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
     "themePath": "extensions/theme-defaults/themes/2026-light.json",
     "licensePath": "LICENSE.txt",
     "sourcePaths": [
@@ -25,7 +25,7 @@
     "look": "dark",
     "label": "Dark 2026",
     "repository": "https://github.com/microsoft/vscode",
-    "commit": "fd90a6deb021003d28f232fd2199a70348aa3d28",
+    "commit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
     "themePath": "extensions/theme-defaults/themes/2026-dark.json",
     "licensePath": "LICENSE.txt",
     "sourcePaths": [
@@ -41,20 +41,7 @@
       "delWord": "#F470674D",
       "lineNumber": "#858889"
     },
-    "note": "TextMate rules include the inherited Dark Modern, Dark+, and Visual Studio Dark rules. Oxbow adapts the sidebar and widget colors for its window surfaces."
-  },
-  {
-    "id": "estuary",
-    "look": "dark",
-    "label": "Estuary Dark",
-    "repository": "https://github.com/voronianski/oceanic-next-color-scheme",
-    "commit": "44a1eca851f86d4cc82f5c41734c917c65fa5710",
-    "themePath": "Oceanic Next.tmTheme",
-    "licensePath": "README.md",
-    "sourcePaths": [
-      "Oceanic Next.YAML-tmTheme"
-    ],
-    "note": "The upstream README declares MIT. The existing Oxbow adaptation and its custom diff are preserved from Oxbow commit 2bc04c4a73fbf4ba6c020242ad0fb7286b8cb4f7. The upstream commit identifies the reviewed source snapshot."
+    "note": "TextMate rules include the inherited Dark Modern, Dark+, and Visual Studio Dark rules. Git decorations supply the added and deleted colors."
   },
   {
     "id": "github",
@@ -472,13 +459,13 @@
     "look": "light",
     "label": "Quiet Light",
     "repository": "https://github.com/microsoft/vscode",
-    "commit": "b26542a094470aaf60ce086474e7ff20588b3d0f",
+    "commit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
     "themePath": "extensions/theme-quietlight/themes/quietlight-color-theme.json",
     "licensePath": "LICENSE.txt",
     "diffColors": {
       "lineNumber": "#6D705B"
     },
-    "note": "TextMate foreground and font styles use the Quiet Light theme. Diff fills and bracket colors use the VS Code light defaults."
+    "note": "Added and deleted colors use markup.inserted.diff and markup.deleted.diff. Diff fills and bracket colors use the VS Code light defaults."
   },
   {
     "id": "gruvbox",
