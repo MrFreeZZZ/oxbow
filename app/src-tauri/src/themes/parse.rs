@@ -83,6 +83,7 @@ fn package(name: String, source: &'static str) -> CandidatePackage {
         publisher: None,
         version: None,
         license: None,
+        license_text: None,
         variants: Vec::new(),
         warnings: Vec::new(),
         payloads: HashMap::new(),

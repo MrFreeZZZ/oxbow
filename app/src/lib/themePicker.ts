@@ -1,13 +1,15 @@
 import type { ThemeEntry } from "./themeCatalog.ts";
 import type { ThemeSlot } from "./themePreview.svelte";
-import { sortedCodeThemes, type CodeTheme } from "./themes.ts";
+import { themeHex } from "./workbenchTheme.ts";
+import { opaqueOver, resolveCodeTheme, sortedCodeThemes, type CodeTheme } from "./themes.ts";
 
-export type PickerTheme = ThemeEntry & {
-  packageName?: string;
-  publisher?: string;
-  version?: string;
-  license?: string;
-};
+export type PickerTheme = ThemeEntry;
+
+export function themeSample(theme: PickerTheme) {
+  const base = resolveCodeTheme(theme.id, theme.look).palette;
+  const [bg, kw, fn, str] = theme.sample?.map(themeHex) ?? [];
+  return { bg: opaqueOver(bg, base.bg), kw: kw ?? base.kw, fn: fn ?? base.fn, str: str ?? base.str };
+}
 
 // Keep screen commands (bisect, Edit Stack) out even when a button has focus.
 // Only the window keymap may handle other keys. Leave native typing and button activation intact.
@@ -53,7 +55,7 @@ export function filterThemes(themes: readonly PickerTheme[], query: string) {
   if (!words.length) return themes;
   return themes.filter(theme => {
     const { name, publisher, source } = packageInfo(theme);
-    const text = [theme.name, name, theme.packageId, publisher, source].join(" ").toLowerCase();
+    const text = [theme.name, name, theme.packageId, publisher, source, theme.version].join(" ").toLowerCase();
     return words.every(word => text.includes(word));
   });
 }

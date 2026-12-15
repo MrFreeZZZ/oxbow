@@ -18,8 +18,12 @@ pub(crate) const NEED_FOLDER: &str = "Select the folder containing the theme and
 pub(crate) enum ThemeSource<'a> {
     Directory(&'a Path),
     Vsix(&'a Path),
+    #[allow(dead_code)]
     OpenVsx(Vec<u8>),
-    File { path: &'a Path, folder: Option<&'a Path> },
+    File {
+        path: &'a Path,
+        folder: Option<&'a Path>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -35,6 +39,8 @@ pub(crate) struct CandidatePackage {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    #[serde(skip)]
+    pub(super) license_text: Option<String>,
     pub variants: Vec<CandidateVariant>,
     pub warnings: Vec<String>,
     #[serde(skip)]
@@ -266,6 +272,19 @@ pub(crate) fn inspect_theme_source(source: ThemeSource<'_>) -> CommandResult<Can
     };
     let mut candidate = read_manifest(&mut files, kind)?;
     Loader::new(&mut files).prepare_all(&mut candidate)?;
+    for name in [
+        "LICENSE",
+        "LICENSE.md",
+        "LICENSE.txt",
+        "LICENSE-MIT",
+        "License",
+        "license",
+    ] {
+        if let Some(bytes) = files.read(name)? {
+            candidate.license_text = Some(String::from_utf8(bytes).map_err(|_| "Invalid license text.")?);
+            break;
+        }
+    }
     Ok(candidate)
 }
 
@@ -273,6 +292,14 @@ fn read_manifest(files: &mut Files, kind: &'static str) -> CommandResult<Candida
     let manifest = files.read("package.json")?.ok_or("Missing package.json.")?;
     let nls = files.read("package.nls.json")?;
     parse::manifest(manifest, nls, kind)
+}
+
+pub(super) fn inspect_vsix_manifest(path: &Path) -> CommandResult<CandidatePackage> {
+    let mut files = Files {
+        input: Input::Archive(Archive::new(selected(path, ARCHIVE_LIMIT)?)?),
+        remaining: TOTAL_LIMIT,
+    };
+    read_manifest(&mut files, "vsix")
 }
 
 pub(crate) fn inspect_directory_manifest(path: &Path) -> CommandResult<CandidatePackage> {
@@ -283,6 +310,7 @@ pub(crate) fn inspect_directory_manifest(path: &Path) -> CommandResult<Candidate
     read_manifest(&mut files, "vscode")
 }
 
+#[allow(dead_code)]
 pub(crate) fn inspect_market_manifest(data: Vec<u8>, nls: Option<Vec<u8>>) -> CommandResult<CandidatePackage> {
     parse::manifest(data, nls, "openvsx")
 }

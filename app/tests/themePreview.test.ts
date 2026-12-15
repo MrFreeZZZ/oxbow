@@ -298,3 +298,36 @@ test("the owner cannot confirm a palette rejected by the syntax worker", async (
   assert.deepEqual(writes, []);
   assert.deepEqual(other.keys, [base]);
 });
+
+test("candidate confirmation shares the reserved sequence and cannot fall through to accept_theme", async () => {
+  const { controller, writes, snapshot, other } = await setup();
+  const calls: number[][] = [];
+  controller.highlight(b, async (id, sequence) => {
+    calls.push([id, sequence]);
+    return c;
+  });
+  assert.equal(await controller.ready(), true);
+  await tick();
+  assert.equal(other.store.active.key, c.id);
+  assert.equal(await controller.accept(), false);
+  assert.equal(await controller.accept(async (id, sequence) => {
+    calls.push([id, sequence]);
+    assert.deepEqual(snapshot().session?.prepared, c);
+  }), true);
+  assert.deepEqual(calls, [[7, 1], [7, 1]]);
+  assert.deepEqual(writes, []);
+});
+
+test("cancel while inspecting a candidate discards late package data in all windows", async () => {
+  const { controller, writes, owner, other } = await setup();
+  const load = Promise.withResolvers<PreviewChoice>();
+  controller.highlight(b, () => load.promise);
+  const ready = controller.ready();
+  await tick();
+  await controller.cancel();
+  load.resolve(c);
+  assert.equal(await ready, false);
+  assert.equal(await controller.accept(async () => { throw Error("unexpected install"); }), false);
+  for (const window of [owner, other]) assert.equal(window.store.active.key, base);
+  assert.deepEqual(writes, []);
+});

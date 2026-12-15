@@ -1,7 +1,7 @@
 mod archive;
+pub(crate) mod discovery;
+pub(crate) mod install;
 mod parse;
-// Connected to the native picker and candidate registry in B4.
-#[allow(dead_code)]
 pub(crate) mod source;
 mod store;
 
@@ -25,9 +25,16 @@ pub(crate) fn generation(session: &Session) -> u64 {
 pub(crate) async fn theme_catalog(app: AppHandle, session: State<'_, Session>) -> CommandResult<ThemeCatalog> {
     let dir = root(&app)?;
     let _writes = session.settings_writes.lock().await;
-    let next = tokio::task::spawn_blocking(move || ThemeCatalog::read(&dir))
-        .await
-        .map_err(|err| err.to_string())??;
+    let next = tokio::task::spawn_blocking(move || {
+        let _guard = install::read_guard(&dir)?;
+        ThemeCatalog::read(&dir)
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    sync_catalog(&app, &session, next)
+}
+
+pub(crate) fn sync_catalog(app: &AppHandle, session: &Session, next: ThemeCatalog) -> CommandResult<ThemeCatalog> {
     let mut live = session.themes.lock().expect("session lock");
     let changed = live.update(next)?;
     let snapshot = live.clone();

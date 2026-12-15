@@ -187,6 +187,7 @@ fn publish(app: &AppHandle, session: &Session) -> Preview {
 }
 
 pub(super) fn finish(app: &AppHandle, session: &Session) {
+    *session.imports.lock().expect("session lock") = Default::default();
     restore(app, session, Preview::end);
 }
 
@@ -331,7 +332,13 @@ pub(crate) async fn preview_theme(
         finish(&app, &session);
         return Err(EXPIRED.into());
     }
-    if let Some(choice) = &choice {
+    if let Some(choice) = &choice
+        && !session
+            .imports
+            .lock()
+            .expect("session lock")
+            .matches(&choice.id, &choice.revision)
+    {
         choice.validate(&session.themes.lock().expect("session lock"))?;
     }
     let before = frame(&session);
@@ -380,6 +387,7 @@ pub(crate) async fn accept_theme(
     let file = settings_file(&app)?;
     let catalog = session.themes.lock().expect("session lock").clone();
     let result = tokio::task::spawn_blocking(move || {
+        let _guard = themes::install::lock(file.parent().expect("settings folder"))?;
         let edit = save_selection(&file, &catalog, &selection, || {
             visible(&window) && selection.matches_mode(|| system_dark(&window))
         })?;
@@ -399,6 +407,76 @@ pub(crate) async fn accept_theme(
                 finish(&app, &session);
             } else {
                 // Keep the owner and sequence for retry, but withdraw the unsaved preview.
+                restore(&app, &session, Preview::reject);
+            }
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn check_owner(session: &Session, owner: &str, id: u64, sequence: Option<u64>) -> CommandResult<()> {
+    let state = snapshot(session);
+    let selection = state.owned(owner, id)?;
+    if sequence.is_some_and(|seq| seq != selection.sequence || !selection.pending) {
+        return Err(EXPIRED.into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn install_theme(
+    app: AppHandle,
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    session_id: u64,
+    sequence: u64,
+    candidate: String,
+    variant: String,
+) -> CommandResult<()> {
+    let state = snapshot(&session);
+    let selection = state.accept(window.label(), session_id, sequence)?;
+    let choice = selection.prepared.as_ref().ok_or(EXPIRED)?;
+    let review =
+        session
+            .imports
+            .lock()
+            .expect("session lock")
+            .review(&candidate, &variant, &choice.id, &choice.revision)?;
+    // Source I/O (including any future download) never holds a writer lock.
+    let package = tokio::task::spawn_blocking(move || review.recheck())
+        .await
+        .map_err(|e| e.to_string())?;
+    let _writes = session.settings_writes.lock().await;
+    let selection = snapshot(&session).accept(window.label(), session_id, sequence)?.clone();
+    let root = settings_file(&app)?.parent().expect("settings folder").to_owned();
+    let current = session.themes.lock().expect("session lock").clone();
+    let result = tokio::task::spawn_blocking(move || {
+        package?.apply(&root, &current, &selection.slot, &variant, |raw| {
+            let values = migrate_theme_settings(raw);
+            if !selection.matches(&values, selection.slot == DARK_THEME)
+                || !visible(&window)
+                || !selection.matches_mode(|| system_dark(&window))
+            {
+                return Err(EXPIRED.into());
+            }
+            Ok(values)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match result {
+        Ok((catalog, values)) => {
+            themes::sync_catalog(&app, &session, catalog)?;
+            refresh_settings(&app, &session, Ok(values));
+            finish(&app, &session);
+            Ok(())
+        }
+        Err(error) => {
+            session.imports.lock().expect("session lock").invalidate();
+            load_settings(&app, &session).await?;
+            if error == EXPIRED {
+                finish(&app, &session);
+            } else {
                 restore(&app, &session, Preview::reject);
             }
             Err(error)

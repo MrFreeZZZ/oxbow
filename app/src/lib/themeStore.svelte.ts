@@ -3,7 +3,7 @@ import { ThemePreview, type PreviewSnapshot, type PreviewChoice, type ThemeSlot 
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { codeSyntaxWorker } from "./codeSyntaxWorker";
-import { createThemeCatalog, renderKey, type ThemeCatalog, type ThemeEntry } from "./themeCatalog";
+import { createThemeCatalog, prepareTheme, renderKey, type ThemeCatalog, type ThemeEntry } from "./themeCatalog";
 import { resolveCodeTheme, sortedCodeThemes, type Look } from "./themes";
 import type { CachedTheme } from "./lookCache";
 
@@ -100,6 +100,11 @@ export class ThemeStore {
 
   async preparePreview(choice: PreviewChoice, signal: AbortSignal) {
     // Candidate payloads can use this same display path without entering the catalog or startup cache.
+    if (choice.revision.startsWith("trial-")) {
+      const [entry, payload] = await api.themeImportPayload(choice.id, choice.revision);
+      signal.throwIfAborted();
+      return prepareTheme(entry, payload);
+    }
     if (choice.id.startsWith("user/") && !this.ready) await this.refresh();
     signal.throwIfAborted();
     const entry = this.resolve(choice.id, "dark");

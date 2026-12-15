@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
-  import LucideIcon from "./LucideIcon.svelte";
+  import { api } from "./api";
+  import { candidateRows, refreshListing, type ImportKind, type ThemeListing, type ImportSummary } from "./themeImport";
+  import ThemePackage from "./ThemePackage.svelte";
+  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import { modal } from "./modal";
   import { activeCodeThemeSetting, prefs } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
-  import { adjacentTheme, filterThemes, packageInfo, pickerKey, pickerThemes, themeFallback, themeGroup, type PickerTheme } from "./themePicker";
+  import { themeSample, filterThemes, packageInfo, pickerKey, pickerThemes, themeFallback, themeGroup, type PickerTheme } from "./themePicker";
   import { themePreview, themeStore } from "./themeStore.svelte";
-  import { resolveCodeTheme } from "./themes";
+  import type { Look } from "./themes";
 
   let { windowShortcut }: { windowShortcut?: (event: KeyboardEvent) => void } = $props();
   const { confirm, isActive } = useRepoScope();
@@ -26,11 +29,6 @@
   let scrollTop = 0;
   let list = $state<HTMLDivElement>();
   let input = $state<HTMLInputElement>();
-  let done = $state<HTMLButtonElement>();
-  const results = $derived(filterThemes(themes, query));
-  const picked = $derived(results.find(t => t.id === active));
-  const busy = $derived(themePreview.accepting);
-
   export function visible() { return !!session; }
 
   export async function open() {
@@ -42,6 +40,7 @@
       if (destroyed || !isActive() || !await themePreview.begin(activeCodeThemeSetting())) return;
       if (destroyed || !isActive()) return void themePreview.cancel();
       sessionId = themePreview.session!.sessionId;
+      reset();
       details = undefined;
       query = "";
       requested = undefined;
@@ -66,30 +65,177 @@
 
   async function focusPage(restore = false) {
     await tick();
-    if (details) return done?.focus();
+    if (details) return panel?.focus();
+    if (page === "import") return dialog?.querySelector<HTMLButtonElement>(".item.active")?.focus();
     input?.focus({ preventScroll: true });
     if (restore && list) list.scrollTop = scrollTop;
     else await reveal();
   }
 
-  function manage(theme: PickerTheme) {
-    if (busy) return;
-    if (theme !== picked) highlight(theme);
-    scrollTop = list?.scrollTop ?? 0;
-    details = theme;
-    void focusPage();
+  type Action = { id: ImportKind | "import"; name: string; icon: LucideName; hint?: string };
+  type Page = "list" | "import" | ImportKind;
+  type Snapshot = { page: Page; query: string; active: string; scroll: number; listing?: ThemeListing };
+  const imports: Action[] = [
+    { id: "vsix", name: "Install from VSIX…", icon: "box", hint: "VSIX" },
+    { id: "file", name: "Import Theme File…", icon: "file-json", hint: "JSON, JSONC" },
+    { id: "vscode", name: "Import from VS Code…", icon: "folder-open", hint: "Extensions" },
+  ];
+  let page = $state<Page>("list");
+  let stack: Snapshot[] = [];
+  let listing = $state.raw<ThemeListing>();
+  let summary = $state.raw<ImportSummary>();
+  let confirming = $state(false);
+  let waiting = $state(false);
+  let error = $state<string>();
+  let panel = $state<ThemePackage>();
+  let dialog = $state<HTMLDivElement>();
+  let selectedLook = $state<Look>();
+  const actions = $derived<Action[]>(page === "list" ? [{ id: "import", name: "Import Theme…", icon: "upload" }]
+    : page === "import" ? imports : page === "vscode" ? [{ id: "folder", name: "Choose Extensions Folder…", icon: "folder-open" }] : []);
+  const title = $derived(details ? confirming ? "Install Theme" : "Theme Details" : page === "list" ? "Color Theme"
+    : listing?.title ?? "Import Theme");
+  const candidates = $derived(listing ? candidateRows(listing.packages) : []);
+  const inferred = $derived(listing?.packages.length === 1 && listing.packages[0].variants[0]?.inferred);
+  const rows = $derived(listing ? candidates.map(t => summary?.entries.find(v => v.variantId === t.variantId && v.packageId === t.packageId) ?? t)
+    : page === "list" ? themes : []);
+  const results = $derived(filterThemes(rows, query));
+  const picked = $derived(results.find(t => t.id === active));
+  const busy = $derived(themePreview.accepting || waiting);
+  const options = $derived([...actions, ...results]);
+
+  function reset() {
+    stack = [];
+    page = "list";
+    listing = summary = error = selectedLook = undefined;
+    waiting = confirming = false;
+  }
+
+  async function navigate(action: Action) {
+    if (busy || !session) return;
+    const id = session.sessionId;
+    const snapshot = { page, query, active, listing, scroll: list?.scrollTop ?? 0 };
+    error = undefined;
+    active = action.id;
+    waiting = true;
+    try {
+      const next = action.id === "import" ? undefined : await api.discoverThemes(id, action.id);
+      if (session?.sessionId !== id) return;
+      if (next === null) {
+        active = snapshot.active;
+        return;
+      }
+      stack.push(snapshot);
+      query = "";
+      listing = next;
+      selectedLook = inferred ? next?.packages[0].variants[0].look : undefined;
+      summary = undefined;
+      page = action.id;
+      active = results[0]?.id ?? actions[0]?.id ?? "";
+      waiting = false;
+      if (page === "vscode" || page === "import") {
+        requested = undefined;
+        themePreview.highlight(null);
+      } else highlight(results[0]);
+    } catch (problem) {
+      if (session?.sessionId !== id) return;
+      if (action.id === "vscode") {
+        // The default location may be inaccessible. Keep the explicit folder picker available.
+        stack.push(snapshot);
+        listing = { title: "VS Code Extensions", packages: [] };
+        page = "vscode";
+        active = "folder";
+      }
+      error = String(problem);
+    } finally {
+      if (session?.sessionId === id) {
+        waiting = false;
+        void focusPage();
+      }
+    }
   }
 
   function back() {
-    details = undefined;
+    if (busy) return;
+    error = undefined;
+    if (details) {
+      details = undefined;
+      if (confirming) {
+        requested = undefined;
+        themePreview.highlight(null);
+      }
+      confirming = false;
+    } else {
+      const previous = stack.pop();
+      if (!previous) return;
+      themePreview.highlight(null);
+      requested = summary = selectedLook = undefined;
+      ({ page, query, active, listing, scroll: scrollTop } = previous);
+    }
     void focusPage(true);
   }
 
-  function highlight(theme?: PickerTheme) {
+  function highlight(theme?: PickerTheme, action?: Action) {
     if (busy) return;
+    error = undefined;
     requested = theme;
-    active = theme?.id ?? "";
-    themePreview.highlight(theme ? { id: theme.id, revision: theme.revision } : null);
+    active = theme?.id ?? action?.id ?? "";
+    if (!theme || !listing) {
+      themePreview.highlight(theme ? { id: theme.id, revision: theme.revision } : null);
+      return;
+    }
+    const { packageId, variantId } = theme;
+    const source = listing;
+    themePreview.highlight(theme, async (id, sequence, signal) => {
+      const prepared = await api.prepareThemeImport(id, sequence, packageId, selectedLook);
+      signal.throwIfAborted();
+      listing = refreshListing(source, prepared);
+      selectedLook = prepared.inferred ? prepared.entries[0].look : undefined;
+      summary = prepared;
+      const entry = prepared.entries.find(t => t.variantId === variantId);
+      if (!entry) {
+        active = query = "";
+        requested = undefined;
+        throw Error("The theme source changed. Select a theme again.");
+      }
+      if (!filterThemes([entry], query).length) query = "";
+      active = entry.id;
+      requested = entry;
+      return { id: entry.id, revision: "trial-" + entry.revision };
+    });
+  }
+
+  async function manage(theme: PickerTheme, install = false) {
+    if (busy) return;
+    if (theme.id !== requested?.id || themePreview.error) highlight(theme);
+    scrollTop = list?.scrollTop ?? 0;
+    if (listing) {
+      const id = sessionId;
+      waiting = true;
+      const ready = await themePreview.ready();
+      if (id !== sessionId || !session) return;
+      waiting = false;
+      if (!ready || !picked) return;
+      details = picked;
+    } else details = theme;
+    confirming = install;
+    void focusPage();
+  }
+
+  async function apply() {
+    if (!details || !summary || busy) return;
+    const { packageId, variantId } = details;
+    const id = sessionId;
+    const ok = await themePreview.accept((session, sequence) => api.installTheme(packageId, variantId, session, sequence));
+    if (ok || id !== sessionId || !session) return;
+    // The failed revision must not be retried without another review.
+    const message = themePreview.error;
+    const candidate = details;
+    back();
+    if (message?.includes("source changed")) {
+      await manage(candidate, true);
+      if (themePreview.error) return;
+    }
+    if (id === sessionId && session) error = message;
   }
 
   function filter(value: string) {
@@ -102,28 +248,34 @@
 
   function select(theme: PickerTheme) {
     if (busy) return;
+    if (listing) return void manage(theme, true);
     if (theme !== requested) highlight(theme);
     input?.focus();
     void themePreview.accept();
   }
 
   function keyboard(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
-    const key = pickerKey(event, !!details, event.target === input);
+    const actionButton = page === "import" && event.target instanceof HTMLButtonElement && event.target.classList.contains("item");
+    const key = pickerKey(event, !!details, event.target === input || actionButton);
     if (key === "Escape") {
-      if (details) back();
+      if (details && !confirming) back();
       else void themePreview.cancel();
     } else if (key === "Tab") {
-      // Only the active gear belongs to the tab order. WebKit skips buttons by default.
-      const items = [...event.currentTarget.querySelectorAll<HTMLElement>("input, button")].filter(el => el.tabIndex >= 0);
+      const items = [...event.currentTarget.querySelectorAll<HTMLElement>("input, button:enabled")].filter(el => el.tabIndex >= 0);
       const at = items.indexOf(document.activeElement as HTMLElement);
       items[(at + (event.shiftKey ? -1 : 1) + items.length) % items.length]?.focus();
     } else if (key === "ArrowUp" || key === "ArrowDown") {
-      const next = adjacentTheme(results, active, key === "ArrowUp" ? -1 : 1);
-      if (next) highlight(next);
-      input?.focus();
-      void reveal();
+      const index = options.findIndex(item => item.id === active);
+      const next = options[index + (key === "ArrowUp" ? -1 : 1)];
+      if (next) {
+        if ("icon" in next) highlight(undefined, next);
+        else highlight(next);
+      }
+      void focusPage();
     } else if (key === "Enter") {
-      if (picked) select(picked);
+      const action = actions.find(item => item.id === active);
+      if (action) void navigate(action);
+      else if (picked) select(picked);
     } else if (key === "window" && isActive()) {
       windowShortcut?.(event);
     }
@@ -132,7 +284,7 @@
 
 {#snippet chip(theme: PickerTheme)}
   {@const loaded = themeStore.active}
-  {@const palette = loaded?.theme.id === theme.id ? loaded.theme.palette : resolveCodeTheme(theme.id, theme.look).palette}
+  {@const palette = loaded?.theme.id === theme.id ? loaded.theme.palette : themeSample(theme)}
   <span class="swatch" aria-hidden="true" style:background={palette.bg}>
     <i style:background={palette.kw}></i><i style:background={palette.fn}></i><i style:background={palette.str}></i>
   </span>
@@ -140,85 +292,90 @@
 
 {#if session}
   <button class="catcher" aria-label="Dismiss theme picker" tabindex="-1" onmousedown={e => e.preventDefault()} onclick={() => themePreview.cancel()}></button>
-  <div class="picker" class:package={details} use:modal role="dialog" tabindex="-1" aria-modal="true"
-    aria-label={details ? "Theme Details" : "Color Theme"} onkeydowncapture={keyboard}
+  <div bind:this={dialog} class="picker" class:package={details} use:modal role="dialog" tabindex="-1" aria-modal="true"
+    aria-label={title} onkeydowncapture={keyboard}
     onmousedown={event => { if (event.target !== input) event.preventDefault(); }}>
     <div class="top">
-      {#if details}
-        <button class="glyph back" title="Back" aria-label="Back" onclick={back}><LucideIcon name="arrow-left" size={16} /></button>
+      {#if details || page !== "list"}
+        <button class="glyph back" disabled={busy} title="Back" aria-label="Back" onclick={back}><LucideIcon name="arrow-left" size={16} /></button>
       {/if}
-      <strong>{details ? "Theme Details" : "Color Theme"}</strong>
-      <button class="glyph exit" title="Close (Esc)" aria-label="Close" onclick={() => themePreview.cancel()}><LucideIcon name="x" size={15} /></button>
+      <strong>{title}</strong>
+      <button class="glyph exit" disabled={themePreview.accepting && confirming} title="Close (Esc)" aria-label="Close" onclick={() => themePreview.cancel()}><LucideIcon name="x" size={15} /></button>
     </div>
     {#if details}
-      {@const info = packageInfo(details)}
-      <section class="info">
-        <div class="identity">
-          {@render chip(details)}
-          <div><h2>{info.name}</h2><p>{[info.publisher, info.source].filter(Boolean).join(" · ")}</p></div>
-        </div>
-        {#if details.source !== "builtin"}
-          <div class="facts">
-            <span>Version</span><strong>{details.version || "Unknown"}</strong>
-            <span>License</span><strong>{details.license || "Not specified"}</strong>
+      <ThemePackage bind:this={panel} theme={details} {slot} {summary} {confirming} {chip} {busy} {error} saved={saved.id}
+        variants={summary?.entries ?? themes.filter(t => t.packageId === details?.packageId && t.source === details?.source)}
+        {back} {apply} confirm={() => { confirming = true; void focusPage(); }} cancel={() => themePreview.cancel()} />
+    {:else}
+      {#if page !== "import"}
+        <div class="filter">
+          <div class="search-control">
+            <LucideIcon name="search" size={13} />
+            <input bind:this={input} value={query} readonly={busy} oninput={event => filter(event.currentTarget.value)}
+              placeholder={listing ? "Filter themes" : "Search themes by name or publisher"} aria-label="Search themes" role="combobox"
+              aria-expanded="true" aria-autocomplete="list" aria-controls="theme-options"
+              aria-activedescendant={active ? "pick-" + active : undefined} autocomplete="off" spellcheck="false" />
+            {#if query}
+              <button class="clear" title="Clear search" aria-label="Clear search" onclick={() => filter("")}><LucideIcon name="x" size={13} /></button>
+            {/if}
           </div>
-        {/if}
-        <div class="group">Included themes</div>
-        <div class="variants settings-panel">
-          {#each themes.filter(t => t.source === details?.source && t.packageId === details?.packageId) as variant (variant.id)}
-            <div class="variant">
-              {@render chip(variant)}
-              <span class="name">{variant.name}</span><span class="grow"></span>
-              {#if variant.id === saved.id}<span class="selected">Current</span>{/if}
-            </div>
+        </div>
+      {/if}
+      {#if actions.length}
+        <div class="actions" class:imports={page === "import"}>
+          {#each actions as action (action.id)}
+            <button class="item" tabindex={page === "import" ? 0 : -1} id={"pick-" + action.id} class:active={active === action.id}
+              onmousemove={e => { if (active !== action.id && (e.movementX || e.movementY)) highlight(undefined, action); }}
+              onfocus={() => { if (page === "import" && active !== action.id) highlight(undefined, action); }}
+              onclick={() => navigate(action)}>
+              <LucideIcon name={action.icon} size={15} />{action.name}
+              <span class="hint">{action.hint ?? ""}</span><LucideIcon name="chevron-right" size={12} />
+            </button>
           {/each}
         </div>
-      </section>
-      <div class="buttons"><button bind:this={done} class="button primary" onclick={back}>Done</button></div>
-    {:else}
-      <div class="filter">
-        <div class="search-control">
-          <LucideIcon name="search" size={13} />
-          <input bind:this={input} value={query} readonly={busy} oninput={event => filter(event.currentTarget.value)}
-            placeholder="Search themes by name or publisher" aria-label="Search themes" role="combobox"
-            aria-expanded="true" aria-autocomplete="list" aria-controls="theme-options"
-            aria-activedescendant={picked ? "pick-" + picked.id : undefined} autocomplete="off" spellcheck="false" />
-          {#if query}
-            <button class="clear" title="Clear search" aria-label="Clear search" onclick={() => filter("")}><LucideIcon name="x" size={13} /></button>
-          {/if}
+      {/if}
+      {#if inferred}
+        <div class="base">Inferred base
+          {#each ["light", "dark"] as look}
+            <button class="button small" aria-pressed={selectedLook === look} disabled={busy || selectedLook === look}
+              onclick={() => { selectedLook = look as Look; highlight(candidates[0]); }}>{look === "dark" ? "Dark" : "Light"}</button>
+          {/each}
         </div>
-      </div>
-      <div class="options" id="theme-options" role="listbox" aria-label="Color Theme" bind:this={list}>
-        {#each results as theme, i (theme.id)}
-          {@const info = packageInfo(theme)}
-          {#if !i || themeGroup(results[i - 1]) !== themeGroup(theme)}
-            <div class="group">{themeGroup(theme)}</div>
-          {/if}
-          <div class="lineup" class:active={theme === picked}>
-            <button class="item" id={"pick-" + theme.id} role="option" aria-selected={theme === picked} aria-current={saved.id === theme.id} tabindex="-1"
-              title={[theme.name, info.name, info.publisher].filter(Boolean).join(" · ")}
-              onmousemove={e => { if (theme !== picked && (e.movementX || e.movementY)) highlight(theme); }}
-              onclick={() => select(theme)}>
-              {@render chip(theme)}
-              <span class="name">{theme.name}</span>
-              <span class="hint">{theme.source === "builtin" ? "" : (info.publisher || info.name) + " · " + info.source}</span>
-              {#if saved.id === theme.id}<span class="tick" aria-label="Current theme"><LucideIcon name="check" size={15} /></span>{/if}
-            </button>
-            <button class="glyph gear" title={"Manage " + theme.name} aria-label={"Manage " + theme.name}
-              tabindex={theme === picked ? 0 : -1} onclick={() => manage(theme)}><LucideIcon name="settings" size={14} /></button>
-          </div>
-        {:else}
-          <div class="blank" role="status"><LucideIcon name="search" size={18} />{query ? "No matching themes" : "No themes found"}</div>
-        {/each}
-      </div>
+      {/if}
+      {#if page !== "import"}
+        <div class="options" id="theme-options" role="listbox" aria-label="Color Theme" bind:this={list}>
+          {#each results as theme, i (theme.id)}
+            {@const info = packageInfo(theme)}
+            {#if !listing && (!i || themeGroup(results[i - 1]) !== themeGroup(theme))}
+              <div class="group">{themeGroup(theme)}</div>
+            {/if}
+            <div class="lineup" class:active={theme === picked}>
+              <button class="item" id={"pick-" + theme.id} role="option" aria-selected={theme === picked} aria-current={saved.id === theme.id} tabindex="-1"
+                title={[theme.name, info.name, info.publisher, info.source, theme.version].filter(Boolean).join(" · ")}
+                onmousemove={e => { if (theme !== picked && (e.movementX || e.movementY)) highlight(theme); }}
+                onclick={() => select(theme)}>
+                {@render chip(theme)}
+                <span class="name">{theme.name}</span>
+                <span class="hint">{theme.source === "builtin" ? "" : [listing ? info.name : "", info.publisher || (listing ? "" : info.name), info.source, theme.version].filter(Boolean).join(" · ")}</span>
+                {#if saved.id === theme.id}<span class="tick" aria-label="Current theme"><LucideIcon name="check" size={15} /></span>{/if}
+              </button>
+              <button class="glyph gear" title={"Manage " + theme.name} aria-label={"Manage " + theme.name}
+                tabindex={theme === picked ? 0 : -1} onclick={() => manage(theme)}><LucideIcon name="settings" size={14} /></button>
+            </div>
+          {:else}
+            <div class="blank" role="status"><LucideIcon name="search" size={18} />{query ? "No matching themes" : "No themes found"}</div>
+          {/each}
+        </div>
+      {/if}
       <div class="foot">
         <span class="state" role="status">
-          {#if themePreview.error}{themePreview.error}
-          {:else if themePreview.loading}<span class="spin"></span>Loading preview…
+          {#if error || themePreview.error}{error || themePreview.error}
+          {:else if waiting || themePreview.loading}<span class="spin"></span>Loading preview…
+          {:else if page !== "list"}Local import
           {:else if slot === "oxbow.theme.manual"}Manual selection
           {:else}For {slot === "oxbow.theme.dark" ? "dark" : "light"} mode{/if}
         </span>
-        <span class="grow"></span><span class="key"><kbd>↑</kbd><kbd>↓</kbd>Preview</span>
+        <span class="grow"></span><span class="key"><kbd>↑</kbd><kbd>↓</kbd>{page === "import" ? "Navigate" : "Preview"}</span>
         <span class="key"><kbd>↵</kbd>Select</span><span class="key"><kbd>Esc</kbd>Cancel</span>
       </div>
     {/if}
@@ -234,9 +391,9 @@
     overflow: hidden; box-shadow: var(--shadow-sheet); backdrop-filter: blur(30px) saturate(1.8); -webkit-backdrop-filter: blur(30px) saturate(1.8)
   }
   .picker.package { top: 12%; width: min(418px,calc(100% - 32px)); max-height: 80%; }
-  .picker :is(.top, .foot, .item, .glyph, .lineup, .key, .identity, .variant, .buttons, .state, .selected) { display: flex; align-items: center; }
+  .picker :is(.top, .foot, .item, .glyph, .lineup, .key, .state, .base) { display: flex; align-items: center; }
   .picker .grow { flex: 1; }
-  .picker :is(.top, .filter, .foot, .buttons) { flex: none; }
+  .picker :is(.top, .filter, .foot, .actions) { flex: none; }
   .picker .top { justify-content: center; height: 36px; position: relative; gap: 8px; background: var(--field); }
   .picker strong { font-weight: 600; }
   .picker .glyph { justify-content: center; width: 24px; height: 24px; color: var(--icon); border-radius: var(--radius-m); flex: none; }
@@ -244,12 +401,16 @@
   .picker .exit, .picker .back { position: absolute; top: 6px; }
   .picker .exit { right: 8px; }
   .picker .back { left: 8px; }
-  .picker .selected { color: var(--text2); font-size: var(--text-small); gap: 4px; }
+  .picker .actions { padding: 0 6px 6px; border-bottom: 1px solid var(--sep); }
+  .picker .actions.imports { padding-top: 6px; border: 0; }
+  .picker .actions :global(svg:first-child) { margin: 0 2px; }
+  .picker .top strong { max-width: calc(100% - 72px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .picker .base { gap: 8px; padding: 4px 12px; color: var(--text2); font-size: var(--text-small); }
   .picker .filter { padding: 10px 12px 6px; }
   .picker .search-control { width: 100%; height: 28px; }
-  .lineup .item { border-radius: var(--radius-m); text-align: left; height: 30px; width: 100%; min-width: 0; padding: 0 10px; gap: 9px; }
-  .lineup :global(svg) { color: var(--icon); flex-shrink: 0; }
-  .picker .lineup.active { background: var(--side-sel); }
+  .actions .item, .lineup .item { border-radius: var(--radius-m); text-align: left; height: 30px; width: 100%; min-width: 0; padding: 0 10px; gap: 9px; }
+  .actions :global(svg), .lineup :global(svg) { color: var(--icon); flex-shrink: 0; }
+  .actions .item.active, .picker .lineup.active { background: var(--side-sel); }
   .picker .lineup { border-radius: var(--radius-m); padding-right: 4px; }
   .picker .options { overflow: auto; min-height: 0; position: relative; padding: 4px 6px 6px; overscroll-behavior: contain; }
   .picker .group { padding: 8px 10px 4px; font-size: var(--text-caption); font-weight: 600; color: var(--text2); }
@@ -259,7 +420,7 @@
   .picker .gear { opacity: 0; }
   .picker .lineup:is(.active,:hover,:focus-within) .gear, .picker .gear:focus-visible { opacity: 1; }
   .picker .tick { display: flex; margin-right: 2px; }
-  .picker .tick :global(svg), .picker .selected { color: var(--accent-text); }
+  .picker .tick :global(svg) { color: var(--accent-text); }
   .picker .swatch { flex: none; width: 19px; height: 17px; border-radius: 4px; box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--text) 19%,transparent); display: flex; flex-direction: column; justify-content: center; gap: 1.5px; padding: 0 4px; }
   .picker .swatch i { width: 90%; height: 1.7px; border-radius: 3px; }
   .picker .swatch i:nth-child(2) { width: 60%; margin-left: 2px; }
@@ -271,20 +432,6 @@
   .picker .blank { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; min-height: 120px; color: var(--text2); }
   .picker .spin { display: inline-block; width: 13px; height: 13px; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: waiting .8s linear infinite; }
   @keyframes waiting { to { transform: rotate(360deg); } }
-  .picker .info { padding: 18px 20px; overflow: auto; overflow-wrap: anywhere; }
-  .picker .identity { gap: 12px; }
-  .picker h2 { font-size: var(--text-title); line-height: 1.25; font-weight: 600; margin: 0; }
-  .picker p { margin: 12px 0 0; color: var(--text2); line-height: 1.5; font-size: var(--text-small); }
-  .picker .identity p { margin: 1px 0 0; }
-  .picker .identity .swatch { width: 38px; height: 36px; border-radius: var(--radius-l); gap: 3px; padding: 0 8px; }
-  .picker .identity .swatch i { height: 3px; }
-  .picker .facts { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; font-size: var(--text-small); margin-top: 16px; }
-  .picker .facts span { color: var(--text2); }
-  .picker .info .group { padding: 16px 0 6px; }
-  .picker .variant { padding: 8px 10px; gap: 8px; }
-  .picker .variant+.variant { border-top: .5px solid var(--sep); }
-  .picker .variant .name { flex-shrink: 1; white-space: normal; }
-  .picker .buttons { gap: 8px; justify-content: end; padding: 12px 18px; flex-wrap: wrap; border-top: 1px solid var(--sep); }
   @media (max-width: 500px) {
     .picker, .picker.package { width: calc(100% - 16px); }
     .picker .foot { gap: 6px; padding: 0 8px; }
@@ -292,8 +439,6 @@
     .picker .name { max-width: 68%; }
     .picker .hint { font-size: var(--text-caption); }
     .picker .item { gap: 6px; padding: 0 7px; }
-    .picker .info { padding: 14px; }
-    .picker .buttons { padding: 10px; }
   }
   @media (max-width: 370px) { .picker .key:last-child { display: none; } .picker .top { gap: 5px; } }
   @media (max-height: 900px) { .picker { max-height: min(480px,59%); } }

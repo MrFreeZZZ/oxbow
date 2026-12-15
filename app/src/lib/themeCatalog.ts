@@ -7,6 +7,11 @@ import { pickWorkbenchColors, themeHex, type WorkbenchColors } from "./workbench
 export type ThemeEntry = Readonly<{
   id: string;
   packageId: string;
+  packageName?: string;
+  publisher?: string;
+  version?: string;
+  license?: string;
+  sample?: readonly (string | null)[];
   variantId: string;
   revision: string;
   name: string;

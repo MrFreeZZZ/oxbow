@@ -159,9 +159,22 @@ pub(crate) async fn all_settings(app: AppHandle, session: State<'_, Session>) ->
 
 async fn load_settings(app: &AppHandle, session: &Session) -> CommandResult<AllSettings> {
     let file = settings_file(app);
-    let loaded = tokio::task::spawn_blocking(move || file.and_then(|file| settings::read(&file)))
-        .await
-        .map_err(|err| err.to_string())?;
+    let snapshot = tokio::task::spawn_blocking(move || {
+        let file = file?;
+        let root = file.parent().expect("settings folder");
+        let _guard = themes::install::read_guard(root)?;
+        let values = settings::read(&file)?;
+        // A different Oxbow process may have installed the selection since our last event.
+        Ok((values, themes::ThemeCatalog::read(root).ok()))
+    })
+    .await
+    .map_err(|err| err.to_string())?;
+    let loaded = snapshot.map(|(values, catalog)| {
+        if let Some(catalog) = catalog {
+            let _ = themes::sync_catalog(app, session, catalog);
+        }
+        values
+    });
     Ok(refresh_settings(app, session, loaded))
 }
 
@@ -394,6 +407,7 @@ async fn write_setting(
     edit: impl FnOnce(Option<&Value>) -> CommandResult<Value> + Send + 'static,
 ) -> CommandResult<SettingChanged> {
     let _writes = session.settings_writes.lock().await;
+    let _guard = themes::install::write_guard(app).await?;
     let file = settings_file(app)?;
     let catalog = LOOK_KEYS
         .contains(&key.as_str())
@@ -505,6 +519,7 @@ pub(crate) async fn reset_settings_group(
     keys: Vec<String>,
 ) -> CommandResult<u64> {
     let _writes = session.settings_writes.lock().await;
+    let _guard = themes::install::write_guard(&app).await?;
     let file = settings_file(&app)?;
     let (keys, settings) =
         tokio::task::spawn_blocking(move || reset_group_file(&file, &keys).map(|values| (keys, values)))
@@ -1097,6 +1112,7 @@ pub(crate) async fn save_settings_text(
         return Err("Invalid repository tab tag.".into());
     }
     let _writes = session.settings_writes.lock().await;
+    let _guard = themes::install::write_guard(&app).await?;
     let file = settings_file(&app)?;
     let (file, base) = tokio::task::spawn_blocking(move || {
         settings::check_text_base(&file, base.as_deref())?;
@@ -1287,6 +1303,7 @@ pub(crate) fn settings_location(app: AppHandle) -> CommandResult<SettingsLocatio
 #[tauri::command]
 pub(crate) async fn restore_default_settings(app: AppHandle, session: State<'_, Session>) -> CommandResult<()> {
     let _writes = session.settings_writes.lock().await;
+    let _guard = themes::install::write_guard(&app).await?;
     let file = settings_file(&app)?;
     let before = {
         let file = file.clone();
@@ -1310,6 +1327,7 @@ pub(crate) async fn restore_default_settings(app: AppHandle, session: State<'_, 
 #[tauri::command]
 pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, Session>) -> CommandResult<()> {
     let _writes = session.settings_writes.lock().await;
+    let _guard = themes::install::write_guard(&app).await?;
     let file = settings_file(&app)?;
     let backup = settings_backup(&file);
     let (file, backup, before, text, after) = tokio::task::spawn_blocking(move || {

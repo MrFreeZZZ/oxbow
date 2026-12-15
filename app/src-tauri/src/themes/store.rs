@@ -10,20 +10,32 @@ use crate::CommandResult;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub(crate) struct ThemeCatalog {
     pub(crate) generation: u64,
-    installed: Vec<ThemeEntry>,
+    pub(super) installed: Vec<ThemeEntry>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ThemeEntry {
-    id: String,
-    package_id: String,
-    variant_id: String,
-    revision: String,
-    name: String,
-    look: String,
-    high_contrast: bool,
-    source: String,
+    pub(super) id: String,
+    pub(super) package_id: String,
+    pub(super) variant_id: String,
+    pub(super) revision: String,
+    pub(super) name: String,
+    pub(super) look: String,
+    pub(super) high_contrast: bool,
+    pub(super) source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) package_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sample: Option<[Option<String>; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -42,7 +54,7 @@ fn key(value: &str) -> bool {
 
 pub(super) const DATA_LIMIT: usize = 8 * 1024 * 1024;
 
-fn read(root: &Path, parts: &[&str]) -> CommandResult<Option<Vec<u8>>> {
+pub(super) fn read(root: &Path, parts: &[&str]) -> CommandResult<Option<Vec<u8>>> {
     let mut path = root.to_path_buf();
     for part in parts {
         path.push(part);
@@ -67,7 +79,23 @@ impl ThemeCatalog {
         let Some(data) = read(root, &["themes", "index.json"])? else {
             return Ok(Self::default());
         };
-        let Index { version, catalog } = serde_json::from_slice(&data).map_err(|_| "Invalid theme index.")?;
+        Self::decode(&data)
+    }
+
+    pub(super) fn encode(&self) -> CommandResult<String> {
+        let data = serde_json::to_string(
+            &serde_json::json!({"version":1,"generation":self.generation,"installed":self.installed}),
+        )
+        .map_err(|e| e.to_string())?;
+        if data.len() > DATA_LIMIT {
+            return Err("Theme index exceeds 8 MiB.".into());
+        }
+        Self::decode(data.as_bytes())?;
+        Ok(data)
+    }
+
+    fn decode(data: &[u8]) -> CommandResult<Self> {
+        let Index { version, catalog } = serde_json::from_slice(data).map_err(|_| "Invalid theme index.")?;
         if version != 1 || !(1..=9_007_199_254_740_991).contains(&catalog.generation) {
             return Err("Unsupported theme index.".into());
         }
@@ -172,6 +200,11 @@ impl ThemeEntry {
         let Some(data) = read(root, &["themes", "packages", &self.package_id, &self.revision, &name])? else {
             return Ok(None);
         };
+        if let Some(expected) = &self.digest
+            && super::install::digest(&data) != *expected
+        {
+            return Err("Theme data changed on disk.".into());
+        }
         let payload: ThemePayload = serde_json::from_slice(&data).map_err(|_| "Invalid theme data.")?;
         payload.validate(&self.look)?;
         Ok(Some(payload))
@@ -179,6 +212,41 @@ impl ThemeEntry {
 }
 
 impl ThemePayload {
+    pub(super) fn sample(&self) -> [Option<String>; 4] {
+        let mut sample = [
+            self.colors
+                .get("editor.background")
+                .or(self.syntax.bg.as_ref())
+                .cloned(),
+            None,
+            None,
+            None,
+        ];
+        for rule in &self.syntax.settings {
+            let Some(color) = &rule.settings.foreground else {
+                continue;
+            };
+            let mut add = |scope: &str| {
+                let index = match scope.trim() {
+                    "keyword" => 1,
+                    "entity.name.function" => 2,
+                    "string" => 3,
+                    _ => return,
+                };
+                sample[index] = Some(color.clone());
+            };
+            match &rule.scope {
+                Scope::One(scopes) => scopes.split(',').for_each(add),
+                Scope::Many(scopes) => {
+                    for scope in scopes {
+                        add(scope)
+                    }
+                }
+            }
+        }
+        sample
+    }
+
     pub(super) fn validate(&self, look: &str) -> CommandResult<()> {
         let syntax = &self.syntax;
         for rule in &syntax.settings {

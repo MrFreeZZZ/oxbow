@@ -16,7 +16,9 @@ type Session = {
 export type PreviewSnapshot = { version: number; session: Session | null };
 
 type Transport = Pick<typeof api, "beginThemePreview" | "previewTheme" | "acceptTheme" | "cancelThemePreview">;
+type Inspect = (sessionId: number, sequence: number, signal: AbortSignal) => Promise<PreviewChoice>;
 type Request = {
+  inspect?: Inspect;
   sessionId: number;
   sequence: number;
   choice: PreviewChoice;
@@ -95,7 +97,7 @@ export class ThemePreview {
     this.loading = false;
   }
 
-  highlight(choice: PreviewChoice | null) {
+  highlight(choice: PreviewChoice | null, inspect?: Inspect) {
     if (!this.session || !this.owner || this.accepting) return;
     this.#stop();
     this.#display?.abort();
@@ -110,7 +112,7 @@ export class ThemePreview {
       return false;
     });
     if (!choice) return;
-    const request = this.#request = { sessionId, sequence, choice, reserved, abort: new AbortController() };
+    const request = this.#request = { sessionId, sequence, choice, inspect, reserved, abort: new AbortController() };
     this.#timer = setTimeout(() => void this.#prepare(request), 200);
   }
 
@@ -119,10 +121,12 @@ export class ThemePreview {
   }
 
   async #load(request: Request) {
-    const { sessionId, sequence, choice, abort } = request;
+    const { sessionId, sequence, abort } = request;
     this.loading = true;
     try {
       if (!await request.reserved || abort.signal.aborted) return false;
+      const choice = request.inspect ? await request.inspect(sessionId, sequence, abort.signal) : request.choice;
+      if (abort.signal.aborted) return false;
       const loaded = await this.#store.preparePreview(choice, abort.signal);
       if (abort.signal.aborted) return false;
       // The worker can reject a palette. Do not announce or save it until it renders.
@@ -142,8 +146,15 @@ export class ThemePreview {
     }
   }
 
-  async accept() {
+  async ready() {
+    if (!this.#request) return false;
+    clearTimeout(this.#timer);
+    return this.#prepare(this.#request);
+  }
+
+  async accept(install?: (sessionId: number, sequence: number) => Promise<void>) {
     if (this.accepting || !this.#request) return false;
+    if (this.#request.inspect && (!install || this.error)) return false;
     if (this.error) this.highlight(this.#request.choice);
     const request = this.#request;
     clearTimeout(this.#timer);
@@ -151,7 +162,8 @@ export class ThemePreview {
     try {
       if (!await this.#prepare(request) || request.abort.signal.aborted) return false;
       this.#saving = true;
-      await this.#api.acceptTheme(request.sessionId, request.sequence);
+      if (install) await install(request.sessionId, request.sequence);
+      else await this.#api.acceptTheme(request.sessionId, request.sequence);
       return true;
     } catch (error) {
       if (!request.abort.signal.aborted) {

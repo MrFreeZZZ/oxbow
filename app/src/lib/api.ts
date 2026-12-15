@@ -1,5 +1,6 @@
 import type { PreviewChoice, PreviewSnapshot, ThemeSlot } from "./themePreview.svelte";
-import type { ThemeCatalog, ThemePayload } from "./themeCatalog";
+import type { ImportKind, ImportSummary, ThemeListing } from "./themeImport";
+import type { ThemeEntry, ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { MenuPart } from "./appMenu";
@@ -394,6 +395,14 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   cancelThemePreview: (sessionId: number, sequence: number) =>
     invoke<PreviewSnapshot>("cancel_theme_preview", { sessionId, sequence }),
   acceptTheme: (sessionId: number, sequence: number) => invoke<void>("accept_theme", { sessionId, sequence }),
+  discoverThemes: (sessionId: number, kind: ImportKind) =>
+    invoke<ThemeListing | null>("discover_themes", { sessionId, kind }),
+  prepareThemeImport: (sessionId: number, sequence: number, candidate: string, look?: string) =>
+    invoke<ImportSummary>("prepare_theme_import", { sessionId, sequence, candidate, look }),
+  themeImportPayload: (id: string, revision: string) =>
+    invoke<[ThemeEntry, ThemePayload]>("theme_import_payload", { id, revision }),
+  installTheme: (candidate: string, variant: string, sessionId: number, sequence: number) =>
+    invoke<void>("install_theme", { candidate, variant, sessionId, sequence }),
   themeCatalog: () => invoke<ThemeCatalog>("theme_catalog"),
   themePayload: (id: string, revision: string) => invoke<ThemePayload | null>("theme_payload", { id, revision }),
   allSettings: () => invoke<AllSettings>("all_settings"),

@@ -40,6 +40,7 @@ pub(crate) struct Session {
     pub(crate) snapshots: AtomicU64,
     /// Revision and last look shared with the windows.
     pub(crate) settings: Mutex<crate::preferences::SettingsVersion>,
+    pub(crate) imports: Mutex<crate::themes::discovery::Imports>,
     pub(crate) themes: Mutex<crate::themes::ThemeCatalog>,
     /// Changes running in each repository, one at a time.
     pub(crate) turns: Arc<turns::Turns>,

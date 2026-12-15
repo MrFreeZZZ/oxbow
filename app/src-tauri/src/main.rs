@@ -191,6 +191,7 @@ fn main() {
             // Before anything runs git: it must find git-lfs where Homebrew put it.
             oxbow_core::lfs::extend_path();
             let handle = app.handle();
+            themes::install::startup(handle);
             let settings = read_settings(handle);
             let session = handle.state::<Session>();
             session
@@ -336,6 +337,10 @@ fn main() {
             preview::preview_theme,
             preview::cancel_theme_preview,
             preview::accept_theme,
+            themes::discovery::discover_themes,
+            themes::discovery::prepare_theme_import,
+            themes::discovery::theme_import_payload,
+            preview::install_theme,
             themes::theme_catalog,
             themes::theme_payload,
             preferences::set_settings_key,
