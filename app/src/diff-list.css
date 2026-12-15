@@ -44,7 +44,7 @@
 }
 
 .diff-list-row[aria-current="true"],
-.diff-list-row:has(> [aria-current="true"]) {
+.diff-list-row:is(.open, .on) {
   background: var(--selection-fill);
   box-shadow: inset 0 0 0 1px var(--selection-border);
 }
@@ -151,13 +151,13 @@
 }
 
 .history-file-list .diff-list-row[aria-current="true"],
-.history-file-list .diff-list-row:has(> [aria-current="true"]) {
+.history-file-list .diff-list-row:is(.open, .on) {
   background: var(--sel-idle);
   box-shadow: none;
 }
 
-.inline-files .diff-list-file:is([aria-current="true"], button[data-file-focus]:is(:focus-visible, .key-focus)),
-.inline-files .diff-list-file:has(> :is([aria-current="true"], button[data-file-focus]:is(:focus-visible, .key-focus))) {
+.inline-files .diff-list-file:is([aria-current="true"], .open, button[data-file-focus]:is(:focus-visible, .key-focus)),
+.inline-files .diff-list-file:has(> button[data-file-focus]:is(:focus-visible, .key-focus)) {
   /* Match the branch label composited over the selected commit. */
   --file-label-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-label), transparent);
   --file-commit-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-head), transparent);

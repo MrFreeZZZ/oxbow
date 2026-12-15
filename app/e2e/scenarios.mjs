@@ -441,11 +441,29 @@ export const SCENARIOS = [
         await select("Many files");
         await page.until(() => files()?.querySelector(".diff-list-file"), "loaded commit files");
         if (files().querySelector(".diff-list-group")) throw new Error("The History file list still shows All Changes");
-        commit("Many files").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        await page.click("Open Changes");
-        const summary = () => document.querySelector("aside.panel .diff-toolbar .diff-section-heading");
-        await page.until(() => summary()?.querySelector(".diff-count")?.textContent === "301" &&
-          summary().querySelector(".file-line-counts") && page.words(summary().querySelector(".file-line-counts")) === "+301 −0", "commit totals in the right diff");
+        const openChanges = async (title) => {
+          commit(title).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+          // Every graph row also has an Open Changes button.
+          const item = await page.until(() => page.all('[aria-label="Commit menu"] [role=menuitem]')
+            .find(el => page.words(el) === "Open Changes"), `${title}: Open Changes in the commit menu`);
+          item.click();
+          await page.until(() => !item.isConnected && page.all("aside.panel .head-title").some(el => page.words(el) === title),
+            `${title}: open changes in the right panel`);
+        };
+        await openChanges("Many files");
+        const summary = () => {
+          const headings = page.all("aside.panel .diff-toolbar.all-changes .diff-section-heading");
+          const title = headings.length === 1 && headings[0].closest(".panel").querySelector(".head-title");
+          if (title && page.words(title) === "Many files")
+            return headings[0];
+        };
+        await page.until(() => {
+          const heading = summary();
+          const counts = heading?.querySelectorAll(".file-line-counts > span");
+          return heading?.querySelector(".label")?.textContent === "All Changes" &&
+            heading.querySelector(".diff-count")?.textContent === "301" &&
+            counts.length === 2 && counts[0].textContent === "+301" && counts[1].textContent === "−0";
+        }, "Many files: 301 files, +301 −0 in the right diff");
         if (fileRows().length >= 100 || scroll.scrollHeight < 7000) throw new Error("Files were not virtualized in History");
         const assertSpacing = (elements, label) => {
           const field = filter().closest(".search-control").getBoundingClientRect();
@@ -472,17 +490,31 @@ export const SCENARIOS = [
         const shadow = getComputedStyle(files().closest(".inline-files"), "::before");
         if (!shadow.backgroundImage.includes("linear-gradient") || shadow.pointerEvents !== "none" || pinnedTitle())
           throw new Error("The file guide needs a non-interactive gradient, with no duplicate title before scrolling");
+        const checkBand = async (label) => {
+          await page.until(() => {
+            const ticks = scroll.querySelector(".file-graph-ticks");
+            const selected = files()?.querySelector('[aria-current="true"]')?.closest("[data-history-file-key]");
+            if (!ticks || !selected) return false;
+            const start = parseFloat(ticks.style.getPropertyValue("--selected-file-start"));
+            const end = parseFloat(ticks.style.getPropertyValue("--selected-file-end"));
+            const top = ticks.getBoundingClientRect().top;
+            const box = selected.getBoundingClientRect();
+            return Math.abs(top + start - box.top) <= 0.5 && Math.abs(top + end - box.bottom) <= 0.5;
+          }, label + ": graph ticks aligned with the selected file");
+        };
         setFilter("file-150.ts");
         const filtered = await page.until(() => page.all(".history button.diff-list-file", "file-150.ts")[0], "path filter");
         filtered.click();
         await page.until(() => document.querySelector(".history .diff-list-file[aria-current=true]"), "selected file");
         if (filter().value !== "file-150.ts" || !document.querySelector(".history .diff-list-file[aria-current=true]"))
           throw new Error("Opening a file lost its filter or selection");
+        await checkBand("filtered");
         setFilter("");
         await page.until(() => scroll.scrollHeight > 7000, "unfiltered list height");
         scroll.scrollTop = 3650;
         const fileAt = (name) => page.all(".history button.diff-list-file", name)[0];
         const previous = await page.until(() => fileAt("file-149.ts"), "previous file in the middle of the list");
+        await checkBand("virtualized");
         previous.focus({ preventScroll: true });
         const pageKey = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
         const index = () => Number(document.activeElement.closest("[data-history-file-index]")?.dataset.historyFileIndex);
@@ -552,8 +584,7 @@ export const SCENARIOS = [
         commit("Uncommitted changes").click();
         await page.until(() => !isOpen("Uncommitted changes") &&
           document.querySelector('aside .diff:not(.pane-hidden) [data-path="src/f1.txt"]'), "collapsing keeps the working-copy file diff");
-        commit("Uncommitted changes").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        await page.click("Open Changes");
+        await openChanges("Uncommitted changes");
         await page.until(() => document.querySelector('aside .all-diffs [aria-label="Unstaged changes"]') &&
           document.querySelector('aside .all-diffs [aria-label="Staged changes"]'), "Open Changes restores the working-copy overview");
         const label = document.querySelector("aside .all-changes .heading-slot .label");
@@ -581,8 +612,7 @@ export const SCENARIOS = [
         commit("Many files").click();
         await page.until(() => !files() && document.querySelector("aside.panel .diff-toolbar .caption")?.textContent.includes("File 1 of 301"),
           "commit click closes the list and keeps the single-file diff");
-        commit("Many files").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        await page.click("Open Changes");
+        await openChanges("Many files");
         await page.until(() => summary()?.querySelector(".label")?.textContent === "All Changes", "Open Changes restores the commit overview");
       });
       const restarted = await ctx.start(dir);
@@ -1060,25 +1090,40 @@ export const SCENARIOS = [
           ["Uncommitted changes", "untracked", "src/working-0.txt"],
         ]) {
           viewport.scrollTop = 0;
+          const step = `${title} / ${path}`;
           const row = await page.until(() => commit(title), title);
-          row.click();
-          const block = () => document.getElementById(commit(title)?.getAttribute("aria-controls"));
-          const key = CSS.escape(JSON.stringify([group, path]));
-          const firstFile = () => block()?.querySelector(`[data-history-file-key=${key}] :is(button.diff-list-file, button.name)`);
-          (await page.until(firstFile, "first file in the list")).click();
-          await page.until(() => firstFile()?.matches('[aria-current="true"]'), "first file selected");
-
+          const canvas = viewport.querySelector(".canvas");
+          const before = canvas.offsetHeight;
           const start = parseFloat(row.style.top);
-          viewport.scrollTop = parseFloat(block().style.top) + 960;
-          const pinned = await page.until(() => block()?.querySelector(".file-list-title"), "pinned title");
+          row.click();
+          const id = await page.until(() => row.getAttribute("aria-controls"), `${step}: expanded list`);
+          const block = () => document.getElementById(id);
+          const key = CSS.escape(JSON.stringify([group, path]));
+          const firstFile = (list) => list?.querySelector(`[data-history-file-key=${key}] :is(button.diff-list-file, button.name)`);
+          (await page.until(() => firstFile(block()), `${step}: first file`)).click();
+          // ResizeObserver must have included this list in the graph's scroll geometry.
+          const measured = await page.until(() => {
+            const list = block();
+            if (!firstFile(list)?.matches('[aria-current="true"]')) return false;
+            const height = list.offsetHeight;
+            return height > 960 && Math.abs(canvas.offsetHeight - before - height) <= 1 && list;
+          }, `${step}: selected file and measured list`);
+          const target = parseFloat(measured.style.top) + 960;
+          viewport.scrollTop = target;
+          const pinned = await page.until(() => {
+            const button = block()?.querySelector(".file-list-title");
+            return Math.abs(viewport.scrollTop - target) <= 1 && button && page.words(button) === title && page.visible(button) && button;
+          }, `${step}: pinned title at ${target}`);
           pinned.click();
-          await page.paint();
-          if (Math.abs(viewport.scrollTop - start) > 1)
-            throw new Error(`The pinned title did not return to the start of ${title}`);
-          await page.until(() => !block()?.querySelector(".file-list-title") &&
-            firstFile()?.matches('[aria-current="true"]') &&
-            firstFile().getBoundingClientRect().top >= viewport.getBoundingClientRect().top,
-          "the open list and its selected first file are visible");
+          await page.until(() => {
+            const list = block();
+            const file = firstFile(list);
+            if (!file?.matches('[aria-current="true"]') || list.querySelector(".file-list-title") ||
+                commit(title)?.getAttribute("aria-controls") !== id || Math.abs(viewport.scrollTop - start) > 1) return false;
+            const box = viewport.getBoundingClientRect();
+            const fileBox = file.getBoundingClientRect();
+            return fileBox.top >= box.top && fileBox.bottom <= box.bottom;
+          }, `${step}: return to ${start} with the selected file visible`);
         }
       });
     },
@@ -1124,10 +1169,14 @@ export const SCENARIOS = [
           await page.click("File list view");
           await page.click(`View as ${mode}`);
           await page.paint();
-          if (mode === "List") {
-            const icon = file("untracked", "tests/new.txt").querySelector(".history-file-icon");
-            if (icon.getBoundingClientRect().left !== row.querySelector(".summary").getBoundingClientRect().left)
-              throw new Error("The working copy file icon does not align with its title");
+          const left = row.querySelector(".summary").getBoundingClientRect().left;
+          const filter = block().querySelector(".search-control").getBoundingClientRect().left;
+          for (const name of ["unstaged", "untracked", "staged"]) {
+            const icon = group(name).querySelector(".history-file-icon").getBoundingClientRect().left;
+            // Each fixture path has one folder. Tree adds 6 px, one level (8) and the leaf inset (19).
+            const inset = mode === "Tree" ? 33 : 0;
+            if (Math.abs(icon - left - inset) > 0.5 || Math.abs(icon - filter - inset) > 0.5)
+              throw new Error(`${name} (${mode}): expected icon ${inset}px from title ${left} and filter ${filter}, got ${icon}`);
           }
           for (const row of [group("untracked").querySelector(".ghead"), file("untracked", "tests/new.txt"), ...(mode === "Tree" ? [group("untracked").querySelector(".folder-row")] : [])]) {
             const box = row.querySelector('[role="checkbox"]').getBoundingClientRect();
@@ -1177,7 +1226,7 @@ export const SCENARIOS = [
         await page.until(() => rows().length === 1, "one file");
         const title = page.all('[aria-label="Commits"] [role=treeitem]', "Commit 1")[0].querySelector(".summary");
         const icon = rows()[0].querySelector(".history-file-icon");
-        if (icon.getBoundingClientRect().left !== title.getBoundingClientRect().left)
+        if (Math.abs(icon.getBoundingClientRect().left - title.getBoundingClientRect().left) > 0.5)
           throw new Error("The commit file icon does not align with its title");
         await page.until(() => icon.querySelector("img")?.naturalWidth > 0, "Material file icon");
         if (document.querySelector(`${inline} ${field}`)) throw new Error("A single file showed a filter");
@@ -1188,13 +1237,59 @@ export const SCENARIOS = [
         if (renamed.querySelector(".diff-list-badge")?.textContent !== "R") throw new Error("Rename marker is missing");
         if (page.words(renamed).includes("Renamed")) throw new Error("Duplicate Renamed label in History");
         if (document.querySelector(`${inline} ${field}`)) throw new Error("Four files showed a filter");
-        const graph = document.querySelector('[aria-label="Commits"][role="tree"]');
-        graph.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-        if (document.activeElement !== rows()[0]) throw new Error("Tab skipped the files when the filter was hidden");
-
-        await select("Five paths");
-        await page.until(() => rows().length === 5 && rows()[0].title.includes("5-path"), "five files");
-        const filter = await page.until(() => document.querySelector(`${inline} ${field}`), "filter for five files");
+      });
+      for (const title of ["Four paths", "Five paths"]) {
+        await app.js(async (page, title) => {
+          const graph = document.querySelector('[aria-label="Commits"][role="tree"]');
+          const commit = page.all('[aria-label="Commits"] [role=treeitem]', title)[0];
+          if (title === "Five paths") {
+            commit.click();
+            await page.until(() => {
+              const rows = document.querySelectorAll(".history .inline-files.active .diff-list-file");
+              return rows.length === 5 && rows[0].title.includes("5-path");
+            }, "five files");
+          }
+          graph.focus();
+          await page.until(() => document.activeElement === graph && graph.getAttribute("aria-activedescendant") === commit.id &&
+            commit.getAttribute("aria-expanded") === "true", `${title} focused in the graph`);
+          // Record where each real key lands without a WebDriver round trip per key.
+          const list = document.getElementById(commit.getAttribute("aria-controls"));
+          const entry = title === "Four paths" ? "button.diff-list-file" : 'input[aria-label="Filter files"]';
+          const trace = [];
+          window.__historyFocus = trace;
+          const record = (event) => {
+            if (event.code !== "Tab" && event.key !== "Tab" && event.key !== "ArrowRight") return;
+            const active = document.activeElement;
+            if (active === graph && graph.getAttribute("aria-activedescendant") === commit.id) trace.push("graph");
+            else if (active === commit.querySelector(".open-changes")) trace.push("Open Changes");
+            else if (active === list.querySelector(entry)) trace.push("entry");
+            else trace.push(active?.outerHTML.slice(0, 120));
+            if (event.key === "ArrowRight") window.removeEventListener("keydown", record, true);
+          };
+          window.addEventListener("keydown", record, true);
+        }, title);
+        await app.keys("Tab", "Shift+Tab", "Tab", "Tab", "Shift+Tab", "ArrowRight");
+        const trace = await app.js(async (page, title) => {
+          const list = document.querySelector(`.history .inline-files.active[aria-label="Files in ${title}"]`);
+          const trace = window.__historyFocus;
+          delete window.__historyFocus;
+          await page.until(() => list?.querySelector("button.diff-list-file") === document.activeElement,
+            `${title}: Right focuses the first file`);
+          if (!page.all("aside.panel .head-title", "Five paths").length || !page.all("aside.panel .all-changes").length)
+            throw new Error(`${title}: navigating changed the open Five paths overview`);
+          return trace;
+        }, title);
+        assert.deepEqual(trace, ["graph", "Open Changes", "graph", "Open Changes", "entry", "graph"],
+          `${title}: Tab and Shift+Tab between graph, Open Changes and ${title === "Four paths" ? "first file" : "filter"}`);
+      }
+      await app.js(async (page) => {
+        const inline = ".history .inline-files.active";
+        const field = 'input[aria-label="Filter files"]';
+        const rows = () => document.querySelectorAll(`${inline} .diff-list-file`);
+        const select = async (label) => {
+          (await page.until(() => page.all('[aria-label="Commits"] [role=treeitem]', label)[0], label)).click();
+        };
+        const filter = document.querySelector(`${inline} ${field}`);
         filter.value = "src/4-path-1.txt";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => rows().length === 1 && rows()[0].title.includes("5-path-1"), "filter matches the old rename path");
@@ -1205,6 +1300,9 @@ export const SCENARIOS = [
         await page.until(() => !rows().length && filter.isConnected, "filter retained with zero matches");
 
         await select("Four paths");
+        await page.until(() => !document.querySelector('.inline-files[aria-label="Files in Four paths"]') && filter.isConnected,
+          "clicking the already open Four paths closes only its list");
+        await select("Four paths");
         await page.until(() => rows().length === 4 && rows()[0].title.includes("4-path"), "all four files after switching from a filtered commit");
         await select("Four paths");
         await page.until(() => !document.querySelector(inline), "second click closes the four-file list");
@@ -1213,9 +1311,10 @@ export const SCENARIOS = [
         await page.click("Hide Graph");
         await page.click("Show Graph");
         await page.until(() => rows().length === 4, "four-file list restored with the graph");
-        await select("Five paths");
-        await page.until(() => !rows().length && document.querySelector(`${inline} ${field}`)?.value === "no matching path",
-          "the five-file filter survived hiding the graph");
+        await page.until(() => {
+          const five = page.all('.inline-files[aria-label="Files in Five paths"]')[0];
+          return five?.querySelector(field)?.value === "no matching path" && !five.querySelector(".diff-list-file");
+        }, "the five-file filter survived hiding the graph");
         await select("Uncommitted changes");
         await page.until(() => document.querySelector(`${inline} [aria-label="Working copy"] ${field}`), "the working copy still has its filter");
       });
@@ -1464,14 +1563,10 @@ export const SCENARIOS = [
     async run(ctx) {
       const a = repo(`${ctx.dir}/panes-a`, 1);
       const b = repo(`${ctx.dir}/panes-b`, 1);
-      const setup = await ctx.start(a);
-      await setup.js(async (_page, a, b) => {
-        localStorage.setItem("oxbow.repoTabs.layout", JSON.stringify({ paths: [a, b], active: a }));
-        await window.__TAURI_INTERNALS__.invoke("set_setting", {
-          key: "oxbow.diff.panes", value: { fileListHidden: false, diffHidden: true },
-        });
-      }, a, b);
-
+      write(ctx.config, "settings.json", JSON.stringify({
+        "oxbow.diff.panes": { fileListHidden: false, diffHidden: true },
+      }));
+      write(ctx.config, "recent-repositories.json", JSON.stringify([{ path: b, opened: 1 }]));
       const app = await ctx.start(a);
       await app.js(async (page, a, b) => {
         const select = async (path) => {
@@ -1480,13 +1575,17 @@ export const SCENARIOS = [
           await page.until(() => page.all("[data-tab-id][aria-current=true]").some(el => el.title === path), `${path} selected`);
           await page.paint();
         };
-        await select(b);
-        await page.until(() => page.button("Hide Graph"), "the second repository's commit details");
+        await page.click("Open recent repository");
+        const option = await page.until(() => page.all('[aria-label="Open a recent repository"] [role=option]')
+          .find(item => item.querySelector(".detail")?.textContent === b), b);
+        option.click();
+        await page.until(() => page.all('[data-tab-id][aria-current=true]').some(tab => tab.title === b) &&
+          page.all('button[aria-label="Hide Graph"]').length, "the second repository's commit details");
         await page.until(() => page.all('aside.panel .diff [data-path="src/f1.txt"] .code').length, "diff visible with an old file-pane preference");
         await select(a);
         await page.click("Hide Graph");
         await select(b);
-        await page.until(() => page.button("Show Graph"), "the second repository with the graph hidden", 2500);
+        await page.until(() => page.all('button[aria-label="Show Graph"]').length, "the second repository with the graph hidden", 2500);
       }, a, b);
       const settings = path.join(ctx.config, "settings.json");
       const expectSaved = async (key) => {
@@ -1497,17 +1596,25 @@ export const SCENARIOS = [
       };
       await expectSaved("oxbow.changes.expanded");
 
-      const restarted = await ctx.start(a);
-      await restarted.js(async (page) => {
-        await page.until(() => page.button("Show Graph"), "the hidden graph restored");
+      // Restore the last active tab without waiting for rows in the hidden graph.
+      const restarted = await ctx.start();
+      await restarted.js(async (page, path) => {
+        const rows = () => page.all('[aria-label="Commits"] [role=treeitem]');
+        await page.until(() => page.all("[data-tab-id][aria-current=true]").some(tab => tab.title === path) &&
+          page.all('button[aria-label="Show Graph"]').length && !rows().length && page.all('aside.panel .diff [data-path="src/f1.txt"] .code').length,
+        `Hide Graph restart: visible diff in ${path}`);
         await page.click("Show Graph");
+        await page.until(() => rows().length, "Show Graph restores the commit rows");
         await page.click("Hide Diff");
-      });
+      }, b);
       await expectSaved("oxbow.history.detailsHidden");
-      const again = await ctx.start(a);
-      await again.js(async (page) => {
-        await page.until(() => page.button("Show Diff"), "the hidden diff restored");
-      });
+      const again = await ctx.start();
+      await again.js(async (page, path) => {
+        await page.until(() => page.all('button[aria-label="Show Diff"]').length &&
+          page.all("[data-tab-id][aria-current=true]").some(tab => tab.title === path) &&
+          page.all('[aria-label="Commits"] [role=treeitem]').length && !page.all("aside.panel .diff").length,
+        "Hide Diff restart: visible graph without the diff");
+      }, b);
     },
   },
   {
@@ -1808,18 +1915,22 @@ export const SCENARIOS = [
       await app.js(async (page) => {
         const commit = (name) => page.all("[aria-label=Commits] [role=treeitem]", name)[0];
         (await page.until(() => commit("Commit 3"), "Commit 3")).click();
-        commit("Commit 1").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+        const mac = navigator.platform.startsWith("Mac");
+        commit("Commit 1").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: !mac, metaKey: mac }));
         (await page.until(() => document.querySelector("aside.panel .diff-list-group .group-title")?.closest("button"), "comparison All Changes")).click();
       });
       const verify = (row, focusSelector = row) => app.js(async (page, row, focusSelector) => {
         await page.until(() => {
-          const current = document.querySelector('aside.panel [data-steps] [aria-current="true"]');
-          return current?.matches(row) && document.activeElement?.matches(focusSelector);
+          const list = document.querySelector("aside.panel [data-comparison-files]");
+          const current = list?.querySelector('[aria-current="true"]');
+          if (!current?.matches(row) || !document.activeElement?.matches(focusSelector)) return false;
+          const open = list.querySelectorAll(".diff-list-file.open");
+          return current.matches(".diff-list-group") ? !open.length : open.length === 1 && open[0].contains(current);
         }, row + " with expected focus");
       }, row, focusSelector);
       const all = ".diff-list-group";
-      const first = '[title="src/f2.txt"]';
-      const last = '[title="src/f3.txt"]';
+      const first = 'aside.panel [data-comparison-files] button[title="src/f2.txt"]';
+      const last = 'aside.panel [data-comparison-files] button[title="src/f3.txt"]';
       await app.keys("Ctrl+PageDown");
       await verify(first);
       await app.keys("Ctrl+PageUp");
@@ -1828,10 +1939,16 @@ export const SCENARIOS = [
       await verify(last);
       await app.keys("Ctrl+PageDown");
       await verify(all);
-      const focus = (selector) => app.js((page, selector) => document.querySelector(selector).focus(), selector);
+      const focus = (selector) => app.js(async (page, selector) => {
+        const control = await page.until(() => page.all(selector)[0], selector);
+        control.focus();
+        await page.until(() => document.activeElement === control, `focus on ${selector}`);
+      }, selector);
       const filter = 'aside.panel input[aria-label="Filter files"]';
       await focus(last);
       await app.keys("ArrowUp");
+      await verify(all, first);
+      await app.keys("Space");
       await verify(first);
       await focus(filter);
       await app.keys("f3");

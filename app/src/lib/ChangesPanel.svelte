@@ -1708,12 +1708,14 @@
     border: 0;
   }
   .history-file-list .lists {
-    --history-file-indent: 14px;
     overflow: visible;
     scrollbar-gutter: auto;
     padding: 0;
   }
-  .history-file-list .lists :global(.diff-list-row:has(> [role="checkbox"])) {
+  .history-file-list .lists :global(.file-tree) {
+    --history-file-indent: 14px;
+  }
+  .history-file-list .lists :global(.diff-list-row.checkable) {
     position: relative;
     padding-inline-end: var(--history-group-action-inset);
   }
@@ -2041,7 +2043,8 @@
   }
   .gtitle.conflicted {
     color: var(--red);
-    padding-inline-start: calc(var(--history-file-indent) + 5.5px);
+    /* Match the 18px chevron, 2px gap and -0.5px title margin of other groups. */
+    padding-inline-start: 19.5px;
   }
   .ghead .n {
     letter-spacing: normal;

@@ -185,7 +185,7 @@
       {:else}
       <HistoryFileRows {rows} view={viewport.view}>
         {#snippet row({ file })}
-        <div class="diff-list-row diff-list-file file" data-file-row>
+        <div class="diff-list-row diff-list-file file" class:open={path === file.path} data-file-row>
           <button class="diff-list-row-control name" data-file-focus={file.path} aria-current={path === file.path ? "true" : undefined} onclick={(event) => rowClick(event, file.path)} onkeydown={(event) => activateFile(event, () => onOpen(file.path))} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
             <span class="diff-list-badge {tone[file.status] ?? "orange"}">{statusIcon[file.status] ?? "M"}</span>
             <PathName path={file.path} />

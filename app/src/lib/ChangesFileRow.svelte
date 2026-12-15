@@ -31,6 +31,7 @@
 <div
   class="file diff-list-row diff-list-file"
   class:open
+  class:checkable={group !== "conflicted"}
   class:bin={unstaged}
   class:can-stage={!!events.stageAction}
   class:moving={moving}

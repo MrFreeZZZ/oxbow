@@ -123,10 +123,11 @@
   {@const file = entry.kind === "file" ? entry.file : null}
   {@const title = entry.kind === "file" ? (entry.file.oldPath ? `${entry.file.oldPath} → ${entry.file.path}` : entry.file.path)
     : entry.kind === "folder" ? entry.path : entry.name}
-  <div class="pickrow" class:marked={file && item.checked.has(file.path)}>
+  {@const current = !!file && target?.id === id && target.path === file.path}
+  <div class="pickrow" class:current class:marked={file && item.checked.has(file.path)}>
     <button class="diff-list-row diff-list-file diff-list-row-control" class:file={!!file} class:heading={entry.kind === "untracked"}
       data-file-focus={entry.key} {title}
-      aria-current={file && target?.id === id && target.path === file.path ? "true" : undefined}
+      aria-current={current ? "true" : undefined}
       aria-expanded={entry.kind === "file" ? undefined : entry.open}
       onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); activate(entry, false); }}
       onkeydown={(event) => rowKey(event, entry)}
@@ -198,7 +199,7 @@
   }
   .rows { position: relative; }
   /* Four ticks per History row. The open row paints its own band, even in a virtualized tree. */
-  .rows::before, .pickrow:has(> button.file[aria-current="true"])::before {
+  .rows::before, .pickrow.current::before {
     content: "";
     position: absolute;
     left: var(--tick-x);
@@ -210,7 +211,7 @@
     inset-block: -64px 0;
     background: color-mix(in srgb, var(--file-list-lane) 30%, transparent);
   }
-  .pickrow:has(> button.file[aria-current="true"])::before {
+  .pickrow.current::before {
     inset-block: 2px 0;
     background: var(--file-list-lane);
   }
@@ -251,7 +252,7 @@
   .pickrow > :global(.tick)::before { content: ""; position: absolute; inset: -5px; }
   .pickrow > :global(.tick:hover) { border-color: var(--stash-lane); }
   .pickrow.marked { background: color-mix(in srgb, var(--stash-lane) 6%, transparent); }
-  .pickrow:has(> [aria-current="true"]) { background: var(--stash-selection); }
+  .pickrow.current { background: var(--stash-selection); }
   .pickrow > button.diff-list-file {
     min-width: 0;
     height: 100%;

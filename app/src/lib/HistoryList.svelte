@@ -237,17 +237,30 @@
       selectedFileBand = null;
       return;
     }
-    // Measure the rendered file so filtering, folding and virtual scrolling share its selection.
-    const update = () => {
-      const file = block.querySelector('[data-history-file-key]:has([aria-current="true"])');
-      selectedFileBand = file ? { id, top: file.getBoundingClientRect().top - block.getBoundingClientRect().top } : null;
+    // Virtual rows can change in batches. Measure the final selection once per frame.
+    let frame: number | undefined;
+    const schedule = () => {
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        const file = block.querySelector('[data-history-file-key] [aria-current="true"]')?.closest("[data-history-file-key]");
+        if (!file) {
+          selectedFileBand = null;
+          return;
+        }
+        const top = file.getBoundingClientRect().top - block.getBoundingClientRect().top;
+        if (selectedFileBand?.id !== id || selectedFileBand.top !== top) selectedFileBand = { id, top };
+      });
     };
-    const changes = new MutationObserver(update);
+    const changes = new MutationObserver(schedule);
     changes.observe(block, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-current", "style"] });
-    const resize = new ResizeObserver(update);
+    const resize = new ResizeObserver(schedule);
     resize.observe(block);
-    update();
-    return () => { changes.disconnect(); resize.disconnect(); };
+    schedule();
+    return () => {
+      changes.disconnect();
+      resize.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   });
 
   function fileView(id: string): HistoryFilesViewport {

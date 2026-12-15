@@ -55,7 +55,7 @@
   {#snippet fileRow(file: FileChange, index?: number)}
     {@const b = badge[file.status]}
     {@const open = opened === file.path}
-    <div class="file diff-list-row diff-list-file">
+    <div class="file diff-list-row diff-list-file" class:open>
       <button class="name diff-list-row-control" data-group="amend" data-path={file.path} data-file-focus={historyFileKey("amend", file.path)} onkeydown={(event) => onFileKey(event, file, index)} onkeyup={onKeyUp}
         onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onOpen(file.path); }} aria-current={open ? "true" : undefined} title="{file.path} · its changes in the last commit">
         {#if view || tree}<HistoryIcon path={file.path} />{/if}
