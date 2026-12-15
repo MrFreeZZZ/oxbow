@@ -285,12 +285,19 @@
     if (id) await navigate({ id, name: "Reimport…", icon: "upload" }, details);
   }
 
+  function closePicker() {
+    // Invalidate the offer before a late update plan can ask for confirmation.
+    if (details && !remote && !pendingChange) market.close();
+    void themePreview.cancel();
+  }
+
   async function checkUpdate() {
     if (busy || !session || !details) return;
     const id = session.sessionId;
     error = undefined;
+    dialog?.focus();
     await market.checkUpdate(id, details);
-    if (session?.sessionId === id) void focusPage();
+    if (session?.sessionId === id && (market.update !== undefined || market.error)) void focusPage();
   }
 
   let pendingChange = $state<() => void>();
@@ -305,8 +312,10 @@
     waiting = true;
     error = undefined;
     const update = typeof candidate === "object" ? candidate : undefined;
+    const current = () => session?.sessionId === id && (!update || market.update === update);
     try {
       if (update) {
+        dialog?.focus();
         const preview = updatePreview(update, target);
         themePreview.highlight(preview, async (sessionId, sequence) => {
           const prepared = await api.prepareThemePackage(sessionId, sequence, update.key, preview.variantId);
@@ -318,10 +327,10 @@
       }
       // Finish reserving the highlighted row, even when its old payload is missing.
       if (!candidate) await themePreview.ready();
-      if (session?.sessionId !== id) return;
+      if (!current()) return;
       let plan = await api.planThemeChange(target.packageId, target.revision, typeof candidate === "object" ? candidate.key : candidate);
       let changed = false;
-      while (session?.sessionId === id) {
+      while (current()) {
         const old = plan.previous[0];
         const info = packageInfo(old);
         const next = plan.entries[0];
@@ -360,7 +369,7 @@
         changed = true;
       }
     } catch (problem) {
-      if (session?.sessionId !== id) return;
+      if (!current()) return;
       requested = undefined;
       themePreview.highlight(null);
       if (update) market.close();
@@ -373,7 +382,7 @@
       if (sessionId === id) {
         waiting = false;
         pendingChange = undefined;
-        if (session) void focusPage(true);
+        if (session && (current() || error)) void focusPage(true);
       }
     }
   }
@@ -422,8 +431,8 @@
     const actionButton = page === "import" && event.target instanceof HTMLButtonElement && event.target.classList.contains("item");
     const key = pickerKey(event, !!details, event.target === input || actionButton);
     if (key === "Escape") {
-      if (details && !confirming && !remote) back();
-      else void themePreview.cancel();
+      if (details && !confirming && !remote && !busy) back();
+      else if (!pendingChange) closePicker();
     } else if (key === "Tab") {
       const items = [...event.currentTarget.querySelectorAll<HTMLElement>("input, button:enabled")].filter(el => el.tabIndex >= 0);
       const at = items.indexOf(document.activeElement as HTMLElement);
@@ -455,7 +464,7 @@
 {/snippet}
 
 {#if session}
-  <button class="catcher" aria-label="Dismiss theme picker" tabindex="-1" onmousedown={e => e.preventDefault()} onclick={() => themePreview.cancel()}></button>
+  <button class="catcher" aria-label="Dismiss theme picker" tabindex="-1" onmousedown={e => e.preventDefault()} onclick={closePicker}></button>
   <div bind:this={dialog} class="picker" class:asking inert={asking} class:package={details} use:modal role="dialog" tabindex="-1" aria-modal="true"
     aria-label={title} onkeydowncapture={keyboard}
     onmousedown={event => { if (event.target !== input) event.preventDefault(); }}>
@@ -465,7 +474,7 @@
       {/if}
       <strong>{title}</strong>
       {#if remote && !details}<span class="provider"><LucideIcon name="globe" size={12} />Open VSX</span>{/if}
-      <button class="glyph exit" disabled={themePreview.accepting && confirming} title="Close (Esc)" aria-label="Close" onclick={() => themePreview.cancel()}><LucideIcon name="x" size={15} /></button>
+      <button class="glyph exit" disabled={themePreview.accepting && confirming} title="Close (Esc)" aria-label="Close" onclick={closePicker}><LucideIcon name="x" size={15} /></button>
     </div>
     {#if details}
       <ThemePackage bind:this={panel} theme={details} {slot} {summary} {confirming} {chip} {busy} error={error ?? (!remote ? market.error : undefined)} saved={saved.id}

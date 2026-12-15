@@ -318,6 +318,32 @@ test("candidate confirmation shares the reserved sequence and cannot fall throug
   assert.deepEqual(writes, []);
 });
 
+test("cancelling an update stops preparation before the backend closes the session", async () => {
+  const { controller, transport, writes, owner, other } = await setup();
+  const closed = Promise.withResolvers<void>();
+  const cancel = transport.cancelThemePreview;
+  transport.cancelThemePreview = async () => { await closed.promise; return cancel(); };
+  const load = Promise.withResolvers<PreviewChoice>();
+  const inspecting = Promise.withResolvers<AbortSignal>();
+  controller.highlight(b, async (_, __, signal) => {
+    inspecting.resolve(signal);
+    return load.promise;
+  });
+  const ready = controller.ready();
+  const signal = await inspecting.promise;
+  const closing = controller.cancel();
+  assert.ok(signal.aborted);
+  load.resolve(c);
+  assert.equal(await ready, false);
+  assert.ok(controller.session);
+  assert.equal(controller.error, undefined);
+  for (const window of [owner, other]) assert.equal(window.store.active.key, base);
+  closed.resolve();
+  await closing;
+  assert.equal(controller.session, null);
+  assert.deepEqual(writes, []);
+});
+
 test("cancel while inspecting a candidate discards late package data in all windows", async () => {
   const { controller, writes, owner, other } = await setup();
   const load = Promise.withResolvers<PreviewChoice>();
