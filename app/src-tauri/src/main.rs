@@ -342,6 +342,7 @@ fn main() {
             themes::openvsx::cancel_theme_search,
             themes::openvsx::refresh_theme_package,
             themes::openvsx::prepare_theme_package,
+            themes::openvsx::check_theme_update,
             themes::discovery::discover_themes,
             themes::discovery::prepare_theme_import,
             themes::discovery::theme_import_payload,

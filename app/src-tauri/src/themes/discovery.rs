@@ -77,12 +77,15 @@ impl Imports {
 
     pub(crate) fn review_current(&self, id: &str, revision: &str) -> CommandResult<Review> {
         let entry = self.entry(id, revision).ok_or("Select the theme again.")?;
-        self.review(&entry.package_id, &entry.variant_id, id, revision)
+        self.review_entry(entry, true)
     }
 
     pub(crate) fn review_package(&self, key: &str, id: &str, revision: &str) -> CommandResult<Review> {
-        let entry = self.entry(id, revision).ok_or("Select the theme again.")?;
-        self.review(key, &entry.variant_id, id, revision)
+        let entry = self
+            .entry(id, revision)
+            .filter(|e| e.package_id == key)
+            .ok_or("Select the theme again.")?;
+        self.review_entry(entry, true)
     }
 
     pub(crate) fn review(&self, key: &str, variant: &str, id: &str, revision: &str) -> CommandResult<Review> {
@@ -90,8 +93,19 @@ impl Imports {
             .entry(id, revision)
             .filter(|e| e.package_id == key && e.variant_id == variant)
             .ok_or("Select the theme again.")?;
+        self.review_entry(entry, false)
+    }
+
+    fn review_entry(&self, entry: &ThemeEntry, replacing: bool) -> CommandResult<Review> {
+        let key = &entry.package_id;
         let source = if entry.source == "openvsx" {
-            Grant::Registry(self.downloads.get(key).ok_or("Select the source again.")?)
+            // Both the plan and its approval need an explicit update check.
+            let download = self
+                .downloads
+                .get(key)
+                .filter(|download| download.update == replacing)
+                .ok_or("Select the source again.")?;
+            Grant::Registry(download)
         } else {
             self.grants.get(key).ok_or("Select the source again.")?.clone()
         };
@@ -99,7 +113,7 @@ impl Imports {
         let look = package.variants[0].inferred.then(|| entry.look.clone());
         Ok(Review {
             source,
-            key: key.into(),
+            key: key.clone(),
             look,
             revision: entry.revision.clone(),
         })

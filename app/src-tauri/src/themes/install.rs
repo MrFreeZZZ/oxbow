@@ -267,6 +267,14 @@ impl Plan {
             if old.revision == new.revision {
                 return Err("This version is already installed.".into());
             }
+            if old.source == "openvsx"
+                && !super::openvsx::newer_stable(
+                    old.version.as_deref().unwrap_or(""),
+                    new.version.as_deref().unwrap_or(""),
+                )?
+            {
+                return Err("Choose a newer stable release.".into());
+            }
             if package.duplicate(catalog).is_some_and(|e| e.package_id != package_id) {
                 return Err("That copy is already installed as another package.".into());
             }
@@ -1224,6 +1232,44 @@ mod tests {
             .colors
             .insert("editor.background".into(), "#ABCDEF".into());
         Prepared::new(next).unwrap()
+    }
+
+    #[test]
+    fn registry_update_rechecks_versions_and_preserves_a_missing_selection_on_write_failure() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let registry_package = |version: &str| {
+            let mut source = duo().package;
+            source.source = "openvsx";
+            source.version = Some(version.into());
+            if version != "1.9.0" {
+                source.variants.pop();
+            }
+            Prepared::new(source).unwrap()
+        };
+        let old = install(root, &registry_package("1.9.0"), None).unwrap();
+        let soft = &old.installed[1];
+        for version in ["1.8.9", "1.9.0+build", "2.0.0-rc.1", "invalid"] {
+            let next = registry_package(version);
+            assert!(Plan::read(root, &old, &soft.package_id, &soft.revision, Some(&next)).is_err());
+        }
+        let next = registry_package("1.10.0");
+        let plan = change(root, &old, Some(&next));
+        assert_eq!(plan.removed, old.installed[1..]);
+        assert_eq!(plan.replacements.len(), 1);
+        assert_eq!(plan.replacements[0].slot, "oxbow.theme.dark");
+        let blocked = root
+            .join("themes/packages")
+            .join(&soft.package_id)
+            .join(&next.entries[0].revision);
+        fs::write(blocked, "occupied").unwrap();
+        assert!(plan.apply(root, &old, Some(next), || Ok(()), |_| panic!()).is_err());
+        assert_eq!(ThemeCatalog::read(root).unwrap(), old);
+        assert!(soft.payload(root).unwrap().is_some());
+        assert_eq!(
+            settings::read(&root.join("settings.json")).unwrap()["oxbow.theme.dark"],
+            soft.id
+        );
     }
 
     #[test]

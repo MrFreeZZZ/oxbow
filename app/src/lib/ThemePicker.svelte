@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { api } from "./api";
-  import { candidateRows, changeRows, reimportKind, refreshListing, type ImportKind, type ThemeListing, type ImportSummary } from "./themeImport";
+  import { candidateRows, changeRows, reimportKind, refreshListing, updatePreview, type CandidatePackage, type ImportKind, type ThemeListing, type ImportSummary } from "./themeImport";
   import { ThemeSearch } from "./themeSearch.svelte";
   import ThemePackage from "./ThemePackage.svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
@@ -108,7 +108,7 @@
     : page === "list" ? themes : []);
   const results = $derived(remote ? rows : filterThemes(rows, query));
   const picked = $derived(results.find(t => t.id === active));
-  const busy = $derived(themePreview.accepting || waiting);
+  const busy = $derived(themePreview.accepting || waiting || (!remote && market.loading));
   const options = $derived([...actions, ...results]);
 
   $effect(() => {
@@ -211,6 +211,7 @@
     if (busy) return;
     error = undefined;
     if (details) {
+      if (!remote) market.close();
       details = undefined;
       if (confirming) {
         requested = undefined;
@@ -284,22 +285,41 @@
     if (id) await navigate({ id, name: "Reimport…", icon: "upload" }, details);
   }
 
+  async function checkUpdate() {
+    if (busy || !session || !details) return;
+    const id = session.sessionId;
+    error = undefined;
+    await market.checkUpdate(id, details);
+    if (session?.sessionId === id) void focusPage();
+  }
+
   let pendingChange = $state<() => void>();
   const asking = $derived(!!pendingChange && confirm.request?.background === pendingChange);
   $effect(() => {
     if (!session && asking) confirm.cancel();
   });
 
-  async function changePackage(target: PickerTheme, candidate?: string) {
+  async function changePackage(target: PickerTheme, candidate?: string | CandidatePackage) {
     if (busy || !session) return;
     const id = session.sessionId;
     waiting = true;
     error = undefined;
+    const update = typeof candidate === "object" ? candidate : undefined;
     try {
+      if (update) {
+        const preview = updatePreview(update, target);
+        themePreview.highlight(preview, async (sessionId, sequence) => {
+          const prepared = await api.prepareThemePackage(sessionId, sequence, update.key, preview.variantId);
+          const entry = prepared.entries.find(t => t.variantId === preview.variantId && t.look === preview.look);
+          if (!entry) throw Error("The theme source changed. Check for updates again.");
+          return { id: entry.id, revision: "trial-" + entry.revision };
+        });
+        if (!await themePreview.ready()) throw themePreview.error ?? "Could not preview the update.";
+      }
       // Finish reserving the highlighted row, even when its old payload is missing.
       if (!candidate) await themePreview.ready();
       if (session?.sessionId !== id) return;
-      let plan = await api.planThemeChange(target.packageId, target.revision, candidate);
+      let plan = await api.planThemeChange(target.packageId, target.revision, typeof candidate === "object" ? candidate.key : candidate);
       let changed = false;
       while (session?.sessionId === id) {
         const old = plan.previous[0];
@@ -311,7 +331,7 @@
         pendingChange = () => { result = api.applyThemeChange(plan.planId); };
         const accepted = await confirm.run({
           title: "Do you really want to " + button.toLowerCase() + " “" + info.name + "”?",
-          icon: "box", button, danger: !next, always: true, focusCancel: !next || changed,
+          icon: "box", button, danger: !next, always: true, focusCancel: !next || changed || !!plan.replacements.length,
           body: [
             [info.publisher || "Unknown publisher", info.source].join(" · ") + ". ",
             next ? describe(old) + " → " + (packageInfo(next).name === info.name ? "" : packageInfo(next).name + " · ") + describe(next) + ". Replace the installed copy?"
@@ -322,7 +342,12 @@
           background: pendingChange,
         });
         if (!accepted || !result) {
-          if (session?.sessionId === id) await themePreview.cancel();
+          if (session?.sessionId === id) {
+            if (update) {
+              requested = undefined;
+              themePreview.highlight(null);
+            } else await themePreview.cancel();
+          }
           return;
         }
         const { conflict, warning } = await result;
@@ -338,7 +363,8 @@
       if (session?.sessionId !== id) return;
       requested = undefined;
       themePreview.highlight(null);
-      if (candidate) {
+      if (update) market.close();
+      else if (candidate) {
         details = undefined;
         summary = undefined;
       }
@@ -442,7 +468,9 @@
       <button class="glyph exit" disabled={themePreview.accepting && confirming} title="Close (Esc)" aria-label="Close" onclick={() => themePreview.cancel()}><LucideIcon name="x" size={15} /></button>
     </div>
     {#if details}
-      <ThemePackage bind:this={panel} theme={details} {slot} {summary} {confirming} {chip} {busy} {error} saved={saved.id}
+      <ThemePackage bind:this={panel} theme={details} {slot} {summary} {confirming} {chip} {busy} error={error ?? (!remote ? market.error : undefined)} saved={saved.id}
+        {checkUpdate} checking={!remote && market.loading} offer={market.update}
+        update={() => details && market.update && changePackage(details, market.update)}
         variants={summary?.entries ?? themes.filter(t => t.packageId === details?.packageId && t.source === details?.source)}
         {back} {apply} {reimport} replacing={!!replacing} uninstall={() => details && changePackage(details)}
         confirm={() => {

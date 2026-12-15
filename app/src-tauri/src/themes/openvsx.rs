@@ -72,6 +72,21 @@ struct Release {
 }
 
 impl Release {
+    fn installed(catalog: &ThemeCatalog, package_id: &str, revision: &str) -> CommandResult<Self> {
+        let entry = catalog
+            .installed
+            .iter()
+            .find(|t| t.package_id == package_id && t.revision == revision && t.source == "openvsx")
+            .ok_or("The installed copy changed. Open Theme Details again.")?;
+        let invalid = "Missing or invalid Open VSX package identity.";
+        let release = Self {
+            namespace: entry.publisher.clone().ok_or(invalid)?,
+            name: entry.extension_id.clone().ok_or(invalid)?,
+            version: entry.version.clone().ok_or(invalid)?,
+        };
+        release.valid().then_some(release).ok_or_else(|| invalid.into())
+    }
+
     fn valid(&self) -> bool {
         [&self.namespace, &self.name, &self.version].into_iter().all(|s| {
             (1..=256).contains(&s.len())
@@ -89,10 +104,19 @@ impl Release {
     }
 }
 
+pub(super) fn newer_stable(current: &str, next: &str) -> CommandResult<bool> {
+    let version = |s: &str| semver::Version::parse(s).map_err(|_| "Invalid Open VSX package version.");
+    let current = version(current)?;
+    let next = version(next)?;
+    Ok(next.pre.is_empty() && next.cmp_precedence(&current).is_gt())
+}
+
 #[derive(Deserialize)]
 struct Metadata {
     #[serde(flatten)]
     release: Release,
+    #[serde(default, rename = "preRelease")]
+    pre_release: bool,
     files: Files,
 }
 
@@ -112,6 +136,7 @@ const CHANGED: &str = "The Open VSX source changed. Review the new version befor
 struct Pin {
     release: Release,
     fingerprint: String,
+    update_checksum: Option<String>,
 }
 
 impl Pin {
@@ -133,6 +158,7 @@ impl Pin {
                 version: package.version.clone().unwrap(),
             },
             fingerprint: digest(&serde_json::to_vec(&data).expect("manifest fields")),
+            update_checksum: None,
         }
     }
 
@@ -149,6 +175,7 @@ pub(super) struct Download {
     pub(super) prepared: Arc<Prepared>,
     search: RequestId,
     checksum: String,
+    pub(super) update: bool,
 }
 
 // Owned by Imports, so closing the picker releases everything even on an OS or owner change.
@@ -395,7 +422,7 @@ impl Registry {
         meta: Metadata,
         send: &(impl Fn(Url) -> F + Sync),
     ) -> CommandResult<Option<Arc<CandidatePackage>>> {
-        let Metadata { release, files } = meta;
+        let Metadata { release, files, .. } = meta;
         if files.manifest.trim().is_empty() {
             return Err(INVALID.into());
         }
@@ -434,7 +461,13 @@ impl Registry {
             if active.id != id {
                 return Err(EXPIRED.into());
             }
-            active.pins.get(key).ok_or(EXPIRED)?.clone()
+            // An update must retain its checksum. Only a fresh check can replace it.
+            active
+                .pins
+                .get(key)
+                .filter(|pin| pin.update_checksum.is_none())
+                .ok_or(EXPIRED)?
+                .clone()
         };
         // Search can lag behind a release. Read the publisher's exact extension
         // directly, bypassing both the search index and cached manifest.
@@ -463,20 +496,21 @@ impl Registry {
 
     async fn archive_info<F: Future<Output = CommandResult<Response>> + Send>(
         &self,
-        release: &Release,
-        latest: bool,
+        base: &Url,
+        files: &Files,
         send: &(impl Fn(Url) -> F + Sync),
     ) -> CommandResult<(Url, String)> {
-        let (base, meta) = self.metadata(release, latest, send).await?;
-        if meta.release != *release {
-            return Err(CHANGED.into());
-        }
-        let files = meta.files;
-        let url = |value: String| base.join(&value).map_err(|_| UNSAFE);
-        let checksum = files.sha256.filter(|s| !s.trim().is_empty()).map(url).transpose()?;
+        let url = |value: &str| base.join(value).map_err(|_| UNSAFE);
+        let checksum = files
+            .sha256
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(url)
+            .transpose()?;
         let checksum = self.checksum(checksum.as_ref(), send).await?;
         let archive = url(files
             .download
+            .as_deref()
             .filter(|s| !s.trim().is_empty())
             .ok_or("Missing Open VSX archive.")?)?;
         Resource::Archive.check(&archive)?;
@@ -502,11 +536,23 @@ impl Registry {
         if !manifest.variants.iter().any(|v| v.variant_id == variant) {
             return Err("Theme variant unavailable.".into());
         }
-        let (url, checksum) = self.archive_info(&pin.release, false, send).await?;
+        let (base, meta) = self.metadata(&pin.release, false, send).await?;
+        let (url, checksum) = self.archive_info(&base, &meta.files, send).await?;
+        let update = pin.update_checksum.is_some();
+        if pin
+            .update_checksum
+            .is_some_and(|expected| meta.pre_release || expected != checksum)
+        {
+            return Err(CHANGED.into());
+        }
         if let Some(download) = cached
             && download.checksum == checksum
         {
-            return Ok(Download { search, ..download });
+            return Ok(Download {
+                search,
+                update,
+                ..download
+            });
         }
         let (_, bytes) = self.get(Resource::Archive, url, send).await?;
         tokio::task::spawn_blocking(move || {
@@ -531,6 +577,7 @@ impl Registry {
                 prepared: Arc::new(Prepared::new(package)?),
                 search,
                 checksum,
+                update,
             })
         })
         .await
@@ -548,7 +595,11 @@ impl Registry {
         send: &(impl Fn(Url) -> F + Sync),
     ) -> CommandResult<()> {
         let release = Pin::new(&download.prepared.package).release;
-        let (_, checksum) = self.archive_info(&release, true, send).await?;
+        let (base, meta) = self.metadata(&release, true, send).await?;
+        if meta.release != release || (download.update && meta.pre_release) {
+            return Err(CHANGED.into());
+        }
+        let (_, checksum) = self.archive_info(&base, &meta.files, send).await?;
         if checksum != download.checksum {
             self.cache
                 .lock()
@@ -638,6 +689,53 @@ impl Registry {
                 ..Default::default()
             };
         }
+    }
+
+    // Checks and searches share the same picker and cancellation sequence. Only
+    // an explicit check can grant a preview of an already installed extension.
+    async fn check_update<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        id: RequestId,
+        release: &Release,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<Option<Arc<CandidatePackage>>> {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut active = self.active.lock().expect("registry lock");
+            if id <= active.id {
+                return Err(EXPIRED.into());
+            }
+            *active = Search {
+                id,
+                cancel: Some(tx),
+                ..Default::default()
+            };
+        }
+        let check = async {
+            let (base, meta) = self.metadata(release, true, send).await?;
+            if meta.pre_release || !newer_stable(&release.version, &meta.release.version)? {
+                return Ok(None);
+            }
+            let (_, checksum) = self.archive_info(&base, &meta.files, send).await?;
+            let package = self.read_manifest(base, meta, send).await?.ok_or(parse::NO_THEMES)?;
+            Ok::<_, String>(Some((package, checksum)))
+        };
+        let result = tokio::select! {
+            biased;
+            _ = rx => return Err(EXPIRED.into()),
+            result = check => result,
+        };
+        let mut active = self.active.lock().expect("registry lock");
+        if active.id != id || active.cancel.take().is_none() {
+            return Err(EXPIRED.into());
+        }
+        let Some((package, checksum)) = result? else {
+            return Ok(None);
+        };
+        let mut pin = Pin::new(&package);
+        pin.update_checksum = Some(checksum);
+        active.pins.insert(package.key.clone(), pin);
+        Ok(Some(package))
     }
 
     async fn search<F: Future<Output = CommandResult<Response>> + Send>(
@@ -781,6 +879,25 @@ impl Registry {
 }
 
 #[tauri::command]
+pub(crate) async fn check_theme_update(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    registry: State<'_, Registry>,
+    request_id: RequestId,
+    package_id: String,
+    revision: String,
+) -> CommandResult<Option<Arc<CandidatePackage>>> {
+    preview::check_owner(&session, window.label(), request_id.session_id, None)?;
+    let release = Release::installed(&session.themes.lock().expect("session lock"), &package_id, &revision)?;
+    let client = registry.client()?;
+    let update = registry
+        .check_update(request_id, &release, &|url| request(&client, url))
+        .await?;
+    preview::check_owner(&session, window.label(), request_id.session_id, None)?;
+    Ok(update)
+}
+
+#[tauri::command]
 pub(crate) async fn refresh_theme_package(
     window: WebviewWindow,
     session: State<'_, Session>,
@@ -907,6 +1024,171 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_checks_only_the_installed_extension_and_pins_the_stable_release() {
+        let client = Registry::default();
+        let profile = Session::default();
+        let root = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let previous = archive(&MANIFEST.replace("2.0.0", "1.9.0"));
+        let old = Prepared::new(inspect_theme_source(ThemeSource::OpenVsx(previous)).unwrap()).unwrap();
+        let soft = &old.entries[0];
+        let (catalog, settings) = old
+            .apply(
+                root.path(),
+                &ThemeCatalog::default(),
+                "oxbow.theme.dark",
+                &soft.variant_id,
+                Ok,
+            )
+            .unwrap();
+        let release = Release::installed(&catalog, &soft.package_id, &soft.revision).unwrap();
+        assert!(Release::installed(&catalog, &soft.package_id, "stale").is_err());
+        let mut local = catalog.clone();
+        for entry in &mut local.installed {
+            entry.source = "vsix".into();
+        }
+        assert!(Release::installed(&local, &soft.package_id, &soft.revision).is_err());
+        let request_id = |sequence| RequestId { sequence, ..ID };
+        for (i, version) in ["1.9.0", "1.9.0+build", "1.8.9", "2.0.0-rc.1", "1.10.0"]
+            .iter()
+            .enumerate()
+        {
+            let send = async |url: Url| {
+                assert_eq!(url.path(), "/api/night/duo");
+                let mut meta = serde_json::from_str::<serde_json::Value>(META).unwrap();
+                meta["version"] = (*version).into();
+                meta["preRelease"] = (i == 4).into();
+                Ok(ok(meta.to_string()))
+            };
+            assert!(
+                client
+                    .check_update(request_id(i as u64 + 1), &release, &send)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        for (i, status) in [404, 503].into_iter().enumerate() {
+            let send = async |_: Url| Ok(http::Response::builder().status(status).body("").unwrap().into());
+            assert!(
+                client
+                    .check_update(request_id(6 + i as u64), &release, &send)
+                    .await
+                    .is_err()
+            );
+        }
+        let wrong = async |_: Url| Ok(ok(META.replace("night", "other")));
+        assert!(client.check_update(request_id(8), &release, &wrong).await.is_err());
+        assert_eq!(ThemeCatalog::read(root.path()).unwrap(), catalog);
+
+        let manifest = MANIFEST.replace("2.0.0", "1.10.0").replace("Duo Soft", "Duo Gentle");
+        let bytes = archive(&manifest);
+        let send = async |url: Url| match url.path() {
+            "/api/night/duo" | "/api/night/duo/1.10.0" => Ok(ok(META.replace("2.0.0", "1.10.0"))),
+            path if path.ends_with("package.json") => Ok(ok(&manifest)),
+            path if path.ends_with(".sha256") => Ok(ok(digest(&bytes))),
+            path if path.ends_with(".vsix") => Ok(http::Response::new(bytes.clone()).into()),
+            path => panic!("unexpected request: {path}"),
+        };
+        let package = client
+            .check_update(request_id(9), &release, &send)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(package.version.as_deref(), Some("1.10.0"));
+        let prerelease = async |url: Url| {
+            if matches!(url.path(), "/api/night/duo" | "/api/night/duo/1.10.0") {
+                let mut meta = serde_json::from_str::<serde_json::Value>(&META.replace("2.0.0", "1.10.0")).unwrap();
+                meta["preRelease"] = true.into();
+                return Ok(ok(meta.to_string()));
+            }
+            send(url).await
+        };
+        // A search refresh must never turn a checked offer into an ordinary install.
+        assert_eq!(
+            client
+                .refresh(request_id(9), &package.key, &prerelease)
+                .await
+                .unwrap_err(),
+            EXPIRED
+        );
+        assert_eq!(
+            client
+                .prepare(
+                    &profile,
+                    ID,
+                    package.key.clone(),
+                    &soft.variant_id,
+                    |_| Ok(()),
+                    &prerelease
+                )
+                .await
+                .err()
+                .unwrap(),
+            CHANGED
+        );
+        let changed = async |url: Url| {
+            if url.path().ends_with(".sha256") {
+                return Ok(ok("0".repeat(64)));
+            }
+            send(url).await
+        };
+        assert_eq!(
+            client
+                .prepare(
+                    &profile,
+                    ID,
+                    package.key.clone(),
+                    &soft.variant_id,
+                    |_| Ok(()),
+                    &changed
+                )
+                .await
+                .err()
+                .unwrap(),
+            CHANGED
+        );
+        client
+            .prepare(&profile, ID, package.key.clone(), &soft.variant_id, |_| Ok(()), &send)
+            .await
+            .unwrap();
+        let download = profile.imports.lock().unwrap().downloads.get(&package.key).unwrap();
+        let selected = &download.prepared.entries[0];
+        let trial = format!("trial-{}", selected.revision);
+        let (planning, applying) = {
+            let imports = profile.imports.lock().unwrap();
+            assert!(
+                imports
+                    .review(&package.key, &selected.variant_id, &selected.id, &trial)
+                    .is_err()
+            );
+            (
+                imports.review_package(&package.key, &selected.id, &trial).unwrap(),
+                imports.review_current(&selected.id, &trial).unwrap(),
+            )
+        };
+        let next = planning.recheck().unwrap();
+        let plan =
+            super::super::install::Plan::read(root.path(), &catalog, &soft.package_id, &soft.revision, Some(&next))
+                .unwrap();
+        assert_eq!(client.verify_with(&download, &prerelease).await.unwrap_err(), CHANGED);
+        assert_eq!(client.verify_with(&download, &changed).await.unwrap_err(), CHANGED);
+        assert_eq!(ThemeCatalog::read(root.path()).unwrap(), catalog);
+        client.verify_with(&download, &send).await.unwrap();
+        let approved = applying.recheck().unwrap();
+        plan.apply(root.path(), &catalog, Some(approved), || Ok(()), |_| Ok(()))
+            .unwrap();
+        let reopened = ThemeCatalog::read(root.path()).unwrap();
+        let installed = reopened.entry(&soft.id).unwrap();
+        assert_eq!(installed.version.as_deref(), Some("1.10.0"));
+        assert_eq!(installed.name, "Duo Gentle");
+        assert_ne!(installed.revision, soft.revision);
+        assert_eq!(
+            crate::settings::read(&root.path().join("settings.json")).unwrap(),
+            settings
+        );
+    }
+
+    #[tokio::test]
     async fn overlapping_variants_share_a_verified_archive_after_manifest_eviction() {
         let client = Registry::default();
         let package = duo(&client).await;
@@ -979,6 +1261,11 @@ mod tests {
         let other = &download.prepared.entries[1];
         assert_eq!(other.sample.as_ref().unwrap()[0].as_deref(), Some("#112233"));
         let trial = format!("trial-{}", soft.revision);
+        {
+            let imports = profile.imports.lock().unwrap();
+            assert!(imports.review_package(&package.key, &soft.id, &trial).is_err());
+            assert!(imports.review_current(&soft.id, &trial).is_err());
+        }
         let review = profile
             .imports
             .lock()
@@ -1178,6 +1465,7 @@ mod tests {
                 prepared: Arc::new(prepared),
                 search: ID,
                 checksum: String::new(),
+                update: false,
             }
         };
         for key in ["a", "b", "c"] {

@@ -1,9 +1,9 @@
 import type { api, ThemeSearchId } from "./api";
 import type { PickerTheme } from "./themePicker";
-import { candidateRows } from "./themeImport";
+import { candidateRows, type CandidatePackage } from "./themeImport";
 
 type FirstPage = (rows: PickerTheme[]) => void;
-type Transport = Pick<typeof api, "searchThemePackages" | "cancelThemeSearch" | "refreshThemePackage">;
+type Transport = Pick<typeof api, "searchThemePackages" | "cancelThemeSearch" | "refreshThemePackage" | "checkThemeUpdate">;
 
 // One search ID per query. Pages and retries share the ID and the raw package cursor.
 export class ThemeSearch {
@@ -14,6 +14,7 @@ export class ThemeSearch {
   #query = "";
   #first?: FirstPage;
   rows = $state.raw<PickerTheme[]>([]);
+  update = $state.raw<CandidatePackage | null>();
   next = $state<number | null>(null);
   loading = $state(false);
   error = $state<string>();
@@ -41,11 +42,27 @@ export class ThemeSearch {
       void this.#api.cancelThemeSearch(this.#request).catch(() => {});
     }
     this.#request = this.#first = undefined;
+    this.update = undefined;
     this.rows = [];
     this.error = undefined;
     this.failed = 0;
     this.loading = false;
     this.next = null;
+  }
+
+  async checkUpdate(sessionId: number, theme: PickerTheme) {
+    if (theme.source !== "openvsx" || this.loading) return;
+    this.close();
+    const id = this.#request = { sessionId, sequence: ++this.#sequence };
+    this.loading = true;
+    try {
+      const update = await this.#api.checkThemeUpdate(id, theme.packageId, theme.revision);
+      if (id === this.#request) this.update = update;
+    } catch (error) {
+      if (id === this.#request) this.error = String(error);
+    } finally {
+      if (id === this.#request) this.loading = false;
+    }
   }
 
   // A package can be on any page and search may still report its old version.

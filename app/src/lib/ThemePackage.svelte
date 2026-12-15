@@ -2,10 +2,11 @@
   import type { Snippet } from "svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { packageInfo, type PickerTheme } from "./themePicker";
-  import { reimportKind, type ImportSummary } from "./themeImport";
+  import { reimportKind, type CandidatePackage, type ImportSummary } from "./themeImport";
   import type { ThemeSlot } from "./themePreview.svelte";
 
-  let { theme, variants, saved, slot, summary, confirming, busy, error, chip, back, confirm, apply, cancel, reimport, uninstall, replacing }: {
+  let { theme, variants, saved, slot, summary, confirming, busy, error, chip, back, confirm, apply, cancel, reimport, uninstall, replacing,
+    checkUpdate, checking, offer, update }: {
     theme: PickerTheme;
     variants: readonly PickerTheme[];
     saved: string;
@@ -22,6 +23,10 @@
     reimport: () => void;
     uninstall: () => void;
     replacing: boolean;
+    checkUpdate: () => void;
+    checking: boolean;
+    offer?: CandidatePackage | null;
+    update: () => void;
   } = $props();
 
   const info = $derived(packageInfo(theme));
@@ -63,6 +68,9 @@
       {#if !existing}Only theme data will be imported.{/if}</p>
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
+  {#if offer !== undefined}
+    <p role="status">{offer ? "Version " + offer.version + " is available." : "This package is up to date."}</p>
+  {/if}
 </section>
 <div class="buttons">
   {#if confirming}
@@ -75,8 +83,10 @@
     <span class="grow"></span>
     {#if reimportKind(theme.source)}
       <button class="button" bind:this={primary} disabled={busy} onclick={reimport}>Reimport…</button>
-    {:else}
-      <button class="button" bind:this={primary} disabled={busy} onclick={back}>Done</button>
+    {:else if offer}
+      <button class="button primary" bind:this={primary} disabled={busy} onclick={update}>{busy ? "Updating…" : "Update…"}</button>
+    {:else if theme.source === "openvsx"}
+      <button class="button" bind:this={primary} disabled={busy} onclick={checkUpdate}>{checking ? "Checking…" : error ? "Retry" : "Check for Updates"}</button>
     {/if}
   {:else}
     <button class="button" class:primary={!summary} bind:this={primary} onclick={back}>{summary && theme.source === "openvsx" ? "Back" : "Done"}</button>

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateRows, refreshListing, reimportKind, changeRows } from "../src/lib/themeImport.ts";
+import { candidateRows, refreshListing, reimportKind, changeRows, updatePreview } from "../src/lib/themeImport.ts";
 import { themeSample, filterThemes } from "../src/lib/themePicker.ts";
 
 test("local results keep both versions and identify the second variant independently", () => {
@@ -54,6 +54,24 @@ test("the installed catalog paints a checked sample without loading the payload"
 test("package management only offers local sources for reimport", () => {
   assert.deepEqual(["file", "vsix", "vscode", "openvsx", "builtin"].map(source =>
     reimportKind(source as Parameters<typeof reimportKind>[0])), ["file", "vsix", "folder", undefined, undefined]);
+});
+
+test("updates preview the same variant after a rename and list removals independently of labels", () => {
+  const pkg = {
+    key: "candidate", source: "openvsx" as const, name: "night", displayName: "Night", warnings: [],
+    variants: ["another", "original"].map((variantId, i) => ({
+      variantId, name: i ? "Renamed" : "Midnight", look: "dark" as const, highContrast: false, inferred: false,
+    })),
+  };
+  const [added, renamed] = candidateRows([pkg]);
+  const [old] = candidateRows([{ ...pkg, key: "installed", variants: [{ ...pkg.variants[1], name: "Midnight" }] }]);
+  assert.deepEqual(updatePreview(pkg, old), renamed);
+  assert.deepEqual(updatePreview(pkg, { ...old, variantId: "gone" }), added);
+  const plan = {
+    planId: "plan", previous: [old], removed: [], added: [added], replacements: [],
+    entries: [added, { ...old, name: renamed.name }],
+  };
+  assert.deepEqual(changeRows(plan).map(t => [t.name, t.meta]), [["Midnight", "Added"], ["Midnight → Renamed", "Updated"]]);
 });
 
 test("confirmation names all affected settings even when a single theme disappears", () => {

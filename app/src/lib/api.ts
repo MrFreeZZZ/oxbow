@@ -413,6 +413,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   cancelThemeSearch: (requestId: ThemeSearchId) => invoke<void>("cancel_theme_search", { requestId }),
   refreshThemePackage: (requestId: ThemeSearchId, candidate: string) =>
     invoke<CandidatePackage>("refresh_theme_package", { requestId, candidate }),
+  checkThemeUpdate: (requestId: ThemeSearchId, packageId: string, revision: string) =>
+    invoke<CandidatePackage | null>("check_theme_update", { requestId, packageId, revision }),
   prepareThemePackage: (sessionId: number, sequence: number, candidate: string, variant: string) =>
     invoke<ImportSummary>("prepare_theme_package", { sessionId, sequence, candidate, variant }),
   discoverThemes: (sessionId: number, kind: ImportKind) =>

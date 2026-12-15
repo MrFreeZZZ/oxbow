@@ -66,6 +66,12 @@ export function reimportKind(source: ThemeEntry["source"]) {
   if (source === "file" || source === "vsix") return source;
 }
 
+// A removed variant can still be reviewed. The preview does not select a replacement.
+export function updatePreview(pkg: CandidatePackage, theme: ThemeEntry) {
+  const rows = candidateRows([pkg]);
+  return rows.find(t => t.variantId === theme.variantId && t.look === theme.look) ?? rows[0];
+}
+
 export type ThemeChange = {
   planId: string;
   previous: ThemeEntry[];
@@ -82,8 +88,12 @@ export function changeRows(plan: ThemeChange) {
     : plan.entries[0].source === "openvsx" ? "Themes to update" : "Themes to reimport";
   return [
     ...plan.removed.map(t => ({ group, name: t.name, words: true, meta: "Removed" })),
-    ...plan.entries.map(t => ({ group, name: t.name, words: true,
-      meta: plan.added.some(a => a.id === t.id) ? "Added" : "Updated" })),
+    ...plan.entries.map(t => {
+      const previous = plan.previous.find(old => old.id === t.id);
+      const renamed = previous && previous.name !== t.name;
+      return { group, name: renamed ? previous.name + " → " + t.name : t.name, words: true,
+        meta: previous ? "Updated" : "Added" };
+    }),
     ...plan.replacements.map(({ slot, id, replacement }) => ({
       group: "Replacement themes", name: labels[slot], words: true, wrap: true,
       meta: (plan.removed.find(t => t.id === id)?.name ?? id) + " → " + resolveCodeTheme(replacement, "dark").name,

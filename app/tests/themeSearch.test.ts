@@ -30,6 +30,7 @@ test("only the last query runs after 200ms, late replies after new input and Bac
   const cancelled: number[] = [];
   const late = Promise.withResolvers<void>();
   const search = new Search({
+    checkThemeUpdate: async () => { throw Error("unexpected check"); },
     refreshThemePackage: async () => { throw Error("unexpected refresh"); },
     searchThemePackages: async (query, offset, id) => {
       calls.push(query);
@@ -66,6 +67,7 @@ test("Retry uses the same cursor and request, preserves active IDs and appends v
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const calls: number[][] = [];
   const search = new Search({
+    checkThemeUpdate: async () => { throw Error("unexpected check"); },
     refreshThemePackage: async () => { throw Error("unexpected refresh"); },
     searchThemePackages: async (_, offset, id) => {
       calls.push([id.sequence, offset]);
@@ -93,6 +95,7 @@ test("an empty filtered page still allows loading the next one and selects once"
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const selected: string[] = [];
   const search = new Search({
+    checkThemeUpdate: async () => { throw Error("unexpected check"); },
     refreshThemePackage: async () => { throw Error("unexpected refresh"); },
     searchThemePackages: async (_, offset, id) => offset ? page(id, offset) : { ...page(id), packages: [], rows: [], failed: 1 },
     cancelThemeSearch: async () => {},
@@ -113,6 +116,7 @@ test("refreshing an exact second-page result preserves the search and never cons
   const calls: number[] = [];
   let look: "dark" | "light" = "dark";
   const search = new Search({
+    checkThemeUpdate: async () => { throw Error("unexpected check"); },
     searchThemePackages: async (_, offset, id) => {
       calls.push(offset);
       return page(id, offset, offset ? "duo" : "another");
@@ -139,4 +143,42 @@ test("refreshing an exact second-page result preserves the search and never cons
   look = "light";
   assert.equal(await search.refresh(refreshed!), undefined);
   assert.deepEqual(calls, [0, 1]);
+});
+
+test("checks are explicit, retry the same installed copy, and never leak a late offer into another page", async () => {
+  const calls: [number, string, string][] = [];
+  const late = Promise.withResolvers<void>();
+  const search = new Search({
+    refreshThemePackage: async () => { throw Error("unexpected refresh"); },
+    searchThemePackages: async (query, offset, id) => page(id, offset, query),
+    cancelThemeSearch: async () => {},
+    checkThemeUpdate: async (id, packageId, revision) => {
+      calls.push([id.sequence, packageId, revision]);
+      if (calls.length === 1) throw Error("offline");
+      if (calls.length === 3) return null;
+      if (calls.length === 4) await late.promise;
+      return page(id).packages[0];
+    },
+  });
+  const [theme] = candidateRows(page({ sessionId: 1, sequence: 0 }, 0, "installed").packages);
+  await search.checkUpdate(1, { ...theme, source: "vsix" });
+  assert.equal(search.update, undefined);
+  assert.deepEqual(calls, []);
+  await search.checkUpdate(1, theme);
+  assert.match(search.error!, /offline/);
+  assert.equal(search.loading, false);
+  assert.equal(search.update, undefined);
+  await search.checkUpdate(1, theme);
+  assert.equal(search.error, undefined);
+  assert.equal(search.update?.version, "2.0.0");
+  assert.deepEqual(calls, [[1, "installed", "installed"], [2, "installed", "installed"]]);
+  await search.checkUpdate(1, theme);
+  assert.equal(search.update, null);
+  const stale = search.checkUpdate(1, theme);
+  assert.equal(search.loading, true);
+  search.close();
+  late.resolve();
+  await stale;
+  assert.equal(search.update, undefined);
+  assert.equal(search.loading, false);
 });
