@@ -626,11 +626,15 @@ const lookPreferences = Object.fromEntries(LOOK_KEYS.map((key) => [key, lookPref
 const lookPref = <K extends LookKey>(key: K) => lookPreferences[key]();
 const systemAppearance = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 let systemDark = $state(systemAppearance?.matches ?? false);
-const systemLook = () => systemDark ? "dark" : "light";
+// AppKit can report the temporary frame through matchMedia. The preview owner
+// and every other window keep the OS slot verified by the backend until it ends.
+const systemLook = () => themeStore.previewSlot === "oxbow.theme.dark" ? "dark"
+  : themeStore.previewSlot === "oxbow.theme.light" ? "light"
+  : systemDark ? "dark" : "light";
 const selectedThemeKey = $derived(codeThemeSetting(lookPref("oxbow.theme.detectSystem"), systemLook()));
 export function activeCodeThemeSetting() {
   const key = selectedThemeKey;
-  if (key === "oxbow.theme.manual" || !systemAppearance) return key;
+  if (themeStore.previewSlot || key === "oxbow.theme.manual" || !systemAppearance) return key;
   return codeThemeSetting(true, systemAppearance.matches ? "dark" : "light");
 }
 
@@ -644,6 +648,7 @@ const themeChoice = $derived.by(() => {
 });
 
 const resolvedCodeTheme = $derived.by(() => {
+  if (themeStore.preview) return themeStore.preview.theme;
   const { id, fallback } = themeChoice;
   if (id.startsWith("user/") && themeStore.active) return themeStore.active.theme;
   return resolveCodeTheme(id, fallback);

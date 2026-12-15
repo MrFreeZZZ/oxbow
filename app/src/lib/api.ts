@@ -1,3 +1,4 @@
+import type { PreviewChoice, PreviewSnapshot, ThemeSlot } from "./themePreview.svelte";
 import type { ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
@@ -386,6 +387,13 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   performAction: ({ backup, expectedLogTip, ...action }: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo, backup, expectedLogTip }),
   stopAction: () => invoke<void>("stop_action"),
   getSetting: <T>(key: string) => invoke<T | null>("get_setting", { key }),
+  themePreviewState: () => invoke<PreviewSnapshot>("theme_preview_state"),
+  beginThemePreview: (slot: ThemeSlot) => invoke<PreviewSnapshot>("begin_theme_preview", { slot }),
+  previewTheme: (sessionId: number, sequence: number, choice: PreviewChoice | null, pending = false) =>
+    invoke<PreviewSnapshot>("preview_theme", { sessionId, sequence, choice, pending }),
+  cancelThemePreview: (sessionId: number, sequence: number) =>
+    invoke<PreviewSnapshot>("cancel_theme_preview", { sessionId, sequence }),
+  acceptTheme: (sessionId: number, sequence: number) => invoke<void>("accept_theme", { sessionId, sequence }),
   themeCatalog: () => invoke<ThemeCatalog>("theme_catalog"),
   themePayload: (id: string, revision: string) => invoke<ThemePayload | null>("theme_payload", { id, revision }),
   allSettings: () => invoke<AllSettings>("all_settings"),

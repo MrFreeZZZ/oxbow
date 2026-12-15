@@ -41,7 +41,7 @@ mod build_identity;
 
 use tauri::{Emitter, Manager};
 
-use crate::preferences::{apply_settings, read_settings};
+use crate::preferences::{apply_settings, preview, read_settings};
 use crate::session::Session;
 
 type CommandResult<T> = Result<T, String>;
@@ -104,6 +104,7 @@ fn main() {
         .on_window_event(|window, event| {
             let session = window.state::<Session>();
             let label = window.label().to_owned();
+            preview::owner_event(window.app_handle(), &session, &label, event);
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. }
                     if updates::restarting(window.app_handle())
@@ -330,6 +331,11 @@ fn main() {
             preferences::reset_settings_group,
             preferences::open_settings,
             preferences::warm_code_theme,
+            preview::theme_preview_state,
+            preview::begin_theme_preview,
+            preview::preview_theme,
+            preview::cancel_theme_preview,
+            preview::accept_theme,
             themes::theme_catalog,
             themes::theme_payload,
             preferences::set_settings_key,

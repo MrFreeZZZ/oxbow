@@ -14,6 +14,9 @@ use crate::turns::{DEFAULT_FETCH_INTERVAL, MAX_FETCH_INTERVAL};
 use crate::updates::Channel;
 use crate::{CommandResult, open_in, settings, tab_settings, themes};
 
+#[path = "themes/preview.rs"]
+pub(crate) mod preview;
+
 const DETECT_SYSTEM: &str = "oxbow.theme.detectSystem";
 const MANUAL_THEME: &str = "oxbow.theme.manual";
 const LIGHT_THEME: &str = "oxbow.theme.light";
@@ -26,6 +29,7 @@ include!(concat!(env!("OUT_DIR"), "/code_theme_ids.rs"));
 #[derive(Default)]
 pub(crate) struct SettingsVersion {
     revision: u64,
+    preview: preview::Preview,
     look: [Option<Value>; LOOK_KEYS.len()],
     appearance: Option<Theme>,
     problem: Option<String>,
@@ -150,11 +154,15 @@ pub(crate) struct AllSettings {
 #[tauri::command]
 pub(crate) async fn all_settings(app: AppHandle, session: State<'_, Session>) -> CommandResult<AllSettings> {
     let _writes = session.settings_writes.lock().await;
-    let file = settings_file(&app);
+    load_settings(&app, &session).await
+}
+
+async fn load_settings(app: &AppHandle, session: &Session) -> CommandResult<AllSettings> {
+    let file = settings_file(app);
     let loaded = tokio::task::spawn_blocking(move || file.and_then(|file| settings::read(&file)))
         .await
         .map_err(|err| err.to_string())?;
-    Ok(refresh_settings(&app, &session, loaded))
+    Ok(refresh_settings(app, session, loaded))
 }
 
 fn refresh_settings(app: &AppHandle, session: &Session, loaded: CommandResult<settings::Settings>) -> AllSettings {
@@ -164,6 +172,9 @@ fn refresh_settings(app: &AppHandle, session: &Session, loaded: CommandResult<se
     }
     if replace {
         let _ = app.emit("settings-replaced", &snapshot);
+    }
+    if snapshot.problem.is_some() || preview::invalidated(session, &snapshot.values) {
+        preview::finish(app, session);
     }
     snapshot
 }
@@ -325,8 +336,17 @@ fn prepare_setting_change(
     key: &str,
     edit: impl FnOnce(Option<&Value>) -> CommandResult<Value>,
 ) -> CommandResult<SettingEdit> {
-    let mut values = read_for_write(file)?;
+    let values = read_for_write(file)?;
     let value = edit(values.get(key))?;
+    apply_setting_change(file, key, values, value)
+}
+
+fn apply_setting_change(
+    file: &Path,
+    key: &str,
+    mut values: settings::Settings,
+    value: Value,
+) -> CommandResult<SettingEdit> {
     let theme_setting = LOOK_KEYS.contains(&key);
     let previous_channel = (!theme_setting).then(|| Channel::configured(&values, Channel::built()));
     let unchanged = values.get(key) == (!value.is_null()).then_some(&value);
@@ -388,6 +408,16 @@ async fn write_setting(
     })
     .await
     .map_err(|err| err.to_string())??;
+    publish_setting(app, session, file, key, edit).await
+}
+
+async fn publish_setting(
+    app: &AppHandle,
+    session: &Session,
+    file: PathBuf,
+    key: String,
+    edit: SettingEdit,
+) -> CommandResult<SettingChanged> {
     let SettingEdit {
         values: settings,
         value,
@@ -418,10 +448,14 @@ async fn write_setting(
         revision,
         theme_generation: themes::generation(session),
     };
+    let end_preview = preview::invalidated(session, &settings);
     if replace {
         publish_snapshot(app, settings, revision);
     } else {
         let _ = app.emit("settings-changed", &change);
+    }
+    if end_preview {
+        preview::finish(app, session);
     }
     Ok(change)
 }
@@ -481,10 +515,14 @@ pub(crate) async fn reset_settings_group(
     if appearance_changed {
         apply_appearance(&app, appearance(&settings));
     }
+    let end_preview = keys.iter().any(|key| key == DETECT_SYSTEM) || preview::invalidated(&session, &settings);
     if replace {
         publish_snapshot(&app, settings, revision);
     } else {
         let _ = app.emit("settings-group-reset", SettingsGroupReset { keys, revision });
+    }
+    if end_preview {
+        preview::finish(&app, &session);
     }
     Ok(revision)
 }
@@ -820,7 +858,7 @@ pub(crate) fn new_window_appearance(_: &AppHandle) -> Option<Theme> {
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn new_window_appearance(app: &AppHandle) -> Option<Theme> {
-    appearance(&read_settings(app))
+    preview::frame(&app.state::<Session>()).or_else(|| appearance(&read_settings(app)))
 }
 
 /// Open the Settings window. Async, because making a window in a synchronous command
@@ -941,6 +979,7 @@ pub(crate) async fn show_settings_at(app: &AppHandle, section: Option<&str>) -> 
         Ok(file) => initial_settings_appearance(file).await?,
         Err(_) => None,
     };
+    let theme = preview::frame(&session).or(theme);
     let url = section.map_or_else(
         || "index.html#settings".to_owned(),
         |section| format!("index.html#settings/{section}"),
@@ -1204,6 +1243,9 @@ fn settings_replaced(
     let (snapshot, appearance_changed) = record_replacement(session, after, before.is_none());
     apply_settings(app, session, &snapshot.values, appearance_changed);
     let _ = app.emit("settings-replaced", &snapshot);
+    if preview::invalidated(session, &snapshot.values) {
+        preview::finish(app, session);
+    }
 }
 
 /// Where the old settings go when they are put back to the defaults.
@@ -1260,6 +1302,7 @@ pub(crate) async fn restore_default_settings(app: AppHandle, session: State<'_, 
     })
     .await?;
     settings_replaced(&app, &session, before.as_ref(), settings::Settings::new());
+    preview::finish(&app, &session);
     Ok(())
 }
 
@@ -1285,6 +1328,7 @@ pub(crate) async fn restore_settings_backup(app: AppHandle, session: State<'_, S
     })
     .await?;
     settings_replaced(&app, &session, before.as_ref(), after);
+    preview::finish(&app, &session);
     Ok(())
 }
 

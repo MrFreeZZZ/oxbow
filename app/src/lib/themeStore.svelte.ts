@@ -1,8 +1,10 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ThemePreview, type PreviewSnapshot, type PreviewChoice, type ThemeSlot } from "./themePreview.svelte";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { codeSyntaxWorker } from "./codeSyntaxWorker";
 import { createThemeCatalog, renderKey, type ThemeCatalog, type ThemeEntry } from "./themeCatalog";
-import { resolveCodeTheme, sortedCodeThemes, type CodeTheme, type Look } from "./themes";
+import { resolveCodeTheme, sortedCodeThemes, type Look } from "./themes";
 import type { CachedTheme } from "./lookCache";
 
 type Catalog = ReturnType<typeof createThemeCatalog>;
@@ -22,11 +24,14 @@ export class ThemeStore {
   #warmup = 0;
   #loads = new Map<string, Promise<Loaded>>();
   #frame?: CachedTheme;
-  #active = $state.raw<{ theme: CodeTheme; key: string }>();
+  #active = $state.raw<Loaded>();
+  #preview = $state.raw<Loaded>();
+  previewSlot = $state<ThemeSlot>();
   catalogError = $state<string>();
   loadError = $state<string>();
 
-  get active() { return this.#active; }
+  get active() { return this.#preview ?? this.#active; }
+  get preview() { return this.#preview; }
   get generation() { return this.#snapshot?.generation ?? -1; }
   get ready() { return this.generation >= this.#required; }
 
@@ -88,9 +93,27 @@ export class ThemeStore {
   // Keep the worker and the public key on the last working revision if preparation fails.
   #publish({ key, syntax, theme }: Loaded) {
     if (this.#active?.theme === theme && this.#active.key === key) return;
-    codeSyntaxWorker.setTheme(syntax ? { key, syntax } : key);
+    if (!this.#preview) codeSyntaxWorker.setTheme(syntax ? { key, syntax } : key);
     this.#frame = undefined;
-    this.#active = { key, theme };
+    this.#active = { key, theme, syntax };
+  }
+
+  async preparePreview(choice: PreviewChoice, signal: AbortSignal) {
+    // Candidate payloads can use this same display path without entering the catalog or startup cache.
+    if (choice.id.startsWith("user/") && !this.ready) await this.refresh();
+    signal.throwIfAborted();
+    const entry = this.resolve(choice.id, "dark");
+    if (entry.id !== choice.id || entry.revision !== choice.revision) throw Error("Theme revision unavailable.");
+    const loaded = await this.#load(entry);
+    signal.throwIfAborted();
+    return loaded;
+  }
+
+  showPreview(loaded: Loaded | undefined) {
+    if (loaded === this.#preview) return;
+    const active = loaded ?? this.#active;
+    if (active) codeSyntaxWorker.setTheme(active.syntax ? { key: active.key, syntax: active.syntax } : active.key);
+    this.#preview = loaded;
   }
 
   async select(id: string, fallback: Look, cached?: CachedTheme) {
@@ -165,3 +188,7 @@ export class ThemeStore {
 
 export const themeStore = new ThemeStore();
 void themeStore.start().catch(() => {});
+
+export const themePreview = new ThemePreview(api, themeStore, () => getCurrentWindow().label);
+void listen<PreviewSnapshot>("theme-preview-changed", ({ payload }) => themePreview.receive(payload))
+  .then(() => api.themePreviewState()).then(snapshot => themePreview.receive(snapshot)).catch(() => {});
