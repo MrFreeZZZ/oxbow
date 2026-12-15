@@ -1261,22 +1261,19 @@ fn theme_settings_accept_null_and_omit_their_own_default_ids() {
     assert!(validate_setting(DETECT_SYSTEM, json!(0)).is_err());
     assert_eq!(validate_setting(DETECT_SYSTEM, json!(false)).unwrap(), false);
     assert_eq!(validate_setting(DETECT_SYSTEM, json!(true)).unwrap(), Value::Null);
-    for (key, id) in [
+    assert_eq!(CODE_THEME_IDS.len(), 22);
+    assert!(CODE_THEME_IDS.contains(&"estuary/light"));
+    for (key, default) in [
         (MANUAL_THEME, DEFAULT_DARK_THEME),
         (LIGHT_THEME, DEFAULT_LIGHT_THEME),
         (DARK_THEME, DEFAULT_DARK_THEME),
     ] {
-        assert_eq!(validate_setting(key, json!(id)).unwrap(), Value::Null);
+        for &id in CODE_THEME_IDS {
+            let expected = if id == default { Value::Null } else { json!(id) };
+            assert_eq!(validate_setting(key, json!(id)).unwrap(), expected, "{key} = {id}");
+        }
         assert!(validate_setting(key, json!(true)).is_err());
     }
-    assert_eq!(
-        validate_setting(MANUAL_THEME, json!(DEFAULT_LIGHT_THEME)).unwrap(),
-        DEFAULT_LIGHT_THEME
-    );
-    assert_eq!(
-        validate_setting(LIGHT_THEME, json!(DEFAULT_DARK_THEME)).unwrap(),
-        DEFAULT_DARK_THEME
-    );
 }
 
 #[cfg(test)]

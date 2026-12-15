@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
+import { isImportedSyntaxTheme, syntaxThemeKey } from "../src/lib/diffSyntaxThemes.ts";
 import { blendHex, codeThemeEntries, codeThemeSetting, CODE_THEMES, defaultCodeTheme, resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
 
 const HEX = /^#[0-9a-f]{6}$/i;
+
+test("all 22 built-in themes use their own syntax except the local Estuary Light palette", () => {
+  const ids = new Set(CODE_THEMES.map(theme => theme.id));
+  assert.equal(ids.size, 22);
+  assert.ok(ids.has("estuary/light"));
+  for (const id of ids) {
+    const key = syntaxThemeKey(id);
+    assert.equal(key, id === "estuary/light" ? "oxbow/light" : id, id);
+    assert.equal(isImportedSyntaxTheme(key), id !== "estuary/light", id);
+  }
+});
 
 for (const look of ["light", "dark"] as const) {
   const resolved = resolveCodeTheme("missing-theme", look);

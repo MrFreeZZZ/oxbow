@@ -62,6 +62,21 @@ assert.deepEqual(readLookCache(acceptAll, storage), legacy);
 writeLookCache((key) => legacy[key], storage);
 assert.deepEqual(JSON.parse(storage.getItem(LOOK_CACHE_KEY)!), legacy);
 
+// A stale pair can fill missing slots, but never overrides an explicit choice.
+storage.setItem(LOOK_CACHE_KEY, JSON.stringify({
+  "oxbow.theme": "ayu",
+  "oxbow.appearance": "dark",
+  "oxbow.theme.detectSystem": true,
+  "oxbow.theme.manual": "estuary/light",
+  "oxbow.theme.light": "nightowl/dark",
+}));
+assert.deepEqual(readLookCache(acceptAll, storage), {
+  "oxbow.theme.detectSystem": true,
+  "oxbow.theme.manual": "estuary/light",
+  "oxbow.theme.light": "nightowl/dark",
+  "oxbow.theme.dark": "ayu/dark",
+});
+
 // Malformed and non-object payloads fail safely to {}.
 for (const bad of ["not-json", "[]", '"str"', "null", "42"]) {
   storage.setItem(LOOK_CACHE_KEY, bad);
