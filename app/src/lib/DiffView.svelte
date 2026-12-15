@@ -1247,7 +1247,7 @@
   {@const faded = picked.size > 0 && !!line && line.kind !== "context" && !on}
   {@const lit = !!line && !!notes?.lit(diff, line)}
   <div
-    class="half {line ? `${line.kind} ${diffInkRow(tone)}` : 'empty'}"
+    class="half {line ? `${line.kind} ${diffInkRow(tone)}` : 'empty diff-empty-side'}"
     data-side={side}
     class:picking
     class:faded
@@ -1989,13 +1989,10 @@
     /* Keep rows inside the scroller backing store when unrelated transform animations run. */
     isolation: isolate;
   }
-  /* The number columns fit the longest line number at the code's size. */
-  .code {
-    --empty-side: color-mix(in srgb, var(--text2) 10%, transparent);
-  }
   .code.solid {
     background: var(--code-bg, var(--win));
   }
+  /* The number columns fit the longest line number at the code's size. */
   .line {
     --no: calc(var(--digits, 3) * 1ch + 18px);
     display: grid;
@@ -2031,10 +2028,6 @@
   .half.removed,
   .line.removed {
     background: var(--whole-diff-layer, none) var(--diff-del, var(--del));
-  }
-  /* No line on this side: soft hatching, as VS Code marks it, so the eye keeps the rows level. */
-  .half.empty {
-    background: repeating-linear-gradient(-45deg, transparent 0 6px, var(--empty-side) 6px 7px);
   }
   /* Comments: a + on the line under the pointer, the lines one is written on lit in Steel. */
   .line[data-line],

@@ -921,6 +921,19 @@ button.top.key-focus {
 .diff-font-decoration-2 { text-decoration-line: line-through; }
 .diff-font-decoration-3 { text-decoration-line: underline line-through; }
 
+/* A tile one line high keeps diagonals aligned across rows and avoids a
+   full-width repeating gradient on every empty side in WebKit. */
+.diff-empty-side {
+  --empty-side: color-mix(in srgb, var(--text2) 10%, transparent);
+  background: linear-gradient(-45deg,
+    var(--empty-side) 4%, transparent 4% 25%,
+    var(--empty-side) 25% 29%, transparent 29% 50%,
+    var(--empty-side) 50% 54%, transparent 54% 75%,
+    var(--empty-side) 75% 79%, transparent 79%
+  ) 0 0 / var(--code-line) var(--code-line);
+  background-size: 1lh 1lh;
+}
+
 .diff-fragment-probe {
   position: fixed;
   visibility: hidden;
@@ -1120,6 +1133,7 @@ button.top.key-focus {
 }
 
 .action-tooltip {
+  white-space: pre-line;
   position: fixed;
   z-index: 10000;
   max-width: min(300px, calc(100vw - 16px));

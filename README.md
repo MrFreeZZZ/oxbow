@@ -55,11 +55,11 @@ Expand unchanged lines around a hunk when you need more context. Use **Show All*
 
 ## What you can do
 
-**Switch between repositories.** Drag tabs to reorder them. Ctrl+Tab and Ctrl+Shift+Tab move between tabs. Hold Command on macOS or Ctrl on Windows and Linux to see the numbers on the first nine visible tabs, then press a number to switch. You can change the cycling shortcuts in **Settings → Keyboard Shortcuts → Tabs**. The numbered shortcuts are fixed.
+**Switch between repositories.** Drag tabs to reorder them. Hover over a tab to see its full name, path and current branch when loaded. Ctrl+Tab and Ctrl+Shift+Tab move between tabs. The first nine visible repository tabs show their shortcuts (⌘1–⌘9 on macOS, Ctrl+1–Ctrl+9 on Windows and Linux). In **Settings → General → Windows → Tab shortcut hints**, choose **Compact** or show hints only while holding Command or Ctrl. On narrow tabs, holding the key replaces folder icons with numbers. You can change the cycling shortcuts in **Settings → Keyboard Shortcuts → Tabs**. The numbered shortcuts are fixed.
 
 Oxbow remembers your place in History and your commit draft for each working folder. With reopening enabled, it restores the main window’s tab order and loads the selected repository first. A folder passed at launch takes priority. To use one repository per window, turn off **Show repository tabs** in **Settings → General → Windows**.
 
-**Group tabs into projects.** Keep an API and its worker together, for example, and collapse them under one label while you work on the frontend. Drag a tab into a group or drag the label to move the whole project. Right-click the label to rename the project, change its color or add a repository. **Close Project** saves the group for later. Reopen it from **Projects** in the repository menu. Closing the last tab individually removes the saved group.
+**Group tabs into projects.** Keep an API and its worker together, for example, and collapse them under one label while you work on the frontend. The collapsed label shows how many tabs it contains. Drag a tab into a group or drag the label to move the whole project. Right-click the label to rename the project, change its color or add a repository. **Close Project** saves the group for later. Reopen it from **Projects** in the repository menu. Closing the last tab individually removes the saved group.
 
 Right-click a tab to color its folder icon. Each working folder, including a linked worktree, keeps its own tag. Choose **Customize Folder Tags…** to edit the palette.
 

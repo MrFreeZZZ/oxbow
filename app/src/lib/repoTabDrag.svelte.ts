@@ -74,9 +74,9 @@ function measureProjects(list: HTMLElement): ProjectSlot[] {
 }
 
 function overlapOf(slots: readonly TabSlot[]): number {
-  if (slots.length < 2) return 18;
+  if (slots.length < 2) return 0;
   const overlap = slots[0].left + slots[0].width - slots[1].left;
-  return overlap > 0 && overlap < slots[0].width ? Math.round(overlap) : 18;
+  return overlap > 0 && overlap < slots[0].width ? Math.round(overlap) : 0;
 }
 
 function wait(ms: number): Promise<void> {
@@ -90,7 +90,8 @@ function place(gesture: TabGesture, list: HTMLElement) {
   const contentX = gesture.clientX - list.getBoundingClientRect().left + list.scrollLeft;
   gesture.left = draggedTabLeft(contentX, gesture.grab, slot.width, last.left + last.width);
   if (gesture.projectSlots) gesture.destination = projectDrop(contentX, gesture.projectSlots, String(gesture.id));
-  else gesture.to = tabDropIndex(gesture.left + slot.width / 2, gesture.slots, gesture.from);
+  // Only the drawing is clamped. Its center could never pass the final tab's center.
+  else gesture.to = tabDropIndex(contentX - gesture.grab + slot.width / 2, gesture.slots, gesture.from);
   gesture.scroll = list.scrollLeft;
 }
 
@@ -292,7 +293,7 @@ export function beginTabDrag(event: PointerEvent, id: number | string, ids: read
     slots: [],
     projectSlots: null,
     destination: null,
-    overlap: 18,
+    overlap: 0,
     scroll: 0,
     dragging: false,
     settling: false,

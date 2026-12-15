@@ -207,6 +207,7 @@
   const loader = session.loader;
   const repo = $derived(session.repo);
   const history = $derived(loader.history);
+  export function tabHead() { return history?.head; }
   $effect(() => {
     const targets = history?.fetchTargets;
     if (targets) untrack(() => activity.reconcileFetchPauses(targets));
@@ -589,6 +590,8 @@
   const navigation = $state(newNavigationTrail());
   const trail = $derived(navigation.trail);
   let returnToHistory: HistoryPosition | null = null;
+  // Reopening a project can mount this tab in the background before the first render.
+  let moveRequest = 0;
   let wasActive = true;
   let refreshOnReturn = 0;
   $effect.pre(() => {
@@ -2239,7 +2242,6 @@
 
   /** A commit from git's reflog: selected in History when it is there, otherwise shown on its
    *  own in the details panel. */
-  let moveRequest = 0;
   async function showMove(entry: ReflogEntry) {
     const request = ++moveRequest;
     const ticket = session.tickets.take();
@@ -2598,17 +2600,16 @@
   <div class="window" bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
     style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} title={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
-      <LucideIcon name="panel-left" />
+      <LucideIcon name="panel-left" size={16} />
     </button>
     {#if !showConflicts}
-      <!-- Back and Forward, as in Safari and Finder: a right-click lists the places that way. They
-         stay beside the sidebar button, out or not. -->
+      <!-- Right-click Back or Forward to list places in that direction. -->
       <div class="joined steps" role="group" aria-label="Back and Forward">
         <button class="toolbar-control" onclick={goBack} oncontextmenu={(event) => showPlaces(event, false)} disabled={!stepBack} aria-label={stepBack ? `Back to ${stepBack}` : "Back"} title={withKeys(stepBack ? `Back to ${stepBack}` : "Back", combo("back"))}>
-          <LucideIcon name="chevron-left" />
+          <LucideIcon name="chevron-left" size={16} />
         </button>
         <button class="toolbar-control" onclick={goForward} oncontextmenu={(event) => showPlaces(event, true)} disabled={!stepForward} aria-label={stepForward ? `Forward to ${stepForward}` : "Forward"} title={withKeys(stepForward ? `Forward to ${stepForward}` : "Forward", combo("forward"))}>
-          <LucideIcon name="chevron-right" />
+          <LucideIcon name="chevron-right" size={16} />
         </button>
       </div>
     {/if}
@@ -3346,7 +3347,7 @@
   }
   .window,
   .welcome-host {
-    --repo-tabs-height: 40px;
+    --repo-tabs-height: 46px;
   }
   .window.mac,
   .window.with-repo-tabs {
@@ -3373,13 +3374,21 @@
     padding: 0;
   }
   .window.mac .side-toggle {
-    left: 96px;
+    left: 90px;
+  }
+  .side-toggle :global(svg) {
+    transform: scaleY(0.875);
   }
   .window .steps {
     left: 56px;
+    gap: 5px;
   }
   .window.mac .steps {
-    left: 138px;
+    left: 132px;
+  }
+  .window:not(.narrow, .side-hidden) .steps {
+    /* Two 32px buttons, a 5px gap and 6px before the sidebar divider. */
+    left: calc(var(--sidebar-width) - 75px);
   }
   .sidebar-grip {
     left: calc(var(--sidebar-width) - 4px);
@@ -3388,6 +3397,7 @@
     z-index: 23;
   }
   .window.sliding > :global(nav),
+  .window.sliding .steps,
   .window.sliding .main,
   .window.sliding header {
     transition:
@@ -3437,6 +3447,7 @@
     .window.sliding :global(aside.panel),
     .window.sliding .repo-tabs,
     .window.sliding .repo-tabs > :global(.strip),
+    .window.sliding .steps,
     .window.sliding .main,
     .window.sliding header {
       transition: none;
@@ -3499,7 +3510,7 @@
     display: none;
   }
   .window .repo-tabs {
-    --repo-tabs-leading: var(--space-2);
+    --repo-tabs-leading: var(--space-4);
     position: relative;
   }
   .window:not(.narrow, .side-hidden) .repo-tabs {

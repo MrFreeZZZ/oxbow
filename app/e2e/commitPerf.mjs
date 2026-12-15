@@ -50,7 +50,7 @@ export function lineCounts(code, reverse, neighbor = false) {
 }
 
 export function currentTab(repo, tab, current) {
-  return tab?.title === repo && current && current.id === tab.getAttribute('aria-controls') && current;
+  return tab?.dataset.tabPath === repo && current && current.id === tab.getAttribute('aria-controls') && current;
 }
 
 export function commitTarget(subject, value, button) {

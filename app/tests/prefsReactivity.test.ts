@@ -138,6 +138,14 @@ await prefs.reset(tagsCollapsed);
 assert.equal(Object.hasOwn(stored, branchesCollapsed), false);
 assert.equal(Object.hasOwn(stored, tagsCollapsed), false);
 
+const hintsKey = "oxbow.windows.tabShortcutHints";
+assert.equal(defaults[hintsKey], "compact");
+assert.equal(await prefs.set(hintsKey, "hold"), true);
+await reopenedWindow.reload();
+assert.equal(reopenedWindow.get(hintsKey), "hold");
+assert.equal(await prefs.reset(hintsKey), true);
+assert.equal(prefs.get(hintsKey), "compact");
+
 const editorButtonKey = "oxbow.windows.showOpenInEditor";
 assert.equal(defaults[editorButtonKey], false, "the editor button is opt-in");
 assert.equal(await prefs.set(editorButtonKey, true), true);
@@ -523,6 +531,10 @@ const { problemOf: realProblemOf, knownSetting } = Function(
   tabTagSettingProblem,
   () => null,
 ) as { problemOf: (key: string, value: unknown) => string | null; knownSetting: (key: string) => boolean };
+
+assert.equal(realProblemOf(hintsKey, "hold"), null);
+assert.equal(realProblemOf(hintsKey, "compact"), null);
+assert.match(realProblemOf(hintsKey, "always") ?? "", /Expected one of/);
 
 assert.equal(Object.hasOwn(defaults, "oxbow.diff.panes"), false);
 assert.equal(realProblemOf("oxbow.diff.panes", { fileListHidden: true, diffHidden: true }), null);

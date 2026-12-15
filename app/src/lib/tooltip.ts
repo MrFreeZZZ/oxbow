@@ -1,7 +1,8 @@
 let nextId = 0;
+type Message = string | (() => string);
 
 /** Pointing and keyboard focus share one dismissible description, outside clipping panels. */
-export function tooltip(button: HTMLElement, message?: string) {
+export function tooltip(button: HTMLElement, message?: Message) {
   let tip: HTMLElement | null = null;
   let timer: number | undefined;
   let previous: string | null;
@@ -30,7 +31,7 @@ export function tooltip(button: HTMLElement, message?: string) {
     tip.className = "action-tooltip";
     tip.id = `action-tooltip-${++nextId}`;
     tip.setAttribute("role", "tooltip");
-    tip.textContent = message;
+    tip.textContent = typeof message === "function" ? message() : message;
     previous = button.getAttribute("aria-describedby");
     button.setAttribute("aria-describedby", [previous, tip.id].filter(Boolean).join(" "));
     document.body.append(tip);
@@ -65,7 +66,7 @@ export function tooltip(button: HTMLElement, message?: string) {
   }
   if (message) listen(true);
   return {
-    update(value?: string) {
+    update(value?: Message) {
       if (message === value) return;
       hide();
       if (!!value !== !!message) listen(!!value);

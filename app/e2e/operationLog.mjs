@@ -47,8 +47,8 @@ async function openLog(page) {
 }
 
 async function selectTab(page, path) {
-  (await page.until(() => page.all(".tab-button").find(button => button.title === path), path)).click();
-  await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.title === path), "active " + path);
+  (await page.until(() => page.all(".tab-button").find(button => button.dataset.tabPath === path), path)).click();
+  await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.dataset.tabPath === path), "active " + path);
 }
 
 async function acrossTabs(ctx) {
@@ -118,7 +118,7 @@ async function acrossTabs(ctx) {
     await window.__TAURI_INTERNALS__.invoke("plugin:event|emit_to", {
       target: { kind: "AnyLabel", label: "main" }, event: "menu-open", payload: other,
     });
-    await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.title === other), "second repository");
+    await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.dataset.tabPath === other), "second repository");
   }, initial.head, rebased.head, other);
   assert.equal(log(), originalLog);
   assert.deepEqual(state(first), rebased);

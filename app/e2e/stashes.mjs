@@ -586,8 +586,8 @@ export const stashScenarios = [
       const restarted = await ctx.start(first);
       await restarted.js(async (page, first, other) => {
         const select = async (path) => {
-          (await page.until(() => page.all(".tab-button").find((el) => el.title === path), path)).click();
-          await page.until(() => page.all(".tab-button[aria-current=true]").some((el) => el.title === path), "active repository");
+          (await page.until(() => page.all(".tab-button").find((el) => el.dataset.tabPath === path), path)).click();
+          await page.until(() => page.all(".tab-button[aria-current=true]").some((el) => el.dataset.tabPath === path), "active repository");
         };
         await page.click("Stashes");
         await page.until(() => page.all('.stash-files button[title="src"]').length, "tree restored after restart");

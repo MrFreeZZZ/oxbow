@@ -310,7 +310,7 @@
     toggle: id => {
       const selector = `[data-strip-item="p:${id}"] button`;
       const hadFocus = document.activeElement?.matches(selector);
-      void manager.toggleProject(id, showingHome).then(async () => {
+      return manager.toggleProject(id, showingHome).then(async () => {
         await tick();
         if (hadFocus && document.activeElement === document.body) document.querySelector<HTMLButtonElement>(selector)?.focus();
       }).catch(report);
@@ -499,6 +499,7 @@
 {#snippet tabStrip(openMenu: ((event: MouseEvent, extra: MenuEntry[]) => void) | undefined, openRecent: (pick?: (path: string) => void) => void, copyPath: (path: string) => void, update: Snippet | undefined)}
   {#if tabs.length > 0 || home !== "closed" || savedProjects.length}
     <RepoTabStrip {tabs} {projects} {savedProjects} {projectActions}
+      tabHead={id => screens.get(id)?.screen.tabHead()}
       {activeId} openingId={openingTab?.id} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath}
       openInFileManager={openTabInFileManager} {update}
       home={home !== "closed"} homeSelected={showingHome} {showHome} {closeHome}

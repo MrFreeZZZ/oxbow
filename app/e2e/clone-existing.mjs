@@ -59,7 +59,7 @@ export default {
     // In the repository window, open Clone from the palette and keep the existing tab.
     await app.js(async (page, { origin }) => {
       const onMac = navigator.platform.startsWith("Mac");
-      const currentCopy = () => document.querySelector('button[data-tab-id][aria-current="true"][title$="first-copy"]');
+      const currentCopy = () => document.querySelector('button[data-tab-id][aria-current="true"][data-tab-path$="first-copy"]');
       const current = await page.until(currentCopy, "the current repository tab");
       async function showClone() {
         document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {
@@ -78,7 +78,7 @@ export default {
       await showClone();
       document.querySelector('button[aria-label^="Open Existing:"][aria-label$="first-copy"]').click();
       await page.until(() => !document.querySelector('input[aria-label="Repository URL"]') && currentCopy() === current, "the same repository tab");
-      if (page.all('button[data-tab-id][title$="first-copy"]').length !== 1) throw new Error("Open Existing duplicated the tab");
+      if (page.all('button[data-tab-id][data-tab-path$="first-copy"]').length !== 1) throw new Error("Open Existing duplicated the tab");
 
       await showClone();
       const name = document.querySelector('input[aria-label="Folder name"]');

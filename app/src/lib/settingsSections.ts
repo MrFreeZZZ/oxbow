@@ -4,7 +4,7 @@
 import { backgroundIntensity, previewIntensity, saveIntensity } from "./backgroundIntensity.svelte";
 import { BRANCH_PALETTES, branchPaletteById } from "./branchPalettes";
 import { confirm, type Request } from "./confirm.svelte";
-import { shortcut } from "./keys";
+import { mac, shortcut } from "./keys";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, notificationPreviewText, type NotificationPosition, type NotificationStyle } from "./notifications";
 import { activeCodeThemeSetting, prefs, selectCodeTheme } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
@@ -73,6 +73,13 @@ export const generalSection: Section = {
       rows: [
         prefRow("oxbow.windows.repositoryTabs", "Show repository tabs", "switch", {
           off: () => prefs.pending("oxbow.windows.repositoryTabs"),
+        }),
+        prefRow("oxbow.windows.tabShortcutHints", "Tab shortcut hints", "seg", {
+          options: () => [
+            { value: "compact", label: "Compact" },
+            { value: "hold", label: mac ? "Hold ⌘" : "Hold Ctrl" },
+          ],
+          off: () => !prefs.get("oxbow.windows.repositoryTabs"),
         }),
         prefRow("oxbow.windows.showOpenInEditor", "Show Open in Editor button", "switch"),
       ],

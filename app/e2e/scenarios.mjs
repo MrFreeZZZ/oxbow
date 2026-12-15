@@ -1371,7 +1371,7 @@ export const SCENARIOS = [
             await page.paint();
           } while (positions() !== previous);
           const field = search.getBoundingClientRect();
-          const height = toolbar.closest(".window.mac:not(.with-repo-tabs)") ? 40 : 44;
+          const height = toolbar.closest(".window.mac:not(.with-repo-tabs)") ? 46 : 44;
           if (toolbar.offsetHeight !== height || field.height !== 30)
             throw new Error(`Unexpected toolbar or search height at ${innerWidth}px`);
           if (field.width < 200 || picker.getBoundingClientRect().right > field.left)
@@ -1572,16 +1572,16 @@ export const SCENARIOS = [
       const app = await ctx.start(a);
       await app.js(async (page, a, b) => {
         const select = async (path) => {
-          const tab = await page.until(() => page.all("[data-tab-id]").find(el => el.title === path), path);
+          const tab = await page.until(() => page.all("[data-tab-id]").find(el => el.dataset.tabPath === path), path);
           tab.click();
-          await page.until(() => page.all("[data-tab-id][aria-current=true]").some(el => el.title === path), `${path} selected`);
+          await page.until(() => page.all("[data-tab-id][aria-current=true]").some(el => el.dataset.tabPath === path), `${path} selected`);
           await page.paint();
         };
         await page.click("Open recent repository");
         const option = await page.until(() => page.all('[aria-label="Open a recent repository"] [role=option]')
           .find(item => item.querySelector(".detail")?.textContent === b), b);
         option.click();
-        await page.until(() => page.all('[data-tab-id][aria-current=true]').some(tab => tab.title === b) &&
+        await page.until(() => page.all('[data-tab-id][aria-current=true]').some(tab => tab.dataset.tabPath === b) &&
           page.all('button[aria-label="Hide Graph"]').length, "the second repository's commit details");
         await page.until(() => page.all('aside.panel .diff [data-path="src/f1.txt"] .code').length, "diff visible with an old file-pane preference");
         await select(a);
@@ -1602,7 +1602,7 @@ export const SCENARIOS = [
       const restarted = await ctx.start();
       await restarted.js(async (page, path) => {
         const rows = () => page.all('[aria-label="Commits"] [role=treeitem]');
-        await page.until(() => page.all("[data-tab-id][aria-current=true]").some(tab => tab.title === path) &&
+        await page.until(() => page.all("[data-tab-id][aria-current=true]").some(tab => tab.dataset.tabPath === path) &&
           page.all('button[aria-label="Show Graph"]').length && !rows().length && page.all('aside.panel .diff [data-path="src/f1.txt"] .code').length,
         `Hide Graph restart: visible diff in ${path}`);
         await page.click("Show Graph");
@@ -1613,7 +1613,7 @@ export const SCENARIOS = [
       const again = await ctx.start();
       await again.js(async (page, path) => {
         await page.until(() => page.all('button[aria-label="Show Diff"]').length &&
-          page.all("[data-tab-id][aria-current=true]").some(tab => tab.title === path) &&
+          page.all("[data-tab-id][aria-current=true]").some(tab => tab.dataset.tabPath === path) &&
           page.all('[aria-label="Commits"] [role=treeitem]').length && !page.all("aside.panel .diff").length,
         "Hide Diff restart: visible graph without the diff");
       }, b);
@@ -1636,7 +1636,9 @@ export const SCENARIOS = [
         const measure = async (expanded) => {
           await page.until(() => toggle.getAttribute("aria-expanded") === String(expanded), "the sidebar state");
           await page.paint();
-          await page.until(() => !strip.getAnimations().some(animation => animation.pending || animation.playState === "running"),
+          const steps = root.querySelector(".steps");
+          await page.until(() => [strip, strip.parentElement, steps].every(el =>
+            !el.getAnimations().some(animation => animation.pending || animation.playState === "running")),
             "the tab strip transition to finish");
           const position = (el) => {
             const { x, y, width, height } = el.getBoundingClientRect();
@@ -1652,11 +1654,13 @@ export const SCENARIOS = [
           const { width, height } = position(closeIcon);
           return {
             height: strip.getBoundingClientRect().height,
+            stripLeft: position(strip).x,
+            stepsRight: steps.getBoundingClientRect().right,
             menu: position(menu),
             tab: position(tab),
             closeIconSize: [width, height],
             center: center(strip),
-            controls: [toggle, root.querySelector(".steps"), menu, closeIcon].map(center),
+            controls: [toggle, steps, menu, closeIcon].map(center),
           };
         };
         if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
@@ -1665,11 +1669,13 @@ export const SCENARIOS = [
         return { shown, hidden: await measure(false) };
       });
       for (const state of [shown, hidden]) {
-        assert.equal(state.height, 40, "the strip keeps its Chrome height");
-        assert.deepEqual([state.menu.width, state.menu.height], [28, 28], "the menu keeps its Chrome size");
-        assert.deepEqual(state.closeIconSize, [14, 14], "the close glyph keeps its Chrome size");
+        assert.equal(state.height, 46, "the repository strip keeps its height");
+        assert.deepEqual([state.menu.width, state.menu.height], [28, 28], "the menu keeps its size");
+        assert.deepEqual(state.closeIconSize, [14, 14], "the close glyph keeps its size");
         assert.ok(state.controls.every(y => y === state.center), "the controls are centered on the strip");
       }
+      assert.equal(shown.stripLeft - shown.stepsRight, 6, "navigation follows the sidebar divider");
+      assert.ok(hidden.stepsRight < hidden.menu.x, "navigation clears the repository menu with no sidebar");
       for (const control of ["menu", "tab"]) {
         assert.ok(hidden[control].x < shown[control].x, `${control} moves left when the sidebar hides`);
         assert.equal(hidden[control].y, shown[control].y, `${control} keeps its vertical position`);
@@ -1733,8 +1739,8 @@ export const SCENARIOS = [
         await window.__TAURI_INTERNALS__.invoke("set_setting", { key: "oxbow.windows.repositoryTabs", value: true });
         const list = await page.until(() => document.querySelector("[data-repo-tab-list]"), "the restored tab strip");
         return {
-          paths: [...list.querySelectorAll('[data-tab-id]')].map(tab => tab.title),
-          active: list.querySelector('[data-tab-id][aria-current="true"]')?.title,
+          paths: [...list.querySelectorAll('[data-tab-id]')].map(tab => tab.dataset.tabPath),
+          active: list.querySelector('[data-tab-id][aria-current="true"]')?.dataset.tabPath,
         };
       });
       assert.deepEqual(restored, layout);

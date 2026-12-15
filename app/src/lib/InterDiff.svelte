@@ -141,7 +141,7 @@
   {@const tone = line?.inner === "added" || line?.inner === "removed"
     ? wholeDiffTone(line.inner, wordHighlight && (card.whole?.[side].has(line) ?? false)) : line?.outer !== "both" ? "series" : "context"}
   {@const code = !!line && !prose && line.inner !== "hunk" && line.inner !== "text"}
-  <div class="half {line ? `k-${line.inner}` : 'empty'} {code ? diffInkRow(tone) : ''}" class:differs={line && line.outer !== "both"} class:prose>
+  <div class="half {line ? `k-${line.inner}` : 'empty diff-empty-side'} {code ? diffInkRow(tone) : ''}" class:differs={line && line.outer !== "both"} class:prose>
     {#if line}
       {@const syntax = card.syntax?.value}
       {@const ranges = syntax && sameSyntaxLook(syntax.theme, selectedTheme) && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
@@ -306,10 +306,6 @@
   .half.k-hunk,
   .half.k-text:not(.prose) {
     color: var(--text2);
-  }
-  /* No line on this side: soft hatching, as in Side by Side. */
-  .half.empty {
-    background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--text2) 10%, transparent) 6px 7px);
   }
   /* A line only one version has: a Steel bar at its edge, its own words in a soft capsule. */
   .half.differs {
