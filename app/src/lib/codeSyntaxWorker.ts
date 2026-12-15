@@ -1,16 +1,21 @@
 import { syntaxLanguage, syntaxResumeKey, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
-import diffSyntaxColors from "./diffSyntaxColors.json" with { type: "json" };
-import { isImportedSyntaxTheme, syntaxThemeKey } from "./diffSyntaxThemes.ts";
+import { syntaxPalette } from "./syntaxPalette.ts";
+import { isExternalSyntaxKey, isImportedSyntaxTheme, syntaxThemeKey, type ExternalSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const WATCHDOG_MS = 3_000;
 const WORKER_IDLE_MS = 180_000;
 const MAX_LANGUAGES = 8;
 
 type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; endOffset?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; onGeneration?: (generation: number) => void };
-type ActiveRead = { id: number; finish: (done: boolean) => void; accept: (block: SyntaxBlock) => void; restart: () => void };
+type ActiveRead = { id: number; stop: () => void; finish: (done: boolean) => void; accept: (block: SyntaxBlock) => void; restart: () => void };
 
-export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
+export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPalette) {
   let worker: Worker | undefined;
+  let selected: string | undefined;
+  let external: ExternalSyntaxTheme | undefined;
+  let sentTheme: string | undefined;
+  let sentColors = 0;
+  let unsubscribe: (() => void) | undefined;
   let requestId = 0;
   let generation = 0;
   const checkpoints = new Map<string, SyntaxBoundary[]>();
@@ -18,7 +23,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
   let cancellation: number | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let idle: ReturnType<typeof setTimeout> | undefined;
-  const queue = new Set<() => void>();
+  const queue = new Map<() => void, () => void>();
   const languages = new Set<string>();
 
   function clearWatchdog() {
@@ -36,9 +41,25 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
       worker.terminate();
       worker = undefined;
     }
+    unsubscribe?.();
+    unsubscribe = undefined;
+    sentColors = 0;
+    sentTheme = undefined;
     generation++;
     checkpoints.clear();
     languages.clear();
+  }
+
+  function cancelReads() {
+    for (const stop of queue.values()) stop();
+    active?.stop();
+  }
+
+  function resetPalette() {
+    cancelReads();
+    clearWatchdog();
+    cancellation = undefined;
+    disposeWorker();
   }
 
   function workerOf() {
@@ -47,7 +68,16 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
       worker.onmessage = receive;
       worker.onerror = failed;
       worker.onmessageerror = failed;
-      worker.postMessage({ ink: diffSyntaxColors } satisfies SyntaxWorkerInput);
+      unsubscribe = palette.onReset(resetPalette);
+    }
+    const colors = palette.colors;
+    if (colors.length > sentColors) {
+      worker.postMessage(sentColors ? { ink: colors.slice(sentColors), start: sentColors } : { ink: colors });
+      sentColors = colors.length;
+    }
+    if (external && sentTheme !== external.key) {
+      worker.postMessage({ activeTheme: external } satisfies SyntaxWorkerInput);
+      sentTheme = external.key;
     }
     return worker;
   }
@@ -84,7 +114,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
 
   function next() {
     if (active || cancellation !== undefined) return;
-    const start = queue.values().next().value;
+    const start = queue.keys().next().value;
     if (start) {
       queue.delete(start);
       start();
@@ -95,10 +125,21 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
   }
 
   return {
-    warmupTheme(value: string) {
-      const theme = syntaxThemeKey(value);
-      if (!isImportedSyntaxTheme(theme)) return;
+    /** Call this before publishing the render key to theme observers. */
+    setTheme(value: string | ExternalSyntaxTheme) {
+      const key = typeof value === "string" ? value : value.key;
+      if (key === selected) return;
+      if (isExternalSyntaxKey(key) !== (typeof value !== "string")) throw new Error("Missing syntax theme data");
+      external = typeof value === "string" ? undefined : palette.prepare(value);
+      if (!external) palette.release();
+      selected = key;
+      cancelReads();
+    },
+    warmupTheme(value: string | ExternalSyntaxTheme) {
       try {
+        const theme = typeof value === "string" ? syntaxThemeKey(value)
+          : isExternalSyntaxKey(value.key) ? palette.prepare(value, true) : undefined;
+        if (!theme || (typeof theme === "string" && !isImportedSyntaxTheme(theme))) return;
         workerOf().postMessage({ warmupTheme: theme } satisfies SyntaxWorkerInput);
         next();
       } catch {
@@ -106,7 +147,8 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
       }
     },
     read(path: string, text: string, onBlock: (block: SyntaxBlock) => boolean | void, options: ReadOptions) {
-      const { signal, budgetMs, maxLine, endOffset = text.length, fromBlock, resume, inherit, theme, skipBrackets, onGeneration } = options;
+      const { signal, budgetMs, maxLine, endOffset = text.length, fromBlock, resume, inherit, theme = selected, skipBrackets, onGeneration } = options;
+      if (selected && theme && syntaxThemeKey(theme) !== syntaxThemeKey(selected)) return Promise.resolve(false);
       const end = Math.min(endOffset, text.length);
       const language = syntaxLanguage(path);
       if (signal.aborted || end <= 0 || !language) return Promise.resolve(false);
@@ -149,7 +191,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
             if (checkpoints.size > 16) checkpoints.delete(checkpoints.keys().next().value!);
           };
           active = {
-            id, finish,
+            id, finish, stop,
             accept: (block) => {
               if (key && block.checkpoints) {
                 boundaries = block.checkpoints;
@@ -196,7 +238,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS) {
           }
         };
         signal.addEventListener("abort", stop, { once: true });
-        queue.add(start);
+        queue.set(start, stop);
         next();
       });
     },

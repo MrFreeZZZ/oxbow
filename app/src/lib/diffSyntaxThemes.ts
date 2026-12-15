@@ -43,3 +43,5 @@ export const sameSyntaxLook = (a?: string, b?: string) =>
   a === b || (a !== undefined && b !== undefined && a.endsWith("/light") === b.endsWith("/light"));
 export const isImportedSyntaxTheme = (theme: string | undefined): theme is string =>
   theme !== undefined && importedSyntaxThemes.has(theme);
+
+export const isExternalSyntaxKey = (key?: string) => key?.startsWith("user/") === true;

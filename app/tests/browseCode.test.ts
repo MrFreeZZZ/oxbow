@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { BrowseMatches, browseText, scanBrowseMatches } from "../src/lib/browseTree.ts";
 import { SYNTAX_BLOCK_LINES, saveSyntaxBoundary, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
+import { createSyntaxPalette } from "../src/lib/syntaxPalette.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
 import { themeInk } from "../src/lib/syntaxPaint.ts";
@@ -60,6 +61,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   let onBlock: ((block: SyntaxBlock) => void) | undefined;
   let idleId = 0;
   let turns = 0;
+  let onYield: (() => void) | undefined;
   const idleTasks = new Map<number, () => void>();
   const worker = {
     setTimeout(callback: () => void, delay: number) {
@@ -70,7 +72,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     clearTimeout(id: number) { idleTasks.delete(id); },
     MessageChannel: class {
       port1: { onmessage?: () => void } = {};
-      port2 = { postMessage: () => { turns++; queueMicrotask(() => this.port1.onmessage?.()); } };
+      port2 = { postMessage: () => { turns++; onYield?.(); queueMicrotask(() => this.port1.onmessage?.()); } };
     },
     onmessage: (_event: { data: SyntaxWorkerInput }) => {},
     postMessage: (result: SyntaxMessage) => {
@@ -297,6 +299,19 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
       assert.equal(ignored, false, "only one unused theme can be warmed");
     } finally { warmupHook.deregister(); }
 
+    let now = 0;
+    const clock = t.mock.method(performance, "now", () => now += 25);
+    const interrupted = new Promise<void>(resolve => done.set(71, resolve));
+    onYield = () => worker.onmessage({ data: { id: 71, cancel: true } });
+    const partial = start(70, "file.ts", "const value = 2;\n".repeat(12));
+    await interrupted;
+    onYield = undefined;
+    clock.mock.restore();
+    const afterInterrupt = start(72, "file.ts", "const value = 3;");
+    await afterInterrupt.complete;
+    assert.deepEqual(partial.received, [], "cancelling inside the first block emits no partial tokens");
+    assert.equal(afterInterrupt.received.length, 1);
+
     const beforeIdle = turns;
     assert.equal(idleTasks.size, 1);
     idleTasks.get(idleId)!();
@@ -336,8 +351,113 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   }
 });
 
-test("the theme dictionary fits in the worker's signed color table", () => {
-  assert.ok(diffSyntaxColors.length < 2047);
+test("external palettes survive revisions, eviction, worker restart and generation reset", { timeout: 10000 }, async (t) => {
+  // Run the real worker module with a fresh global and module instance after each restart.
+  const workers: LocalWorker[] = [];
+  class LocalWorker {
+    onmessage: ((event: { data: SyntaxMessage }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    sent: SyntaxWorkerInput[] = [];
+    scope = {
+      onmessage: (_event: { data: SyntaxWorkerInput }) => {},
+      postMessage: (data: SyntaxMessage) => queueMicrotask(() => this.onmessage?.({ data })),
+    };
+    ready: Promise<unknown>;
+    constructor() {
+      workers.push(this);
+      Object.assign(globalThis, { self: this.scope });
+      this.ready = import(new URL("../src/lib/browseCode.worker.ts?preview=" + workers.length, import.meta.url).href);
+    }
+    postMessage(input: SyntaxWorkerInput) {
+      const data = structuredClone(input);
+      this.sent.push(data);
+      void this.ready.then(() => this.scope.onmessage({ data }));
+    }
+    terminate() {}
+  }
+  Object.assign(globalThis, { Worker: LocalWorker });
+  t.after(() => {
+    workers.at(-1)?.onerror?.();
+    Reflect.deleteProperty(globalThis, "self");
+    Reflect.deleteProperty(globalThis, "Worker");
+  });
+  const palette = createSyntaxPalette(2052);
+  const client = createSyntaxWorker(3000, palette);
+  const signal = new AbortController().signal;
+  const theme = (revision: string, foreground: string, bracket: string, variant = "soft") => ({
+    key: `user/p/${variant}/${revision}/dark`,
+    syntax: {
+      fg: "#000000", bg: "#ffffff", brackets: [bracket],
+      settings: [{ scope: "comment", settings: { foreground, fontStyle: "italic bold" } }],
+    },
+  });
+  const first = theme("r1", "#1234ab", "#abc123");
+  const next = theme("r2", "#A1B2C3", "#123abc");
+  const other = theme("r1", "#1234AB", "#987654", "other");
+  const text = "() // hello";
+  async function check(value: typeof first, comment: string, bracket: string) {
+    client.setTheme(value);
+    const blocks: SyntaxBlock[] = [];
+    assert.equal(await client.read("file.ts", text, block => { blocks.push(block); }, { signal, theme: value.key }), true);
+    const spans = syntaxRanges(blocks[0].ranges, 0, text.length);
+    const ink = (style: number) => palette.colors[(style >> 4) - 1];
+    const token = spans.find(range => range.to === text.length)!.style!;
+    assert.equal(ink(token), comment);
+    assert.equal(token & 15, 3);
+    assert.equal(ink(spans[0].style!), bracket);
+    return token;
+  }
+
+  palette.register(Array.from({ length: 2046 - palette.colors.length }, (_, i) => "#31" + i.toString(16).padStart(4, "0") + "03"));
+  client.warmupTheme(first);
+  const token = await check(first, "#1234AB", "#ABC123");
+  assert.equal(token, 2048 * 16 + 3);
+  await check(other, "#1234AB", "#987654");
+  const additions = workers[0].sent.filter(input => "ink" in input);
+  assert.equal(additions.length, 2);
+  assert.deepEqual(additions[1], { start: 2048, ink: ["#987654"] });
+  await check(next, "#A1B2C3", "#123ABC");
+  assert.equal(await check(first, "#1234AB", "#ABC123"), token);
+
+  const prefix = "()\n".repeat(SYNTAX_BLOCK_LINES);
+  const lastCheckpoint = () => {
+    const input = workers.at(-1)!.sent.at(-1)!;
+    assert.ok("path" in input);
+    return input.checkpoint;
+  };
+  const tail = (key: string) => client.read("file.ts", prefix + ")", () => {}, { signal, resume: 42, theme: key, fromBlock: 1 });
+  await tail(first.key);
+  await tail(first.key);
+  assert.equal(lastCheckpoint()?.offset, prefix.length);
+  client.setTheme(next);
+  await tail(next.key);
+  assert.equal(lastCheckpoint(), undefined);
+  const late: number[] = [];
+  const obsolete = client.read("file.ts", text, block => { late.push(block.id); }, { signal, theme: next.key });
+  const old = workers[0].sent.at(-1)!;
+  assert.ok("path" in old);
+  const queued = tail(next.key);
+  client.setTheme(first);
+  workers[0].onmessage!({ data: { id: old.id, block: 1, ranges: Uint32Array.of(0, 3, 32) } });
+  assert.deepEqual(await Promise.all([obsolete, queued]), [false, false]);
+  await check(first, "#1234AB", "#ABC123");
+  assert.deepEqual(late, []);
+  workers[0].onerror!();
+  assert.equal(await check(first, "#1234AB", "#ABC123"), token);
+  assert.deepEqual(workers[1].sent.slice(0, 2), [
+    { ink: palette.colors }, { activeTheme: palette.prepare(first) },
+  ]);
+
+  await tail(first.key);
+  for (let n = 0; n < 100; n++) {
+    const color = "#18" + n.toString(16).padStart(4, "0").toUpperCase();
+    await check(theme("preview" + n, color, "#ABC123"), color, "#ABC123");
+  }
+  assert.equal(palette.generation, 1);
+  assert.equal(workers.length, 3);
+  await check(first, "#1234AB", "#ABC123");
+  await tail(first.key);
+  assert.equal(lastCheckpoint(), undefined);
 });
 
 test("the worker client stays warm while idle and recovers after a timeout", async (t) => {
@@ -353,7 +473,8 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
     constructor() { workers.push(this); }
     postMessage(data: SyntaxWorkerInput) {
       if ("ink" in data) this.ink = data.ink;
-      else if ("warmupTheme" in data) this.warmed.push(data.warmupTheme);
+      else if ("warmupTheme" in data) this.warmed.push(typeof data.warmupTheme === "string" ? data.warmupTheme : data.warmupTheme.key);
+      else if ("activeTheme" in data) assert.fail("built-in themes have no payload");
       else {
         assert.equal(this.ink, diffSyntaxColors);
         this.sent.push(data);

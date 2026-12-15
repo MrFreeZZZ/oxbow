@@ -1192,3 +1192,35 @@ test("reactivating retries a stalled block alongside retained colored and plain 
     assert.ok(ranges({ ...line, newLine: third }, "right", "let").length);
   } finally { syntax.active(false); }
 });
+
+test("a stalled external revision releases the previous ink and palette reset retries visible blocks", async () => {
+  const diff = diffOf(null, blob("same-source"));
+  let stalled = false;
+  const syntax = createDiffHighlight(async () => encode("let"), {
+    async readSyntax(_path, _text, accept, options) {
+      if (stalled) return false;
+      const style = options.theme === "user/p/soft/r1/dark" ? 16 : 32;
+      accept({ id: 1, block: 0, ranges: Uint32Array.of(0, 3, style) });
+      return true;
+    },
+  });
+  const ranges = syntax.rangesFor(diff);
+  const style = () => ranges(line, "right", "let")[0]?.style;
+  syntax.theme("user/p/soft/r1/dark");
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [1, 1] });
+    await until(() => style() === 16);
+    stalled = true;
+    syntax.theme("user/p/soft/r2/dark");
+    assert.equal(style(), 16);
+    await until(() => style() === undefined);
+    stalled = false;
+    syntax.resetPalette();
+    await until(() => style() === 32);
+    syntax.resetPalette();
+    assert.equal(style(), undefined);
+    await until(() => style() === 32);
+  } finally { syntax.active(false); }
+});

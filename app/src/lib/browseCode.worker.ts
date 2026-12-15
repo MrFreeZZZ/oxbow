@@ -2,7 +2,7 @@ import { createShikiPrimitiveAsync } from "@shikijs/primitive";
 import { EncodedTokenMetadata, INITIAL } from "@shikijs/primitive/textmate";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
 import { saveSyntaxBoundary, SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxResumeKey, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
-import { defaultBracketInk, isImportedSyntaxTheme, syntaxThemeKey, unexpectedBracketInk, type DiffSyntaxTheme } from "./diffSyntaxThemes.ts";
+import { defaultBracketInk, isExternalSyntaxKey, isImportedSyntaxTheme, syntaxThemeKey, unexpectedBracketInk, type DiffSyntaxTheme, type ExternalSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const grammars = {
   bat: () => import("@shikijs/langs/bat"),
@@ -68,10 +68,27 @@ const highlighter = createShikiPrimitiveAsync({
   }],
 });
 
-const roleCodes = highlighter.then((shiki) => Int16Array.from(shiki.setTheme(theme).colorMap, (color) => colors.get(color) ?? -1));
+const roleCodes = highlighter.then((shiki) => Int32Array.from(shiki.setTheme(theme).colorMap, (color) => colors.get(color) ?? -1));
 const inkCodes = new Map<string, number>();
-type ThemeColors = { name: string; styles: Int16Array; plain?: number; bracketColors: number[] };
+type ThemeColors = { name: string; styles: Int32Array; plain?: number; bracketColors: number[] };
 const themeColors = new Map<string | undefined, ThemeColors>();
+let activeTheme: ExternalSyntaxTheme | undefined;
+// Reuse registry names as well as bounding the prepared style tables.
+const externalSlots = new Map<string, string>();
+function externalSlot(key: string) {
+  let name = "external-" + externalSlots.size;
+  if (externalSlots.size === 4) {
+    const oldest = externalSlots.keys().next().value!;
+    name = externalSlots.get(oldest)!;
+    externalSlots.delete(oldest);
+    themeColors.delete(oldest);
+    if (speculativeTheme === oldest) speculativeTheme = undefined;
+    for (const id of positions.keys()) if (id.includes(`\0${oldest}\0`)) positions.delete(id);
+  }
+  externalSlots.set(key, name);
+  return name;
+}
+
 const bracketLanguages = new Set(["c", "cpp", "csharp", "css", "go", "java", "javascript", "json", "jsonc", "jsx", "kotlin", "less", "php", "python", "ruby", "rust", "scss", "swift", "tsx", "typescript"]);
 let unexpectedBracket = -1;
 const otherToken = 0;
@@ -81,10 +98,15 @@ async function importedTheme(themeKey: string) {
   return (await import(`./diffSyntaxThemes/${file}.json`, { with: { type: "json" } })).default as DiffSyntaxTheme;
 }
 
-function prepareColors(shiki: Awaited<typeof highlighter>, roles: Int16Array, themeKey?: string, imported?: DiffSyntaxTheme) {
-  const name = imported ? themeKey! : theme;
-  if (imported) shiki.loadThemeSync({ name, fg: imported.fg, bg: imported.bg, settings: imported.settings });
-  const styles = imported ? Int16Array.from(shiki.setTheme(name).colorMap, (color) => inkCodes.get(color) ?? -1) : roles;
+function prepareColors(shiki: Awaited<typeof highlighter>, roles: Int32Array, themeKey?: string, imported?: DiffSyntaxTheme) {
+  let name = imported ? themeKey! : theme;
+  if (imported && isExternalSyntaxKey(themeKey)) {
+    name = externalSlot(themeKey!);
+    // Shiki skips setTheme when the preceding name is unchanged.
+    shiki.setTheme(theme);
+  }
+  if (imported) shiki.loadThemeSync({ name, fg: imported.fg, bg: imported.bg, settings: imported.settings.slice() });
+  const styles = imported ? Int32Array.from(shiki.setTheme(name).colorMap, (color) => inkCodes.get(color) ?? -1) : roles;
   const defaults = defaultBracketInk[themeKey?.endsWith("/light") ? "light" : "dark"];
   const bracketColors: number[] = [];
   if (themeKey) {
@@ -104,7 +126,9 @@ async function colorsFor(themeKey: string | undefined) {
   if (cached) return cached;
   const shiki = await highlighter;
   const roles = await roleCodes;
-  const imported = isImportedSyntaxTheme(themeKey) ? await importedTheme(themeKey) : undefined;
+  const imported = isImportedSyntaxTheme(themeKey) ? await importedTheme(themeKey)
+    : activeTheme && activeTheme.key === themeKey ? activeTheme.syntax : undefined;
+  if (!imported && isExternalSyntaxKey(themeKey)) throw new Error("Missing external syntax theme");
   return prepareColors(shiki, roles, themeKey, imported);
 }
 
@@ -165,16 +189,23 @@ let running = false;
 self.onmessage = ({ data }: MessageEvent<SyntaxWorkerInput>) => {
   if ("ink" in data) {
     // Both sides use the same style IDs without bundling the palette in the worker.
-    data.ink.forEach((color, index) => inkCodes.set(color, (index + 1) * themedSyntaxStyle));
+    data.ink.forEach((color, index) => inkCodes.set(color, ((data.start ?? 0) + index + 1) * themedSyntaxStyle));
     unexpectedBracket = inkCodes.get(unexpectedBracketInk) ?? -1;
     return;
   }
+  if ("activeTheme" in data) {
+    if (isExternalSyntaxKey(data.activeTheme.key)) activeTheme = data.activeTheme;
+    return;
+  }
   if ("warmupTheme" in data) {
-    const key = data.warmupTheme;
-    if (!isImportedSyntaxTheme(key) || speculativeTheme || themeColors.has(key)) return;
+    const target = data.warmupTheme;
+    const key = typeof target === "string" ? target : target.key;
+    if (speculativeTheme || themeColors.has(key)) return;
+    if (typeof target === "string" ? !isImportedSyntaxTheme(key) : !isExternalSyntaxKey(key)) return;
     // At most one unselected theme may stay in Shiki's registry until the worker is reaped.
     speculativeTheme = key;
-    void Promise.all([highlighter, roleCodes, importedTheme(key)]).then(([shiki, roles, imported]) => {
+    const rules = typeof target === "string" ? importedTheme(key) : target.syntax;
+    void Promise.all([highlighter, roleCodes, rules]).then(([shiki, roles, imported]) => {
       if (speculativeTheme !== key || themeColors.has(key)) return;
       finishWarmup = () => {
         finishWarmup = undefined;

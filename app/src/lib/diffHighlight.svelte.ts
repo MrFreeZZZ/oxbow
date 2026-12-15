@@ -1,3 +1,4 @@
+import { syntaxPalette } from "./syntaxPalette";
 import { getContext, onMount, setContext, untrack } from "svelte";
 import { createDiffHighlight } from "./diffHighlight";
 import { reactiveSlot } from "./syntaxSlot.svelte";
@@ -52,8 +53,10 @@ function createRepoDiffHighlight(scope: RepoScope) {
   });
 
   onMount(() => {
+    const stop = syntaxPalette.onReset(() => untrack(syntax.resetPalette));
     scope.filesChanged.add(syntax.refresh);
     return () => {
+      stop();
       scope.filesChanged.delete(syntax.refresh);
       syntax.active(false);
       syntax.reset();

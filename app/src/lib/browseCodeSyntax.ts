@@ -1,3 +1,5 @@
+import type { ExternalSyntaxTheme } from "./diffSyntaxThemes.ts";
+
 export const SYNTAX_BLOCK_LINES = 256;
 export const MAX_CODE_LINES = 100_000;
 export const MAX_CODE_BYTES = 8 * 1024 * 1024;
@@ -7,7 +9,8 @@ export type SyntaxCheckpoint = { id: number; through: number };
 export type SyntaxBoundary = { block: number; offset: number };
 export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; checkpoint?: SyntaxBoundary };
 export type SyntaxRequest = SyntaxJob | { id: number; cancel: true };
-export type SyntaxWorkerInput = SyntaxRequest | { ink: readonly string[] } | { warmupTheme: string };
+export type SyntaxWorkerInput = SyntaxRequest | { ink: readonly string[]; start?: number }
+  | { activeTheme: ExternalSyntaxTheme } | { warmupTheme: string | ExternalSyntaxTheme };
 /** Absolute from, to and role index for each colored run in the block. */
 export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array; checkpoints?: SyntaxBoundary[] };
 

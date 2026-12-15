@@ -5,6 +5,8 @@ import { Decoration, EditorView } from "@codemirror/view";
 import ts from "typescript";
 import { test } from "node:test";
 import { firstSyntaxRange, syntaxRoles, MAX_CODE_BYTES, MAX_CODE_LINES, shellSyntaxPath, syntaxLanguage, SYNTAX_BLOCK_LINES, type SyntaxBlock } from "../src/lib/browseCodeSyntax.ts";
+import { sameSyntaxLook } from "../src/lib/diffSyntaxThemes.ts";
+import { createSyntaxPalette, syntaxPalette } from "../src/lib/syntaxPalette.ts";
 import { indexedSyntaxText, indexedSyntaxLines, lineSyntaxRanges, readSyntaxLines, syntaxBlockOf, syntaxViewport } from "../src/lib/syntaxViewport.ts";
 
 test("configuration files and the actual command shell select their own grammar", () => {
@@ -191,10 +193,11 @@ test("the editor plugin requests visible ranges across a fold and inherits only 
   let active = true;
   let unsubscribe = 0;
   const resets: StateEffect<unknown>[] = [];
+  const palette = createSyntaxPalette(syntaxPalette.colors.length + 1);
   const { codeEditorSyntax: create, syntaxMark, themedMarks } = Function(
     "StateEffect", "Decoration", "EditorView", "ViewPlugin", "syntaxLanguage", "syntaxRoles",
     "MAX_CODE_BYTES", "MAX_CODE_LINES", "firstSyntaxRange", "syntaxViewport", "syntaxBlockOf", "requestAnimationFrame",
-    "cancelAnimationFrame", "untrack", "diffSyntaxTheme", "watchCodeTheme", "syntaxClass",
+    "cancelAnimationFrame", "untrack", "diffSyntaxTheme", "watchCodeTheme", "syntaxClass", "syntaxPalette", "sameSyntaxLook",
     `${js}; return { codeEditorSyntax, syntaxMark, themedMarks };`,
   )(
     StateEffect, Decoration, EditorView, { fromClass: (cls: unknown) => cls }, syntaxLanguage, syntaxRoles,
@@ -207,7 +210,7 @@ test("the editor plugin requests visible ranges across a fold and inherits only 
       changeTheme = (theme) => update(isActive() ? theme : undefined);
       return () => { unsubscribe++; };
     },
-    ({ style, role }: { style?: number; role?: string }) => `syntax-token ${role ?? style}`,
+    ({ style, role }: { style?: number; role?: string }) => `syntax-token ${role ?? style}`, palette, sameSyntaxLook,
   );
   const target = 6 * SYNTAX_BLOCK_LINES;
   const state = EditorState.create({ doc: "let x\n".repeat(target + 10) });
@@ -238,6 +241,13 @@ test("the editor plugin requests visible ranges across a fold and inherits only 
     assert.deepEqual(calls[2].inherit, { id: calls[0].resume, through: 6 });
     assert.equal(frames.size, 1);
 
+    const old = syntaxMark((palette.register(["#1234AB"])[0] + 1) * 16);
+    plugin.decorations = Decoration.set([old.range(0, 3)]);
+    changeTheme("user/p/soft/r1/light");
+    assert.equal(plugin.decorations.size, 1, "same-look changes keep marks until replacement");
+    changeTheme("user/p/soft/r2/dark");
+    assert.equal(plugin.decorations.size, 0, "opposite-look changes clear old ink immediately");
+    resets.length = 0;
     active = false;
     changeTheme("ayu/dark");
     t.mock.timers.tick(0);
@@ -250,6 +260,13 @@ test("the editor plugin requests visible ranges across a fold and inherits only 
     assert.equal(calls.length, pausedAt);
     assert.equal(resets.length, 0);
 
+    const reused = palette.register(["#1234AC"])[0];
+    assert.equal(palette.generation, 1);
+    assert.equal(themedMarks.size, 0);
+    assert.notEqual(syntaxMark((reused + 1) * 16), old);
+    assert.equal(resets.length, 1, "reset also removes stale DOM marks from hidden editors");
+    assert.equal(calls.length, pausedAt);
+    resets.length = 0;
     active = true;
     changeTheme("atom-one/dark");
     t.mock.timers.tick(0);

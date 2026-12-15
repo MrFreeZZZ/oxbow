@@ -1,6 +1,6 @@
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
 import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxStalled } from "./browseCodeSyntax.ts";
-import { sameSyntaxLook, syntaxThemeKey } from "./diffSyntaxThemes.ts";
+import { isExternalSyntaxKey, sameSyntaxLook, syntaxThemeKey } from "./diffSyntaxThemes.ts";
 import {
   blobSyntaxKey, codeAt, codePath, codeRun, codeSource, decodeCode, matchesCodeRun, plainSyntaxSlot, type SyntaxSlot,
   EMPTY_RANGES, MAX_CODE_BYTES, packDiffRanges, patchCodeRuns, type CodeLimits, type CodeRanges, type CodeRun, type CodeSide,
@@ -638,7 +638,9 @@ export function createDiffHighlight(
         run.retry = undefined;
       } else if (previous?.first === first && syntaxStalled(previous, progress, generation)) {
         const fallback = run.blocks[first].value;
-        replaceBlock(first, { ...(fallback && sameSyntaxLook(fallback.theme, theme) ? fallback : plain), theme, stalled: true });
+        // Never relabel a previous external revision as the newly selected one.
+        const keep = fallback && !isExternalSyntaxKey(fallback.theme) && !isExternalSyntaxKey(theme) && sameSyntaxLook(fallback.theme, theme);
+        replaceBlock(first, { ...(keep ? fallback : plain), theme, stalled: true });
         run.retry = undefined;
       } else {
         run.retry = { first, block: progress, generation };
@@ -692,6 +694,15 @@ export function createDiffHighlight(
   }
 
   return {
+    resetPalette() {
+      cancel(true);
+      budgetBlocked.clear();
+      for (const key of cache.keys()) drop(key);
+      for (const { diff } of watched.values()) {
+        for (const side of Object.values(viewOf(diff).sides)) side.unavailable = false;
+      }
+      wake();
+    },
     theme(value: string) {
       const key = syntaxThemeKey(value);
       if (activeTheme.value === key) return;

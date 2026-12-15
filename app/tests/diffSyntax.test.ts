@@ -59,6 +59,18 @@ test("the diff cache uses two words per range without dropping font or comment f
   assert.deepEqual(codeAt([run], 2, "next"), [{ from: 0, to: 4, role: "str" }]);
 });
 
+test("all 21 token bits round-trip and larger styles retain their original triples", () => {
+  const run = codeRun({ start: 1, text: "abc" })!;
+  for (const style of [65_536 * 16 + 15, (1 << 21) - 1, 1 << 21]) {
+    const ranges = Uint32Array.of(0, 3, style);
+    const block = packDiffRanges(ranges);
+    assert.equal(block.packed, style < 1 << 21);
+    if (!block.packed) assert.equal(block.ranges, ranges);
+    run.blocks[0].value = block;
+    assert.deepEqual(codeAt([run], 1, "abc"), [{ from: 0, to: 3, style }]);
+  }
+});
+
 test("only immutable source versions reuse syntax across separate diff loads", () => {
   const historical: FileDiff = { ...diff, old: { kind: "blob", id: "before" }, new: { kind: "blob", id: "after" } };
   assert.equal(blobSyntaxKey(historical, "left"), blobSyntaxKey({ ...historical }, "left"));

@@ -1,5 +1,6 @@
 import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRange, syntaxRanges, type CodeRange } from "./browseCodeSyntax.ts";
 import { lineText } from "./diffRows.ts";
+import { syntaxPalette } from "./syntaxPalette.ts";
 import { sameSyntaxLook } from "./diffSyntaxThemes.ts";
 import type { DiffLine, FileDiff } from "./types.ts";
 
@@ -19,19 +20,20 @@ export const plainSyntaxSlot = <T>(): SyntaxSlot<T> => ({ value: undefined });
 const TOKEN_BITS = 21;
 const TOKEN_MASK = (1 << TOKEN_BITS) - 1;
 const MAX_RANGE_LENGTH = (1 << (32 - TOKEN_BITS)) - 1;
-type DiffCodeBlock = { ranges: Uint32Array; packed: boolean; theme?: string; stalled?: boolean };
+type DiffCodeBlock = { ranges: Uint32Array; packed: boolean; generation?: number; theme?: string; stalled?: boolean };
 
 /** Keep the worker's shared triples on the wire and pack the diff's retained copy. */
 export function packDiffRanges(ranges: Uint32Array): DiffCodeBlock {
-  if (ranges.length % 3 !== 0) return { ranges, packed: false };
+  const generation = syntaxPalette.generation;
+  if (ranges.length % 3 !== 0) return { ranges, generation, packed: false };
   const packed = new Uint32Array(ranges.length / 3 * 2);
   for (let i = 0, j = 0; i < ranges.length; i += 3, j += 2) {
     const length = ranges[i + 1] - ranges[i];
-    if (length <= 0 || length > MAX_RANGE_LENGTH || ranges[i + 2] > TOKEN_MASK) return { ranges, packed: false };
+    if (length <= 0 || length > MAX_RANGE_LENGTH || ranges[i + 2] > TOKEN_MASK) return { ranges, generation, packed: false };
     packed[j] = ranges[i];
     packed[j + 1] = length << TOKEN_BITS | ranges[i + 2];
   }
-  return { ranges: packed, packed: true };
+  return { ranges: packed, generation, packed: true };
 }
 
 function packedSyntaxRanges(ranges: Uint32Array, start: number, end: number): readonly CodeRange[] {
@@ -161,7 +163,7 @@ export function codeAt(runs: readonly CodeRun[], number: number | null, text: st
   const index = number - run.start;
   if (index < 0 || index >= run.hashes.length) return EMPTY_RANGES;
   const block = run.blocks[Math.floor(index / SYNTAX_BLOCK_LINES)]?.value;
-  if (!block?.ranges.length || !sameSyntaxLook(block.theme, theme)) return EMPTY_RANGES;
+  if (!block?.ranges.length || block.generation !== syntaxPalette.generation || !sameSyntaxLook(block.theme, theme)) return EMPTY_RANGES;
 
   const start = run.offsets[index];
   const end = run.offsets[index + 1] - 1;
