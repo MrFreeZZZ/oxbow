@@ -12,6 +12,7 @@ import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelP
 import { model, prefRow } from "./settingsModel.svelte";
 import { REPOSITORY_TAB_TAGS_GROUP, UNDO_HISTORY_GROUP } from "./settingsNavigation";
 import { opts, type Group, type Option, type Section } from "./settingsRows";
+import { themeStore } from "./themeStore.svelte";
 import { codeThemeEntries, compareThemeNames } from "./themes";
 import { tips, TIP_COUNT } from "./tips.svelte";
 import type { OpenApp } from "./types";
@@ -208,7 +209,7 @@ export const themeSection: Section = {
               entries: () => codeThemeEntries(effectiveCodeTheme(), (theme) => {
                 clearTimeout(themeWarmup);
                 selectCodeTheme(theme);
-              }, warmCodeTheme),
+              }, warmCodeTheme, themeStore.entries()),
               step: stepCodeTheme,
             },
           },

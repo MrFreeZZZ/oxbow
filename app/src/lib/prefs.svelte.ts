@@ -16,9 +16,10 @@ import {
 } from "./repositoryTabTags";
 import { isNewer, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { codeThemeSetting, defaultCodeTheme, resolveCodeTheme, sortedCodeThemes, themeVariables } from "./themes";
+import { codeThemeSetting, defaultCodeTheme, resolveCodeTheme, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
-import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
+import { themeStore } from "./themeStore.svelte";
+import { LOOK_KEYS, THEME_SLOTS, readLookCache, writeLookCache, type CachedTheme, type LookKey } from "./lookCache";
 import type { AllSettings } from "./types";
 
 export const defaults = {
@@ -311,7 +312,9 @@ class Prefs {
 
   constructor() {
     void Promise.allSettled([
-      listen<{ key: string; value: unknown; revision: number }>("settings-changed", ({ payload: { key, value, revision } }) => {
+      listen<{ key: string; value: unknown; revision: number; themeGeneration?: number }>("settings-changed", ({ payload }) => {
+        const { key, value, revision, themeGeneration } = payload;
+        if (themeGeneration) themeStore.requireGeneration(themeGeneration);
         this.#take(revision, { [key]: value });
       }),
       listen<{ keys: string[]; revision: number }>("settings-group-reset", ({ payload: { keys, revision } }) => {
@@ -325,6 +328,7 @@ class Prefs {
   async reload(): Promise<void> {
     try {
       const all = await api.allSettings();
+      if (themeStore.catalogError || themeStore.loadError) void themeStore.refresh();
       // A newer change already confirmed the file was readable.
       if (all.problem && Object.values(this.#revisions).some((revision) => revision > all.revision)) return this.reload();
       this.#applySnapshot(all);
@@ -335,6 +339,7 @@ class Prefs {
   }
 
   #applySnapshot(all: AllSettings) {
+    if (all.themeGeneration) themeStore.requireGeneration(all.themeGeneration);
     if (all.revision < this.#loadedAt) return;
     for (const [key, slot] of this.#slots) {
       if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) {
@@ -629,18 +634,24 @@ export function activeCodeThemeSetting() {
   return codeThemeSetting(true, systemAppearance.matches ? "dark" : "light");
 }
 
-const resolvedCodeTheme = $derived.by(() => {
+const themeChoice = $derived.by(() => {
   const key = selectedThemeKey;
   const id = lookPref(key);
   // A removed manual theme falls back to its own light or dark appearance.
   const manualLook = id.endsWith("/light") ? "light" : "dark";
   const fallback = key === "oxbow.theme.manual" ? manualLook : systemLook();
+  return { id, fallback } as const;
+});
+
+const resolvedCodeTheme = $derived.by(() => {
+  const { id, fallback } = themeChoice;
+  if (id.startsWith("user/") && themeStore.active) return themeStore.active.theme;
   return resolveCodeTheme(id, fallback);
 });
 
 export const effectiveLook = () => resolvedCodeTheme.look;
 export const effectiveCodeTheme = () => resolvedCodeTheme;
-export const diffSyntaxTheme = () => resolvedCodeTheme.id;
+export const diffSyntaxTheme = () => themeStore.active?.key ?? resolvedCodeTheme.id;
 
 function codeThemeSettingForEdit() {
   if (prefs.pending("oxbow.theme.detectSystem")) return;
@@ -657,8 +668,9 @@ export function selectCodeTheme(id: string) {
 export function stepCodeTheme(direction: -1 | 1) {
   const key = codeThemeSettingForEdit();
   if (!key) return;
-  const themes = sortedCodeThemes();
-  const next = themes[themes.indexOf(resolvedCodeTheme) + direction];
+  const themes = themeStore.entries();
+  const id = themeStore.resolve(lookPref(key), themeChoice.fallback).id;
+  const next = themes[themes.findIndex(theme => theme.id === id) + direction];
   if (next) void prefs.set(key, next.id);
 }
 
@@ -694,7 +706,18 @@ export const windowPhoto = $state({ opacity: 0, hidden: false });
 /** Keep the page's appearance in step with settings, including the frame before settings.json loads. */
 export function followLook(graph = false) {
   const root = document.documentElement;
-  if (!prefs.loaded) cachedLook = readLookCache((key, value) => value !== null && problemOf(key, value) === null);
+  const cached: CachedTheme[] = [];
+  if (!prefs.loaded) cachedLook = readLookCache((key, value) => value !== null && problemOf(key, value) === null, undefined, cached);
+  function select() {
+    const { id, fallback } = themeChoice;
+    if (id.startsWith("user/")) {
+      void themeStore.generation;
+      void themeStore.ready;
+      void themeStore.catalogError;
+    }
+    untrack(() => void themeStore.select(id, fallback, cached.find(item => item.theme.id === id)));
+  }
+  select();
   systemAppearance?.addEventListener("change", (event) => (systemDark = event.matches));
 
   function setStyle(name: string, value: string) {
@@ -760,6 +783,7 @@ export function followLook(graph = false) {
   for (const render of apply) render();
   if (graph) applyBranch(branchInput);
   $effect.root(() => {
+    $effect(select);
     for (const render of apply) $effect(render);
     if (graph) $effect(() => {
       const input = branchInput;
@@ -776,7 +800,18 @@ export function followLook(graph = false) {
       if (!prefs.loaded) return;
       cachedLook = null;
       if (prefs.unreadable) return;
-      writeLookCache((key) => prefs.committedLook(key));
+      const ids = THEME_SLOTS.map(key => prefs.committedLook(key) as string).filter(id => id.startsWith("user/"));
+      if (!ids.length) return writeLookCache(key => prefs.committedLook(key));
+      const generation = themeStore.generation;
+      if (!themeStore.ready) return;
+      const snapshot = new Map(LOOK_KEYS.map(key => [key, prefs.committedLook(key)]));
+      let current = true;
+      void themeStore.cachedThemes(ids).then(themes => {
+        if (current && generation === themeStore.generation && themeStore.ready) {
+          writeLookCache(key => snapshot.get(key), undefined, themes);
+        }
+      });
+      return () => { current = false; };
     });
   });
 }

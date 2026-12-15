@@ -141,10 +141,13 @@ export function codeThemeSetting(detectSystem: boolean, systemLook: Look) {
   return detectSystem ? `oxbow.theme.${systemLook}` as const : "oxbow.theme.manual";
 }
 
-export function codeThemeEntries(current: CodeTheme, select: (id: string) => void, prewarm?: (id: string) => void): MenuEntry[] {
+export function codeThemeEntries(
+  current: CodeTheme, select: (id: string) => void, prewarm?: (id: string) => void,
+  themes: readonly (ThemeEntry | CodeTheme)[] = sortedCodeThemes(),
+): MenuEntry[] {
   const entries: MenuEntry[] = [];
   let look: Look | undefined;
-  for (const theme of sortedCodeThemes()) {
+  for (const theme of themes) {
     if (look !== theme.look) {
       look = theme.look;
       entries.push({ kind: "header", label: look === "light" ? "Light themes" : "Dark themes" });

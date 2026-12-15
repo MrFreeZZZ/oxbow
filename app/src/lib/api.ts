@@ -1,3 +1,4 @@
+import type { ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { MenuPart } from "./appMenu";
@@ -385,6 +386,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   performAction: ({ backup, expectedLogTip, ...action }: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo, backup, expectedLogTip }),
   stopAction: () => invoke<void>("stop_action"),
   getSetting: <T>(key: string) => invoke<T | null>("get_setting", { key }),
+  themeCatalog: () => invoke<ThemeCatalog>("theme_catalog"),
+  themePayload: (id: string, revision: string) => invoke<ThemePayload | null>("theme_payload", { id, revision }),
   allSettings: () => invoke<AllSettings>("all_settings"),
   userCommandShell: () => invoke<string>("user_command_shell"),
   openSettings: (section?: SettingsTarget) => invoke<void>("open_settings", { section }),

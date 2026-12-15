@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow
 use crate::session::{RepoRequest, Session};
 use crate::turns::{DEFAULT_FETCH_INTERVAL, MAX_FETCH_INTERVAL};
 use crate::updates::Channel;
-use crate::{CommandResult, open_in, settings, tab_settings};
+use crate::{CommandResult, open_in, settings, tab_settings, themes};
 
 const DETECT_SYSTEM: &str = "oxbow.theme.detectSystem";
 const MANUAL_THEME: &str = "oxbow.theme.manual";
@@ -112,6 +112,7 @@ pub(crate) fn get_setting(app: AppHandle, key: String) -> Option<Value> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AllSettings {
+    theme_generation: u64,
     /// The number of the last change in them, as `settings-changed` sends it.
     revision: u64,
     /// Every setting that differs from its default.
@@ -157,6 +158,7 @@ fn settings_snapshot(session: &Session, loaded: CommandResult<settings::Settings
     }
     (
         AllSettings {
+            theme_generation: themes::generation(session),
             revision: live.revision,
             values,
             problem,
@@ -193,7 +195,9 @@ pub(crate) fn display_options() -> DisplayOptions {
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct SettingChanged {
+    theme_generation: u64,
     key: String,
     value: Value,
     revision: u64,
@@ -223,6 +227,7 @@ fn publish_snapshot(app: &AppHandle, values: settings::Settings, revision: u64) 
     let _ = app.emit(
         "settings-replaced",
         &AllSettings {
+            theme_generation: themes::generation(&app.state::<Session>()),
             revision,
             values,
             problem: None,
@@ -255,12 +260,15 @@ pub(crate) async fn set_setting(
     key: String,
     value: Value,
 ) -> CommandResult<u64> {
-    let value = validate_setting(&key, value)?;
     let change = write_setting(&app, &session, key, |_| Ok(value)).await?;
     Ok(change.revision)
 }
 
-fn validate_setting(key: &str, value: Value) -> CommandResult<Value> {
+fn known_theme(catalog: &themes::ThemeCatalog, id: &str) -> bool {
+    CODE_THEME_IDS.binary_search(&id).is_ok() || catalog.entry(id).is_some()
+}
+
+fn validate_setting(catalog: &themes::ThemeCatalog, key: &str, value: Value) -> CommandResult<Value> {
     if !value.is_null() && LOOK_KEYS.contains(&key) {
         let (valid, is_default) = if key == DETECT_SYSTEM {
             (value.is_boolean(), value.as_bool() == Some(true))
@@ -271,10 +279,7 @@ fn validate_setting(key: &str, value: Value) -> CommandResult<Value> {
             } else {
                 DEFAULT_DARK_THEME
             };
-            (
-                id.is_some_and(|id| CODE_THEME_IDS.binary_search(&id).is_ok()),
-                id == Some(default),
-            )
+            (id.is_some_and(|id| known_theme(catalog, id)), id == Some(default))
         };
         if !valid {
             return Err("Invalid code theme setting.".into());
@@ -322,6 +327,24 @@ fn prepare_setting_change(
     })
 }
 
+fn validate_theme_change(
+    catalog: &themes::ThemeCatalog,
+    file: &Path,
+    key: &str,
+    value: Value,
+    previous: Option<&Value>,
+) -> CommandResult<Value> {
+    let value = validate_setting(catalog, key, value)?;
+    if Some(&value) != previous
+        && let Some(entry) = value.as_str().and_then(|id| catalog.entry(id))
+    {
+        entry
+            .payload(file.parent().expect("settings folder"))?
+            .ok_or("Theme file is missing.")?;
+    }
+    Ok(value)
+}
+
 async fn write_setting(
     app: &AppHandle,
     session: &Session,
@@ -330,7 +353,15 @@ async fn write_setting(
 ) -> CommandResult<SettingChanged> {
     let _writes = session.settings_writes.lock().await;
     let file = settings_file(app)?;
+    let catalog = LOOK_KEYS
+        .contains(&key.as_str())
+        .then(|| session.themes.lock().expect("session lock").clone());
     let (file, key, edit) = tokio::task::spawn_blocking(move || {
+        let edit = |previous: Option<&Value>| {
+            let value = edit(previous)?;
+            let Some(catalog) = catalog else { return Ok(value) };
+            validate_theme_change(&catalog, &file, &key, value, previous)
+        };
         prepare_setting_change(&file, &key, edit).map(|prepared| (file, key, prepared))
     })
     .await
@@ -347,6 +378,7 @@ async fn write_setting(
     } else if unchanged {
         let snapshot = refresh_settings(app, session, Ok(settings));
         return Ok(SettingChanged {
+            theme_generation: snapshot.theme_generation,
             key,
             value,
             revision: snapshot.revision,
@@ -358,7 +390,12 @@ async fn write_setting(
     } else if appearance_changed {
         apply_appearance(app, appearance(&settings));
     }
-    let change = SettingChanged { key, value, revision };
+    let change = SettingChanged {
+        key,
+        value,
+        revision,
+        theme_generation: themes::generation(session),
+    };
     if replace {
         publish_snapshot(app, settings, revision);
     } else {
@@ -802,7 +839,7 @@ pub(crate) fn warm_code_theme(app: AppHandle, window: RepoRequest, session: Stat
 }
 
 fn code_theme_warmup_target(window: &str, theme: &str, session: &Session) -> Option<String> {
-    if window != "settings" || CODE_THEME_IDS.binary_search(&theme).is_err() {
+    if window != "settings" || !known_theme(&session.themes.lock().expect("session lock"), theme) {
         return None;
     }
     session.focused.lock().expect("session lock").clone()
@@ -1010,6 +1047,27 @@ pub(crate) async fn save_settings_text(
         || Some(settings::Settings::new()),
         |text| serde_json::from_str(text).ok(),
     );
+    let mut changes = Vec::new();
+    for key in [LIGHT_THEME, DARK_THEME, MANUAL_THEME] {
+        let previous = before.as_ref().and_then(|values| values.get(key));
+        if let Some(value) = settings.get(key)
+            && Some(value) != previous
+        {
+            changes.push((key, value.clone()));
+        }
+    }
+    if !changes.is_empty() {
+        let catalog = session.themes.lock().expect("session lock").clone();
+        let path = file.clone();
+        tokio::task::spawn_blocking(move || {
+            for (key, value) in changes {
+                validate_theme_change(&catalog, &path, key, value, None)?;
+            }
+            Ok::<_, String>(())
+        })
+        .await
+        .map_err(|err| err.to_string())??;
+    }
     if !text.ends_with('\n') {
         text.push('\n');
     }
@@ -1029,6 +1087,7 @@ fn record_replacement(session: &Session, values: settings::Settings, was_unreada
     let (revision, appearance_changed, _) = record_settings_changes(session, &values, |_| true);
     (
         AllSettings {
+            theme_generation: themes::generation(session),
             revision,
             values,
             problem: None,
@@ -1254,13 +1313,17 @@ fn removed_legacy_variant_falls_back_to_light_and_keeps_the_other_slot() {
 fn theme_settings_accept_null_and_omit_their_own_default_ids() {
     use serde_json::json;
 
+    let catalog = themes::ThemeCatalog::default();
     for key in LOOK_KEYS {
-        assert_eq!(validate_setting(key, Value::Null).unwrap(), Value::Null);
-        assert!(validate_setting(key, json!("absent/dark")).is_err());
+        assert_eq!(validate_setting(&catalog, key, Value::Null).unwrap(), Value::Null);
+        assert!(validate_setting(&catalog, key, json!("absent/dark")).is_err());
     }
-    assert!(validate_setting(DETECT_SYSTEM, json!(0)).is_err());
-    assert_eq!(validate_setting(DETECT_SYSTEM, json!(false)).unwrap(), false);
-    assert_eq!(validate_setting(DETECT_SYSTEM, json!(true)).unwrap(), Value::Null);
+    assert!(validate_setting(&catalog, DETECT_SYSTEM, json!(0)).is_err());
+    assert_eq!(validate_setting(&catalog, DETECT_SYSTEM, json!(false)).unwrap(), false);
+    assert_eq!(
+        validate_setting(&catalog, DETECT_SYSTEM, json!(true)).unwrap(),
+        Value::Null
+    );
     assert_eq!(CODE_THEME_IDS.len(), 22);
     assert!(CODE_THEME_IDS.contains(&"estuary/light"));
     for (key, default) in [
@@ -1270,9 +1333,13 @@ fn theme_settings_accept_null_and_omit_their_own_default_ids() {
     ] {
         for &id in CODE_THEME_IDS {
             let expected = if id == default { Value::Null } else { json!(id) };
-            assert_eq!(validate_setting(key, json!(id)).unwrap(), expected, "{key} = {id}");
+            assert_eq!(
+                validate_setting(&catalog, key, json!(id)).unwrap(),
+                expected,
+                "{key} = {id}"
+            );
         }
-        assert!(validate_setting(key, json!(true)).is_err());
+        assert!(validate_setting(&catalog, key, json!(true)).is_err());
     }
 }
 
@@ -1311,7 +1378,11 @@ fn theme_edit_skips_noop_writes_and_notifies_windows_of_external_look() {
     settings::write(&file, &latest).unwrap();
     let editor_base = settings::read_text(&file).unwrap();
     let change = prepare_setting_change(&file, MANUAL_THEME, |_| {
-        validate_setting(MANUAL_THEME, json!(DEFAULT_DARK_THEME))
+        validate_setting(
+            &themes::ThemeCatalog::default(),
+            MANUAL_THEME,
+            json!(DEFAULT_DARK_THEME),
+        )
     })
     .unwrap();
     assert!(!change.unchanged && change.value.is_null());
@@ -1362,4 +1433,117 @@ fn legacy_default_only_is_removed_on_the_next_effective_save() {
     let keys = RESET_GROUPS[1].iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
     assert!(reset_group_file(&file, &keys).unwrap().is_empty());
     assert!(settings::read(&file).unwrap().is_empty());
+}
+
+#[cfg(test)]
+mod installed_themes {
+    use super::*;
+    use serde_json::json;
+
+    const ID: &str = "user/p1/soft/light";
+
+    fn fixture(root: &Path) -> themes::ThemeCatalog {
+        let path = root.join("themes/packages/p1/r1");
+        std::fs::create_dir_all(&path).unwrap();
+        let entry = json!({"id":ID,"packageId":"p1","variantId":"soft","look":"light","revision":"r1",
+            "source":"file","name":"Soft","highContrast":false});
+        std::fs::write(
+            root.join("themes/index.json"),
+            json!({"version":1,"generation":2,"installed":[entry]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            path.join("soft.json"),
+            json!({"colors":{"editor.background":"#FEDCAA"},
+            "syntax":{"settings":[],"brackets":[]}})
+            .to_string(),
+        )
+        .unwrap();
+        themes::ThemeCatalog::read(root).unwrap()
+    }
+
+    #[test]
+    fn installed_id_can_be_saved_and_warmed() {
+        let dir = oxbow_core::cli::private_temp_folder("oxbow-theme-").unwrap();
+        let file = dir.path().join("settings.json");
+        let catalog = fixture(dir.path());
+        let session = Session::default();
+        *session.focused.lock().unwrap() = Some("repo-2".into());
+        *session.themes.lock().unwrap() = catalog.clone();
+        let change = prepare_setting_change(&file, DARK_THEME, |prev| {
+            validate_theme_change(&catalog, &file, DARK_THEME, json!(ID), prev)
+        })
+        .unwrap();
+        assert_eq!(change.values[DARK_THEME], ID);
+        assert_eq!(settings::read(&file).unwrap()[DARK_THEME], ID);
+        assert_eq!(
+            code_theme_warmup_target("settings", ID, &session).as_deref(),
+            Some("repo-2")
+        );
+        let manual =
+            settings::Settings::from_iter([(MANUAL_THEME.into(), json!(ID)), (DETECT_SYSTEM.into(), json!(false))]);
+        let (snapshot, _, _) = settings_snapshot(&session, Ok(manual));
+        assert_eq!(snapshot.theme_generation, 2);
+        assert_eq!(appearance(&snapshot.values), Some(Theme::Light));
+    }
+
+    #[test]
+    fn unknown_id_rejected_on_write() {
+        let dir = oxbow_core::cli::private_temp_folder("oxbow-theme-").unwrap();
+        let catalog = fixture(dir.path());
+        assert!(validate_setting(&catalog, MANUAL_THEME, json!("user/p1/other/light")).is_err());
+        let path = dir.path().join("themes/packages/p1/r1/soft.json");
+        let file = dir.path().join("settings.json");
+        for count in [509, 510] {
+            let rules: Vec<_> = (0..count)
+                .map(|i| json!({"scope":"keyword","settings":{"foreground":format!("#{i:06X}")}}))
+                .collect();
+            let payload =
+                json!({"colors":{},"syntax":{"fg":"#123456","bg":"#654321","brackets":["#CDEFAB"],"settings":rules}});
+            std::fs::write(&path, payload.to_string()).unwrap();
+            let result = validate_theme_change(&catalog, &file, MANUAL_THEME, json!(ID), None);
+            assert_eq!(result.is_ok(), count == 509);
+            // An omitted foreground and a fully transparent background resolve to Light 2026.
+            // Repeating either color in a scope must not count twice.
+            let mut rules = rules;
+            for color in DEFAULT_LIGHT_INKS {
+                rules.push(json!({"scope":"keyword","settings":{"foreground":color}}));
+            }
+            let partial = json!({"colors":{},"syntax":{"bg":"#01020300","brackets":[],"settings":rules}});
+            std::fs::write(&path, partial.to_string()).unwrap();
+            let result = validate_theme_change(&catalog, &file, MANUAL_THEME, json!(ID), None);
+            assert_eq!(result.is_ok(), count == 509);
+        }
+        std::fs::write(
+            &path,
+            r#"{"colors":{"foreground":"url(bad)"},"syntax":{"settings":[],"brackets":[]}}"#,
+        )
+        .unwrap();
+        assert!(validate_theme_change(&catalog, &file, MANUAL_THEME, json!(ID), None).is_err());
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn missing_file_keeps_saved_id() {
+        let dir = oxbow_core::cli::private_temp_folder("oxbow-theme-").unwrap();
+        let catalog = fixture(dir.path());
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, json!({MANUAL_THEME:ID}).to_string()).unwrap();
+        std::fs::remove_file(dir.path().join("themes/packages/p1/r1/soft.json")).unwrap();
+        assert!(catalog.entry(ID).unwrap().payload(dir.path()).unwrap().is_none());
+        let change = prepare_setting_change(&file, DETECT_SYSTEM, |_| Ok(json!(false))).unwrap();
+        assert_eq!(appearance(&change.values), Some(Theme::Light));
+        assert_eq!(settings::read(&file).unwrap()[MANUAL_THEME], ID);
+    }
+
+    #[test]
+    fn later_snapshot_wins() {
+        let dir = oxbow_core::cli::private_temp_folder("oxbow-theme-").unwrap();
+        let mut current = fixture(dir.path());
+        let mut next = themes::ThemeCatalog::default();
+        next.generation = 3;
+        assert!(current.update(next).unwrap());
+        assert!(!current.update(fixture(dir.path())).unwrap());
+        assert!(current.entry(ID).is_none());
+    }
 }

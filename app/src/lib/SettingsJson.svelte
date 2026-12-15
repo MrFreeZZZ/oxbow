@@ -7,6 +7,7 @@
   import { Decoration, EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
   import { useRepoScope } from "./repoScope";
   import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
+  import { themeStore } from "./themeStore.svelte";
   import { check, lineOf } from "./jsonCheck";
   import { keys } from "./keys";
   import { knownSetting, prefs, problemOf } from "./prefs.svelte";
@@ -21,22 +22,26 @@
   let view: EditorView | undefined;
   let synced = "";
   let caret = $state(0);
-  let checked = $state.raw(check(untrack(() => text), knownSetting, problemOf));
+  function validate(text: string) {
+    return check(text, knownSetting, problemOf, themeStore.ready ? id => themeStore.resolve(id, "dark").id === id : undefined);
+  }
+  let checked = $state.raw(untrack(() => validate(text)));
   const dirty = $derived(text !== baseline.text);
   const errors = $derived(checked.problems.filter((p) => p.level === "error"));
   const described = $derived(checked.problems.find((p) => p.from <= caret && caret <= p.to) ?? errors[0] ?? checked.problems[0] ?? null);
 
   function analyze(state: EditorState) {
     const text = state.doc.toString();
-    const result = check(text, knownSetting, problemOf);
+    const result = validate(text);
     const marks = result.problems.filter(({ from, to }) => from < to)
       .map(({ from, to, level }) => Decoration.mark({ class: level }).range(from, to));
-    return { text, result, marks: Decoration.set(marks, true) };
+    return { text, result, generation: themeStore.generation, ready: themeStore.ready, marks: Decoration.set(marks, true) };
   }
 
   const analysis = StateField.define({
     create: analyze,
-    update: (current, tr) => tr.docChanged ? analyze(tr.state) : current,
+    update: (current, tr) => tr.docChanged || current.generation !== themeStore.generation || current.ready !== themeStore.ready
+      ? analyze(tr.state) : current,
     provide: (field) => EditorView.decorations.from(field, (current) => current.marks),
   });
 
@@ -94,9 +99,9 @@
         }),
         EditorView.updateListener.of((update) => {
           caret = update.state.selection.main.head;
-          if (!update.docChanged) return;
           const analyzed = update.state.field(analysis);
           checked = analyzed.result;
+          if (!update.docChanged) return;
           text = synced = analyzed.text;
           error = null;
         }),
@@ -108,6 +113,15 @@
     });
     view = editor;
     return () => { editor.destroy(); view = undefined; };
+  });
+
+  $effect(() => {
+    const generation = themeStore.generation;
+    const ready = themeStore.ready;
+    untrack(() => {
+      const current = view?.state.field(analysis);
+      if (current && (current.generation !== generation || current.ready !== ready)) view?.dispatch({});
+    });
   });
 
   $effect(() => {

@@ -26,6 +26,7 @@ mod session;
 mod settings;
 mod setup;
 mod tab_settings;
+mod themes;
 mod trusted;
 mod turns;
 mod updates;
@@ -329,6 +330,8 @@ fn main() {
             preferences::reset_settings_group,
             preferences::open_settings,
             preferences::warm_code_theme,
+            themes::theme_catalog,
+            themes::theme_payload,
             preferences::set_settings_key,
             menu::set_menu,
             git_config::git_settings,

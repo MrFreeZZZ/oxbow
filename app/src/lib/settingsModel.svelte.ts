@@ -2,7 +2,7 @@
 // --list` (whose keys are lower case), this repository's, the GitHub and GitLab accounts and the
 // trusted repositories, with the rows that show and write them.
 
-import { resolveCodeTheme } from "./themes";
+import { themeStore } from "./themeStore.svelte";
 import { Latest } from "./latest";
 import { api } from "./api";
 import { defaults, prefs, type PrefKey } from "./prefs.svelte";
@@ -69,8 +69,8 @@ export function defaultLabel(row: Row): string | undefined {
   if (setting?.kind === "prefGroup") {
     switch (setting.keys[0]) {
       case "oxbow.theme.detectSystem": {
-        const light = resolveCodeTheme(defaults["oxbow.theme.light"], "light");
-        const dark = resolveCodeTheme(defaults["oxbow.theme.dark"], "dark");
+        const light = themeStore.resolve(defaults["oxbow.theme.light"], "light");
+        const dark = themeStore.resolve(defaults["oxbow.theme.dark"], "dark");
         return "System color mode, " + light.name + " and " + dark.name;
       }
       case "oxbow.background.source": return "None, " + defaults["oxbow.background.intensity"] + "% intensity";
@@ -89,7 +89,7 @@ export function defaultLabel(row: Row): string | undefined {
   if (key === "oxbow.git.path") return "Automatic";
   if (key === "oxbow.openIn.editor") return model.git?.editors.find((editor) => editor.id === model.git?.defaultEditor)?.name ?? "No editor selected";
   if (key === "oxbow.openIn.terminal") return model.git?.terminals[0]?.name ?? "No terminal selected";
-  if (control?.type === "menu") return resolveCodeTheme(String(value), "dark").name;
+  if (control?.type === "menu") return themeStore.resolve(String(value), "dark").name;
   if (control?.type === "seg" || control?.type === "popup") {
     const option = control.options().find((item) => item.value === value);
     if (option) return option.label;

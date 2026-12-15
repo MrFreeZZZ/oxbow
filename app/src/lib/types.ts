@@ -1355,6 +1355,7 @@ export interface DeviceCode {
 
 /** Oxbow's own settings, from settings.json. */
 export interface AllSettings {
+  themeGeneration?: number;
   /** The number of the last change in them, as `settings-changed` sends it. */
   revision: number;
   /** Every setting that differs from its default. */
