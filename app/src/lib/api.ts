@@ -1,5 +1,5 @@
 import type { PreviewChoice, PreviewSnapshot, ThemeSlot } from "./themePreview.svelte";
-import type { ImportKind, ImportSummary, ThemeListing, ThemeChange } from "./themeImport";
+import type { CandidatePackage, ImportKind, ImportSummary, ThemeListing, ThemeChange } from "./themeImport";
 import type { ThemeEntry, ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
@@ -120,6 +120,19 @@ import type { ConsoleEntry, ConsoleReference, ConsoleRepo, ConsoleRepos, Console
 export const stopped = (err: unknown) => String(err) === "stopped";
 
 export type RepoSessionId = number;
+
+/** Increase sequence on a new search, keep it across pages and retries. */
+export type ThemeSearchId = { sessionId: number; sequence: number };
+export type ThemeSearchPage = {
+  requestId: ThemeSearchId;
+  offset: number;
+  totalSize: number;
+  packageCount: number;
+  nextOffset: number | null;
+  failed: number;
+  packages: CandidatePackage[];
+  rows: { key: string; variantId: string }[];
+};
 
 export interface CloneMatch {
   path: string;
@@ -395,6 +408,9 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   cancelThemePreview: (sessionId: number, sequence: number) =>
     invoke<PreviewSnapshot>("cancel_theme_preview", { sessionId, sequence }),
   acceptTheme: (sessionId: number, sequence: number) => invoke<void>("accept_theme", { sessionId, sequence }),
+  searchThemePackages: (query: string, offset: number, requestId: ThemeSearchId) =>
+    invoke<ThemeSearchPage>("search_theme_packages", { query, offset, requestId }),
+  cancelThemeSearch: (requestId: ThemeSearchId) => invoke<void>("cancel_theme_search", { requestId }),
   discoverThemes: (sessionId: number, kind: ImportKind) =>
     invoke<ThemeListing | null>("discover_themes", { sessionId, kind }),
   prepareThemeImport: (sessionId: number, sequence: number, candidate: string, look?: string) =>

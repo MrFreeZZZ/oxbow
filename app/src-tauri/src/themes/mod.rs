@@ -1,6 +1,7 @@
 mod archive;
 pub(crate) mod discovery;
 pub(crate) mod install;
+pub(crate) mod openvsx;
 mod parse;
 pub(crate) mod source;
 mod store;

@@ -4278,6 +4278,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "fontdb",
+ "futures-util",
  "gio",
  "json-strip-comments",
  "keyring",
@@ -4287,6 +4288,7 @@ dependencies = [
  "plist",
  "reqwest",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -4296,6 +4298,7 @@ dependencies = [
  "tauri-plugin-mcp-bridge",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "time",
  "tokio",
  "uuid",
  "windows",

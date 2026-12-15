@@ -98,6 +98,7 @@ fn main() {
         .manage(overview::OverviewRuns::default())
         .manage(console_window::ConsoleRequests::default())
         .manage(menu::MenuState::default())
+        .manage(themes::openvsx::Registry::default())
         .manage(updates::UpdateChecks::default())
         .manage(accounts::Accounts::default())
         .manage(gitlab_accounts::GitLabTokens::default())
@@ -337,6 +338,8 @@ fn main() {
             preview::preview_theme,
             preview::cancel_theme_preview,
             preview::accept_theme,
+            themes::openvsx::search_theme_packages,
+            themes::openvsx::cancel_theme_search,
             themes::discovery::discover_themes,
             themes::discovery::prepare_theme_import,
             themes::discovery::theme_import_payload,

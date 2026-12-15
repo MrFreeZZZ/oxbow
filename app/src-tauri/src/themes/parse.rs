@@ -90,11 +90,13 @@ fn package(name: String, source: &'static str) -> CandidatePackage {
     }
 }
 
+pub(super) const NO_THEMES: &str = "Package has no color themes.";
+
 pub(super) fn manifest(data: Vec<u8>, nls: Option<Vec<u8>>, source: &'static str) -> CommandResult<CandidatePackage> {
     let manifest: Manifest = json(data)?;
     let themes = manifest.contributes.and_then(|c| c.themes).unwrap_or_default();
     if themes.is_empty() {
-        return Err("Package has no color themes.".into());
+        return Err(NO_THEMES.into());
     }
     if themes.len() > 128 {
         return Err("Package exceeds 128 theme variants.".into());

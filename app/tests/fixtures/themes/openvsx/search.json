@@ -1,0 +1,10 @@
+{
+  "offset": 0,
+  "totalSize": 6,
+  "extensions": [
+    { "namespace": "night", "name": "duo", "version": "2.0.0", "files": { "download": "https://open-vsx.org/unneeded.vsix", "sha256": "/unneeded.sha256" } },
+    { "namespace": "day", "name": "duo", "version": "2.0.0" },
+    { "namespace": "night", "name": "icons", "version": "1.0.0" },
+    { "namespace": "night", "name": "broken", "version": "1.0.0" }
+  ]
+}
