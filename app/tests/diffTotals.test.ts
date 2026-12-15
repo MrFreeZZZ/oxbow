@@ -5,11 +5,110 @@ import { test } from "node:test";
 import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import { contextLines, pieces, rowsOf, splitFindLine, type Known, type Piece } from "../src/lib/diffRows.ts";
+import { contextLines, pieces, rowsOf, splitFindLine, splitForFile, type Known, type Piece } from "../src/lib/diffRows.ts";
 import { countOccurrences } from "../src/lib/syntax.ts";
 import type { FindHits } from "../src/lib/Lazy.svelte";
 
+test("near watchers share an observation and hidden diff roots are never near", () => {
+  const source = fs.readFileSync(new URL("../src/lib/Lazy.svelte", import.meta.url), "utf8")
+    .split("  /** Blocks with matches")[0].split("  const AHEAD")[1];
+  const observers = ("const AHEAD" + source)
+    .replace("  export { scrollerOf };", "")
+    .replaceAll("export function", "function");
+  const element = {
+    getBoundingClientRect: () => ({ top: 0, bottom: 30, height: 30 }),
+    getClientRects: () => [],
+  };
+  const root = { getBoundingClientRect: () => ({ top: 0, bottom: 0 }) };
+  const observed: string[] = [];
+  let update = (_entries: { target: typeof element; isIntersecting: boolean }[]) => {};
+  class Observer {
+    constructor(callback: typeof update) { update = callback; }
+    observe() { observed.push("observe"); }
+    unobserve() { observed.push("unobserve"); }
+  }
+  const { observeNear, nearNow } = Function("IntersectionObserver",
+    `${ts.transpile(observers)}; return { observeNear, nearNow };`)(Observer);
+  const seen: string[] = [];
+  const offA = observeNear(element, root, (near: boolean) => seen.push(`a:${near}`));
+  const offB = observeNear(element, root, (near: boolean) => seen.push(`b:${near}`));
+  assert.equal(nearNow(element, root), false);
+  update([{ target: element, isIntersecting: true }]);
+  offA();
+  update([{ target: element, isIntersecting: false }]);
+  assert.deepEqual(seen, ["a:true", "b:true", "b:false"]);
+  assert.deepEqual(observed, ["observe"]);
+  offB();
+  assert.deepEqual(observed, ["observe", "unobserve"]);
+});
+
+test("open History lists keep metadata alive without keeping their inactive commit diffs", () => {
+  const component = fs.readFileSync(new URL("../src/lib/CommitPanel.svelte", import.meta.url), "utf8");
+  const start = component.indexOf("  $effect(() => {\n    const current = id;\n    const path = tab;");
+  const end = component.indexOf("  // A commit never changes", start);
+  const effect = component.slice(start, end);
+  const createPanel = Function(`
+    const id = "commit", tab = null, whole = false, DIFF = "diff", FULL = "full";
+    const api = { stopReads: () => Promise.resolve() };
+    const diffSettings = () => "", untrack = callback => callback();
+    const detail = { files: [{ path: "a" }] }, firstFiles = new Map([["a", detail.files[0]]]);
+    let update, showDetails, diffs, summary, summaryKey, firstPage, loadingMore, shownTab, error, diffRequest = 0;
+    const $effect = effect => { update = effect; };
+    const loadDiffs = () => {
+      diffs = [{ file: firstFiles.get("a"), hunks: [{ lines: ["large diff"] }] }];
+      summary = { diffs };
+      summaryKey = id;
+      firstPage = { id, files: Promise.resolve(detail.files) };
+      loadingMore = true;
+      shownTab = "a";
+    };
+    ${effect}
+    return {
+      show: enabled => { showDetails = enabled; update(); },
+      state: () => ({ detail, firstFiles, diffs, summary, summaryKey, firstPage, loadingMore, shownTab, diffRequest }),
+    };
+  `);
+  const panels = Array.from({ length: 5 }, () => createPanel());
+  panels.forEach((panel, index) => {
+    panels[index - 1]?.show(false);
+    panel.show(true);
+  });
+  assert.equal(panels.filter(panel => panel.state().diffs.length).length, 1);
+  for (const panel of panels.slice(0, -1)) {
+    const { detail, firstFiles, summary, summaryKey, firstPage, loadingMore, shownTab, diffRequest } = panel.state();
+    assert.equal(detail.files[0], firstFiles.get("a"));
+    assert.deepEqual({ summary, summaryKey, firstPage, loadingMore, shownTab, diffRequest },
+      { summary: null, summaryKey: "", firstPage: null, loadingMore: false, shownTab: null, diffRequest: 1 });
+  }
+});
+
 const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
+
+test("a mounted file keeps its live controls when its list index changes", () => {
+  const initialize = view.match(/\{@const near = ([^\n]+)\}/)![1];
+  const component = compileModule(ts.transpile(`
+    function file() {
+      let index = $state(5);
+      const near = $derived(${initialize});
+      return { near: () => near, move: () => { index--; } };
+    }
+  `, { target: ts.ScriptTarget.ES2022 }), { filename: "fileControls.svelte.js", generate: "client" }).js.code
+    .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+  const mount = Function("$", "reactiveSlot", `${component}; return file;`)(
+    runtime, (value?: boolean) => ({ value }));
+  const file = mount();
+  const observed = runtime.effect_root(() => { runtime.render_effect(file.near); });
+  try {
+    const near = file.near();
+    assert.equal(near.value, undefined);
+    near.value = true; // IntersectionObserver reveals the already-mounted file.
+    file.move();
+    runtime.flush();
+    assert.equal(file.near(), near);
+    assert.equal(file.near().value, true);
+  } finally { observed(); }
+});
+
 const effect = view.slice(view.indexOf("  // How long each file drawn is,"), view.indexOf("  /** Starts of the blocks"));
 const key = view.slice(view.indexOf("  const newContextSource"), view.indexOf("  const contextReads"));
 const contextStart = view.indexOf("  $effect.pre(retainContexts)");
@@ -34,6 +133,7 @@ const source = `
   let visibleCut = $state.raw(null);
   let find = $state(initialFind);
   let split = $state(false);
+  const fullWidthOneSided = true;
   let alignReplacements = $state(false);
   const matchCase = true;
   const scope = { isActive: () => active };
@@ -81,7 +181,7 @@ const compiled = compileModule(ts.transpile(`function start(initial, render, ini
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
 function diff(path: string, id = path, extra = {}) {
-  return { file: { path, additions: 0, deletions: 0 }, old: { kind: "blob", id }, hunks: [{}], ...extra };
+  return { file: { path, status: "modified", additions: 0, deletions: 0 }, old: { kind: "blob", id }, hunks: [{}], ...extra };
 }
 function fixture(render?: "before" | "after", initial: unknown[] = [], initialFind: string | null = null) {
   const calls: { sources: unknown[]; resolve: (counts: (number | null)[]) => void; reject: (reason: unknown) => void }[] = [];
@@ -90,7 +190,7 @@ function fixture(render?: "before" | "after", initial: unknown[] = [], initialFi
   const nav = { get repo() { return runtime.get(repo); }, set repo(value: string) { runtime.set(repo, value); } };
   let destroy!: () => void;
   const start = Function("$", "api", "nav", "onDestroy", "isFolded", "special", "untrack", "reactiveSlot", "pieces", "renderEffect", "BLOCK",
-    "rowsOf", "splitFindLine", "countOccurrences", "record", `${compiled}; return start;`)(runtime,
+    "rowsOf", "splitFindLine", "splitForFile", "countOccurrences", "record", `${compiled}; return start;`)(runtime,
     { sourceTotals: (sources: unknown[]) => new Promise((resolve, reject) => calls.push({ sources, resolve, reject })) },
     nav, (callback: () => void) => { destroy = callback; }, (diff: any) => !!diff.folded, (diff: any) => !!diff.special,
     runtime.untrack, () => {
@@ -100,7 +200,7 @@ function fixture(render?: "before" | "after", initial: unknown[] = [], initialFi
       const result = pieces(...args);
       reads.pieces.push(result.map(({ kind }) => kind));
       return result;
-    }, runtime.render_effect, 64, rowsOf, splitFindLine, countOccurrences,
+    }, runtime.render_effect, 64, rowsOf, splitFindLine, splitForFile, countOccurrences,
     (kind: "reader" | "context" | "scan" | "digits", file: ReturnType<typeof diff>) => reads[kind].push(file.file.path));
   let state!: {
     set: (files: unknown[]) => void;

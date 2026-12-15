@@ -5,9 +5,11 @@ export async function exerciseFileHistoryCompare(page, ids) {
   const comparison = '[aria-label="Compare Versions"]';
   const row = (id) => page.all(`[data-file-commit="${id}"]`)[0];
   const mark = (id) => row(id)?.querySelector('[aria-label="Selected for Compare"]');
-  const key = (key, options = {}) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {
-    key, bubbles: true, cancelable: true, ...options,
-  }));
+  const key = (key, options = {}) => {
+    const active = document.activeElement;
+    if (!active) throw new Error(`No focused element for ${key}`);
+    active.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
+  };
   async function open(path, id) {
     const mac = navigator.platform.startsWith("Mac");
     key("p", { code: "KeyP", metaKey: mac, ctrlKey: !mac });
@@ -18,7 +20,9 @@ export async function exerciseFileHistoryCompare(page, ids) {
     await page.paint();
     (await page.until(() => page.all(`${picker} [role="option"]`, path.split("/").at(-1))[0], path)).click();
     try {
-      await page.until(() => row(id), `commits that changed ${path}`);
+      // Quick Open hands focus to Find on the next frame, sometimes after the rows arrive.
+      await page.until(() => row(id) && document.activeElement?.matches('input[aria-label="Find in file"]'),
+        `Quick Open: ${path} history and Find focus`);
     } catch (error) {
       throw new Error(`${error.message}\n${page.words(document.body).slice(0, 900)}`);
     }
@@ -39,7 +43,19 @@ export async function exerciseFileHistoryCompare(page, ids) {
     }, "the exact sides in selection order");
   }
   const text = (words) => page.until(() => page.all(comparison, words).length, words);
-  const focus = (id) => page.until(() => row(id) && row(id) === document.activeElement, "focus back on the history row");
+  const focus = async (id, step) => {
+    try {
+      await page.until(() => row(id) === document.activeElement && !page.all(comparison).length,
+        `${step}: focus back on ${id}`);
+    } catch (error) {
+      const active = document.activeElement;
+      throw new Error(`${error.message}\n${JSON.stringify({
+        tag: active?.tagName ?? null, label: active?.getAttribute("aria-label"), commit: active?.dataset?.fileCommit,
+        rows: page.all(`[data-file-commit="${id}"]`).length, menu: page.all("[role=menu]").length,
+        comparison: page.all(comparison).length,
+      })}`);
+    }
+  };
   const close = () => page.click("Close Comparison");
   const select = (id) => menu(id, "Select for Compare");
   const compare = (id) => menu(id, "Compare with Selected");
@@ -48,19 +64,19 @@ export async function exerciseFileHistoryCompare(page, ids) {
   row(ids.first).focus();
   key("F10", { shiftKey: true });
   await page.click("Select for Compare");
-  await focus(ids.first);
+  await focus(ids.first, "Select for Compare");
   await page.until(() => mark(ids.first), "the compare marker");
   await compare(ids.edit);
   await sides(ids.first, "lib/server.txt", ids.edit, "src/server.txt");
   await text("from the original snapshot");
   await text("from the updated snapshot");
   await close();
-  await focus(ids.edit);
+  await focus(ids.edit, "Close Comparison");
   await page.until(() => mark(ids.first), "the first version is still marked");
   await compare(ids.renamed);
   await text("No changes in content.");
   key("Escape");
-  await focus(ids.renamed);
+  await focus(ids.renamed, "Escape");
 
   await select(ids.edit);
   await compare(ids.first);
@@ -97,20 +113,32 @@ export async function exerciseFileHistoryCompare(page, ids) {
   const rawFetch = window.fetch;
   const stringify = JSON.stringify;
   let release;
-  let blockedId;
+  let restore;
   let stopped = false;
+  function resume() {
+    // Restore a request still in flight, or deliver the held reply exactly once.
+    restore?.();
+    const deliver = release;
+    release = restore = undefined;
+    deliver?.();
+  }
   function intercept(command, payload, id) {
     if (command === "stop_reads" && payload.lanes.includes("history-versions")) stopped = true;
-    if (command !== "file_history_compare" || blockedId !== undefined) return;
+    if (command !== "file_history_compare" || restore) return;
     const callback = callbacks.get(id);
     if (!callback) return;
-    blockedId = id;
-    callbacks.set(id, (result) => { release = () => callback(result); });
+    const hold = (result) => { release = () => callback(result); };
+    callbacks.set(id, hold);
+    restore = () => {
+      if (callbacks.get(id) === hold) callbacks.set(id, callback);
+    };
   }
   window.fetch = (input, init) => {
     const id = init?.headers?.get?.("Tauri-Callback");
     if (id != null && typeof init.body === "string") {
-      intercept(String(input).split("/").at(-1), JSON.parse(init.body), Number(id));
+      const command = String(input).split("/").at(-1);
+      if (command === "stop_reads") intercept(command, JSON.parse(init.body), Number(id));
+      if (command === "file_history_compare") intercept(command, null, Number(id));
     }
     return rawFetch.call(window, input, init);
   };
@@ -124,54 +152,72 @@ export async function exerciseFileHistoryCompare(page, ids) {
     await compare(ids.edit);
     await page.until(() => release && document.activeElement === page.button("Stop"), "the read is pending and Stop has focus");
     await page.click("Stop");
-    await focus(ids.edit);
+    await focus(ids.edit, "Stop");
     await page.until(() => stopped, "Stop canceled the read lane");
-    release();
+    resume();
     await page.paint();
-    if (page.all(comparison).length) throw new Error("a stopped comparison reopened");
+    if (page.all(comparison).length || document.activeElement !== row(ids.edit))
+      throw new Error("Stop: late result reopened the comparison or moved focus");
 
-    release = blockedId = undefined;
     stopped = false;
     await compare(ids.edit);
     await page.until(() => release && page.button("Stop"), "the first comparison has a held result");
     await compare(ids.renamed);
     await sides(ids.first, "lib/server.txt", ids.renamed, "src/server.txt");
-    release();
+    resume();
     await page.paint();
     await text("No changes in content.");
     await close();
 
-    release = blockedId = undefined;
     stopped = false;
     await compare(ids.edit);
     await page.until(() => release && page.button("Stop"), "the read before switching files is pending");
     await open("binary.dat", ids.binaryEnd);
     await page.until(() => stopped, "changing files canceled the read lane");
-    release();
+    const find = document.activeElement;
+    resume();
     await page.paint();
-    if (page.all(comparison).length || document.querySelector('[aria-label="Selected for Compare"]')) {
+    if (document.activeElement !== find || page.all(comparison).length || document.querySelector('[aria-label="Selected for Compare"]')) {
       throw new Error("the new file has state from a previous comparison");
     }
   } finally {
     JSON.stringify = stringify;
     window.fetch = rawFetch;
+    resume();
   }
 
   await open("src/blame.ts", ids.edit);
   (await page.until(() => page.all('[aria-label="File history mode"] [role="radio"]', "Blame")[0], "Blame tab")).click();
-  const blameLine = (no) => page.all('[aria-label="Blame"] .no').find((el) => Number(el.textContent) === no)
-    ?.nextElementSibling;
   const comment = " * The comment starts on the previous line.";
-  await page.until(() => blameLine(2)?.querySelector(".syn-com")?.textContent === comment,
-    "Shiki keeps the multiline comment state in Blame");
+  const blame = (name) => page.all('section[aria-label="Blame"]').find(section =>
+    section.querySelector(".where b")?.textContent === name);
+  // Imported themes give tokens palette classes. Wait for the tokens before reading their colors.
+  const highlightedComment = async (step) => {
+    const [start, middle, end, keyword] = await page.until(() => {
+      const section = blame("blame.ts");
+      if (!section) return false;
+      const lines = section.querySelectorAll("[data-blame-line] .text");
+      if (lines.length !== 4) return false;
+      const start = lines[0].querySelector(".syntax-token");
+      const middle = lines[1].querySelector(".syntax-token");
+      const end = [...lines[2].querySelectorAll(".syntax-token")].find(token => token.textContent.trim() === "*/");
+      const keyword = lines[3].querySelector(".syntax-token");
+      return start?.textContent === "/*" && middle?.textContent === comment && end &&
+        keyword?.textContent === "export" && [start, middle, end, keyword];
+    }, step);
+    const color = getComputedStyle(middle).color;
+    if (getComputedStyle(start).color !== color || getComputedStyle(end).color !== color ||
+        getComputedStyle(keyword).color === color) throw new Error(`${step}: inconsistent comment or keyword color`);
+  };
+  await highlightedComment("Shiki keeps the multiline comment state in Blame");
   row(ids.renamed).click();
   await page.click("Blame Before");
-  await page.until(() => page.all('[aria-label="Blame"] .where', "blame.txt").length &&
-    blameLine(2)?.textContent === comment && !blameLine(2).querySelector(".syn-com"),
-    "Blame Before uses the old path's file type");
+  await page.until(() => {
+    const line = blame("blame.txt")?.querySelector('[data-blame-line="2"] .text');
+    return line?.textContent === comment && !line.querySelector(".syntax-token");
+  }, "Blame Before uses the old path's file type");
   await page.click("Blame Here");
-  await page.until(() => blameLine(2)?.querySelector(".syn-com")?.textContent === comment,
-    "Blame Here uses the renamed TypeScript path again");
+  await highlightedComment("Blame Here uses the renamed TypeScript path again");
 
   await open("binary.dat", ids.binaryEnd);
   await select(ids.binaryEnd);

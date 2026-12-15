@@ -1,8 +1,8 @@
 <script lang="ts">
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
-  import { withKeys } from "./keys";
-  import { tick, untrack, type Snippet } from "svelte";
+  import { mac, withKeys } from "./keys";
+  import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { History, HistoryRow, Label, RowLayout, Segment, WorktreeSummary } from "./types";
   import { lane, plate, relativeTime, tint } from "./format";
@@ -12,16 +12,22 @@
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
   import { GRAPH_FIRST_LANE_X, segmentsAt } from "./graph";
   import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
-  import { HISTORY_FILE_ROW, historyFileAt, historyFileTop, type HistoryFilesViewport } from "./historyFiles";
+  import { HISTORY_FILE_ROW, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
+  import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
+  import { keyFocus } from "./tabs";
 
   const scope = useRepoScope();
   const rowId = $props.id();
+  const openChangesIcon = `${rowId}-open-changes`;
 
   let {
     history,
     selected,
+    graphSelection,
     onSelect,
     onToggle,
+    onOpenChanges,
+    onSecond,
     expandedIds,
     files,
     menuFor,
@@ -30,7 +36,6 @@
     found = null,
     outsideMatch = null,
     second = null,
-    onSecond,
     paging = null,
     onMore,
     onUnshallow = null,
@@ -40,8 +45,11 @@
   }: {
     history: History;
     selected: string | null;
+    graphSelection: string | null;
     onSelect: (id: string) => void;
-    onToggle: (id: string) => void;
+    onToggle: (id: string, select: boolean) => void;
+    onOpenChanges: (id: string) => void;
+    onSecond: (id: string) => void;
     expandedIds?: ReadonlySet<string>;
     files?: Snippet<[HistoryRow, HistoryFilesViewport]>;
     /** Entries of a commit's right-click menu; none, no menu. */
@@ -51,10 +59,8 @@
     /** A search: other commits fade, or only the matches are listed. */
     found?: Found | null;
     outsideMatch?: HistoryRow | null;
-    /** A second commit picked with ⌘-click, compared with the selected one. */
+    /** A second commit compared with the selected one. */
     second?: string | null;
-    /** ⌘-click (Ctrl-click off the Mac) on a commit. */
-    onSecond?: (id: string) => void;
     /** Older commits are on their way: "more" for the next page, or the id of a commit the
      *  history is loading down to. */
     paging?: string | null;
@@ -80,6 +86,7 @@
   const LANE = 18;
   const FLAT_LANE_X = 26;
   const OVERSCAN = 12;
+  const OPEN_CHANGES_SPACE = 24;
 
   let viewport = $state<HTMLDivElement>();
   let graph = $state<HTMLDivElement>();
@@ -230,17 +237,30 @@
       selectedFileBand = null;
       return;
     }
-    // Measure the rendered file so filtering, folding and virtual scrolling share its selection.
-    const update = () => {
-      const file = block.querySelector('[data-history-file-key]:has([aria-current="true"])');
-      selectedFileBand = file ? { id, top: file.getBoundingClientRect().top - block.getBoundingClientRect().top } : null;
+    // Virtual rows can change in batches. Measure the final selection once per frame.
+    let frame: number | undefined;
+    const schedule = () => {
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        const file = block.querySelector('[data-history-file-key] [aria-current="true"]')?.closest("[data-history-file-key]");
+        if (!file) {
+          selectedFileBand = null;
+          return;
+        }
+        const top = file.getBoundingClientRect().top - block.getBoundingClientRect().top;
+        if (selectedFileBand?.id !== id || selectedFileBand.top !== top) selectedFileBand = { id, top };
+      });
     };
-    const changes = new MutationObserver(update);
+    const changes = new MutationObserver(schedule);
     changes.observe(block, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-current", "style"] });
-    const resize = new ResizeObserver(update);
+    const resize = new ResizeObserver(schedule);
     resize.observe(block);
-    update();
-    return () => { changes.disconnect(); resize.disconnect(); };
+    schedule();
+    return () => {
+      changes.disconnect();
+      resize.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   });
 
   function fileView(id: string): HistoryFilesViewport {
@@ -250,13 +270,17 @@
       get node() { return viewport; },
       get top() { return scrollTop; },
       get height() { return height; },
-      get layout() { return gaps; },
+      get layout() { return [rows.length, gaps, ROW, width]; },
       scrollTo(top) {
         if (!viewport) return;
         viewport.scrollTop = top;
         syncScroll();
       },
       lists: new Map(),
+      onBoundary(by) {
+        const index = indexOf.get(id);
+        if (index !== undefined) focusCommit(index + (by === 1 ? 1 : 0));
+      },
     };
     fileViews.set(id, view);
     return view;
@@ -410,7 +434,7 @@
   }
 
   /** Scroll so the commit is visible, centering it when it is far away. */
-  export function reveal(id: string) {
+  export function reveal(id: string, highlight = true) {
     const index = indexOf.get(id);
     if (index === undefined || !viewport) return;
     cancelRestore();
@@ -419,7 +443,7 @@
       viewport.scrollTop = top - viewport.clientHeight / 2 + ROW / 2;
     }
     syncScroll();
-    if (id !== selected) {
+    if (highlight && id !== selected) {
       flash = id;
       setTimeout(() => (flash = flash === id ? null : flash), 900);
     }
@@ -462,6 +486,77 @@
     graph?.focus({ preventScroll: true });
   }
 
+  let keyboardCommit = $state<string | null>(null);
+  const pickedCommit = $derived(graphSelection && indexOf.has(graphSelection) ? graphSelection : selected);
+  const focusedCommit = $derived(keyboardCommit && indexOf.has(keyboardCommit) ? keyboardCommit : pickedCommit);
+  const focusedIndex = $derived(focusedCommit === null ? undefined : indexOf.get(focusedCommit));
+  $effect(() => {
+    pickedCommit;
+    keyboardCommit = null;
+  });
+
+  function focusCommit(index: number) {
+    const row = rows[index];
+    if (!row || !graph) return;
+    keyboardCommit = row.id;
+    if (document.activeElement !== graph || !graph.classList.contains("key-focus")) keyFocus(graph, true);
+    reveal(row.id, false);
+  }
+
+  function focusFiles(id: string, by: 1 | -1) {
+    const block = fileBlocks.get(id);
+    const from = document.activeElement;
+    return !!block && from instanceof HTMLElement && focusHistoryFileEdge(block, fileView(id), from, by);
+  }
+
+  function movePage(page: 1 | -1) {
+    if (!viewport) return;
+    const top = viewport.getBoundingClientRect().top;
+    const active = document.activeElement;
+    const commit = focusedCommit ? indexOf.get(focusedCommit) : undefined;
+    const origin = active === graph ? rowTop(commit ?? 0)
+      : (active?.getBoundingClientRect().top ?? top) - top + viewport.scrollTop;
+    const target = Math.max(0, Math.min(rowTop(rows.length) - 1, origin + page * height));
+    const index = historyIndexAt(target, ROW, PAD_TOP, gaps);
+    const id = rows[index]?.id;
+    const block = fileBlocks.get(id);
+    const view = fileViews.get(id);
+    if (block && view && target >= rowTop(index) + ROW && active instanceof HTMLElement) {
+      const file = historyFileAt(view, target, true);
+      if (file) return focusFileRow(block, file.key, active, file.location);
+      if (focusFiles(id, page)) return;
+    }
+    focusCommit(index);
+  }
+
+  function navigationKey(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+    switch (event.key) {
+      case "Home": focusCommit(0); break;
+      case "End": {
+        const last = rows.length - 1;
+        if (last >= 0 && !focusFiles(rows[last].id, -1)) focusCommit(last);
+        break;
+      }
+      case "PageUp": movePage(-1); break;
+      case "PageDown": movePage(1); break;
+      default: return false;
+    }
+    event.preventDefault();
+    return true;
+  }
+
+  function onFileKey(event: KeyboardEvent, id: string) {
+    if (event.defaultPrevented || !fileFocusOrigin(event)) return;
+    cancelRestore();
+    if (navigationKey(event)) return;
+    if (event.key !== "ArrowLeft" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const index = indexOf.get(id);
+    if (index === undefined) return;
+    event.preventDefault();
+    focusCommit(index);
+  }
+
   /** Back to the newest commit: scroll to the top and select it. */
   export function toTop() {
     cancelRestore();
@@ -471,25 +566,60 @@
 
   function onKey(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
-    cancelRestore();
-    if ((event.key === "Enter" || event.key === " ") && selected &&
-        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      event.preventDefault();
-      onToggle(selected);
+    const target = event.target;
+    const tab = (event.key === "Tab" || event.code === "Tab") && !event.altKey && !event.ctrlKey && !event.metaKey;
+    if (target instanceof HTMLButtonElement) {
+      if (target.matches(".open-changes") && tab && event.shiftKey) {
+        event.preventDefault();
+        graph?.focus({ preventScroll: true });
+      }
       return;
     }
-    if (event.key === "Home" || (event.key === "ArrowUp" && (event.metaKey || event.ctrlKey))) {
+    cancelRestore();
+    if (tab && !event.shiftKey && focusedIndex !== undefined) {
+      const action = document.getElementById(`${rowId}-history-option-${focusedIndex}`)?.querySelector<HTMLButtonElement>(".open-changes");
+      if (action) {
+        keyFocus(action, true);
+        if (document.activeElement === action) event.preventDefault();
+      }
+      return;
+    }
+    if (navigationKey(event)) return;
+    if (event.key === "ArrowUp" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       event.preventDefault();
       graph?.focus({ preventScroll: true });
       toTop();
       return;
     }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const by = fileFocusDirection(event);
+    const index = focusedCommit ? indexOf.get(focusedCommit) : undefined;
+    if (by) {
+      event.preventDefault();
+      if (index === undefined) return focusCommit(by === 1 ? 0 : rows.length - 1);
+      if (by === 1 && focusFiles(rows[index].id, 1)) return;
+      const previous = by === -1 && rows[index - 1];
+      if (previous && focusFiles(previous.id, -1)) return;
+      focusCommit(index + by);
+      return;
+    }
+    if (index === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
+    const id = rows[index].id;
+    if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") {
+      const box = document.getElementById(`${rowId}-history-option-${index}`)?.getBoundingClientRect();
+      if (box) openMenu(new MouseEvent("contextmenu", { clientX: box.left + 12, clientY: box.bottom }), rows[index]);
+      event.preventDefault();
+      return;
+    }
+    if (event.shiftKey) return;
+    if (!["Enter", " ", "ArrowRight", "ArrowLeft"].includes(event.key)) return;
     event.preventDefault();
-    graph?.focus({ preventScroll: true });
-    const current = selected ? (indexOf.get(selected) ?? -1) : -1;
-    const next = Math.min(rows.length - 1, Math.max(0, current + (event.key === "ArrowDown" ? 1 : -1)));
-    if (rows[next]) onSelect(rows[next].id);
+    if (event.key === "ArrowRight" && isExpanded(id)) focusFiles(id, 1);
+    else if (!event.repeat && (event.key === "ArrowRight" || event.key === "ArrowLeft" && isExpanded(id))) {
+      if (files) onToggle(id, false);
+    } else if (!event.repeat && (event.key === "Enter" || event.key === " ")) {
+      if (files) onToggle(id, event.key === "Enter");
+      else if (event.key === "Enter") onSelect(id);
+    }
   }
   // A local branch and its copy on a remote at the same commit share one capsule, with a cloud.
   const hasLocal = (row: HistoryRow, name: string) => row.labels.some((l) => l.kind === "local" && l.name === name);
@@ -501,15 +631,32 @@
   // laid out twice.
   let width = $state(0);
   let pen: CanvasRenderingContext2D | null = null;
+  let font = $state("");
   const widths = new Map<string, number>();
+  const WIDTH_LIMIT = 2_000;
+  onMount(() => {
+    const root = document.documentElement;
+    const readFont = () => {
+      const current = getComputedStyle(root).getPropertyValue("--font");
+      if (current === font) return;
+      widths.clear();
+      font = current;
+    };
+    const rootChanges = new MutationObserver(readFont);
+    rootChanges.observe(root, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
+    readFont();
+    return () => rootChanges.disconnect();
+  });
   function textWidth(text: string, weight: number, size = 11): number {
+    const family = font || "sans-serif";
     const key = `${weight} ${size} ${text}`;
     let w = widths.get(key);
     if (w === undefined) {
       pen ??= document.createElement("canvas").getContext("2d");
       if (!pen) return text.length * size * 0.6;
-      pen.font = `${weight} ${size}px ${getComputedStyle(document.documentElement).getPropertyValue("--font")}`;
+      pen.font = `${weight} ${size}px ${family}`;
       w = pen.measureText(text).width;
+      if (widths.size >= WIDTH_LIMIT) widths.delete(widths.keys().next().value!);
       widths.set(key, w);
     }
     return w;
@@ -534,7 +681,7 @@
       .map(({ l }) => l);
     const foldable = own.filter((l) => l.kind !== "head");
     if (!width || !foldable.length) return { shown: own, folded: [], last: own.at(-1) ?? null };
-    const content = width - 16 - textStart(row) - 12;
+    const content = width - 16 - textStart(row) - 12 - OPEN_CHANGES_SPACE;
     let room = content;
     if (compact) room -= 10 + Math.min(Math.ceil(textWidth(row.summary, 400, 13)), content * 0.55);
     const byline = row.worktree ? worktreeLine(row.worktree) : `${row.authorName} · ${relativeTime(row.time)}`;
@@ -585,11 +732,13 @@
       {/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="graph" role="tree" tabindex="0" aria-label="Commits" bind:this={graph}
+        style:--open-changes-space={`${OPEN_CHANGES_SPACE}px`}
         onkeydown={onKey}
-        aria-multiselectable={onSecond ? true : undefined}
-        aria-activedescendant={visible.some(({ row }) => row.id === selected) ? `${rowId}-history-option-${indexOf.get(selected!)}` : undefined}>
+        aria-multiselectable={second ? true : undefined}
+        aria-activedescendant={focusedIndex !== undefined && focusedIndex >= first && focusedIndex < last ? `${rowId}-history-option-${focusedIndex}` : undefined}>
+        <LucideIcon name="file-diff" symbolId={openChangesIcon} />
         {#each visible as { row, index } (row.id)}
-          {@const isSelected = row.id === selected}
+          {@const isSelected = row.id === (second ? selected : pickedCommit)}
           {@const picked = isSelected || row.id === second}
           {@const pill = pills.get(row.id)}
           {@const fit = fitLabels(row, pill)}
@@ -600,6 +749,7 @@
             class:faded={faded(row)}
             class:flash={flash === row.id}
             class:pointed={pointed === row.id}
+            class:keyboard-current={row.id === focusedCommit}
             class:menu-open={menu?.id === row.id}
             role="treeitem"
             id={`${rowId}-history-option-${index}`}
@@ -613,9 +763,12 @@
             class:picked
             style:--flash={tint(row.graph.color, "head")}
             style:--ring={lane(row.graph.color)}
-            onclick={(e) => {
+            onclick={(event) => {
+              keyboardCommit = row.id;
               graph?.focus({ preventScroll: true });
-              (e.metaKey || e.ctrlKey) && onSecond && !row.worktree ? onSecond(row.id) : onToggle(row.id);
+              if (!row.worktree && (mac ? event.metaKey : event.ctrlKey)) onSecond(row.id);
+              else if (files) onToggle(row.id, true);
+              else onSelect(row.id);
             }}
             oncontextmenu={(e) => openMenu(e, row)}
             onkeydown={() => {}}
@@ -679,6 +832,16 @@
                 {/if}
               {/if}
             </span>
+            <button type="button" class="button icon-only mini open-changes" tabindex="-1"
+              aria-label="Open Changes" title="Open Changes"
+              onclick={(event) => {
+                event.stopPropagation();
+                onOpenChanges(row.id);
+              }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <use href={`#${openChangesIcon}`} />
+              </svg>
+            </button>
           </div>
         {/each}
 
@@ -688,13 +851,17 @@
         {#each openRows as { row, index } (row.id)}
           {@const top = rowTop(index) + ROW}
           {@const gap = ROW / 2}
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions (handles keys bubbling from file row buttons) -->
           <div
             id={`${rowId}-files-${row.id}`}
-            class="inline-files"
-            class:active={row.id === selected}
+            class="inline-files history-file-guide"
+            class:active={row.id === pickedCommit}
+            data-displayed={row.id === selected ? "" : undefined}
             use:trackFileBlock={row.id}
+            use:registerHistoryFiles={fileView(row.id)}
             role="region"
             aria-label={`Files in ${row.summary}`}
+            onkeydown={(event) => onFileKey(event, row.id)}
             style:top={`${top}px`}
             style:--file-list-inset={`${textStart(row) - PAD_LEFT}px`}
             style:--file-list-gap={`${gap}px`}
@@ -840,37 +1007,9 @@
 
 <style>
   .inline-files {
-    --file-guide-inset: 5px;
-    --file-guide-shadow: light-dark(
-      color-mix(in srgb, var(--file-list-lane) 12%, transparent),
-      color-mix(in srgb, var(--file-list-lane) 28%, transparent)
-    );
     position: absolute;
     inset-inline: 8px;
-    padding-left: var(--file-list-inset);
-    padding-bottom: var(--file-list-gap);
     z-index: 2;
-    font-weight: 400;
-  }
-  .inline-files::before,
-  .inline-files::after {
-    content: "";
-    position: absolute;
-    inset-block: 0 var(--file-list-gap);
-    left: calc(var(--file-list-inset) + var(--file-guide-inset));
-    z-index: 1;
-    pointer-events: none;
-  }
-  .inline-files::before {
-    width: 24px;
-    border-bottom-left-radius: var(--radius-s);
-    background: linear-gradient(to right, var(--file-guide-shadow), transparent);
-  }
-  .inline-files::after {
-    width: 8px;
-    border: solid color-mix(in srgb, var(--file-list-lane) 46%, transparent);
-    border-width: 0 0 1px 1px;
-    border-bottom-left-radius: var(--radius-s);
   }
   .file-list-keep-title {
     position: absolute;
@@ -1034,7 +1173,7 @@
     flex-direction: column;
     justify-content: center;
     gap: 3px;
-    padding-right: var(--space-3);
+    padding-right: calc(var(--space-3) + var(--open-changes-space));
     border-radius: var(--radius-m);
     transition: background-color 0.3s;
   }
@@ -1059,12 +1198,28 @@
     background: var(--row-hover);
     transition-duration: 0.1s;
   }
+  .row .open-changes {
+    position: absolute;
+    inset-inline-end: 7px;
+    top: 50%;
+    translate: 0 -50%;
+    opacity: 0;
+    pointer-events: none;
+    border-radius: var(--radius-s);
+    background: var(--row-hover);
+    color: var(--text);
+  }
+  .row:hover .open-changes,
+  .open-changes:focus {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .row.picked {
     background: var(--flash);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) var(--tint-head-border), transparent);
     outline: none;
   }
-  .graph:focus-visible .row.picked:not(.worktree):has(.summary.selected) {
+  .graph:is(:focus-visible, :global(.key-focus)) .row.keyboard-current {
     box-shadow: inset 0 0 0 1px var(--ring);
   }
   :global(:root[data-window="inactive"]) .row.picked.worktree {

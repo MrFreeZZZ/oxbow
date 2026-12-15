@@ -91,6 +91,7 @@ pub struct StashMove {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trees {
+    /// Empty for a stash-list edit: Undo leaves the checkout and index alone.
     pub worktree: String,
     pub index: Option<String>,
     /// The operation's metadata is not part of a snapshot, even once its index is resolved.
@@ -186,6 +187,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn stash_only(&self) -> bool {
+        self.trees.worktree.is_empty()
+    }
+
     pub(crate) fn tag_is(&self, name: &str, id: &str) -> bool {
         self.refs
             .get(&format!("refs/tags/{name}"))
@@ -303,8 +308,37 @@ impl Repo {
         self.take_snapshot(false)
     }
 
-    pub(crate) fn snapshot_before(&self, action: &Action) -> Result<Snapshot> {
-        self.take_snapshot(stages_only(action))
+    pub(crate) fn snapshot_before(&self, action: &Action, stash_only: bool) -> Result<Snapshot> {
+        let snapshot = if stash_only {
+            // Keep the index conflict and operation checks. No file on disk belongs to
+            // this step, even if an editor saves it during a reflog replacement.
+            Snapshot {
+                head: self.head_state()?,
+                refs: BTreeMap::new(),
+                stash: self.stash_records()?,
+                trees: Trees {
+                    worktree: String::new(),
+                    index: self.index_tree()?,
+                    operation: self.operation()?.is_some(),
+                },
+            }
+        } else {
+            self.take_snapshot(stages_only(action))?
+        };
+        if crate::stash::requires_idle_checkout(action) && (snapshot.trees.index.is_none() || snapshot.trees.operation)
+        {
+            return Err(crate::stash::busy_checkout());
+        }
+        Ok(snapshot)
+    }
+
+    pub(crate) fn snapshot_of_stashes(&self, before: &Snapshot) -> Result<Snapshot> {
+        Ok(Snapshot {
+            head: before.head.clone(),
+            refs: BTreeMap::new(),
+            stash: self.stash_records()?,
+            trees: before.trees.clone(),
+        })
     }
 
     // Resolve both paths in one call before the two scratch indexes race to read them.
@@ -466,6 +500,50 @@ impl Repo {
         after: &Snapshot,
         failed: bool,
     ) -> Result<Option<OpEntry>> {
+        // Callers recording their own snapshots have no prepared plan. Only read
+        // the selected slice of the log, never rebuild a restore plan here.
+        let target = match action {
+            Action::Restore { id, after: point } if before.stash != after.stash => {
+                self.log_position(id).ok().and_then(|(log, at)| {
+                    let oldest = oldest_step_time();
+                    log.entries[at + usize::from(*point)..]
+                        .iter()
+                        .filter(|step| step.time >= oldest)
+                        .find_map(|step| step.stash.as_ref())
+                        .map(|stash| stash.before.clone())
+                })
+            }
+            _ => None,
+        };
+        self.record_planned(action, before, after, failed, target.as_deref())
+    }
+
+    pub(crate) fn record_planned(
+        &self,
+        action: &Action,
+        before: &Snapshot,
+        after: &Snapshot,
+        failed: bool,
+        restore_stashes: Option<&[StashRecord]>,
+    ) -> Result<Option<OpEntry>> {
+        // A stash edit owns one record. Never include a concurrent push or
+        // the extra copies left by an interrupted replacement in its Undo.
+        if let Action::StashRename { index, id, .. } | Action::StashRemoveFiles { index, id, .. } = action
+            && (failed
+                || before.stash.get(*index).is_none_or(|record| record.id != *id)
+                || before.stash.len() != after.stash.len()
+                || before.stash.iter().zip(&after.stash).enumerate().any(|(i, (a, b))| {
+                    if i != *index {
+                        a != b
+                    } else if matches!(action, Action::StashRename { .. }) {
+                        a.id != b.id
+                    } else {
+                        a.message != b.message
+                    }
+                }))
+        {
+            return Ok(None);
+        }
         let names: BTreeSet<&String> = before.refs.keys().chain(after.refs.keys()).collect();
         let refs: Vec<RefMove> = names
             .into_iter()
@@ -476,7 +554,11 @@ impl Repo {
                 after: after.refs.get(name).cloned(),
             })
             .collect();
-        let stash = (before.stash != after.stash).then(|| StashMove {
+        // A restore can stop before reflog cleanup or after it, while restoring
+        // the index. Only the exact planned list belongs to this step's Undo.
+        let owned_stash = before.stash != after.stash
+            && (!matches!(action, Action::Restore { .. }) || restore_stashes == Some(after.stash.as_slice()));
+        let stash = owned_stash.then(|| StashMove {
             before: before.stash.clone(),
             after: after.stash.clone(),
         });
@@ -498,10 +580,11 @@ impl Repo {
         let detail = self.detail(action, before, after, &refs);
 
         // The entry commit: the trees in its tree, every commit it may need as a parent.
-        let mut tree = vec![
-            format!("040000 tree {}\tbefore-worktree", before.trees.worktree),
-            format!("040000 tree {}\tafter-worktree", after.trees.worktree),
-        ];
+        let mut tree = Vec::new();
+        if !before.stash_only() {
+            tree.push(format!("040000 tree {}\tbefore-worktree", before.trees.worktree));
+            tree.push(format!("040000 tree {}\tafter-worktree", after.trees.worktree));
+        }
         if let Some(index) = &before.trees.index {
             tree.push(format!("040000 tree {index}\tbefore-index"));
         }
@@ -547,8 +630,11 @@ impl Repo {
             }
         }
         tree.sort_by(|a, b| a.split('\t').nth(1).cmp(&b.split('\t').nth(1)));
+        // A stash rename during a conflict has no trees. mktree expects zero bytes
+        // for an empty tree, not a blank line.
+        tree.push(String::new());
         let tree_id = self
-            .run_with_input(&GitCommand::new(["mktree"]), Some((tree.join("\n") + "\n").as_bytes()))?
+            .run_with_input(&GitCommand::new(["mktree"]), Some(tree.join("\n").as_bytes()))?
             .stdout
             .trim()
             .to_owned();
@@ -647,12 +733,34 @@ impl Repo {
         }))
     }
 
+    // The title and stash ownership checks need only the selected lines. Availability
+    // and the full restore plan are checked before any commands run.
+    fn log_position(&self, id: &str) -> Result<(Arc<Log>, usize)> {
+        let oldest = oldest_step_time();
+        let log = read_log(&self.oplog_file()?, oldest)?;
+        let &at = log.by_id.get(id).ok_or_else(missing_step)?;
+        if log.entries[at].time < oldest {
+            return Err(missing_step());
+        }
+        Ok((log, at))
+    }
+
+    pub(crate) fn restores_only_stashes(&self, id: &str) -> bool {
+        self.log_position(id)
+            .is_ok_and(|(log, at)| log.entries[at].before.worktree.is_empty())
+    }
+
     /// The commands that put the repository back to how it was before step `id`, or right
     /// after it with `after`. Every newer step is undone too; branches on remotes are not
     /// touched, since they show what the remote has.
     pub fn plan_restore(&self, id: &str, after: bool) -> Result<Vec<GitCommand>> {
         let point = self.restore_point(id, after)?;
         let (head, trees, undone) = (&point.head, &point.trees, &point.undone);
+        if trees.worktree.is_empty() && (trees.index.is_none() || trees.operation) {
+            return Err(Error::Git(
+                "Can’t restore this stash list because a Git operation or index conflict was in progress.".into(),
+            ));
+        }
         let index = trees.index.as_deref().ok_or_else(|| {
             Error::Git(
                 "this snapshot has no conflict stages; Undo cannot reopen the conflict or restore rerere records. Use Compare with Now to recover individual files".into(),
@@ -674,6 +782,9 @@ impl Repo {
         }
         if self.bisect()?.is_some() {
             return Err(Error::Git("A bisect is in progress: stop or finish it first".into()));
+        }
+        if trees.worktree.is_empty() {
+            return self.restore_stashes(undone);
         }
         let worktrees = self.worktree_list()?;
         let check_branch = |branch: &str| -> Result<()> {
@@ -731,29 +842,7 @@ impl Repo {
             });
         }
 
-        if let Some(stash) = undone.iter().rev().find_map(|step| step.stash.as_ref()) {
-            let current = self.stash_records()?;
-            if current != stash.before {
-                // Stashes are shared by worktrees, whose logs are separate. Only replace a
-                // list fully accounted for by these steps, including the gaps between them.
-                let mut expected = &current;
-                for changed in undone.iter().filter_map(|step| step.stash.as_ref()) {
-                    if expected != &changed.after {
-                        return Err(Error::Changed(
-                            "The stash list changed outside these steps. Undo/Restore cannot replace it safely; your stashes have been kept.".into(),
-                        ));
-                    }
-                    expected = &changed.before;
-                }
-                commands.push(
-                    GitCommand::new(["update-ref", "-d", "refs/stash"]).comment("the stash list is written again"),
-                );
-                for record in stash.before.iter().rev() {
-                    commands.push(GitCommand::new(["stash", "store", "-m", &record.message, &record.id]));
-                }
-            }
-        }
-
+        commands.extend(self.restore_stashes(undone)?);
         commands.push(GitCommand::new(["read-tree", index]).comment("the staging area as it was"));
         let gone = self.files_not_in(&trees.worktree, index)?;
         if !gone.is_empty() {
@@ -853,6 +942,44 @@ impl Repo {
         Ok(commands)
     }
 
+    fn restore_stashes(&self, undone: &[OpEntry]) -> Result<Vec<GitCommand>> {
+        let mut commands = Vec::new();
+        if let Some(stash) = undone.iter().rev().find_map(|step| step.stash.as_ref()) {
+            let current = self.stash_records()?;
+            if current != stash.before {
+                // Stashes are shared by worktrees, whose logs are separate. Only replace a
+                // list fully accounted for by these steps, including the gaps between them.
+                let mut expected = &current;
+                for changed in undone.iter().filter_map(|step| step.stash.as_ref()) {
+                    if expected != &changed.after {
+                        return Err(Error::Changed(
+                            "The stash list changed outside these steps. Undo/Restore cannot replace it safely; your stashes have been kept.".into(),
+                        ));
+                    }
+                    expected = &changed.before;
+                }
+                if current.len() == stash.before.len()
+                    && (undone.iter().all(|step| step.before.worktree.is_empty())
+                        || current.iter().map(|s| &s.id).eq(stash.before.iter().map(|s| &s.id))
+                        || current.iter().zip(&stash.before).all(|(a, b)| a.message == b.message))
+                {
+                    // Undo a title or content edit without ever clearing the stash list.
+                    let changed = current.iter().zip(&stash.before).rposition(|(a, b)| a != b).unwrap();
+                    commands.extend(self.replace_stash_entries(&current, &stash.before[..=changed])?);
+                } else {
+                    commands.push(
+                        GitCommand::new(["update-ref", "-d", "refs/stash"]).comment("the stash list is written again"),
+                    );
+                    for record in stash.before.iter().rev() {
+                        commands.push(GitCommand::new(["stash", "store", "-m", &record.message, &record.id]));
+                    }
+                }
+            }
+        }
+
+        Ok(commands)
+    }
+
     /// The steps Undo (`after` false) or Restore to Here (`after` true) on step `id` takes back,
     /// and the state it goes to.
     pub(crate) fn restore_point(&self, id: &str, after: bool) -> Result<RestorePoint> {
@@ -873,6 +1000,11 @@ impl Repo {
         for step in log.entries[at + usize::from(after)..].iter().rev() {
             crate::cli::check_stop()?;
             if step.available(local, oldest) {
+                if trees.worktree.is_empty() && !step.before.worktree.is_empty() {
+                    return Err(Error::Git(
+                        "Can’t restore here. This step saved only the stash list, and a later step saved files.".into(),
+                    ));
+                }
                 undone.push(step.clone());
             }
         }
@@ -925,6 +1057,9 @@ impl Repo {
                 .clone()
                 .zip(step.after.index.clone())
                 .ok_or_else(|| Error::Git("The staging area was not saved on both sides of this step.".into()))?,
+            OperationSource::Worktree if step.before.worktree.is_empty() => {
+                return Err(Error::Git("This step saved only the stash list.".into()));
+            }
             OperationSource::Worktree => (step.before.worktree.clone(), step.after.worktree.clone()),
         };
         self.snapshot_files(from, to)
@@ -934,6 +1069,9 @@ impl Repo {
     /// the files that differ, and the branches and tags that point elsewhere.
     pub fn compare_snapshot(&self, id: &str, after: bool) -> Result<SnapshotComparison> {
         let point = self.restore_point(id, after)?;
+        if point.trees.worktree.is_empty() {
+            return Err(Error::Git("This step saved only the stash list.".into()));
+        }
         let now_refs = self.all_refs()?;
         let refs = point
             .refs
@@ -991,6 +1129,7 @@ impl Repo {
             from: then.clone(),
             files,
             command: format!("git diff {} {}", short_id(&then), short_id(&now)),
+            snapshot: None,
         })
     }
 
@@ -1009,9 +1148,12 @@ impl Repo {
 
     /// Bring back the objects a restore needs that git may have dropped: tag objects are
     /// written again from the text the step kept.
-    pub(crate) fn prepare_restore(&self, id: &str, after: bool) -> Result<()> {
+    pub(crate) fn prepare_restore(&self, id: &str, after: bool, stash_only: bool) -> Result<Option<Vec<StashRecord>>> {
         let local = self.snapshot_objects()?;
         let point = self.restore_point_with(&local, id, after)?;
+        if point.trees.worktree.is_empty() != stash_only {
+            return Err(missing_step());
+        }
         // The oldest undone move of each tag saved the version being restored. A step
         // earlier than its deletion may have no tag objects in its own tree at all.
         for step in point.undone.iter().rev() {
@@ -1037,7 +1179,12 @@ impl Repo {
                 }
             }
         }
-        Ok(())
+        Ok(point
+            .undone
+            .into_iter()
+            .rev()
+            .find_map(|step| step.stash)
+            .map(|target| target.before))
     }
 
     /// Forget every step. Their objects go with git's next clean-up.
@@ -1708,7 +1855,7 @@ impl Repo {
     }
 
     /// The stash list, newest first, as `git log -g refs/stash` gives it: read in Oxbow.
-    fn stash_records(&self) -> Result<Vec<StashRecord>> {
+    pub(crate) fn stash_records(&self) -> Result<Vec<StashRecord>> {
         Ok(self
             .stashes()?
             .into_iter()
@@ -1915,6 +2062,22 @@ impl Repo {
             Action::StashHunk { path, .. } => ("stash", format!("Stash a hunk of {path}")),
             Action::StashApply { pop: true, .. } => ("pop", "Pop a stash".to_owned()),
             Action::StashApply { .. } => ("pop", "Apply a stash".to_owned()),
+            Action::StashApplyFiles { paths, .. } => (
+                "pop",
+                match paths.as_slice() {
+                    [path] => format!("Apply {path} from a stash"),
+                    _ => format!("Apply {} files from a stash", paths.len()),
+                },
+            ),
+            Action::StashRemoveFiles { paths, .. } => (
+                "stash",
+                match paths.as_slice() {
+                    [path] => format!("Remove {path} from a stash"),
+                    _ => format!("Remove {} files from a stash", paths.len()),
+                },
+            ),
+            Action::StashTakeVersion { path, .. } => ("checkout", format!("Take {path} from a stash")),
+            Action::StashRename { message, .. } => ("stash", format!("Rename a stash to {message}")),
             Action::StashDrop { .. } => ("drop", "Drop a stash".to_owned()),
             Action::StashStore { .. } => ("stash", "Put a stash back".to_owned()),
             Action::StashBranch { name, .. } => ("branch", format!("Create branch {name} from a stash")),
@@ -1930,11 +2093,10 @@ impl Repo {
             Action::UseRemoteTag { name, remote, .. } => ("tag", format!("Use {remote} tag {name}")),
             Action::Unshallow { remote } => ("fetch", format!("Fetch the full history from {remote}")),
             Action::Restore { id, after } => {
-                let title = self
-                    .operation_log()
-                    .ok()
-                    .and_then(|log| log.into_iter().find(|e| &e.id == id))
-                    .map_or_else(|| "a step".to_owned(), |e| format!("“{}”", e.title));
+                let title = self.log_position(id).map_or_else(
+                    |_| "a step".to_owned(),
+                    |(log, at)| format!("“{}”", log.entries[at].title),
+                );
                 (
                     "undo",
                     if *after {

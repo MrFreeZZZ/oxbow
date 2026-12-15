@@ -4,7 +4,12 @@
 
 import { cancelDiffEndAnchor } from "./diffScroll.ts";
 import { wordDiff } from "./series.ts";
-import type { DiffLine, HistoryRow, Hunk, SourceLine, SourceLines, WordPart } from "./types";
+import type { DiffLine, FileStatus, HistoryRow, Hunk, SourceLine, SourceLines, WordPart } from "./types";
+
+/** A modified file can contain only insertions or deletions and still have two sides. */
+export function splitForFile(split: boolean, fullWidthOneSided: boolean, status: FileStatus): boolean {
+  return split && !(fullWidthOneSided && (status === "added" || status === "deleted" || status === "untracked"));
+}
 
 /** A row of Side by Side: the line on the old side and the line on the new side, by index in
  *  the hunk. An unchanged line is on both sides; null leaves that side empty. */
@@ -400,6 +405,8 @@ export function registerChangeBlock(root: HTMLElement, node: HTMLElement, marks:
 }
 
 export function scrollerOf(el: Element): HTMLElement | null {
+  const diff = el.parentElement?.closest<HTMLElement>(".diff-scroll");
+  if (diff) return diff;
   for (let up = el.parentElement; up; up = up.parentElement) {
     const overflow = getComputedStyle(up).overflowY;
     if (overflow === "auto" || overflow === "scroll") return up;

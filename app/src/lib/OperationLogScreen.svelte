@@ -128,6 +128,10 @@
       comparison.invalidate();
       zoom = null;
       if (!steps.expanded) steps.details = "overview";
+    } else if ((steps.details === "now" || steps.details === "saved") && !oplog.entries[target.later].before.worktree) {
+      comparison.invalidate();
+      zoom = null;
+      steps.details = "overview";
     } else if (steps.details === "now" && panel) {
       void comparison.load(target, version);
     } else {
@@ -231,7 +235,8 @@
   const unread = $derived(oplog.entriesError ? "The Operation Log can’t be read now" : null);
 
   function blocked(entry: OpEntry, after: boolean) {
-    return unread ?? cannotRestore(entry, after) ?? (busy ? "Wait for the current operation to finish." : null);
+    const reason = after ? oplog.restoreReason(entry, stepTarget(oplog.entries, entry.id)?.later ?? 0) : cannotRestore(entry, false);
+    return unread ?? reason ?? (busy ? "Wait for the current operation to finish." : null);
   }
 
   async function write(entries: OpEntry[], id: string | null) {
@@ -484,14 +489,16 @@
         {#if target && target.id === entry.id}
           {@const actions = actionsFor(oplog.entries, entry, target.after)}
           {@const changes = steps.details === "changes"}
-          {@const live = steps.details === "now"}
+          {@const live = steps.details === "now" && !!entry.before.worktree}
           <div style:height={zoom ? zoom.height + "px" : undefined}>
             <div class="detail-panel" class:zoomed={!!zoom} bind:this={panel}>
               <div class="tabs">
                 <button aria-current={steps.details === "overview" ? "page" : undefined} onclick={() => { zoom = null; steps.details = "overview"; }}>Overview</button>
                 <button aria-current={changes ? "page" : undefined} onclick={() => steps.details = "changes"}>Changes</button>
-                <button aria-current={live ? "page" : undefined} onclick={() => steps.details = "now"}>Compare with Now</button>
-                <button aria-current={steps.details === "saved" ? "page" : undefined} onclick={actions.saved}>Saved Files</button>
+                {#if entry.before.worktree}
+                  <button aria-current={live ? "page" : undefined} onclick={() => steps.details = "now"}>Compare with Now</button>
+                  <button aria-current={steps.details === "saved" ? "page" : undefined} onclick={actions.saved}>Saved Files</button>
+                {/if}
                 {#if changes || live}
                   <div class="segmented" role="radiogroup" aria-label="Diff layout">
                     {#each ["unified", "split"] as mode}
@@ -515,7 +522,7 @@
                 {#key steps.details}
                   <OperationChanges bind:this={changesPane} {entry} {target} {actions} {live} {comparison} color={colorOf(branch(entry))} {retry} />
                 {/key}
-              {:else if steps.details === "saved"}
+              {:else if steps.details === "saved" && entry.before.worktree}
                 {#key target.after}
                   <OperationSavedFiles {entry} after={target.after} {copy} />
                 {/key}

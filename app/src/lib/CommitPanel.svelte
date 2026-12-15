@@ -5,14 +5,14 @@
   import FileLineCounts from "./FileLineCounts.svelte";
   import { diffScroll } from "./diffScroll";
   import FileFilter from "./FileFilter.svelte";
-  import { untrack, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { stopped } from "./api";
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import type { CommitDetail, DiffPage, FileChange, FileDiff, HistoryRow } from "./types";
   import { fullDate, initials, relativeTime, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
   import { fileTabs, tabStepper } from "./tabs";
-  import { activateFile, focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
+  import { activateFile, focusFileRow, moveHistoryFileFocus, plainEnter } from "./diffFileNavigation";
   import { fileListViewport } from "./fileListViewport.svelte";
   import DiffView from "./DiffView.svelte";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
@@ -63,6 +63,7 @@
     onFileSelection,
     showDetails = true,
     alignReplacements = false,
+    fullWidthOneSided = false,
     onActivate,
   }: {
     inHistory?: boolean;
@@ -71,6 +72,7 @@
     onFileSelection?: (id: string, selection: HistoryFileSelection | null) => void;
     showDetails?: boolean;
     alignReplacements?: boolean;
+    fullWidthOneSided?: boolean;
     onActivate?: () => void;
     row: HistoryRow;
     childIds: string[];
@@ -326,6 +328,12 @@
       if (!active) {
         diffRequest++;
         api.stopReads([DIFF, FULL]).catch(() => {});
+        diffs = [];
+        summary = null;
+        summaryKey = "";
+        firstPage = null;
+        shownTab = null;
+        loadingMore = false;
         return;
       }
       error = null;
@@ -350,6 +358,7 @@
   function openTab(path: string | null) {
     onActivate?.();
     if (path !== null) revealHistoryFile(filesBox, historyFileKey("commit", path));
+    comparing = null;
     tab = path;
   }
 
@@ -362,7 +371,10 @@
 
   function onFileKey(event: KeyboardEvent, path: string | null) {
     if (path !== null && openMenuWithKey(event)) return;
-    activateFile(event, () => openTab(path));
+    activateFile(event, () => {
+      openTab(path);
+      if (inHistory && plainEnter(event)) void tick().then(() => scroller?.focus({ preventScroll: true }));
+    }, inHistory);
   }
 
   function stepFile(by: 1 | -1, wrap: boolean): boolean {
@@ -463,7 +475,7 @@
 {#if showDetails && comparing && comparing.commit === row.id}
 <div class="panel">
   {@render searchNote?.()}
-  <WorkingCopyPanel commit={row.id} summary={detail?.summary ?? row.summary} file={comparing.file} {color} {version} {panelActions} onClose={() => (comparing = null)} />
+  <WorkingCopyPanel {fullWidthOneSided} commit={row.id} summary={detail?.summary ?? row.summary} file={comparing.file} {color} {version} {panelActions} onClose={() => (comparing = null)} />
 </div>
 {:else if showDetails}
 <div class="panel">
@@ -567,7 +579,7 @@
         {/if}
         <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
       </div>
-      <div class="scroll diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
+      <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>
         {#if error}
           <p class="error" role="alert">{error}</p>
         {/if}
@@ -584,6 +596,7 @@
           <p class="empty">No files match the filter.</p>
         {/if}
         <DiffView
+          {fullWidthOneSided}
           alignReplacements={alignReplacements && canAlignReplacements(row)}
           bind:this={diffView}
           foldable={shownTab === null}
@@ -679,7 +692,7 @@
             </button>
           {/snippet}
           {#if listView.tree}
-            <FileTree rows={treeRows} view={viewport} row={fileRow} onToggle={toggleFolder} />
+            <FileTree rows={treeRows} view={viewport} row={fileRow} onToggle={toggleFolder} enterToggles={!!view} />
           {:else}
             <HistoryFileRows rows={historyRows} view={viewport}>
               {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}

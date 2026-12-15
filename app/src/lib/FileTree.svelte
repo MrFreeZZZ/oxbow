@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { openMenuWithKey } from "./changesMenu";
-  import { fileFocusDirection, fileFocusOrigin, focusFileRow } from "./diffFileNavigation";
+  import { fileFocusDirection, fileFocusOrigin, focusFileRow, plainEnter } from "./diffFileNavigation";
   import type { FileTreeFolder, FileTreeRow } from "./fileTree";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
   import TreeRow from "./FileTreeRow.svelte";
@@ -10,13 +10,14 @@
   import { pressed } from "./shortcuts";
   import type { FileChange } from "./types";
 
-  let { rows, view, row, controls, onToggle, onSelect, onMenu }: {
+  let { rows, view, row, controls, onToggle, onSelect, onMenu, enterToggles = false }: {
     rows: FileTreeRow<FileChange>[]; view?: HistoryFilesViewport;
     row: Snippet<[FileChange]>;
     controls?: Snippet<[FileTreeFolder<FileChange>]>;
     onToggle: (key: string) => void;
     onSelect?: (folder: FileTreeFolder<FileChange>) => void;
     onMenu?: (event: MouseEvent, folder: FileTreeFolder<FileChange>) => void;
+    enterToggles?: boolean;
   } = $props();
   let root = $state<HTMLDivElement>();
 
@@ -50,7 +51,7 @@
     if (onSelect && pressed("tickFile", event)) {
       event.preventDefault();
       if (!event.repeat) onSelect(folder);
-    } else if (pressed("openFileDiff", event)) {
+    } else if (pressed("openFileDiff", event) || enterToggles && plainEnter(event) && !fileFocusDirection(event)) {
       event.preventDefault();
       if (!event.repeat) onToggle(folder.key);
     } else if (event.key === " " && !fileFocusDirection(event)) {
@@ -64,7 +65,7 @@
     {#if entry.kind === "file"}
       {@render row(entry.file)}
     {:else}
-      <div class="folder-row diff-list-row diff-list-file">
+      <div class="folder-row diff-list-row diff-list-file" class:checkable={!!onSelect}>
         {@render controls?.(entry)}
         <button type="button" class="folder-name tree-folder-label diff-list-row-control"
           data-file-focus={entry.key}

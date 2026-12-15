@@ -58,11 +58,11 @@ export function openMenuWithKey(event: KeyboardEvent): boolean {
   return true;
 }
 
-const revealLabel = navigator.platform.startsWith("Mac") ? "Reveal in Finder" : navigator.platform.startsWith("Win") ? "Show in Explorer" : "Open Containing Folder";
+export const revealLabel = navigator.platform.startsWith("Mac") ? "Reveal in Finder" : navigator.platform.startsWith("Win") ? "Show in Explorer" : "Open Containing Folder";
 
 /** Copy Path/Reference, as in JetBrains IDEs: the path from the disk's root, the name, or the
  *  path in the repository, of one file or of several on lines of their own. */
-function copyMenu(scope: RepoScope, repo: string, paths: string[]): MenuEntry {
+export function copyMenu(scope: RepoScope, repo: string, paths: string[]): MenuEntry {
   // Windows paths come with backslashes.
   const sep = repo.includes("\\") && !repo.includes("/") ? "\\" : "/";
   const absolute = (path: string) => repo.replace(/[\\/]+$/, "") + sep + path.replaceAll("/", sep);

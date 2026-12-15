@@ -11,51 +11,56 @@
   /** How far beyond the visible part blocks are drawn, so a scroll doesn't show them empty. */
   const AHEAD = 1200;
 
-  /** Each block's call for whether it is near the visible part. */
-  const watchers = new WeakMap<Element, Map<number, (near: boolean) => void>>();
-  const observers = new WeakMap<Element, Map<number, IntersectionObserver>>();
-  const windowObservers = new Map<number, IntersectionObserver>();
+  type NearListener = (near: boolean) => void;
+  type NearObserver = { observer: IntersectionObserver; listeners: WeakMap<Element, Set<NearListener>> };
+  const observers = new WeakMap<Element, Map<number, NearObserver>>();
+  const windowObservers = new Map<number, NearObserver>();
   /** Height of a line in each scrolling list, for the boxes of blocks not drawn yet. */
   const lineHeights = new WeakMap<Element, number>();
 
   export { scrollerOf };
 
-  function observerOf(root: Element | null, ahead: number): IntersectionObserver {
-    const byMargin = root ? observers.get(root) ?? new Map<number, IntersectionObserver>() : windowObservers;
+  function observerOf(root: Element | null, ahead: number): NearObserver {
+    const byMargin = root ? observers.get(root) ?? new Map<number, NearObserver>() : windowObservers;
     if (root) observers.set(root, byMargin);
-    let observer = byMargin.get(ahead);
-    if (!observer) {
-      observer = new IntersectionObserver(
+    let entry = byMargin.get(ahead);
+    if (!entry) {
+      const listeners = new WeakMap<Element, Set<NearListener>>();
+      const observer = new IntersectionObserver(
         (entries) => {
-          for (const entry of entries) watchers.get(entry.target)?.get(ahead)?.(entry.isIntersecting);
+          for (const item of entries) {
+            for (const notify of listeners.get(item.target) ?? []) notify(item.isIntersecting);
+          }
         },
         { root, rootMargin: `${ahead}px 0px` },
       );
-      byMargin.set(ahead, observer);
-      // A block that sat at the top of the list must not move the code on screen when it is drawn.
-      if (root instanceof HTMLElement) root.style.overflowAnchor = "none";
+      entry = { observer, listeners };
+      byMargin.set(ahead, entry);
     }
-    return observer;
+    return entry;
   }
 
   /** Whether `el` is within reach of the visible part of `root`, measured now. */
   export function nearNow(el: Element, root: Element | null, ahead = AHEAD): boolean {
     const box = el.getBoundingClientRect();
     const view = root ? root.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
-    if (!ahead && (view.top === view.bottom || !box.height)) return false;
+    if (view.top === view.bottom || (!box.height && (!ahead || !el.getClientRects().length))) return false;
     return box.bottom >= view.top - ahead && box.top <= view.bottom + ahead;
   }
 
   export function observeNear(el: Element, root: Element | null, onNear: (near: boolean) => void, ahead = AHEAD) {
-    const observer = observerOf(root, ahead);
-    const callbacks = watchers.get(el) ?? new Map();
-    callbacks.set(ahead, onNear);
-    watchers.set(el, callbacks);
-    observer.observe(el);
+    const { observer, listeners } = observerOf(root, ahead);
+    const callbacks = listeners.get(el) ?? new Set<NearListener>();
+    const notify = (near: boolean) => onNear(near);
+    if (!callbacks.size) {
+      listeners.set(el, callbacks);
+      observer.observe(el);
+    }
+    callbacks.add(notify);
     return () => {
+      if (!callbacks.delete(notify) || callbacks.size) return;
       observer.unobserve(el);
-      callbacks.delete(ahead);
-      if (!callbacks.size) watchers.delete(el);
+      listeners.delete(el);
     };
   }
 

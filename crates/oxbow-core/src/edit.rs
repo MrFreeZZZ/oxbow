@@ -12,7 +12,7 @@ use crate::repo::Repo;
 
 /// A file's patch bigger than this isn't applied from here: it goes to git on standard input,
 /// and the sheet gets it too.
-const MAX_FILE_PATCH: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_FILE_PATCH: usize = 16 * 1024 * 1024;
 
 /// The words of a patch put on the file on disk: the comment when it fits, what changed when it
 /// doesn't, the comment when it is merged in, and what to do instead when it would conflict.
@@ -184,34 +184,13 @@ impl Repo {
                 .next()
                 .unwrap_or_else(|| EMPTY_TREE.to_owned())
         };
-        let mut args: Vec<String> = [
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--binary",
-            "--find-renames",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-        ]
-        .map(str::to_owned)
-        .to_vec();
+        let mut args = patch_args(export);
         let mut range = vec![parent, commit.to_owned(), "--".to_owned()];
         if let Some(old) = old_path.filter(|old| *old != path) {
             range.push(literal(old));
         }
         range.push(literal(path));
         if export {
-            args.extend(
-                [
-                    "--no-relative",
-                    "--unified=3",
-                    "--output-indicator-new=+",
-                    "--output-indicator-old=-",
-                    "--output-indicator-context= ",
-                ]
-                .map(str::to_owned),
-            );
             // Even a literal file pathspec matches descendants if the path was a directory in either tree.
             let names = [
                 "diff",
@@ -238,7 +217,7 @@ impl Repo {
         self.file_diff(args)
     }
 
-    fn file_diff(&self, args: Vec<String>) -> Result<Vec<u8>> {
+    pub(crate) fn file_diff(&self, args: Vec<String>) -> Result<Vec<u8>> {
         let out = self.spawn(&GitCommand::new(args), None)?;
         if !out.status.success() {
             return Err(Error::Git(String::from_utf8_lossy(&out.stderr).trim().to_owned()));
@@ -290,6 +269,34 @@ impl Repo {
             )),
         ])
     }
+}
+
+pub(crate) fn patch_args(export: bool) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--binary",
+        "--find-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    if export {
+        args.extend(
+            [
+                "--no-relative",
+                "--unified=3",
+                "--output-indicator-new=+",
+                "--output-indicator-old=-",
+                "--output-indicator-context= ",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    args
 }
 
 pub(crate) fn plan_reset(commit: &str, mode: ResetMode) -> Vec<GitCommand> {

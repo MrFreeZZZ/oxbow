@@ -175,13 +175,22 @@ impl Repo {
         // Stop while it is saved ends the step here: nothing has been written yet. Always read
         // whole, staging too: the watch hears of a file saved a moment ago only later, so no
         // count of what it heard says the files are still as a step before had them.
+        let stash_edit = matches!(action, Action::StashRename { .. } | Action::StashRemoveFiles { .. });
+        let stash_only = stash_edit || matches!(action, Action::Restore { id, .. } if self.restores_only_stashes(id));
         let required =
             matches!(action, Action::UseRemoteTag { .. }) || (!without_undo && !matches!(action, Action::Fetch { .. }));
         let before = match crate::console::role(UNDO_SNAPSHOT, || {
-            crate::cli::stoppable(cancel, || self.snapshot_before(action))
+            crate::cli::stoppable(cancel, || self.snapshot_before(action, stash_only))
         }) {
             Ok(before) => Some(before),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
+            // A busy checkout cannot be bypassed by retrying without Undo.
+            Err(err @ Error::Changed(_)) if crate::stash::requires_idle_checkout(action) => return Err(err),
+            Err(err) if matches!(action, Action::StashRemoveFiles { .. }) => {
+                return Err(Error::Git(format!(
+                    "Couldn’t save the original stash for Undo. No files were removed. {err}"
+                )));
+            }
             Err(err) if required => return Err(Error::NoUndo(err.to_string())),
             Err(_) => None,
         };
@@ -210,9 +219,10 @@ impl Repo {
             }
             return Ok(output);
         }
-        if let Action::Restore { id, after } = action {
-            self.prepare_restore(id, *after)?;
-        }
+        let restore_stashes = match action {
+            Action::Restore { id, after } => self.prepare_restore(id, *after, stash_only)?,
+            _ => None,
+        };
         // Copy and Push writes down what it copies first: a copy resolved by hand after a
         // conflict has other changes, and must not be copied again.
         if let Action::ReplayAndPush {
@@ -277,7 +287,7 @@ impl Repo {
                 _ => {}
             }
         }
-        if let Action::Restore { .. } = action {
+        if matches!(action, Action::Restore { .. }) && !stash_only {
             // read-tree forgets what git knew about the files on disk.
             let _ = self.run(&GitCommand::new(["update-index", "-q", "--refresh"]));
         }
@@ -285,15 +295,18 @@ impl Repo {
         // the action's own result, which stands either way. Stop pressed meanwhile doesn't stop
         // the writing down: without it Undo couldn't take back what the action did.
         let recorded = match before {
+            _ if stash_edit && result.is_err() => Ok(()),
             Some(before) => crate::console::role(UNDO_SNAPSHOT, || {
                 crate::cli::unstoppable(|| {
                     // Staging changes the index only; it never writes a file.
-                    let after = if crate::oplog::stages_only(action) {
+                    let after = if before.stash_only() {
+                        self.snapshot_of_stashes(&before)?
+                    } else if crate::oplog::stages_only(action) {
                         self.snapshot_of_index(&before)?
                     } else {
                         self.snapshot()?
                     };
-                    self.record(action, &before, &after, result.is_err())
+                    self.record_planned(action, &before, &after, result.is_err(), restore_stashes.as_deref())
                 })
             })
             .map(|_| ()),
@@ -458,6 +471,14 @@ impl Repo {
                     on_event(ActionEvent::Command {
                         display: command.display(),
                     });
+                    if let Some(expected) = &command.expected_stashes
+                        && self.stash_records()? != *expected
+                    {
+                        return Err(Error::Changed(
+                            "The stash list changed. No entries were removed. Reload the list to check for duplicates."
+                                .into(),
+                        ));
+                    }
                     let is_pull =
                         command.subcommand() == Some("pull") && command.args.iter().any(|arg| arg == "--rebase");
                     let git_dir = is_pull.then(|| self.git_dir());

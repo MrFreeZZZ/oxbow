@@ -1,7 +1,7 @@
 <script lang="ts">
   import LucideIcon from "./LucideIcon.svelte";
-  // Two commits picked in History (click one, ⌘-click another): what changed from the older one to
-  // the newer one, as one diff. Swap reads it the other way; Open in Compare goes further.
+  // Two commits compared in History: what changed from the older one to the newer one, as one
+  // diff. Swap reads it the other way; Open in Compare goes further.
 
   import { canAlignReplacements } from "./diffRows";
   import { useRepoScope } from "./repoScope";
@@ -153,7 +153,7 @@
   <p class="error" role="alert">{error}</p>
 {:else if c}
   <div class="changes">
-    <CompareChanges alignReplacements={canAlignReplacements(from, to)} comparison={c} base={shortId(from.id)} target={shortId(to.id)} color={to.graph.color} onPickCommit={onSelect} {header} />
+    <CompareChanges fullWidthOneSided alignReplacements={canAlignReplacements(from, to)} comparison={c} base={shortId(from.id)} target={shortId(to.id)} color={to.graph.color} onPickCommit={onSelect} {header} />
   </div>
 {:else}
   {@render header()}

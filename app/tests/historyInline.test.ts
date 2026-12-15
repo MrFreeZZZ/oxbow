@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, newNavigationTrail, recordPlace } from "../src/lib/backStack.ts";
-import { historyFileIndex, historyFileTop, shouldCloseHistoryFiles, type HistoryFileRow, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
+import { historyFileAt, historyFileIndex, historyFileTop, type HistoryFileRow, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
 
 test("the index of a focused file is validated against the current rows", () => {
   const rows = [{ key: "folder" }, { key: "selected" }, { key: "next" }];
@@ -23,18 +23,19 @@ test("revealing an indexed file reads only that row and uses the viewport's row 
   assert.equal(historyFileTop(view, "selected", { block, index: 1 }), 74);
 });
 
-test("activating a different History entry leaves its list open or opens it", () => {
-  assert.equal(shouldCloseHistoryFiles(false, false, null), false);
-  assert.equal(shouldCloseHistoryFiles(false, true, null), false);
-});
-
-test("activating the selected History entry closes its list only from the overview", () => {
-  assert.equal(shouldCloseHistoryFiles(true, false, null), false);
-  assert.equal(shouldCloseHistoryFiles(true, true, { path: "f.ts" }), false);
-  assert.equal(shouldCloseHistoryFiles(true, true, { shown: { kind: "all", side: "staged" }, amend: null }), false);
-  assert.equal(shouldCloseHistoryFiles(true, true, { shown: null, amend: "f.ts" }), false);
-  assert.equal(shouldCloseHistoryFiles(true, true, { overview: true }), true);
-  assert.equal(shouldCloseHistoryFiles(true, true, null), true);
+test("paging across a heading can use the nearest cached file and its index", () => {
+  const first = {} as HTMLElement;
+  const second = {} as HTMLElement;
+  const view: HistoryFilesViewport = {
+    node: undefined, top: 76, height: 100, layout: null, scrollTo() {},
+    lists: new Map([
+      [first, { rows: () => [{ key: "a" }], top: () => 40 }],
+      [second, { rows: () => [{ key: "b" }, { key: "c" }], top: () => 100 }],
+    ]),
+  };
+  assert.equal(historyFileAt(view, 76), undefined);
+  assert.deepEqual(historyFileAt(view, 76, true), { key: "b", top: 100, location: { block: second, index: 0 } });
+  assert.deepEqual(historyFileAt(view, 128), { key: "c", top: 124, location: { block: second, index: 1 } });
 });
 
 test("the open files occupy one gap in both History row densities", () => {

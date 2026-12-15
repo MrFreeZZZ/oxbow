@@ -19,6 +19,7 @@
     file,
     color,
     version = 0,
+    fullWidthOneSided = false,
     panelActions,
     onClose,
   }: {
@@ -28,6 +29,7 @@
     color: number;
     /** Goes up on every reload, so the comparison follows the file on disk. */
     version?: number;
+    fullWidthOneSided?: boolean;
     panelActions?: Snippet;
     onClose: () => void;
   } = $props();
@@ -119,7 +121,7 @@
   <p class="error" role="alert">{error}</p>
 {:else if result}
   <div class="changes">
-    <CompareChanges comparison={result} base={sha} target="now" {color} onPickCommit={() => {}} {header} />
+    <CompareChanges {fullWidthOneSided} comparison={result} base={sha} target="now" {color} onPickCommit={() => {}} {header} />
   </div>
 {:else}
   {@render header()}

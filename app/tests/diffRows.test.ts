@@ -1,8 +1,21 @@
-import { addKnown, blockText, canAlignReplacements, changeStarts, changedRow, contextLines, matchesIn, pairRows, pieces, readContextGaps, registerChangeBlock, rowsOf, sideKind, spans, splitFindLine, stepChange, wholeChangeLines, wholeDiffLines } from "../src/lib/diffRows.ts";
+import { addKnown, blockText, canAlignReplacements, changeStarts, changedRow, contextLines, matchesIn, pairRows, pieces, readContextGaps, registerChangeBlock, rowsOf, sideKind, spans, splitFindLine, splitForFile, stepChange, wholeChangeLines, wholeDiffLines } from "../src/lib/diffRows.ts";
 import { occurrences, paintWithSyntax, wordRuns } from "../src/lib/syntax.ts";
-import type { DiffLine, Hunk } from "../src/lib/types.ts";
+import type { DiffLine, FileStatus, Hunk } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+
+test("Side by Side can use full width for files that only exist on one side", () => {
+  const expected: Record<FileStatus, boolean> = {
+    added: false, deleted: false, untracked: false,
+    modified: true, renamed: true, copied: true, conflicted: true,
+  };
+  for (const status of Object.keys(expected) as FileStatus[]) {
+    assert.equal(splitForFile(true, true, status), expected[status], status);
+    assert.equal(splitForFile(true, false, status), true, status);
+    assert.equal(splitForFile(false, true, status), false, status);
+    assert.equal(splitForFile(false, false, status), false, status);
+  }
+});
 
 test("Find groups colored fragments by line and hit", () => {
   const firstLine = {};

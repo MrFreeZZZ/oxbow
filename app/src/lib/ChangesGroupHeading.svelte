@@ -26,7 +26,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="ghead diff-list-row diff-list-group" class:on={selected}
+<div class="ghead diff-list-row diff-list-group checkable" class:on={selected}
   data-group={group} oncontextmenu={events.menu}>
   <ChangesCheckbox on={all} some={n > 0 && !all} placement="heading"
     label={changelist ? `Select every file of ${changelist.name}` : `Select every ${group} file`}

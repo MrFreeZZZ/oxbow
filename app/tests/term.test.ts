@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commandForCopy, commandsForCopy, stdinPaths, visiblePath } from "../src/lib/term.ts";
+import { commandForCopy, commandsForCopy, patchLines, stdinPaths, visiblePath } from "../src/lib/term.ts";
 import type { GitCommand } from "../src/lib/types.ts";
 
 test("the Stage preview escapes control characters and Copy preserves the full pathspec input", () => {
@@ -96,4 +96,35 @@ test("copied Pull checks backups against the fetched history before updating bra
   const failed = run([command("fetch", "origin", "refs/heads/missing"), rebase, command("branch", "unexpected")]);
   assert.notEqual(failed.status, 0);
   assert.equal(git("branch", "--list", "unexpected"), "");
+});
+
+test("Copy must not bypass the stash-list precondition or omit the patch on stdin", () => {
+  const command: GitCommand = {
+    args: ["reflog", "delete", "--rewrite", "--updateref", "refs/stash@{1}"],
+    display: "git reflog delete --rewrite --updateref refs/stash@{1}",
+    input: null, before: null, comment: null, todo: null,
+  };
+  assert.equal(commandsForCopy([{ ...command, args: ["stash", "store"], display: "git stash store" }, command]), "");
+  assert.equal(commandsForCopy([{ ...command, args: ["apply", "--whitespace=nowarn", "-"], display: "git apply -", input: "patch" }]), "");
+});
+
+test("patch preview keeps the first hunk and counts omitted lines, including a bounded IPC response", () => {
+  const head = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-before\n+after\n";
+  const first = [
+    { kind: "at", text: "@@ -1 +1 @@" },
+    { kind: "del", text: "-before" },
+    { kind: "add", text: "+after" },
+  ];
+  assert.deepEqual(patchLines(head), first);
+  const large = head + " same\n".repeat(50_000);
+  const lines = patchLines(large);
+  assert.equal(lines.length, 16);
+  assert.deepEqual(lines.slice(0, 3), first);
+  assert.deepEqual(lines[15], { kind: "ctx", text: "… 49988 more lines" });
+  assert.deepEqual(patchLines(head + " same\n".repeat(13), 50_003), lines);
+  assert.equal(patchLines(head + " same\n".repeat(13)).at(-1)?.text, " same");
+  assert.deepEqual(patchLines("GIT binary patch\nliteral 9"), [
+    { kind: "ctx", text: "GIT binary patch" },
+    { kind: "ctx", text: "literal 9" },
+  ]);
 });

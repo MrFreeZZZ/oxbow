@@ -5,6 +5,7 @@
 //! A..B`) compares the two latest states directly, so A's newer work shows up undone.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,9 +73,114 @@ pub struct Comparison {
     pub files: Vec<CompareFile>,
     /// The diff as one would type it: `git diff main...feature`.
     pub command: String,
+    /// Keep the scratch trees alive across separate requests for pages, counts and blobs.
+    #[serde(skip)]
+    pub snapshot: Option<Arc<Snapshot>>,
 }
 
+/// A private object store. Git and gix can both read the original repository
+/// through info/alternates, but any new blob or tree lives only here.
+pub(crate) struct ScratchObjects(tempfile::TempDir);
+
+impl ScratchObjects {
+    pub(crate) fn command(&self, command: GitCommand) -> GitCommand {
+        command.env("GIT_OBJECT_DIRECTORY", self.0.path().to_string_lossy())
+    }
+}
+
+/// The private object store of a displayed stash comparison.
+pub struct Snapshot {
+    from: String,
+    to: String,
+    objects: Arc<gix::odb::Store>,
+    dir: ScratchObjects,
+}
+
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Snapshot {
+    fn local(&self, repo: &Repo) -> gix::Repository {
+        let mut local = repo.local();
+        local.objects = gix::OdbHandle::new(gix::odb::Cache::from(self.objects.to_handle()), local.object_hash());
+        local.object_cache_size_if_unset(64 * 1024 * 1024);
+        local
+    }
+}
+
+/// A lookup shared across reloads. Only displayed comparisons and their readers
+/// own the stores, so another tab can neither evict them nor keep them alive.
+#[derive(Clone, Default)]
+pub(crate) struct ComparisonCache(Arc<Mutex<Vec<Weak<Snapshot>>>>);
+
 impl Repo {
+    pub(crate) fn scratch_objects(&self) -> Result<ScratchObjects> {
+        let dir = crate::cli::private_temp_folder("oxbow-objects-").map_err(Error::git)?;
+        let info = dir.path().join("info");
+        std::fs::create_dir(&info).map_err(Error::git)?;
+        let path = std::path::absolute(self.common_dir().join("objects")).map_err(Error::git)?;
+        let path = gix::path::into_bstr(path).map_err(Error::git)?;
+        let alternate = gix::quote::ansi_c::quote(&path);
+        std::fs::write(info.join("alternates"), &alternate[..]).map_err(Error::git)?;
+        Ok(ScratchObjects(dir))
+    }
+
+    pub(crate) fn comparison_repo(&self, from: &str, to: &str) -> (gix::Repository, Option<Arc<Snapshot>>) {
+        let snapshot = self
+            .comparisons
+            .0
+            .lock()
+            .expect("comparisons lock")
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|pair| pair.from == from && pair.to == to);
+        let local = snapshot
+            .as_ref()
+            .map_or_else(|| self.local(), |snapshot| snapshot.local(self));
+        (local, snapshot)
+    }
+
+    pub(crate) fn comparison_blob(&self, oid: gix::ObjectId) -> Option<(gix::Repository, Arc<Snapshot>)> {
+        let stores = self.comparisons.0.lock().expect("comparisons lock").clone();
+        let snapshot = stores
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|snapshot| gix::odb::loose::Store::at(snapshot.dir.0.path(), oid.kind()).contains(&oid))?;
+        Some((snapshot.local(self), snapshot))
+    }
+
+    pub(crate) fn stash_comparison(
+        &self,
+        from: String,
+        to: String,
+        command: String,
+        dir: ScratchObjects,
+    ) -> Result<Comparison> {
+        crate::cli::check_stop()?;
+        let objects = gix::odb::at(dir.0.path(), self.local().object_hash())
+            .map_err(Error::git)?
+            .store();
+        let snapshot = Arc::new(Snapshot {
+            from: from.clone(),
+            to: to.clone(),
+            objects,
+            dir,
+        });
+        let mut result = self.working_copy_comparison(&snapshot.local(self), from, to, command)?;
+        crate::cli::check_stop()?;
+        let mut snapshots = self.comparisons.0.lock().expect("comparisons lock");
+        snapshots.retain(|pair| pair.strong_count() > 0);
+        snapshots.push(Arc::downgrade(&snapshot));
+        result.snapshot = Some(snapshot);
+        Ok(result)
+    }
+
     /// The comparison of `base` and `target`, its files without line counts: those come with
     /// the pages of the diff and from [`Repo::tree_files_with`].
     pub fn compare(&self, base: &str, target: &str, mode: CompareMode) -> Result<Comparison> {
@@ -150,6 +256,7 @@ impl Repo {
             from,
             files,
             command,
+            snapshot: None,
         })
     }
 
@@ -174,15 +281,6 @@ impl Repo {
         })();
         let _ = std::fs::remove_file(&scratch);
         let now = now?;
-        let files = self
-            .tree_files_with(&commit_id, &now, None, &std::sync::atomic::AtomicBool::new(false))?
-            .into_iter()
-            .map(|file| CompareFile {
-                file,
-                last: None,
-                only_base: false,
-            })
-            .collect();
         let command = GitCommand::new([
             "diff".to_owned(),
             commit_id[..commit_id.len().min(7)].to_owned(),
@@ -190,6 +288,25 @@ impl Repo {
             path.to_owned(),
         ])
         .display();
+        self.working_copy_comparison(&self.local(), commit_id, now, command)
+    }
+
+    fn working_copy_comparison(
+        &self,
+        repo: &gix::Repository,
+        commit_id: String,
+        now: String,
+        command: String,
+    ) -> Result<Comparison> {
+        let files = self
+            .comparison_files(repo, &commit_id, &now)?
+            .into_iter()
+            .map(|file| CompareFile {
+                file,
+                last: None,
+                only_base: false,
+            })
+            .collect();
         Ok(Comparison {
             base_id: commit_id.clone(),
             target_id: now,
@@ -202,6 +319,7 @@ impl Repo {
             from: commit_id,
             files,
             command,
+            snapshot: None,
         })
     }
 
@@ -352,4 +470,51 @@ fn parse_commit(line: &str) -> Option<CompareCommit> {
         author_name: parts.next().unwrap_or_default().to_owned(),
         time: parts.next().and_then(|t| t.trim().parse().ok()).unwrap_or(0),
     })
+}
+
+#[test]
+fn scratch_objects_live_until_the_last_comparison_reader_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::cli::run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    let empty = repo.local().empty_tree().id.to_string();
+    let compare = |name| {
+        let objects = repo.scratch_objects().unwrap();
+        let path = objects.0.path().to_owned();
+        let blob = repo
+            .run_with_input(
+                &objects.command(GitCommand::new(["hash-object", "-w", "--stdin"])),
+                Some(format!("data {name}").as_bytes()),
+            )
+            .unwrap();
+        let blob = blob.stdout.trim();
+        let input = format!("100644 blob {blob}\t{name}\n");
+        let tree = repo
+            .run_with_input(&objects.command(GitCommand::new(["mktree"])), Some(input.as_bytes()))
+            .unwrap();
+        let pair = repo
+            .stash_comparison(empty.clone(), tree.stdout.trim().to_owned(), String::new(), objects)
+            .unwrap();
+        (path, pair, blob.parse().unwrap())
+    };
+    let (first, shown, blob) = compare(0);
+    let others: Vec<_> = (1..=4).map(compare).collect();
+    // The first page is requested only after four other comparisons have opened.
+    let fresh = repo.reopen().unwrap();
+    let (local, read) = fresh.comparison_repo(&empty, &shown.target_id);
+    assert!(
+        local
+            .find_tree(shown.target_id.parse::<gix::ObjectId>().unwrap())
+            .is_ok()
+    );
+    assert_eq!(
+        fresh.comparison_blob(blob).unwrap().0.find_blob(blob).unwrap().data,
+        b"data 0"
+    );
+    drop(shown);
+    assert!(first.is_dir());
+    drop((local, read));
+    assert!(!first.exists());
+    assert!(fresh.comparison_blob(blob).is_none());
+    assert!(others.iter().all(|(path, _, _)| path.is_dir()));
 }

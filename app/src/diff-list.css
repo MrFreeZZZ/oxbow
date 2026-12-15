@@ -44,7 +44,7 @@
 }
 
 .diff-list-row[aria-current="true"],
-.diff-list-row:has(> [aria-current="true"]) {
+.diff-list-row:is(.open, .on) {
   background: var(--selection-fill);
   box-shadow: inset 0 0 0 1px var(--selection-border);
 }
@@ -98,6 +98,38 @@
   color: var(--red);
 }
 
+/* Link an expanded card to its files in History and Stashes. */
+.history-file-guide {
+  --file-guide-inset: 5px;
+  --file-guide-shadow: light-dark(
+    color-mix(in srgb, var(--file-list-lane) 12%, transparent),
+    color-mix(in srgb, var(--file-list-lane) 28%, transparent)
+  );
+  padding-left: var(--file-list-inset);
+  padding-bottom: var(--file-list-gap);
+  font-weight: 400;
+}
+.history-file-guide::before,
+.history-file-guide::after {
+  content: "";
+  position: absolute;
+  inset-block: 0 var(--file-list-gap);
+  left: calc(var(--file-list-inset) + var(--file-guide-inset));
+  z-index: 1;
+  pointer-events: none;
+}
+.history-file-guide::before {
+  width: 24px;
+  border-bottom-left-radius: var(--radius-s);
+  background: linear-gradient(to right, var(--file-guide-shadow), transparent);
+}
+.history-file-guide::after {
+  width: 8px;
+  border: solid color-mix(in srgb, var(--file-list-lane) 46%, transparent);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: var(--radius-s);
+}
+
 /* History has one scroll container and uses compact rows. */
 .history-file-list {
   --search-height: var(--history-file-row-height);
@@ -119,13 +151,13 @@
 }
 
 .history-file-list .diff-list-row[aria-current="true"],
-.history-file-list .diff-list-row:has(> [aria-current="true"]) {
+.history-file-list .diff-list-row:is(.open, .on) {
   background: var(--sel-idle);
   box-shadow: none;
 }
 
-.inline-files .diff-list-file:is([aria-current="true"], button[data-file-focus]:is(:focus-visible, .key-focus)),
-.inline-files .diff-list-file:has(> :is([aria-current="true"], button[data-file-focus]:is(:focus-visible, .key-focus))) {
+.inline-files .diff-list-file:is([aria-current="true"], .open, button[data-file-focus]:is(:focus-visible, .key-focus)),
+.inline-files .diff-list-file:has(> button[data-file-focus]:is(:focus-visible, .key-focus)) {
   /* Match the branch label composited over the selected commit. */
   --file-label-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-label), transparent);
   --file-commit-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-head), transparent);

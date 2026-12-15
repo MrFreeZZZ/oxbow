@@ -8,7 +8,7 @@
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
   import CollapseFilesButton from "./lib/CollapseFilesButton.svelte";
-  import { shouldCloseHistoryFiles, type HistoryFilesViewport } from "./lib/historyFiles";
+  import type { HistoryFilesViewport } from "./lib/historyFiles";
   import GraphLegend from "./lib/GraphLegend.svelte";
   import { GRAPH_FIRST_LANE_X, focusedView } from "./lib/graph";
   import CommitPanel from "./lib/CommitPanel.svelte";
@@ -315,14 +315,23 @@
   let worktreeFiles = $state<Snippet<[HistoryFilesViewport]>>();
   let historyFile = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
   let historyRestore = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
+  let graphPick = $state.raw<{ commit: string; details: string } | null>(null);
+  const graphSelection = $derived(graphPick && graphPick.details === selected ? graphPick.commit : selected);
 
-  function toggleHistoryFiles(id: string) {
-    const file = historyFile?.id === id ? historyFile.selection : null;
-    const close = shouldCloseHistoryFiles(selected === id, openFiles.has(id), file);
+  function showHistoryChanges(id: string) {
+    showDetails();
     select(id);
     historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
-    if (close) openFiles.delete(id);
-    else openFiles.add(id);
+  }
+
+  function toggleHistoryFiles(id: string, activate: boolean) {
+    if (!openFiles.delete(id)) openFiles.add(id);
+    if (!activate) return;
+    if (selected && !detailsChrome.detailsHidden) {
+      graphPick = { commit: id, details: selected };
+    } else {
+      select(id);
+    }
   }
 
   function chainJump(id: string) {
@@ -331,6 +340,8 @@
   }
 
   function activateHistoryFile(id: string) {
+    graphPick = null;
+    showDetails();
     if (selected !== id || pair || pickedSubmodule || oplog.compare || oplog.lost) select(id, false);
   }
 
@@ -434,7 +445,6 @@
   }
   /** The diff uses the whole width when the graph is out. Both History views share that choice. */
   const expanded = $derived(!detailsChrome.detailsHidden && detailsChrome.changesExpanded);
-  const graphLabel = $derived(expanded ? "Show Graph" : "Hide Graph");
   const diffLabel = $derived(detailsChrome.detailsHidden ? "Show Diff" : "Hide Diff");
   function setChangesExpanded(on: boolean) {
     if (detailsChrome.changesExpanded === on) return;
@@ -455,8 +465,8 @@
     toggleDetails();
     if (focused) {
       await tick();
-      const pane = detailsChrome.detailsHidden ? ".history" : "aside.panel";
-      content?.querySelector<HTMLButtonElement>(`${pane} [data-history-diff-toggle]`)?.focus({ preventScroll: true });
+      const pane = view === "stashes" ? ".stashes-screen" : detailsChrome.detailsHidden ? ".history" : "aside.panel";
+      repoWindow?.querySelector<HTMLButtonElement>(`${pane} [data-history-diff-toggle]`)?.focus({ preventScroll: true });
     }
   }
   function showDetails() {
@@ -485,6 +495,7 @@
   );
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
+  const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
   const compactHistoryToolbar = $derived(narrow && !tabStrip && view === "history" && !showConflicts);
   const logToolbar = $derived(view === "oplog" && !showConflicts);
   const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
@@ -706,6 +717,7 @@
     switch (p.view) {
       case "history": {
         view = "history";
+        graphPick = null;
         commitOnClean = false;
         second = null;
         submoduleSel = null;
@@ -727,7 +739,7 @@
         nav.file = { path: p.path, base: p.base, commit: p.commit, at: p.at, line: p.line, seq: nav.nextFile() };
         break;
       case "stashes":
-        stashSel = p.stash;
+        goToStash(p.stash);
         view = "stashes";
         break;
       case "oplog":
@@ -780,6 +792,7 @@
   function forgetPlaces() {
     resetNavigationTrail(navigation);
     openFiles.clear();
+    graphPick = null;
     placesMenu = null;
     kept.clear();
   }
@@ -794,6 +807,12 @@
   }
   /** The stash picked on the Stashes screen. */
   let stashSel = $state<string | null>(null);
+  let stashJump = $state(0);
+  function goToStash(id: string | null) {
+    stashSel = id;
+    stashJump++;
+    showDetails();
+  }
   /** Fix a Mistake's list, open, with what it planned from. */
   let fixing = $state<FixContext | null>(null);
   /** Split Commit's sheet, open on a commit, with the file it was opened on picked. */
@@ -843,7 +862,7 @@
   /** The commits Current Branch Only shows; null while it is off. */
   const focusIds = $derived(focusOnly && history?.focus ? new Set(history.focus.rows.map((i) => history!.rows[i].id)) : null);
   const selectedRow = $derived(selected ? (rowsById.get(selected) ?? null) : null);
-  /** A second commit, ⌘-clicked, compared with the selected one in the details panel. */
+  /** A second commit compared with the selected one in the details panel. */
   let second = $state<string | null>(null);
   /** The path of the submodule picked in the sidebar, shown in place of the commit's details. */
   let submoduleSel = $state<string | null>(null);
@@ -871,12 +890,16 @@
               : "Details",
   );
 
-  /** ⌘-click: compare with the selected commit; on the selected one itself, or with nothing to compare against, just select. */
+  /** Compare with the selected commit in the details panel. */
   function pickSecond(id: string) {
     if (!selectedRow || selectedRow.worktree) return select(id);
+    graphPick = null;
     second = id === selected ? null : id;
-    // The comparison is only in the details panel.
-    if (second) showDetails();
+    if (!second) return;
+    submoduleSel = null;
+    oplog.compare = null;
+    oplog.lost = null;
+    showDetails();
   }
   const headRow = $derived(history?.head.commit ? (rowsById.get(history.head.commit) ?? null) : null);
   /** The commit picked last, which History in the sidebar goes back to from Changes. */
@@ -1167,6 +1190,7 @@
     const inline = selected !== null && openFiles.has(selected);
     const keys = prefs.get("oxbow.keyboard.shortcuts");
     // Reading the set's iterator tracks lists that mount after their asynchronous file load.
+    if (view === "stashes") stashesView?.navigationFiles();
     const hasFileSteppers = !scope.fileSteppers.values().next().done;
     void tick().then(() => {
       if (revision !== menuRevision || !scope.isActive() || !document.hasFocus()) return;
@@ -1238,7 +1262,7 @@
     const fail = (err: unknown) => confirm.fail(err);
     switch (action.id) {
       case "show":
-        if (item.kind === "stashes" && view === "stashes") stashSel = item.commit;
+        if (item.kind === "stashes" && view === "stashes") goToStash(item.commit);
         else if (item.commit) {
           pick(item.commit, notInHistory(item.commit, item.worktree));
         }
@@ -1246,7 +1270,7 @@
       case "stashes":
         view = "stashes";
         resolving = false;
-        stashSel = item.commit;
+        goToStash(item.commit);
         return;
       case "details":
         showSubmodule(item.submodule!.path);
@@ -1305,6 +1329,9 @@
     if (selected === WORKTREE_ID && !commitOnClean) {
       showDetails();
       select(WORKTREE_ID);
+    } else if (graphSelection === WORKTREE_ID && !commitOnClean) {
+      showDetails();
+      pick(WORKTREE_ID, undefined, false);
     } else {
       showChanges();
     }
@@ -1314,9 +1341,10 @@
 
   function navigationFiles(inline = selected !== null && openFiles.has(selected)) {
     if (showConflicts) return null;
-    return view === "compare" || view === "stashes" || view === "series"
+    if (view === "stashes") return stashesView?.navigationFiles() ?? null;
+    return view === "compare" || view === "series"
       ? repoWindow?.querySelector("[data-comparison-files]:not([inert] *)")
-      : content?.querySelector("aside.panel [data-comparison-files]") ?? (inline ? content?.querySelector(".history .inline-files.active [data-steps]") : null)
+      : content?.querySelector("aside.panel [data-comparison-files]") ?? (inline ? content?.querySelector(".history .inline-files[data-displayed] [data-steps]") : null)
         ?? content?.querySelector("aside.panel [data-steps]");
   }
 
@@ -1460,6 +1488,11 @@
       add("previousRepoTab", () => void stepRepoTab?.(-1));
     }
     if (overviewShown || !repo || !history || !branchCtx) return out;
+    const stashFiles = view === "stashes" && stashesView?.navigationFiles();
+    if (stashFiles && scope.fileSteppers.has(stashFiles)) {
+      add("nextTab", () => stepTab(1), "Next File");
+      add("previousTab", () => stepTab(-1), "Previous File");
+    }
     if (!commandRunning) for (const command of commandsFor(prefs.get("oxbow.commands"), repo.path)) {
       add(commandId(command.id), () => void runCustom(command));
     }
@@ -1496,10 +1529,10 @@
     add("stashes", () => ((view = "stashes"), (resolving = false)));
     add("oplog", () => ((view = "oplog"), (resolving = false)));
     add("localHistory", () => ((view = "local"), (resolving = false)));
-    if (view === "history" && !showConflicts) {
+    if ((view === "history" || (view === "stashes" && stashesView?.hasTarget())) && !showConflicts) {
       add("details", toggleDetails, diffLabel);
       add("expand", toggleExpanded, graphLabel);
-      add("focusOnly", () => void setFocusOnly(!focusOnly), focusOnly ? "Show All Branches" : "Show Current Branch Only");
+      if (view === "history") add("focusOnly", () => void setFocusOnly(!focusOnly), focusOnly ? "Show All Branches" : "Show Current Branch Only");
     }
     add("commit", () => void commitChanges());
     if (h.rows[0]?.worktree) {
@@ -1694,7 +1727,7 @@
         return true;
       case "details":
       case "expand":
-        if (view !== "history" || showConflicts) return false;
+        if ((view !== "history" && !(view === "stashes" && stashesView?.hasTarget())) || showConflicts) return false;
         if (id === "details") toggleDetails();
         else toggleExpanded();
         return true;
@@ -1865,7 +1898,15 @@
 
   /** The right-click menu of a commit in the graph (commitMenu.ts). */
   function commitMenu(row: HistoryRow): MenuEntry[] {
-    return commitMenuOf(row, { history, ctx: branchCtx, selectedRow, headStack, run, copyText, copyMessage, openStack, openSplit, openFixes, openCompare, openBrowse: (rev, label) => nav.openBrowse(rev, label), patchTarget, applyPatches, openPull });
+    const pickedRow = graphSelection ? rowsById.get(graphSelection) ?? selectedRow : selectedRow;
+    const entries = commitMenuOf(row, { history, ctx: branchCtx, selectedRow: pickedRow, headStack, run, copyText, copyMessage, openStack, openSplit, openFixes, openCompare, openBrowse: (rev, label) => nav.openBrowse(rev, label), patchTarget, applyPatches, openPull });
+    const viewing: MenuEntry[] = [{ kind: "item", label: "Open Changes", icon: "file-diff", run: () => showHistoryChanges(row.id) }];
+    if (!row.worktree && selectedRow && !selectedRow.worktree && row.id !== selected) {
+      viewing.push({ kind: "item", label: "Compare with Open Commit", icon: menuIcons.compare, run: () => pickSecond(row.id) });
+    }
+    if (entries.length) entries.splice(entries[0].kind === "header" ? 1 : 0, 0, ...viewing, { kind: "sep" });
+    else entries.push(...viewing);
+    return entries;
   }
 
   /** G, B or S while bisecting: the answer for the commit under test. */
@@ -2138,6 +2179,7 @@
   function select(id: string, reveal = true) {
     moveRequest++;
     commitOnClean = false;
+    graphPick = null;
     unhide(id);
     if (id !== selected) {
       historyFile = null;
@@ -2215,7 +2257,7 @@
     // Leaving Deep Recovery would also stop a newer scan started during the refresh.
     if (await run(request) && current === repo && scan && scan === oplog.recovery) {
       oplog.recovery = { ...scan, stashes: scan.stashes.filter((s) => s.id !== entry.id) };
-      stashSel = entry.id;
+      goToStash(entry.id);
       oplog.lost = null;
       view = "stashes";
       resolving = false;
@@ -2249,6 +2291,7 @@
    *  `missing` says why History can't show it, when no branch or tag reaches it. */
   function pick(id: string, missing?: string, openFileList = true) {
     moveRequest++;
+    graphPick = null;
     const before = selected;
     if (id !== WORKTREE_ID) commitOnClean = false;
     const clean = id === WORKTREE_ID && commitOnClean;
@@ -2321,10 +2364,12 @@
     // Shift+Tab comes as ISO_Left_Tab on Linux, which names no key; its code is still Tab.
     const isTab = event.key === "Tab" || event.code === "Tab";
     if (isTab) {
+      if (event.defaultPrevented) return;
       const inline = content?.querySelector(".inline-files.active");
       const inlineEntry = inline?.querySelector<HTMLElement>('input[aria-label="Filter files"]') ??
         inline?.querySelector<HTMLElement>("button.folder-name, button.diff-list-file");
-      if (!event.shiftKey && target.matches('[role="tree"][aria-label="Commits"]') && inlineEntry) {
+      const fromGraph = target.matches('.history [role="tree"][aria-label="Commits"], .history .open-changes');
+      if (!event.shiftKey && fromGraph && inlineEntry) {
         event.preventDefault();
         keyFocus(inlineEntry);
         return;
@@ -2471,7 +2516,7 @@
 {/snippet}
 
 {#snippet panelActions()}
-  <div class="history-view-actions" role="group" aria-label="History view">
+  <div class="history-view-actions" role="group" aria-label={view === "stashes" ? "Stashes view" : "History view"}>
     <button class="bar-button" aria-label={graphLabel} aria-expanded={!expanded} disabled={detailsChrome.detailsHidden}
       title={withKeys(graphLabel, combo("expand"))} onclick={toggleExpanded}>
       <LucideIcon name="panel-left" size={15} paneFilled={!expanded} />
@@ -2568,7 +2613,7 @@
         if (v === "history" && selected) requestAnimationFrame(() => list?.reveal(selected!));
       }}
       onChanges={aside(showChanges)}
-      onPickStash={aside((id: string) => (stashSel = id))}
+      onPickStash={aside(goToStash)}
       onCompare={aside(openCompare)}
       onEditStack={aside(openStack)}
       onPullRequest={aside(openPull)}
@@ -2952,7 +2997,9 @@
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}
-          <StashesView onRecover={recoverDeletedStash} bind:this={stashesView} {history} ctx={branchCtx} {colorOf} bind:selected={stashSel} {version} {run} copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)} panelWidth={shownPanelWidth} onGrip={startResize} />
+          <StashesView jump={stashJump} {panelActions} {expanded} hidden={detailsChrome.detailsHidden} {showDetails}
+            showList={() => setChangesExpanded(false)} onHistory={(id) => { setChangesExpanded(false); pick(id, notInHistory(id)); }}
+            onRecover={recoverDeletedStash} bind:this={stashesView} {history} ctx={branchCtx} {colorOf} bind:selected={stashSel} {version} {run} copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)} panelWidth={shownPanelWidth} onGrip={startResize} />
         {/key}
       {:else}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -3015,8 +3062,11 @@
               bind:this={list}
               history={graphHistory!}
               {selected}
+              {graphSelection}
               onSelect={select}
               onToggle={toggleHistoryFiles}
+              onOpenChanges={showHistoryChanges}
+              onSecond={pickSecond}
               expandedIds={openFiles}
               files={showInlineFiles ? inlineFiles : undefined}
               onScroll={(position) => { if (scope.isActive()) navigation.scroll = position; }}
@@ -3026,7 +3076,6 @@
               {found}
               {outsideMatch}
               second={pair ? second : null}
-              onSecond={pickSecond}
               {paging}
               onMore={() => loadOlder()}
               onUnshallow={history.defaultRemote ? () => run(unshallowRequest(history!.defaultRemote!)) : null}
@@ -3137,7 +3186,7 @@
               />
             {/if}
             {#each commitPanels as row (row.id)}
-              <CommitPanel alignReplacements {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} localTags={history.localTags} {version}
+              <CommitPanel alignReplacements fullWidthOneSided {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} localTags={history.localTags} {version}
                 panelActions={panelLabel ? undefined : panelActions}
                 searchNote={panelLabel ? undefined : searchNote}
                 inHistory={showInlineFiles && (!focusIds || focusIds.has(row.id) || outsideMatchId === row.id)}

@@ -27,6 +27,7 @@
 
   let {
     color,
+    fullWidthOneSided = false,
     shown,
     diffs,
     diffsOf,
@@ -64,6 +65,7 @@
     onHunkChip,
     listTitle = null,
     embedded = false,
+    lineBudget,
     onStageMenu,
     onFileMenu,
     menuPath = null,
@@ -71,6 +73,7 @@
     fileFolds,
   }: {
     color: number;
+    fullWidthOneSided?: boolean;
     /** What the column shows: a file on one side, or every file of a side. */
     shown: Shown | null;
     /** The diffs shown, and what they were read for. */
@@ -123,6 +126,7 @@
     listTitle?: string | null;
     /** With the list hidden, this section shares the outer diff scroller and toolbar. */
     embedded?: boolean;
+    lineBudget?: number;
     /** Opens the Stage menu outside the paint-contained diff scroller. */
     onStageMenu: (x: number, y: number, entries: MenuEntry[]) => void;
     /** Opens a file's context menu from its diff header bar. */
@@ -148,6 +152,10 @@
 
   export function hasExpanded(): boolean {
     return diffView?.hasExpanded() ?? false;
+  }
+
+  export function renderDemand(): number | undefined {
+    return diffView?.renderDemand();
   }
 
   function scopedDiff(diff: FileDiff) {
@@ -212,12 +220,18 @@
   }
 </script>
 
-{#snippet hunkBar(d: FileDiff, hunk: Hunk, side: Side)}
+{#snippet hunkBar(d: FileDiff, hunk: Hunk, side: Side, ready: boolean)}
   {#if !whole && d.file.status !== "untracked" && d.file.status !== "conflicted"}
+    {@const progress = ready ? hunkFeedback(d.file.path, hunk, side) : null}
+    <div class="hunk" class:hunk-pending={!!progress}>
+      {#if ready}{@render hunkActions(d, hunk, side, progress)}{/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet hunkActions(d: FileDiff, hunk: Hunk, side: Side, progress: string | null)}
     {@const n = sel?.hunk === hunk ? sel.lines.length : 0}
     {@const lineWord = n === 1 ? "Line" : "Lines"}
-    {@const progress = hunkFeedback(d.file.path, hunk, side)}
-    <div class="hunk" class:hunk-pending={!!progress}>
       <span class="header">{hunk.header}</span>
       <span class="announcement" role="status">{progress ?? ""}</span>
       {#if n}
@@ -251,11 +265,9 @@
           <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("unstageHunk", d.file.path, hunk)}>{progress ?? "Unstage Hunk"}</button>
         {/if}
       {/if}
-    </div>
-  {/if}
 {/snippet}
-{#snippet unstagedHunk(d: FileDiff, hunk: Hunk)}{@render hunkBar(d, hunk, "unstaged")}{/snippet}
-{#snippet stagedHunk(d: FileDiff, hunk: Hunk)}{@render hunkBar(d, hunk, "staged")}{/snippet}
+{#snippet unstagedHunk(d: FileDiff, hunk: Hunk, ready: boolean)}{@render hunkBar(d, hunk, "unstaged", ready)}{/snippet}
+{#snippet stagedHunk(d: FileDiff, hunk: Hunk, ready: boolean)}{@render hunkBar(d, hunk, "staged", ready)}{/snippet}
 
 <!-- The whole file's actions on its header bar. -->
 {#snippet unstagedFile(d: FileDiff)}
@@ -340,7 +352,7 @@
   {/if}
   {#if openFile && openUnstaged && openStaged && !lastOpen}<div class="tip"><TipCard id="partlyStaged" /></div>{/if}
   {#if lastOpen}
-    <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
+    <DiffView {fullWidthOneSided} diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
   {:else if !shown}
     {#if !embedded}<p class="nothing">No uncommitted changes.</p>{/if}
   {:else if shown.kind === "all" && !sideFiles.length && !needle}
@@ -366,10 +378,12 @@
   {:else if diffsOf}
     {@const side = diffsOf.side}
     <DiffView
+      {fullWidthOneSided}
       bind:this={diffView}
       foldable={diffsOf.kind !== "file"}
       {fileFolds}
       {foldPaths}
+      {lineBudget}
       compactFileHeaders
       diffs={scopedDiffs}
       editorLine={listParts?.size ? lineInWorktree : undefined}
@@ -395,7 +409,7 @@
 {#if embedded}
   {@render contents()}
 {:else}
-  <div class="scroll diff-paint-contained" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
+  <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>{@render contents()}</div>
 {/if}
 
 <style>

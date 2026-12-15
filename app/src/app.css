@@ -1118,3 +1118,19 @@ button.top.key-focus {
   background: var(--panel);
   border: 0.5px solid var(--panel-border);
 }
+
+.action-tooltip {
+  position: fixed;
+  z-index: 10000;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 6px 9px;
+  pointer-events: none;
+  color: var(--text);
+  background: var(--menu-bg);
+  backdrop-filter: var(--menu-backdrop);
+  border: 0.5px solid var(--menu-border);
+  border-radius: var(--radius-s);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+}

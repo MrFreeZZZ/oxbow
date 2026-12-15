@@ -260,6 +260,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   compare: (base: string, target: string, mode: CompareMode) => invoke<Comparison>("compare", { base, target, mode }),
   /** A file of `commit` beside the file on disk. */
   compareWithWorkingCopy: (commit: string, path: string) => invoke<Comparison>("compare_with_working_copy", { commit, path }),
+  compareStashWithWorkingCopy: (index: number, id: string, path: string | null, lane: string | null = null) =>
+    invoke<Comparison>("compare_stash_with_working_copy", { index, id, path, lane }),
   compareDiff: (from: string, to: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null) =>
     invoke<FileDiff[]>("compare_diff", { from, to, path, wholeFile, full, lane }),
   /** A page of a comparison's diffs, from the `start`th file until about `budget` lines. */
@@ -285,6 +287,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   saveFileAt: (rev: string, path: string, to: string) => invoke<void>("save_file_at", { rev, path, to }),
   saveFilePatch: (repository: string, commit: string, path: string, oldPath: string | null, to: string) =>
     invoke<void>("save_file_patch", { repository, commit, path, oldPath, to }),
+  saveStashPatch: (repository: string, index: number, id: string, paths: string[] | null, to: string) =>
+    invoke<void>("save_stash_patch", { repository, index, id, paths, to }),
   /** Local History of one file, newest first. */
   localHistory: (path: string) => invoke<LocalVersion[]>("local_history", { path }),
   /** Local History of every file, newest first. */
@@ -350,7 +354,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   dropConflictDraft: (workdir: string) => invoke<void>("drop_conflict_draft", { workdir }),
   /** A window stayed open when Quit closed it: Oxbow doesn't quit after all. */
   cancelQuit: () => invoke<void>("cancel_quit"),
-  stashCheck: (index: number, id: string) => invoke<StashCheck>("stash_check", { index, id }),
+  stashCheck: (index: number, id: string, lane: string | null = null) => invoke<StashCheck>("stash_check", { index, id, lane }),
   stack: (branch: string | null) => invoke<Stack>("stack", { branch }),
   landedOn: (merged: string, candidates: string[]) => invoke<Landing | null>("landed_on", { merged, candidates }),
   restack: () => invoke<RestackState | null>("restack"),

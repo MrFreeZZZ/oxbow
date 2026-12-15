@@ -29,6 +29,32 @@ export function stdinPaths(command: GitCommand): string[] | null {
   return command.input.split("\0").slice(0, -1);
 }
 
+/** Git sends a bounded patch preview with a line count. For raw patches,
+ * count remaining newlines without allocating strings for the hidden lines. */
+export function patchLines(input: string, total?: number): { kind: string; text: string }[] {
+  const max = 16;
+  const lines = [];
+  let start = input.startsWith("@@") ? 0 : input.indexOf("\n@@") + 1;
+  while (start < input.length && lines.length < max) {
+    const end = input.indexOf("\n", start);
+    const text = input.slice(start, end < 0 ? input.length : end);
+    const kind = text.startsWith("@@") ? "at" : text.startsWith("+") ? "add" : text.startsWith("-") ? "del" : "ctx";
+    lines.push({ kind, text });
+    start = end < 0 ? input.length : end + 1;
+  }
+  if (total === undefined) {
+    total = lines.length;
+    while (start < input.length) {
+      total++;
+      const end = input.indexOf("\n", start);
+      if (end < 0) break;
+      start = end + 1;
+    }
+  }
+  if (total > max) lines[max - 1] = { kind: "ctx", text: `… ${total - max + 1} more lines` };
+  return lines;
+}
+
 const controls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 export function visiblePath(pathspec: string): string {
@@ -37,7 +63,15 @@ export function visiblePath(pathspec: string): string {
   );
 }
 
+/** These previews rely on Oxbow checking the stash list or supplying a patch. */
+export function needsStashContext(commands: readonly GitCommand[]): boolean {
+  return commands.some(({ args, input }) =>
+    (args[0] === "reflog" && args[1] === "delete" && args.some((a) => a.startsWith("refs/stash@{"))) ||
+    (args[0] === "apply" && args[1] === "--whitespace=nowarn" && args[2] === "-" && !!input));
+}
+
 export function commandsForCopy(commands: readonly GitCommand[]): string {
+  if (needsStashContext(commands)) return "";
   const steps = commands.map(commandForCopy);
   const at = commands.findIndex((command) => command.pullTracking !== undefined);
   if (at < 0) return steps.join("\n");

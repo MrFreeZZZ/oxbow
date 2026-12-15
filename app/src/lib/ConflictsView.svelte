@@ -1565,6 +1565,7 @@
   .code {
     flex-grow: 1;
     overflow: auto;
+    overflow-anchor: none;
     padding: 6px 8px 10px;
     font-family: var(--code-font);
     font-size: var(--code-size);

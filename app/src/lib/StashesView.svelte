@@ -1,790 +1,393 @@
 <script lang="ts">
-  import LucideIcon from "./LucideIcon.svelte";
-  // The Stashes screen: every stash on the left, the picked one on the right with whether it
-  // applies to the checked-out branch, its actions, its files and their diffs.
-  import { useRepoScope } from "./repoScope";
+  import { tick, untrack, type Snippet } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import { stopped } from "./api";
-  import { diffSettings, wholeByDefault } from "./prefs.svelte";
-  import { untrack } from "svelte";
-  import type { CommitDetail, DiffPage, FileChange, FileDiff, History, StashCheck, StashInfo } from "./types";
+  import type { FileChange, History, StashCheck, StashInfo } from "./types";
   import type { Request } from "./confirm.svelte";
   import { changesUnknown, type BranchContext } from "./branches";
-  import { applyRequest as applyRequestInRepo, dropRequest, stashBranchRequest, stashMenu as stashMenuInRepo, stashName, stashRequest } from "./stash";
-  import { filesBrief, filterWords, stashMatches } from "./stashFilter";
-  import { plate, relativeTime, shortId, tint } from "./format";
-  import DiffView from "./DiffView.svelte";
-  import ComparisonDiffPane from "./ComparisonDiffPane.svelte";
+  import { useRepoScope } from "./repoScope";
+  import { stashName, stashRequest } from "./stash";
+  import { filterWords, stashMatches } from "./stashFilter";
+  import { fileMenuAnchor } from "./changesMenu";
+  import { detailQueue, initialStash, matchesFile, openStashTarget, reconcileStashes, stashKeys, togglePaths, toggleStash,
+    type StashFilesData, type StashRow, type StashTarget } from "./stashView";
+  import { stashActions, stashFileActions } from "./stashActions";
+  import LucideIcon from "./LucideIcon.svelte";
+  import StashDetails from "./StashDetails.svelte";
+  import StashList from "./StashList.svelte";
+  import FileListMode from "./FileListMode.svelte";
+  import CollapseFilesButton from "./CollapseFilesButton.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
+  import { tooltip } from "./tooltip";
 
   const scope = useRepoScope();
   const { api } = scope;
-  const applyRequest = applyRequestInRepo.bind(null, scope);
-  const stashMenu = stashMenuInRepo.bind(null, scope);
-
   let {
-    history,
-    ctx,
-    colorOf,
-    selected = $bindable(),
-    version,
-    run,
-    copy,
-    panelWidth,
-    onGrip,
-    onRecover,
+    history, ctx, colorOf, selected = $bindable(), jump, version, run, copy, panelWidth, onGrip,
+    onRecover, onHistory, panelActions, expanded, hidden, showDetails, showList,
   }: {
     history: History;
     ctx: BranchContext;
     colorOf: (name: string) => number;
-    /** The id of the picked stash. */
     selected: string | null;
-    /** Goes up on every reload, so the check and the files load again. */
+    jump: number;
     version: number;
     run: (request: Request | Promise<Request>) => void;
     copy: (text: string) => void;
-    /** The details panel's width, the same as beside History, so the list keeps the graph's width. */
     panelWidth: number;
     onGrip: (event: PointerEvent) => void;
     onRecover: () => void;
+    onHistory: (id: string) => void;
+    panelActions: Snippet;
+    expanded: boolean;
+    hidden: boolean;
+    showDetails: () => void;
+    showList: () => void;
   } = $props();
 
-  let diffView = $state<DiffView>();
-
-  /** Grey, the color of stashes in the graph; also for a branch that is gone. */
-  const STASH_COLOR = 10;
-  /** Lane of the diff read: a newer read, for another file or setting, stops the older one. */
-  const DIFF = "stash-diff";
-  const FULL = "stash-full";
-  const PAGE_LINES = 4000;
-
-  /** A stash's files: the tracked ones against the commit it was made on, then the untracked ones. */
-  interface Files {
-    tracked: FileChange[];
-    untracked: FileChange[];
-  }
-
-  let files = $state<Record<string, Files>>({});
-  let check = $state<StashCheck | null>(null);
-  let checking = $state(false);
-  let keepIndex = $state(false);
-  let path = $state<string | null>(null);
-  let whole = $state(wholeByDefault());
-  // Diff & Text's default view applies again when it changes.
-  $effect(() => {
-    whole = wholeByDefault();
-  });
-  let diffs = $state.raw<FileDiff[]>([]);
-  let shownPath = $state<string | null>(null);
-  let summary = $state.raw<DiffPage | null>(null);
-  let summaryKey = "";
-  let loadingMore = $state(false);
-  let request = 0;
-  let error = $state<string | null>(null);
-  let menu = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
-
+  let list = $state<StashList>();
+  let details = $state<StashDetails>();
   let filter = $state("");
   let filterInput = $state<HTMLInputElement>();
   const words = $derived(filterWords(filter));
-
+  const here = $derived(history.head.branch ?? "HEAD");
   const stashes = $derived(history.stashes);
-  const pathsOf = (s: StashInfo) => {
-    const f = files[s.id];
-    return f ? [...f.tracked, ...f.untracked].map((x) => x.path) : null;
-  };
-  /** The cards the filter leaves. */
-  const shown = $derived(
-    words.length ? stashes.filter((s) => stashMatches({ name: stashName(s), title: s.title, branch: s.branch, base: s.base, paths: pathsOf(s) }, words)) : stashes,
-  );
-  const stash = $derived(stashes.find((s) => s.id === selected) ?? stashes[0] ?? null);
+  const keys = $derived(stashKeys(stashes.map((s) => s.id)));
+  const locals = $derived(new Set(history.refs.filter((r) => r.kind === "local").map((r) => r.name)));
+  let selection = $state.raw(initialStash(null));
+  let comparing = $state(false);
+  class CardState {
+    query = $state("");
+    checked = $state.raw<ReadonlySet<string>>(new Set());
+  }
+  const cards = new Map<string, CardState>();
+  const metadata = new SvelteMap<string, StashFilesData>();
+  const searchPaths = new SvelteMap<string, string[]>();
+  const predictions = new SvelteMap<string, StashCheck>();
+  const failures = new SvelteMap<string, string>();
+  const noConflicts: string[] = [];
+  const filesOf = (files: StashFilesData) => [...files.tracked, ...files.untracked];
+  const byId = $derived(new Map(stashes.map((stash) => [stash.id, stash])));
+  // Keep mutable dependencies in the row that reads them. Checking a file or typing
+  // in its filter must not replace the list, invalidate layout or recount neighbours.
+  const rows = $derived(stashes.map((stash, i): StashRow => {
+    const key = keys[i];
+    const local = stash.branch && locals.has(stash.branch);
+    const card = cards.get(key) ?? new CardState();
+    cards.set(key, card);
+    return {
+      key, stash, color: local ? colorOf(stash.branch!) : 10, gone: !!stash.branch && !local,
+      get files() { return metadata.get(stash.id) ?? null; },
+      get error() { return failures.get(stash.id) ?? null; },
+      get query() { return card.query; },
+      get checked() { return card.checked; },
+      get conflicts() { return predictions.get(key)?.conflicts ?? noConflicts; },
+    };
+  }));
+  const shown = $derived(words.length ? rows.filter(({ stash }) => stashMatches({
+    name: stashName(stash), title: stash.message + "\n" + stash.title, branch: stash.branch, base: stash.base,
+    pathsLowercase: true,
+    get paths() { return searchPaths.get(stash.id) ?? null; },
+  }, words)) : rows);
+  const current = $derived(rows.find((r) => r.key === selection.target?.id));
+  const active = $derived(current?.stash);
+  const pending = $derived(rows.some((r) => !searchPaths.has(r.stash.id) && !r.error));
+  const failed = $derived(rows.filter((r) => r.error));
+  const base = $derived(active && history.rows.find((r) => r.id === active?.base)?.summary);
+  const changeLabel = $derived(ctx.uncommitted ? `Stash ${ctx.uncommitted} Change${ctx.uncommitted === 1 ? "" : "s"}` : "Stash Changes");
+  const disabled = $derived(history.operation ? "Finish or abort the operation in progress first."
+    : changesUnknown(ctx) ? "Oxbow couldn’t read the uncommitted changes: git status failed."
+    : !ctx.uncommitted ? "No uncommitted changes to stash." : null);
 
-  /** ⌘F on this screen. */
-  export function focusFilter() {
+  export function hasTarget() {
+    return !!current && shown.includes(current);
+  }
+  $effect(() => {
+    if (expanded && !hasTarget() && words.length) showList();
+  });
+
+  export function navigationFiles() {
+    return expanded || !current || !shown.includes(current) || !selection.expanded.has(current.key) ? null : list?.navigationFiles() ?? null;
+  }
+
+  export async function focusFilter() {
+    if (expanded) showList();
+    await tick();
     filterInput?.focus();
     filterInput?.select();
   }
-  const locals = $derived(new Set(history.refs.filter((r) => r.kind === "local").map((r) => r.name)));
-  const here = $derived(history.head.branch ?? "HEAD");
-  const busy = $derived(!!history.operation);
-  const baseRow = $derived(stash ? history.rows.find((r) => r.id === stash.base) : undefined);
 
-  /** The branch a stash was made on, colored like in the graph, or grey once it is deleted. */
-  const branchColor = (s: StashInfo) => (s.branch && locals.has(s.branch) ? colorOf(s.branch) : STASH_COLOR);
-  const gone = (s: StashInfo) => !!s.branch && !locals.has(s.branch);
-
-  const totals = (f: Files | undefined) => {
-    if (!f) return null;
-    const all = [...f.tracked, ...f.untracked];
-    return { count: all.length, add: all.reduce((n, x) => n + x.additions, 0), del: all.reduce((n, x) => n + x.deletions, 0) };
-  };
-
-  // Keep the picked stash when the list reloads; pick the newest when it is gone, or the first
-  // card the filter leaves when it hides the picked one.
+  // The externally visible SHA follows the displayed diff. A jump to the same SHA is explicit too.
+  // Removing files or undoing that edit replaces a stash in place. Follow
+  // its new SHA without carrying checks or a removed file into the new row.
+  let previousRows: { key: string; stash: StashInfo }[] = [];
+  let lastJump = -1;
+  let lastSelection: string | null = null;
   $effect(() => {
-    if (!stashes.some((s) => s.id === selected)) selected = stashes[0]?.id ?? null;
-    else if (shown.length && !shown.some((s) => s.id === selected)) selected = shown[0].id;
+    const request = selected;
+    const sequence = jump;
+    const ids = keys;
+    const entries = stashes;
+    untrack(() => {
+      const explicit = lastJump !== sequence || request !== lastSelection;
+      let at = explicit ? entries.findIndex((s) => s.id === request) : -1;
+      if (!explicit && previousRows.length === entries.length && selection.target && !ids.includes(selection.target.id)) {
+        const old = previousRows.find((r) => r.key === selection.target?.id)?.stash;
+        const next = old && entries[old.index];
+        if (old && next && old.message === next.message && old.base === next.base && old.time === next.time) {
+          at = old.index;
+        }
+      }
+      previousRows = entries.map((stash, i) => ({ key: ids[i], stash }));
+      if (explicit) filter = "";
+      lastJump = sequence;
+      const previous = selection.target?.id;
+      selection = reconcileStashes(selection, ids, ids[at] ?? null);
+      if (explicit || selection.target?.id !== previous) comparing = false;
+      const live = new Set(ids);
+      for (const key of cards.keys()) if (!live.has(key)) cards.delete(key);
+      const shas = new Set(entries.map((s) => s.id));
+      for (const map of [metadata, searchPaths, failures]) for (const id of map.keys()) if (!shas.has(id)) map.delete(id);
+      lastSelection = selected = entries[ids.indexOf(selection.target?.id ?? "")]?.id ?? null;
+      if (explicit && at >= 0) void tick().then(() => list?.focusCard(ids[at]));
+    });
+  });
+  $effect(() => {
+    if (!words.length || !shown.length || shown.some((r) => r.key === selection.target?.id)) return;
+    const first = shown[0];
+    untrack(() => open({ id: first.key, path: null }, false, false));
   });
 
-  // Files of every stash, for the counts on the cards. A stash's commits never change, so each
-  // is loaded once.
-  $effect(() => {
-    for (const s of stashes) {
-      if (files[s.id]) continue;
-      const tracked = api.commitDetail(s.id);
-      const untracked: Promise<CommitDetail | null> = s.untracked ? api.commitDetail(s.untracked) : Promise.resolve(null);
-      Promise.all([tracked, untracked]).then(
-        // The stash's own detail lists its untracked files too; here they are shown apart.
-        ([t, u]) => {
-          const untrackedFiles = u?.files ?? [];
-          const apart = new Set(untrackedFiles.map((f) => f.path));
-          files[s.id] = { tracked: t.files.filter((f) => !apart.has(f.path)), untracked: untrackedFiles };
-        },
-        (err) => (error = String(err)),
-      );
+  // Immutable commit details are shared by duplicate stash entries.
+  const instance = $props.id();
+  const lane = (slot: number) => `stash-meta-${instance}-${slot}`;
+  const checkLane = `stash-check-${instance}`;
+  let nearby = $state.raw<string[]>([]);
+  const reading = new Set<number>();
+  const pool = detailQueue(async (request, slot, signal) => {
+    const quick = request.startsWith("?");
+    const id = quick ? request.slice(1) : request;
+    reading.add(slot);
+    try {
+      const detail = await api.commitDetail(id, quick, lane(slot));
+      if (signal.aborted || !byId.has(id)) return;
+      if (!searchPaths.has(id)) {
+        const paths: string[] = [];
+        for (const f of detail.files) {
+          paths.push(f.path.toLowerCase());
+          if (f.oldPath) paths.push(f.oldPath.toLowerCase());
+        }
+        searchPaths.set(id, paths);
+      }
+      if (!quick) {
+        const boundary = detail.files.length - (detail.untrackedCount ?? 0);
+        metadata.set(id, { tracked: detail.files.slice(0, boundary), untracked: detail.files.slice(boundary) });
+      }
+    } catch (error) {
+      if (!signal.aborted && !stopped(error) && byId.has(id)) failures.set(id, String(error));
+    } finally {
+      reading.delete(slot);
     }
+  }, 3, slot => {
+    if (reading.has(slot)) void api.stopReads([lane(slot)]).catch(() => {});
   });
+  $effect(() => {
+    const wanted = new Set<string>();
+    if (scope.isActive()) {
+      if (active) wanted.add(active.id);
+      if (!expanded) for (const id of nearby) if (byId.has(id)) wanted.add(id);
+    }
+    const missing = [...wanted].filter(id => !metadata.has(id) && !failures.has(id));
+    if (words.length && scope.isActive()) {
+      for (const id of byId.keys()) {
+        if (!wanted.has(id) && !searchPaths.has(id) && !failures.has(id)) missing.push("?" + id);
+      }
+    }
+    untrack(() => pool.update(missing));
+  });
+  $effect(() => () => pool.update([]));
 
-  // Whether the picked stash applies to HEAD: again after every reload, since HEAD and the
-  // working copy may have changed.
+  let checkError = $state<string | null>(null);
+  let retryCheck = $state(0);
   $effect(() => {
     version;
-    const current = stash;
-    check = null;
-    if (!current) return;
-    checking = true;
-    api.stashCheck(current.index, current.id).then(
-      (c) => {
-        if (stash?.id === current.id) check = c;
-      },
-      () => {},
-    ).finally(() => {
-      if (stash?.id === current.id) checking = false;
-    });
+    history.head.commit;
+    stashes;
+    retryCheck;
+    predictions.clear();
   });
-
-  // A different stash starts on All Changes.
+  const activeKey = $derived(selection.target?.id);
   $effect(() => {
-    stash?.id;
-    path = null;
-    shownPath = null;
-    diffs = [];
-    api.stopReads([FULL]).catch(() => {});
+    version;
+    history.head.commit;
+    stashes;
+    retryCheck;
+    const key = activeKey;
+    const stash = active;
+    checkError = null;
+    if (!stash || !key || !scope.isActive()) return;
+    let valid = true;
+    api.stashCheck(stash.index, stash.id, checkLane).then(
+      (result) => { if (valid) predictions.set(key, result); },
+      (error) => { if (valid && !stopped(error)) checkError = String(error); },
+    );
+    return () => { valid = false; void api.stopReads([checkLane]).catch(() => {}); };
   });
 
-  $effect(() => {
-    const current = stash;
-    const id = current?.id;
-    const f = id ? files[id] : undefined;
-    const file = path;
-    const wholeFile = whole;
-    const settings = diffSettings();
-    if (!id || !f) return;
-    untrack(() => {
-      const turn = ++request;
-      const key = JSON.stringify([id, wholeFile, settings]);
-      if (summaryKey !== key) {
-        summary = null;
-        summaryKey = key;
-      }
-      loadingMore = false;
-      error = null;
-      const still = () => request === turn && stash?.id === id && path === file && whole === wholeFile && diffSettings() === settings;
-      const show = (loaded: FileDiff[]) => {
-        shownPath = file;
-        diffs = loaded;
-      };
-      const failed = (err: unknown) => {
-        if (still() && !stopped(err)) error = String(err);
-      };
-      if (file === null) {
-        if (summary) {
-          show(summary.diffs);
-          return;
-        }
-        api.commitDiffPage(id, 0, PAGE_LINES, wholeFile, DIFF).then((page) => {
-          if (!still()) return;
-          summary = page;
-          show(summary.diffs);
-        }, failed);
-      } else {
-        const cached = summary?.diffs.find((d) => d.file.path === file);
-        if (cached) {
-          show([cached]);
-          return;
-        }
-        api.commitDiff(id, file, wholeFile, false, DIFF).then((loaded) => {
-          if (still()) show(loaded);
-        }, failed);
-      }
-    });
-  });
-
-  function loadMore() {
-    const page = summary;
-    const id = stash?.id;
-    if (!id || !page || page.next === null || loadingMore || path !== null || shownPath !== null) return;
-    const turn = request;
-    const wholeFile = whole;
-    const settings = diffSettings();
-    const still = () => request === turn && stash?.id === id && path === null && whole === wholeFile && diffSettings() === settings;
-    loadingMore = true;
-    api.commitDiffPage(id, page.next, PAGE_LINES, wholeFile, DIFF).then((more) => {
-      if (!still()) return;
-      loadingMore = false;
-      diffs = [...page.diffs, ...more.diffs];
-      summary = { ...more, diffs };
-    }, (err) => {
-      if (!still()) return;
-      loadingMore = false;
-      if (!stopped(err)) error = String(err);
-    });
+  async function open(target: StashTarget, focus: boolean, reveal = true, compare = false) {
+    const row = rows.find((r) => r.key === target.id);
+    if (!row) return;
+    if (reveal) showDetails();
+    comparing = compare;
+    selection = openStashTarget(selection, target);
+    lastSelection = selected = row.stash.id;
+    if (focus) {
+      await tick();
+      if (selection.target === target) details?.focusDiff();
+    }
   }
 
-  $effect(() => () => {
-    api.stopReads([DIFF, FULL]).catch(() => {});
-  });
-
-  function pick(s: StashInfo) {
-    selected = s.id;
-    path = null;
-    error = null;
+  function onFilter(key: string, value: string) {
+    const card = cards.get(key);
+    if (card) card.query = value;
+    const path = selection.target?.path;
+    if (!path || current?.key !== key || !current.files) return;
+    const file = filesOf(current.files).find((f) => f.path === path);
+    if (file && !matchesFile(file, value)) void open({ id: key, path: null }, false, false);
   }
 
-  function openMenu(event: MouseEvent, s: StashInfo) {
-    event.preventDefault();
-    menu = { x: event.clientX, y: event.clientY, entries: stashMenu(ctx, s, run, copy) };
+  async function showConflict(key: string, path: string) {
+    if (expanded) showList();
+    onFilter(key, "");
+    if (!selection.expanded.has(key)) selection = toggleStash(selection, key, false);
+    await open({ id: key, path }, false);
+    await tick();
+    await list?.reveal(key, path);
   }
 
-  function onKey(event: KeyboardEvent) {
-    const i = shown.findIndex((s) => s.id === stash?.id);
-    const next = event.key === "ArrowDown" ? i + 1 : event.key === "ArrowUp" ? i - 1 : -1;
-    if (next < 0 || next >= shown.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
-    event.preventDefault();
-    pick(shown[next]);
-    (event.currentTarget as HTMLElement).querySelector<HTMLElement>(`[data-id="${shown[next].id}"]`)?.focus();
+  let menu = $state.raw<{
+    x: number; y: number; button: HTMLElement | null; focus: HTMLElement | null;
+    context: string; entries: MenuEntry[]; label: string; path: string | null;
+  } | null>(null);
+
+  // Cancelling a confirmation refreshes History. Keep a newly opened menu if its target is unchanged.
+  const menuContext = () => JSON.stringify([here, history.head.commit, history.operation, ctx.uncommitted,
+    stashes.map((s) => [s.index, s.id, s.title])]);
+  $effect(() => { if (menu && menu.context !== menuContext()) menu = null; });
+
+  function openMenu(e: MouseEvent, row: StashRow, file?: FileChange, displayPath?: string) {
+    e.preventDefault();
+    const at = fileMenuAnchor(e);
+    const button = at.fromButton ? e.currentTarget as HTMLElement : null;
+    const actions = {
+      scope, ctx, row, run, copy, onHistory,
+      compare: (path: string | null) => void open({ id: row.key, path }, false, true, true),
+      check: predictions.get(row.key),
+    };
+    menu = {
+      context: menuContext(), x: at.x, y: at.y, button, focus: button ?? document.activeElement as HTMLElement | null,
+      entries: file ? stashFileActions(actions, file) : stashActions(actions),
+      label: file ? file.path + " menu" : "Stash Actions", path: displayPath ?? file?.path ?? null,
+    };
   }
 
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  function closeMenu() {
+    const focus = menu?.focus;
+    menu = null;
+    if (document.hasFocus()) focus?.focus({ preventScroll: true });
+  }
 </script>
 
-{#snippet branchChip(s: StashInfo)}
-  {#if s.branch}
-    {@const color = branchColor(s)}
-    <span class="chip" class:gone={gone(s)} style:color={plate(color)} style:background={tint(color, "label")} title={gone(s) ? `${s.branch} was deleted` : `Stashed on ${s.branch}`}>
-      {s.branch}
-    </span>
-  {:else}
-    <span class="chip" style:color={plate(STASH_COLOR)} style:background={tint(STASH_COLOR, "label")} title="Stashed on a detached HEAD">{shortId(s.base)}</span>
-  {/if}
+{#snippet create()}
+  <button class="button mini" aria-disabled={!!disabled}
+    use:tooltip={disabled ?? `Save uncommitted changes from ${ctx.uncommitted} ${ctx.uncommitted === 1 ? "file" : "files"} in a new stash and remove them from your working copy.`}
+    onclick={() => { if (!disabled) run(stashRequest(ctx)); }}>
+    <LucideIcon name="archive" size={14} />{changeLabel}
+  </button>
 {/snippet}
 
-<div class="screen">
+{#snippet recover()}
+  <button class="button mini quiet recover" aria-label="Recover Deleted Stashes…" use:tooltip={"Open Deep Recovery to find and restore deleted stashes."} onclick={onRecover}>
+    <LucideIcon name="archive-restore" size={14} /><span>Recover<span class="long">&nbsp;Deleted Stashes</span>…</span>
+  </button>
+{/snippet}
+
+<div class="stashes-screen">
   {#if !stashes.length}
-  <!-- No stashes at all: one message across the screen, not a list beside empty details. -->
-  <section class="empty whole" aria-label="Stashes">
-    <span class="big"><LucideIcon name="archive" size={32} /></span>
-    <strong>No stashes</strong>
-    <button class="button small" onclick={onRecover}>Recover Deleted Stashes…</button>
-    <span>A stash puts uncommitted changes aside, so you can switch branches without committing them, and bring them back later.</span>
-    {#if ctx.uncommitted}
-      <button class="button primary" onclick={() => run(stashRequest(ctx))} disabled={busy} title={busy ? "Finish or abort what is under way first" : "Stash your uncommitted changes"}>
-        Stash {plural(ctx.uncommitted, "Change")}
-      </button>
-    {:else if changesUnknown(ctx)}
-      <span class="nothing">Oxbow couldn’t read the uncommitted changes: git status failed.</span>
-    {:else}
-      <span class="nothing">Nothing to stash now: there are no uncommitted changes.</span>
-    {/if}
-  </section>
+    <section class="empty" aria-label="Stashes">
+      <LucideIcon name="archive" size={32} />
+      <strong>No stashes</strong>
+      <span>A stash puts uncommitted changes aside so you can switch branches and bring them back later.</span>
+      <div class="line">{@render recover()}{@render create()}</div>
+      {#if disabled}<span>{disabled}</span>{/if}
+    </section>
   {:else}
-  <section class="list" aria-label="Stashes">
-    <div class="list-head">
-      <span class="grow">{stashes.length} {stashes.length === 1 ? "stash" : "stashes"}{stashes.length > 1 ? " · newest first" : ""}</span>
-      <button class="link" onclick={onRecover} title="Recover Deleted Stashes…" aria-label="Recover Deleted Stashes…">Recover…</button>
-      <button class="stash-now" onclick={() => run(stashRequest(ctx))} disabled={!ctx.uncommitted || busy} title={ctx.uncommitted ? "Stash your uncommitted changes" : changesUnknown(ctx) ? "Oxbow couldn’t read the uncommitted changes: git status failed" : "No uncommitted changes to stash"}>
-        <LucideIcon name="archive" size={14} />
-        {ctx.uncommitted ? `Stash ${plural(ctx.uncommitted, "Change")}` : "Stash Changes"}
-      </button>
-    </div>
-    {#if stashes.length}
-      <label class="filter search-control">
-        <LucideIcon name="search" size={13} />
-        <input
-          bind:this={filterInput}
-          bind:value={filter}
-          placeholder="Filter by message, branch or file"
-          aria-label="Filter stashes"
-          spellcheck="false"
-          autocomplete="off"
-          onkeydown={(e) => {
-            if (e.key === "Escape" && filter) {
-              e.stopPropagation();
-              filter = "";
-            } else if (e.key === "ArrowDown" && shown.length) {
-              // On to the cards, as from a search field in Finder.
-              e.preventDefault();
-              (e.currentTarget as HTMLElement).closest(".list")?.querySelector<HTMLElement>(`.card.on`)?.focus();
-            }
-          }}
-        />
-        {#if filter}<span class="found">{shown.length} of {stashes.length}</span><button class="clear" onclick={() => (filter = "")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
-      </label>
-    {/if}
-    {#if stashes.length && !shown.length}
-      <div class="empty">
-        <strong>No stashes match</strong>
-        <span>Nothing has “{filter.trim()}” in its message, branch or files.</span>
+    <section class="list" aria-label="Stashes" class:away={expanded && hasTarget()} inert={expanded && hasTarget()}>
+      <div class="list-head line">
+        <div class="grow"><h2>Stashes</h2><span>{stashes.length} {stashes.length === 1 ? "stash" : "stashes"}</span></div>
+        {@render recover()}
+        {@render create()}
+        {#if hidden}{@render panelActions()}{/if}
       </div>
-    {:else if stashes.length}
-      <!-- Clicking a card hands the list the keyboard, also where buttons don't take the focus (macOS). -->
-      <div class="cards" role="listbox" tabindex="0" aria-label="Stashes, newest first" onkeydown={onKey} onpointerdown={(e) => (e.currentTarget as HTMLElement).focus({ preventScroll: true })}>
-        {#each shown as s (s.id)}
-          {@const t = totals(files[s.id])}
-          {@const brief = files[s.id] ? filesBrief(pathsOf(s) ?? [], words) : null}
-          {@const on = s.id === stash?.id}
-          <button
-            class="card"
-            class:on
-            data-id={s.id}
-            role="option"
-            aria-selected={on}
-            style:--sel={tint(branchColor(s))}
-            onclick={() => pick(s)}
-            oncontextmenu={(e) => openMenu(e, s)}
-          >
-            <span class="line">
-              <span class="title ellipsis">{s.title}</span>
-              <span class="mono name">{stashName(s)}</span>
-            </span>
-            <span class="line meta">
-              {@render branchChip(s)}
-              <span>{relativeTime(s.time)}</span>
-              {#if files[s.id]?.untracked.length}<span class="badge-untracked">+ untracked</span>{/if}
-              <span class="grow"></span>
-              {#if t}
-                <span>{plural(t.count, "file")}</span>
-                <span class="mono add">+{t.add}</span>
-                <span class="mono del">−{t.del}</span>
-              {/if}
-            </span>
-            {#if brief?.names.length}
-              <span class="line files-brief">
-                <span class="ellipsis">{brief.names.join(", ")}</span>
-                {#if brief.more}<span class="nowrap">+{brief.more}</span>{/if}
-              </span>
-            {/if}
-          </button>
-        {/each}
+      <div class="filters line">
+        <label class="filter search-control">
+          <LucideIcon name="search" size={13} />
+          <input bind:this={filterInput} bind:value={filter} placeholder="Filter by message, branch or file" aria-label="Filter stashes" spellcheck="false" autocomplete="off"
+            onkeydown={(e) => {
+              if (e.key === "Escape" && filter) { e.stopPropagation(); filter = ""; }
+              else if (e.key === "ArrowDown" && shown.length) { e.preventDefault(); list?.focusFirst(); }
+            }} />
+          {#if filter}<span>{shown.length} of {stashes.length}</span><button class="clear" onclick={() => (filter = "")} aria-label="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
+        </label>
+        <CollapseFilesButton label="Collapse All File Lists" disabled={!selection.expanded.size} onclick={() => (selection = { ...selection, expanded: new Set() })} />
+        <FileListMode />
       </div>
-    {/if}
-  </section>
-
-  <section class="detail" style:width="{panelWidth}px" aria-label="Stash details">
-    <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the stash details"></button>
-    {#if stash}
-      {@const f = files[stash.id]}
-      {@const conflicts = check?.conflicts ?? []}
-      {@const inTheWay = check?.inTheWay ?? []}
-      <div class="head">
-        <h1 class="selectable">{stash.title}</h1>
-        <div class="meta-line">
-          {@render branchChip(stash)}
-          <span>on</span>
-          <span class="mono sha">{shortId(stash.base)}</span>
-          {#if baseRow}<span class="ellipsis base">{baseRow.summary}</span>{/if}
-          <span class="nowrap">· {relativeTime(stash.time)}</span>
+      {#if !shown.length}
+        <div class="empty">
+          {#if pending}Searching files…
+          {:else if failed.length}<button class="button small" onclick={() => failures.clear()}>Retry file search</button>
+          {:else}<strong>No stashes match</strong><span>Nothing has “{filter.trim()}” in its message, branch or files.</span>{/if}
         </div>
-        <div
-          class="check"
-          class:ok={check && !conflicts.length && !inTheWay.length && check.conflicts}
-          class:warn={inTheWay.length || conflicts.length}
-        >
-          <span class="grow">
-            {#if checking && !check}
-              Checking whether it applies to {here}…
-            {:else if inTheWay.length}
-              Your changes to {inTheWay.slice(0, 2).join(", ")}{inTheWay.length > 2 ? ` and ${inTheWay.length - 2} more` : ""} are in the way. Commit or stash them first.
-            {:else if conflicts.length}
-              {plural(conflicts.length, "conflict")} if applied to {here}: {conflicts.slice(0, 3).join(", ")}{conflicts.length > 3 ? ` and ${conflicts.length - 3} more` : ""}.
-            {:else if check?.conflicts}
-              Applies cleanly to {here}.
-            {:else if check}
-              Can’t tell whether it conflicts with {here}: that needs git 2.40 or newer.
-            {/if}
-            {#if gone(stash)}<span class="note"> Its branch was deleted.</span>{/if}
-          </span>
-          <button class="switch" role="switch" aria-checked={keepIndex} onclick={() => (keepIndex = !keepIndex)} title="Files that were staged when you stashed come back staged">
-            <span class="track" class:on={keepIndex}><span class="knob"></span></span>
-            Keep staged
-          </button>
-        </div>
-        <div class="actions">
-          {#if busy}
-            <span class="busy">Finish or abort the operation in progress first.</span>
-          {:else}
-            <button class="button primary" onclick={() => run(applyRequest(ctx, stash, false, keepIndex, check ?? undefined))}>Apply</button>
-            <button class="button" onclick={() => run(applyRequest(ctx, stash, true, keepIndex, check ?? undefined))}>Pop</button>
-            <button class="button" onclick={() => run(stashBranchRequest(ctx, stash))}>New Branch…</button>
-          {/if}
-          <span class="grow"></span>
-          <button class="button" disabled={busy} onclick={() => run(dropRequest(ctx, stash))}>Drop</button>
-        </div>
-        {#if !busy}
-          <p class="explain">
-            <LucideIcon name="info" size={14} />
-            <span><b>Apply</b> brings the changes back and keeps the stash. <b>Pop</b> does the same, then drops the stash once it applies without conflicts. <b>New Branch…</b> pops it onto a new branch made at {shortId(stash.base)}.</span>
-          </p>
-        {/if}
-      </div>
-
-      {#if f}
-        {#key stash.id}
-          {@const id = stash.id}
-          {@const color = branchColor(stash)}
-          {@const untracked = new Set(f.untracked.map((file) => file.path))}
-          {#snippet metadata(file: string)}
-            {#if untracked.has(file)}<span class="meta">untracked</span>{/if}
-          {/snippet}
-          <ComparisonDiffPane files={[...f.tracked, ...f.untracked]} {color} {path} {shownPath} onOpen={(file) => (path = file)}
-            {whole} onToggleWhole={() => (whole = !whole)} totals={totals(f)} {metadata}
-            onFold={shownPath === null && diffs.length > 1 ? (fold) => diffView?.setAll(fold) : undefined}>
-            {#if error}<p class="error" role="alert">{error}</p>{/if}
-            <DiffView
-              bind:this={diffView}
-              foldable={shownPath === null}
-              tools={false}
-              {diffs}
-              {color}
-              {whole}
-              pending={path === null && shownPath === null && summary?.next != null ? summary.files - summary.next : 0}
-              onMore={loadMore}
-              onToggleWhole={() => (whole = !whole)}
-              loadFull={(d) => api.commitDiff(id, d.file.path, whole, true, FULL).then((all) => all[0])}
-            />
-          </ComparisonDiffPane>
-        {/key}
-      {:else if error}
-        <p class="error" role="alert">{error}</p>
       {/if}
+      <StashList bind:this={list} rows={shown} onNearby={(ids) => (nearby = ids)} picked={selection.picked} expanded={selection.expanded} target={selection.target} {here} {words} visible={!expanded}
+        onToggle={(key, activate) => (selection = toggleStash(selection, key, activate))}
+        onOpen={open} {onFilter} onMenu={openMenu} onRetry={(key) => { const row = rows.find((r) => r.key === key); if (row) failures.delete(row.stash.id); }}
+        onCheck={(key, paths) => { const card = cards.get(key); if (card) card.checked = togglePaths(card.checked, paths); }} />
+    </section>
+    {#if !hidden && current && hasTarget()}
+      <section class="detail" class:expanded style:width={expanded ? "100%" : panelWidth + "px"} aria-label="Stash details">
+        {#if !expanded}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the stash details"></button>{/if}
+        <StashDetails bind:this={details} row={current} path={selection.target?.path ?? null} {base} {here} {version} {comparing} {panelActions}
+          onCloseCompare={() => (comparing = false)} check={predictions.get(current.key) ?? null} {checkError} retry={() => retryCheck++}
+          onConflict={showConflict} onMenu={openMenu} menuPath={menu?.button ? menu.path : null} menuOpen={!!menu?.button && menu.path === null} />
+      </section>
     {/if}
-  </section>
   {/if}
 </div>
-
 {#if menu}
-  <Menu x={menu.x} y={menu.y} label="Stash menu" entries={menu.entries} onClose={() => (menu = null)} />
+  <Menu x={menu.x} y={menu.y} anchor={menu.button ?? undefined} anchored={!!menu.button} label={menu.label} entries={menu.entries} onClose={closeMenu} />
 {/if}
 
 <style>
-  /* No frame of its own, as in History: a hairline under the toolbar and one between the list
-     and the details. */
-  .screen {
-    flex-grow: 1;
-    display: flex;
-    min-height: 0;
-    border-top: 1px solid var(--sep);
-    overflow: hidden;
-  }
-  .list {
-    flex-grow: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    background: var(--surface-graph);
-    min-height: 0;
-  }
-  .list-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 12px 8px 16px;
-    font-size: var(--text-caption);
-    font-weight: 600;
-    color: var(--text2);
-  }
-  .stash-now {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    height: 26px;
-    padding: 0 10px;
-    border-radius: var(--radius-m);
-    background: var(--field);
-    color: var(--text);
-    font-size: var(--text-small);
-    font-weight: 500;
-  }
-  .stash-now:disabled {
-    opacity: 0.45;
-  }
-  .cards {
-    flex-grow: 1;
-    overflow-y: auto;
-    padding: 0 8px 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    outline: none;
-  }
-  .card {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    width: 100%;
-    padding: 10px 12px;
-    border-radius: var(--radius-m);
-    text-align: left;
-  }
-  .card:hover:not(.on) {
-    background: var(--row-hover);
-  }
-  /* The selected stash: its branch tint while the list has the focus, grey otherwise. */
-  .card.on {
-    background: var(--sel-idle);
-  }
-  .cards:focus-within .card.on {
-    background: var(--sel);
-  }
-  :global(:root[data-window="inactive"]) .cards .card.on {
-    background: var(--sel-idle);
-  }
-  .line {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .title {
-    font-weight: 600;
-    flex-grow: 1;
-    min-width: 0;
-  }
-  .name {
-    font-size: var(--text-caption);
-    color: var(--text2);
-    flex-shrink: 0;
-  }
-  .meta {
-    font-size: var(--text-caption);
-    color: var(--text2);
-  }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    height: 18px;
-    padding: 0 7px;
-    border-radius: var(--radius-pill);
-    font-size: var(--text-caption);
-    font-weight: 500;
-    white-space: nowrap;
-    max-width: 180px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    flex-shrink: 0;
-  }
-  .chip.gone {
-    text-decoration: line-through;
-  }
-  .badge-untracked {
-    height: 16px;
-    padding: 0 6px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--sep);
-    font-size: var(--text-caption);
-    line-height: 14px;
-    white-space: nowrap;
-  }
-  .empty {
-    flex-grow: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 24px;
-    text-align: center;
-    color: var(--text2);
-  }
-  .filter {
-    margin: 0 12px 8px;
-  }
-  .found {
-    font-size: var(--text-caption);
-    white-space: nowrap;
-  }
-  .files-brief {
-    gap: 6px;
-    font-size: var(--text-caption);
-    color: var(--text2);
-  }
-  .explain {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    margin: 0;
-    font-size: var(--text-small);
-    line-height: 1.4;
-    color: var(--text2);
-  }
-  .explain > :global(svg) {
-    margin-top: 1px;
-  }
-  .explain b {
-    font-weight: 600;
-    white-space: nowrap;
-    color: var(--text);
-  }
-  .empty.whole {
-    gap: 8px;
-  }
-  .empty.whole > span {
-    max-width: 420px;
-    line-height: 1.45;
-  }
-  .empty.whole .button {
-    margin-top: 8px;
-  }
-  .nothing {
-    margin-top: 4px;
-    font-size: var(--text-small);
-  }
-  .empty strong {
-    color: var(--text);
-    font-size: var(--text-heading);
-  }
-  .big {
-    display: flex;
-    margin-bottom: 4px;
-  }
-  .detail {
-    position: relative;
-    flex-shrink: 0;
-    border-left: 1px solid var(--sep);
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-  .head {
-    padding: 16px 16px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    border-bottom: 1px solid var(--sep);
-  }
-  h1 {
-    margin: 0;
-    font-size: var(--text-title);
-    font-weight: 700;
-    line-height: 1.3;
-  }
-  .meta-line {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    font-size: var(--text-small);
-    color: var(--text2);
-  }
-  .sha {
-    flex-shrink: 0;
-  }
-  .base {
-    min-width: 0;
-  }
-  .nowrap {
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .check {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 8px 10px 8px 12px;
-    border-radius: var(--radius-l);
-    background: var(--field);
-    color: var(--text2);
-    font-size: var(--text-small);
-    min-height: 36px;
-  }
-  .check.ok {
-    background: var(--green-soft);
-    color: var(--green);
-  }
-  .check.warn {
-    background: var(--orange-soft);
-    color: var(--orange);
-  }
-  .note {
-    color: var(--text2);
-  }
-  .switch {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-    color: var(--text);
-    font-size: var(--text-small);
-  }
-  .track {
-    position: relative;
-    width: 26px;
-    height: 16px;
-    border-radius: var(--radius-pill);
-    background: var(--switch-off);
-    transition: background 0.15s;
-  }
-  .track.on {
-    background: var(--accent);
-  }
-  .knob {
-    position: absolute;
-    left: 2px;
-    top: 2px;
-    width: 12px;
-    height: 12px;
-    border-radius: var(--radius-pill);
-    background: #fff;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-    transition: left 0.15s;
-  }
-  .track.on .knob {
-    left: 12px;
-  }
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .button {
-    min-width: 96px;
-  }
-
-  .busy {
-    font-size: var(--text-small);
-    color: var(--text2);
-  }
-  .grow {
-    flex-grow: 1;
-    min-width: 0;
-  }
-  .ellipsis {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .meta {
-    color: var(--text2);
-    font-size: var(--text-caption);
-  }
-  .add {
-    color: var(--green);
-    font-size: var(--text-caption);
-  }
-  .del {
-    color: var(--red);
-    font-size: var(--text-caption);
-  }
-  .error {
-    color: var(--red);
-    margin: 12px 20px;
-  }
+  .stashes-screen { flex: 1; display: flex; min-height: 0; min-width: 0; border-top: 1px solid var(--sep); overflow: hidden; }
+  .list, .detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
+  .list { flex: 1; background: var(--surface-graph); }
+  .list.away { display: none; }
+  .detail { flex: none; position: relative; border-left: 1px solid var(--sep); max-width: calc(100% - min(320px, 45%)); }
+  .detail.expanded { border: 0; max-width: 100%; }
+  .line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .grow { flex: 1; }
+  .list-head { padding: 13px 12px 10px 15px; color: var(--text2); font-size: var(--text-small); }
+  h2 { color: var(--text); font-size: var(--text-heading); margin: 0 0 2px; }
+  .line .button[aria-disabled=true] { opacity: .55; }
+  .filters { padding: 0 11px 10px; gap: 3px; flex-wrap: nowrap; }
+  .filter { flex: 1; font-size: var(--text-caption); }
+  .empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 16px; gap: 10px; color: var(--text2); }
+  .empty strong { color: var(--text); font-size: var(--text-heading); }
+  .empty > span { max-width: 420px; }
+  @container (max-width: 439px) { .list-head .long { display: none; } }
+  @container (max-width: 355px) { .list-head .button { padding-inline: 6px; } }
+  :global(.menu[aria-label="Stash Actions"]) { width: min(360px, calc(100vw - 16px)); }
+  :global(.menu[aria-label="Stash Actions"] .lines .detail) { white-space: normal; }
+  :global(.menu[aria-label="Stash Actions"] button.two) { height: auto; min-height: 42px; padding-block: 6px; }
 </style>

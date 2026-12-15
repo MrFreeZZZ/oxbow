@@ -31,13 +31,14 @@ export function operationLogMenu(entry: OpEntry, after: boolean, actions: Operat
   const items: MenuEntry[] = [
     { kind: "item", label: actions.label, icon: menuIcons.undo, off: !!actions.reason, detail: actions.reason ?? undefined, run: actions.write },
     { kind: "sep" },
-    { kind: "item", label: "Compare with Now", icon: menuIcons.compare, run: actions.compare },
   ];
-  if (entry.rewrites?.length) items.push({ kind: "item", label: "Compare Series", icon: menuIcons.compare, run: actions.series });
+  if (entry.before.worktree) {
+    items.push({ kind: "item", label: "Compare with Now", icon: menuIcons.compare, run: actions.compare });
+    if (entry.rewrites?.length) items.push({ kind: "item", label: "Compare Series", icon: menuIcons.compare, run: actions.series });
+    items.push({ kind: "item", label: "Browse Saved Files", icon: menuIcons.folder, run: actions.saved }, { kind: "sep" });
+  }
   return [
     ...items,
-    { kind: "item", label: "Browse Saved Files", icon: menuIcons.folder, run: actions.saved },
-    { kind: "sep" },
     { kind: "item", label: "Show in History", icon: menuIcons.history, detail, off: !sha, run: () => sha && actions.show(sha) },
     { kind: "item", label: "Create Branch from Commit…", icon: menuIcons.newBranch, off: !sha || actions.busy,
       detail: sha ? detail + " · Keeps only this commit" : detail, run: () => sha && actions.branch(sha) },

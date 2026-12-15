@@ -315,11 +315,11 @@
       <button class="link" onclick={() => applyFilter(filters.source, filters.kind, filters.text, !filters.allMoves)}>{filters.allMoves ? "Only Lost Commits" : "Show All Moves"}</button>
     </div>
   {:else}
-  <p class="intro">Supported changes are recorded with file snapshots. Snapshots taken during a Git operation can be browsed, but its conflict stages, metadata and rerere records cannot be restored.</p>
+  <p class="intro">Stash edits save only the stash list. Snapshots taken during a Git operation can be browsed, but its conflict stages, metadata and rerere records cannot be restored.</p>
   {#if oplog.entriesError}{@render failed("the Operation Log", oplog.entriesError, oplog.entries.length > 0, oplog.loading, () => oplog.load())}{/if}
   <OperationList items={oplog.entries} keyOf={item => item.id} bind:viewport={stepList}>
     {#snippet children(entry, i)}
-      {@const blocked = unread ?? cannotRestore(entry, i > 0)}
+      {@const blocked = unread ?? oplog.restoreReason(entry, i)}
       <div class="row" class:top={i === 0}>
         <span class="tile" class:warn={warn.has(entry.kind)}>
           <LucideIcon name={entryIcon(entry)} size={15} />
@@ -329,17 +329,19 @@
           <span class="detail" title={`${entry.failed ? "Stopped half way · " : ""}${entry.detail}`}>{entry.failed ? "Stopped half way · " : ""}{entry.detail}</span>
           {#if blocked && !unread}<WhyNote text={blocked} />{/if}
         </span>
-        <span class="when" title="File snapshots are kept until then">
+        <span class="when" title="This step is kept until then">
           <span>{relativeTime(entry.time)}</span>
           <span class="until">{keptUntil(entry)}</span>
         </span>
         <span class="actions">
-          <button
-            class="button small compare"
-            title={i === 0 ? "Compare the files before this step with now" : "Compare the files right after this step with now"}
-            aria-label="Compare {i === 0 ? 'before' : 'after'} “{entry.title}” with now"
-            onclick={() => compare(entry)}>Compare</button
-          >
+          {#if entry.before.worktree}
+            <button
+              class="button small compare"
+              title={i === 0 ? "Compare the files before this step with now" : "Compare the files right after this step with now"}
+              aria-label="Compare {i === 0 ? 'before' : 'after'} “{entry.title}” with now"
+              onclick={() => compare(entry)}>Compare</button
+            >
+          {/if}
           {#if entry.rewrites?.length}
             <button class="button small compare" title="The commits this step rewrote, before beside after (git range-diff)" aria-label="Compare the series “{entry.title}” rewrote" onclick={() => series(entry)}>Compare Series</button>
           {/if}

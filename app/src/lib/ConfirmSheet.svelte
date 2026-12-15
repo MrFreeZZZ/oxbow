@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tooltip } from "./tooltip";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { modal } from "./modal";
@@ -18,7 +19,7 @@
   import { type TipId } from "./tips.svelte";
   import { bytes } from "./unusual";
   import { errorLine } from "./reads";
-  import { commandsForCopy, stdinPaths, visiblePath } from "./term";
+  import { commandsForCopy, needsStashContext, patchLines, stdinPaths, visiblePath } from "./term";
   import type { Action, NotKept } from "./types";
 
   const scope = useRepoScope();
@@ -132,18 +133,6 @@
     return at < 0 ? "" : ` ${at + 1} of ${n}`;
   });
   const PART_WORDS = { waiting: "Waiting", started: "Running…", done: "Done", failed: "Failed" };
-
-  /** The hunk part of a patch fed on stdin, without the file header, and at most `max` lines. */
-  function patchLines(input: string, max = 16): { kind: string; text: string }[] {
-    const all = input.replace(/\n$/, "").split("\n");
-    const start = all.findIndex((l) => l.startsWith("@@"));
-    const body = (start < 0 ? all : all.slice(start)).map((text) => ({
-      kind: text.startsWith("@@") ? "at" : text.startsWith("+") ? "add" : text.startsWith("-") ? "del" : "ctx",
-      text,
-    }));
-    if (body.length <= max) return body;
-    return [...body.slice(0, max - 1), { kind: "ctx", text: `… ${body.length - max + 1} more lines` }];
-  }
 
   /** The lines of a rebase todo list, with the command word apart, at most `max` lines. */
   function todoLines(todo: string, max = 24): { kind: string; word: string; rest: string }[] {
@@ -277,8 +266,11 @@
     ok: "var(--term-ok)",
   };
 
+  const copyCommands = $derived(failed ? confirm.recoveryCommands : confirm.commands);
+  const guarded = $derived(needsStashContext(copyCommands));
   async function copy() {
-    const commands = failed ? confirm.recoveryCommands : confirm.commands;
+    if (guarded) return;
+    const commands = copyCommands;
     await navigator.clipboard.writeText(commandsForCopy(commands)).catch(() => {});
     copied = true;
     setTimeout(() => (copied = false), 1500);
@@ -567,7 +559,7 @@
       {#if request.options?.length && confirm.phase === "ask"}
         <div class="options">
           {#each request.options as option (option.label)}
-            <button class="option" role="checkbox" aria-checked={option.on} onclick={() => confirm.change(option.toggle())}>
+            <button class="option" use:tooltip={option.tooltip} role="checkbox" aria-checked={option.on} onclick={() => confirm.change(option.toggle())}>
               <span class="box" class:on={option.on}><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
               <span class="option-words"><span>{option.label}</span>{#if option.sub}<span class="sub">{option.sub}</span>{/if}</span>
             </button>
@@ -650,7 +642,7 @@
         <div class="bar">
           <span class="light"></span><span class="light"></span><span class="light"></span>
           <span class="where">{request.local || !repo ? "zsh" : `zsh · ${repo}`}</span>
-          <button class="copy" onclick={copy} disabled={!(failed ? confirm.recoveryCommands : confirm.commands).length}>
+          <button class="copy" onclick={copy} disabled={!copyCommands.length || guarded} title={guarded ? "This command requires Oxbow’s checks or patch input." : undefined}>
             <LucideIcon name="copy" size={11} />
             {copied ? "Copied" : "Copy"}
           </button>
@@ -666,7 +658,7 @@
               {#if command.before}{@render prompt(command.before)}{/if}
               {#if command.input && !paths}
                 <div class="comment"># Oxbow writes a patch with just these lines and feeds it on stdin:</div>
-                {#each patchLines(command.input) as line, k (k)}<div class="patch {line.kind}">{line.text}</div>{/each}
+                {#each patchLines(command.input, command.patchLineCount) as line, k (k)}<div class="patch {line.kind}">{line.text}</div>{/each}
               {/if}
               {@render prompt(command.display, stepPlaces.branches[i] ?? branch)}
               {#if paths}

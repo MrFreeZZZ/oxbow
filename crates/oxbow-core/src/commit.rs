@@ -41,6 +41,8 @@ pub struct CommitDetail {
     /// The files before this one are not counted, though `counted` is set: the caller has
     /// their counts from their diffs.
     pub counted_from: usize,
+    /// Number of trailing files from a stash’s third parent.
+    pub untracked_count: usize,
 }
 
 /// Diffs of a commit's files, a few at a time: as many files from `from` on as fit a budget
@@ -308,6 +310,7 @@ pub enum DiffContext {
 
 #[derive(Clone)]
 struct Change {
+    untracked: bool,
     file: FileChange,
     old: Option<ObjectId>,
     new: Option<ObjectId>,
@@ -352,6 +355,9 @@ impl Repo {
     /// none of them, and the files whose diffs are shown already have their counts. Setting
     /// `cancel` stops the counting: a newer question took its place.
     pub fn commit_detail_with(&self, id: &str, count: Option<usize>, cancel: &AtomicBool) -> Result<CommitDetail> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let repo = self.local();
         let commit = find_commit(&repo, id)?;
         let message = commit.message_raw_sloppy().to_str_lossy();
@@ -378,16 +384,19 @@ impl Repo {
             Some(from) if !options.ignore_whitespace => from,
             _ => 0,
         };
-        let files = if shallow_end {
-            Vec::new()
-        } else if count.is_some() {
-            let changes = self.commit_changes(&repo, &commit)?;
-            counted(&repo, &changes, counted_from, options.max_lines, cancel)?
+        let changes = if shallow_end {
+            Arc::default()
         } else {
             self.commit_changes(&repo, &commit)?
-                .iter()
-                .map(|c| c.file.clone())
-                .collect()
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let untracked_count = changes.iter().rev().take_while(|c| c.untracked).count();
+        let files = if count.is_some() {
+            counted(&repo, &changes, counted_from, options.max_lines, cancel)?
+        } else {
+            changes.iter().map(|c| c.file.clone()).collect()
         };
         Ok(CommitDetail {
             id: commit.id.to_string(),
@@ -400,6 +409,7 @@ impl Repo {
             shallow_end,
             counted: count.is_some(),
             counted_from,
+            untracked_count,
         })
     }
 
@@ -482,6 +492,24 @@ impl Repo {
     /// Changed files of a commit against its first parent. A stash keeps its untracked files in a
     /// third commit; they are part of what it changes, so they come after its tracked files.
     fn commit_changes(&self, repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Arc<Vec<Change>>> {
+        self.cached_changes(repo, commit, false)
+    }
+
+    /// The caller has already checked the stash against the current reflog.
+    pub(crate) fn saved_changes(&self, repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<FileChange>> {
+        Ok(self
+            .cached_changes(repo, commit, true)?
+            .iter()
+            .map(|change| change.file.clone())
+            .collect())
+    }
+
+    fn cached_changes(
+        &self,
+        repo: &gix::Repository,
+        commit: &gix::Commit<'_>,
+        known_stash: bool,
+    ) -> Result<Arc<Vec<Change>>> {
         let slot = {
             let mut cache = self.changes.0.lock().expect("changes lock");
             match &*cache {
@@ -498,32 +526,37 @@ impl Repo {
         if let Some(changes) = &*found {
             return Ok(changes.clone());
         }
-        let changes = Arc::new(self.read_commit_changes(repo, commit)?);
+        let changes = Arc::new(self.read_commit_changes(repo, commit, known_stash)?);
         *found = Some(changes.clone());
         Ok(changes)
     }
 
-    fn read_commit_changes(&self, repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<Change>> {
+    fn read_commit_changes(
+        &self,
+        repo: &gix::Repository,
+        commit: &gix::Commit<'_>,
+        known_stash: bool,
+    ) -> Result<Vec<Change>> {
         let mut out = changes(repo, commit)?;
-        let id = commit.id.to_string();
-        let untracked = self
-            .stashes()?
-            .into_iter()
-            .find(|s| s.id == id)
-            .and_then(|s| s.untracked)
-            .or_else(|| {
-                // A deleted stash in Deep Recovery is no longer in refs/stash.
-                commit.parent_ids().nth(2)?;
-                let parents: Vec<_> = commit.parent_ids().map(|p| p.to_string()).collect();
-                crate::recovery::stash_shape(repo, &parents).then(|| parents[2].clone())
-            });
-        if let Some(untracked) = untracked {
+        // A deleted stash in Deep Recovery is no longer in refs/stash.
+        if let Some(untracked) = commit.parent_ids().nth(2)
+            && (known_stash
+                || crate::recovery::stash_shape(repo, &commit.parent_ids().map(|p| p.to_string()).collect::<Vec<_>>())
+                || {
+                    let id = commit.id.to_string();
+                    self.stashes()?.iter().any(|s| s.id == id)
+                })
+        {
+            let untracked = untracked.to_string();
             let untracked = tree_changes(repo, None, &from_tree(repo, &untracked)?)?;
             // A staged deletion can leave an untracked file at the same path.
             // Use the untracked version for the list, counts and every diff read.
             let paths: HashSet<_> = untracked.iter().map(|change| change.file.path.as_str()).collect();
             out.retain(|change| !paths.contains(change.file.path.as_str()));
-            out.extend(untracked);
+            out.extend(untracked.into_iter().map(|change| Change {
+                untracked: true,
+                ..change
+            }));
         }
         Ok(out)
     }
@@ -543,11 +576,16 @@ impl Repo {
         count: Option<usize>,
         cancel: &AtomicBool,
     ) -> Result<Vec<FileChange>> {
-        let repo = self.local();
-        let changes = self.pair_changes(&repo, from, to)?;
+        let (repo, _objects) = self.comparison_repo(from, to);
         match count {
-            Some(at) => counted(&repo, &changes, at, self.diff_options().max_lines, cancel),
-            None => Ok(changes.iter().map(|c| c.file.clone()).collect()),
+            Some(at) => counted(
+                &repo,
+                &self.pair_changes(&repo, from, to)?,
+                at,
+                self.diff_options().max_lines,
+                cancel,
+            ),
+            None => self.comparison_files(&repo, from, to),
         }
     }
 
@@ -562,7 +600,7 @@ impl Repo {
         context: DiffContext,
         cancel: &AtomicBool,
     ) -> Result<DiffPage> {
-        let repo = self.local();
+        let (repo, _objects) = self.comparison_repo(from_tree_id, to);
         let changes = self.pair_changes(&repo, from_tree_id, to)?;
         self.page_of(&repo, &changes, from, budget, context, cancel)
     }
@@ -581,7 +619,7 @@ impl Repo {
         context: DiffContext,
         cancel: &AtomicBool,
     ) -> Result<Vec<FileDiff>> {
-        let repo = self.local();
+        let (repo, _objects) = self.comparison_repo(from, to);
         let changes = self.pair_changes(&repo, from, to)?;
         self.diffs(&repo, &changes, path, context, cancel)
     }
@@ -619,6 +657,7 @@ impl Repo {
             })
         });
         let change = Change {
+            untracked: false,
             file: FileChange {
                 path: right.1.to_owned(),
                 old_path: (left.1 != right.1).then(|| left.1.to_owned()),
@@ -639,6 +678,14 @@ impl Repo {
             return Err(Error::Cancelled);
         }
         result
+    }
+
+    pub(crate) fn comparison_files(&self, repo: &gix::Repository, from: &str, to: &str) -> Result<Vec<FileChange>> {
+        Ok(self
+            .pair_changes(repo, from, to)?
+            .iter()
+            .map(|change| change.file.clone())
+            .collect())
     }
 
     /// The changes between the trees of `from` and `to`, kept for the pair compared last.
@@ -836,7 +883,14 @@ impl Repo {
                 let oid =
                     ObjectId::from_hex(id.as_bytes()).map_err(|_| Error::Git(format!("{id} is not an object id")))?;
                 let repo = self.local();
-                let object = repo.find_object(oid).map_err(Error::git)?;
+                let snapshot;
+                let object = match repo.find_object(oid) {
+                    Ok(object) => object,
+                    Err(error) => {
+                        snapshot = self.comparison_blob(oid).ok_or_else(|| Error::git(error))?;
+                        snapshot.0.find_object(oid).map_err(Error::git)?
+                    }
+                };
                 if object.kind != gix::object::Kind::Blob {
                     return Err(Error::Git(format!("{id} is not a file")));
                 }
@@ -962,7 +1016,11 @@ impl Repo {
         match source {
             Source::Blob { id } => {
                 let oid = ObjectId::from_hex(id.as_bytes()).ok()?;
-                let header = self.local().find_header(oid).ok()?;
+                let header = self
+                    .local()
+                    .find_header(oid)
+                    .ok()
+                    .or_else(|| self.comparison_blob(oid)?.0.find_header(oid).ok())?;
                 (header.kind() == gix::object::Kind::Blob).then(|| header.size())
             }
             Source::Worktree { path } => {
@@ -1078,7 +1136,9 @@ fn tree_changes(
     old_tree: Option<&gix::Tree<'_>>,
     new_tree: &gix::Tree<'_>,
 ) -> Result<Vec<Change>> {
+    crate::cli::check_stop()?;
     let raw = repo.diff_tree_to_tree(old_tree, new_tree, None).map_err(Error::git)?;
+    crate::cli::check_stop()?;
     let path = |p: &BStr| p.to_str_lossy().into_owned();
     let mut out = Vec::new();
     for change in raw {
@@ -1112,12 +1172,14 @@ fn tree_changes(
             };
         out.push(match change {
             ChangeDetached::Addition { location, id, .. } => Change {
+                untracked: false,
                 file: file(location.as_ref(), None, FileStatus::Added),
                 old: None,
                 new: Some(id),
                 symlink,
             },
             ChangeDetached::Deletion { location, id, .. } => Change {
+                untracked: false,
                 file: file(location.as_ref(), None, FileStatus::Deleted),
                 old: Some(id),
                 new: None,
@@ -1131,6 +1193,7 @@ fn tree_changes(
                 entry_mode,
                 ..
             } => Change {
+                untracked: false,
                 file: FileChange {
                     mode: mode(previous_entry_mode, entry_mode),
                     ..file(location.as_ref(), None, FileStatus::Modified)
@@ -1149,6 +1212,7 @@ fn tree_changes(
                 copy,
                 ..
             } => Change {
+                untracked: false,
                 file: FileChange {
                     mode: mode(source_entry_mode, entry_mode),
                     ..file(
@@ -1202,6 +1266,9 @@ pub(crate) fn starts_binary(repo: &gix::Repository, id: ObjectId, size: u64) -> 
     let mut child = match crate::config::git()
         .arg("--git-dir")
         .arg(repo.git_dir())
+        // A stash comparison can have its own object store with the checkout
+        // as an alternate. Sample the blob from the same store as its header.
+        .env("GIT_OBJECT_DIRECTORY", repo.objects.store_ref().path())
         .args(["cat-file", "blob", &id.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

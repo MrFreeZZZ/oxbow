@@ -154,7 +154,7 @@
   <p class="error" role="alert">{error}</p>
 {:else if c}
   <div class="changes">
-    <CompareChanges comparison={c} base="then" target="now" {color} onPickCommit={() => {}} {header} />
+    <CompareChanges fullWidthOneSided comparison={c} base="then" target="now" {color} onPickCommit={() => {}} {header} />
   </div>
 {:else}
   {@render header()}
