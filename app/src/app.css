@@ -111,13 +111,16 @@
   /* Header branch badges, the current chain block and selected rows share this branch tint. */
   --tint-head: 10%;
   --tint-head-border: 28%;
-  /* Diff file headers stay subtle until they stick above the code. */
-  --diff-bar-fill: 6%;
-  --diff-bar-border: var(--tint-head-border);
-  --diff-bar-shut-fill: 4.5%;
-  --diff-bar-shut-border: 14%;
-  --diff-bar-shut-stripe: 45%;
-  --diff-bar-stuck-fill: 12%;
+  /* Diff file headers mirror the soft rounded project capsules in the tab strip. */
+  --diff-bar-fill: 16%;
+  --diff-bar-border: 34%;
+  --diff-bar-shut-fill: 6%;
+  --diff-bar-shut-border: 17%;
+  --diff-bar-shut-text: 74%;
+  --diff-bar-stuck-fill: 20%;
+  --diff-bar-stuck-border: 40%;
+  --diff-bar-hover-wash: 8%;
+  --diff-bar-press-wash: 14%;
   --diff-sticky-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
 
   --dim: rgba(0, 0, 0, 0.16);
@@ -304,12 +307,14 @@
   --tint-bar: 15%;
   --tint-head: 11%;
   --tint-head-border: 30%;
-  --diff-bar-fill: 7%;
-  --diff-bar-border: var(--tint-head-border);
-  --diff-bar-shut-fill: 5.5%;
-  --diff-bar-shut-border: 16%;
-  --diff-bar-shut-stripe: 45%;
-  --diff-bar-stuck-fill: 13%;
+  --diff-bar-fill: 18%;
+  --diff-bar-border: 38%;
+  --diff-bar-shut-fill: 7%;
+  --diff-bar-shut-border: 20%;
+  --diff-bar-stuck-fill: 22%;
+  --diff-bar-stuck-border: 44%;
+  --diff-bar-hover-wash: 10%;
+  --diff-bar-press-wash: 16%;
   --diff-sticky-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
 
   --dim: rgba(0, 0, 0, 0.35);
@@ -1005,7 +1010,13 @@ button.top.key-focus {
   --top-border: color-mix(in srgb, var(--accent) 56%, transparent);
   --top-opacity: 1;
   --tint-head-border: 42%;
-  --diff-bar-shut-border: 30%;
+  --diff-bar-fill: 22%;
+  --diff-bar-border: 52%;
+  --diff-bar-shut-fill: 11%;
+  --diff-bar-shut-border: 34%;
+  --diff-bar-shut-text: 86%;
+  --diff-bar-stuck-fill: 26%;
+  --diff-bar-stuck-border: 56%;
   --update-bg: linear-gradient(
     115deg,
     #0e5fa8 0%,

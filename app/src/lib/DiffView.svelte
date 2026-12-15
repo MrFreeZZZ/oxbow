@@ -1467,7 +1467,6 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="bar"
-        class:foldable
         style:--lane={lane(color)}
         style:--name={plate(color)}
         oncontextmenu={onFileMenu ? (e) => onFileMenu(e, diff) : undefined}
@@ -1734,7 +1733,14 @@
     align-self: stretch;
     margin-left: calc(-1 * var(--file-toggle-overlap));
     padding-left: var(--space-1);
-    border-radius: var(--radius-m);
+    border-radius: 9px 0 0 9px;
+  }
+  .file-toggle:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  :global(:root[data-contrast="more"]) .file-toggle:focus-visible {
+    box-shadow: inset 0 0 0 3px var(--accent);
   }
   .file-name,
   .file-toggle,
@@ -1751,7 +1757,7 @@
   }
   .file-actions {
     flex-shrink: 0;
-    gap: var(--space-2);
+    gap: 2px;
   }
   .file-actions:empty {
     display: none;
@@ -1761,10 +1767,16 @@
     height: 14px;
     flex-shrink: 0;
     color: var(--name);
-    transition: transform 0.15s ease;
+    transition: transform 0.15s ease, opacity 120ms ease;
   }
   .chevron.shut {
     transform: rotate(-90deg);
+  }
+  .file.shut > header .bar .chevron {
+    opacity: 0.72;
+  }
+  .file.shut > header .bar:has(> .file-toggle:is(:hover, :focus-visible)) .chevron {
+    opacity: 1;
   }
   .why {
     overflow: hidden;
@@ -1787,10 +1799,7 @@
     container-type: normal;
   }
   .file.compact > header {
-    padding: 0 0 1px;
-  }
-  .file.compact:not(.shut) > header {
-    padding: 0 0 3px;
+    padding: 0 0 4px;
   }
   .file.compact > header + .banner {
     margin-top: 0;
@@ -1808,10 +1817,9 @@
     margin-bottom: 0;
   }
   .bar {
-    --file-bar-inset: 14px;
+    --file-bar-inset: 11px;
     --file-toggle-overlap: 6px;
     --file-chevron-width: 14px;
-    --file-status-offset: var(--file-bar-inset);
     --file-bar-wash: transparent;
     display: flex;
     align-items: center;
@@ -1819,35 +1827,28 @@
     height: 30px;
     padding: 0 var(--space-1) 0 var(--file-bar-inset);
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
-    background-image:
-      linear-gradient(var(--file-bar-wash), var(--file-bar-wash)),
-      linear-gradient(to right, light-dark(
-        color-mix(in srgb, var(--lane) 38%, transparent),
-        color-mix(in srgb, var(--lane) 65%, transparent)
-      ), transparent calc(var(--file-status-offset) + var(--diff-list-badge-size) + var(--space-1)));
-    border: 1px solid color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
-    border-radius: var(--radius-m);
-    box-shadow: inset 3px 0 0 var(--lane);
-    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+    background-image: linear-gradient(var(--file-bar-wash), var(--file-bar-wash));
+    border: 0;
+    border-radius: 9px;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
+    transition: background-color 120ms ease, box-shadow 120ms ease;
     font-size: var(--text-small);
-  }
-  .bar.foldable {
-    --file-status-offset: calc(var(--file-bar-inset) - var(--file-toggle-overlap) + 2 * var(--space-1) + var(--file-chevron-width));
   }
   .file.shut > header .bar {
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-fill), transparent);
-    border-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-border), transparent);
-    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--lane) var(--diff-bar-shut-stripe), transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lane) var(--diff-bar-shut-border), transparent);
   }
   .file:global([data-stuck]) > header .bar {
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-stuck-fill), transparent);
-    box-shadow: inset 3px 0 0 var(--lane), var(--diff-sticky-shadow);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--lane) var(--diff-bar-stuck-border), transparent),
+      var(--diff-sticky-shadow);
   }
   .bar:has(> .file-toggle:hover) {
-    --file-bar-wash: var(--hover-wash);
+    --file-bar-wash: color-mix(in srgb, var(--lane) var(--diff-bar-hover-wash), transparent);
   }
   .bar:has(> .file-toggle:active) {
-    --file-bar-wash: var(--press-wash);
+    --file-bar-wash: color-mix(in srgb, var(--lane) var(--diff-bar-press-wash), transparent);
   }
   .bar .diff-list-badge {
     background: transparent;
@@ -1856,10 +1857,16 @@
     min-width: 0;
     display: flex;
     font-weight: 400;
-    color: var(--name);
+    color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .file.shut > header .bar .path {
+    color: color-mix(in srgb, var(--text) var(--diff-bar-shut-text), transparent);
+  }
+  .file.shut > header .bar:has(> .file-toggle:is(:hover, :focus-visible)) .path {
+    color: var(--text);
   }
   .path.bold {
     font-weight: 600;
@@ -1893,9 +1900,9 @@
     color: var(--red);
   }
   .toggle {
-    width: 26px;
-    height: 26px;
-    border-radius: var(--radius-m);
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-s);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1906,8 +1913,24 @@
     cursor: default;
   }
   .toggle.on {
-    background: var(--win);
+    background: color-mix(in srgb, var(--text) 2%, var(--win));
     color: var(--text);
+    box-shadow:
+      0 1px 2.5px rgb(0 0 0 / 11%),
+      inset 0 0 0 1px color-mix(in srgb, var(--text) 19%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 85%);
+  }
+  :global(:root[data-theme="dark"]) .toggle.on {
+    background: color-mix(in srgb, var(--text) 19%, var(--win));
+    color: var(--text);
+    box-shadow:
+      0 1px 2.5px rgb(0 0 0 / 36%),
+      inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 10%);
+  }
+  :global(:root[data-contrast="more"]) .toggle.on {
+    background: color-mix(in srgb, var(--text) 15%, var(--win));
+    box-shadow: inset 0 0 0 1.5px var(--text);
   }
   @container (max-width: 350px) {
     .bar:has(.context-action) .path {
