@@ -247,6 +247,11 @@ impl Repo {
 
     fn build_plan(&self, action: &Action, purpose: PlanPurpose) -> Result<Plan> {
         self.check_protected(action)?;
+        if crate::stash::requires_idle_checkout(action)
+            && (self.operation()?.is_some() || !self.conflicted_paths()?.is_empty())
+        {
+            return Err(crate::stash::busy_checkout());
+        }
         if let Action::StashApplyFiles { head, .. } | Action::StashTakeVersion { head, .. } = action
             && self.head()? != *head
         {

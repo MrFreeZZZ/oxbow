@@ -184,6 +184,8 @@ impl Repo {
         }) {
             Ok(before) => Some(before),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
+            // A busy checkout cannot be bypassed by retrying without Undo.
+            Err(err @ Error::Changed(_)) if crate::stash::requires_idle_checkout(action) => return Err(err),
             Err(err) if matches!(action, Action::StashRemoveFiles { .. }) => {
                 return Err(Error::Git(format!(
                     "Couldn’t save the original stash for Undo. No files were removed. {err}"

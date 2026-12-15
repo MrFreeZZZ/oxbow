@@ -325,12 +325,9 @@ impl Repo {
         } else {
             self.take_snapshot(stages_only(action))?
         };
-        if matches!(action, Action::StashRemoveFiles { .. })
-            && (snapshot.trees.index.is_none() || snapshot.trees.operation)
+        if crate::stash::requires_idle_checkout(action) && (snapshot.trees.index.is_none() || snapshot.trees.operation)
         {
-            return Err(Error::Git(
-                "Finish the current operation and resolve index conflicts first.".into(),
-            ));
+            return Err(crate::stash::busy_checkout());
         }
         Ok(snapshot)
     }
@@ -1132,6 +1129,7 @@ impl Repo {
             from: then.clone(),
             files,
             command: format!("git diff {} {}", short_id(&then), short_id(&now)),
+            snapshot: None,
         })
     }
 

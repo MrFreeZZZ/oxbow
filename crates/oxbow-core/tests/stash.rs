@@ -804,7 +804,7 @@ fn picked_files_reject_a_switched_branch_even_at_the_same_commit() {
 }
 
 #[test]
-fn remove_stash_files_needs_an_undoable_index() {
+fn stash_edits_need_an_undoable_index_even_without_an_operation() {
     let (mut fx, repo) = stashed();
     let before = repo.stashes().unwrap();
     fx.commit("a.txt", "conflict", "Conflicting change");
@@ -818,7 +818,15 @@ fn remove_stash_files_needs_an_undoable_index() {
             .success()
     );
     assert!(!fx.git(&["ls-files", "-u"]).is_empty());
-    assert!(repo.perform(&remove_files(0, &before[0].id, &["a.txt"])).is_err());
+    assert!(repo.operation().unwrap().is_none());
+    let rename = Action::StashRename {
+        index: 0,
+        id: before[0].id.clone(),
+        message: "New title".into(),
+    };
+    for action in [remove_files(0, &before[0].id, &["a.txt"]), rename] {
+        assert_stash_blocked(&repo, &action);
+    }
     assert_eq!(repo.stashes().unwrap(), before);
 }
 
@@ -1252,32 +1260,102 @@ fn restore_across_stash_edits_keeps_the_list_until_the_replacements_are_verified
     assert_eq!(read(&fx, "a.txt"), "local");
 }
 
+fn assert_stash_blocked(repo: &Repo, action: &Action) {
+    let message = "Finish the current operation and resolve index conflicts first.";
+    assert_eq!(repo.perform(action).unwrap_err().to_string(), message);
+    assert_eq!(repo.plan(action).unwrap_err().to_string(), message);
+    let result = repo.perform_without_undo(action, &mut |_| {}, &Default::default());
+    assert_eq!(result.unwrap_err().to_string(), message);
+}
+
 #[test]
 fn stash_edits_keep_the_conflict_guard_without_a_worktree_snapshot() {
     let (mut fx, repo) = stashed();
-    fx.write("a.txt", "another");
+    fx.commit("other.txt", "base", "Add another file");
+    fx.write("other.txt", "another");
     fx.git(&["stash", "push", "-m", "another"]);
-    fx.commit("a.txt", "conflict", "Conflicting change");
+    fx.commit("other.txt", "conflict", "Conflicting change");
+    let original = repo.stashes().unwrap();
+    let id = &original[1].id;
+    let actions = [
+        Action::StashRename {
+            index: 1,
+            id: id.clone(),
+            message: "New title".into(),
+        },
+        Action::StashApplyFiles {
+            head: repo.head().unwrap(),
+            index: 1,
+            id: id.clone(),
+            paths: vec!["a.txt".into()],
+        },
+        Action::StashTakeVersion {
+            head: repo.head().unwrap(),
+            index: 1,
+            id: id.clone(),
+            path: "a.txt".into(),
+        },
+        remove_files(1, id, &["new.txt"]),
+    ];
+    for action in &actions {
+        repo.plan(action).unwrap();
+    }
     repo.perform(&apply(&repo, false)).unwrap_err();
     assert!(repo.operation().unwrap().is_some());
-    let original = repo.stashes().unwrap();
     let index = fx.git(&["ls-files", "-u"]);
     assert!(!index.is_empty());
-    let id = original[1].id.clone();
-    let result = repo.perform_without_undo(&remove_files(1, &id, &["new.txt"]), &mut |_| {}, &Default::default());
-    assert!(result.unwrap_err().to_string().contains("resolve index conflicts"));
+    let clean = read(&fx, "a.txt");
+    let log = repo.operation_log().unwrap();
+    for action in &actions {
+        assert_stash_blocked(&repo, action);
+        assert_eq!(repo.stashes().unwrap(), original);
+        assert_eq!(fx.git(&["ls-files", "-u"]), index);
+        assert_eq!(read(&fx, "a.txt"), clean);
+        assert_eq!(repo.operation_log().unwrap(), log);
+    }
+    repo.perform(&Action::Abort).unwrap();
+    assert!(repo.operation().unwrap().is_none());
     assert_eq!(repo.stashes().unwrap(), original);
-    repo.perform(&Action::StashRename {
-        index: 1,
-        id,
-        message: "New title".into(),
-    })
-    .unwrap();
-    let entry = &repo.operation_log().unwrap()[0];
-    assert!(entry.title.starts_with("Rename a stash"));
-    assert!(entry.before.index.is_none());
-    assert!(repo.plan_restore(&entry.id, false).is_err());
-    assert_eq!(fx.git(&["ls-files", "-u"]), index);
+    assert!(
+        !repo
+            .operation_log()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.title.starts_with("Rename a stash"))
+    );
+}
+
+#[test]
+fn pending_merge_blocks_stash_actions_even_with_a_resolved_index() {
+    let (mut fx, repo) = stashed();
+    let original = repo.stashes().unwrap();
+    let id = &original[0].id;
+    fx.git(&["switch", "-c", "incoming"]);
+    fx.commit("other.txt", "incoming", "Add another file");
+    fx.git(&["switch", "main"]);
+    fx.git(&["merge", "--no-ff", "--no-commit", "incoming"]);
+    assert_eq!(repo.operation().unwrap().unwrap().kind, OperationKind::Merge);
+    assert!(fx.git(&["ls-files", "-u"]).is_empty());
+    let index = fx.git(&["write-tree"]);
+    for action in [
+        picked(&repo, id, &["a.txt"]),
+        Action::StashTakeVersion {
+            head: repo.head().unwrap(),
+            index: 0,
+            id: id.clone(),
+            path: "a.txt".into(),
+        },
+        Action::StashRename {
+            index: 0,
+            id: id.clone(),
+            message: "New title".into(),
+        },
+    ] {
+        assert_stash_blocked(&repo, &action);
+    }
+    assert_eq!(fx.git(&["write-tree"]), index);
+    assert_eq!(read(&fx, "a.txt"), "one\ntwo\nthree\n");
+    assert_eq!(repo.stashes().unwrap(), original);
 }
 
 #[test]
@@ -1530,8 +1608,12 @@ fn stash_previews_and_comparisons_leave_the_repository_object_store_unchanged() 
     assert_eq!(fx.git(&["count-objects", "-v"]), before);
     fx.write("dir/edit", "only on disk\n");
     let pair = repo.compare_stash_with_working_copy(0, id, None).unwrap();
-    fx.write("dir/edit", "changed again\n");
-    repo.compare_stash_with_working_copy(0, id, Some("dir/edit")).unwrap();
+    for i in 1..=4 {
+        fx.write("dir/edit", &format!("changed again {i}\n"));
+        repo.clone()
+            .compare_stash_with_working_copy(0, id, Some("dir/edit"))
+            .unwrap();
+    }
     let fresh = repo.reopen().unwrap();
     let (from, to) = (&pair.from, &pair.target_id);
     assert_eq!(fresh.tree_files(from, to).unwrap().len(), 3);

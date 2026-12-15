@@ -266,6 +266,12 @@ impl Drop for RunStop {
     }
 }
 
+struct ReadLane {
+    cancel: Arc<AtomicBool>,
+    // StashDetails stops this lane when it stops displaying the comparison.
+    snapshot: Option<Arc<oxbow_core::compare::Snapshot>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Slot {
     pub(crate) repo: Option<Repo>,
@@ -298,7 +304,7 @@ pub(crate) struct Slot {
     pub(crate) folder_cache: FolderCache,
     /// Stop of the read running in each lane (a search, the commit panel's diff): a newer read
     /// in the lane stops the older, whose answer would be dropped anyway.
-    lanes: HashMap<String, Arc<AtomicBool>>,
+    lanes: HashMap<String, ReadLane>,
     /// The latest Files fetch in this session, even if its IPC call has already finished.
     files_fetch_id: u64,
     /// Tells the window what changes in its repository outside it; stops when dropped.
@@ -521,9 +527,7 @@ impl Slot {
         }
         // Activation can be rolled back before the UI switches tabs. Mounted views
         // stop their reads when actually hidden. Only counts require an active slot.
-        if let Some(cancel) = self.lanes.remove("changes-counts") {
-            cancel.store(true, Ordering::Relaxed);
-        }
+        self.stop_lane("changes-counts");
         self.commits.inactive = true;
         self.commits.trim();
         self.folder_cache = FolderCache::default();
@@ -543,9 +547,31 @@ impl Slot {
     }
 
     pub(crate) fn stop_reads(&mut self) {
-        for (_, cancel) in self.lanes.drain() {
-            cancel.store(true, Ordering::Relaxed);
+        for (_, lane) in self.lanes.drain() {
+            lane.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    fn stop_lane(&mut self, name: &str) -> Option<ReadLane> {
+        let lane = self.lanes.remove(name)?;
+        lane.cancel.store(true, Ordering::Relaxed);
+        Some(lane)
+    }
+
+    pub(crate) fn keep_comparison(
+        &mut self,
+        name: &str,
+        cancel: &Arc<AtomicBool>,
+        result: &mut oxbow_core::Comparison,
+    ) -> bool {
+        let Some(lane) = self.lanes.get_mut(name) else {
+            return false;
+        };
+        if !Arc::ptr_eq(&lane.cancel, cancel) {
+            return false;
+        }
+        lane.snapshot = result.snapshot.take();
+        true
     }
 
     pub(crate) fn lane(&mut self, lane: String) -> Arc<AtomicBool> {
@@ -555,9 +581,14 @@ impl Slot {
     }
 
     fn replace_lane(&mut self, lane: String, cancel: &Arc<AtomicBool>) {
-        if let Some(older) = self.lanes.insert(lane, cancel.clone()) {
-            older.store(true, Ordering::Relaxed);
-        }
+        self.stop_lane(&lane);
+        self.lanes.insert(
+            lane,
+            ReadLane {
+                cancel: cancel.clone(),
+                snapshot: None,
+            },
+        );
     }
 
     fn start_files_fetch(&mut self, id: u64, stop: &RunStop) -> bool {
@@ -1780,12 +1811,9 @@ pub(crate) fn repo_events(
 /// search was cleared or the commit panel closed.
 #[tauri::command]
 pub(crate) fn stop_reads(window: RepoRequest, session: State<'_, Session>, lanes: Vec<String>) {
+    // Drop any scratch directories outside the session lock.
     session.slot(&window, |slot| {
-        for lane in lanes {
-            if let Some(cancel) = slot.lanes.remove(&lane) {
-                cancel.store(true, Ordering::Relaxed);
-            }
-        }
+        lanes.iter().filter_map(|name| slot.stop_lane(name)).collect::<Vec<_>>()
     });
     session.turns.wake_waiters();
 }
@@ -1872,6 +1900,41 @@ mod tests {
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", name]);
         Repo::open(&dir).unwrap()
+    }
+
+    #[test]
+    fn stash_comparison_belongs_to_the_lane_that_requested_it() {
+        let repo = repo("stash-comparison");
+        let file = repo.workdir().join("a.txt");
+        std::fs::write(&file, "saved").unwrap();
+        repo.run(&oxbow_core::cli::GitCommand::new([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "stash",
+            "push",
+        ]))
+        .unwrap();
+        let id = &repo.stashes().unwrap()[0].id;
+        let mut slot = Slot::default();
+        slot.open(repo.clone());
+        let stale = slot.lane("view".into());
+        let mut late = repo.compare_stash_with_working_copy(0, id, None).unwrap();
+        let current = slot.lane("view".into());
+        std::fs::write(&file, "on disk").unwrap();
+        let mut shown = repo.compare_stash_with_working_copy(0, id, None).unwrap();
+        let snapshot = Arc::downgrade(shown.snapshot.as_ref().unwrap());
+        assert!(slot.keep_comparison("view", &current, &mut shown));
+        assert!(!slot.keep_comparison("view", &stale, &mut late));
+        let (from, to) = (shown.from, shown.target_id);
+        slot.lane("other".into());
+        assert_eq!(repo.tree_files(&from, &to).unwrap().len(), 1);
+        slot.stop_lane("view");
+        assert!(snapshot.upgrade().is_none());
+        assert!(!slot.keep_comparison("view", &current, &mut late));
+        slot.close();
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
     }
 
     /// What the `history` command does in a window: take the repository and the cache, read
@@ -2970,8 +3033,7 @@ mod tests {
         let mut slot = Slot::default();
         slot.open(repo.clone());
         let fetch = slot.fetch_cancel.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        slot.lanes.insert("search".into(), cancel.clone());
+        let cancel = slot.lane("search".into());
         read_history(&mut slot, |slot| slot.close());
         assert!(slot.repo.is_none() && slot.watch.is_none());
         assert!(slot.history.is_empty() && slot.changes.is_none());

@@ -319,13 +319,19 @@ pub(crate) async fn compare_stash_with_working_copy(
     lane: Option<String>,
 ) -> CommandResult<oxbow_core::Comparison> {
     let repo = current(&session, &window)?;
-    let cancel = session.lane(&window, lane);
-    read(&window, at(&repo), "Compare stash with the working copy", move || {
-        in_lane(&cancel, || {
+    let lane = lane.unwrap_or_else(|| "stash-compare".into());
+    let cancel = session.lane(&window, Some(lane.clone()));
+    let reading = cancel.clone();
+    let mut result = read(&window, at(&repo), "Compare stash with the working copy", move || {
+        in_lane(&reading, || {
             repo.compare_stash_with_working_copy(index, &id, path.as_deref())
         })
     })
-    .await
+    .await?;
+    if session.slot(&window, |slot| slot.keep_comparison(&lane, &cancel, &mut result)) != Some(true) {
+        return Err(oxbow_core::Error::Cancelled.to_string());
+    }
+    Ok(result)
 }
 
 /// The changed files of a comparison with their line counts, from the `count_from`th on: the

@@ -4,8 +4,8 @@
 //! Since Split (`git diff A...B`) shows what B changed after it left A; Tip to Tip (`git diff
 //! A..B`) compares the two latest states directly, so A's newer work shows up undone.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,9 @@ pub struct Comparison {
     pub files: Vec<CompareFile>,
     /// The diff as one would type it: `git diff main...feature`.
     pub command: String,
+    /// Keep the scratch trees alive across separate requests for pages, counts and blobs.
+    #[serde(skip)]
+    pub snapshot: Option<Arc<Snapshot>>,
 }
 
 /// A private object store. Git and gix can both read the original repository
@@ -85,11 +88,21 @@ impl ScratchObjects {
     }
 }
 
-pub(crate) struct Snapshot {
+/// The private object store of a displayed stash comparison.
+pub struct Snapshot {
     from: String,
     to: String,
     objects: Arc<gix::odb::Store>,
     dir: ScratchObjects,
+}
+
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Snapshot {
@@ -101,12 +114,10 @@ impl Snapshot {
     }
 }
 
-const KEEP_COMPARISONS: usize = 4;
-
-/// The UI requests pages, counts and individual blobs separately. Keep recent
-/// comparisons across reloads. A reader pins its own store even during eviction.
+/// A lookup shared across reloads. Only displayed comparisons and their readers
+/// own the stores, so another tab can neither evict them nor keep them alive.
 #[derive(Clone, Default)]
-pub(crate) struct ComparisonCache(Arc<Mutex<VecDeque<Arc<Snapshot>>>>);
+pub(crate) struct ComparisonCache(Arc<Mutex<Vec<Weak<Snapshot>>>>);
 
 impl Repo {
     pub(crate) fn scratch_objects(&self) -> Result<ScratchObjects> {
@@ -127,8 +138,8 @@ impl Repo {
             .lock()
             .expect("comparisons lock")
             .iter()
-            .find(|pair| pair.from == from && pair.to == to)
-            .cloned();
+            .filter_map(Weak::upgrade)
+            .find(|pair| pair.from == from && pair.to == to);
         let local = snapshot
             .as_ref()
             .map_or_else(|| self.local(), |snapshot| snapshot.local(self));
@@ -138,7 +149,8 @@ impl Repo {
     pub(crate) fn comparison_blob(&self, oid: gix::ObjectId) -> Option<(gix::Repository, Arc<Snapshot>)> {
         let stores = self.comparisons.0.lock().expect("comparisons lock").clone();
         let snapshot = stores
-            .into_iter()
+            .iter()
+            .filter_map(Weak::upgrade)
             .find(|snapshot| gix::odb::loose::Store::at(snapshot.dir.0.path(), oid.kind()).contains(&oid))?;
         Some((snapshot.local(self), snapshot))
     }
@@ -160,16 +172,12 @@ impl Repo {
             objects,
             dir,
         });
-        let result = self.working_copy_comparison(&snapshot.local(self), from, to, command)?;
+        let mut result = self.working_copy_comparison(&snapshot.local(self), from, to, command)?;
         crate::cli::check_stop()?;
         let mut snapshots = self.comparisons.0.lock().expect("comparisons lock");
-        // Release the old directory outside the lock, after its last reader.
-        let previous = snapshots
-            .iter()
-            .position(|pair| pair.from == snapshot.from && pair.to == snapshot.to);
-        let _evicted = snapshots.remove(previous.unwrap_or(KEEP_COMPARISONS - 1));
-        snapshots.push_front(snapshot);
-        drop(snapshots);
+        snapshots.retain(|pair| pair.strong_count() > 0);
+        snapshots.push(Arc::downgrade(&snapshot));
+        result.snapshot = Some(snapshot);
         Ok(result)
     }
 
@@ -248,6 +256,7 @@ impl Repo {
             from,
             files,
             command,
+            snapshot: None,
         })
     }
 
@@ -310,6 +319,7 @@ impl Repo {
             from: commit_id,
             files,
             command,
+            snapshot: None,
         })
     }
 
@@ -468,32 +478,43 @@ fn scratch_objects_live_until_the_last_comparison_reader_finishes() {
     crate::cli::run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
     let repo = Repo::open(dir.path()).unwrap();
     let empty = repo.local().empty_tree().id.to_string();
-    let blob = repo
-        .run_with_input(&GitCommand::new(["hash-object", "-w", "--stdin"]), Some(b"data"))
-        .unwrap();
-    let blob = blob.stdout.trim();
     let compare = |name| {
         let objects = repo.scratch_objects().unwrap();
         let path = objects.0.path().to_owned();
+        let blob = repo
+            .run_with_input(
+                &objects.command(GitCommand::new(["hash-object", "-w", "--stdin"])),
+                Some(format!("data {name}").as_bytes()),
+            )
+            .unwrap();
+        let blob = blob.stdout.trim();
         let input = format!("100644 blob {blob}\t{name}\n");
         let tree = repo
             .run_with_input(&objects.command(GitCommand::new(["mktree"])), Some(input.as_bytes()))
             .unwrap();
-        let tree = tree.stdout.trim().to_owned();
-        repo.stash_comparison(empty.clone(), tree.clone(), String::new(), objects)
+        let pair = repo
+            .stash_comparison(empty.clone(), tree.stdout.trim().to_owned(), String::new(), objects)
             .unwrap();
-        (path, tree)
+        (path, pair, blob.parse().unwrap())
     };
-    let (first, tree) = compare(0);
-    let read = repo.comparison_repo(&empty, &tree);
-    let mut latest = first.clone();
-    for i in 1..=KEEP_COMPARISONS {
-        latest = compare(i).0;
-    }
+    let (first, shown, blob) = compare(0);
+    let others: Vec<_> = (1..=4).map(compare).collect();
+    // The first page is requested only after four other comparisons have opened.
+    let fresh = repo.reopen().unwrap();
+    let (local, read) = fresh.comparison_repo(&empty, &shown.target_id);
+    assert!(
+        local
+            .find_tree(shown.target_id.parse::<gix::ObjectId>().unwrap())
+            .is_ok()
+    );
+    assert_eq!(
+        fresh.comparison_blob(blob).unwrap().0.find_blob(blob).unwrap().data,
+        b"data 0"
+    );
+    drop(shown);
     assert!(first.is_dir());
-    drop(read);
+    drop((local, read));
     assert!(!first.exists());
-    assert!(latest.is_dir());
-    drop(repo);
-    assert!(!latest.exists());
+    assert!(fresh.comparison_blob(blob).is_none());
+    assert!(others.iter().all(|(path, _, _)| path.is_dir()));
 }

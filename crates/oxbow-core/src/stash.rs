@@ -11,12 +11,27 @@ mod selection;
 
 use serde::Serialize;
 
+use crate::action::Action;
 use crate::cli::{GitCommand, literal};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 
 /// Oxbow's note of an apply that stopped on conflicts: the stash's id, then `pop` or `apply`.
 pub(crate) const STASH_APPLY: &str = "OXBOW_STASH_APPLY";
+
+pub(crate) fn requires_idle_checkout(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::StashApplyFiles { .. }
+            | Action::StashTakeVersion { .. }
+            | Action::StashRename { .. }
+            | Action::StashRemoveFiles { .. }
+    )
+}
+
+pub(crate) fn busy_checkout() -> Error {
+    Error::Changed("Finish the current operation and resolve index conflicts first.".into())
+}
 
 /// Whether a stash can be applied to the checked-out commit, worked out without touching any file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
