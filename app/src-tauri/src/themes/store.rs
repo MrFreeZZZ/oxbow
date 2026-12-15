@@ -1,5 +1,5 @@
 //! Read only the local, prepared format. No source packages are opened on startup.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
@@ -40,8 +40,9 @@ fn key(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
+pub(super) const DATA_LIMIT: usize = 8 * 1024 * 1024;
+
 fn read(root: &Path, parts: &[&str]) -> CommandResult<Option<Vec<u8>>> {
-    const LIMIT: u64 = 8 * 1024 * 1024;
     let mut path = root.to_path_buf();
     for part in parts {
         path.push(part);
@@ -53,9 +54,9 @@ fn read(root: &Path, parts: &[&str]) -> CommandResult<Option<Vec<u8>>> {
     }
     let mut data = Vec::new();
     std::fs::File::open(path)
-        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut data))
+        .and_then(|file| file.take(DATA_LIMIT as u64 + 1).read_to_end(&mut data))
         .map_err(|_| "Cannot read theme data.")?;
-    if data.len() as u64 > LIMIT {
+    if data.len() > DATA_LIMIT {
         return Err("Theme data is too large.".into());
     }
     Ok(Some(data))
@@ -103,45 +104,45 @@ impl ThemeCatalog {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ThemePayload {
-    colors: HashMap<String, String>,
-    syntax: Syntax,
+    pub(super) colors: BTreeMap<String, String>,
+    pub(super) syntax: Syntax,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Syntax {
+pub(super) struct Syntax {
     #[serde(skip_serializing_if = "Option::is_none")]
-    fg: Option<String>,
+    pub(super) fg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    bg: Option<String>,
-    brackets: Vec<Option<String>>,
-    settings: Vec<Rule>,
+    pub(super) bg: Option<String>,
+    pub(super) brackets: Vec<Option<String>>,
+    pub(super) settings: Vec<Rule>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Rule {
-    scope: Scope,
-    settings: Style,
+pub(super) struct Rule {
+    pub(super) scope: Scope,
+    pub(super) settings: Style,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
-enum Scope {
+pub(super) enum Scope {
     One(String),
     Many(Vec<String>),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Style {
+pub(super) struct Style {
     #[serde(skip_serializing_if = "Option::is_none")]
-    foreground: Option<String>,
+    pub(super) foreground: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    font_style: Option<String>,
+    pub(super) font_style: Option<String>,
 }
 
 // Match themeHex and opaqueOver in prepareTheme. The input has already been checked.
@@ -172,12 +173,28 @@ impl ThemeEntry {
             return Ok(None);
         };
         let payload: ThemePayload = serde_json::from_slice(&data).map_err(|_| "Invalid theme data.")?;
-        let syntax = &payload.syntax;
+        payload.validate(&self.look)?;
+        Ok(Some(payload))
+    }
+}
+
+impl ThemePayload {
+    pub(super) fn validate(&self, look: &str) -> CommandResult<()> {
+        let syntax = &self.syntax;
+        for rule in &syntax.settings {
+            if let Some(style) = &rule.settings.font_style
+                && !style
+                    .split_whitespace()
+                    .all(|word| matches!(word, "bold" | "italic" | "underline" | "strikethrough"))
+            {
+                return Err("Invalid TextMate font style.".into());
+            }
+        }
         let mut foregrounds = syntax
             .settings
             .iter()
             .filter_map(|rule| rule.settings.foreground.as_ref());
-        for color in payload
+        for color in self
             .colors
             .values()
             .chain(syntax.fg.iter())
@@ -192,13 +209,13 @@ impl ThemeEntry {
                 return Err("Invalid theme color.".into());
             }
         }
-        let [base_fg, base_bg] = if self.look == "light" {
+        let [base_fg, base_bg] = if look == "light" {
             crate::preferences::DEFAULT_LIGHT_INKS
         } else {
             crate::preferences::DEFAULT_DARK_INKS
         };
-        let fg = payload.colors.get("editor.foreground").or(syntax.fg.as_ref());
-        let bg = payload.colors.get("editor.background").or(syntax.bg.as_ref());
+        let fg = self.colors.get("editor.foreground").or(syntax.fg.as_ref());
+        let bg = self.colors.get("editor.background").or(syntax.bg.as_ref());
         let mut colors = HashSet::from([
             rgba(fg.map_or(base_fg, String::as_str)),
             opaque_over(rgba(bg.map_or(base_bg, String::as_str)), rgba(base_bg)),
@@ -207,6 +224,6 @@ impl ThemeEntry {
         if foregrounds.any(|color| colors.insert(rgba(color)) && colors.len() > 511) {
             return Err("TextMate supports up to 511 distinct colors per theme.".into());
         }
-        Ok(Some(payload))
+        Ok(())
     }
 }

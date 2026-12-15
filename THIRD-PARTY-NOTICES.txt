@@ -429,3 +429,32 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## VS Code theme import
+
+json-strip-comments 3.1.3, https://github.com/oxc-project/json-strip-comments
+Apache License 2.0 (full text under Material Theme above).
+
+The following libraries use the MIT License reproduced above.
+
+zip 9.9.0, https://github.com/zip-rs/zip2
+Copyright (c) 2014 Mathijs van de Nes
+
+plist 1.10.5, https://github.com/ebarnard/rust-plist
+Copyright (c) 2015 Edward Barnard
+
+sha2 0.11.3, https://github.com/RustCrypto/hashes
+Copyright (c) 2016-2026 The RustCrypto Project Developers
+Copyright (c) 2016 Artyom Pavlov
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
+
+uuid 1.29.3, https://github.com/uuid-rs/uuid
+Copyright (c) 2014 The Rust Project Developers
+Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
+
+rustix 1.1.6, https://github.com/bytecodealliance/rustix
+Copyrights in the rustix project are retained by their contributors.
+
+windows-sys 0.101.0, https://github.com/microsoft/windows-rs
+Copyright (c) Microsoft Corporation.

@@ -1,0 +1,5 @@
+{
+  // Standalone, choose the base by brightness.
+  "name": "Snow // ice",
+  "colors": { "editor.background": "#fff", /* white */ },
+}

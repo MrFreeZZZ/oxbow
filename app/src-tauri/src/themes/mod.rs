@@ -1,3 +1,8 @@
+mod archive;
+mod parse;
+// Connected to the native picker and candidate registry in B4.
+#[allow(dead_code)]
+pub(crate) mod source;
 mod store;
 
 use std::path::PathBuf;
