@@ -187,6 +187,7 @@ fn publish(app: &AppHandle, session: &Session) -> Preview {
 }
 
 pub(super) fn finish(app: &AppHandle, session: &Session) {
+    app.state::<themes::openvsx::Registry>().end_session();
     *session.imports.lock().expect("session lock") = Default::default();
     restore(app, session, Preview::end);
 }
@@ -442,10 +443,8 @@ pub(crate) async fn install_theme(
             .lock()
             .expect("session lock")
             .review(&candidate, &variant, &choice.id, &choice.revision)?;
-    // Source I/O (including any future download) never holds a writer lock.
-    let package = tokio::task::spawn_blocking(move || review.recheck())
-        .await
-        .map_err(|e| e.to_string())?;
+    // Confirm registry integrity or reread a local source before taking the writer lock.
+    let package = review.confirmed(&app.state::<themes::openvsx::Registry>()).await;
     let _writes = session.settings_writes.lock().await;
     let selection = snapshot(&session).accept(window.label(), session_id, sequence)?.clone();
     let root = settings_file(&app)?.parent().expect("settings folder").to_owned();
@@ -574,9 +573,13 @@ pub(crate) async fn apply_theme_change(
         }
     };
     // Read the source before locking the profile. No picker or download may block other writers.
-    let candidate = tokio::task::spawn_blocking(move || review.map(|r| r.recheck()).transpose())
-        .await
-        .map_err(|e| e.to_string())?;
+    let candidate = match review {
+        Some(review) => review
+            .confirmed(&app.state::<themes::openvsx::Registry>())
+            .await
+            .map(Some),
+        None => Ok(None),
+    };
     let _writes = session.settings_writes.lock().await;
     if snapshot(&session).owned(window.label(), selection.session_id)?.sequence != selection.sequence {
         return Err(EXPIRED.into());

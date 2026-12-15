@@ -162,8 +162,11 @@ export class ThemePreview {
     try {
       if (!await this.#prepare(request) || request.abort.signal.aborted) return false;
       this.#saving = true;
-      if (install) await install(request.sessionId, request.sequence);
-      else await this.#api.acceptTheme(request.sessionId, request.sequence);
+      if (install) {
+        await install(request.sessionId, request.sequence);
+        // IPC can beat the session-ended broadcast. The approved revision is single-use.
+        if (this.#request === request) this.#stop();
+      } else await this.#api.acceptTheme(request.sessionId, request.sequence);
       return true;
     } catch (error) {
       if (!request.abort.signal.aborted) {

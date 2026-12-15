@@ -18,15 +18,11 @@ pub(crate) const NEED_FOLDER: &str = "Select the folder containing the theme and
 pub(crate) enum ThemeSource<'a> {
     Directory(&'a Path),
     Vsix(&'a Path),
-    #[allow(dead_code)]
     OpenVsx(Vec<u8>),
-    File {
-        path: &'a Path,
-        folder: Option<&'a Path>,
-    },
+    File { path: &'a Path, folder: Option<&'a Path> },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CandidatePackage {
     pub key: String,
@@ -47,7 +43,7 @@ pub(crate) struct CandidatePackage {
     pub(super) payloads: HashMap<String, ThemePayload>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CandidateVariant {
     pub variant_id: String,

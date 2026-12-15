@@ -331,3 +331,35 @@ test("cancel while inspecting a candidate discards late package data in all wind
   for (const window of [owner, other]) assert.equal(window.store.active.key, base);
   assert.deepEqual(writes, []);
 });
+
+test("failed package preview rolls back both windows, Retry and declining confirmation keep settings intact", async () => {
+  const { controller, owner, other, writes, disk } = await setup();
+  controller.highlight(b, async () => b);
+  assert.equal(await controller.ready(), true);
+  await tick();
+  controller.highlight(c, async () => { throw Error("offline"); });
+  assert.equal(await controller.ready(), false);
+  assert.match(controller.error!, /offline/);
+  await tick();
+  for (const window of [owner, other]) assert.equal(window.store.active.key, base);
+  controller.highlight(c, async () => c);
+  assert.equal(await controller.ready(), true);
+  await tick();
+  for (const window of [owner, other]) assert.equal(window.store.active.key, c.id);
+  await controller.cancel();
+  for (const window of [owner, other]) assert.equal(window.store.active.key, base);
+  assert.deepEqual(writes, []);
+  assert.equal(disk.id, base);
+});
+
+test("double Enter cannot install twice while the session-ended broadcast is pending", async () => {
+  const { controller, writes, publish } = await setup();
+  controller.highlight(c, async () => c);
+  assert.equal(await controller.ready(), true);
+  const install = async () => { writes.push(c.id); };
+  assert.deepEqual(await Promise.all([controller.accept(install), controller.accept(install)]), [true, false]);
+  assert.equal(await controller.accept(install), false);
+  assert.deepEqual(writes, [c.id]);
+  publish(null);
+  assert.equal(controller.accepting, false);
+});

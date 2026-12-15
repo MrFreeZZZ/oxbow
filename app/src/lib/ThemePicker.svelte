@@ -2,6 +2,7 @@
   import { onDestroy, tick } from "svelte";
   import { api } from "./api";
   import { candidateRows, changeRows, reimportKind, refreshListing, type ImportKind, type ThemeListing, type ImportSummary } from "./themeImport";
+  import { ThemeSearch } from "./themeSearch.svelte";
   import ThemePackage from "./ThemePackage.svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import { modal } from "./modal";
@@ -56,6 +57,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    market.close();
     if (asking) confirm.cancel();
     if (session) void themePreview.cancel();
   });
@@ -74,8 +76,8 @@
     else await reveal();
   }
 
-  type Action = { id: ImportKind | "import"; name: string; icon: LucideName; hint?: string };
-  type Page = "list" | "import" | ImportKind;
+  type Action = { id: ImportKind | "import" | "market"; name: string; icon: LucideName; hint?: string };
+  type Page = "list" | Action["id"];
   type Snapshot = { page: Page; query: string; active: string; scroll: number; listing?: ThemeListing };
   const imports: Action[] = [
     { id: "vsix", name: "Install from VSIX…", icon: "box", hint: "VSIX" },
@@ -93,20 +95,59 @@
   let panel = $state<ThemePackage>();
   let dialog = $state<HTMLDivElement>();
   let selectedLook = $state<Look>();
-  const actions = $derived<Action[]>(page === "list" ? [{ id: "import", name: "Import Theme…", icon: "upload" }]
+  const market = new ThemeSearch(api);
+  const remote = $derived(page === "market");
+  const browse: Action = { id: "market", name: "Browse Additional Color Themes…", icon: "plus" };
+  const actions = $derived<Action[]>(page === "list" ? [browse, { id: "import", name: "Import Theme…", icon: "upload" }]
     : page === "import" ? imports : page === "vscode" ? [{ id: "folder", name: "Choose Extensions Folder…", icon: "folder-open" }] : []);
   const title = $derived(details ? confirming ? "Install Theme" : "Theme Details" : page === "list" ? "Color Theme"
-    : listing?.title ?? "Import Theme");
+    : remote ? "Marketplace Themes" : listing?.title ?? "Import Theme");
   const candidates = $derived(listing ? candidateRows(listing.packages) : []);
   const inferred = $derived(listing?.packages.length === 1 && listing.packages[0].variants[0]?.inferred);
-  const rows = $derived(listing ? candidates.map(t => summary?.entries.find(v => v.variantId === t.variantId && v.packageId === t.packageId) ?? t)
+  const rows = $derived(listing || remote ? (remote ? market.rows : candidates).map(t => summary?.entries.find(v => v.variantId === t.variantId && v.packageId === t.packageId) ?? t)
     : page === "list" ? themes : []);
-  const results = $derived(filterThemes(rows, query));
+  const results = $derived(remote ? rows : filterThemes(rows, query));
   const picked = $derived(results.find(t => t.id === active));
   const busy = $derived(themePreview.accepting || waiting);
   const options = $derived([...actions, ...results]);
 
+  $effect(() => {
+    if (!session) market.close();
+  });
+
+  function search(id: number) {
+    requested = summary = error = undefined;
+    themePreview.highlight(null);
+    market.start(id, query, rows => {
+      if (!remote || session?.sessionId !== id) return;
+      highlight(rows.find(t => t.id === active) ?? rows[0]);
+      void reveal();
+    });
+  }
+
+  async function reviewLatest(id: number, candidate: PickerTheme, message: string) {
+    waiting = true;
+    summary = undefined;
+    try {
+      const replacement = await market.refresh(candidate);
+      if (session?.sessionId !== id) return;
+      waiting = false;
+      if (!replacement) {
+        active = "";
+        error = "This theme is no longer available. Choose another variant.";
+        return;
+      }
+      await manage(replacement, true);
+      if (session?.sessionId === id && details?.id === replacement.id) error = message;
+    } catch (problem) {
+      if (session?.sessionId === id) error = String(problem);
+    } finally {
+      if (sessionId === id) waiting = false;
+    }
+  }
+
   function reset() {
+    market.close();
     stack = [];
     page = "list";
     replacing = listing = summary = error = selectedLook = undefined;
@@ -121,6 +162,13 @@
     active = action.id;
     waiting = true;
     try {
+      if (action.id === "market") {
+        stack.push(snapshot);
+        page = "market";
+        active = "";
+        search(id);
+        return;
+      }
       const next = action.id === "import" ? undefined : await api.discoverThemes(id, action.id);
       if (session?.sessionId !== id) return;
       if (next === null) {
@@ -172,6 +220,7 @@
     } else {
       const previous = stack.pop();
       if (!previous) return;
+      if (remote) market.close();
       themePreview.highlight(null);
       replacing = requested = summary = selectedLook = undefined;
       ({ page, query, active, listing, scroll: scrollTop } = previous);
@@ -184,16 +233,18 @@
     error = undefined;
     requested = theme;
     active = theme?.id ?? action?.id ?? "";
-    if (!theme || !listing) {
+    if (!theme || (!listing && !remote)) {
       themePreview.highlight(theme ? { id: theme.id, revision: theme.revision } : null);
       return;
     }
     const { packageId, variantId } = theme;
     const source = listing;
     themePreview.highlight(theme, async (id, sequence, signal) => {
-      const prepared = await api.prepareThemeImport(id, sequence, packageId, selectedLook);
+      const prepared = source
+        ? await api.prepareThemeImport(id, sequence, packageId, selectedLook)
+        : await api.prepareThemePackage(id, sequence, packageId, variantId);
       signal.throwIfAborted();
-      listing = refreshListing(source, prepared);
+      if (source) listing = refreshListing(source, prepared);
       selectedLook = prepared.inferred ? prepared.entries[0].look : undefined;
       summary = prepared;
       const entry = prepared.entries.find(t => t.variantId === variantId);
@@ -202,7 +253,7 @@
         requested = undefined;
         throw Error("The theme source changed. Select a theme again.");
       }
-      if (!filterThemes([entry], query).length) query = "";
+      if (source && !filterThemes([entry], query).length) query = "";
       active = entry.id;
       requested = entry;
       return { id: entry.id, revision: "trial-" + entry.revision };
@@ -213,7 +264,7 @@
     if (busy) return;
     if (theme.id !== requested?.id || themePreview.error) highlight(theme);
     scrollTop = list?.scrollTop ?? 0;
-    if (listing) {
+    if (listing || remote) {
       const id = sessionId;
       waiting = true;
       const ready = await themePreview.ready();
@@ -312,6 +363,7 @@
     const candidate = details;
     back();
     if (message?.includes("source changed")) {
+      if (remote) return reviewLatest(session.sessionId, candidate, message);
       await manage(candidate, true);
       if (themePreview.error) return;
     }
@@ -321,24 +373,30 @@
   function filter(value: string) {
     if (busy) return;
     query = value;
-    highlight(results[0]);
+    if (remote && session) search(session.sessionId);
+    else highlight(results[0], actions[0]);
     input?.focus();
     void reveal();
   }
 
   function select(theme: PickerTheme) {
     if (busy) return;
-    if (listing) return void manage(theme, true);
+    if (listing || remote) return void manage(theme, true);
     if (theme !== requested) highlight(theme);
     input?.focus();
     void themePreview.accept();
   }
 
   function keyboard(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
+    if (event.key === "Enter" && event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const actionButton = page === "import" && event.target instanceof HTMLButtonElement && event.target.classList.contains("item");
     const key = pickerKey(event, !!details, event.target === input || actionButton);
     if (key === "Escape") {
-      if (details && !confirming) back();
+      if (details && !confirming && !remote) back();
       else void themePreview.cancel();
     } else if (key === "Tab") {
       const items = [...event.currentTarget.querySelectorAll<HTMLElement>("input, button:enabled")].filter(el => el.tabIndex >= 0);
@@ -350,7 +408,7 @@
       if (next) {
         if ("icon" in next) highlight(undefined, next);
         else highlight(next);
-      }
+      } else if (remote && key === "ArrowDown" && !market.error) void market.more();
       void focusPage();
     } else if (key === "Enter") {
       const action = actions.find(item => item.id === active);
@@ -380,6 +438,7 @@
         <button class="glyph back" disabled={busy} title="Back" aria-label="Back" onclick={back}><LucideIcon name="arrow-left" size={16} /></button>
       {/if}
       <strong>{title}</strong>
+      {#if remote && !details}<span class="provider"><LucideIcon name="globe" size={12} />Open VSX</span>{/if}
       <button class="glyph exit" disabled={themePreview.accepting && confirming} title="Close (Esc)" aria-label="Close" onclick={() => themePreview.cancel()}><LucideIcon name="x" size={15} /></button>
     </div>
     {#if details}
@@ -396,9 +455,9 @@
           <div class="search-control">
             <LucideIcon name="search" size={13} />
             <input bind:this={input} value={query} readonly={busy} oninput={event => filter(event.currentTarget.value)}
-              placeholder={listing ? "Filter themes" : "Search themes by name or publisher"} aria-label="Search themes" role="combobox"
+              placeholder={remote ? "Search more themes by name or publisher" : listing ? "Filter themes" : "Search themes by name or publisher"} aria-label="Search themes" role="combobox"
               aria-expanded="true" aria-autocomplete="list" aria-controls="theme-options"
-              aria-activedescendant={active ? "pick-" + active : undefined} autocomplete="off" spellcheck="false" />
+              aria-activedescendant={picked || actions.some(a => a.id === active) ? "pick-" + active : undefined} autocomplete="off" spellcheck="false" />
             {#if query}
               <button class="clear" title="Clear search" aria-label="Clear search" onclick={() => filter("")}><LucideIcon name="x" size={13} /></button>
             {/if}
@@ -427,10 +486,10 @@
         </div>
       {/if}
       {#if page !== "import"}
-        <div class="options" id="theme-options" role="listbox" aria-label="Color Theme" bind:this={list}>
+        <div class="options" id="theme-options" role="listbox" aria-label={title} bind:this={list}>
           {#each results as theme, i (theme.id)}
             {@const info = packageInfo(theme)}
-            {#if !listing && (!i || themeGroup(results[i - 1]) !== themeGroup(theme))}
+            {#if page === "list" && (!i || themeGroup(results[i - 1]) !== themeGroup(theme))}
               <div class="group">{themeGroup(theme)}</div>
             {/if}
             <div class="lineup" class:active={theme === picked}>
@@ -440,28 +499,47 @@
                 onclick={() => select(theme)}>
                 {@render chip(theme)}
                 <span class="name">{theme.name}</span>
-                <span class="hint">{theme.source === "builtin" ? "" : [listing ? info.name : "", info.publisher || (listing ? "" : info.name), info.source, theme.version].filter(Boolean).join(" · ")}</span>
+                <span class="hint">{theme.source === "builtin" ? "" : remote ? [info.name, info.publisher].filter(Boolean).join(" · ") : [listing ? info.name : "", info.publisher || (listing ? "" : info.name), info.source, theme.version].filter(Boolean).join(" · ")}</span>
                 {#if saved.id === theme.id}<span class="tick" aria-label="Current theme"><LucideIcon name="check" size={15} /></span>{/if}
               </button>
               <button class="glyph gear" title={"Manage " + theme.name} aria-label={"Manage " + theme.name}
                 tabindex={theme === picked ? 0 : -1} onclick={() => manage(theme)}><LucideIcon name="settings" size={14} /></button>
             </div>
           {:else}
-            <div class="blank" role="status"><LucideIcon name="search" size={18} />{query ? "No matching themes" : "No themes found"}</div>
+            <div class="blank" role="status">
+              {#if remote && market.loading}<span class="spin"></span>Searching for themes…
+              {:else if remote && market.error}<LucideIcon name="cloud-off" size={20} />{market.error}
+              {:else}
+                <LucideIcon name="search" size={18} />{query ? "No matching themes" : "No themes found"}
+                {#if page === "list"}<button class="button small" onclick={() => navigate(browse)}>Search Open VSX</button>{/if}
+              {/if}
+            </div>
           {/each}
+          {#if remote && market.next !== null && (!market.loading || results.length)}
+            <div class="more">
+              {#if market.error && results.length}<span role="alert">{market.error}</span>{/if}
+              <button class="button small" disabled={market.loading} onclick={() => { input?.focus(); void market.more(); }}>
+                {market.loading ? "Searching…" : market.error ? "Retry" : "Load More"}
+              </button>
+            </div>
+          {/if}
         </div>
       {/if}
       <div class="foot">
         <span class="state" role="status">
           {#if error || themePreview.error}{error || themePreview.error}
           {:else if waiting || themePreview.loading}<span class="spin"></span>Loading preview…
+          {:else if remote}{results.length} {results.length === 1 ? "theme" : "themes"}{market.failed ? " · " + market.failed + " unavailable" : ""}
           {:else if replacing}Reimport {packageInfo(replacing).name}
           {:else if page !== "list"}Local import
           {:else if slot === "oxbow.theme.manual"}Manual selection
           {:else}For {slot === "oxbow.theme.dark" ? "dark" : "light"} mode{/if}
         </span>
+        {#if remote && picked && (themePreview.error || error)}
+          <button class="button small" disabled={busy} onclick={() => { input?.focus(); highlight(picked); }}>Retry</button>
+        {/if}
         <span class="grow"></span><span class="key"><kbd>↑</kbd><kbd>↓</kbd>{page === "import" ? "Navigate" : "Preview"}</span>
-        <span class="key"><kbd>↵</kbd>Select</span><span class="key"><kbd>Esc</kbd>Cancel</span>
+        <span class="key"><kbd>↵</kbd>{remote ? "Install" : "Select"}</span><span class="key"><kbd>Esc</kbd>Cancel</span>
       </div>
     {/if}
   </div>
@@ -499,6 +577,8 @@
   .actions .item.active, .picker .lineup.active { background: var(--side-sel); }
   .picker .lineup { border-radius: var(--radius-m); padding-right: 4px; }
   .picker .options { overflow: auto; min-height: 0; position: relative; padding: 4px 6px 6px; overscroll-behavior: contain; }
+  .picker .provider, .picker .more { display: flex; align-items: center; gap: 4px; color: var(--text2); font-size: var(--text-small); }
+  .picker .more { justify-content: center; padding: 6px; }
   .picker .group { padding: 8px 10px 4px; font-size: var(--text-caption); font-weight: 600; color: var(--text2); }
   .picker .name, .picker .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .picker .name { flex-shrink: 0; max-width: 70%; }

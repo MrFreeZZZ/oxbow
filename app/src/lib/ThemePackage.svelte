@@ -79,7 +79,7 @@
       <button class="button" bind:this={primary} disabled={busy} onclick={back}>Done</button>
     {/if}
   {:else}
-    <button class="button" class:primary={!summary} bind:this={primary} onclick={back}>Done</button>
+    <button class="button" class:primary={!summary} bind:this={primary} onclick={back}>{summary && theme.source === "openvsx" ? "Back" : "Done"}</button>
     {#if summary}<button class="button primary" onclick={confirm}>{replacing ? "Reimport…" : existing ? "Use Installed…" : "Install…"}</button>{/if}
   {/if}
 </div>

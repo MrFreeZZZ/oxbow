@@ -26,6 +26,7 @@ fn hex(bytes: &[u8]) -> String {
 pub(crate) struct Prepared {
     pub(super) package: CandidatePackage,
     pub(super) entries: Vec<ThemeEntry>,
+    pub(super) bytes: usize,
 }
 
 impl Prepared {
@@ -84,8 +85,10 @@ impl Prepared {
             return Err("Theme metadata exceeds 8 MiB.".into());
         }
         hash.update(b"oxbow-theme-v1");
-        hash.update(header);
-        hash.update(json(&(&package.license_text, &package.variants, &package.warnings))?);
+        hash.update(&header);
+        let details = json(&(&package.license_text, &package.variants, &package.warnings))?;
+        let mut size = details.len() + header.len();
+        hash.update(details);
         for variant in &package.variants {
             let payload = prepare_theme(&package, &variant.variant_id)?;
             payload.validate(variant.look)?;
@@ -93,6 +96,7 @@ impl Prepared {
             if bytes.len() > DATA_LIMIT {
                 return Err("Theme data exceeds 8 MiB.".into());
             }
+            size += bytes.len() + variant.path.len();
             let checksum = digest(bytes.as_bytes());
             hash.update(&checksum);
             entries.push(ThemeEntry {
@@ -118,7 +122,12 @@ impl Prepared {
         for entry in &mut entries {
             entry.revision.clone_from(&revision);
         }
-        Ok(Self { package, entries })
+        size += json(&entries)?.len();
+        Ok(Self {
+            package,
+            entries,
+            bytes: size,
+        })
     }
 
     pub(super) fn duplicate<'a>(&self, catalog: &'a ThemeCatalog) -> Option<&'a ThemeEntry> {
@@ -139,7 +148,14 @@ impl Prepared {
             .iter()
             .find(|t| t.variant_id == variant)
             .ok_or("Theme variant unavailable.")?;
-        if self.duplicate(before).is_some() {
+        if self.duplicate(before).is_some()
+            || (entry.source == "openvsx"
+                && before.installed.iter().any(|old| {
+                    old.source == entry.source
+                        && old.publisher == entry.publisher
+                        && old.extension_id == entry.extension_id
+                }))
+        {
             return Err("This package is already installed. Select it from Color Theme.".into());
         }
         let mut after = before.clone();

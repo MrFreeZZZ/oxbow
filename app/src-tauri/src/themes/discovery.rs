@@ -2,10 +2,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauri::{Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use super::install::Prepared;
+use super::openvsx::{Download, Downloads, Registry};
 use super::source::{
     CandidatePackage, NEED_FOLDER, ThemeSource, inspect_directory_manifest, inspect_theme_source, set_inferred_look,
 };
@@ -17,6 +19,7 @@ enum Grant {
     File(PathBuf, Option<PathBuf>),
     Vsix(PathBuf),
     Extension(PathBuf),
+    Registry(Download),
 }
 
 impl Grant {
@@ -28,6 +31,7 @@ impl Grant {
             },
             Self::Vsix(path) => ThemeSource::Vsix(path),
             Self::Extension(root) => ThemeSource::Directory(root),
+            Self::Registry(download) => return Ok(download.prepared.package.clone()),
         })
     }
 
@@ -47,13 +51,15 @@ impl Grant {
 #[derive(Default)]
 pub(crate) struct Imports {
     grants: HashMap<String, Grant>,
-    current: Option<Prepared>,
+    pub(super) current: Option<Arc<Prepared>>,
+    pub(super) downloads: Downloads,
     pub(crate) plan: Option<(u64, super::install::Plan)>,
 }
 
 impl Imports {
     pub(crate) fn invalidate(&mut self) {
         self.current = None;
+        self.downloads = Downloads::default();
         self.plan = None;
     }
 
@@ -84,7 +90,11 @@ impl Imports {
             .entry(id, revision)
             .filter(|e| e.package_id == key && e.variant_id == variant)
             .ok_or("Select the theme again.")?;
-        let source = self.grants.get(key).ok_or("Select the source again.")?.clone();
+        let source = if entry.source == "openvsx" {
+            Grant::Registry(self.downloads.get(key).ok_or("Select the source again.")?)
+        } else {
+            self.grants.get(key).ok_or("Select the source again.")?.clone()
+        };
         let package = &self.current.as_ref().unwrap().package;
         let look = package.variants[0].inferred.then(|| entry.look.clone());
         Ok(Review {
@@ -104,6 +114,15 @@ pub(crate) struct Review {
 }
 
 impl Review {
+    pub(crate) async fn confirmed(self, registry: &Registry) -> CommandResult<Prepared> {
+        if let Grant::Registry(download) = &self.source {
+            registry.verify(download).await?;
+        }
+        tokio::task::spawn_blocking(move || self.recheck())
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
     pub(crate) fn recheck(self) -> CommandResult<Prepared> {
         let prepared = self.source.prepare(self.key, self.look.as_deref())?;
         if prepared.entries[0].revision != self.revision {
@@ -294,7 +313,7 @@ pub(crate) struct Summary {
 }
 
 impl Summary {
-    fn new(package: &Prepared, session: &Session) -> Self {
+    pub(super) fn new(package: &Prepared, session: &Session) -> Self {
         let duplicate = package
             .duplicate(&session.themes.lock().expect("session lock"))
             .cloned();
@@ -339,7 +358,7 @@ pub(crate) async fn prepare_theme_import(
     let _writes = session.settings_writes.lock().await;
     preview::check_owner(&session, owner, session_id, Some(sequence))?;
     let summary = Summary::new(&package, &session);
-    session.imports.lock().expect("session lock").current = Some(package);
+    session.imports.lock().expect("session lock").current = Some(Arc::new(package));
     Ok(summary)
 }
 
@@ -388,7 +407,7 @@ mod tests {
         let revision = format!("trial-{}", entry.revision);
         let mut registry = Imports::default();
         registry.grants.insert("demo".into(), source);
-        registry.current = Some(prepared);
+        registry.current = Some(Arc::new(prepared));
         assert!(registry.review("demo", "wrong", &entry.id, &revision).is_err());
         assert!(
             registry
@@ -410,7 +429,7 @@ mod tests {
         assert_eq!(updated.entries[0].look, "light");
         assert_eq!(updated.entries[0].variant_id, entry.variant_id);
         let next = updated.entries[0].clone();
-        registry.current = Some(updated);
+        registry.current = Some(Arc::new(updated));
         let review = registry
             .review("demo", &next.variant_id, &next.id, &format!("trial-{}", next.revision))
             .unwrap();

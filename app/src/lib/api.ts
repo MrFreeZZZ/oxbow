@@ -411,6 +411,10 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   searchThemePackages: (query: string, offset: number, requestId: ThemeSearchId) =>
     invoke<ThemeSearchPage>("search_theme_packages", { query, offset, requestId }),
   cancelThemeSearch: (requestId: ThemeSearchId) => invoke<void>("cancel_theme_search", { requestId }),
+  refreshThemePackage: (requestId: ThemeSearchId, candidate: string) =>
+    invoke<CandidatePackage>("refresh_theme_package", { requestId, candidate }),
+  prepareThemePackage: (sessionId: number, sequence: number, candidate: string, variant: string) =>
+    invoke<ImportSummary>("prepare_theme_package", { sessionId, sequence, candidate, variant }),
   discoverThemes: (sessionId: number, kind: ImportKind) =>
     invoke<ThemeListing | null>("discover_themes", { sessionId, kind }),
   prepareThemeImport: (sessionId: number, sequence: number, candidate: string, look?: string) =>

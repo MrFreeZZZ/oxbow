@@ -1,6 +1,6 @@
 //! Registry searches fetch pinned manifests only. URLs never cross the IPC boundary.
-use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::{StreamExt, stream};
@@ -8,8 +8,16 @@ use reqwest::{Client, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use tauri::{State, WebviewWindow};
 use tokio::sync::oneshot;
+use uuid::Uuid;
 
-use super::{ThemeCatalog, archive::ARCHIVE_LIMIT, parse, source::CandidatePackage};
+use super::{
+    ThemeCatalog,
+    archive::ARCHIVE_LIMIT,
+    discovery::Summary,
+    install::{Prepared, digest},
+    parse,
+    source::{CandidatePackage, ThemeSource, inspect_theme_source},
+};
 use crate::{CommandResult, preferences::preview, session::Session};
 
 const EXPIRED: &str = "This theme search is no longer active.";
@@ -56,7 +64,7 @@ struct Results {
     extensions: Vec<serde_json::Value>,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Release {
     namespace: String,
     name: String,
@@ -91,9 +99,82 @@ struct Metadata {
 #[derive(Deserialize)]
 struct Files {
     manifest: String,
+    download: Option<String>,
+    sha256: Option<String>,
 }
 
 type Identity = (String, String);
+const CHANGED: &str = "The Open VSX source changed. Review the new version before installing.";
+
+// A small receipt for each visible result survives eviction from the manifest cache.
+// Never take a URL, identity, path or expected digest from the webview.
+#[derive(Clone)]
+struct Pin {
+    release: Release,
+    fingerprint: String,
+}
+
+impl Pin {
+    fn new(package: &CandidatePackage) -> Self {
+        let paths = package.variants.iter().map(|v| &v.path).collect::<Vec<_>>();
+        let data = (
+            &package.publisher,
+            &package.name,
+            &package.version,
+            &package.display_name,
+            &package.license,
+            &package.variants,
+            paths,
+        );
+        Self {
+            release: Release {
+                namespace: package.publisher.clone().unwrap(),
+                name: package.name.clone(),
+                version: package.version.clone().unwrap(),
+            },
+            fingerprint: digest(&serde_json::to_vec(&data).expect("manifest fields")),
+        }
+    }
+
+    fn validate(&self, package: &CandidatePackage) -> CommandResult<()> {
+        if self.release.matches(package) && self.fingerprint == Self::new(package).fingerprint {
+            return Ok(());
+        }
+        Err(CHANGED.into())
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Download {
+    pub(super) prepared: Arc<Prepared>,
+    search: RequestId,
+    checksum: String,
+}
+
+// Owned by Imports, so closing the picker releases everything even on an OS or owner change.
+// Keep normalized data only. Neither the archive nor a temporary directory survives inspection.
+#[derive(Default)]
+pub(super) struct Downloads(VecDeque<Download>);
+
+impl Downloads {
+    pub(super) fn get(&self, key: &str) -> Option<Download> {
+        self.0.iter().find(|d| d.prepared.package.key == key).cloned()
+    }
+
+    fn remember(&mut self, download: Download) -> CommandResult<()> {
+        const LIMIT: usize = 3 * ARCHIVE_LIMIT;
+        if download.prepared.bytes > LIMIT {
+            return Err("Prepared theme data exceeds 75 MiB.".into());
+        }
+        self.0
+            .retain(|d| d.prepared.package.key != download.prepared.package.key);
+        self.0.push_back(download);
+        while self.0.len() > 3 || self.0.iter().map(|d| d.prepared.bytes).sum::<usize>() > LIMIT {
+            self.0.pop_front();
+        }
+        Ok(())
+    }
+}
 
 fn installed(themes: &ThemeCatalog) -> HashSet<Identity> {
     themes
@@ -110,22 +191,25 @@ struct Search {
     query: String,
     next_offset: Option<usize>,
     seen: HashSet<Identity>,
+    pins: HashMap<String, Pin>,
+    selected: Option<(u64, String)>,
     cancel: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Default)]
 pub(crate) struct Registry {
+    key_seed: OnceLock<Uuid>,
     client: Mutex<Option<Client>>,
     retry_at: Mutex<Option<Instant>>,
     cache: Mutex<VecDeque<Arc<CandidatePackage>>>,
     active: Mutex<Search>,
+    preparing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone, Copy)]
 enum Resource {
     Api,
     File,
-    #[allow(dead_code)] // Reserved for the selected package, never fetched by search.
     Archive,
 }
 
@@ -160,6 +244,10 @@ fn retry_after(value: &str) -> Duration {
         Some((date.unix_timestamp() - OffsetDateTime::now_utc().unix_timestamp()).max(0) as u64)
     });
     Duration::from_secs(seconds.unwrap_or(60).clamp(1, 86_400))
+}
+
+async fn request(client: &Client, url: Url) -> CommandResult<Response> {
+    client.get(url).send().await.map_err(|_| NETWORK.into())
 }
 
 impl Registry {
@@ -259,6 +347,29 @@ impl Registry {
         .map_err(|_| TIMEOUT)?
     }
 
+    async fn metadata<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        release: &Release,
+        latest: bool,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<(Url, Metadata)> {
+        let mut path = format!("{}/{}", release.namespace, release.name);
+        if !latest {
+            path.push('/');
+            path.push_str(&release.version);
+        }
+        let url = Url::parse(API).unwrap().join(&path).map_err(|_| INVALID)?;
+        let (base, bytes) = self.get(Resource::Api, url, send).await?;
+        let meta: Metadata = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        if !meta.release.valid() || meta.release.namespace != release.namespace || meta.release.name != release.name {
+            return Err(INVALID.into());
+        }
+        if !latest && meta.release.version != release.version {
+            return Err(CHANGED.into());
+        }
+        Ok((base, meta))
+    }
+
     async fn manifest<F: Future<Output = CommandResult<Response>> + Send>(
         &self,
         release: Release,
@@ -274,28 +385,248 @@ impl Registry {
         {
             return Ok(Some(found));
         }
-        let path = format!("{}/{}/{}", release.namespace, release.name, release.version);
-        let url = Url::parse(API).unwrap().join(&path).map_err(|_| INVALID)?;
-        let (base, bytes) = self.get(Resource::Api, url, send).await?;
-        let meta: Metadata = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-        if meta.release != release || meta.files.manifest.trim().is_empty() {
+        let (base, meta) = self.metadata(&release, false, send).await?;
+        self.read_manifest(base, meta, send).await
+    }
+
+    async fn read_manifest<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        base: Url,
+        meta: Metadata,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<Option<Arc<CandidatePackage>>> {
+        let Metadata { release, files } = meta;
+        if files.manifest.trim().is_empty() {
             return Err(INVALID.into());
         }
-        let url = base.join(&meta.files.manifest).map_err(|_| UNSAFE)?;
+        let url = base.join(&files.manifest).map_err(|_| UNSAFE)?;
         let (_, bytes) = self.get(Resource::File, url, send).await?;
-        let package = match parse::manifest(bytes, None, "openvsx") {
+        let mut package = match parse::manifest(bytes, None, "openvsx") {
             Err(message) if message == parse::NO_THEMES => return Ok(None),
-            package => Arc::new(package?),
+            package => package?,
         };
         if !release.matches(&package) {
             return Err(INVALID.into());
         }
+        // The same exact release and manifest keep their temporary ID across
+        // eviction and new queries without keeping an unbounded table of keys.
+        let seed = self.key_seed.get_or_init(Uuid::new_v4);
+        let key = digest(format!("{seed}/{}", Pin::new(&package).fingerprint).as_bytes());
+        package.key = Uuid::parse_str(&key[..32]).unwrap().to_string();
+        let package = Arc::new(package);
         let mut cache = self.cache.lock().expect("registry lock");
+        cache.retain(|p| !release.matches(p));
         if cache.len() == 100 {
             cache.pop_front();
         }
         cache.push_back(package.clone());
         Ok(Some(package))
+    }
+
+    async fn refresh<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        id: RequestId,
+        key: &str,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<Arc<CandidatePackage>> {
+        let pin = {
+            let active = self.active.lock().expect("registry lock");
+            if active.id != id {
+                return Err(EXPIRED.into());
+            }
+            active.pins.get(key).ok_or(EXPIRED)?.clone()
+        };
+        // Search can lag behind a release. Read the publisher's exact extension
+        // directly, bypassing both the search index and cached manifest.
+        let (base, meta) = self.metadata(&pin.release, true, send).await?;
+        let package = self.read_manifest(base, meta, send).await?.ok_or(parse::NO_THEMES)?;
+        let mut active = self.active.lock().expect("registry lock");
+        if active.id != id || active.pins.remove(key).is_none() {
+            return Err(EXPIRED.into());
+        }
+        active.pins.insert(package.key.clone(), Pin::new(&package));
+        Ok(package)
+    }
+
+    async fn checksum<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        url: Option<&Url>,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<String> {
+        let url = url.ok_or("Open VSX did not provide a SHA-256 checksum.")?;
+        let (_, bytes) = self.get(Resource::File, url.clone(), send).await?;
+        if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+            return Err("Invalid Open VSX SHA-256 checksum.".into());
+        }
+        Ok(String::from_utf8(bytes).unwrap().to_ascii_lowercase())
+    }
+
+    async fn archive_info<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        release: &Release,
+        latest: bool,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<(Url, String)> {
+        let (base, meta) = self.metadata(release, latest, send).await?;
+        if meta.release != *release {
+            return Err(CHANGED.into());
+        }
+        let files = meta.files;
+        let url = |value: String| base.join(&value).map_err(|_| UNSAFE);
+        let checksum = files.sha256.filter(|s| !s.trim().is_empty()).map(url).transpose()?;
+        let checksum = self.checksum(checksum.as_ref(), send).await?;
+        let archive = url(files
+            .download
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("Missing Open VSX archive.")?)?;
+        Resource::Archive.check(&archive)?;
+        Ok((archive, checksum))
+    }
+
+    async fn download<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        pin: Pin,
+        key: String,
+        variant: &str,
+        search: RequestId,
+        cached: Option<Download>,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<Download> {
+        if let Some(download) = &cached
+            && download.search == search
+        {
+            return Ok(download.clone());
+        }
+        let manifest = self.manifest(pin.release.clone(), send).await?.ok_or(CHANGED)?;
+        pin.validate(&manifest)?;
+        if !manifest.variants.iter().any(|v| v.variant_id == variant) {
+            return Err("Theme variant unavailable.".into());
+        }
+        let (url, checksum) = self.archive_info(&pin.release, false, send).await?;
+        if let Some(download) = cached
+            && download.checksum == checksum
+        {
+            return Ok(Download { search, ..download });
+        }
+        let (_, bytes) = self.get(Resource::Archive, url, send).await?;
+        tokio::task::spawn_blocking(move || {
+            if digest(&bytes) != checksum {
+                return Err("Open VSX SHA-256 checksum mismatch.".into());
+            }
+            let mut package = inspect_theme_source(ThemeSource::OpenVsx(bytes))?;
+            // Localized labels can differ when a VSIX supplies package.nls.json.
+            if !pin.release.matches(&package)
+                || manifest.variants.len() != package.variants.len()
+                || manifest.variants.iter().zip(&package.variants).any(|(a, b)| {
+                    a.variant_id != b.variant_id
+                        || a.path != b.path
+                        || a.look != b.look
+                        || a.high_contrast != b.high_contrast
+                })
+            {
+                return Err("The VSIX does not match the Open VSX manifest.".into());
+            }
+            package.key = key;
+            Ok(Download {
+                prepared: Arc::new(Prepared::new(package)?),
+                search,
+                checksum,
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    pub(super) async fn verify(&self, download: &Download) -> CommandResult<()> {
+        let client = self.client()?;
+        self.verify_with(download, &|url| request(&client, url)).await
+    }
+
+    async fn verify_with<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        download: &Download,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<()> {
+        let release = Pin::new(&download.prepared.package).release;
+        let (_, checksum) = self.archive_info(&release, true, send).await?;
+        if checksum != download.checksum {
+            self.cache
+                .lock()
+                .expect("registry lock")
+                .retain(|p| !release.matches(p));
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+
+    fn selected(&self, id: RequestId, candidate: &str) -> bool {
+        let active = self.active.lock().expect("registry lock");
+        active.id == id && active.selected.as_ref().is_some_and(|(_, key)| key == candidate)
+    }
+
+    async fn prepare<F: Future<Output = CommandResult<Response>> + Send>(
+        &self,
+        session: &Session,
+        reservation: RequestId,
+        candidate: String,
+        variant: &str,
+        check: impl Fn(Option<u64>) -> CommandResult<()>,
+        send: &(impl Fn(Url) -> F + Sync),
+    ) -> CommandResult<Summary> {
+        let RequestId { session_id, sequence } = reservation;
+        check(Some(sequence))?;
+        let (pin, search) = {
+            let mut active = self.active.lock().expect("registry lock");
+            if active.id.session_id != session_id || active.selected.as_ref().is_some_and(|(seq, _)| *seq > sequence) {
+                return Err(EXPIRED.into());
+            }
+            let pin = active.pins.get(&candidate).ok_or(EXPIRED)?.clone();
+            active.selected = Some((sequence, candidate.clone()));
+            (pin, active.id)
+        };
+        // Two variants can overlap while the first archive is still in flight. Let
+        // the first fill the cache, but only publish the newest reservation.
+        let _guard = self.preparing.lock().await;
+        check(Some(sequence))?;
+        let cached = session.imports.lock().expect("session lock").downloads.get(&candidate);
+        let download = {
+            let cancelled = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    if check(None).is_err() || !self.selected(search, &candidate) {
+                        break;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = cancelled => return Err(EXPIRED.into()),
+                result = self.download(pin, candidate.clone(), variant, search, cached, send) => result?,
+            }
+        };
+        let _writes = session.settings_writes.lock().await;
+        check(None)?;
+        let package = download.prepared.clone();
+        if !package.entries.iter().any(|e| e.variant_id == variant) {
+            return Err("Theme variant unavailable.".into());
+        }
+        if !self.selected(search, &candidate) {
+            return Err(EXPIRED.into());
+        }
+        let mut imports = session.imports.lock().expect("session lock");
+        imports.downloads.remember(download)?;
+        check(Some(sequence))?;
+        let summary = Summary::new(&package, session);
+        imports.current = Some(package);
+        Ok(summary)
+    }
+
+    pub(crate) fn end_session(&self) {
+        self.cache.lock().expect("registry lock").clear();
+        let mut active = self.active.lock().expect("registry lock");
+        *active = Search {
+            id: active.id,
+            ..Default::default()
+        };
     }
 
     fn cancel(&self, id: RequestId) {
@@ -347,6 +678,9 @@ impl Registry {
         let page = result?;
         active.next_offset = page.next_offset;
         active.seen.extend(seen);
+        for package in &page.packages {
+            active.pins.insert(package.key.clone(), Pin::new(package));
+        }
         Ok(page)
     }
 
@@ -447,6 +781,48 @@ impl Registry {
 }
 
 #[tauri::command]
+pub(crate) async fn refresh_theme_package(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    registry: State<'_, Registry>,
+    request_id: RequestId,
+    candidate: String,
+) -> CommandResult<Arc<CandidatePackage>> {
+    preview::check_owner(&session, window.label(), request_id.session_id, None)?;
+    let client = registry.client()?;
+    let package = registry
+        .refresh(request_id, &candidate, &|url| request(&client, url))
+        .await?;
+    preview::check_owner(&session, window.label(), request_id.session_id, None)?;
+    Ok(package)
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_theme_package(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    registry: State<'_, Registry>,
+    session_id: u64,
+    sequence: u64,
+    candidate: String,
+    variant: String,
+) -> CommandResult<Summary> {
+    let owner = window.label();
+    preview::check_owner(&session, owner, session_id, Some(sequence))?;
+    let client = registry.client()?;
+    registry
+        .prepare(
+            &session,
+            RequestId { session_id, sequence },
+            candidate,
+            &variant,
+            |seq| preview::check_owner(&session, owner, session_id, seq),
+            &|url| request(&client, url),
+        )
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn search_theme_packages(
     window: WebviewWindow,
     session: State<'_, Session>,
@@ -458,10 +834,7 @@ pub(crate) async fn search_theme_packages(
     preview::check_owner(&session, window.label(), request_id.session_id, None)?;
     let installed = installed(&session.themes.lock().expect("session lock"));
     let client = registry.client()?;
-    let send = |url| {
-        let request = client.get(url);
-        async move { request.send().await.map_err(|_| NETWORK.into()) }
-    };
+    let send = |url| request(&client, url);
     let owner_closed = async {
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -504,6 +877,347 @@ mod tests {
         session_id: 1,
         sequence: 1,
     };
+
+    fn archive(manifest: &str) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        use zip::{ZipWriter, write::SimpleFileOptions};
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        for (file, data) in [
+            ("package.json", manifest),
+            ("themes/dark.json", r##"{"colors":{"editor.background":"#112233"}}"##),
+            ("themes/soft.json", r##"{"colors":{"editor.background":"#778899"}}"##),
+        ] {
+            archive
+                .start_file(format!("extension/{file}"), SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(data.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    async fn duo(client: &Registry) -> Arc<CandidatePackage> {
+        let page = client
+            .search("red & blue", 0, ID, &Default::default(), &registry)
+            .await
+            .unwrap();
+        page.packages
+            .into_iter()
+            .find(|p| p.publisher.as_deref() == Some("night"))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn overlapping_variants_share_a_verified_archive_after_manifest_eviction() {
+        let client = Registry::default();
+        let package = duo(&client).await;
+        client.cache.lock().unwrap().clear();
+        let root = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let profile = Session::default();
+        let bytes = archive(MANIFEST);
+        let requests = AtomicUsize::new(0);
+        let selected = AtomicUsize::new(1);
+        let entered = tokio::sync::Notify::new();
+        let resume = tokio::sync::Notify::new();
+        let send = async |url: Url| {
+            if url.path().ends_with(".vsix") {
+                assert_eq!(requests.fetch_add(1, Ordering::SeqCst), 0);
+                entered.notify_one();
+                resume.notified().await;
+                return Ok(http::Response::new(bytes.clone()).into());
+            }
+            if url.path().ends_with(".sha256") {
+                return Ok(ok(digest(&bytes).to_uppercase()));
+            }
+            if url.path() == "/api/night/duo" {
+                return Ok(ok(META));
+            }
+            registry(url).await
+        };
+        let check = |seq: Option<u64>| {
+            if seq.is_some_and(|s| s as usize != selected.load(Ordering::SeqCst)) {
+                Err(EXPIRED.into())
+            } else {
+                Ok(())
+            }
+        };
+        let prepare = |sequence, index: usize| {
+            client.prepare(
+                &profile,
+                RequestId { sequence, ..ID },
+                package.key.clone(),
+                &package.variants[index].variant_id,
+                check,
+                &send,
+            )
+        };
+        let (first, second) = tokio::join!(prepare(1, 1), async {
+            entered.notified().await;
+            assert!(profile.settings_writes.try_lock().is_ok());
+            selected.store(2, Ordering::SeqCst);
+            resume.notify_one();
+            prepare(2, 0).await
+        });
+        assert_eq!(first.err().unwrap(), EXPIRED);
+        second.unwrap();
+        prepare(2, 1).await.unwrap();
+        assert_eq!(client.cache.lock().unwrap().front().unwrap().key, package.key);
+        // Replacing the query drops its pins. The prepared release must still
+        // map back to the same ID when the short manifest cache has expired.
+        client.cache.lock().unwrap().clear();
+        let newer = RequestId { sequence: 2, ..ID };
+        let page = client
+            .search("red & blue", 0, newer, &Default::default(), &send)
+            .await
+            .unwrap();
+        assert!(page.packages.iter().any(|p| p.key == package.key));
+        prepare(2, 0).await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let download = profile.imports.lock().unwrap().downloads.get(&package.key).unwrap();
+        let soft = &download.prepared.entries[0];
+        assert_eq!(soft.name, "Duo Soft");
+        assert_eq!(soft.sample.as_ref().unwrap()[0].as_deref(), Some("#778899"));
+        let other = &download.prepared.entries[1];
+        assert_eq!(other.sample.as_ref().unwrap()[0].as_deref(), Some("#112233"));
+        let trial = format!("trial-{}", soft.revision);
+        let review = profile
+            .imports
+            .lock()
+            .unwrap()
+            .review(&package.key, &soft.variant_id, &soft.id, &trial)
+            .unwrap();
+        client.verify_with(&download, &send).await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert!(root.path().read_dir().unwrap().next().is_none());
+        let approved = review.recheck().unwrap();
+        let (catalog, settings) = approved
+            .apply(
+                root.path(),
+                &ThemeCatalog::default(),
+                "oxbow.theme.dark",
+                &soft.variant_id,
+                Ok,
+            )
+            .unwrap();
+        assert_eq!(settings["oxbow.theme.dark"], soft.id);
+        assert_eq!(catalog.installed.len(), 2);
+        assert_eq!(catalog.installed[0].revision, soft.revision);
+        assert_eq!(ThemeCatalog::read(root.path()).unwrap(), catalog);
+        let changed = async |url: Url| {
+            assert_eq!(url.path(), "/api/night/duo");
+            Ok(ok(META.replace("2.0.0", "2.1.0")))
+        };
+        assert_eq!(client.verify_with(&download, &changed).await.unwrap_err(), CHANGED);
+        let tampered = async |url: Url| {
+            if url.path().ends_with(".sha256") {
+                return Ok(ok("0".repeat(64)));
+            }
+            send(url).await
+        };
+        assert_eq!(client.verify_with(&download, &tampered).await.unwrap_err(), CHANGED);
+    }
+
+    #[tokio::test]
+    async fn refresh_uses_exact_second_page_identity_even_if_search_still_lists_an_old_version() {
+        let client = Registry::default();
+        let stale = async |url: Url| {
+            if url.path() == "/api/-/search" {
+                let publisher = if url.query().unwrap().ends_with("offset=0") {
+                    "day"
+                } else {
+                    "night"
+                };
+                return Ok(ok(serde_json::json!({"offset":0,"totalSize":2,"extensions":[
+                    {"namespace":publisher,"name":"duo","version":"2.0.0"}
+                ]})
+                .to_string()));
+            }
+            registry(url).await
+        };
+        let first = client.search("duo", 0, ID, &Default::default(), &stale).await.unwrap();
+        let second = client.search("duo", 1, ID, &Default::default(), &stale).await.unwrap();
+        let old = &second.packages[0];
+        let wrong = async |_: Url| Ok(ok(META.replace("night", "day")));
+        assert!(client.refresh(ID, &old.key, &wrong).await.is_err());
+        let latest = async |url: Url| {
+            Ok(match url.path() {
+                "/api/night/duo" => ok(META.replace("2.0.0", "2.1.0")),
+                "/api/night/duo/2.1.0/file/package.json" => ok(MANIFEST.replace("2.0.0", "2.1.0")),
+                _ => panic!("unexpected fetch during refresh: {url}"),
+            })
+        };
+        let updated = client.refresh(ID, &old.key, &latest).await.unwrap();
+        assert_ne!(old.key, updated.key);
+        assert_eq!(updated.version.as_deref(), Some("2.1.0"));
+        assert_eq!(updated.variants[0].variant_id, old.variants[0].variant_id);
+        let active = client.active.lock().unwrap();
+        assert!(active.pins.contains_key(&first.packages[0].key));
+        assert!(active.pins.contains_key(&updated.key));
+        assert!(!active.pins.contains_key(&old.key));
+    }
+
+    #[tokio::test]
+    async fn refocused_package_with_changed_checksum_gets_fresh_content() {
+        let client = Registry::default();
+        let package = duo(&client).await;
+        let requests = AtomicUsize::new(0);
+        let load = async |search, cached, data: Vec<u8>| {
+            let send = async |url: Url| {
+                if url.path().ends_with(".sha256") {
+                    return Ok(ok(digest(&data)));
+                }
+                if url.path().ends_with(".vsix") {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    return Ok(http::Response::new(data.clone()).into());
+                }
+                registry(url).await
+            };
+            client
+                .download(
+                    Pin::new(&package),
+                    package.key.clone(),
+                    &package.variants[0].variant_id,
+                    search,
+                    cached,
+                    &send,
+                )
+                .await
+                .unwrap()
+        };
+        let first = load(ID, None, archive(MANIFEST)).await;
+        let previous = first.checksum.clone();
+        let second = load(
+            RequestId { sequence: 2, ..ID },
+            Some(first),
+            archive(&format!("{MANIFEST} ")),
+        )
+        .await;
+        assert_ne!(second.checksum, previous);
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn cancel_drops_archive_io_and_never_grants_a_preview() {
+        let client = Registry::default();
+        let package = duo(&client).await;
+        let profile = Session::default();
+        let send = async |url: Url| {
+            if url.path().ends_with(".vsix") {
+                client.cancel(ID);
+                return std::future::pending().await;
+            }
+            if url.path().ends_with(".sha256") {
+                return Ok(ok("0".repeat(64)));
+            }
+            registry(url).await
+        };
+        let request = client.prepare(
+            &profile,
+            ID,
+            package.key.clone(),
+            &package.variants[0].variant_id,
+            |_| Ok(()),
+            &send,
+        );
+        let result = tokio::time::timeout(Duration::from_secs(2), request).await.unwrap();
+        assert_eq!(result.err().unwrap(), EXPIRED);
+        assert!(profile.imports.lock().unwrap().downloads.0.is_empty());
+        assert!(profile.imports.lock().unwrap().current.is_none());
+    }
+
+    #[tokio::test]
+    async fn reject_changed_publisher_extension_version_path_and_digest() {
+        let client = Registry::default();
+        let package = duo(&client).await;
+        for manifest in [
+            MANIFEST.replace("night", "other"),
+            MANIFEST.replace("duo", "alias"),
+            MANIFEST.replace("2.0.0", "2.0.1"),
+            MANIFEST
+                .replace("soft.json", "dark.json")
+                .replace("\"label\": \"Duo Soft\"", "\"id\": \"other\""),
+            MANIFEST.into(),
+        ] {
+            let bytes = archive(&manifest);
+            let mismatch = manifest == MANIFEST;
+            let send = async |url: Url| {
+                if url.path().ends_with(".sha256") {
+                    return Ok(ok(if mismatch { "0".repeat(64) } else { digest(&bytes) }));
+                }
+                if url.path().ends_with(".vsix") {
+                    return Ok(http::Response::new(bytes.clone()).into());
+                }
+                registry(url).await
+            };
+            let result = client
+                .download(
+                    Pin::new(&package),
+                    package.key.clone(),
+                    &package.variants[0].variant_id,
+                    ID,
+                    None,
+                    &send,
+                )
+                .await;
+            let message = result.err().unwrap();
+            assert!(
+                message.contains(if mismatch { "SHA-256" } else { "manifest" }),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalized_cache_is_bounded_reuses_active_packages_and_drops_on_close() {
+        let mut imports = super::super::discovery::Imports::default();
+        let make = |key: &str, size| {
+            let mut package = inspect_theme_source(ThemeSource::OpenVsx(archive(MANIFEST))).unwrap();
+            package.key = key.into();
+            let mut prepared = Prepared::new(package).unwrap();
+            prepared.bytes = size;
+            Download {
+                prepared: Arc::new(prepared),
+                search: ID,
+                checksum: String::new(),
+            }
+        };
+        for key in ["a", "b", "c"] {
+            imports.downloads.remember(make(key, ARCHIVE_LIMIT)).unwrap();
+        }
+        let first = imports.downloads.get("a").unwrap();
+        let weak = Arc::downgrade(&first.prepared);
+        imports.downloads.remember(first).unwrap();
+        imports.downloads.remember(make("d", 1)).unwrap();
+        assert_eq!(imports.downloads.0.len(), 3);
+        assert!(imports.downloads.get("b").is_none());
+        imports.downloads.remember(make("e", ARCHIVE_LIMIT + 1)).unwrap();
+        assert_eq!(imports.downloads.0.len(), 3);
+        imports.downloads.remember(make("f", 2 * ARCHIVE_LIMIT)).unwrap();
+        assert_eq!(imports.downloads.0.len(), 1);
+        assert!(imports.downloads.remember(make("g", 3 * ARCHIVE_LIMIT + 1)).is_err());
+        assert!(weak.upgrade().is_none());
+        let last = Arc::downgrade(&imports.downloads.get("f").unwrap().prepared);
+        drop(imports);
+        assert!(last.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn malformed_or_missing_checksum_never_fetches_an_archive() {
+        let client = Registry::default();
+        for checksum in [None, Some("bad"), Some(""), Some(&"Z".repeat(64))] {
+            let url = checksum.map(|_| Url::parse("https://open-vsx.org/hash").unwrap());
+            let send = async |url: Url| {
+                assert_eq!(url.path(), "/hash");
+                Ok(ok(checksum.unwrap()))
+            };
+            assert!(
+                client
+                    .checksum(url.as_ref(), &send)
+                    .await
+                    .unwrap_err()
+                    .contains("SHA-256")
+            );
+        }
+    }
 
     fn ok(data: impl Into<String>) -> Response {
         http::Response::new(data.into()).into()

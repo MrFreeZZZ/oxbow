@@ -340,6 +340,8 @@ fn main() {
             preview::accept_theme,
             themes::openvsx::search_theme_packages,
             themes::openvsx::cancel_theme_search,
+            themes::openvsx::refresh_theme_package,
+            themes::openvsx::prepare_theme_package,
             themes::discovery::discover_themes,
             themes::discovery::prepare_theme_import,
             themes::discovery::theme_import_payload,
