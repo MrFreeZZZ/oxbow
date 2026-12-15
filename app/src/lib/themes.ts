@@ -1,5 +1,6 @@
 // Code palettes follow the window's appearance. See app/code-theme-sources.json for sources.
 
+import type { ThemeCatalog, ThemeEntry } from "./themeCatalog.ts";
 import type { MenuEntry } from "./Menu.svelte";
 import defaultCodeThemeId from "../../code-theme-default.json" with { type: "json" };
 import diffThemeOverrides from "./diffThemeOverrides.json" with { type: "json" };
@@ -35,7 +36,12 @@ export interface DiffColors {
   hunk: string;
 }
 
-type Look = "light" | "dark";
+export type Look = "light" | "dark";
+
+export type DiffLayers = Partial<Pick<DiffColors, "addLine" | "delLine" | "addWord" | "delWord">> & {
+  lineNumber?: string;
+  foreground?: string;
+};
 
 export interface CodeTheme {
   id: string;
@@ -43,6 +49,7 @@ export interface CodeTheme {
   name: string;
   palette: Palette;
   workbench?: WorkbenchColors;
+  diffLayers?: DiffLayers;
 }
 
 export const defaultCodeTheme = (look: Look) => `${defaultCodeThemeId}/${look}`;
@@ -102,10 +109,28 @@ const LOOKS = ["light", "dark"] as const;
 let themeNameCollator: Intl.Collator | undefined;
 export const compareThemeNames = (a: string, b: string) => (themeNameCollator ??= new Intl.Collator("en")).compare(a, b);
 
+export const builtinEntries: readonly ThemeEntry[] = CODE_THEMES.map(({ id, name, look }) => ({
+  id, name, look, packageId: id.split("/")[0], variantId: look, revision: "builtin", highContrast: false, source: "builtin",
+}));
+
 let menuThemes: readonly CodeTheme[] | undefined;
-export function sortedCodeThemes(): readonly CodeTheme[] {
-  return menuThemes ??= LOOKS.flatMap((look) => CODE_THEMES.filter((theme) => theme.look === look)
+let catalogMenu: { snapshot: ThemeCatalog; generation: number; entries: readonly ThemeEntry[] } | undefined;
+
+export function sortedCodeThemes(): readonly CodeTheme[];
+export function sortedCodeThemes(snapshot: ThemeCatalog): readonly ThemeEntry[];
+export function sortedCodeThemes(snapshot?: ThemeCatalog): readonly (CodeTheme | ThemeEntry)[] {
+  // The current menu steps through built-in palette objects by reference.
+  if (!snapshot) return menuThemes ??= LOOKS.flatMap((look) => CODE_THEMES.filter((theme) => theme.look === look)
     .sort((a, b) => compareThemeNames(a.name, b.name)));
+
+  if (catalogMenu?.snapshot === snapshot && catalogMenu.generation === snapshot.generation) return catalogMenu.entries;
+  const group = (entry: ThemeEntry) => entry.highContrast ? 2 : entry.look === "light" ? 0 : 1;
+  const entries = [...builtinEntries, ...snapshot.installed].sort((a, b) =>
+    group(a) - group(b) ||
+    Number(b.id === defaultCodeTheme(b.look)) - Number(a.id === defaultCodeTheme(a.look)) ||
+    compareThemeNames(a.name, b.name) || compareThemeNames(a.id, b.id));
+  catalogMenu = { snapshot, generation: snapshot.generation, entries };
+  return entries;
 }
 
 export function resolveCodeTheme(id: string, fallbackLook: Look): CodeTheme {
@@ -155,7 +180,7 @@ export function blendHex(base: string, tint: string, alpha: number): string {
 
 type PaletteVariables = Readonly<Record<string, string>>;
 const paletteVariables = new WeakMap<CodeTheme, PaletteVariables>();
-const diffSources: Readonly<Record<string, Partial<Pick<DiffColors, "addLine" | "delLine" | "addWord" | "delWord">> & { lineNumber?: string; foreground?: string }>> = diffThemeOverrides;
+const diffSources: Readonly<Record<string, DiffLayers>> = diffThemeOverrides;
 
 function vscodeDiffLayer(value: string): string {
   if (value.length !== 9) return value;
@@ -171,7 +196,7 @@ const shellSurfaces = {
 };
 
 // Structural surfaces stay opaque so tabs and toolbars can join the window beneath them.
-function opaqueOver(color: string | undefined, base: string): string {
+export function opaqueOver(color: string | undefined, base: string): string {
   if (!color) return base;
   return color.length === 9 ? blendHex(base, color.slice(0, 7), parseInt(color.slice(7), 16) / 255).toUpperCase() : color;
 }
@@ -303,7 +328,8 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
   const wordAlpha = dark ? 0.38 : 0.30;
   const addLine = diff?.addLine ?? blendHex(palette.bg, palette.add, lineAlpha);
   const delLine = diff?.delLine ?? blendHex(palette.bg, palette.del, lineAlpha);
-  const layers = diffSources[theme.id];
+  const layers = theme.diffLayers ?? diffSources[theme.id];
+  const baseLayers = theme.diffLayers && diffSources[defaultCodeTheme(look)];
   const vars = {
     ...ui,
     "--theme-fg": layers?.foreground ?? palette.fg,
@@ -321,11 +347,11 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
     "--add-word": diff?.addWord ?? blendHex(addLine, palette.add, wordAlpha),
     "--del-word": diff?.delWord ?? blendHex(delLine, palette.del, wordAlpha),
     // VS Code draws the word layer over the line layer. Keep each alpha until rendering.
-    "--diff-add": vscodeDiffLayer(layers?.addLine ?? "#9BB95533"),
-    "--diff-del": vscodeDiffLayer(layers?.delLine ?? "#FF000033"),
-    "--diff-add-word": vscodeDiffLayer(layers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40")),
-    "--diff-del-word": vscodeDiffLayer(layers?.delWord ?? "#FF000033"),
-    "--diff-number": layers?.lineNumber ?? diff?.ln ?? palette.com,
+    "--diff-add": vscodeDiffLayer(layers?.addLine ?? baseLayers?.addLine ?? "#9BB95533"),
+    "--diff-del": vscodeDiffLayer(layers?.delLine ?? baseLayers?.delLine ?? "#FF000033"),
+    "--diff-add-word": vscodeDiffLayer(layers?.addWord ?? baseLayers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40")),
+    "--diff-del-word": vscodeDiffLayer(layers?.delWord ?? baseLayers?.delWord ?? "#FF000033"),
+    "--diff-number": layers?.lineNumber ?? baseLayers?.lineNumber ?? diff?.ln ?? palette.com,
     "--fold-bg": diff?.hunk ?? blendHex(palette.bg, palette.fg, 0.08),
   };
   paletteVariables.set(theme, vars);

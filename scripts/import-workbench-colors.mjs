@@ -4,9 +4,8 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { packWorkbench, themeHex, workbenchColorKeys } from "../app/src/lib/workbenchTheme.ts";
+import { packWorkbench, pickWorkbenchColors } from "../app/src/lib/workbenchTheme.ts";
 
-const keys = [...new Set(Object.values(workbenchColorKeys).flat())].sort();
 const output = new URL("../app/src/lib/workbenchColors.json", import.meta.url);
 let ts;
 
@@ -23,11 +22,7 @@ function inheritedColors(file, active = new Set()) {
 }
 
 export function readWorkbenchColors(file) {
-  const colors = inheritedColors(file);
-  return Object.fromEntries(keys.flatMap(key => {
-    const color = themeHex(colors[key]);
-    return color ? [[key, color]] : [];
-  }));
+  return pickWorkbenchColors(inheritedColors(file));
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

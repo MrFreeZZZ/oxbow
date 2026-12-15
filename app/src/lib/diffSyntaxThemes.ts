@@ -5,6 +5,9 @@ export type DiffSyntaxTheme = {
   brackets: (string | null)[];
 };
 
+/** External rules are sent as data. Only built-in keys select bundled syntax files. */
+export type ExternalSyntaxTheme = { key: string; syntax: DiffSyntaxTheme };
+
 export const defaultBracketInk = {
   light: ["#0431FA", "#319331", "#7B3814"],
   dark: ["#FFD700", "#DA70D6", "#179FFF"],
