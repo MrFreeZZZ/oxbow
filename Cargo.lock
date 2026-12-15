@@ -4278,6 +4278,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "fontdb",
+ "gio",
  "json-strip-comments",
  "keyring",
  "objc2-app-kit 0.3.2",
@@ -4297,6 +4298,7 @@ dependencies = [
  "tauri-plugin-window-state",
  "tokio",
  "uuid",
+ "windows",
  "windows-sys 0.101.0",
  "winreg",
  "zip",

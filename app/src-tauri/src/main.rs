@@ -341,6 +341,8 @@ fn main() {
             themes::discovery::prepare_theme_import,
             themes::discovery::theme_import_payload,
             preview::install_theme,
+            preview::plan_theme_change,
+            preview::apply_theme_change,
             themes::theme_catalog,
             themes::theme_payload,
             preferences::set_settings_key,

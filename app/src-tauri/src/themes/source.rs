@@ -461,6 +461,7 @@ mod tests {
         let theme = json!({"tokenColors":[
             {"scope":"keyword","settings":{"fontStyle":"normal","foreground":"white"}},
             {"scope":"string","settings":{"foreground":"inherit"}},
+            {"scope":"variable","settings":{"fontStyle":"regular"}},
             {"scope":[],"settings":{"foreground":"#abc"}},
             {"scope":"comment","settings":{"foreground":"#def","background":"white"}}
         ]});
@@ -470,6 +471,7 @@ mod tests {
             data["syntax"]["settings"],
             json!([
                 {"scope":"keyword","settings":{"fontStyle":""}},
+                {"scope":"variable","settings":{"fontStyle":""}},
                 {"scope":"comment","settings":{"foreground":"#DDEEFF"}}
             ])
         );

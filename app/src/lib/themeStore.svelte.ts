@@ -59,6 +59,8 @@ export class ThemeStore {
       if (this.#catalog.update(snapshot) || this.loadError) {
         this.#snapshot = { ...snapshot };
         this.#loads.clear();
+        this.#warmup++;
+        if (this.#preview && !this.#currentPreview(this.#preview)) this.showPreview(undefined);
       }
       this.catalogError = undefined;
     } catch (error) {
@@ -103,7 +105,7 @@ export class ThemeStore {
     if (choice.revision.startsWith("trial-")) {
       const [entry, payload] = await api.themeImportPayload(choice.id, choice.revision);
       signal.throwIfAborted();
-      return prepareTheme(entry, payload);
+      return prepareTheme({ ...entry, revision: choice.revision }, payload);
     }
     if (choice.id.startsWith("user/") && !this.ready) await this.refresh();
     signal.throwIfAborted();
@@ -114,8 +116,12 @@ export class ThemeStore {
     return loaded;
   }
 
+  #currentPreview({ theme, key }: Loaded) {
+    return key.split("/")[3]?.startsWith("trial-") || renderKey(this.resolve(theme.id, theme.look)) === key;
+  }
+
   showPreview(loaded: Loaded | undefined) {
-    if (loaded === this.#preview) return;
+    if (loaded === this.#preview || (loaded && !this.#currentPreview(loaded))) return;
     const active = loaded ?? this.#active;
     if (active) codeSyntaxWorker.setTheme(active.syntax ? { key: active.key, syntax: active.syntax } : active.key);
     this.#preview = loaded;

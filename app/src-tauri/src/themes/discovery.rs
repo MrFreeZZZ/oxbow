@@ -48,11 +48,13 @@ impl Grant {
 pub(crate) struct Imports {
     grants: HashMap<String, Grant>,
     current: Option<Prepared>,
+    pub(crate) plan: Option<(u64, super::install::Plan)>,
 }
 
 impl Imports {
     pub(crate) fn invalidate(&mut self) {
         self.current = None;
+        self.plan = None;
     }
 
     pub(crate) fn matches(&self, id: &str, revision: &str) -> bool {
@@ -65,6 +67,16 @@ impl Imports {
             .entries
             .iter()
             .find(|t| t.id == id && revision.strip_prefix("trial-") == Some(&t.revision))
+    }
+
+    pub(crate) fn review_current(&self, id: &str, revision: &str) -> CommandResult<Review> {
+        let entry = self.entry(id, revision).ok_or("Select the theme again.")?;
+        self.review(&entry.package_id, &entry.variant_id, id, revision)
+    }
+
+    pub(crate) fn review_package(&self, key: &str, id: &str, revision: &str) -> CommandResult<Review> {
+        let entry = self.entry(id, revision).ok_or("Select the theme again.")?;
+        self.review(key, &entry.variant_id, id, revision)
     }
 
     pub(crate) fn review(&self, key: &str, variant: &str, id: &str, revision: &str) -> CommandResult<Review> {

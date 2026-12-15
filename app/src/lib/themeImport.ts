@@ -1,5 +1,6 @@
 import { prepareTheme, themeId, type ThemeEntry, type ThemePayload } from "./themeCatalog.ts";
-import type { Look } from "./themes.ts";
+import type { ThemeSlot } from "./themePreview.svelte";
+import { resolveCodeTheme, type Look } from "./themes.ts";
 
 export type CandidateVariant = Readonly<{
   variantId: string;
@@ -58,4 +59,34 @@ export function candidateRows(packages: readonly CandidatePackage[]): ThemeEntry
     revision: pkg.key, source: pkg.source, packageName: pkg.displayName,
     publisher: pkg.publisher, version: pkg.version, license: pkg.license,
   })));
+}
+
+export function reimportKind(source: ThemeEntry["source"]) {
+  if (source === "vscode") return "folder";
+  if (source === "file" || source === "vsix") return source;
+}
+
+export type ThemeChange = {
+  planId: string;
+  previous: ThemeEntry[];
+  entries: ThemeEntry[];
+  removed: ThemeEntry[];
+  added: ThemeEntry[];
+  replacements: { slot: ThemeSlot; id: string; replacement: string }[];
+};
+
+const labels = { "oxbow.theme.manual": "Manual", "oxbow.theme.light": "Light", "oxbow.theme.dark": "Dark" };
+
+export function changeRows(plan: ThemeChange) {
+  const group = !plan.entries.length ? "Themes to remove"
+    : plan.entries[0].source === "openvsx" ? "Themes to update" : "Themes to reimport";
+  return [
+    ...plan.removed.map(t => ({ group, name: t.name, words: true, meta: "Removed" })),
+    ...plan.entries.map(t => ({ group, name: t.name, words: true,
+      meta: plan.added.some(a => a.id === t.id) ? "Added" : "Updated" })),
+    ...plan.replacements.map(({ slot, id, replacement }) => ({
+      group: "Replacement themes", name: labels[slot], words: true, wrap: true,
+      meta: (plan.removed.find(t => t.id === id)?.name ?? id) + " → " + resolveCodeTheme(replacement, "dark").name,
+    })),
+  ];
 }

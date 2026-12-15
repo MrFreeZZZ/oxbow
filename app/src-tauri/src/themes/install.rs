@@ -3,12 +3,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use super::source::{CandidatePackage, prepare_theme};
 use super::store::{self, DATA_LIMIT, ThemeCatalog, ThemeEntry};
-use crate::{CommandResult, settings};
+use crate::{CommandResult, preferences, settings};
 
 pub(super) fn digest(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
@@ -38,10 +38,7 @@ impl Prepared {
         validate: impl FnOnce(settings::Settings) -> CommandResult<settings::Settings>,
     ) -> CommandResult<(ThemeCatalog, settings::Settings)> {
         let _guard = lock(root)?;
-        let before = ThemeCatalog::read(root)?;
-        if before.generation < current.generation || (before.generation == current.generation && before != *current) {
-            return Err("Theme index changed on disk.".into());
-        }
+        let before = latest(root, current)?;
         let existing = self.duplicate(&before);
         if existing != self.duplicate(current) {
             return Err("The installed copy changed. Review it again.".into());
@@ -64,7 +61,7 @@ impl Prepared {
         let mut values = validate(raw.clone())?;
         values.insert(slot.into(), id.into());
         if next != before {
-            publish(root, self, &before, &next, &raw, &values, |_| Ok(()))?;
+            publish(root, Some(self), &before, &next, &raw, &values, |_| Ok(()))?;
         } else if values != raw {
             replace_settings(&file, &raw, &values)?;
         }
@@ -111,6 +108,8 @@ impl Prepared {
                 publisher: package.publisher.clone(),
                 version: package.version.clone(),
                 license: package.license.clone(),
+                extension_id: (package.source != "file").then(|| package.name.clone()),
+                license_digest: package.license_text.as_ref().map(|text| digest(text.as_bytes())),
                 sample: Some(payload.sample()),
                 digest: Some(checksum),
             });
@@ -159,6 +158,303 @@ impl Prepared {
         }
         Ok(())
     }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub(crate) struct Replacement {
+    slot: &'static str,
+    id: String,
+    replacement: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Plan {
+    pub(crate) plan_id: String,
+    previous: Vec<ThemeEntry>,
+    entries: Vec<ThemeEntry>,
+    removed: Vec<ThemeEntry>,
+    added: Vec<ThemeEntry>,
+    replacements: Vec<Replacement>,
+    #[serde(skip)]
+    generation: u64,
+    #[serde(skip)]
+    slots: settings::Settings,
+}
+
+pub(crate) enum Change {
+    Conflict(Plan),
+    Applied(ThemeCatalog, settings::Settings, Option<String>),
+}
+
+fn latest(root: &Path, current: &ThemeCatalog) -> CommandResult<ThemeCatalog> {
+    let before = ThemeCatalog::read(root)?;
+    if before.generation < current.generation || (before.generation == current.generation && before != *current) {
+        return Err("Theme index changed on disk.".into());
+    }
+    Ok(before)
+}
+
+impl Plan {
+    pub(crate) fn is_removal(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn read(
+        root: &Path,
+        current: &ThemeCatalog,
+        package_id: &str,
+        revision: &str,
+        candidate: Option<&Prepared>,
+    ) -> CommandResult<Self> {
+        let _guard = read_guard(root)?;
+        let catalog = latest(root, current)?;
+        let values = settings::read(&root.join("settings.json"))?;
+        let plan = Self::new(&catalog, &values, package_id, candidate)?;
+        if plan.previous[0].revision != revision {
+            return Err("The installed copy changed. Open Theme Details again.".into());
+        }
+        Ok(plan)
+    }
+
+    fn new(
+        catalog: &ThemeCatalog,
+        values: &settings::Settings,
+        package_id: &str,
+        candidate: Option<&Prepared>,
+    ) -> CommandResult<Self> {
+        // Built-ins have no storage key and can never be the target of an edit.
+        let previous: Vec<_> = catalog
+            .installed
+            .iter()
+            .filter(|e| e.package_id == package_id)
+            .cloned()
+            .collect();
+        let old = previous.first().ok_or("Theme package is not installed.")?;
+        if Uuid::parse_str(package_id).is_err() || old.revision == "builtin" {
+            return Err("Invalid installed package.".into());
+        }
+        let mut entries = Vec::new();
+        if let Some(package) = candidate {
+            let new = &package.entries[0];
+            if old.source != new.source
+                || old.publisher != new.publisher
+                || (old.source != "file"
+                    && match &old.extension_id {
+                        Some(id) => Some(id) != new.extension_id.as_ref(),
+                        // Older local installations did not store the manifest ID.
+                        None => old.package_name != new.package_name || old.source == "openvsx",
+                    })
+            {
+                return Err("Choose a new copy of the same theme package.".into());
+            }
+            if old.revision == new.revision {
+                return Err("This version is already installed.".into());
+            }
+            if package.duplicate(catalog).is_some_and(|e| e.package_id != package_id) {
+                return Err("That copy is already installed as another package.".into());
+            }
+            entries = package.entries.clone();
+            for entry in &mut entries {
+                entry.package_id = package_id.into();
+                entry.id = format!("user/{package_id}/{}/{}", entry.variant_id, entry.look);
+            }
+        }
+        let removed: Vec<_> = previous
+            .iter()
+            .filter(|e| !entries.iter().any(|n| n.id == e.id))
+            .cloned()
+            .collect();
+        let added = entries
+            .iter()
+            .filter(|e| !previous.iter().any(|n| n.id == e.id))
+            .cloned()
+            .collect();
+        let mut slots = settings::Settings::new();
+        let mut replacements = Vec::new();
+        let values = preferences::migrate_theme_settings(values.clone());
+        for slot in preferences::LOOK_KEYS {
+            let Some(value) = values.get(slot) else { continue };
+            slots.insert(slot.into(), value.clone());
+            if slot != preferences::DETECT_SYSTEM
+                && let Some(entry) = removed.iter().find(|e| value == &e.id)
+            {
+                replacements.push(Replacement {
+                    slot,
+                    id: entry.id.clone(),
+                    replacement: preferences::replacement_theme(slot, &entry.look),
+                });
+            }
+        }
+        Ok(Self {
+            plan_id: Uuid::new_v4().to_string(),
+            previous,
+            entries,
+            removed,
+            added,
+            replacements,
+            generation: catalog.generation,
+            slots,
+        })
+    }
+
+    pub(crate) fn apply(
+        self,
+        root: &Path,
+        current: &ThemeCatalog,
+        mut candidate: Option<Prepared>,
+        active: impl FnOnce() -> CommandResult<()>,
+        trash: impl FnOnce(&Path) -> CommandResult<()>,
+    ) -> CommandResult<Change> {
+        let _guard = lock(root)?;
+        let before = latest(root, current)?;
+        let raw = settings::read(&root.join("settings.json"))?;
+        let package_id = &self.previous[0].package_id;
+        let fresh = Self::new(&before, &raw, package_id, candidate.as_ref())?;
+        if self.entries != fresh.entries {
+            return Err("The theme source changed. Review it again.".into());
+        }
+        active()?;
+        if self.generation != fresh.generation || self.slots != fresh.slots || self.previous != fresh.previous {
+            return Ok(Change::Conflict(fresh));
+        }
+        let mut next = before.clone();
+        next.generation += 1;
+        next.installed.retain(|e| e.package_id != *package_id);
+        if let Some(package) = &mut candidate {
+            package.package.key.clone_from(package_id);
+            package.entries = self.entries;
+            next.installed.extend_from_slice(&package.entries);
+        }
+        let mut values = raw.clone();
+        if !self.replacements.is_empty() {
+            values = preferences::migrate_theme_settings(values);
+            for item in self.replacements {
+                if item.replacement == preferences::theme_default(item.slot) {
+                    values.remove(item.slot);
+                } else {
+                    values.insert(item.slot.into(), item.replacement.into());
+                }
+            }
+        }
+        publish(root, candidate.as_ref(), &before, &next, &raw, &values, |_| Ok(()))?;
+        let warning = retire(root, self.previous, trash).err();
+        Ok(Change::Applied(next, values, warning))
+    }
+}
+
+// Both reuse and retirement require an exact inventory of the immutable data.
+// A prior Trash failure may have left a recovery index beside the payloads.
+fn verify_revision(root: &Path, entries: &[ThemeEntry]) -> CommandResult<(PathBuf, Option<String>)> {
+    let first = &entries[0];
+    let dir = root
+        .join("themes/packages")
+        .join(&first.package_id)
+        .join(&first.revision);
+    let changed = "The stored copy changed on disk. It was left in place.";
+    let mut expected = std::collections::HashSet::new();
+    for entry in entries {
+        if entry.digest.is_none() || entry.payload(root)?.is_none() {
+            return Err(changed.into());
+        }
+        expected.insert(std::ffi::OsString::from(format!("{}.json", entry.variant_id)));
+    }
+    if let Some(checksum) = &first.license_digest {
+        let data = store::read(
+            root,
+            &["themes", "packages", &first.package_id, &first.revision, "LICENSE.txt"],
+        )?
+        .ok_or(changed)?;
+        if digest(&data) != *checksum {
+            return Err(changed.into());
+        }
+        expected.insert("LICENSE.txt".into());
+    }
+    let index = ThemeCatalog {
+        generation: 1,
+        installed: entries.to_vec(),
+    }
+    .encode()?;
+    let missing_index = match store::read(
+        root,
+        &["themes", "packages", &first.package_id, &first.revision, "index.json"],
+    )? {
+        Some(data) if data == index.as_bytes() => {
+            expected.insert("index.json".into());
+            None
+        }
+        Some(_) => return Err(changed.into()),
+        None => Some(index),
+    };
+    for file in fs::read_dir(&dir).map_err(io)? {
+        let file = file.map_err(io)?;
+        if !file.file_type().map_err(io)?.is_file() || !expected.remove(&file.file_name()) {
+            return Err(changed.into());
+        }
+    }
+    if !expected.is_empty() {
+        return Err(changed.into());
+    }
+    Ok((dir, missing_index))
+}
+
+// Hold the publication lock through retirement, after the commit point.
+fn retire(root: &Path, entries: Vec<ThemeEntry>, trash: impl FnOnce(&Path) -> CommandResult<()>) -> CommandResult<()> {
+    let (dir, missing_index) = verify_revision(root, &entries)?;
+    if let Some(index) = missing_index {
+        write_new(&dir.join("index.json"), &index)?;
+    }
+    trash(&dir)?;
+    let _ = fs::remove_dir(dir.parent().expect("package folder"));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn trash(path: &Path) -> CommandResult<()> {
+    use objc2_foundation::{NSFileManager, NSURL};
+    let url = NSURL::from_directory_path(path).ok_or("Invalid theme folder.")?;
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn trash(path: &Path) -> CommandResult<()> {
+    use gio::prelude::FileExt;
+    gio::File::for_path(path)
+        .trash(None::<&gio::Cancellable>)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+pub(crate) fn trash(path: &Path) -> CommandResult<()> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{
+        BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT,
+        SHCreateItemFromParsingName, SHGetKnownFolderItem, TSF_NORMAL,
+    };
+    use windows::core::HSTRING;
+    let name = HSTRING::from(path.as_os_str());
+    // SAFETY: all shell objects stay on this thread, dropped before the matching CoUninitialize.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            .ok()
+            .map_err(|e| e.to_string())?;
+        let result = (|| -> windows::core::Result<()> {
+            let item: IShellItem = SHCreateItemFromParsingName(&name, None)?;
+            let source: ITransferSource = item.GetParent()?.BindToHandler(None, &BHID_Transfer)?;
+            let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
+            // Request only a transfer to the Recycle Bin. Never fall back to DeleteItem.
+            source.RecycleItem(&item, &bin, TSF_NORMAL.0 as u32)?;
+            Ok(())
+        })();
+        CoUninitialize();
+        result.map_err(|e| e.to_string())?;
+    }
+    if path.try_exists().map_err(io)? {
+        return Err("The old copy could not be moved to the Recycle Bin.".into());
+    }
+    Ok(())
 }
 
 fn json(value: &impl Serialize) -> CommandResult<String> {
@@ -395,7 +691,7 @@ fn recover(root: &Path) -> CommandResult<()> {
             .previous
             .installed
             .iter()
-            .any(|e| e.package_id == pending.package)
+            .any(|e| e.package_id == pending.package && e.revision == pending.revision)
         && ThemeCatalog::read(root)? == journal.previous
     {
         pending.discard(root);
@@ -408,7 +704,7 @@ fn recover(root: &Path) -> CommandResult<()> {
 
 fn publish(
     root: &Path,
-    package: &Prepared,
+    package: Option<&Prepared>,
     previous: &ThemeCatalog,
     next: &ThemeCatalog,
     before: &settings::Settings,
@@ -425,15 +721,34 @@ fn publish(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     };
-    let pending = PendingRevision::new(package);
     let text = settings_text(after)?;
     let id = Uuid::new_v4().to_string();
     let tmp = file.with_extension(format!("{id}.new"));
     let packages = directory(&dir)?.join("packages");
-    let parent = directory(&packages)?.join(&pending.package);
-    let revision = parent.join(&pending.revision);
+    let revision = if let Some(package) = package {
+        let item = &package.entries[0];
+        let parent = directory(&packages)?.join(&item.package_id);
+        let replacing = previous.installed.iter().any(|e| e.package_id == item.package_id);
+        if replacing {
+            directory(&parent)?;
+        } else {
+            fs::create_dir(&parent).map_err(io)?;
+        }
+        let dir = parent.join(&item.revision);
+        match fs::create_dir(&dir) {
+            Ok(()) => Some(dir),
+            Err(err) if replacing && err.kind() == ErrorKind::AlreadyExists => {
+                verify_revision(root, &package.entries)?;
+                None
+            }
+            Err(err) => return Err(io(err)),
+        }
+    } else {
+        None
+    };
     let mut journal = Journal {
-        pending: Some(pending),
+        // A pre-existing revision is never ours to discard on rollback.
+        pending: package.filter(|_| revision.is_some()).map(PendingRevision::new),
         settings_tmp: (before != after).then(|| (id, digest(text.as_bytes()))),
         previous: previous.clone(),
         generation: next.generation,
@@ -451,18 +766,23 @@ fn publish(
         atomic(&log, &data)?;
         checkpoint(stage)
     };
-    fs::create_dir(&parent).map_err(io)?;
     let result = (|| {
-        fs::create_dir(&revision).map_err(io)?;
         stage(Stage::Prepared)?;
-        package.write_files(&revision)?;
-        atomic(&dir.join("index.json"), &index)?;
+        if let (Some(package), Some(dir)) = (package, &revision) {
+            package.write_files(dir)?;
+        }
+        replace_checked(&dir.join("index.json"), &index, || {
+            if ThemeCatalog::read(root)? != *previous {
+                return Err("Theme index changed on disk.".into());
+            }
+            Ok(())
+        })?;
         if before != after {
             write_new(&tmp, &text)?;
         }
         stage(Stage::Indexed)?;
+        check_settings(&file, before)?;
         if before != after {
-            check_settings(&file, before)?;
             fs::rename(&tmp, &file).map_err(io)?;
         }
         stage(Stage::Saved)?;
@@ -471,8 +791,10 @@ fn publish(
     if result.is_err() {
         recover(root)?;
         // A failure before writing the first journal has only created empty directories.
-        let _ = fs::remove_dir(revision);
-        let _ = fs::remove_dir(parent);
+        if let Some(dir) = revision {
+            let _ = fs::remove_dir(&dir);
+            let _ = fs::remove_dir(dir.parent().expect("package folder"));
+        }
     } else {
         let _ = fs::remove_file(log);
     }
@@ -536,7 +858,7 @@ mod tests {
         let previous = settings::read(&root.join("settings.json"))?;
         let mut next = previous.clone();
         next.insert("oxbow.theme.dark".into(), id.into());
-        publish(root, package, &before, &after, &previous, &next, |stage| {
+        publish(root, Some(package), &before, &after, &previous, &next, |stage| {
             assert_ne!(stop, Some(stage), "simulated crash");
             Ok(())
         })?;
@@ -706,7 +1028,7 @@ mod tests {
         assert!(
             publish(
                 root,
-                &package,
+                Some(&package),
                 &before,
                 &after,
                 &settings::Settings::new(),
@@ -756,7 +1078,7 @@ mod tests {
             ]);
             assert!(
                 std::panic::catch_unwind(|| {
-                    publish(root, &package, &before, &after, &previous, &next, |stage| {
+                    publish(root, Some(&package), &before, &after, &previous, &next, |stage| {
                         assert_ne!(stage, Stage::Indexed, "simulated crash");
                         Ok(())
                     })
@@ -869,6 +1191,409 @@ mod tests {
                 assert_eq!(values.contains_key("oxbow.theme.dark"), stage == Stage::Committed);
                 assert_eq!(values["other"], true);
             }
+        }
+    }
+
+    fn change(root: &Path, current: &ThemeCatalog, candidate: Option<&Prepared>) -> Plan {
+        let old = &current.installed[0];
+        Plan::read(root, current, &old.package_id, &old.revision, candidate).unwrap()
+    }
+
+    fn revised() -> Prepared {
+        let mut next = duo().package;
+        next.version = Some("2.0".into());
+        next.payloads
+            .get_mut(&next.variants[1].variant_id)
+            .unwrap()
+            .colors
+            .insert("editor.background".into(), "#ABCDEF".into());
+        Prepared::new(next).unwrap()
+    }
+
+    #[test]
+    fn same_id_new_colors() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let old = install(root, &duo(), None).unwrap();
+        let file = root.join("settings.json");
+        let text = fs::read(&file).unwrap();
+        let candidate = revised();
+        let plan = change(root, &old, Some(&candidate));
+        assert!(plan.removed.is_empty() && plan.added.is_empty() && plan.replacements.is_empty());
+        plan.apply(
+            root,
+            &old,
+            Some(candidate),
+            || Ok(()),
+            |p| fs::rename(p, root.join("Trash")).map_err(io),
+        )
+        .unwrap();
+        let next = ThemeCatalog::read(root).unwrap();
+        let entry = next.entry(&old.installed[1].id).unwrap();
+        assert_ne!(entry.revision, old.installed[1].revision);
+        assert_eq!(
+            entry.payload(root).unwrap().unwrap().colors["editor.background"],
+            "#ABCDEF"
+        );
+        assert_eq!(fs::read(file).unwrap(), text);
+        assert!(root.join("Trash/index.json").exists());
+    }
+
+    #[test]
+    fn remove_used_by_three_slots() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let mut source = duo().package;
+        source.variants[1].look = "light";
+        let old = install(root, &Prepared::new(source).unwrap(), None).unwrap();
+        let file = root.join("settings.json");
+        let mut raw = settings::read(&file).unwrap();
+        raw.insert("oxbow.theme.manual".into(), old.installed[1].id.clone().into());
+        raw.insert("oxbow.theme.light".into(), old.installed[1].id.clone().into());
+        raw.insert("other".into(), true.into());
+        settings::write(&file, &raw).unwrap();
+        let plan = change(root, &old, None);
+        assert_eq!(plan.replacements.len(), 3);
+        plan.apply(root, &old, None, || Ok(()), |_| Err("Trash unavailable".into()))
+            .unwrap();
+        assert!(ThemeCatalog::read(root).unwrap().installed.is_empty());
+        let next = settings::read(&file).unwrap();
+        assert_eq!(next.len(), 2);
+        assert_eq!(next["other"], true);
+        assert_eq!(next["oxbow.theme.manual"], "vscode-2026/light");
+        assert!(old.installed[1].payload(root).unwrap().is_some());
+    }
+
+    #[test]
+    fn variant_disappears() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let old = install(root, &duo(), None).unwrap();
+        let mut source = duo().package;
+        source.variants.pop();
+        source.variants[0].name.clone_from(&old.installed[1].name);
+        let candidate = Prepared::new(source).unwrap();
+        let plan = change(root, &old, Some(&candidate));
+        assert_eq!(plan.removed, old.installed[1..]);
+        assert_eq!(plan.replacements.len(), 1);
+        plan.apply(root, &old, Some(candidate), || Ok(()), |_| Err("unavailable".into()))
+            .unwrap();
+        assert!(settings::read(&root.join("settings.json")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cancel_keeps_old_version() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let old = install(root, &duo(), None).unwrap();
+        let candidate = revised();
+        let plan = change(root, &old, Some(&candidate));
+        assert!(
+            plan.apply(root, &old, Some(candidate), || Err("expired".into()), |_| panic!())
+                .is_err()
+        );
+        assert_eq!(ThemeCatalog::read(root).unwrap(), old);
+        assert!(old.installed[1].payload(root).unwrap().is_some());
+    }
+
+    #[test]
+    fn stale_plans_and_broken_index_never_overwrite_another_operation() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let old = install(root, &duo(), None).unwrap();
+        assert!(Plan::read(root, &old, "vscode-2026", "builtin", None).is_err());
+        let first = change(root, &old, None);
+        let second = change(root, &old, None);
+        let file = root.join("settings.json");
+        let mut values = settings::read(&file).unwrap();
+        values.insert("oxbow.theme.light".into(), old.installed[0].id.clone().into());
+        settings::write(&file, &values).unwrap();
+        assert!(matches!(
+            first.apply(root, &old, None, || Ok(()), |_| panic!()).unwrap(),
+            Change::Conflict(_)
+        ));
+        let index = root.join("themes/index.json");
+        fs::write(&index, "{broken").unwrap();
+        assert!(second.apply(root, &old, None, || Ok(()), |_| panic!()).is_err());
+        assert_eq!(fs::read_to_string(index).unwrap(), "{broken");
+        assert_eq!(settings::read(&file).unwrap(), values);
+    }
+
+    #[test]
+    fn replan_after_a_concurrent_update_preserves_the_other_package_and_latest_settings() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let first = install(root, &duo(), None).unwrap();
+        let plan = change(root, &first, None);
+        let mut source = duo().package;
+        source.publisher = Some("other".into());
+        let next = install(root, &Prepared::new(source).unwrap(), None).unwrap();
+        let Change::Conflict(fresh) = plan.apply(root, &first, None, || Ok(()), |_| panic!()).unwrap() else {
+            panic!("must review a fresh plan")
+        };
+        assert!(fresh.replacements.is_empty());
+        fresh
+            .apply(
+                root,
+                &first,
+                None,
+                || Ok(()),
+                |p| fs::rename(p, root.join("Trash")).map_err(io),
+            )
+            .unwrap();
+        assert_eq!(ThemeCatalog::read(root).unwrap().installed, next.installed[2..]);
+        assert_eq!(
+            settings::read(&root.join("settings.json")).unwrap()["oxbow.theme.dark"],
+            next.installed[3].id
+        );
+    }
+
+    #[test]
+    fn a_different_package_or_a_mixed_revision_is_not_an_update() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let mut old = install(root, &duo(), None).unwrap();
+        let mut source = revised().package;
+        source.name = "other".into();
+        let candidate = Prepared::new(source).unwrap();
+        let first = &old.installed[0];
+        assert!(Plan::read(root, &old, &first.package_id, &first.revision, Some(&candidate)).is_err());
+        old.installed[1].revision = "different".into();
+        assert!(old.encode().is_err());
+    }
+
+    #[test]
+    fn never_trash_foreign_or_modified_files() {
+        for name in ["notes.txt", "LICENSE.txt", "variant"] {
+            let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+            let root = dir.path();
+            let mut source = duo().package;
+            source.license_text = Some("terms".into());
+            let old = install(root, &Prepared::new(source).unwrap(), None).unwrap();
+            let entry = &old.installed[0];
+            let revision = root
+                .join("themes/packages")
+                .join(&entry.package_id)
+                .join(&entry.revision);
+            let path = if name == "variant" {
+                revision.join(format!("{}.json", entry.variant_id))
+            } else {
+                revision.join(name)
+            };
+            fs::write(&path, "edited").unwrap();
+            assert!(matches!(
+                change(root, &old, None)
+                    .apply(root, &old, None, || Ok(()), |_| panic!())
+                    .unwrap(),
+                Change::Applied(_, _, Some(_))
+            ));
+            assert_eq!(fs::read_to_string(path).unwrap(), "edited");
+            assert!(!revision.join("index.json").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn substituted_storage_directory_is_not_moved_or_written() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let old = install(root, &duo(), None).unwrap();
+        let path = root.join("themes/packages");
+        let elsewhere = root.join("elsewhere");
+        fs::rename(&path, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        let candidate = revised();
+        assert!(
+            change(root, &old, Some(&candidate))
+                .apply(root, &old, Some(candidate), || Ok(()), |_| panic!())
+                .is_err()
+        );
+        assert_eq!(ThemeCatalog::read(root).unwrap(), old);
+        assert!(retire(root, old.installed, |_| panic!()).is_err());
+    }
+
+    #[test]
+    fn interrupted_replacement_and_removal_restore_the_previous_revision() {
+        for replacing in [true, false] {
+            for stage in [Stage::Prepared, Stage::Indexed, Stage::Saved, Stage::Committed] {
+                let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+                let root = dir.path();
+                let previous = install(root, &duo(), None).unwrap();
+                let mut candidate = replacing.then(revised);
+                let plan = change(root, &previous, candidate.as_ref());
+                if let Some(package) = &mut candidate {
+                    package.package.key.clone_from(&previous.installed[0].package_id);
+                    package.entries.clone_from(&plan.entries);
+                }
+                let next = ThemeCatalog {
+                    generation: 2,
+                    installed: plan.entries,
+                };
+                let file = root.join("settings.json");
+                let before = settings::read(&file).unwrap();
+                let after = if replacing {
+                    before.clone()
+                } else {
+                    settings::Settings::new()
+                };
+                assert!(
+                    std::panic::catch_unwind(|| {
+                        publish(root, candidate.as_ref(), &previous, &next, &before, &after, |at| {
+                            assert_ne!(at, stage, "simulated crash");
+                            Ok(())
+                        })
+                    })
+                    .is_err()
+                );
+                for _ in 0..2 {
+                    let _guard = read_guard(root).unwrap();
+                    let committed = stage == Stage::Committed;
+                    let catalog = ThemeCatalog::read(root).unwrap();
+                    assert_eq!(&catalog, if committed { &next } else { &previous });
+                    assert_eq!(
+                        &settings::read(&file).unwrap(),
+                        if committed { &after } else { &before }
+                    );
+                    for entry in catalog.installed {
+                        assert!(entry.payload(root).unwrap().is_some());
+                    }
+                    if replacing && !committed {
+                        assert!(next.installed[0].payload(root).unwrap().is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    fn return_to_previous(root: &Path, after_crash: bool) -> (ThemeCatalog, ThemeCatalog, Prepared) {
+        let mut source = duo().package;
+        source.license_text = Some("original terms".into());
+        let mut original = Prepared::new(source).unwrap();
+        let first = install(root, &original, None).unwrap();
+        let mut second = revised();
+        let plan = change(root, &first, Some(&second));
+        if after_crash {
+            second.package.key.clone_from(&original.package.key);
+            second.entries = plan.entries;
+            let next = ThemeCatalog {
+                generation: 2,
+                installed: second.entries.clone(),
+            };
+            let values = settings::read(&root.join("settings.json")).unwrap();
+            assert!(
+                std::panic::catch_unwind(|| {
+                    publish(root, Some(&second), &first, &next, &values, &values, |stage| {
+                        assert_ne!(stage, Stage::Committed, "crash before retiring the old copy");
+                        Ok(())
+                    })
+                })
+                .is_err()
+            );
+            let _guard = read_guard(root).unwrap();
+            assert_eq!(ThemeCatalog::read(root).unwrap(), next);
+        } else {
+            assert!(matches!(
+                plan.apply(root, &first, Some(second), || Ok(()), |_| Err("No Trash".into()))
+                    .unwrap(),
+                Change::Applied(_, _, Some(_))
+            ));
+        }
+        let current = ThemeCatalog::read(root).unwrap();
+        original.package.key = Uuid::new_v4().to_string();
+        (first, current, Prepared::new(original.package).unwrap())
+    }
+
+    #[test]
+    fn reimport_reuses_a_verified_revision_after_trash_failure_or_crash() {
+        for after_crash in [true, false] {
+            let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+            let root = dir.path();
+            let (old, current, original) = return_to_previous(root, after_crash);
+            let plan = change(root, &current, Some(&original));
+            let folder = root
+                .join("themes/packages")
+                .join(&old.installed[0].package_id)
+                .join(&old.installed[0].revision);
+            assert_eq!(folder.join("index.json").exists(), !after_crash);
+            let result = plan
+                .apply(
+                    root,
+                    &current,
+                    Some(original),
+                    || Ok(()),
+                    |p| fs::rename(p, root.join("Trash")).map_err(io),
+                )
+                .unwrap();
+            assert!(matches!(result, Change::Applied(_, _, None)));
+            let restored = ThemeCatalog::read(root).unwrap();
+            assert_eq!(restored.installed, old.installed);
+            assert_eq!(restored.generation, current.generation + 1);
+            assert!(restored.installed[1].payload(root).unwrap().is_some());
+            // A successful retry must leave a revision that can itself be retired later.
+            retire(root, restored.installed, |p| {
+                fs::rename(p, root.join("Trash2")).map_err(io)
+            })
+            .unwrap();
+            assert_eq!(
+                fs::read_to_string(root.join("Trash2/LICENSE.txt")).unwrap(),
+                "original terms"
+            );
+        }
+    }
+
+    #[test]
+    fn rollback_never_discards_a_reused_revision() {
+        for after_crash in [true, false] {
+            let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+            let root = dir.path();
+            let (old, current, mut original) = return_to_previous(root, after_crash);
+            let values = settings::read(&root.join("settings.json")).unwrap();
+            original.package.key.clone_from(&old.installed[0].package_id);
+            original.entries.clone_from(&old.installed);
+            let next = ThemeCatalog {
+                generation: 3,
+                installed: original.entries.clone(),
+            };
+            let failed = publish(root, Some(&original), &current, &next, &values, &values, |stage| {
+                if stage == Stage::Indexed {
+                    Err("simulated failure".into())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(failed, Err("simulated failure".into()));
+            assert_eq!(ThemeCatalog::read(root).unwrap(), current);
+            for item in &old.installed {
+                assert!(item.payload(root).unwrap().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn reimport_rejects_an_existing_revision_with_foreign_or_tampered_files() {
+        for name in ["notes.txt", "LICENSE.txt", "index.json", "variant"] {
+            let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+            let root = dir.path();
+            let (old, current, original) = return_to_previous(root, false);
+            let entry = &old.installed[0];
+            let folder = root
+                .join("themes/packages")
+                .join(&entry.package_id)
+                .join(&entry.revision);
+            let path = if name == "variant" {
+                folder.join(format!("{}.json", entry.variant_id))
+            } else {
+                folder.join(name)
+            };
+            fs::write(&path, "foreign data").unwrap();
+            let plan = change(root, &current, Some(&original));
+            assert!(
+                plan.apply(root, &current, Some(original), || Ok(()), |_| panic!())
+                    .is_err()
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), "foreign data");
+            assert_eq!(ThemeCatalog::read(root).unwrap(), current);
+            assert!(old.installed[1].payload(root).unwrap().is_some());
         }
     }
 }

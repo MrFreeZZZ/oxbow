@@ -17,11 +17,11 @@ use crate::{CommandResult, open_in, settings, tab_settings, themes};
 #[path = "themes/preview.rs"]
 pub(crate) mod preview;
 
-const DETECT_SYSTEM: &str = "oxbow.theme.detectSystem";
+pub(crate) const DETECT_SYSTEM: &str = "oxbow.theme.detectSystem";
 const MANUAL_THEME: &str = "oxbow.theme.manual";
 const LIGHT_THEME: &str = "oxbow.theme.light";
 const DARK_THEME: &str = "oxbow.theme.dark";
-const LOOK_KEYS: [&str; 4] = [DETECT_SYSTEM, MANUAL_THEME, LIGHT_THEME, DARK_THEME];
+pub(crate) const LOOK_KEYS: [&str; 4] = [DETECT_SYSTEM, MANUAL_THEME, LIGHT_THEME, DARK_THEME];
 
 include!(concat!(env!("OUT_DIR"), "/code_theme_ids.rs"));
 
@@ -56,7 +56,7 @@ pub(crate) fn initialize_look(session: &Session, settings: &settings::Settings) 
     live.appearance = appearance(settings);
 }
 
-fn migrate_theme_settings(values: settings::Settings) -> settings::Settings {
+pub(crate) fn migrate_theme_settings(values: settings::Settings) -> settings::Settings {
     // Fill missing slots first. An explicit choice still takes precedence over a stale pair.
     let mut values = migrate_theme_pair(values);
     for key in [LIGHT_THEME, DARK_THEME, MANUAL_THEME] {
@@ -74,7 +74,15 @@ fn migrate_theme_settings(values: settings::Settings) -> settings::Settings {
     values
 }
 
-fn theme_default(key: &str) -> &'static str {
+pub(crate) fn replacement_theme(slot: &str, look: &str) -> &'static str {
+    if slot == MANUAL_THEME && look == "light" {
+        DEFAULT_LIGHT_THEME
+    } else {
+        theme_default(slot)
+    }
+}
+
+pub(crate) fn theme_default(key: &str) -> &'static str {
     if key == LIGHT_THEME {
         DEFAULT_LIGHT_THEME
     } else {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { api } from "./api";
-  import { candidateRows, refreshListing, type ImportKind, type ThemeListing, type ImportSummary } from "./themeImport";
+  import { candidateRows, changeRows, reimportKind, refreshListing, type ImportKind, type ThemeListing, type ImportSummary } from "./themeImport";
   import ThemePackage from "./ThemePackage.svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   import { modal } from "./modal";
@@ -32,6 +32,7 @@
   export function visible() { return !!session; }
 
   export async function open() {
+    if (confirm.request) return;
     if (session) return focusPage();
     if (opening) return;
     opening = true;
@@ -55,6 +56,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    if (asking) confirm.cancel();
     if (session) void themePreview.cancel();
   });
 
@@ -84,6 +86,7 @@
   let stack: Snapshot[] = [];
   let listing = $state.raw<ThemeListing>();
   let summary = $state.raw<ImportSummary>();
+  let replacing = $state.raw<PickerTheme>();
   let confirming = $state(false);
   let waiting = $state(false);
   let error = $state<string>();
@@ -106,11 +109,11 @@
   function reset() {
     stack = [];
     page = "list";
-    listing = summary = error = selectedLook = undefined;
+    replacing = listing = summary = error = selectedLook = undefined;
     waiting = confirming = false;
   }
 
-  async function navigate(action: Action) {
+  async function navigate(action: Action, target?: PickerTheme) {
     if (busy || !session) return;
     const id = session.sessionId;
     const snapshot = { page, query, active, listing, scroll: list?.scrollTop ?? 0 };
@@ -125,6 +128,8 @@
         return;
       }
       stack.push(snapshot);
+      replacing = target;
+      details = undefined;
       query = "";
       listing = next;
       selectedLook = inferred ? next?.packages[0].variants[0].look : undefined;
@@ -168,7 +173,7 @@
       const previous = stack.pop();
       if (!previous) return;
       themePreview.highlight(null);
-      requested = summary = selectedLook = undefined;
+      replacing = requested = summary = selectedLook = undefined;
       ({ page, query, active, listing, scroll: scrollTop } = previous);
     }
     void focusPage(true);
@@ -215,10 +220,85 @@
       if (id !== sessionId || !session) return;
       waiting = false;
       if (!ready || !picked) return;
+      if (install && replacing) return changePackage(replacing, picked.packageId);
       details = picked;
     } else details = theme;
     confirming = install;
     void focusPage();
+  }
+
+  async function reimport() {
+    if (!details) return;
+    const id = reimportKind(details.source);
+    if (id) await navigate({ id, name: "Reimport…", icon: "upload" }, details);
+  }
+
+  let pendingChange = $state<() => void>();
+  const asking = $derived(!!pendingChange && confirm.request?.background === pendingChange);
+  $effect(() => {
+    if (!session && asking) confirm.cancel();
+  });
+
+  async function changePackage(target: PickerTheme, candidate?: string) {
+    if (busy || !session) return;
+    const id = session.sessionId;
+    waiting = true;
+    error = undefined;
+    try {
+      // Finish reserving the highlighted row, even when its old payload is missing.
+      if (!candidate) await themePreview.ready();
+      if (session?.sessionId !== id) return;
+      let plan = await api.planThemeChange(target.packageId, target.revision, candidate);
+      let changed = false;
+      while (session?.sessionId === id) {
+        const old = plan.previous[0];
+        const info = packageInfo(old);
+        const next = plan.entries[0];
+        const button = !next ? "Uninstall" : next.source === "openvsx" ? "Update" : "Reimport";
+        const describe = (entry: PickerTheme) => [entry.version || "Unknown version", entry.license || "License not specified"].join(" · ");
+        let result: ReturnType<typeof api.applyThemeChange> | undefined;
+        pendingChange = () => { result = api.applyThemeChange(plan.planId); };
+        const accepted = await confirm.run({
+          title: "Do you really want to " + button.toLowerCase() + " “" + info.name + "”?",
+          icon: "box", button, danger: !next, always: true, focusCancel: !next || changed,
+          body: [
+            [info.publisher || "Unknown publisher", info.source].join(" · ") + ". ",
+            next ? describe(old) + " → " + (packageInfo(next).name === info.name ? "" : packageInfo(next).name + " · ") + describe(next) + ". Replace the installed copy?"
+              : "Only the copy in Oxbow will be moved to the Trash.",
+          ],
+          warning: changed ? { title: "The package or settings changed.", body: ["Review the updated list before continuing."] } : undefined,
+          list: changeRows(plan),
+          background: pendingChange,
+        });
+        if (!accepted || !result) {
+          if (session?.sessionId === id) await themePreview.cancel();
+          return;
+        }
+        const { conflict, warning } = await result;
+        if (!conflict) {
+          const message = (!next ? "Uninstalled " : next.source === "openvsx" ? "Updated " : "Reimported ") + info.name + ".";
+          confirm.say(warning ? message + " Could not move the old copy to the Trash. " + warning : message, warning ? "warn" : "done");
+          return;
+        }
+        plan = conflict;
+        changed = true;
+      }
+    } catch (problem) {
+      if (session?.sessionId !== id) return;
+      requested = undefined;
+      themePreview.highlight(null);
+      if (candidate) {
+        details = undefined;
+        summary = undefined;
+      }
+      error = String(problem);
+    } finally {
+      if (sessionId === id) {
+        waiting = false;
+        pendingChange = undefined;
+        if (session) void focusPage(true);
+      }
+    }
   }
 
   async function apply() {
@@ -292,7 +372,7 @@
 
 {#if session}
   <button class="catcher" aria-label="Dismiss theme picker" tabindex="-1" onmousedown={e => e.preventDefault()} onclick={() => themePreview.cancel()}></button>
-  <div bind:this={dialog} class="picker" class:package={details} use:modal role="dialog" tabindex="-1" aria-modal="true"
+  <div bind:this={dialog} class="picker" class:asking inert={asking} class:package={details} use:modal role="dialog" tabindex="-1" aria-modal="true"
     aria-label={title} onkeydowncapture={keyboard}
     onmousedown={event => { if (event.target !== input) event.preventDefault(); }}>
     <div class="top">
@@ -305,7 +385,11 @@
     {#if details}
       <ThemePackage bind:this={panel} theme={details} {slot} {summary} {confirming} {chip} {busy} {error} saved={saved.id}
         variants={summary?.entries ?? themes.filter(t => t.packageId === details?.packageId && t.source === details?.source)}
-        {back} {apply} confirm={() => { confirming = true; void focusPage(); }} cancel={() => themePreview.cancel()} />
+        {back} {apply} {reimport} replacing={!!replacing} uninstall={() => details && changePackage(details)}
+        confirm={() => {
+          if (replacing && details) void changePackage(replacing, details.packageId);
+          else { confirming = true; void focusPage(); }
+        }} cancel={() => themePreview.cancel()} />
     {:else}
       {#if page !== "import"}
         <div class="filter">
@@ -371,6 +455,7 @@
         <span class="state" role="status">
           {#if error || themePreview.error}{error || themePreview.error}
           {:else if waiting || themePreview.loading}<span class="spin"></span>Loading preview…
+          {:else if replacing}Reimport {packageInfo(replacing).name}
           {:else if page !== "list"}Local import
           {:else if slot === "oxbow.theme.manual"}Manual selection
           {:else}For {slot === "oxbow.theme.dark" ? "dark" : "light"} mode{/if}
@@ -390,6 +475,7 @@
     border-radius: var(--radius-xl); background: var(--sheet); color: var(--text); border: .5px solid var(--glass-border);
     overflow: hidden; box-shadow: var(--shadow-sheet); backdrop-filter: blur(30px) saturate(1.8); -webkit-backdrop-filter: blur(30px) saturate(1.8)
   }
+  .picker.asking { display: none; }
   .picker.package { top: 12%; width: min(418px,calc(100% - 32px)); max-height: 80%; }
   .picker :is(.top, .foot, .item, .glyph, .lineup, .key, .state, .base) { display: flex; align-items: center; }
   .picker .grow { flex: 1; }

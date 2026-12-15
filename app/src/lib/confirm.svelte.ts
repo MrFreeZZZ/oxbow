@@ -93,6 +93,7 @@ export interface Request {
   preview?: Preview;
   /** Asks even with confirmations off, e.g. turning the secrets check off. */
   always?: boolean;
+  focusCancel?: boolean;
   /** A `local` request that force pushes, e.g. the push of a restack: it asks as a force push does. */
   forcePush?: boolean;
   /** Stopping on conflicts is expected: the sheet closes so they can be resolved. */
@@ -131,6 +132,7 @@ export interface ListItem {
   name: string;
   meta: string;
   words?: boolean;
+  wrap?: boolean;
   code?: boolean;
   group?: string;
 }

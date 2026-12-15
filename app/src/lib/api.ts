@@ -1,5 +1,5 @@
 import type { PreviewChoice, PreviewSnapshot, ThemeSlot } from "./themePreview.svelte";
-import type { ImportKind, ImportSummary, ThemeListing } from "./themeImport";
+import type { ImportKind, ImportSummary, ThemeListing, ThemeChange } from "./themeImport";
 import type { ThemeEntry, ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
@@ -403,6 +403,10 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
     invoke<[ThemeEntry, ThemePayload]>("theme_import_payload", { id, revision }),
   installTheme: (candidate: string, variant: string, sessionId: number, sequence: number) =>
     invoke<void>("install_theme", { candidate, variant, sessionId, sequence }),
+  planThemeChange: (packageId: string, revision: string, candidate?: string) =>
+    invoke<ThemeChange>("plan_theme_change", { packageId, revision, candidate }),
+  applyThemeChange: (planId: string) =>
+    invoke<{ conflict: ThemeChange | null; warning: string | null }>("apply_theme_change", { planId }),
   themeCatalog: () => invoke<ThemeCatalog>("theme_catalog"),
   themePayload: (id: string, revision: string) => invoke<ThemePayload | null>("theme_payload", { id, revision }),
   allSettings: () => invoke<AllSettings>("all_settings"),

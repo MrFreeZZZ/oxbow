@@ -36,6 +36,10 @@ pub(crate) struct ThemeEntry {
     pub(super) sample: Option<[Option<String>; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) extension_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) license_digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -100,8 +104,19 @@ impl ThemeCatalog {
             return Err("Unsupported theme index.".into());
         }
         let mut variants = HashSet::new();
+        let mut packages = BTreeMap::new();
         for entry in &catalog.installed {
-            if !key(&entry.package_id)
+            let package = (
+                &entry.revision,
+                &entry.source,
+                &entry.extension_id,
+                &entry.publisher,
+                &entry.license_digest,
+            );
+            if packages
+                .insert(&entry.package_id, package)
+                .is_some_and(|previous| previous != package)
+                || !key(&entry.package_id)
                 || !key(&entry.variant_id)
                 || !key(&entry.revision)
                 || !matches!(entry.look.as_str(), "light" | "dark")

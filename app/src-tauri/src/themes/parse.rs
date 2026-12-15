@@ -282,7 +282,7 @@ impl Layer {
         for token in rules {
             let style = &mut token.settings;
             if let Some(font) = &mut style.font_style
-                && font.trim() == "normal"
+                && matches!(font.trim(), "normal" | "regular")
             {
                 font.clear();
             }

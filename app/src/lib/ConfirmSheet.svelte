@@ -305,6 +305,7 @@
   // The action button takes the focus, so Return runs it and Escape cancels; a sheet that asks
   // for a name puts the cursor in its text box instead. Only when the sheet opens or changes
   // phase, not on every keystroke.
+  let cancelButton = $state<HTMLButtonElement>();
   let focusedFor: unknown = null;
 
   /** Puts the cursor in a text box that appears with `focus`, e.g. a search box. */
@@ -329,7 +330,8 @@
       if (confirm.phase === "ask" && textBox) {
         textBox.focus();
         textBox.select();
-      } else (goButton ?? consoleButton)?.focus();
+      } else if (request?.focusCancel && cancelButton) cancelButton.focus();
+      else (goButton ?? consoleButton)?.focus();
     });
   });
 
@@ -518,7 +520,7 @@
             {/if}
             <div class="part">
               <span class="part-words"><span class="part-name" class:mono={!item.words} title={item.name}>{item.name}</span></span>
-              <span class="part-state" class:code={item.code}>{item.meta}</span>
+              <span class="part-state" class:code={item.code} class:wrap={item.wrap}>{item.meta}</span>
             </div>
           {/each}
         </div>
@@ -729,7 +731,7 @@
               <button class="button primary" bind:this={goButton} onclick={() => confirm.act()}>{recovery.act.label}</button>
             {/if}
           {:else}
-            <button class="button" onclick={() => confirm.cancel()} title={withKeys("Cancel", "Escape")}>Cancel</button>
+            <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} title={withKeys("Cancel", "Escape")}>Cancel</button>
             <button class="button primary" class:danger={request.danger} bind:this={goButton} disabled={!confirm.canGo} title={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
           {/if}
         </div>
@@ -826,6 +828,7 @@
     gap: 6px;
   }
   .title {
+    overflow-wrap: anywhere;
     font-size: var(--text-heading);
     font-weight: 700;
     line-height: 1.3;
@@ -1094,6 +1097,11 @@
   .part + .part,
   .part + .part-group {
     border-top: 0.5px solid var(--sep);
+  }
+  .part-state.wrap {
+    max-width: 75%;
+    overflow-wrap: anywhere;
+    text-align: right;
   }
   .part-state.code {
     font-family: var(--mono);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidateRows, refreshListing } from "../src/lib/themeImport.ts";
+import { candidateRows, refreshListing, reimportKind, changeRows } from "../src/lib/themeImport.ts";
 import { themeSample, filterThemes } from "../src/lib/themePicker.ts";
 
 test("local results keep both versions and identify the second variant independently", () => {
@@ -49,4 +49,27 @@ test("the installed catalog paints a checked sample without loading the payload"
   const sample = ["#122233", "#DDEEFF", "#123456", "#111111"];
   assert.deepEqual(themeSample({ ...entry, sample }), { bg: sample[0], kw: sample[1], fn: sample[2], str: sample[3] });
   assert.deepEqual(themeSample({ ...entry, sample: ["url(external)", null, "var(--unknown)"] }), themeSample(entry));
+});
+
+test("package management only offers local sources for reimport", () => {
+  assert.deepEqual(["file", "vsix", "vscode", "openvsx", "builtin"].map(source =>
+    reimportKind(source as Parameters<typeof reimportKind>[0])), ["file", "vsix", "folder", undefined, undefined]);
+});
+
+test("confirmation names all affected settings even when a single theme disappears", () => {
+  const entry = {
+    id: "user/pkg/soft/light", name: "Soft", source: "vsix" as const, packageId: "pkg", variantId: "soft",
+    look: "light" as const, revision: "v1", highContrast: false,
+  };
+  const rows = changeRows({
+    planId: "plan", previous: [entry], removed: [entry], added: [], entries: [],
+    replacements: [
+      { slot: "oxbow.theme.manual", id: entry.id, replacement: "vscode-2026/light" },
+      { slot: "oxbow.theme.light", id: entry.id, replacement: "vscode-2026/light" },
+      { slot: "oxbow.theme.dark", id: entry.id, replacement: "vscode-2026/dark" },
+    ],
+  });
+  assert.deepEqual(rows.map(row => [row.name, row.meta]), [
+    ["Soft", "Removed"], ["Manual", "Soft → Light 2026"], ["Light", "Soft → Light 2026"], ["Dark", "Soft → Dark 2026"],
+  ]);
 });

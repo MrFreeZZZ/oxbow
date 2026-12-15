@@ -484,6 +484,159 @@ pub(crate) async fn install_theme(
     }
 }
 
+#[tauri::command]
+pub(crate) async fn plan_theme_change(
+    app: AppHandle,
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    package_id: String,
+    revision: String,
+    candidate: Option<String>,
+) -> CommandResult<themes::install::Plan> {
+    let selection = snapshot(&session)
+        .session
+        .filter(|s| s.owner == window.label())
+        .ok_or(EXPIRED)?;
+    let review = if let Some(key) = candidate {
+        let choice = selection
+            .prepared
+            .as_ref()
+            .filter(|_| !selection.pending)
+            .ok_or(EXPIRED)?;
+        Some(
+            session
+                .imports
+                .lock()
+                .expect("session lock")
+                .review_package(&key, &choice.id, &choice.revision)?,
+        )
+    } else {
+        None
+    };
+    let current = session.themes.lock().expect("session lock").clone();
+    let root = settings_file(&app)?.parent().expect("settings folder").to_owned();
+    let plan = tokio::task::spawn_blocking(move || {
+        let package = review.map(|r| r.recheck()).transpose()?;
+        themes::install::Plan::read(&root, &current, &package_id, &revision, package.as_ref())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let _writes = session.settings_writes.lock().await;
+    if snapshot(&session).owned(window.label(), selection.session_id)?.sequence != selection.sequence {
+        return Err(EXPIRED.into());
+    }
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(error) => {
+            session.imports.lock().expect("session lock").invalidate();
+            load_settings(&app, &session).await?;
+            return Err(error);
+        }
+    };
+    session.imports.lock().expect("session lock").plan = Some((selection.sequence, plan.clone()));
+    Ok(plan)
+}
+
+#[derive(Serialize)]
+pub(crate) struct ChangeReply {
+    conflict: Option<themes::install::Plan>,
+    warning: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) async fn apply_theme_change(
+    app: AppHandle,
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    plan_id: String,
+) -> CommandResult<ChangeReply> {
+    use themes::install::Change;
+    let selection = snapshot(&session)
+        .session
+        .filter(|s| s.owner == window.label())
+        .ok_or(EXPIRED)?;
+    let review = {
+        let imports = session.imports.lock().expect("session lock");
+        let (_, plan) = imports
+            .plan
+            .as_ref()
+            .filter(|(seq, plan)| *seq == selection.sequence && plan.plan_id == plan_id)
+            .ok_or(EXPIRED)?;
+        if plan.is_removal() {
+            None
+        } else {
+            let choice = selection
+                .prepared
+                .as_ref()
+                .filter(|_| !selection.pending)
+                .ok_or(EXPIRED)?;
+            Some(imports.review_current(&choice.id, &choice.revision)?)
+        }
+    };
+    // Read the source before locking the profile. No picker or download may block other writers.
+    let candidate = tokio::task::spawn_blocking(move || review.map(|r| r.recheck()).transpose())
+        .await
+        .map_err(|e| e.to_string())?;
+    let _writes = session.settings_writes.lock().await;
+    if snapshot(&session).owned(window.label(), selection.session_id)?.sequence != selection.sequence {
+        return Err(EXPIRED.into());
+    }
+    let plan = session
+        .imports
+        .lock()
+        .expect("session lock")
+        .plan
+        .take_if(|(_, p)| p.plan_id == plan_id)
+        .ok_or(EXPIRED)?
+        .1;
+    let root = settings_file(&app)?.parent().expect("settings folder").to_owned();
+    let current = session.themes.lock().expect("session lock").clone();
+    let sequence = selection.sequence;
+    let result = tokio::task::spawn_blocking(move || {
+        plan.apply(
+            &root,
+            &current,
+            candidate?,
+            || {
+                (visible(&window) && selection.matches_mode(|| system_dark(&window)))
+                    .then_some(())
+                    .ok_or_else(|| EXPIRED.into())
+            },
+            themes::install::trash,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match result {
+        Ok(Change::Applied(catalog, values, warning)) => {
+            themes::sync_catalog(&app, &session, catalog)?;
+            refresh_settings(&app, &session, Ok(values));
+            finish(&app, &session);
+            Ok(ChangeReply {
+                conflict: None,
+                warning,
+            })
+        }
+        Ok(Change::Conflict(plan)) => {
+            session.imports.lock().expect("session lock").plan = Some((sequence, plan.clone()));
+            Ok(ChangeReply {
+                conflict: Some(plan),
+                warning: None,
+            })
+        }
+        Err(error) => {
+            session.imports.lock().expect("session lock").invalidate();
+            load_settings(&app, &session).await?;
+            if error == EXPIRED {
+                finish(&app, &session);
+            } else {
+                restore(&app, &session, Preview::reject);
+            }
+            Err(error)
+        }
+    }
+}
+
 fn save_selection(
     file: &Path,
     catalog: &themes::ThemeCatalog,

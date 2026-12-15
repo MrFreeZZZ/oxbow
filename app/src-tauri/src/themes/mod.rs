@@ -64,9 +64,12 @@ pub(crate) async fn theme_payload(
             .ok_or("Theme revision unavailable.")
     };
     let entry = lookup()?;
-    let payload = tokio::task::spawn_blocking(move || entry.payload(&dir))
-        .await
-        .map_err(|err| err.to_string())??;
+    let payload = tokio::task::spawn_blocking(move || {
+        let _guard = install::read_guard(&dir)?;
+        entry.payload(&dir)
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     lookup()?;
     Ok(payload)
 }

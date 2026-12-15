@@ -2,10 +2,10 @@
   import type { Snippet } from "svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { packageInfo, type PickerTheme } from "./themePicker";
-  import type { ImportSummary } from "./themeImport";
+  import { reimportKind, type ImportSummary } from "./themeImport";
   import type { ThemeSlot } from "./themePreview.svelte";
 
-  let { theme, variants, saved, slot, summary, confirming, busy, error, chip, back, confirm, apply, cancel }: {
+  let { theme, variants, saved, slot, summary, confirming, busy, error, chip, back, confirm, apply, cancel, reimport, uninstall, replacing }: {
     theme: PickerTheme;
     variants: readonly PickerTheme[];
     saved: string;
@@ -19,6 +19,9 @@
     confirm: () => void;
     apply: () => void;
     cancel: () => void;
+    reimport: () => void;
+    uninstall: () => void;
+    replacing: boolean;
   } = $props();
 
   const info = $derived(packageInfo(theme));
@@ -67,9 +70,17 @@
     <button class="button primary" disabled={busy} bind:this={primary} onclick={apply}>
       {busy ? "Applying…" : existing ? "Use Installed" : "Install & Apply"}
     </button>
+  {:else if !summary && theme.source !== "builtin"}
+    <button class="button danger" disabled={busy} onclick={uninstall}>Uninstall…</button>
+    <span class="grow"></span>
+    {#if reimportKind(theme.source)}
+      <button class="button" bind:this={primary} disabled={busy} onclick={reimport}>Reimport…</button>
+    {:else}
+      <button class="button" bind:this={primary} disabled={busy} onclick={back}>Done</button>
+    {/if}
   {:else}
     <button class="button" class:primary={!summary} bind:this={primary} onclick={back}>Done</button>
-    {#if summary}<button class="button primary" onclick={confirm}>{existing ? "Use Installed…" : "Install…"}</button>{/if}
+    {#if summary}<button class="button primary" onclick={confirm}>{replacing ? "Reimport…" : existing ? "Use Installed…" : "Install…"}</button>{/if}
   {/if}
 </div>
 

@@ -1164,3 +1164,27 @@ test("a broken theme in another OS slot gives existing and new windows the same 
     assert.equal(page.diffSyntaxTheme(), renderKey(entry));
   }
 });
+
+test("a package change retires an open preview of the old revision, even if the ID survives", async () => {
+  const store = new ThemeStore();
+  const entry: ThemeEntry = {
+    id: "user/p3/soft/light", packageId: "p3", variantId: "soft", look: "light", revision: "a1",
+    source: "file", name: "Soft", highContrast: false,
+  };
+  const revised = { ...entry, revision: "a2" };
+  readCatalog = async () => ({ generation: 1, installed: [entry] });
+  readPayload = async (_, revision) => ({
+    colors: { "editor.background": revision === "a1" ? "#CCDDEE" : "#BBAACC" }, syntax: { settings: [], brackets: [] },
+  });
+  await store.refresh();
+  await store.select(entry.id, "dark");
+  const old = await store.preparePreview(entry, new AbortController().signal);
+  store.showPreview(old);
+  readCatalog = async () => ({ generation: 2, installed: [revised] });
+  await store.refresh();
+  await store.select(entry.id, "dark");
+  store.showPreview(old);
+  assert.equal(store.active.key, renderKey(revised));
+  assert.equal(store.active.theme.palette.bg, "#BBAACC");
+  assert.equal(installedKeys.at(-1), renderKey(revised));
+});
