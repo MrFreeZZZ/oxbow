@@ -197,7 +197,11 @@ A dot marks a setting or group saved in `settings.json`, even if the file explic
 
 **General** covers startup, repository tabs, updates and Git tips. Under **Git & Accounts**, manage sign-ins, branch defaults, confirmations and recovery. **Tools** lets you choose an editor and terminal and add custom commands. Under **This Repository**, select the repository name to configure its production branch, protected branches and commit checks.
 
-In **Appearance**, keep **Detect system color mode** on to remember a theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use one theme in both modes. Click **Preview** next to **Theme** to see a sample diff, or next to **Notifications** to try the current style and position. The swatches beside **Branch palette** reflect your theme and background. **Repository Tab Tags → Customize…** lets you rename tags and change their colors.
+Open **Settings → Appearance → Theme** to choose from 20 built-in VS Code color themes and any you’ve installed. You can also press Command+K then Command+T on macOS or Ctrl+K then Ctrl+T on Windows and Linux. Use the arrow keys to preview a theme across open windows. Press Enter to apply it or Escape to cancel.
+
+Choose **Browse Additional Color Themes…** to search [Open VSX](https://open-vsx.org/) and preview individual variants before installing a package. **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow copies the theme data without running extension code. Use the gear beside a theme to check for Open VSX updates, reimport a local package or uninstall Oxbow’s copy.
+
+Keep **Detect system color mode** on to remember a theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use one theme in both modes. Click **Preview** next to **Theme** to see a sample diff, or next to **Notifications** to try the current style and position. The swatches beside **Branch palette** reflect your theme and background. **Repository Tab Tags → Customize…** lets you rename tags and change their colors.
 
 Choose the diff layout and code font in **Diff & Text**. Shiki applies the theme’s syntax colors in diffs, Browse Files, Blame and code editors. In **Keyboard Shortcuts**, search by command name or use **Record Keys** to find the command assigned to a key combination.
 

@@ -97,7 +97,7 @@
 <style>
   :is(.identity, .variant, .buttons, .selected) { display: flex; align-items: center; }
   .grow { flex: 1; }
-  .selected { color: var(--accent-text); font-size: var(--text-small); gap: 4px; }
+  .selected { flex: none; white-space: nowrap; color: var(--accent-text); font-size: var(--text-small); gap: 4px; }
   .info { padding: 18px 20px; overflow: auto; overflow-wrap: anywhere; }
   .identity { gap: 12px; }
   strong { font-weight: 600; }

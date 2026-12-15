@@ -15,6 +15,7 @@ import { stashScenarios } from "./stashes.mjs";
 import { stashWidthScenarios } from "./stashWidths.mjs";
 import { operationLogScenarios, savedFilesScenario } from "./operationLog.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
+import themes from "./themes.mjs";
 import { git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
 
 /** Waits until `test()` gives something truthy, and gives it back. */
@@ -99,6 +100,7 @@ export const SCENARIOS = [
   commitSearch,
   ...commitTemplateScenarios,
   fileHistoryCompare,
+  themes,
   {
     name: "file focus crosses the boundary between working copy groups",
     async run(ctx) {
