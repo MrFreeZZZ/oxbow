@@ -205,40 +205,8 @@ async function acrossTabs(ctx) {
   assert.deepEqual(state(other), versions[1]);
 }
 
-// Pick a destination in place of the OS dialog. Keep the actual Save As button, snapshot
-// selection and file write intact. Tauri uses either fetch or WebKit IPC with production CSP.
-async function saveAs(page, to) {
-  const cmd = "plugin:dialog|save";
-  const tauri = window.__TAURI_INTERNALS__;
-  const url = tauri.convertFileSrc(cmd, "ipc");
-  const port = window.webkit?.messageHandlers?.ipc;
-  const post = port?.postMessage;
-  const fetch = window.fetch;
-  let opened = false;
-  try {
-    window.fetch = (input, init) => {
-      if (String(input) !== url) return fetch.call(window, input, init);
-      opened = true;
-      return Promise.resolve(new Response(JSON.stringify(to), {
-        headers: { "Tauri-Response": "ok", "Content-Type": "application/json" },
-      }));
-    };
-    if (port) port.postMessage = data => {
-      const message = typeof data === "string" && JSON.parse(data);
-      if (message.cmd !== cmd) return post.call(port, data);
-      opened = true;
-      queueMicrotask(() => tauri.runCallback(message.callback, to));
-    };
-    await page.click("Save As…");
-    await page.until(() => opened, "Save As dialog");
-  } finally {
-    window.fetch = fetch;
-    if (port) port.postMessage = post;
-  }
-}
-
 async function checkExport(app, to, bytes) {
-  await app.js(saveAs, to);
+  await app.js(async (page, file) => page.saveAs("Save As…", file), to);
   const end = Date.now() + 10_000;
   while (!fs.existsSync(to) || fs.statSync(to).size < bytes.length) {
     if (Date.now() > end) throw new Error("Missing or incomplete export " + to);
@@ -538,7 +506,7 @@ async function viewAndRestore(ctx) {
     }
     await page.until(() => page.all(".detail-panel .cm-content", "saved first").length, "snapshot before Reset");
   });
-  await app.js(saveAs, null);
+  await app.js(async (page, file) => page.saveAs("Save As…", file), null);
   await checkExport(app, path.join(ctx.dir, "Копия с пробелами.txt"), Buffer.from("saved first\n"));
   assert.deepEqual(state(dir), updated);
   assert.equal(log(), steps);

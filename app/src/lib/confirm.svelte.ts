@@ -168,6 +168,7 @@ export interface PreviewRow {
 
 /** A checkbox of the sheet. */
 export interface Choice {
+  tooltip?: string;
   backup?: boolean;
   label: string;
   sub?: string;
@@ -242,6 +243,7 @@ const RISKY = new Set<Action["kind"]>([
   "restoreLocalVersion",
   "reset",
   "stashDrop",
+  "stashRemoveFiles",
   "deleteBranch",
   "deleteRemoteBranch",
   "deleteMergedBranch",

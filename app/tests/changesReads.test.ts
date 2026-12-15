@@ -21,6 +21,7 @@ const paging = view.slice(view.indexOf("  /** Lines shown past"), view.indexOf("
   .replace(/^  const statusOf = .*\n/m, "");
 const js = ts.transpile(`${source}
   function pagingView(state, { mode = "smart", allFolded, lineBudget = 4000 } = {}) {
+    const autoLoad = true;
     const pending = $derived(state.pending);
     const items = $derived(state.diffs.map(diff => ({ hunks: [], ...diff })));
     const prefs = { get: () => mode };

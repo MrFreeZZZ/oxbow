@@ -98,17 +98,23 @@
         {/each}
         <span class="now">Now</span>
       </div>
-      <div class="consequence">
-        <LucideIcon name="history" size={16} color="var(--orange)" />
-        Restoring here will undo {target.later} later {target.later === 1 ? "step" : "steps"}.
-      </div>
+      {#if entry.before.worktree || !actions.reason}
+        <div class="consequence">
+          <LucideIcon name="history" size={16} color="var(--orange)" />
+          Restoring here will undo {target.later} later {target.later === 1 ? "step" : "steps"}.
+        </div>
+      {/if}
     {/if}
     {#if actions.reason && !actions.busy}<WhyNote text={actions.reason} warn />{/if}
     <div class="buttons">
-      <button class="button" aria-label="Compare {side.toLowerCase()} “{entry.title}” with now" onclick={actions.compare}>
-        <LucideIcon name="git-compare-arrows" size={16} /> Compare in History
-      </button>
-      <button class="button" onclick={actions.saved}><LucideIcon name="folder" size={16} /> Browse Saved Files</button>
+      {#if entry.before.worktree}
+        <button class="button" aria-label="Compare {side.toLowerCase()} “{entry.title}” with now" onclick={actions.compare}>
+          <LucideIcon name="git-compare-arrows" size={16} /> Compare in History
+        </button>
+        <button class="button" onclick={actions.saved}><LucideIcon name="folder" size={16} /> Browse Saved Files</button>
+      {:else if !actions.reason}
+        <span>{target.after ? "Restore" : actions.label.replace("…", "")} only changes the stash list. Your files and staging area stay as they are.</span>
+      {/if}
       <button class="button primary" disabled={!!actions.reason} title={actions.reason ?? actions.label} onclick={actions.write}>
         {actions.label}
       </button>

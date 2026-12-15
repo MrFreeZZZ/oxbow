@@ -461,6 +461,8 @@ export interface Comparison {
 }
 
 export interface CommitDetail {
+  /** Files from the third parent, at the end of the list. */
+  untrackedCount?: number;
   id: string;
   summary: string;
   body: string;
@@ -718,6 +720,10 @@ export type Action = (
   /** Put an unstaged hunk of `path`, or only its picked `lines`, aside in a new stash. */
   | { kind: "stashHunk"; path: string; header: string; check: string; lines?: number[] | null; message: string | null }
   | { kind: "stashApply"; index: number; id: string; pop: boolean; keepIndex: boolean }
+  | { kind: "stashRemoveFiles"; index: number; id: string; paths: string[] }
+  | { kind: "stashApplyFiles"; head: HeadInfo; index: number; id: string; paths: string[] }
+  | { kind: "stashTakeVersion"; head: HeadInfo; index: number; id: string; path: string }
+  | { kind: "stashRename"; index: number; id: string; message: string }
   | { kind: "stashDrop"; index: number; id: string }
   | { kind: "stashStore"; id: string; message: string; recovery?: boolean }
   | { kind: "stashBranch"; index: number; id: string; name: string }
@@ -1189,8 +1195,10 @@ export interface GitCommand {
   comment: string | null;
   /** The command as typed in a shell. */
   display: string;
-  /** What Oxbow feeds it on stdin, e.g. the patch of a few lines. */
+  /** Standard input, limited to a preview for patches. */
   input: string | null;
+  /** Total lines from the first hunk, including lines omitted from input. */
+  patchLineCount?: number;
   /** A step Oxbow does itself first, as typed in a shell. */
   before: string | null;
   /** The todo list Oxbow hands an interactive rebase. */
@@ -1650,6 +1658,7 @@ export interface StashRecord {
 
 /** The files at one moment: the working copy, and the staging area unless it had conflicts. */
 export interface Trees {
+  /** Empty for stash-list edits that did not snapshot working files. */
   worktree: string;
   index: string | null;
   /** Git operation metadata is not included in snapshots. */

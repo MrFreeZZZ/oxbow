@@ -31,3 +31,6 @@ assert.deepEqual(filesBrief(["a.rs"], []), { names: ["a.rs"], more: 0 });
 assert.deepEqual(filesBrief([], []), { names: [], more: 0 });
 // The files the filter found come first.
 assert.deepEqual(filesBrief(pool.paths!, filterWords("login")), { names: ["login.ts", "pool.rs", "config.toml"], more: 1 });
+
+assert.equal(stashMatches({ ...pool, get paths(): string[] { throw Error("unnecessary scan"); } }, []), true);
+assert.deepEqual(filesBrief(["z", "a/name", "a/file", "a/third", "b"], ["a/"], 2), { names: ["name", "file"], more: 3 });

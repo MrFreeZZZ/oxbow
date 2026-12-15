@@ -18,7 +18,10 @@ fn check_cancel(cancel: &AtomicBool) -> oxbow_core::Result<()> {
     Ok(())
 }
 
-fn in_lane<T>(cancel: &Arc<AtomicBool>, work: impl FnOnce() -> oxbow_core::Result<T>) -> oxbow_core::Result<T> {
+pub(crate) fn in_lane<T>(
+    cancel: &Arc<AtomicBool>,
+    work: impl FnOnce() -> oxbow_core::Result<T>,
+) -> oxbow_core::Result<T> {
     check_cancel(cancel)?;
     let result = oxbow_core::cli::stoppable(cancel, work);
     check_cancel(cancel)?;
@@ -185,6 +188,7 @@ pub(crate) async fn commit_detail(
     lane: Option<String>,
 ) -> CommandResult<Arc<CommitDetail>> {
     let repo = current(&session, &window)?;
+    let stash_card = lane.as_deref().is_some_and(|lane| lane.starts_with("stash-meta-"));
     let cancel = session.lane(&window, lane);
     // Files before `count_from` are counted by the diffs shown of them.
     let count = (quick != Some(true)).then_some(count_from.unwrap_or(0));
@@ -194,12 +198,12 @@ pub(crate) async fn commit_detail(
         return Ok(detail);
     }
     let detail = read(&window, at(&repo), "Read a commit", move || {
-        repo.commit_detail_with(&id, count, &cancel)
+        in_lane(&cancel, || repo.commit_detail_with(&id, count, &cancel))
     })
     .await?;
     let detail = Arc::new(detail);
     // What a submodule says depends on its clone here, which changes.
-    if !detail.files.iter().any(|f| f.submodule.is_some()) {
+    if !stash_card && !detail.files.iter().any(|f| f.submodule.is_some()) {
         let cached = Cached::Detail(detail.clone());
         session.slot(&window, |slot| slot.commits.put(key, cached));
     }
@@ -301,6 +305,25 @@ pub(crate) async fn compare_with_working_copy(
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Compare with the working copy", move || {
         repo.compare_with_working_copy(&commit, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn compare_stash_with_working_copy(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    index: usize,
+    id: String,
+    path: Option<String>,
+    lane: Option<String>,
+) -> CommandResult<oxbow_core::Comparison> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, lane);
+    read(&window, at(&repo), "Compare stash with the working copy", move || {
+        in_lane(&cancel, || {
+            repo.compare_stash_with_working_copy(index, &id, path.as_deref())
+        })
     })
     .await
 }
@@ -576,6 +599,26 @@ pub(crate) async fn save_file_patch(
     }
     read(&window, at(&repo), "Save a file patch", move || {
         repo.save_file_patch(&commit, &path, old_path.as_deref(), std::path::Path::new(&to))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn save_stash_patch(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    repository: String,
+    index: usize,
+    id: String,
+    paths: Option<Vec<String>>,
+    to: String,
+) -> CommandResult<()> {
+    let repo = current(&session, &window)?;
+    if repo.workdir() != std::path::Path::new(&repository) {
+        return Err("The repository changed. Open the stash menu again to save a patch.".into());
+    }
+    read(&window, at(&repo), "Save a stash patch", move || {
+        repo.save_stash_patch(index, &id, paths.as_deref(), std::path::Path::new(&to))
     })
     .await
 }
@@ -1145,6 +1188,20 @@ mod tests {
             in_lane(&cancel, || repo.reflog_page(&query)),
             Err(Error::Cancelled)
         ));
+    }
+
+    #[test]
+    fn stash_check_and_comparison_stop_independently() {
+        let mut slot = crate::session::Slot::default();
+        let first = slot.lane("stash-check".into());
+        let compare = slot.lane("stash-compare".into());
+        let newer = slot.lane("stash-check".into());
+        assert!(matches!(in_lane(&first, || Ok(())), Err(Error::Cancelled)));
+        assert!(in_lane(&compare, || Ok(())).is_ok());
+        slot.stop_reads();
+        for lane in [compare, newer] {
+            assert!(matches!(in_lane(&lane, || Ok(())), Err(Error::Cancelled)));
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
+import { splitForFile } from "../src/lib/diffRows.ts";
 
 const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
 const state = view.slice(view.indexOf("  let copySelection"), view.indexOf("  const syntaxBlocks"));
@@ -11,12 +12,11 @@ const lifecycle = view.slice(view.indexOf("  const codeRoots"), view.indexOf("  
 const selection = view.slice(view.indexOf("  function codeSelection"), view.indexOf("  function lineSelection"));
 const events = view.slice(view.indexOf("  function beginMouseSelection"), view.indexOf("  function copyCode"));
 const source = `
-  function start(code, action) {
+  function start(code, action, split = false, fullWidthOneSided = false) {
     let active = $state(true);
     let diff = $state.raw({ file: { path: "same.txt" } });
     const scope = { isActive: () => active };
     const copyParts = () => {};
-    const split = false;
     ${state}
     ${lifecycle}
     ${selection}
@@ -27,6 +27,7 @@ const source = `
       setActive: (value) => active = value,
       select: () => copySelection = { code, x: 0, y: 0 },
       selected: () => copySelection?.code,
+      selection: codeSelection,
       click: (target) => {
         beginMouseSelection({ target, button: 0 });
         endMouseSelection({ button: 0 });
@@ -38,6 +39,28 @@ const source = `
 const compiled = compileModule(ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), {
   filename: "diffCopy.svelte.js", generate: "client",
 }).js.code.replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
+
+test("copy accepts full-width selections in Side by Side but still requires a side for modified files", (t) => {
+  class ElementRef {
+    closest(selector: string) { return selector === ".code.selectable" ? code : null; }
+    contains(node: ElementRef) { return node === line; }
+  }
+  const code = new ElementRef();
+  const line = new ElementRef();
+  const document = { getSelection: () => ({
+    anchorNode: line, focusNode: line, rangeCount: 1, isCollapsed: false, getRangeAt: () => ({}), removeAllRanges() {},
+  }) };
+  const start = Function("$", "untrack", "Element", "document", "splitForFile", `${compiled}; return start;`)(
+    runtime, runtime.untrack, ElementRef, document, splitForFile,
+  );
+  let copy!: ReturnType<typeof start>;
+  t.after(runtime.effect_root(() => { copy = start(code, runtime.action, true, true); }));
+  for (const status of ["added", "deleted", "untracked", "modified"]) {
+    copy.replace({ file: { path: "same.txt", status } });
+    runtime.flush();
+    assert.equal(copy.selection()?.code, status === "modified" ? undefined : code, status);
+  }
+});
 
 test("copy selection expires when the same path shows a new diff or its tab is left", () => {
   class Code {

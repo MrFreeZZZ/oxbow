@@ -36,6 +36,7 @@
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
   import { lane, plate, splitPath } from "./format";
   import { prefs } from "./prefs.svelte";
+  import { openMenuWithKey } from "./changesMenu";
   import { diffInkRow, trackDiffBands, wholeDiffTone, type DiffTone } from "./diffInk.svelte";
   import { syntaxClass } from "./syntaxPaint";
   import { stopped } from "./api";
@@ -49,7 +50,7 @@
   import { diffLineEndingLabel } from "./diffLineEndings";
   import { changeBadge } from "./changesList";
   import HistoryIcon from "./HistoryIcon.svelte";
-  import { addKnown, blockText, changedRow, changeStarts, contextLines, mergeKnown, pieces, readContextGaps, rowsOf, scrollerOf, sideKind, splitFindLine, wholeDiffLines, type Known, type Piece, type Row } from "./diffRows";
+  import { addKnown, blockText, changedRow, changeStarts, contextLines, mergeKnown, pieces, readContextGaps, rowsOf, scrollerOf, sideKind, splitFindLine, splitForFile, wholeDiffLines, type Known, type Piece, type Row } from "./diffRows";
   import { mac, withKeys } from "./keys";
   import { combo } from "./shortcuts";
   import ImageDiff from "./ImageDiff.svelte";
@@ -107,12 +108,15 @@
     const anchor = selection.anchorNode;
     const element = anchor instanceof Element ? anchor : anchor?.parentElement;
     const code = element?.closest(".code.selectable");
-    if (!code || !selection.focusNode || !code.contains(selection.focusNode) || !codeRoots.has(code)) return null;
-    const side = split
+    if (!code || !selection.focusNode || !code.contains(selection.focusNode)) return null;
+    const root = codeRoots.get(code);
+    if (!root) return null;
+    const fileSplit = splitForFile(split, fullWidthOneSided, root[0].file.status);
+    const side = fileSplit
       ? (mouseCopyStart?.code === code ? mouseCopyStart.side : element?.closest<HTMLElement>(".half")?.dataset.side as CopySide | undefined)
       : undefined;
-    if (split && !side) return null;
-    return { code, side, range: selection.getRangeAt(0) };
+    if (fileSplit && !side) return null;
+    return { code, root, side, range: selection.getRangeAt(0) };
   }
 
   function lineSelection(line: Element, range: Range) {
@@ -135,7 +139,7 @@
     for (const block of code.querySelectorAll<HTMLElement>(".lazy[data-block]")) {
       if (!range.intersectsNode(block)) continue;
       if (!block.firstElementChild) {
-        parts ??= codeRoots.get(code)!();
+        parts ??= copyParts(...selected.root);
         const key = block.dataset.block!;
         const separator = key.lastIndexOf(":");
         const start = Number(key.slice(separator + 1));
@@ -196,7 +200,7 @@
     return parts;
   }
 
-  const codeRoots = new Map<Element, () => ReturnType<typeof copyParts>>();
+  const codeRoots = new Map<Element, Parameters<typeof copyParts>>();
 
   function clearMouseAnchor() {
     mouseCopyStart = null;
@@ -228,11 +232,12 @@
   });
 
   function copyRoot(element: HTMLElement, part: Parameters<typeof copyParts>) {
-    codeRoots.set(element, () => copyParts(...part));
+    codeRoots.set(element, part);
     return {
       update(next: Parameters<typeof copyParts>) {
         if (next[0] !== part[0]) untrack(() => clearCopySelection(element));
         part = next;
+        codeRoots.set(element, part);
       },
       destroy() {
         untrack(() => clearCopySelection(element));
@@ -330,6 +335,7 @@
     matchCase = true,
     commit = null,
     history = true,
+    stashContext,
     picker = null,
     foldable = false,
     compactFileHeaders = false,
@@ -337,11 +343,13 @@
     command,
     working = false,
     side = null,
+    autoLoad = true,
     pending = 0,
     onMore,
     focus = null,
     hits = $bindable([]),
     alignReplacements = false,
+    fullWidthOneSided = false,
     tools = true,
     preview = false,
     solid = false,
@@ -373,6 +381,7 @@
     commit?: string | null;
     /** Offer File History; not on File History itself. */
     history?: boolean;
+    stashContext?: "tracked" | "untracked" | "comparison";
     /** Checkboxes on the changed lines of a hunk, to stage or discard single lines. */
     picker?: LinePicker | null;
     /** Each file folds to its header; Smart, Expanded or Collapsed in Settings › Diff & Text says which start folded. */
@@ -386,6 +395,8 @@
     working?: boolean;
     /** Which side of the uncommitted changes these are, for what a submodule's card says. */
     side?: Side | null;
+    /** A direct jump can intentionally leave a gap between pages. */
+    autoLoad?: boolean;
     /** Files after `diffs` whose diffs are not loaded yet. */
     pending?: number;
     /** Load the diffs of more of the pending files. */
@@ -396,6 +407,8 @@
     hits?: FindHits;
     /** Match similar replacements in historical Side by Side diffs only. */
     alignReplacements?: boolean;
+    /** Use one full-width column for new and deleted files even in Side by Side. */
+    fullWidthOneSided?: boolean;
     /** Wrap, Side by Side, Whole File and Ignore Whitespace on each file's bar; off where
      *  DiffTools shows them once over the diff. */
     tools?: boolean;
@@ -659,7 +672,7 @@
   // still load full hunks, even when only their headers will be drawn.
   const MAX_AUTO_FOLDED_FILES = 8;
   $effect(() => {
-    if (pending === 0 || shown.hidden || shown.cut || shown.left <= 0) return;
+    if (!autoLoad || pending === 0 || shown.hidden || shown.cut || shown.left <= 0) return;
     const collapseMode = foldable && (allFolded ?? (prefs.get("oxbow.diff.files") === "collapsed"));
     if (!collapseMode && shown.foldedCount < MAX_AUTO_FOLDED_FILES) untrack(() => onMore?.());
   });
@@ -1005,7 +1018,7 @@
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
   /** The sideways scrolling of a file's lines, under No Wrap only. */
   const sideways = (node: HTMLElement, layout: string | null) => (layout === null ? undefined : hscroll(node));
-  const textLayout = $derived(JSON.stringify([prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth"), split]));
+  const textLayout = $derived(JSON.stringify([prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth")]));
   /** Whitespace changes left out, from Settings › Diff & Text or this view's button. Not in
    *  uncommitted changes, which stay exact so staging matches what is seen. */
   const ignoring = $derived(!working && prefs.get("oxbow.diff.ignoreWhitespace"));
@@ -1068,8 +1081,9 @@
     const out: FindHits = [];
     if (!search) return out;
     const cut = shownCut?.diff === diff ? shownCut : null;
+    const fileSplit = splitForFile(split, fullWidthOneSided, diff.file.status);
     forEachDrawnHunk(diff, cut, context?.opened.value, (hunk, part, count) => {
-      if (split) {
+      if (fileSplit) {
         const rows = rowsOf(hunk, count, alignReplacements);
         const hitsOf = (at: number | null, side: "left" | "right") => {
           if (at === null) return 0;
@@ -1256,11 +1270,11 @@
 {/snippet}
 
 <!-- Diff reads replace the line objects. Keep each block's height while its line count is stable. -->
-{#snippet hunkLines(diff: FileDiff, hunk: Hunk, h: number | string, count: number, picking: boolean, picked: number[], openLabel: string | null)}
+{#snippet hunkLines(diff: FileDiff, fileSplit: boolean, hunk: Hunk, h: number | string, count: number, picking: boolean, picked: number[], openLabel: string | null)}
   {@const rangesFor = syntax.rangesFor(diff)}
   {@const pickedLines = new Set(picked)}
   {@const whole = wordHighlight ? wholeDiffLines(hunk.lines) : undefined}
-  {#if split}
+  {#if fileSplit}
     {@const rows = rowsOf(hunk, count, alignReplacements)}
     {#each blocks(rows.length) as start (start)}
       {@const end = Math.min(rows.length, start + BLOCK)}
@@ -1405,7 +1419,7 @@
 {/if}
 
 {#snippet fileHeading(diff: FileDiff, isShut: boolean, why: string | null)}
-  {@const badge = changeBadge[diff.file.status]}
+  {@const badge = changeBadge[stashContext === "untracked" ? "untracked" : diff.file.status]}
   {@const ending = diffLineEndingLabel(diff)}
   {#if foldable}
     <svg class="icon chevron" class:shut={isShut} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
@@ -1461,6 +1475,7 @@
         {#if foldable}
           <button
             class="file-toggle"
+            onkeydown={onFileMenu ? openMenuWithKey : undefined}
             onclick={(e) => toggle(diff, e)}
             aria-expanded={!isShut}
             title={`${isShut ? "Show" : "Hide"} the diff. ${mac ? "⌥-click" : "Alt+click"}: every file`}
@@ -1484,12 +1499,12 @@
             </button>
           {/if}
         {/if}
-        {#if openable && history && diff.file.status !== "untracked" && !diff.file.submodule}
-          <button class="toggle" onclick={() => nav.openFile(diff.file.path, commit)} aria-label="File history" title="File History and Blame">
+        {#if openable && history && (!stashContext || diff.file.status !== "added") && diff.file.status !== "untracked" && !diff.file.submodule}
+          <button class="toggle" onclick={() => nav.openFile(stashContext ? diff.file.oldPath ?? diff.file.path : diff.file.path, commit)} aria-label="File history" title="File History and Blame">
             <LucideIcon name="history" size={16} />
           </button>
         {/if}
-        {#if openable && !diff.file.submodule}
+        {#if openable && !diff.file.submodule && (!stashContext || !open.reason)}
           <button
             class="toggle"
             aria-disabled={!!open.reason}
@@ -1625,12 +1640,13 @@
     {:else}
       {@const digs = digits(diff, fileContext)}
       {@const cols = wrap ? null : columns(diff, fileContext)}
+      {@const fileSplit = splitForFile(split, fullWidthOneSided, diff.file.status)}
       {#if notes?.top}{@render notes.top(diff)}{/if}
       {#key wrap}
       {@const near = reactiveSlot<boolean>()}
       {@const focused = reactiveSlot(false)}
       {@const onNear = (value: boolean) => { near.value = value; }}
-      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${cols}:${digs}`}
+      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
         onfocusin={() => { focused.value = true; }}
         onfocusout={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.value = false;
@@ -1642,7 +1658,7 @@
           {:else if piece.kind === "shown"}
             <!-- Never picked, but in line with the hunks' lines where those can be. -->
             <div data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.from + piece.hunk.lines.length - 1}>
-              {@render hunkLines(diff, piece.hunk, partOf(piece), piece.hunk.lines.length, !!picker && diff.hunks.some((h) => picker.enabled(h)), [], openLabel)}
+              {@render hunkLines(diff, fileSplit, piece.hunk, partOf(piece), piece.hunk.lines.length, !!picker && diff.hunks.some((h) => picker.enabled(h)), [], openLabel)}
             </div>
           {:else}
             {@const hunk = diff.hunks[piece.h]}
@@ -1650,7 +1666,7 @@
             {@const picked = picking ? picker!.picked(hunk) : []}
             <div data-diff-change={`${diff.file.path} · Old lines ${hunk.oldStart}–${hunk.oldStart + Math.max(0, hunk.oldLines - 1)} · New lines ${hunk.newStart}–${hunk.newStart + Math.max(0, hunk.newLines - 1)}`} use:previewHunk={hunk}>
             {#if hunkBar}{@render hunkBar(diff, hunk, !!(near.value || focused.value))}{/if}
-            {@render hunkLines(diff, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, picking, picked, openLabel)}
+            {@render hunkLines(diff, fileSplit, hunk, piece.h, cut ? cut.lines[piece.h] : hunk.lines.length, picking, picked, openLabel)}
             </div>
           {/if}
         {/each}

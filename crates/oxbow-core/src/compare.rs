@@ -4,7 +4,8 @@
 //! Since Split (`git diff A...B`) shows what B changed after it left A; Tip to Tip (`git diff
 //! A..B`) compares the two latest states directly, so A's newer work shows up undone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +75,104 @@ pub struct Comparison {
     pub command: String,
 }
 
+/// A private object store. Git and gix can both read the original repository
+/// through info/alternates, but any new blob or tree lives only here.
+pub(crate) struct ScratchObjects(tempfile::TempDir);
+
+impl ScratchObjects {
+    pub(crate) fn command(&self, command: GitCommand) -> GitCommand {
+        command.env("GIT_OBJECT_DIRECTORY", self.0.path().to_string_lossy())
+    }
+}
+
+pub(crate) struct Snapshot {
+    from: String,
+    to: String,
+    objects: Arc<gix::odb::Store>,
+    dir: ScratchObjects,
+}
+
+impl Snapshot {
+    fn local(&self, repo: &Repo) -> gix::Repository {
+        let mut local = repo.local();
+        local.objects = gix::OdbHandle::new(gix::odb::Cache::from(self.objects.to_handle()), local.object_hash());
+        local.object_cache_size_if_unset(64 * 1024 * 1024);
+        local
+    }
+}
+
+const KEEP_COMPARISONS: usize = 4;
+
+/// The UI requests pages, counts and individual blobs separately. Keep recent
+/// comparisons across reloads. A reader pins its own store even during eviction.
+#[derive(Clone, Default)]
+pub(crate) struct ComparisonCache(Arc<Mutex<VecDeque<Arc<Snapshot>>>>);
+
 impl Repo {
+    pub(crate) fn scratch_objects(&self) -> Result<ScratchObjects> {
+        let dir = crate::cli::private_temp_folder("oxbow-objects-").map_err(Error::git)?;
+        let info = dir.path().join("info");
+        std::fs::create_dir(&info).map_err(Error::git)?;
+        let path = std::path::absolute(self.common_dir().join("objects")).map_err(Error::git)?;
+        let path = gix::path::into_bstr(path).map_err(Error::git)?;
+        let alternate = gix::quote::ansi_c::quote(&path);
+        std::fs::write(info.join("alternates"), &alternate[..]).map_err(Error::git)?;
+        Ok(ScratchObjects(dir))
+    }
+
+    pub(crate) fn comparison_repo(&self, from: &str, to: &str) -> (gix::Repository, Option<Arc<Snapshot>>) {
+        let snapshot = self
+            .comparisons
+            .0
+            .lock()
+            .expect("comparisons lock")
+            .iter()
+            .find(|pair| pair.from == from && pair.to == to)
+            .cloned();
+        let local = snapshot
+            .as_ref()
+            .map_or_else(|| self.local(), |snapshot| snapshot.local(self));
+        (local, snapshot)
+    }
+
+    pub(crate) fn comparison_blob(&self, oid: gix::ObjectId) -> Option<(gix::Repository, Arc<Snapshot>)> {
+        let stores = self.comparisons.0.lock().expect("comparisons lock").clone();
+        let snapshot = stores
+            .into_iter()
+            .find(|snapshot| gix::odb::loose::Store::at(snapshot.dir.0.path(), oid.kind()).contains(&oid))?;
+        Some((snapshot.local(self), snapshot))
+    }
+
+    pub(crate) fn stash_comparison(
+        &self,
+        from: String,
+        to: String,
+        command: String,
+        dir: ScratchObjects,
+    ) -> Result<Comparison> {
+        crate::cli::check_stop()?;
+        let objects = gix::odb::at(dir.0.path(), self.local().object_hash())
+            .map_err(Error::git)?
+            .store();
+        let snapshot = Arc::new(Snapshot {
+            from: from.clone(),
+            to: to.clone(),
+            objects,
+            dir,
+        });
+        let result = self.working_copy_comparison(&snapshot.local(self), from, to, command)?;
+        crate::cli::check_stop()?;
+        let mut snapshots = self.comparisons.0.lock().expect("comparisons lock");
+        // Release the old directory outside the lock, after its last reader.
+        let previous = snapshots
+            .iter()
+            .position(|pair| pair.from == snapshot.from && pair.to == snapshot.to);
+        let _evicted = snapshots.remove(previous.unwrap_or(KEEP_COMPARISONS - 1));
+        snapshots.push_front(snapshot);
+        drop(snapshots);
+        Ok(result)
+    }
+
     /// The comparison of `base` and `target`, its files without line counts: those come with
     /// the pages of the diff and from [`Repo::tree_files_with`].
     pub fn compare(&self, base: &str, target: &str, mode: CompareMode) -> Result<Comparison> {
@@ -174,15 +272,6 @@ impl Repo {
         })();
         let _ = std::fs::remove_file(&scratch);
         let now = now?;
-        let files = self
-            .tree_files_with(&commit_id, &now, None, &std::sync::atomic::AtomicBool::new(false))?
-            .into_iter()
-            .map(|file| CompareFile {
-                file,
-                last: None,
-                only_base: false,
-            })
-            .collect();
         let command = GitCommand::new([
             "diff".to_owned(),
             commit_id[..commit_id.len().min(7)].to_owned(),
@@ -190,6 +279,25 @@ impl Repo {
             path.to_owned(),
         ])
         .display();
+        self.working_copy_comparison(&self.local(), commit_id, now, command)
+    }
+
+    fn working_copy_comparison(
+        &self,
+        repo: &gix::Repository,
+        commit_id: String,
+        now: String,
+        command: String,
+    ) -> Result<Comparison> {
+        let files = self
+            .comparison_files(repo, &commit_id, &now)?
+            .into_iter()
+            .map(|file| CompareFile {
+                file,
+                last: None,
+                only_base: false,
+            })
+            .collect();
         Ok(Comparison {
             base_id: commit_id.clone(),
             target_id: now,
@@ -352,4 +460,40 @@ fn parse_commit(line: &str) -> Option<CompareCommit> {
         author_name: parts.next().unwrap_or_default().to_owned(),
         time: parts.next().and_then(|t| t.trim().parse().ok()).unwrap_or(0),
     })
+}
+
+#[test]
+fn scratch_objects_live_until_the_last_comparison_reader_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::cli::run_in(dir.path(), &GitCommand::new(["init", "-q"]), None).unwrap();
+    let repo = Repo::open(dir.path()).unwrap();
+    let empty = repo.local().empty_tree().id.to_string();
+    let blob = repo
+        .run_with_input(&GitCommand::new(["hash-object", "-w", "--stdin"]), Some(b"data"))
+        .unwrap();
+    let blob = blob.stdout.trim();
+    let compare = |name| {
+        let objects = repo.scratch_objects().unwrap();
+        let path = objects.0.path().to_owned();
+        let input = format!("100644 blob {blob}\t{name}\n");
+        let tree = repo
+            .run_with_input(&objects.command(GitCommand::new(["mktree"])), Some(input.as_bytes()))
+            .unwrap();
+        let tree = tree.stdout.trim().to_owned();
+        repo.stash_comparison(empty.clone(), tree.clone(), String::new(), objects)
+            .unwrap();
+        (path, tree)
+    };
+    let (first, tree) = compare(0);
+    let read = repo.comparison_repo(&empty, &tree);
+    let mut latest = first.clone();
+    for i in 1..=KEEP_COMPARISONS {
+        latest = compare(i).0;
+    }
+    assert!(first.is_dir());
+    drop(read);
+    assert!(!first.exists());
+    assert!(latest.is_dir());
+    drop(repo);
+    assert!(!latest.exists());
 }

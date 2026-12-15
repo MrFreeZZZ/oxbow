@@ -108,11 +108,13 @@ function applySheet(ctx: BranchContext, stash: StashInfo, pop: boolean, keepInde
     title: `${verb} ${name}?`,
     body,
     icon: "stash",
+    always: true,
     tone: conflicts.length || inTheWay.length ? "warn" : undefined,
     button: conflicts.length ? `${verb} and Resolve…` : verb,
     options: [
       {
         label: "Keep staged",
+        tooltip: "With Apply or Pop, changes that were staged when you created this stash come back staged.",
         sub: "Files that were staged when you stashed come back staged.",
         on: keepIndex,
         toggle: () => applySheet(ctx, stash, pop, !keepIndex, check),

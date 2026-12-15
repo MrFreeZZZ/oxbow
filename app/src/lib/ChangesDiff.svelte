@@ -27,6 +27,7 @@
 
   let {
     color,
+    fullWidthOneSided = false,
     shown,
     diffs,
     diffsOf,
@@ -72,6 +73,7 @@
     fileFolds,
   }: {
     color: number;
+    fullWidthOneSided?: boolean;
     /** What the column shows: a file on one side, or every file of a side. */
     shown: Shown | null;
     /** The diffs shown, and what they were read for. */
@@ -350,7 +352,7 @@
   {/if}
   {#if openFile && openUnstaged && openStaged && !lastOpen}<div class="tip"><TipCard id="partlyStaged" /></div>{/if}
   {#if lastOpen}
-    <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
+    <DiffView {fullWidthOneSided} diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
   {:else if !shown}
     {#if !embedded}<p class="nothing">No uncommitted changes.</p>{/if}
   {:else if shown.kind === "all" && !sideFiles.length && !needle}
@@ -376,6 +378,7 @@
   {:else if diffsOf}
     {@const side = diffsOf.side}
     <DiffView
+      {fullWidthOneSided}
       bind:this={diffView}
       foldable={diffsOf.kind !== "file"}
       {fileFolds}

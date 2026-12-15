@@ -14,6 +14,7 @@
         danger?: boolean;
         keys?: string;
         detail?: string;
+        tooltip?: string;
         warn?: boolean;
         off?: boolean;
         hidden?: boolean;
@@ -83,6 +84,7 @@
 </script>
 
 <script lang="ts">
+  import { tooltip } from "./tooltip";
   import LucideIcon from "./LucideIcon.svelte";
   import { menuPaths } from "./icons";
   import Menu from "./Menu.svelte";
@@ -374,6 +376,7 @@
       {@const drop = entry.remove}
       <div class="row" class:removable={drop}>
         <button
+          use:tooltip={entry.tooltip}
           role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
           aria-checked={entry.checked}
           tabindex={anchored ? -1 : undefined}
@@ -393,7 +396,7 @@
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
-              <span class="detail" class:warn={entry.warn} title={entry.detail}>{entry.detail}</span>
+              <span class="detail" class:warn={entry.warn} title={entry.tooltip ? undefined : entry.detail}>{entry.detail}</span>
             </span>
           {:else}
             <span>{entry.label}</span>

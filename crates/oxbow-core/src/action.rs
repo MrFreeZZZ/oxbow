@@ -364,6 +364,32 @@ pub enum Action {
         pop: bool,
         keep_index: bool,
     },
+    /// Apply just the selected changes, leaving the index and stash alone.
+    StashApplyFiles {
+        head: crate::repo::HeadInfo,
+        index: usize,
+        id: String,
+        paths: Vec<String>,
+    },
+    /// Remove selected paths from the saved snapshots without applying them.
+    StashRemoveFiles {
+        index: usize,
+        id: String,
+        paths: Vec<String>,
+    },
+    /// Replace the file on disk with its stashed version.
+    StashTakeVersion {
+        head: crate::repo::HeadInfo,
+        index: usize,
+        id: String,
+        path: String,
+    },
+    /// Change the title in the stash list, keeping the commit and its position.
+    StashRename {
+        index: usize,
+        id: String,
+        message: String,
+    },
     /// Delete `stash@{index}`.
     StashDrop {
         index: usize,

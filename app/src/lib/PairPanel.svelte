@@ -153,7 +153,7 @@
   <p class="error" role="alert">{error}</p>
 {:else if c}
   <div class="changes">
-    <CompareChanges alignReplacements={canAlignReplacements(from, to)} comparison={c} base={shortId(from.id)} target={shortId(to.id)} color={to.graph.color} onPickCommit={onSelect} {header} />
+    <CompareChanges fullWidthOneSided alignReplacements={canAlignReplacements(from, to)} comparison={c} base={shortId(from.id)} target={shortId(to.id)} color={to.graph.color} onPickCommit={onSelect} {header} />
   </div>
 {:else}
   {@render header()}

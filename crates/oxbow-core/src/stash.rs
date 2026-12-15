@@ -5,6 +5,10 @@
 //! index: which stash, and whether it was a pop that should drop it once the conflicts are
 //! resolved.
 
+mod remove;
+mod rename;
+mod selection;
+
 use serde::Serialize;
 
 use crate::cli::{GitCommand, literal};
@@ -98,29 +102,32 @@ impl Repo {
         self.stash_ref(index, id)?;
         let files = self.stash_files(id)?;
         let tree = self.working_tree()?;
-        let changed: Vec<&str> = tree
+        let changed: std::collections::HashSet<&str> = tree
             .staged
             .iter()
             .chain(&tree.unstaged)
             .chain(&tree.conflicted)
             .map(|f| f.path.as_str())
             .collect();
-        let mut in_the_way: Vec<String> = files
-            .tracked
-            .iter()
-            .map(|(_, p)| p)
-            .chain(&files.untracked)
-            .filter(|p| {
-                changed.contains(&p.as_str()) || (files.untracked.contains(p) && self.workdir().join(p).exists())
-            })
-            .cloned()
-            .collect();
+        let mut in_the_way = Vec::new();
+        for (_, path) in &files.tracked {
+            if changed.contains(path.as_str()) {
+                in_the_way.push(path.clone());
+            }
+        }
+        for path in &files.untracked {
+            crate::cli::check_stop()?;
+            if changed.contains(path.as_str()) || self.workdir().join(path).exists() {
+                in_the_way.push(path.clone());
+            }
+        }
         in_the_way.sort();
         in_the_way.dedup();
 
-        // `merge-tree` merges in memory, with the stash's own base as the merge base.
+        // A conflict writes blobs and a tree even though we only need the paths.
+        let objects = self.scratch_objects()?;
         let out = self.spawn(
-            &GitCommand::new([
+            &objects.command(GitCommand::new([
                 "merge-tree",
                 "--write-tree",
                 "--name-only",
@@ -130,7 +137,7 @@ impl Repo {
                 &format!("{id}^1"),
                 "HEAD",
                 id,
-            ]),
+            ])),
             None,
         )?;
         let conflicts = match out.status.code() {

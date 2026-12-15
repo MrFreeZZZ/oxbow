@@ -708,6 +708,24 @@ test("a conflicted, unreadable or forgotten log cannot authorize a write", async
   assert.equal(await pending, null);
 });
 
+test("stash-only undo and redo describe their scope and cannot restore across a full snapshot", async () => {
+  const trees = { index: sha, worktree: "" };
+  const edit = { ...entries[2], kind: "stash", title: "Rename a stash", before: trees, after: trees };
+  const undo = { ...edit, id: entries[1].id, kind: "undo", title: "Undo “Rename a stash”" };
+  const current: OpEntry[] = [undo, edit];
+  const log = new OplogState({ operationLog: async () => current });
+  for (const step of current) {
+    const request = undoRequest(step);
+    assert.match(request.body.join(""), /only the stash list/);
+    assert.doesNotMatch(request.body.join(""), /branches, tags/);
+  }
+  const restore = await log.prepareWrite(current, edit.id);
+  assert.match(restore.body.join(""), /only the stash list/);
+  current.unshift({ ...entries[0], kind: "stash", title: "Legacy stash" });
+  assert.equal(await log.prepareWrite(current, edit.id), null);
+  assert.match((await log.prepareWrite(current, current[0].id)).body.join(""), /branches, tags/);
+});
+
 test("the index summary describes the step and never treats a missing tree as unchanged", () => {
   const entry = entries[0];
   assert.equal(view.indexSummary(entry), "Index changed");
@@ -745,6 +763,12 @@ test("the row menu uses its own recovery commit and disables a missing commit", 
   const entry = { ...entries[2], headAfter: { ...head, commit: "f".repeat(40) }, before: { ...entries[2].before, worktree: "private" } };
   for (const after of [false, true]) {
     const list = menu(entry, after, actions);
+    const trees = { ...entry.before, worktree: "" };
+    const stash = menu({ ...entry, before: trees, after: trees }, after, actions);
+    for (const label of ["Compare with Now", "Browse Saved Files"]) {
+      assert.ok(list.some((item: { label: string }) => item.label === label));
+      assert.ok(!stash.some((item: { label: string }) => item.label === label));
+    }
     const commit = after ? entry.headAfter.commit : head.commit;
     for (const label of ["Show in History", "Create Branch from Commit…", "Copy SHA"]) {
       const action = list.find((item: { label: string }) => item.label === label);
@@ -853,6 +877,9 @@ test("restoring a stash returns to Stashes only while the original scan is curre
   const action = app.slice(app.indexOf("  async function recoverStash("), app.indexOf("  async function branchAtMove("));
   const mount = Function("oplog", "run", "restoreStashRequest", ts.transpile(`
     let repo = {}, view = "oplog", stashSel = null, resolving = false;
+    let stashJump = 0;
+    function showDetails() {}
+    ${app.slice(app.indexOf("  function goToStash("), app.indexOf("  /** Fix a Mistake", app.indexOf("  function goToStash(")))}
     ${action}
     return { recoverStash, current: () => [view, stashSel] };
   `, { target: ts.ScriptTarget.ES2022 }));

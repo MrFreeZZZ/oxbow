@@ -3,6 +3,7 @@
 # one-line summary, or the errors of the checks that failed, reach the terminal.
 #   scripts/check.sh            the checks for what changed since preview (auto)
 #   scripts/check.sh ui         Svelte front end: npm test, svelte-check
+#   scripts/check.sh mockups    component lookup, fixtures and portable Svelte previews
 #   scripts/check.sh core       oxbow-core: cargo fmt, clippy, cargo test -p oxbow-core
 #   scripts/check.sh tauri      app/src-tauri: cargo fmt, clippy, cargo test -p oxbow-app
 #   scripts/check.sh release    distribution and benchmark tests and workflow validation (actionlint)
@@ -34,6 +35,7 @@ if [ ${#groups[@]} -eq 0 ] || [ "${groups[0]}" = auto ]; then
   if files=$(changed_files); then
     groups=()
     grep -qE '^app/(src/|tests/|package|tsconfig|svelte\.config|vite\.config|index\.html)' <<<"$files" && groups+=(ui)
+    grep -qE '^(app/mockups/|scripts/mockups\.mjs)' <<<"$files" && groups+=(mockups)
     grep -qE '^(crates/|Cargo\.|rust-toolchain\.toml|rustfmt\.toml)' <<<"$files" && groups+=(core)
     grep -qE '^(app/src-tauri/|Cargo\.|rust-toolchain\.toml|scripts/tauri-mcp[./])' <<<"$files" && groups+=(tauri)
     grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|app/e2e/commitPerf\.mjs|scripts/(check\.sh|commit-perf\.|release\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
@@ -46,15 +48,16 @@ if [ ${#groups[@]} -eq 0 ] || [ "${groups[0]}" = auto ]; then
   fi
 fi
 
-want_ui=0 want_core=0 want_tauri=0 want_release=0
+want_ui=0 want_mockups=0 want_core=0 want_tauri=0 want_release=0
 for g in "${groups[@]}"; do
   case $g in
     ui) want_ui=1 ;;
+    mockups) want_mockups=1 ;;
     core) want_core=1 ;;
     tauri) want_tauri=1 ;;
     release) want_release=1 ;;
-    all) want_ui=1 want_core=1 want_tauri=1 want_release=1 ;;
-    *) echo "check: unknown group '$g' (ui, core, tauri, release, all)" >&2; exit 2 ;;
+    all) want_ui=1 want_mockups=1 want_core=1 want_tauri=1 want_release=1 ;;
+    *) echo "check: unknown group '$g' (ui, mockups, core, tauri, release, all)" >&2; exit 2 ;;
   esac
 done
 
@@ -101,10 +104,15 @@ if [ $want_release = 1 ]; then
   run actionlint cat actionlint -no-color
 fi
 
-if [ $want_ui = 1 ]; then
+if [ $want_ui = 1 ] || [ $want_mockups = 1 ]; then
   if ensure_node_modules; then
-    run npm-test node_tests sh -c 'cd app && npm test'
-    run svelte-check svelte_errors sh -c 'cd app && npm run check -- --output human'
+    if [ $want_ui = 1 ]; then
+      run npm-test node_tests sh -c 'cd app && npm test'
+      run svelte-check svelte_errors sh -c 'cd app && npm run check -- --output human'
+    fi
+    if [ $want_mockups = 1 ]; then
+      run mockups node_tests node --test app/mockups/mockups.test.mjs
+    fi
   else
     failed+=(npm-install)
     echo "✗ npm-install (full log: target/check/npm-install.log)"

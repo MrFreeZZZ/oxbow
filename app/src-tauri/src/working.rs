@@ -460,10 +460,12 @@ pub(crate) async fn stash_check(
     session: State<'_, Session>,
     index: usize,
     id: String,
+    lane: Option<String>,
 ) -> CommandResult<StashCheck> {
     let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, lane);
     read(&window, at(&repo), "Check a stash", move || {
-        repo.stash_check(index, &id)
+        crate::history::in_lane(&cancel, || repo.stash_check(index, &id))
     })
     .await
 }

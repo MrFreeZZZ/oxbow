@@ -46,6 +46,28 @@ pub struct PatchFile {
     pub removed: Option<usize>,
 }
 
+/// Publish only a complete, nonempty diff, whether Git feeds one chunk or many.
+pub(crate) fn write_patch(
+    to: &Path,
+    produce: impl FnOnce(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>,
+) -> Result<()> {
+    let write_error = |err: std::io::Error| Error::Git(format!("Couldn’t write {}: {err}", to.display()));
+    let dir = to
+        .parent()
+        .ok_or_else(|| Error::Git("Choose a file for the patch".into()))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(write_error)?;
+    let mut empty = true;
+    produce(&mut |chunk| {
+        empty &= chunk.is_empty();
+        temp.write_all(chunk).map_err(write_error)
+    })?;
+    if empty {
+        return Err(Error::Git("The selected files have no changes to apply.".into()));
+    }
+    temp.persist(to).map_err(|err| write_error(err.error))?;
+    Ok(())
+}
+
 impl Repo {
     /// Save the diff of one committed file, preserving Git's output byte for byte.
     pub fn save_file_patch(&self, commit: &str, path: &str, old_path: Option<&str>, to: &Path) -> Result<()> {
@@ -56,14 +78,7 @@ impl Repo {
         if patch.is_empty() {
             return Err(Error::Git(format!("{} doesn’t change {path}", short_name(commit))));
         }
-        let write_error = |err: std::io::Error| Error::Git(format!("Couldn’t write {}: {err}", to.display()));
-        let dir = to
-            .parent()
-            .ok_or_else(|| Error::Git("Choose a file for the patch".into()))?;
-        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(write_error)?;
-        temp.write_all(&patch).map_err(write_error)?;
-        temp.persist(to).map_err(|err| write_error(err.error))?;
-        Ok(())
+        write_patch(to, |write| write(&patch))
     }
 
     /// What applying the patch files at `paths` would bring, and whether they fit.

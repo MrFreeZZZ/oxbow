@@ -247,6 +247,13 @@ impl Repo {
 
     fn build_plan(&self, action: &Action, purpose: PlanPurpose) -> Result<Plan> {
         self.check_protected(action)?;
+        if let Action::StashApplyFiles { head, .. } | Action::StashTakeVersion { head, .. } = action
+            && self.head()? != *head
+        {
+            return Err(Error::Changed(
+                "The checked-out branch or commit changed. Review the stash again.".into(),
+            ));
+        }
         let preview = purpose == PlanPurpose::Preview;
         let paths = |args: &[&str], paths: &[String]| {
             GitCommand::new(
@@ -843,6 +850,10 @@ impl Repo {
                 };
                 vec![GitCommand::new(args).comment(comment)]
             }
+            Action::StashApplyFiles { head: _, index, id, paths } => self.plan_apply_stash_files(*index, id, paths)?,
+            Action::StashRemoveFiles { index, id, paths } => self.plan_remove_stash_files(*index, id, paths, preview)?,
+            Action::StashTakeVersion { head: _, index, id, path } => self.plan_take_stash_version(*index, id, path)?,
+            Action::StashRename { index, id, message } => self.plan_rename_stash(*index, id, message)?,
             Action::StashDrop { index, id } => vec![
                 GitCommand::new(["stash".to_owned(), "drop".to_owned(), self.stash_ref(*index, id)?])
                     .comment("later stashes move up one number"),

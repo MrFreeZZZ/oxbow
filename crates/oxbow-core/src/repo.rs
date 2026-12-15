@@ -19,6 +19,7 @@ pub struct Repo {
     /// Lines counted in new files, shared by every clone, so a refresh reads only the new
     /// files that changed.
     pub(crate) untracked: crate::worktree::UntrackedCounts,
+    pub(crate) comparisons: crate::compare::ComparisonCache,
     pub(crate) pair_changes: crate::commit::PairChangesCache,
     pub(crate) unpushed: crate::history::UnpushedAnswers,
     pub(crate) reflog_cache: crate::reflog::ReflogCache,
@@ -55,7 +56,7 @@ impl Default for DiffOptions {
 }
 
 /// What `HEAD` points at.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HeadInfo {
     /// Checked-out branch, `None` when `HEAD` is detached.
@@ -159,6 +160,7 @@ impl Repo {
             diff: DiffOptions::default(),
             changes: Default::default(),
             untracked: Default::default(),
+            comparisons: Default::default(),
             pair_changes: Default::default(),
             unpushed: Default::default(),
             reflog_cache: Default::default(),
@@ -184,6 +186,7 @@ impl Repo {
             fresh.unpushed = self.unpushed.clone();
             fresh.diff = self.diff;
             if fresh.shared.git_dir() == self.shared.git_dir() {
+                fresh.comparisons = self.comparisons.clone();
                 fresh.reflog_cache = self.reflog_cache.clone();
                 fresh.remote_tags = self.remote_tags.clone();
                 fresh.conflict_chunks = self.conflict_chunks.clone();

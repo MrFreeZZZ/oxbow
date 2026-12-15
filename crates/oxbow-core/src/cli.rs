@@ -97,6 +97,8 @@ pub struct GitCommand {
     /// Run only when the ref has moved from this commit (`None`: it did not exist) by the time
     /// the command's turn comes, e.g. a `stash pop` after a `stash push` that may save nothing.
     pub only_if_moved: Option<(String, Option<String>)>,
+    /// Guard the first write and the cleanup of a stash replacement.
+    pub(crate) expected_stashes: Option<Vec<crate::oplog::StashRecord>>,
     /// Before running, stop when the secrets check finds something in the staged lines, as a
     /// commit does; for a commit that stages its files in an earlier command of the same action.
     pub secrets_check: bool,
@@ -124,6 +126,7 @@ impl GitCommand {
             only_if_ancestor: None,
             pull_tracking: None,
             only_if_moved: None,
+            expected_stashes: None,
             secrets_check: false,
             quiet_limit: Some(QUIET_LIMIT),
         }
@@ -218,6 +221,30 @@ impl GitCommand {
     }
 }
 
+/// Keep the same first hunk and line count as ConfirmSheet. Bound long lines
+/// too: a generated file can be a single line as large as the whole patch.
+fn patch_preview(input: &str) -> (String, usize) {
+    const LINE_BYTES: usize = 4096;
+    let start = if input.starts_with("@@") {
+        0
+    } else {
+        input.find("\n@@").map_or(0, |at| at + 1)
+    };
+    let mut lines = input[start..].split_terminator('\n');
+    let mut preview = String::new();
+    let mut shown = 0;
+    for line in lines.by_ref().take(16) {
+        let end = line.floor_char_boundary(LINE_BYTES);
+        preview.push_str(&line[..end]);
+        if end < line.len() {
+            preview.push('…');
+        }
+        preview.push('\n');
+        shown += 1;
+    }
+    (preview, shown + lines.count())
+}
+
 impl Serialize for GitCommand {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         #[derive(Serialize)]
@@ -226,16 +253,21 @@ impl Serialize for GitCommand {
             comment: &'a Option<String>,
             display: String,
             input: Option<&'a str>,
+            #[serde(rename = "patchLineCount", skip_serializing_if = "Option::is_none")]
+            patch_line_count: Option<usize>,
             before: &'a Option<String>,
             todo: &'a Option<String>,
             #[serde(rename = "pullTracking", skip_serializing_if = "Option::is_none")]
             pull_tracking: Option<&'a str>,
         }
+        let input = self.input.as_deref().map(String::as_str);
+        let preview = input.filter(|_| self.subcommand() == Some("apply")).map(patch_preview);
         Shown {
             args: &self.args,
             comment: &self.comment,
             display: self.display(),
-            input: self.input.as_deref().map(String::as_str),
+            input: preview.as_ref().map(|(text, _)| text.as_str()).or(input),
+            patch_line_count: preview.as_ref().map(|(_, count)| *count),
             before: &self.before,
             todo: &self.todo,
             pull_tracking: self.pull_tracking.as_deref(),
@@ -802,6 +834,19 @@ enum Keep<'a> {
     Stream(&'a mut dyn FnMut(&[u8]) -> Result<()>),
 }
 
+/// Checking before extend avoids doubling a full buffer for a single extra
+/// byte. Enforce the limit even when draining the pipes after Git exits.
+fn append_output(stdout: &mut Vec<u8>, bytes: &[u8], keep: &Keep<'_>) -> bool {
+    if let Keep::First(max) = keep
+        && bytes.len() > max - stdout.len()
+    {
+        stdout.extend_from_slice(&bytes[..max - stdout.len()]);
+        return true;
+    }
+    stdout.extend_from_slice(bytes);
+    false
+}
+
 /// How a command ended, and what it printed.
 struct Waited {
     status: std::process::ExitStatus,
@@ -877,7 +922,12 @@ fn wait_for(
             Some((_, at)) if at.elapsed() >= AFTER_EXIT && !matches!(keep, Keep::Stream(_)) => {
                 while let Ok(piece) = receive.try_recv() {
                     match piece {
-                        Piece::Out(bytes) => stdout.extend_from_slice(&bytes),
+                        Piece::Out(bytes) => {
+                            if append_output(&mut stdout, &bytes, &keep) {
+                                cut = true;
+                                break;
+                            }
+                        }
                         Piece::Err(bytes) => stderr.push(&bytes),
                         Piece::Closed => {}
                     }
@@ -912,18 +962,15 @@ fn wait_for(
                     }
                     continue;
                 }
-                stdout.extend_from_slice(&bytes);
-                match keep {
-                    Keep::All(max) if stdout.len() > max => {
-                        stdout.clear();
-                        break Some(format!("it printed more than {} MB", max.div_ceil(1024 * 1024)));
-                    }
-                    Keep::First(max) if stdout.len() > max => {
-                        stdout.truncate(max);
-                        cut = true;
-                        break None;
-                    }
-                    _ => {}
+                if append_output(&mut stdout, &bytes, &keep) {
+                    cut = true;
+                    break None;
+                }
+                if let Keep::All(max) = keep
+                    && stdout.len() > max
+                {
+                    stdout.clear();
+                    break Some(format!("it printed more than {} MB", max.div_ceil(1024 * 1024)));
                 }
             }
             Ok(Piece::Err(bytes)) => {

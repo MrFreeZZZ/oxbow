@@ -841,7 +841,7 @@
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (handles keys bubbling from file row buttons) -->
           <div
             id={`${rowId}-files-${row.id}`}
-            class="inline-files"
+            class="inline-files history-file-guide"
             class:active={row.id === pickedCommit}
             data-displayed={row.id === selected ? "" : undefined}
             use:trackFileBlock={row.id}
@@ -994,37 +994,9 @@
 
 <style>
   .inline-files {
-    --file-guide-inset: 5px;
-    --file-guide-shadow: light-dark(
-      color-mix(in srgb, var(--file-list-lane) 12%, transparent),
-      color-mix(in srgb, var(--file-list-lane) 28%, transparent)
-    );
     position: absolute;
     inset-inline: 8px;
-    padding-left: var(--file-list-inset);
-    padding-bottom: var(--file-list-gap);
     z-index: 2;
-    font-weight: 400;
-  }
-  .inline-files::before,
-  .inline-files::after {
-    content: "";
-    position: absolute;
-    inset-block: 0 var(--file-list-gap);
-    left: calc(var(--file-list-inset) + var(--file-guide-inset));
-    z-index: 1;
-    pointer-events: none;
-  }
-  .inline-files::before {
-    width: 24px;
-    border-bottom-left-radius: var(--radius-s);
-    background: linear-gradient(to right, var(--file-guide-shadow), transparent);
-  }
-  .inline-files::after {
-    width: 8px;
-    border: solid color-mix(in srgb, var(--file-list-lane) 46%, transparent);
-    border-width: 0 0 1px 1px;
-    border-bottom-left-radius: var(--radius-s);
   }
   .file-list-keep-title {
     position: absolute;

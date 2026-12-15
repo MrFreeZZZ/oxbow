@@ -1323,6 +1323,7 @@
     return shown.side === "staged" ? shownStaged : shown.list ? listOf(keyOf(shown.list)) : shown.untracked ? shownUntracked : [...shownConflicted, ...shownTracked];
   });
   const diffProps = $derived({
+    fullWidthOneSided: true,
     color, counted: tree?.counted !== false, staged, tracked, untracked, conflicted, stagedByPath,
     picker, onShow: show, onResolve, unstage, stageAndNext, onStageMenu: openStageMenu,
     hunkChip: lists?.lists.length ? hunkChip : null, onHunkChip: openHunkMenu,
@@ -1473,7 +1474,7 @@
                   onOpen={(path) => openLast(lastOpen === path ? null : path, true)} />
               </div>
               {#if lastExpanded && lastOpen && wideLastFiles.some((file) => file.path === lastOpen)}
-                <DiffView diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
+                <DiffView fullWidthOneSided diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
               {/if}
             </div>
           {/if}

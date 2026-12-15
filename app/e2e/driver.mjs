@@ -64,6 +64,36 @@ function pageHelpers() {
       el.click();
       await page.paint();
     },
+    /** Replace only the OS save dialog. Tauri uses fetch or WebKit IPC with production CSP. */
+    async saveAs(label, to) {
+      const cmd = "plugin:dialog|save";
+      const tauri = window.__TAURI_INTERNALS__;
+      const url = tauri.convertFileSrc(cmd, "ipc");
+      const port = window.webkit?.messageHandlers?.ipc;
+      const post = port?.postMessage;
+      const fetch = window.fetch;
+      let opened = false;
+      try {
+        window.fetch = (input, init) => {
+          if (String(input) !== url) return fetch.call(window, input, init);
+          opened = true;
+          return Promise.resolve(new Response(JSON.stringify(to), {
+            headers: { "Tauri-Response": "ok", "Content-Type": "application/json" },
+          }));
+        };
+        if (port) port.postMessage = data => {
+          const message = typeof data === "string" && JSON.parse(data);
+          if (message.cmd !== cmd) return post.call(port, data);
+          opened = true;
+          queueMicrotask(() => tauri.runCallback(message.callback, to));
+        };
+        await page.click(label);
+        await page.until(() => opened, "Save As dialog");
+      } finally {
+        window.fetch = fetch;
+        if (port) port.postMessage = post;
+      }
+    },
     /** Answers the confirmation on screen with its button `label`. */
     async answer(label) {
       const yes = await page.until(() => {

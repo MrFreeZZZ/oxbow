@@ -63,6 +63,7 @@
     onFileSelection,
     showDetails = true,
     alignReplacements = false,
+    fullWidthOneSided = false,
     onActivate,
   }: {
     inHistory?: boolean;
@@ -71,6 +72,7 @@
     onFileSelection?: (id: string, selection: HistoryFileSelection | null) => void;
     showDetails?: boolean;
     alignReplacements?: boolean;
+    fullWidthOneSided?: boolean;
     onActivate?: () => void;
     row: HistoryRow;
     childIds: string[];
@@ -473,7 +475,7 @@
 {#if showDetails && comparing && comparing.commit === row.id}
 <div class="panel">
   {@render searchNote?.()}
-  <WorkingCopyPanel commit={row.id} summary={detail?.summary ?? row.summary} file={comparing.file} {color} {version} {panelActions} onClose={() => (comparing = null)} />
+  <WorkingCopyPanel {fullWidthOneSided} commit={row.id} summary={detail?.summary ?? row.summary} file={comparing.file} {color} {version} {panelActions} onClose={() => (comparing = null)} />
 </div>
 {:else if showDetails}
 <div class="panel">
@@ -594,6 +596,7 @@
           <p class="empty">No files match the filter.</p>
         {/if}
         <DiffView
+          {fullWidthOneSided}
           alignReplacements={alignReplacements && canAlignReplacements(row)}
           bind:this={diffView}
           foldable={shownTab === null}

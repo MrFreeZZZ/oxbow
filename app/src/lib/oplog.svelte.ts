@@ -81,6 +81,14 @@ export class OplogState {
   constructor(private readonly api: typeof windowApi = windowApi) {}
 
   entries = $state<OpEntry[]>([]);
+  readonly newestFileSnapshot = $derived(this.entries.findIndex(entry => !!entry.before.worktree));
+
+  restoreReason(entry: OpEntry, later: number) {
+    if (!entry.after.worktree && this.newestFileSnapshot >= 0 && this.newestFileSnapshot < later)
+      return "Can’t restore here. This step saved only the stash list, and a later step saved files.";
+    return cannotRestore(entry, later > 0);
+  }
+
   /** The popover under the toolbar button. */
   open = $state(false);
   /** Compare with Now: the step, and which side of it (`after` for Restore to Here), shown in
@@ -204,7 +212,7 @@ export class OplogState {
       const current = stepTarget(all, id);
       if (!current || !expected || !sameTarget(expected, current)) return null;
       const entry = all[current.later];
-      if (cannotRestore(entry, current.after)) return null;
+      if (this.restoreReason(entry, current.later)) return null;
       request = current.after ? restoreRequest(entry, current.later) : undoRequest(entry);
     }
     return { ...request, action: { ...request.action!, expectedLogTip: all[0].id } };
@@ -359,7 +367,9 @@ export function undoRequest(entry: OpEntry, later = 0): Request {
   if (redo)
     return {
       title: `Redo “${what}”?`,
-      body: [`Takes back the undo from ${when(entry.time)}, so “${what}” is done again: branches, tags, stashes and files go back to how it left them.`],
+      body: [entry.before.worktree
+        ? `Takes back the undo from ${when(entry.time)}, so “${what}” is done again: branches, tags, stashes and files go back to how it left them.`
+        : "Redo changes only the stash list. Your files and staging area stay as they are."],
       icon: "undo",
       button: "Redo",
       status: "Redoing…",
@@ -369,7 +379,9 @@ export function undoRequest(entry: OpEntry, later = 0): Request {
   return {
     title: `Undo “${what}”?`,
     body: [
-      `Puts the repository back as it was before this step, ${when(entry.time)}: branches, tags, stashes and every file, staged or not.`,
+      entry.before.worktree
+        ? `Puts the repository back as it was before this step, ${when(entry.time)}: branches, tags, stashes and every file, staged or not.`
+        : "Undo changes only the stash list. Your files and staging area stay as they are.",
       later ? ` The ${plural(later, "later step")} ${later === 1 ? "is" : "are"} undone too.` : "",
       " The undo is a step of the log itself, so it can be taken back.",
     ],
@@ -386,9 +398,11 @@ export function restoreRequest(entry: OpEntry, later: number): Request {
   return {
     title: `Restore to after “${entry.title}”?`,
     body: [
-      `Puts the repository back as it was right after this step, ${when(entry.time)}: branches, tags, stashes and every file, staged or not. `,
+      entry.after.worktree
+        ? `Puts the repository back as it was right after this step, ${when(entry.time)}: branches, tags, stashes and every file, staged or not. `
+        : "Restores only the stash list. Your files and staging area stay as they are. ",
       later === 1 ? "The step after it is undone." : `The ${plural(later, "step")} after it are undone.`,
-      " Changes you made since are kept in the log, so this can be undone too.",
+      entry.after.worktree ? " Changes you made since are kept in the log, so this can be undone too." : " This can be undone too.",
     ],
     icon: "undo",
     tone: "warn",
@@ -447,6 +461,8 @@ export function clearRequest(count: number): Request {
 /** Why a step can't be gone back to, or null when it can. */
 export function cannotRestore(entry: OpEntry, after: boolean): string | null {
   const trees = after ? entry.after : entry.before;
+  if (!trees.worktree && (trees.operation || !trees.index))
+    return "Can’t restore this stash list because a Git operation or index conflict was in progress.";
   if (trees.operation) return "Can’t restore a snapshot taken during a Git operation: its metadata and rerere records are not restored. Use Browse Saved Files to recover file copies.";
   return trees.index ? null : `Can’t ${after ? "restore" : "undo"}: the index had conflict stages ${after ? "right after" : "before"} this step. Use Compare with Now → Browse Saved Files → Save As to recover a file copy; conflict stages and rerere records cannot be restored.`;
 }

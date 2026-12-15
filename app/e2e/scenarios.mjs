@@ -11,6 +11,8 @@ import { exerciseRepositoryProjects } from "./repoProjects.mjs";
 import commitSearch from "./browse-commit-search.mjs";
 import cloneExisting from "./clone-existing.mjs";
 import { commitTemplateScenarios } from "./commitTemplate.mjs";
+import { stashScenarios } from "./stashes.mjs";
+import { stashWidthScenarios } from "./stashWidths.mjs";
 import { operationLogScenarios, savedFilesScenario } from "./operationLog.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
 import { git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
@@ -1455,6 +1457,8 @@ export const SCENARIOS = [
     },
   },
   ...operationLogScenarios(openChanged),
+  ...stashScenarios,
+  ...stashWidthScenarios,
   {
     name: "history saves graph and diff visibility across repository tabs and restarts",
     async run(ctx) {

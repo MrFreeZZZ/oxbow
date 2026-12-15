@@ -21,6 +21,7 @@
     embedded = false,
     copy,
     alignReplacements = false,
+    fullWidthOneSided = false,
     base,
     target,
     color,
@@ -31,6 +32,7 @@
     embedded?: boolean;
     copy?: (text: string, done: string) => void;
     alignReplacements?: boolean;
+    fullWidthOneSided?: boolean;
     base: string;
     target: string;
     color: number;
@@ -268,6 +270,7 @@
         </p>
       {/if}
       <DiffView
+        {fullWidthOneSided}
         {alignReplacements}
         fileActions={embedded && shownTab !== null ? fileActions : undefined}
         bind:this={diffView}

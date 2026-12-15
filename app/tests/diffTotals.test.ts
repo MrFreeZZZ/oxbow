@@ -5,7 +5,7 @@ import { test } from "node:test";
 import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import { contextLines, pieces, rowsOf, splitFindLine, type Known, type Piece } from "../src/lib/diffRows.ts";
+import { contextLines, pieces, rowsOf, splitFindLine, splitForFile, type Known, type Piece } from "../src/lib/diffRows.ts";
 import { countOccurrences } from "../src/lib/syntax.ts";
 import type { FindHits } from "../src/lib/Lazy.svelte";
 
@@ -133,6 +133,7 @@ const source = `
   let visibleCut = $state.raw(null);
   let find = $state(initialFind);
   let split = $state(false);
+  const fullWidthOneSided = true;
   let alignReplacements = $state(false);
   const matchCase = true;
   const scope = { isActive: () => active };
@@ -180,7 +181,7 @@ const compiled = compileModule(ts.transpile(`function start(initial, render, ini
   .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
 
 function diff(path: string, id = path, extra = {}) {
-  return { file: { path, additions: 0, deletions: 0 }, old: { kind: "blob", id }, hunks: [{}], ...extra };
+  return { file: { path, status: "modified", additions: 0, deletions: 0 }, old: { kind: "blob", id }, hunks: [{}], ...extra };
 }
 function fixture(render?: "before" | "after", initial: unknown[] = [], initialFind: string | null = null) {
   const calls: { sources: unknown[]; resolve: (counts: (number | null)[]) => void; reject: (reason: unknown) => void }[] = [];
@@ -189,7 +190,7 @@ function fixture(render?: "before" | "after", initial: unknown[] = [], initialFi
   const nav = { get repo() { return runtime.get(repo); }, set repo(value: string) { runtime.set(repo, value); } };
   let destroy!: () => void;
   const start = Function("$", "api", "nav", "onDestroy", "isFolded", "special", "untrack", "reactiveSlot", "pieces", "renderEffect", "BLOCK",
-    "rowsOf", "splitFindLine", "countOccurrences", "record", `${compiled}; return start;`)(runtime,
+    "rowsOf", "splitFindLine", "splitForFile", "countOccurrences", "record", `${compiled}; return start;`)(runtime,
     { sourceTotals: (sources: unknown[]) => new Promise((resolve, reject) => calls.push({ sources, resolve, reject })) },
     nav, (callback: () => void) => { destroy = callback; }, (diff: any) => !!diff.folded, (diff: any) => !!diff.special,
     runtime.untrack, () => {
@@ -199,7 +200,7 @@ function fixture(render?: "before" | "after", initial: unknown[] = [], initialFi
       const result = pieces(...args);
       reads.pieces.push(result.map(({ kind }) => kind));
       return result;
-    }, runtime.render_effect, 64, rowsOf, splitFindLine, countOccurrences,
+    }, runtime.render_effect, 64, rowsOf, splitFindLine, splitForFile, countOccurrences,
     (kind: "reader" | "context" | "scan" | "digits", file: ReturnType<typeof diff>) => reads[kind].push(file.file.path));
   let state!: {
     set: (files: unknown[]) => void;

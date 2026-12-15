@@ -98,6 +98,38 @@
   color: var(--red);
 }
 
+/* Link an expanded card to its files in History and Stashes. */
+.history-file-guide {
+  --file-guide-inset: 5px;
+  --file-guide-shadow: light-dark(
+    color-mix(in srgb, var(--file-list-lane) 12%, transparent),
+    color-mix(in srgb, var(--file-list-lane) 28%, transparent)
+  );
+  padding-left: var(--file-list-inset);
+  padding-bottom: var(--file-list-gap);
+  font-weight: 400;
+}
+.history-file-guide::before,
+.history-file-guide::after {
+  content: "";
+  position: absolute;
+  inset-block: 0 var(--file-list-gap);
+  left: calc(var(--file-list-inset) + var(--file-guide-inset));
+  z-index: 1;
+  pointer-events: none;
+}
+.history-file-guide::before {
+  width: 24px;
+  border-bottom-left-radius: var(--radius-s);
+  background: linear-gradient(to right, var(--file-guide-shadow), transparent);
+}
+.history-file-guide::after {
+  width: 8px;
+  border: solid color-mix(in srgb, var(--file-list-lane) 46%, transparent);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: var(--radius-s);
+}
+
 /* History has one scroll container and uses compact rows. */
 .history-file-list {
   --search-height: var(--history-file-row-height);
