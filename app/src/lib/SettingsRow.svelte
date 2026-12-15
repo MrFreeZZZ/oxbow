@@ -149,8 +149,14 @@
   {:else if control?.type === "menu"}
     {@const value = control.value()}
     <span class="popup menu-popup" class:off>
-      <button type="button" aria-label={`${text(row.label)}: ${value}`} aria-haspopup="menu" aria-expanded={popupOpen} disabled={off}
-        onclick={(event) => (popup = { anchor: event.currentTarget, revision: navigationRevision })}
+      <button type="button" aria-label={`${text(row.label)}: ${value}`} aria-haspopup={control.dialog ? "dialog" : "menu"} aria-expanded={control.dialog ? undefined : popupOpen} disabled={off}
+        onclick={(event) => {
+          if (control.dialog) {
+            // WebKit doesn't focus a button on click. Give the sheet a return target.
+            event.currentTarget.focus({ preventScroll: true });
+            control.dialog();
+          } else popup = { anchor: event.currentTarget, revision: navigationRevision };
+        }}
         onkeydown={(event) => {
           if (popupOpen) return;
           const step = popupArrowStep(event);
@@ -194,7 +200,7 @@
   {/if}
 </div>
 
-{#if popupOpen && popup && control?.type === "menu"}
+{#if popupOpen && popup && control?.type === "menu" && control.entries}
   <Menu anchor={popup.anchor} anchored label={text(row.label)} entries={control.entries()} onClose={closePopup} />
 {/if}
 

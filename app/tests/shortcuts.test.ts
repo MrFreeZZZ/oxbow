@@ -133,6 +133,32 @@ for (const onMac of [true, false]) {
   assert.equal(strokeOf(press({ key: "Unidentified", code: "Tab", ctrlKey: true, shiftKey: true }), false), "Shift+Mod+Tab");
 }
 
+for (const onMac of [true, false]) {
+  const mod = { metaKey: onMac, ctrlKey: !onMac };
+  const k = press({ key: "k", code: "KeyK", ...mod });
+  const t = press({ key: "t", code: "KeyT", ...mod });
+  let mine: Custom = {};
+  const map = new Keymap(onMac, () => mine);
+  assert.equal(id(map.match(t)), "goToBranch");
+  map.match(k);
+  assert.equal(id(map.match(t)), "colorTheme");
+  map.match(k, 0);
+  assert.equal(map.menuChord("colorTheme", "CmdOrCtrl+T", 100), true);
+  assert.equal(map.menuChord("colorTheme", "CmdOrCtrl+T", 200), false);
+  map.match(k, 0);
+  assert.equal(map.menuChord("colorTheme", "CmdOrCtrl+T", 3100), false);
+  assert.deepEqual(conflicts("push", "Mod+K Mod+T", mine, onMac), [{ id: "colorTheme", combo: "Mod+K Mod+T" }]);
+  mine = { push: ["Mod+K Mod+T"] };
+  assert.deepEqual(bindingsOf("colorTheme", mine, onMac), []);
+  map.match(k);
+  assert.equal(map.menuChord("colorTheme", "CmdOrCtrl+T"), false);
+  assert.equal(id(map.match(t)), "push");
+  mine = assign("colorTheme", "Mod+F6", {}, onMac, "Mod+K Mod+T");
+  assert.equal(id(map.match(press({ key: "F6", code: "F6", ...mod }))), "colorTheme");
+  map.match(k);
+  assert.deepEqual(map.match(t), { missed: "Mod+K Mod+T" });
+}
+
 // No two commands that can meet share a combo: the window's with any, a screen's with its own.
 for (const onMac of [true, false]) {
   for (const a of commandIds()) {
@@ -193,7 +219,7 @@ for (const onMac of [true, false]) {
   assert.deepEqual(resetKeys("sidebar", mine), {});
   assert.deepEqual(bindingsOf("sidebar", {}, true), ["Mod+B", "Ctrl+Mod+S"]);
   // ⌘K alone would cut off the chords that start with it.
-  assert.deepEqual(conflicts("fetch", "Mod+K", {}, true).map((c) => c.id).sort(), ["closeRepo", "expand"]);
+  assert.deepEqual(conflicts("fetch", "Mod+K", {}, true).map((c) => c.id).sort(), ["closeRepo", "colorTheme", "expand"]);
   // Two screens never meet: Edit Stack's S and bisect's S are both fine.
   assert.deepEqual(conflicts("stackSquash", "S", {}, true), []);
   assert.deepEqual(conflicts("bisectGood", "S", {}, true).map((c) => c.id), ["bisectSkip"]);

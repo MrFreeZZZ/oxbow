@@ -313,6 +313,9 @@ for (const name of ["--add", "--add-word", "--del", "--del-word"]) {
 }
 
 test("uses the OS preference slot independently of the theme's own appearance", () => {
+  assert.equal(codeThemeSetting(true, "light"), "oxbow.theme.light");
+  assert.equal(codeThemeSetting(false, "light"), "oxbow.theme.manual");
+  assert.equal(resolveCodeTheme("github/dark", "light").name, "GitHub Dark Default");
   assert.equal(codeThemeSetting(true, "dark"), "oxbow.theme.dark");
   assert.equal(codeThemeSetting(false, "dark"), "oxbow.theme.manual");
   assert.equal(resolveCodeTheme("ayu/light", "dark").name, "Ayu Light");

@@ -30,6 +30,7 @@
   import { closeRepoFile, forgetRepoFiles, loadRepoFiles, repoFiles, repoFilesSection } from "./repoFileState.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import SettingGear from "./SettingGear.svelte";
+  import ThemePicker from "./ThemePicker.svelte";
   import SettingsRow from "./SettingsRow.svelte";
   import { confirmSettingReset } from "./settingsReset";
   import { groupResetKeys, prefKey, text, type Group, type PrefGroup, type Row, type Section } from "./settingsRows";
@@ -82,8 +83,9 @@
   disposeOnClose(listen("account-changed", () => load()));
   disposeOnClose(listen("trust-changed", () => load()));
 
+  let themePicker: ThemePicker;
   const sections: Section[] = [
-    generalSection, themeSection, diffSection, keysSection,
+    generalSection, themeSection(() => themePicker.open()), diffSection, keysSection,
     accountsSection, gitSection, branchesSection, safetySection,
     integrationsSection, commandsSection, repoSection, repoFilesSection,
   ];
@@ -638,6 +640,7 @@
   <Menu x={menu.x} y={menu.y} label="Setting {text(menu.row.label)}" entries={menuEntries(menu.row)} onClose={closeMenu} />
 {/if}
 
+<ThemePicker bind:this={themePicker} />
 <ConfirmSheet repo={model.repo?.name ?? ""} branch={null} color={0} toastTop={60} />
 {#if model.signIn}
   <GitHubSignIn

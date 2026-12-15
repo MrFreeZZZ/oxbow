@@ -33,6 +33,7 @@ export const COMMANDS = {
   // Open Settings.
   userCommands: { category: "Custom", title: "Manage Commands…" },
   settings: { category: "Preferences", title: "Open Settings", mac: ["Mod+,"], other: ["Mod+,"] },
+  colorTheme: { category: "Preferences", title: "Color Theme", mac: ["Mod+K Mod+T"], other: ["Mod+K Mod+T"] },
   // Open Folder, Open Recent, Close Folder; Reload Window: ⌘R as in Safari, F5 elsewhere, where
   // VS Code's Ctrl+R opens recent folders.
   open: { category: "File", title: "Open Repository…", mac: ["Mod+O"], other: ["Mod+O"] },
@@ -190,8 +191,8 @@ export function bindingsOf(id: ShortcutId, mine: Custom = custom(), onMac = mac)
   const own = Object.hasOwn(mine, id) ? mine[id] : undefined;
   if (Array.isArray(own)) return own.filter((c) => validCombo(c));
   const defaults = defaultsOf(id, onMac);
-  if (id === "openFileDiff" || id === "tickFile") {
-    // These defaults changed together. Keep any earlier assignment of either key.
+  if (id === "openFileDiff" || id === "tickFile" || id === "colorTheme") {
+    // These defaults were added or changed. Keep earlier assignments.
     return defaults.filter((combo) => !Object.entries(mine).some(([other, keys]) => {
       if (other === id || !isCommand(other) || !Array.isArray(keys) || !meet(id, other) || fixed(other)) return false;
       if (other.startsWith("custom:") && !userCommands().some((command) => other === `custom:${command.id}`)) return false;
@@ -332,6 +333,17 @@ export class Keymap {
     }
     const single = all.find((s) => s.strokes.length === 1 && s.strokes[0] === stroke);
     return single ? { id: single.id } : null;
+  }
+
+  /** macOS can send the second stroke through the menu bar instead of keydown. */
+  menuChord(id: ShortcutId, accelerator: string | null, now = Date.now()) {
+    const pending = this.#pending;
+    if (!pending || now - pending.at >= 3000 || !accelerator) return false;
+    const second = normal(accelerator.replace("CmdOrCtrl", "Mod"), this.onMac);
+    const match = this.#strokes.find(({ strokes }) => strokes[0] === pending.stroke && strokes[1] === second);
+    if (match?.id !== id) return false;
+    this.endChord();
+    return true;
   }
 
   /** A key this map does not own, such as a fixed repository-tab number, drops a chord that was waiting. */

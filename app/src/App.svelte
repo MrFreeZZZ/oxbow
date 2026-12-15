@@ -95,13 +95,14 @@
   import type BrowseScreen from "./lib/BrowseView.svelte";
   import type { BrowseLocation } from "./lib/browseTree";
   import QuickOpen from "./lib/QuickOpen.svelte";
+  import ThemePicker from "./lib/ThemePicker.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import ObjectPicker from "./lib/ObjectPicker.svelte";
   import { namedLike, notInHistory, objectsOf, type ObjectAction, type ObjectItem, type ObjectKind } from "./lib/objects";
   import { commandsFor, commandId, type UserCommand } from "./lib/userCommands";
   import type { PaletteItem } from "./lib/palette";
   import { Keymap, accelerator, bindingsOf, combo, commandOf, isImeEscape, pressed, type ShortcutId } from "./lib/shortcuts";
-  import { menuBar, type Available } from "./lib/appMenu";
+  import { menuBar, menuKey, type Available } from "./lib/appMenu";
   import { stepChange } from "./lib/diffRows";
   import { conflictSteps, KEPT_CONFLICTS } from "./lib/conflicts";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -1162,6 +1163,7 @@
 
   /** Your own keys come with Settings › Keyboard Shortcuts, through prefs. */
   const keymap = new Keymap();
+  let themePicker: ThemePicker;
   /** The toast saying a chord waits for its second key. */
   let chordNote: string | null = null;
   // The app menu's Settings… answers to the key Open Settings has now.
@@ -1219,7 +1221,40 @@
   export function fromMenu(id: ShortcutId) {
     if (!scope.isActive()) return;
     const event = { target: document.activeElement, altKey: false } as unknown as KeyboardEvent;
+    if (keymap.menuChord("colorTheme", menuKey(bindingsOf(id)))) {
+      if (chordNote && confirm.toast?.text === chordNote) confirm.dismiss();
+      chordNote = null;
+      id = "colorTheme";
+    }
     shortcutKey(id, event);
+  }
+
+  function windowShortcut(event: KeyboardEvent): boolean {
+    const hit = keymap.match(event);
+    // The chord's note goes once its second key came.
+    if (hit && chordNote && confirm.toast?.text === chordNote) confirm.dismiss();
+    if (hit) chordNote = null;
+    if (hit && "chord" in hit) {
+      // As VS Code says it in its status bar.
+      event.preventDefault();
+      chordNote = `(${keys(hit.chord)}) was pressed. Waiting for the second key of the chord…`;
+      confirm.say(chordNote);
+    } else if (hit && "missed" in hit) {
+      event.preventDefault();
+      confirm.say(`The key combination (${keys(hit.missed).replace(" ", ", ")}) is not a command.`);
+    } else if (hit && "id" in hit && shortcutKey(hit.id, event)) {
+      event.preventDefault();
+    } else return false;
+    return true;
+  }
+
+  function openThemePicker() {
+    if (themePicker.visible()) return void themePicker.open();
+    closePickers();
+    // Let the previous picker's modal restore its opener before capturing it again.
+    void tick().then(() => requestAnimationFrame(() => {
+      if (scope.isActive() && windowCommandsFree()) void themePicker?.open();
+    }));
   }
 
   /** A repository's name to head the History: "oxbow" as "Oxbow". A name with capitals of its
@@ -1474,6 +1509,7 @@
     const add = (id: ShortcutId, run: () => void, title?: string, keys: ShortcutId = id) => out.push({ id, category: commandOf(id).category, title: title ?? commandOf(id).title, run, keys });
     add("userCommands", manageCommands);
     add("settings", () => api.openSettings());
+    add("colorTheme", openThemePicker);
     add("console", () => api.openConsole());
     add("open", chooseRepo);
     add("openRecent", () => void openRecent());
@@ -1616,6 +1652,10 @@
         return true;
       case "console":
         api.openConsole();
+        return true;
+      case "colorTheme":
+        if (!free && !themePicker.visible()) return false;
+        openThemePicker();
         return true;
       case "palette":
         if (!free) return false;
@@ -2468,21 +2508,8 @@
     if (confirm.request && isImeEscape(event)) return;
     // Menu handles Escape on the same window; its listener may run after this one.
     if (event.key === "Escape" && document.querySelector('[role="menu"]:not([inert] *)')) return;
-    const hit = keymap.match(event);
-    // The chord's note goes once its second key came.
-    if (hit && chordNote && confirm.toast?.text === chordNote) confirm.dismiss();
-    if (hit) chordNote = null;
-    if (hit && "chord" in hit) {
-      // As VS Code says it in its status bar.
-      event.preventDefault();
-      chordNote = `(${keys(hit.chord)}) was pressed. Waiting for the second key of the chord…`;
-      confirm.say(chordNote);
-    } else if (hit && "missed" in hit) {
-      event.preventDefault();
-      confirm.say(`The key combination (${keys(hit.missed).replace(" ", ", ")}) is not a command.`);
-    } else if (hit && "id" in hit && shortcutKey(hit.id, event)) {
-      event.preventDefault();
-    } else if (overviewShown) {
+    if (windowShortcut(event)) return;
+    if (overviewShown) {
       if (event.key === "Escape" && !event.defaultPrevented && !confirm.request && !start.sheet && !picker && !document.querySelector('[role="menu"]:not([inert] *)')) {
         event.preventDefault();
         overviewShown = false;
@@ -3270,6 +3297,7 @@
 {#if session.trustAsk}
   <TrustSheet name={session.trustAsk.name} findings={session.trustAsk.findings} opening={session.trustAsk.opening} home={start.info?.home ?? ""} onAnswer={session.trustAsk.answer} />
 {/if}
+<ThemePicker bind:this={themePicker} {windowShortcut} />
 {#if picker?.kind === "commands"}
   <CommandPalette
     items={paletteCommands()}

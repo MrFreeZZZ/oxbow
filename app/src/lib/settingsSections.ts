@@ -1,31 +1,25 @@
 // The Settings window's sections for Oxbow's own settings, which save at once to settings.json
 // and reach the main window through prefs: General, Appearance, Diff & Text and External Tools.
 
-import { api } from "./api";
 import { backgroundIntensity, previewIntensity, saveIntensity } from "./backgroundIntensity.svelte";
 import { BRANCH_PALETTES, branchPaletteById } from "./branchPalettes";
 import { confirm, type Request } from "./confirm.svelte";
 import { shortcut } from "./keys";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, notificationPreviewText, type NotificationPosition, type NotificationStyle } from "./notifications";
-import { activeCodeThemeSetting, effectiveCodeTheme, prefs, selectCodeTheme, stepCodeTheme } from "./prefs.svelte";
+import { activeCodeThemeSetting, prefs, selectCodeTheme } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
 import { model, prefRow } from "./settingsModel.svelte";
 import { REPOSITORY_TAB_TAGS_GROUP, UNDO_HISTORY_GROUP } from "./settingsNavigation";
 import { opts, type Group, type Option, type Section } from "./settingsRows";
 import { themeStore } from "./themeStore.svelte";
-import { codeThemeEntries, compareThemeNames } from "./themes";
+import { adjacentTheme, pickerThemes, themeFallback } from "./themePicker";
+import { compareThemeNames } from "./themes";
 import { tips, TIP_COUNT } from "./tips.svelte";
 import type { OpenApp } from "./types";
 import { channelDescription, installedVersion, updateChannels } from "./updates";
 import { updates } from "./updates.svelte";
 
 const confirmOff = () => !prefs.get("oxbow.confirm.enabled");
-let themeWarmup: ReturnType<typeof setTimeout>;
-
-function warmCodeTheme(theme: string) {
-  clearTimeout(themeWarmup);
-  themeWarmup = setTimeout(() => { void api.warmCodeTheme(theme).catch(() => {}); }, 100);
-}
 
 export function previewNotification() {
   confirm.say(
@@ -177,7 +171,12 @@ const branchPaletteOptions = BRANCH_PALETTES
   .map((palette) => ({ value: palette.id, label: palette.name }))
   .sort((a, b) => compareThemeNames(a.label, b.label));
 
-export const themeSection: Section = {
+function savedTheme(slot: ReturnType<typeof activeCodeThemeSetting>) {
+  const id = prefs.get(slot);
+  return themeStore.resolve(id, themeFallback(slot, id));
+}
+
+export const themeSection = (openThemePicker: () => void): Section => ({
   id: "theme",
   label: "Appearance",
   groups: () => {
@@ -205,12 +204,13 @@ export const themeSection: Section = {
             off: () => prefs.pending("oxbow.theme.detectSystem"),
             control: {
               type: "menu",
-              value: () => effectiveCodeTheme().name,
-              entries: () => codeThemeEntries(effectiveCodeTheme(), (theme) => {
-                clearTimeout(themeWarmup);
-                selectCodeTheme(theme);
-              }, warmCodeTheme, themeStore.entries()),
-              step: stepCodeTheme,
+              dialog: openThemePicker,
+              value: () => savedTheme(activeCodeThemeSetting()).name,
+              step: direction => {
+                const slot = activeCodeThemeSetting();
+                const next = adjacentTheme(pickerThemes(themeStore.entries(), slot), savedTheme(slot).id, direction);
+                if (next) selectCodeTheme(next.id);
+              },
             },
           },
         ],
@@ -329,7 +329,7 @@ export const themeSection: Section = {
       },
     ];
   },
-};
+});
 
 export const diffSection: Section = {
   id: "diff",
