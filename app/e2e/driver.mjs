@@ -64,6 +64,11 @@ function pageHelpers() {
       el.click();
       await page.paint();
     },
+    /** Open the History comparison submenu and find a command, including its SHA or branch hint. */
+    async comparisonItem(label) {
+      await page.click("Compare with…");
+      return page.until(() => page.all('[role="menu"][aria-label="Compare with…"] [role="menuitem"]', label)[0], label);
+    },
     /** Replace only the OS save dialog. Tauri uses fetch or WebKit IPC with production CSP. */
     async saveAs(label, to) {
       const cmd = "plugin:dialog|save";

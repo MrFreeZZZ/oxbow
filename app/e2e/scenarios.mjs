@@ -807,9 +807,10 @@ export const SCENARIOS = [
       await app.js(async (page, base) => {
         const row = await page.until(() => page.all('.history [role="treeitem"]', "Complete setup")[0]);
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        await page.until(() => page.all('[role="menuitem"]', "Compare with Remote").some(el => page.words(el).includes("origin/topic")) &&
-          page.all('[role="menuitem"]', "Compare with Merge Base").some(el => page.words(el).includes("origin/main")), "checkout comparison shortcuts");
-        await page.click("Compare with…");
+        const remote = await page.comparisonItem("Remote");
+        if (!page.words(remote).includes("origin/topic") || !page.all('.submenu [role="menuitem"]', "Merge Base").some(el => page.words(el).includes("origin/main")))
+          throw new Error("Missing checkout comparison shortcuts");
+        await page.click("Branch, Tag or Commit…");
         const dialog = await page.until(() => page.all('[role="dialog"][aria-label="Compare with"]')[0]);
         const field = dialog.querySelector("input");
         if (document.activeElement !== field) throw new Error("Comparison search did not take focus");
@@ -831,7 +832,7 @@ export const SCENARIOS = [
         const row = page.all('.history [role="treeitem"]').filter(el => el.getBoundingClientRect().bottom <= bottom).at(-1);
         const rect = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        await page.click("Compare with…");
+        (await page.comparisonItem("Branch, Tag or Commit…")).click();
         const dialog = await page.until(() => page.all('[role="dialog"][aria-label="Compare with"]')[0]);
         const field = dialog.querySelector("input");
         if (document.activeElement !== field) throw new Error("Bottom search did not take focus");
@@ -882,8 +883,9 @@ export const SCENARIOS = [
       await app.js(async (page) => {
         const row = await page.until(() => page.all('.history [role="treeitem"]', "Topic change")[0]);
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with Merge Base")
-          .find(el => page.words(el).includes("origin/feature/payments")), "parent branch upstream")).click();
+        const mergeBase = await page.comparisonItem("Merge Base");
+        if (!page.words(mergeBase).includes("origin/feature/payments")) throw new Error("Missing parent branch upstream");
+        mergeBase.click();
         await page.until(() => page.all('.compare [role="radio"][aria-checked="true"]', "From Common Ancestor").length &&
           page.button("Base origin/feature/payments") &&
           document.querySelector('.compare button[title="topic.txt"]'), "changes from the common ancestor");
@@ -913,6 +915,30 @@ export const SCENARIOS = [
           if (picked.length !== 1 || picked[0] !== row(n) || !page.all("aside.panel h1", "Commit 4").length)
             throw new Error("Modifier click must keep one selection and preserve the open diff");
         }
+        row(2).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        const parent = await page.until(() => page.button("Compare with…"), "comparison submenu");
+        const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        parent.focus();
+        key("ArrowRight");
+        await page.until(() => document.activeElement?.matches('.submenu [role="menuitem"]'), "comparison submenu focus");
+        const commands = page.all('.submenu [role="menuitem"]');
+        if (commands.length !== 4 || commands.some(item => !item.querySelector("svg")) || !page.button("Branch, Tag or Commit…"))
+          throw new Error("Expected four comparison commands with icons");
+        for (const [label, reason] of [
+          ["Selected Commit", "Select a different commit first."],
+          ["Remote", "No upstream configured for main."],
+          ["Merge Base", "No base branch found."],
+        ]) {
+          const item = commands.find(el => el.getAttribute("aria-disabled") === "true" && page.words(el).startsWith(label));
+          if (!item || !page.words(item).includes(reason)) throw new Error("Missing reason for " + label);
+          item.click();
+          await page.paint();
+          if (!page.visible(item) || document.querySelector(".compare")) throw new Error(label + " responded to a click");
+        }
+        key("ArrowLeft");
+        await page.until(() => document.activeElement === parent && !document.querySelector(".submenu"), "return to Compare with…");
+        key("Escape");
+        await page.until(() => !document.querySelector('[role="menu"]'), "dismiss comparisons");
         row(3).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
         await page.click("Patches");
         const actions = page.all('.submenu [role="menuitem"]').map(page.words).join(" ");
@@ -922,7 +948,7 @@ export const SCENARIOS = [
         await page.until(() => page.button("Save Patches"), "range preview");
         await page.click("Cancel");
         row(3).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        const item = await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0], "selected commit action");
+        const item = await page.comparisonItem("Selected Commit");
         if (!page.words(item).includes(base)) throw new Error("Compared against the open diff");
         item.click();
         await page.until(() => document.querySelector(`.compare [aria-label="Base ${base}"]`) &&
@@ -959,7 +985,7 @@ export const SCENARIOS = [
         if (Math.abs(scroll().scrollTop - 320) > 1) throw new Error("History must be scrolled before comparing");
         const top = row(31).getBoundingClientRect().top;
         row(31).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0])).click();
+        (await page.comparisonItem("Selected Commit")).click();
         await page.until(() => page.all('.compare .subject', "Commit 25").length);
         await page.click("Swap Base and Compare");
         await page.until(() => page.all('.compare .refs button', "Commit 31")[0]?.getAttribute("aria-label").startsWith("Base ") &&
@@ -1052,7 +1078,7 @@ export const SCENARIOS = [
           "submodule sidebar row");
         const compare = async () => {
           row("Commit 1").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-          (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0], "compare in History")).click();
+          (await page.comparisonItem("Selected Commit")).click();
           await page.until(() => page.all(".compare [data-compare-row]", "Commit 1").length &&
             page.all(".compare [data-compare-row]", "Commit 2").length, "the two commits in Compare");
         };
@@ -2032,7 +2058,7 @@ export const SCENARIOS = [
         const row = commit("Commit 4");
         const box = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 8 }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0], "compare with the selected commit")).click();
+        (await page.comparisonItem("Selected Commit")).click();
       });
       const verify = (text, selected = true) => app.js((page, text, selected) => page.until(() => {
         const row = document.activeElement;
@@ -2075,7 +2101,7 @@ export const SCENARIOS = [
         const row = n => page.all('.history [role="treeitem"]', "Commit " + n)[0];
         (await page.until(() => row(2))).click();
         row(5).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0])).click();
+        (await page.comparisonItem("Selected Commit")).click();
         const short = id => id.slice(0, 7);
         const button = (side, id) => page.button(side + " " + short(id));
         const mode = () => page.button("From Common Ancestor").getAttribute("aria-checked") === "true";
@@ -2155,7 +2181,7 @@ export const SCENARIOS = [
         const target = row("Configure retry limits");
         const box = target.getBoundingClientRect();
         target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 8 }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0], "compare with the selected commit")).click();
+        (await page.comparisonItem("Selected Commit")).click();
         const changes = ".compare [data-comparison-files]";
         const first = await page.until(() => document.querySelector(`${changes} button[title="src/router.ts"]`), "router.ts in File changes");
         first.click();
@@ -2228,7 +2254,7 @@ export const SCENARIOS = [
       await app.js(async (page, sha) => {
         const row = page.all('[aria-label="Commits"] [role="treeitem"]', "Commit 2")[0];
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with…")[0])).click();
+        (await page.comparisonItem("Branch, Tag or Commit…")).click();
         (await page.until(() => page.all('[role="dialog"] [role="option"]', "main")[0])).click();
         const removed = '.compare .history-file-list button[title="src/f3.txt"]';
         await page.until(() => page.all(removed).length && page.all(".compare .section-head").length === 0, "Tip to Tip shows a single deletion");
@@ -2332,7 +2358,7 @@ export const SCENARIOS = [
         const row = await page.until(() => page.all('[aria-label="Commits"] [role="treeitem"]', "Old feature tip")[0]);
         const box = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 8 }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with…")[0])).click();
+        (await page.comparisonItem("Branch, Tag or Commit…")).click();
         (await page.until(() => page.all('[role="dialog"] [role="option"]', "main")[0])).click();
         // The graph compares snapshots. Pick a live branch in Compare before moving it.
         (await page.until(() => document.querySelector('.compare button[aria-label^="Compare "]'))).click();
@@ -2360,7 +2386,7 @@ export const SCENARIOS = [
         const commit = name => page.all("[aria-label=Commits] [role=treeitem]", name)[0];
         (await page.until(() => commit("Commit 1"), "Commit 1")).click();
         commit("Commit 6").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0])).click();
+        (await page.comparisonItem("Selected Commit")).click();
         await page.until(() => document.activeElement?.matches('.compare [data-compare-row=""]'), "File changes");
       });
       const verify = (row, focusSelector = row) => app.js(async (page, row, focusSelector) => {

@@ -53,34 +53,60 @@ export interface CommitMenuApp {
 export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {
   const entries = commitActions(scope, row, app);
   const viewing: MenuEntry[] = [{ kind: "item", label: "Open Changes", icon: "file-diff", run: () => app.openChanges(row.id) }];
-  const { history, selectedRow } = app;
+  const { history } = app;
   if (!row.worktree && history) {
-    viewing.push({ kind: "sep" });
-    const compare = (label: string, base: string, keys: string, mode: CompareMode = "tips") => viewing.push({
-      kind: "item", label, icon: menuIcons.compare, keys, tooltip: keys,
-      run: () => app.openCompare(base, row.id, mode),
-    });
-    if (selectedRow && !selectedRow.worktree && selectedRow.id !== row.id) {
-      compare("Compare with Selected Commit", selectedRow.id, selectedRow.id.slice(0, 7));
-    }
-    // Both shortcuts describe the current checkout. The target is always the clicked snapshot.
-    const { branch } = history.head;
-    const tracking = history.refs.find(r => r.kind === "local" && r.name === branch)?.tracking;
-    const remote = tracking && !tracking.gone && tracking.remote !== "."
-      ? history.refs.find(r => r.kind === "remote" && r.name === tracking.remote + "/" + tracking.branch) : undefined;
-    if (remote && remote.target !== row.id) {
-      compare("Compare with Remote", compareRef("remote", remote.name), remote.name);
-    }
-    const base = branch && history.comparisonBase && history.refs.find(r =>
-      r.kind === "remote" && compareRef("remote", r.name) === history.comparisonBase);
-    if (base && base !== remote && base.target !== row.id) {
-      compare("Compare with Merge Base", compareRef("remote", base.name), base.name, "split");
-    }
-    viewing.push({ kind: "item", label: "Compare with…", icon: menuIcons.compare, run: app.chooseBase });
+    viewing.push({ kind: "sub", label: "Compare with…", icon: menuIcons.compare, menu: () => comparisonMenu(history, row, app) });
   }
   if (!entries.length) return viewing;
   entries.splice(entries[0].kind === "header" ? 1 : 0, 0, ...viewing, { kind: "sep" });
   return entries;
+}
+
+function comparisonMenu(history: History, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {
+  const { selectedRow } = app;
+  const items: MenuEntry[] = [];
+  const icons = { "Selected Commit": menuIcons.commit, Remote: "cloud", "Merge Base": "git-branch" } as const;
+  type Shortcut = keyof typeof icons;
+  const compare = (label: Shortcut, base: string, keys: string, mode: CompareMode = "tips") => items.push({
+    kind: "item", label, icon: icons[label], keys, tooltip: keys,
+    run: () => app.openCompare(base, row.id, mode),
+  });
+  const unavailable = (label: Shortcut, reason: string, short?: string) => {
+    // Keep the reason visible when a long branch name would fill the menu's single detail line.
+    const detail = short && reason.length > 40 ? short : reason;
+    items.push({
+      kind: "item", label, icon: icons[label], off: true, detail,
+      tooltip: detail === reason ? undefined : reason, run: () => {},
+    });
+  };
+  if (selectedRow && !selectedRow.worktree && selectedRow.id !== row.id) {
+    compare("Selected Commit", selectedRow.id, selectedRow.id.slice(0, 7));
+  } else {
+    unavailable("Selected Commit", "Select a different commit first.");
+  }
+  // Both shortcuts describe the current checkout. The target is always the clicked snapshot.
+  const { branch } = history.head;
+  const tracking = history.refs.find(r => r.kind === "local" && r.name === branch)?.tracking;
+  const remote = tracking && !tracking.gone && tracking.remote !== "."
+    ? history.refs.find(r => r.kind === "remote" && r.name === tracking.remote + "/" + tracking.branch) : undefined;
+  const remoteLabel = "Remote";
+  if (!branch) unavailable(remoteLabel, "HEAD is detached.");
+  else if (!tracking) unavailable(remoteLabel, `No upstream configured for ${branch}.`, "No upstream configured for this branch.");
+  else if (tracking.remote === ".") unavailable(remoteLabel, "The upstream is a local branch.");
+  else if (!remote) unavailable(remoteLabel, "Upstream branch not found.");
+  else if (remote.target === row.id) unavailable(remoteLabel, `${remote.name} points to this commit.`, "The upstream points to this commit.");
+  else compare(remoteLabel, compareRef("remote", remote.name), remote.name);
+
+  const base = branch && history.comparisonBase && history.refs.find(r =>
+    r.kind === "remote" && compareRef("remote", r.name) === history.comparisonBase);
+  const baseLabel = "Merge Base";
+  if (!branch) unavailable(baseLabel, "HEAD is detached.");
+  else if (!base) unavailable(baseLabel, "No base branch found.");
+  else if (base.target === row.id) unavailable(baseLabel, `${base.name} points to this commit.`, "The base points to this commit.");
+  else if (base === remote) unavailable(baseLabel, "The base branch is also the upstream.");
+  else compare(baseLabel, compareRef("remote", base.name), base.name, "split");
+  items.push({ kind: "item", label: "Branch, Tag or Commit…", icon: "search", run: app.chooseBase });
+  return items;
 }
 
 function commitActions(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {

@@ -115,7 +115,7 @@ async function checkWidths(page, stash) {
   const base = await page.until(() => page.all('.history [role="treeitem"]', "Width base")[0], "base commit");
   base.click();
   commit().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0])).click();
+  (await page.comparisonItem("Selected Commit")).click();
   scope = ".compare";
   await full("a-new.txt", "added");
   const forward = file("a-new.txt");
