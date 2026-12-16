@@ -1,8 +1,7 @@
-// Oxbow's commands in the macOS menu bar. The menus put each command where a Mac app has it;
-// a command the window can't run now is greyed out, and its key is the one the Command Palette
-// shows. Keys typed into text fields (a letter with ⌥, a key alone) stay out of the menus, or
-// the menu bar would take them from the field.
+// Shared by the macOS menu bar and the Windows and Linux toolbar. Unavailable commands
+// are greyed out. The Mac menu bar skips accelerators that would take typing from a field.
 
+import type { MenuEntry } from "./Menu.svelte";
 import type { ShortcutId } from "./shortcuts";
 
 /** A command, separator, or submenu. Open Recent gets its entries from the app. */
@@ -105,4 +104,31 @@ export function menuKey(combos: string[]): string | null {
     return [...held.map((m) => (m === "Mod" ? "CmdOrCtrl" : m)), key].join("+");
   }
   return null;
+}
+
+/** The toolbar uses the same tree, including the current titles and hidden slots. Its shortcut
+ *  labels can also show chords and keys that can't be native menu accelerators. */
+export function toolbarMenus(parts: MenuPart[], options: {
+  run: (id: ShortcutId) => void;
+  shortcut: (id: ShortcutId) => string;
+  fileManager: string;
+  recent: () => MenuEntry[];
+  edit: MenuEntry[];
+  window: MenuEntry[];
+}): MenuEntry[] {
+  const convert = (rows: MenuCommand[]): MenuEntry[] => rows.filter(row => !row.hidden).map(row => {
+    if (row.id === "-") return { kind: "sep" };
+    if (row.id === "recent") return { kind: "sub", label: "Open Recent", menu: options.recent };
+    const children = row.items;
+    if (children) return { kind: "sub", label: row.title, menu: () => convert(children) };
+    const id = row.id as ShortcutId;
+    return {
+      kind: "item", label: id === "openInFileManager" ? options.fileManager : row.title,
+      keys: options.shortcut(id), off: !row.enabled, run: () => options.run(id),
+    };
+  });
+  return parts.map(({ title, items }) => {
+    const first = title === "Edit" ? options.edit : title === "Window" ? options.window : [];
+    return { kind: "sub", label: title, menu: () => [...first, ...convert(items)] };
+  });
 }

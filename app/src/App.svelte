@@ -34,6 +34,7 @@
   import { patchRange } from "./lib/historyAncestry";
   import { lockedCommit } from "./lib/protect";
   import type { Operation } from "./lib/types";
+  import MainMenu from "./lib/MainMenu.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
   import { fetchRequest as fetchRequestInRepo, pullRequest as pullRequestInRepo, pushRequest as pushRequestInRepo, syncBlock, unshallowRequest as unshallowRequestInRepo, type RemoteContext, type SyncFix } from "./lib/remote";
   import SyncButtons from "./lib/SyncButtons.svelte";
@@ -409,7 +410,9 @@
       act(...args);
     };
   }
-  /** The «…» menu of a narrow window, open under its button. */
+  let mainMenu = $state<MainMenu>();
+  let welcome = $state<Welcome>();
+  /** The «…» menu of a narrow Mac window, open under its button. */
   let moreMenu = $state<{ x: number; y: number } | null>(null);
   /** The details panel can take any width that leaves the graph 360 px. */
   const GRAPH_MIN = 360;
@@ -431,18 +434,21 @@
   /** New Branch, Console and Settings, which a narrow window's toolbar has no room for. */
   function moreEntries(): MenuEntry[] {
     const entries: MenuEntry[] = [];
-    if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: "settings", run: openUpdates });
-    if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: menuIcons.newBranch, run: newBranch });
+    const icon = (name: LucideName) => mac ? name : undefined;
+    if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: icon("settings"), run: openUpdates });
+    if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: icon(menuIcons.newBranch), run: newBranch });
     if ((compactHistoryToolbar || logToolbar) && history?.head.branch && history.head.commit && !history.remotes.length) {
-      entries.push({ kind: "item", label: "Publish to GitHub…", icon: menuIcons.push, run: publishToGitHub });
-      if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: menuIcons.push, run: publishToGitLab });
+      entries.push({ kind: "item", label: "Publish to GitHub…", icon: icon(menuIcons.push), run: publishToGitHub });
+      if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: icon(menuIcons.push), run: publishToGitLab });
     }
-    entries.push({ kind: "item", label: "Custom Commands…", icon: menuIcons.terminal, run: manageCommands });
+    const custom: MenuEntry[] = [{ kind: "item", label: mac ? "Custom Commands…" : "Manage Commands…", icon: icon(menuIcons.terminal), run: manageCommands }];
     for (const command of commandsFor(prefs.get("oxbow.commands"), repo?.path ?? "")) {
-      entries.push({ kind: "item", label: command.name, icon: menuIcons.terminal, run: () => void runCustom(command) });
+      custom.push({ kind: "item", label: command.name, icon: icon(menuIcons.terminal), run: () => void runCustom(command) });
     }
-    entries.push({ kind: "item", label: "Console", icon: menuIcons.terminal, keys: shortcut("console") || undefined, run: () => api.openConsole() });
-    entries.push({ kind: "item", label: "Settings…", icon: "settings", keys: shortcut("settings") || undefined, run: () => api.openSettings() });
+    if (mac) entries.push(...custom);
+    else entries.push({ kind: "sub", label: "Custom Commands", menu: () => custom });
+    entries.push({ kind: "item", label: "Console", icon: icon(menuIcons.terminal), keys: shortcut("console") || undefined, run: () => api.openConsole() });
+    entries.push({ kind: "item", label: "Settings…", icon: icon("settings"), keys: shortcut("settings") || undefined, run: () => api.openSettings() });
     return entries;
   }
   /** The diff uses the whole width when the graph is out. Both History views share that choice. */
@@ -498,7 +504,8 @@
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
-  const compactHistoryToolbar = $derived(narrow && !tabStrip && view === "history" && !showConflicts);
+  // Without tabs the repository picker shares this row with the extra menu button.
+  const compactHistoryToolbar = $derived(!tabStrip && (narrow || (!mac && contentWidth < 1000)) && view === "history" && !showConflicts);
   const logToolbar = $derived(view === "oplog" && !showConflicts);
   const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
@@ -1178,14 +1185,8 @@
   let menuShown = "";
   let menuRevision = 0;
   const menuAvailability = $derived.by((): Available => new Map(paletteCommands().map((c) => [c.id, c.title])));
-  /** The menu bar shows the commands of the window in front (appMenu.ts). */
-  function showMenu() {
-    if (!mac) return;
-    const revision = ++menuRevision;
-    if (!scope.isActive()) {
-      menuShown = "";
-      return;
-    }
+  /** Track file lists as they mount. The native menu reads the final tab order after tick. */
+  function menuForScreen() {
     const available = new Map(menuAvailability);
     available.set("palette", undefined);
     if (available.has("find")) {
@@ -1197,8 +1198,7 @@
     // Reading the set's iterator tracks lists that mount after their asynchronous file load.
     if (view === "stashes") stashesView?.navigationFiles();
     const hasFileSteppers = !scope.fileSteppers.values().next().done;
-    void tick().then(() => {
-      if (revision !== menuRevision || !scope.isActive() || !document.hasFocus()) return;
+    return () => {
       if (available.has("find")) {
         const files = navigationFiles(inline);
         if (files && stepperOf(files)) {
@@ -1211,7 +1211,22 @@
           available.set("previousTab", undefined);
         }
       }
-      const menus = menuBar(available, (id) => commandOf(id).title, (id) => bindingsOf(id, keys));
+      return menuBar(available, (id) => commandOf(id).title, (id) => bindingsOf(id, keys));
+    };
+  }
+
+  /** The menu bar shows the commands of the window in front (appMenu.ts). */
+  function showMenu() {
+    if (!mac) return;
+    const revision = ++menuRevision;
+    if (!scope.isActive()) {
+      menuShown = "";
+      return;
+    }
+    const build = menuForScreen();
+    void tick().then(() => {
+      if (revision !== menuRevision || !scope.isActive() || !document.hasFocus()) return;
+      const menus = build();
       const text = JSON.stringify(menus);
       if (text === menuShown) return;
       menuShown = text;
@@ -1642,6 +1657,10 @@
     const free = windowCommandsFree();
     const inRepo = !!history && free && !overviewShown;
     switch (id) {
+      case "mainMenu":
+        if (!free || !mainMenu || picker || nav.quickOpen) return false;
+        if (!event.repeat) mainMenu.toggle();
+        return true;
       case "repositories":
         if (!free || loading) return false;
         showRepositories();
@@ -2544,6 +2563,18 @@
     onclick={openUpdates}>{updates.actionLabel}</button>
 {/snippet}
 
+{#snippet settingsButton()}
+  <button class="toolbar-control" onclick={() => api.openSettings()} aria-label="Settings" title={withKeys("Settings", combo("settings"))}>
+    <LucideIcon name="settings" />
+  </button>
+{/snippet}
+
+{#snippet mainMenuButton(compact: boolean)}
+  <MainMenu bind:this={mainMenu} parts={() => menuForScreen()()} run={fromMenu} recent={recentFromMenu}
+    cleared={() => welcome?.refresh()} extra={compact ? moreEntries : undefined}
+    update={compact && updateInMore ? updates.notice.title : undefined} />
+{/snippet}
+
 {#snippet panelActions()}
   <div class="history-view-actions" role="group" aria-label={view === "stashes" ? "Stashes view" : "History view"}>
     <button class="bar-button" aria-label={graphLabel} aria-expanded={!expanded} disabled={detailsChrome.detailsHidden}
@@ -2558,16 +2589,25 @@
 {/snippet}
 
 {#if overviewShown || !repo || !history}
-  {#if tabStrip}
+  {#if tabStrip || !mac}
     <div class="welcome-host" class:mac>
-      <div class="repo-tabs">
-        {@render tabStrip(
-          undefined,
-          (pick) => { if (windowCommandsFree()) void openRecent(pick); },
-          (path) => copyText(path, "Copied the repository path."),
-          updates.actionLabel ? updateButton : undefined,
-        )}
-      </div>
+      {#if tabStrip}
+        <div class="repo-tabs">
+          {@render tabStrip(
+            undefined,
+            (pick) => { if (windowCommandsFree()) void openRecent(pick); },
+            (path) => copyText(path, "Copied the repository path."),
+            updates.actionLabel ? updateButton : undefined,
+          )}
+        </div>
+      {/if}
+      {#if !mac}
+        <div class="home-actions" data-tauri-drag-region>
+          {#if !tabStrip && updates.actionLabel}{@render updateButton()}{/if}
+          {@render settingsButton()}
+          {@render mainMenuButton(false)}
+        </div>
+      {/if}
       <div class="welcome-body">
         {@render welcomeScreen()}
       </div>
@@ -2576,9 +2616,9 @@
     {@render welcomeScreen()}
   {/if}
   {#snippet welcomeScreen()}
-    <Welcome currentPath={repo?.path ?? null} onBack={repo && history ? () => (overviewShown = false) : undefined}
+    <Welcome bind:this={welcome} currentPath={repo?.path ?? null} onBack={repo && history ? () => (overviewShown = false) : undefined}
       loading={loading || openingPath} error={session.gone ? null : (error ?? settingsNote?.text ?? null)} onOpen={chooseRepo} onOpenPath={load}
-      update={!tabStrip && updates.actionLabel ? updateButton : undefined}
+      update={mac && !tabStrip && updates.actionLabel ? updateButton : undefined}
       onLocate={(path) => { void session.findFolder(path, load, () => { if (!openPath) overviewShown = false; }); }} gone={session.gone ? goneAside : undefined} />
   {/snippet}
   {#snippet goneAside()}
@@ -2767,7 +2807,7 @@
           {#if showStatusLine}
             <StatusLine
               {history}
-              compact={narrow || (!tabStrip && !!updates.actionLabel)}
+              compact={narrow || compactHistoryToolbar || (!tabStrip && !!updates.actionLabel)}
               showFileCount={!compactHistoryToolbar}
               {changesPhase}
               counts={worktreeCounts?.reading === history.snapshot ? worktreeCounts.counts : null}
@@ -2845,7 +2885,7 @@
             </button>
           </div>
           <span class="divider"></span>
-          {#if narrow}
+          {#if narrow && mac}
             <button
               class="toolbar-control"
               class:update-available={!!updateInMore}
@@ -2861,7 +2901,7 @@
             >
               <LucideIcon name="ellipsis" />
             </button>
-          {:else}
+          {:else if !narrow}
             <div class="joined" role="group" aria-label="Console and commands">
               <button class="toolbar-control" onclick={() => api.openConsole()} aria-label="Console" title={withKeys("Console", combo("console"))}>
                 <LucideIcon name="square-terminal" />
@@ -2871,11 +2911,19 @@
               </button>
             </div>
             <span class="divider"></span>
-            <button class="toolbar-control" onclick={() => api.openSettings()} aria-label="Settings" title={withKeys("Settings", combo("settings"))}>
-              <LucideIcon name="settings" />
-            </button>
+            {#if mac}
+              {@render settingsButton()}
+            {:else}
+              {#if !tabStrip && updates.actionLabel}{@render updateButton()}{/if}
+              <div class="joined">
+                {@render settingsButton()}
+                {@render mainMenuButton(false)}
+              </div>
+            {/if}
+          {:else}
+            {@render mainMenuButton(true)}
           {/if}
-          {#if !tabStrip && !narrow && updates.actionLabel}{@render updateButton()}{/if}
+          {#if mac && !tabStrip && !narrow && updates.actionLabel}{@render updateButton()}{/if}
         </div>
       </header>
       {#if error && updateInMore}<div class="toolbar-error" role="alert">{error}</div>{/if}
@@ -3486,6 +3534,16 @@
     flex-direction: column;
     min-height: 0;
   }
+  .home-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    height: 44px;
+    padding: 0 var(--space-3);
+    background: var(--surface-toolbar);
+    border-bottom: 1px solid var(--sep);
+  }
   .welcome-body {
     flex: 1;
     min-height: 0;
@@ -3660,9 +3718,17 @@
   header.tight .trail :global(.toolbar-control) {
     padding-inline: 7px;
   }
+  .window:not(.mac) header.history-search .lead,
+  .window:not(.mac) header.history-search .joined.branch,
   .window header.tight.history-search .lead,
   .window header.tight.history-search .joined.branch {
     min-width: min-content;
+  }
+  .window:not(.mac) header.history-search:not(.tight) .branch :global(.picker) {
+    /* Keep a short branch name visible beside Main Menu. Let search give up space first. */
+    min-width: 90px;
+    contain: inline-size;
+    flex: 1 1 0;
   }
   .window header.tight.history-search .branch :global(.picker) {
     /* Reserve the icon and chevron without letting the branch name set the minimum. */

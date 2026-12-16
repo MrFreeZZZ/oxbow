@@ -6,6 +6,11 @@ type Press = Partial<Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" 
 const press = (p: Press) => ({ key: "", code: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...p }) as KeyboardEvent;
 const id = (hit: ReturnType<Keymap["match"]>) => (hit && "id" in hit ? hit.id : null);
 
+// Installing a new version cannot take F10 from an existing assignment.
+assert.deepEqual(bindingsOf("mainMenu", { fetch: ["F10"] }, false), []);
+assert.equal(id(new Keymap(false, () => ({ fetch: ["F10"] })).match(press({ key: "F10", code: "F10" }))), "fetch");
+assert.deepEqual(bindingsOf("mainMenu", { mainMenu: ["Alt+M"] }, false), ["Alt+M"]);
+
 assert.equal(isImeEscape(press({ key: "Escape", isComposing: true })), true);
 assert.equal(isImeEscape(press({ key: "Escape", isComposing: false, keyCode: 229 })), true);
 assert.equal(isImeEscape(press({ key: "Escape", isComposing: false, keyCode: 27 })), false);
@@ -161,7 +166,9 @@ for (const onMac of [true, false]) {
 
 // No two commands that can meet share a combo: the window's with any, a screen's with its own.
 for (const onMac of [true, false]) {
-  for (const a of commandIds()) {
+  assert.equal(commandIds(onMac).includes("mainMenu"), !onMac);
+  assert.equal(id(new Keymap(onMac).match(press({ key: "F10", code: "F10" }))), onMac ? null : "mainMenu");
+  for (const a of commandIds(onMac)) {
     for (const c of defaultsOf(a, onMac)) {
       assert.ok(validCombo(c), `${a}: ${c}`);
       const others = conflicts(a, c, {}, onMac);

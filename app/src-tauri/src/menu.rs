@@ -252,21 +252,7 @@ pub fn recent_changed(app: &AppHandle) {
         let revision = state.recent_revision.fetch_add(1, Ordering::Relaxed) + 1;
         let worker = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            // The menu hides missing paths, so skip the Welcome screen's relocation scan.
-            let repos = crate::recent::read_recent(&worker);
-            let can_clear = !repos.is_empty();
-            let shown: Vec<_> = repos
-                .into_iter()
-                .map(|repo| repo.path)
-                .filter(|path| Path::new(path).is_dir())
-                .take(15)
-                .map(|path| {
-                    let name = Path::new(&path)
-                        .file_name()
-                        .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-                    (name, path)
-                })
-                .collect();
+            let (shown, can_clear) = recent_items(&worker);
             let app = worker.clone();
             let _ = worker.run_on_main_thread(move || {
                 if app.state::<MenuState>().recent_revision.load(Ordering::Relaxed) == revision {
@@ -275,6 +261,48 @@ pub fn recent_changed(app: &AppHandle) {
             });
         });
     }
+}
+
+type RecentItems = (Vec<(String, String)>, bool);
+
+fn recent_items(app: &AppHandle) -> RecentItems {
+    // The menu hides missing paths, so skip the Welcome screen's relocation scan.
+    let repos = crate::recent::read_recent(app);
+    let can_clear = !repos.is_empty();
+    let shown: Vec<_> = repos
+        .into_iter()
+        .map(|repo| repo.path)
+        .filter(|path| Path::new(path).is_dir())
+        .take(15)
+        .map(|path| {
+            let name = Path::new(&path)
+                .file_name()
+                .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            (name, path)
+        })
+        .collect();
+    (shown, can_clear)
+}
+
+#[tauri::command]
+pub async fn recent_menu(app: AppHandle) -> Result<RecentItems, String> {
+    tauri::async_runtime::spawn_blocking(move || recent_items(&app))
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn clear_recent_menu(app: AppHandle) -> crate::CommandResult<()> {
+    // The repositories open now stay, as Clear in the Welcome window keeps the open one.
+    let keep = app
+        .state::<crate::session::Session>()
+        .repositories
+        .lock()
+        .expect("session lock")
+        .open_paths()
+        .map(|path| path.display().to_string())
+        .collect();
+    crate::recent::clear_recent(app, keep)
 }
 
 fn fill_recent(app: &AppHandle, recent: &Submenu<Wry>, shown: &[(String, String)], can_clear: bool) {
@@ -313,19 +341,10 @@ pub fn picked(app: &AppHandle, id: &str, focused: Option<String>) {
         }
     } else if let Some(path) = id.strip_prefix(RECENT) {
         let _ = app.emit_to(&target, "menu-open", path);
-    } else if id == CLEAR_RECENT {
-        // The repositories open now stay, as Clear in the Welcome window keeps the open one.
-        let keep = app
-            .state::<crate::session::Session>()
-            .repositories
-            .lock()
-            .expect("session lock")
-            .open_paths()
-            .map(|path| path.display().to_string())
-            .collect();
-        if let Err(err) = crate::recent::clear_recent(app.clone(), keep) {
-            eprintln!("{err}");
-        }
+    } else if id == CLEAR_RECENT
+        && let Err(err) = clear_recent_menu(app.clone())
+    {
+        eprintln!("{err}");
     }
 }
 

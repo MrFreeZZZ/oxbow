@@ -25,7 +25,7 @@ pub(crate) fn open_oxbow_github() -> CommandResult<()> {
     open_in::open_url(OXBOW_GITHUB)
 }
 
-#[cfg(target_os = "macos")]
+#[tauri::command]
 pub(crate) fn open_release_notes() -> CommandResult<()> {
     open_in::open_url(&format!("{OXBOW_GITHUB}/releases"))
 }

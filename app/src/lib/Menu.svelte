@@ -99,8 +99,9 @@
   const focusable = `${menuButton}, .swatches, input`;
   const navigationItems = new WeakMap<HTMLElement, HTMLElement[]>();
 
-  let { x = 0, y = 0, label, entries, onClose, belowAnchor = false, anchor, anchored = false, alignRight = false, onBack, box = $bindable() }: {
+  let { x = 0, y = 0, label, entries, onClose, belowAnchor = false, anchor, anchored = false, alignRight = false, preferLeft = false, onBack, box = $bindable() }: {
     x?: number; y?: number; label: string; entries: MenuEntry[]; onClose: () => void; belowAnchor?: boolean; alignRight?: boolean;
+    preferLeft?: boolean;
     anchor?: HTMLElement; anchored?: boolean; onBack?: () => void; box?: HTMLDivElement;
   } = $props();
 
@@ -185,7 +186,8 @@
       const { width, height } = popup.getBoundingClientRect();
       const right = menuLeft + menuRect.width - 4;
       const maxLeft = window.innerWidth - width - 8;
-      subLeft = right <= maxLeft ? right : Math.max(8, menuLeft + 4 - width);
+      const besideLeft = menuLeft + 4 - width;
+      subLeft = right <= maxLeft && !(preferLeft && besideLeft >= 8) ? right : Math.max(8, besideLeft);
       const itemTop = menuTop + item.getBoundingClientRect().top - menuRect.top;
       subTop = Math.max(8, Math.min(itemTop - 5, window.innerHeight - height - 8));
     };
@@ -248,7 +250,7 @@
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const targetMenu = subEntry?.kind === "sub" && subEntry.entries && subBox?.contains(focused) ? subBox : box;
     if (!targetMenu?.contains(focused)) return;
-    if (anchored && event.key === "Tab") {
+    if (anchored && (event.key === "Tab" || event.code === "Tab")) {
       onClose();
       return;
     }
@@ -315,7 +317,7 @@
     }}
   ></div>
 {/if}
-<div class="menu" class:keyed class:submenu={onBack} class:anchored role="menu" aria-label={label} bind:this={box}
+<div class="menu" class:keyed class:submenu={onBack} class:anchored={anchored && !onBack} role="menu" aria-label={label} bind:this={box}
   style:left={onBack ? `${x}px` : undefined} style:top={onBack ? `${y}px` : undefined}
   style:max-height={belowAnchor ? `calc(100vh - ${y + 8}px)` : undefined} onscroll={() => (sub = null)}>
   {#each entries as entry, i (entry.kind === "sub" ? entry.id ?? i : i)}
@@ -418,7 +420,7 @@
 {#if sub && subEntry?.kind === "sub"}
   {#if subEntry.menu}
     {#key sub.key}
-      <Menu x={subLeft} y={subTop} label={subEntry.label} entries={subEntry.menu()} {onClose} onBack={closeSub} bind:box={subBox} />
+      <Menu x={subLeft} y={subTop} label={subEntry.label} entries={subEntry.menu()} {anchored} {preferLeft} {onClose} onBack={closeSub} bind:box={subBox} />
     {/key}
   {:else}
     <div class="menu submenu plain" role="menu" aria-label={subEntry.label} bind:this={subBox} style:left="{subLeft}px" style:top="{subTop}px">

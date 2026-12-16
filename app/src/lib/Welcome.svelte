@@ -39,7 +39,7 @@
     `${r.name} ${r.path}`.toLowerCase().includes(filter.trim().toLowerCase())));
   const selected = $derived(selectedOverview(shown, selectedPath, currentPath));
 
-  function refresh() {
+  export function refresh() {
     busy = true;
     error = null;
     void reader.refresh((next, problem) => {

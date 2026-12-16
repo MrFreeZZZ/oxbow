@@ -1446,7 +1446,7 @@ export const SCENARIOS = [
             }
           }
         } else {
-          const more = toolbar.querySelector('button[aria-label="More"]');
+          const more = toolbar.querySelector('button[aria-label="Main Menu"]');
           for (const [name, action] of [[unpublished, "Publish branch"], ["diverged", "Push 1 commits"]]) {
             picker.click();
             const branch = await page.until(() => page.all('[aria-label="Check out branch"] [role="menuitemradio"]', name)[0], name);
@@ -1463,16 +1463,31 @@ export const SCENARIOS = [
             }
             const { left, right, top, height } = more.getBoundingClientRect();
             if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
-              throw new Error(`More is clipped in the ${innerWidth}px toolbar on ${name} (right edge ${right})`);
+              throw new Error(`Main Menu is clipped in the ${innerWidth}px toolbar on ${name} (right edge ${right})`);
             await sample();
             more.click();
-            await page.until(() => page.all('[role="menuitem"]', "Settings…").length, "Settings in More");
-            more.click();
+            await page.until(() => page.all('[role="menuitem"]', "Settings…").length, "Settings in Main Menu");
+            const group = await page.until(() => page.all('[aria-label="Main Menu"] [role="menuitem"]', "Repository")[0], "Repository menu item");
+            group.click();
+            const repository = await page.until(() => page.all('[role="menu"][aria-label="Repository"]')[0], "Repository submenu");
+            const sync = name === "diverged" ? "Push" : "Publish Branch…";
+            if (!page.words(repository).includes(sync)) throw new Error(`Main Menu must offer ${sync} on ${name}`);
+            await page.click("History Editing");
+            const history = await page.until(() => page.all('[role="menu"][aria-label="History Editing"]')[0], "History Editing submenu");
+            await page.paint();
+            if (!page.words(history).includes("Split Commit…") ||
+                history.getBoundingClientRect().right > repository.getBoundingClientRect().left + 5)
+              throw new Error("History Editing must open to the left of Repository");
+            document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            await page.until(() => document.activeElement === more && !history.isConnected, "focus back on Main Menu");
           }
           await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
             label: "main", value: { Logical: { width: 1440, height: 860 } },
           });
           await page.until(() => toolbar.querySelectorAll(".sync .count").length === 2, "both sync counts on the wide toolbar");
+          const settings = toolbar.querySelector('[aria-label="Settings"]');
+          if (settings?.nextElementSibling?.getAttribute("aria-label") !== "Main Menu")
+            throw new Error("The wide toolbar needs Main Menu immediately after Settings");
           for (const [action, expected] of [["Pull", "2"], ["Push", "1"]]) {
             const button = toolbar.querySelector(`.sync button[aria-label^="${action}"]`);
             const count = button.querySelector(".count");
@@ -1484,7 +1499,7 @@ export const SCENARIOS = [
     },
   })),
   {
-    name: "history search leaves More accessible without tabs or a remote",
+    name: "history search leaves Main Menu accessible without tabs or a remote",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/search-toolbar-local-repository`, 1);
       write(ctx.config, "settings.json", JSON.stringify({
@@ -1495,7 +1510,8 @@ export const SCENARIOS = [
         await window.__TAURI_INTERNALS__.invoke("plugin:window|set_size", {
           label: "main", value: { Logical: { width: 900, height: 860 } },
         });
-        const more = await page.until(() => document.querySelector('header button[aria-label="More"]'), "More");
+        // The compact toolbar replaces the wide toolbar's identically named button.
+        const more = await page.until(() => page.all('.window.narrow header button[aria-label="Main Menu"]')[0], "compact Main Menu");
         const toolbar = more.closest("header");
         await page.until(() => Math.abs(innerWidth - 900) <= 1 && [toolbar, toolbar.parentElement].every((el) =>
           !el.getAnimations().some((animation) => animation.pending || animation.playState === "running")), "the compact toolbar");
@@ -1509,10 +1525,10 @@ export const SCENARIOS = [
             throw new Error(`A divider appears before Undo without sync or publish buttons ${query ? "during search" : "at rest"}`);
           const { left, right, top, height } = more.getBoundingClientRect();
           if (right > innerWidth || !more.contains(document.elementFromPoint((left + right) / 2, top + height / 2)))
-            throw new Error(`More is clipped in the local repository (right edge ${right})`);
+            throw new Error(`Main Menu is clipped in the local repository (right edge ${right})`);
           more.click();
           await page.until(() => page.all('[role="menuitem"]', "Publish to GitHub…").length &&
-            page.all('[role="menuitem"]', "Settings…").length, "Publish to GitHub and Settings in More");
+            page.all('[role="menuitem"]', "Settings…").length, "Publish to GitHub and Settings in Main Menu");
           more.click();
         }
       });

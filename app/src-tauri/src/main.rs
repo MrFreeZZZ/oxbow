@@ -183,7 +183,7 @@ fn main() {
             menu::picked(app, event.id().as_ref(), focused);
             #[cfg(target_os = "macos")]
             if event.id() == "quit" {
-                windows::quit(app);
+                windows::quit(app.clone());
             }
         })
         .setup(|app| {
@@ -353,6 +353,11 @@ fn main() {
             themes::theme_payload,
             preferences::set_settings_key,
             menu::set_menu,
+            menu::recent_menu,
+            menu::clear_recent_menu,
+            about_window::open_about,
+            outside::open_release_notes,
+            windows::quit,
             git_config::git_settings,
             git_config::commit_template,
             git_config::repo_settings,

@@ -437,6 +437,11 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   warmCodeTheme: (theme: string) => invoke<void>("warm_code_theme", { theme }),
   /** The key of the app menu's Settings…, "CmdOrCtrl+,", or null for none (macOS). */
   setSettingsKey: (accelerator: string | null) => invoke<void>("set_settings_key", { accelerator }),
+  recentMenu: () => invoke<[[string, string][], boolean]>("recent_menu"),
+  clearRecentMenu: () => invoke<void>("clear_recent_menu"),
+  openAbout: () => invoke<void>("open_about"),
+  openReleaseNotes: () => invoke<void>("open_release_notes"),
+  quit: () => invoke<void>("quit"),
   setMenu: (menus: MenuPart[]) => invoke<void>("set_menu", { menus }),
   commitLink: (repository: string, id: string) => invoke<string | null>("commit_link", { repository, id }),
   openCommitSummary: (repository: string, summary: import("./commitSummary").CommitSummary) => invoke<void>("open_commit_summary", { repository, summary }),
