@@ -20,7 +20,6 @@
     comparison: c,
     embedded = false,
     copy,
-    alignReplacements = false,
     fullWidthOneSided = false,
     base,
     target,
@@ -31,14 +30,13 @@
     comparison: Comparison;
     embedded?: boolean;
     copy?: (text: string, done: string) => void;
-    alignReplacements?: boolean;
     fullWidthOneSided?: boolean;
     base: string;
     target: string;
     color: number;
     /** Show one commit of the compared side. */
     onPickCommit: (id: string) => void;
-    /** Shown in place of the headline, as when two commits are compared in History. */
+    /** The working copy or snapshot panel supplies its own heading. */
     header?: Snippet;
   } = $props();
 
@@ -271,7 +269,6 @@
       {/if}
       <DiffView
         {fullWidthOneSided}
-        {alignReplacements}
         fileActions={embedded && shownTab !== null ? fileActions : undefined}
         bind:this={diffView}
         foldable={shownTab === null}

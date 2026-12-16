@@ -7,7 +7,7 @@ import type { Request } from "../src/lib/confirm.svelte.ts";
 import type { PatchTarget } from "../src/lib/patches.ts";
 import type { History, HistoryRow } from "../src/lib/types.ts";
 import type { MenuEntry } from "../src/lib/Menu.svelte";
-import { compareHead, compareLabel, compareRef } from "../src/lib/compareRefs.ts";
+import { compareLabel, compareRef } from "../src/lib/compareRefs.ts";
 import { ancestors, patchRange } from "../src/lib/historyAncestry.ts";
 import { dropsPushed, lockedCommit, lockedNote, protectedHead } from "../src/lib/protect.ts";
 
@@ -17,8 +17,8 @@ const source = fs.readFileSync(new URL("../src/lib/commitMenu.ts", import.meta.u
 const saveRequest = Promise.resolve<Request>({ title: "Save patches", body: [], icon: "patch", button: "Save Patches" });
 const savePatchesRequest = mock.fn((_scope: typeof scope, _target: PatchTarget) => saveRequest);
 const globals = {
-  menuIcons: {}, ancestors, dropsPushed, lockedCommit, lockedNote, protectedHead,
-  resetModes: [], compareHead, compareLabel, compareRef, savePatchesRequest,
+  menuIcons: {}, ancestors, patchRange, dropsPushed, lockedCommit, lockedNote, protectedHead,
+  resetModes: [], compareLabel, compareRef, savePatchesRequest,
   keys: (key: string) => key,
   github: { gitlab: [{ remote: "origin" }], mergeRequestOf: () => null },
   gitlabOf: (h: History, projects: { remote: string }[]) => projects.find((p) => p.remote === h.defaultRemote),
@@ -36,7 +36,7 @@ let applied = 0;
 const applyPatches = () => { applied++; };
 function entries(graph = row.graph, h = history, overrides: Partial<CommitMenuApp> = {}, target = row) {
   return menu(scope, { ...target, graph }, {
-    history: h, ctx: { history: h }, selectedRow: null, headStack: new Set(), applyPatches,
+    history: h, ctx: { history: h }, selectedRow: null, rowsById: new Map(h.rows.map(r => [r.id, r])), headStack: new Set(), applyPatches,
     patchTarget: (r: HistoryRow): PatchTarget => ({ to: r.id, count: 1, since: null, name: r.summary, what: [] }),
     ...overrides,
   } as unknown as CommitMenuApp);
@@ -72,7 +72,7 @@ test("Browse Files uses the graph branch before a tag on a historical commit", (
   }
 });
 
-test("the ordinary branch tip has four groups with Drop last in the first group", () => {
+test("the ordinary branch tip puts Open Changes first and Drop last among edits", () => {
   const tip = {
     ...row, parents: ["parent"], labels: [{ name: "topic", kind: "local", color: 1, head: true }],
   } satisfies HistoryRow;
@@ -82,15 +82,16 @@ test("the ordinary branch tip has four groups with Drop last in the first group"
   };
   const items = entries(tip.graph, h, { headStack: new Set([tip.id]) }, tip);
   assert.deepEqual(labels(items.slice(1)), [
+    "Open Changes", null, "Compare with…", null,
     "Undo Commit", "Edit Message…", "Split Commit…", "Edit Stack…", "Drop Commit…",
     null,
     "Revert Commit…", "Fix a Mistake…", "Find What Broke This…",
     null,
     "Create Merge Request for topic…", "New Branch from Here…", "New Tag Here…",
     null,
-    "Browse Files at This Commit", "Compare", "Patches", "Copy",
+    "Browse Files at This Commit", "Patches", "Copy",
   ]);
-  assert.deepEqual(items.slice(-3).map((entry) => entry.kind), ["sub", "sub", "sub"]);
+  assert.deepEqual(items.slice(-2).map((entry) => entry.kind), ["sub", "sub"]);
 });
 
 test("Checkout, Merge and Rebase share the optional top group and respect branch protection", () => {
@@ -99,13 +100,13 @@ test("Checkout, Merge and Rebase share the optional top group and respect branch
   } satisfies HistoryRow;
   const h = { ...history, rows: [{ ...row, parents: [older.id] }, older], remotes: ["origin"] };
   const items = entries(older.graph, h, {}, older);
-  assert.deepEqual(labels(items.slice(1, 6)), [
+  assert.deepEqual(labels(items.slice(5, 10)), [
     "Check Out other", "Check Out This Commit…", "Merge other into topic…", "Rebase topic onto other…", null,
   ]);
   assert.ok(items.some((entry) => entry.kind === "sub" && entry.label === "Reset topic to Here"));
 
   const protectedItems = entries(older.graph, { ...h, protected: ["topic"] }, {}, older);
-  assert.deepEqual(labels(protectedItems.slice(1, 5)), [
+  assert.deepEqual(labels(protectedItems.slice(5, 9)), [
     "Check Out other", "Check Out This Commit…", "Merge other into topic…", null,
   ]);
   assert.ok(!labels(protectedItems).some((label) => label?.startsWith("Reset ") || label?.startsWith("Rebase ")));
@@ -119,7 +120,7 @@ test("Checkout, Merge and Rebase share the optional top group and respect branch
   assert.ok(labels(protectedItems).includes("New Branch from Here…"));
 
   const busy = labels(entries(older.graph, { ...h, operation: merging.operation }, {}, older));
-  assert.deepEqual(busy.slice(1, 4), ["Check Out other", "Check Out This Commit…", null]);
+  assert.deepEqual(busy.slice(5, 8), ["Check Out other", "Check Out This Commit…", null]);
   assert.ok(busy.includes("New Branch from Here…"));
   const detached = { ...history, head: { ...history.head, branch: null } };
   assert.ok(labels(entries(row.graph, detached)).includes("Create Branch…"));
@@ -149,17 +150,29 @@ const applyingDuringMerge = apply(row.graph, merging);
 assert.equal(applyingDuringMerge.off, true);
 assert.equal(applyingDuringMerge.detail, "Finish or abort what git is in the middle of first.");
 
-test("Save for a range forwards the original patch target to the export handler", () => {
-  const target: PatchTarget = { to: row.id, since: "base", count: 3, name: row.summary, what: [] };
-  const run = mock.fn<CommitMenuApp["run"]>();
-  const [save] = patches(entries(row.graph, history, { patchTarget: () => target, run }));
-  assert.equal(save.label, "Save 3 Commits as Patches…");
-  assert.ok(!save.off);
-  save.run();
-  assert.equal(savePatchesRequest.mock.callCount(), 1);
-  assert.equal(savePatchesRequest.mock.calls[0].arguments[1], target);
-  assert.equal(run.mock.callCount(), 1);
-  assert.equal(run.mock.calls[0].arguments[0], saveRequest);
+test("Patches offers a single commit and a separate forward range in either selection order", () => {
+  const older = { ...row, id: "1111111", parents: ["root"] };
+  const middle = { ...row, id: "2222222", parents: [older.id] };
+  const newer = { ...row, id: "3333333", parents: [middle.id] };
+  const h = { ...history, rows: [newer, middle, older] };
+  for (const [picked, clicked] of [[older, newer], [newer, older]]) {
+    const run = mock.fn<CommitMenuApp["run"]>();
+    const [single, range, apply] = patches(entries(row.graph, h, { selectedRow: { ...picked }, run }, clicked));
+    assert.equal(single.label, "Save as Patch…");
+    assert.equal(range.label, "Save 3 Commits as Patches…");
+    assert.equal(range.hint, "1111111 → 3333333");
+    assert.equal(apply.label, "Apply Patches…");
+    single.run();
+    range.run();
+    const [one, many] = savePatchesRequest.mock.calls.slice(-2).map(c => c.arguments[1]);
+    assert.deepEqual([one.to, one.since, one.count], [clicked.id, null, 1]);
+    assert.deepEqual([many.to, many.since, many.count], [newer.id, "root", 3]);
+    assert.deepEqual(run.mock.calls.map(c => c.arguments[0]), [saveRequest, saveRequest]);
+  }
+  const other = { ...row, id: "4444444", parents: ["root"] };
+  const fork = { ...h, rows: [other, ...h.rows] };
+  assert.deepEqual(patches(entries(row.graph, fork, { selectedRow: older }, other)).map(e => e.label),
+    ["Save as Patch…", "Apply Patches…"]);
 });
 
 test("the patch range counts both sides of a merge without counting the merge or its base", () => {
@@ -187,7 +200,7 @@ for (const found of [null, row.id]) {
     } as History;
     const items = entries(row.graph, h);
     assert.ok(labels(items).includes(action));
-    assert.deepEqual(labels(items.slice(-4)), ["Browse Files at This Commit", "Compare", "Patches", "Copy"]);
+    assert.deepEqual(labels(items.slice(-3)), ["Browse Files at This Commit", "Patches", "Copy"]);
     const [save, apply] = patches(items);
     assert.equal(save.label, "Save as Patch…");
     assert.ok(!save.off);
@@ -199,8 +212,8 @@ for (const found of [null, row.id]) {
 
 // Exercise the existing App flow: picker -> preview request -> run, with cancel/stale guards.
 const appSource = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
-assert.match(appSource, /commitMenuOf\(row, \{[^\n]*patchTarget, applyPatches, openPull/);
-assert.match(appSource, /commitMenuOf\(row, \{[^\n]*selectedRow/);
+assert.match(appSource, /commitMenuOf\(row, \{[^}]*patchTarget, applyPatches, openPull/);
+assert.match(appSource, /commitMenuOf\(row, \{[^}]*selectedRow/);
 const flow = appSource.match(/async function applyPatches\(\) \{[\s\S]*?\n  \}/)![0];
 for (const mode of ["apply", "cancel", "stale"] as const) {
   const ctx = {};
@@ -236,24 +249,47 @@ for (const h of [
 ] as History[]) {
   const calls: string[][] = [];
   const overrides = { selectedRow: base, openCompare: (from: string, to: string) => { calls.push([from, to]); } };
-  const compare = entries(target.graph, h, overrides, target).find((e) => e.kind === "sub" && e.label === "Compare");
-  assert.ok(compare?.kind === "sub");
-  const selected = compare.entries.at(-1)!;
-  assert.equal(selected.label, "With Selected Commit…");
-  assert.equal(selected.hint, base.id.slice(0, 7));
+  const items = entries(target.graph, h, overrides, target);
+  const selected = items[3];
+  assert.ok(selected.kind === "item");
+  assert.equal(selected.label, "Compare with Selected Commit");
+  assert.equal(selected.keys, base.id.slice(0, 7));
   selected.run();
   assert.deepEqual(calls.pop(), [base.id, target.id]);
-  // Existing branch comparisons retain their full ref target and order.
-  const previous = [
-    ...(!h.bisect || h.bisect.startIsBranch ? ["refs/heads/topic"] : []),
-    ...(h.trunkRef ? [h.trunkRef] : []),
-  ];
-  assert.deepEqual(compare.entries.slice(0, -1).map((e) => e.label), previous.map((ref) => `With ${compareLabel(ref)}`));
-  for (const entry of compare.entries.slice(0, -1)) entry.run();
-  assert.deepEqual(calls, previous.map((ref) => [ref, "refs/heads/feature"]));
+  assert.deepEqual(labels(items.slice(1, 6)), ["Open Changes", null, "Compare with Selected Commit", "Compare with…", null]);
+  assert.ok(!labels(items).includes("Compare"));
   for (const selectedRow of [null, { ...base, worktree: { staged: 0, unstaged: 1 } }, { ...target }]) {
-    const invalid = entries(target.graph, h, { selectedRow } as Partial<CommitMenuApp>, target).find((e) => e.kind === "sub" && e.label === "Compare");
-    if (invalid?.kind === "sub") assert.ok(invalid.entries.every((e) => e.label !== "With Selected Commit…"));
-    else assert.equal(previous.length, 0, "hide empty Compare submenu");
+    const invalid = entries(target.graph, h, { selectedRow } as Partial<CommitMenuApp>, target);
+    assert.ok(!labels(invalid).includes("Compare with Selected Commit"));
   }
 }
+
+test("the comparison group uses the checkout's upstream and trunk, always against the clicked SHA", () => {
+  const tracking = { remote: "fork", branch: "upstream-name", gone: false, ahead: 1, behind: 0, rewritten: null, replay: null };
+  const h: History = {
+    ...history, trunkRef: "refs/heads/main", refs: [
+      { kind: "local", name: "topic", tracking, target: row.id, remote: null },
+      { kind: "remote", name: "fork/upstream-name", tracking: null, target: "3333333", remote: "fork" },
+      { kind: "local", name: "main", tracking: null, target: "4444444", remote: null },
+      { kind: "tag", name: "main", tracking: null, target: target.id, remote: null },
+    ],
+  };
+  const openCompare = mock.fn<CommitMenuApp["openCompare"]>();
+  const chooseBase = mock.fn<CommitMenuApp["chooseBase"]>();
+  const group = entries(target.graph, h, { selectedRow: base, openCompare, chooseBase }, target).slice(2, 8);
+  assert.deepEqual(labels(group), [null, "Compare with Selected Commit", "Compare with Remote", "Compare with Merge Base", "Compare with…", null]);
+  for (const item of group.slice(2, 5)) {
+    assert.ok(item.kind === "item");
+    item.run();
+  }
+  assert.deepEqual(openCompare.mock.calls.map(c => c.arguments), [
+    ["refs/remotes/fork/upstream-name", target.id, "tips"], ["refs/heads/main", target.id, "split"],
+  ]);
+  assert.equal(chooseBase.mock.callCount(), 1);
+  assert.ok(!labels(entries(row.graph, { ...h, trunkRef: "refs/remotes/fork/upstream-name" })).includes("Compare with Merge Base"));
+  assert.ok(!labels(entries(row.graph, h, {}, { ...row, id: "3333333" })).includes("Compare with Remote"));
+  tracking.gone = true;
+  assert.ok(!labels(entries(row.graph, h)).includes("Compare with Remote"));
+  const worktree = { ...row, worktree: { staged: 1 } } as HistoryRow;
+  assert.ok(!labels(entries(row.graph, h, {}, worktree)).some(label => label?.startsWith("Compare")));
+});

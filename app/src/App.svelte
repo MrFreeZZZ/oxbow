@@ -31,7 +31,6 @@
   import { newWorktreeRequest as newWorktreeRequestInRepo } from "./lib/worktrees";
   import StashesView from "./lib/StashesView.svelte";
   import { ancestors, cherryPickRequest } from "./lib/commits";
-  import { patchRange } from "./lib/historyAncestry";
   import { lockedCommit } from "./lib/protect";
   import type { Operation } from "./lib/types";
   import MainMenu from "./lib/MainMenu.svelte";
@@ -94,6 +93,7 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import FindField from "./lib/FindField.svelte";
   import type BrowseScreen from "./lib/BrowseView.svelte";
+  import type CompareScreen from "./lib/CompareView.svelte";
   import type { BrowseLocation } from "./lib/browseTree";
   import QuickOpen from "./lib/QuickOpen.svelte";
   import ThemePicker from "./lib/ThemePicker.svelte";
@@ -156,7 +156,6 @@
   const SubmodulePanel = new Lazy(() => import("./lib/SubmodulePanel.svelte"));
   const SnapshotPanel = new Lazy(() => import("./lib/SnapshotPanel.svelte"));
   const LostCommitPanel = new Lazy(() => import("./lib/LostCommitPanel.svelte"));
-  const PairPanel = new Lazy(() => import("./lib/PairPanel.svelte"));
 
   // The window's repository and its history: repoSession.svelte.ts, historyLoad.svelte.ts.
   const session = new RepoSession(scope, {
@@ -164,7 +163,6 @@
       // The commit panel must not ask the new repository about the old one's commits.
       selected = null;
       commitOnClean = false;
-      second = null;
       submoduleSel = null;
       search.clear();
       forgetPlaces();
@@ -198,7 +196,6 @@
     },
     closed() {
       selected = null;
-      second = null;
       search.clear();
       forgetPlaces();
       view = "history";
@@ -345,7 +342,7 @@
   function activateHistoryFile(id: string) {
     graphPick = null;
     showDetails();
-    if (selected !== id || pair || pickedSubmodule || oplog.compare || oplog.lost) select(id, false);
+    if (selected !== id || pickedSubmodule || oplog.compare || oplog.lost) select(id, false);
   }
 
   let searchField = $state<SearchField>();
@@ -353,6 +350,7 @@
   let operationSearch = $state<HTMLInputElement>();
   let findField = $state<FindField>();
   let browseView = $state<BrowseScreen>();
+  let compareScreen = $state<CompareScreen>();
   let stashesView = $state<StashesView>();
   /** The Conflicts screen is open in place of History. */
   let resolving = $state(false);
@@ -730,7 +728,6 @@
         view = "history";
         graphPick = null;
         commitOnClean = false;
-        second = null;
         submoduleSel = null;
         oplog.compare = null;
         oplog.lost = null;
@@ -818,11 +815,26 @@
   }
 
   function openCompare(base: string, target: string, mode: CompareMode = "tips") {
+    submoduleSel = null;
+    oplog.compare = null;
+    oplog.lost = null;
     compareLayout = "both";
     comparing = { base, target, mode };
     view = "compare";
     resolving = false;
   }
+
+  function escapeCompare() {
+    if (compareScreen?.escape()) return;
+    // Swap and ref changes add places to Back. Keep the graph pick separate from the open diff.
+    returnToHistory = navigation.scroll;
+    historyRestore = historyFile?.id === selected ? historyFile : null;
+    view = "history";
+    void tick().then(() => {
+      if (scope.isActive() && view === "history" && windowCommandsFree()) list?.focus();
+    });
+  }
+
   /** The stash picked on the Stashes screen. */
   let stashSel = $state<string | null>(null);
   let stashJump = $state(0);
@@ -867,7 +879,6 @@
     });
   }
   const rowsById = $derived(loader.rowsById);
-  const historyRows = $derived(history?.rows);
   $effect(() => {
     if (!history) return;
     for (const id of openFiles) {
@@ -880,19 +891,11 @@
   /** The commits Current Branch Only shows; null while it is off. */
   const focusIds = $derived(focusOnly && history?.focus ? new Set(history.focus.rows.map((i) => history!.rows[i].id)) : null);
   const selectedRow = $derived(selected ? (rowsById.get(selected) ?? null) : null);
-  /** A second commit compared with the selected one in the details panel. */
-  let second = $state<string | null>(null);
   /** The path of the submodule picked in the sidebar, shown in place of the commit's details. */
   let submoduleSel = $state<string | null>(null);
   const pickedSubmodule = $derived(submoduleSel ? (history?.submodules.find((s) => s.path === submoduleSel) ?? null) : null);
-  const pair = $derived.by(() => {
-    const other = second ? rowsById.get(second) : undefined;
-    if (!historyRows || !selectedRow || selectedRow.worktree || !other || other.worktree || other.id === selectedRow.id) return null;
-    // Rows are newest first, so the later one in the list is the older commit.
-    return historyRows.indexOf(other) > historyRows.indexOf(selectedRow) ? { older: other, newer: selectedRow } : { older: selectedRow, newer: other };
-  });
   /** The details panel shows the working copy. */
-  const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
+  const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost);
   /** Only panels without their own toolbar need a separate bar. */
   const panelLabel = $derived(
     pickedSubmodule
@@ -901,24 +904,11 @@
         ? "Compared with a step"
         : oplog.lost
           ? "Lost commit"
-          : pair
-            ? "Two commits"
-            : selectedRow || onChanges
-              ? null
-              : "Details",
+          : selectedRow || onChanges
+            ? null
+            : "Details",
   );
 
-  /** Compare with the selected commit in the details panel. */
-  function pickSecond(id: string) {
-    if (!selectedRow || selectedRow.worktree) return select(id);
-    graphPick = null;
-    second = id === selected ? null : id;
-    if (!second) return;
-    submoduleSel = null;
-    oplog.compare = null;
-    oplog.lost = null;
-    showDetails();
-  }
   const headRow = $derived(history?.head.commit ? (rowsById.get(history.head.commit) ?? null) : null);
   /** The commit picked last, which History in the sidebar goes back to from Changes. */
   let lastCommit: string | null = null;
@@ -968,7 +958,7 @@
   $effect(() => {
     if (outsideMatchId) openFiles.add(outsideMatchId);
   });
-  const activeCommit = $derived(selectedRow && !selectedRow.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair ? selectedRow : null);
+  const activeCommit = $derived(selectedRow && !selectedRow.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost ? selectedRow : null);
   const commitPanels = $derived.by(() => {
     const panels = [...openFiles].flatMap((id) => {
       const row = rowsById.get(id);
@@ -982,7 +972,7 @@
    *  before, which the panel says, so it isn't taken for a match. */
   const offSearch = $derived(
     searching && !!search.result && !outsideMatch && !search.busy && !search.error && !!selectedRow && !selectedRow.worktree && !hitMap.has(selectedRow.id) &&
-      !pickedSubmodule && !oplog.compare && !oplog.lost && !pair,
+      !pickedSubmodule && !oplog.compare && !oplog.lost,
   );
   // Cheap to compare, so a reload that changed nothing doesn't search again.
   const historyKey = $derived(history ? `${history.rows.length}:${history.rows[0]?.id}:${history.head.commit}:${history.refs.map((r) => r.target).join()}` : "");
@@ -1642,7 +1632,7 @@
       add("splitCommit", () => openSplit(row));
     }
     const saving = selectedPatchTarget;
-    if (saving) add("savePatches", () => void run(savePatchesRequest(saving)), saving.count === 1 && !saving.since ? "Save as Patch…" : undefined);
+    if (saving) add("savePatches", () => void run(savePatchesRequest(saving)), "Save as Patch…");
     if (!busy) add("applyPatches", () => void applyPatches());
     if (operation?.conflicted) add("resolve", () => (resolving = true));
     const applyAll = showConflicts ? conflictSteps.applyAll : null;
@@ -1941,24 +1931,7 @@
   /** Why no fix can run now: something git is in the middle of comes first. */
   const fixBusy = $derived(operation ? `Finish or abort the ${describe(operation).noun.toLowerCase()} in progress first.` : history?.bisect ? "Finish the bisect first." : null);
 
-  const pairPatchTarget = $derived.by((): PatchTarget | null => {
-    if (!pair) return null;
-    const { older, newer } = pair;
-    const range = patchRange(rowsById, older, newer);
-    if (!range) return null;
-    return {
-      to: newer.id,
-      ...range,
-      name: newer.labels.find((l) => l.kind === "local")?.name ?? newer.summary,
-      what: ["The commits from ", { code: older.id.slice(0, 7) }, " ", { quote: older.summary }, " to ", { code: newer.id.slice(0, 7) }, " ", { quote: newer.summary }],
-    };
-  });
-
-  /** Use the picked range for either of its endpoints, and a single patch everywhere else. */
   function patchTarget(row: HistoryRow): PatchTarget {
-    if (pair && (row.id === pair.older.id || row.id === pair.newer.id) && pairPatchTarget) {
-      return pairPatchTarget;
-    }
     return { to: row.id, since: null, count: 1, name: row.summary, what: ["Commit ", { code: row.id.slice(0, 7) }, " ", { quote: row.summary }] };
   }
   const selectedPatchTarget = $derived(
@@ -1973,17 +1946,14 @@
     if (paths && branchCtx === ctx) await run(applyPatchesRequest(ctx, paths));
   }
 
-  /** The right-click menu of a commit in the graph (commitMenu.ts). */
-  function commitMenu(row: HistoryRow): MenuEntry[] {
-    const pickedRow = graphSelection ? rowsById.get(graphSelection) ?? selectedRow : selectedRow;
-    const entries = commitMenuOf(row, { history, ctx: branchCtx, selectedRow: pickedRow, headStack, run, copyText, copyMessage, openStack, openSplit, openFixes, openCompare, openBrowse: (rev, label) => nav.openBrowse(rev, label), patchTarget, applyPatches, openPull });
-    const viewing: MenuEntry[] = [{ kind: "item", label: "Open Changes", icon: "file-diff", run: () => showHistoryChanges(row.id) }];
-    if (!row.worktree && selectedRow && !selectedRow.worktree && row.id !== selected) {
-      viewing.push({ kind: "item", label: "Compare with Open Commit", icon: menuIcons.compare, run: () => pickSecond(row.id) });
-    }
-    if (entries.length) entries.splice(entries[0].kind === "header" ? 1 : 0, 0, ...viewing, { kind: "sep" });
-    else entries.push(...viewing);
-    return entries;
+  /** Use the graph's highlighted row even when another commit is open in the diff. */
+  function commitMenu(row: HistoryRow, picked: HistoryRow | null): MenuEntry[] {
+    return commitMenuOf(row, {
+      history, ctx: branchCtx, selectedRow: picked, rowsById, headStack, run, copyText, copyMessage,
+      openStack, openSplit, openFixes, openCompare, openChanges: showHistoryChanges,
+      chooseBase: () => list?.chooseBase(row, base => openCompare(base, row.id)),
+      openBrowse: (rev, label) => nav.openBrowse(rev, label), patchTarget, applyPatches, openPull,
+    });
   }
 
   /** G, B or S while bisecting: the answer for the commit under test. */
@@ -2263,7 +2233,6 @@
       historyRestore = reveal ? { id, selection: id === WORKTREE_ID ? { overview: true } : null } : null;
     }
     selected = id;
-    second = null;
     submoduleSel = null;
     oplog.compare = null;
     oplog.lost = null;
@@ -2281,14 +2250,13 @@
     const ticket = session.tickets.take();
     const previous = selected, lost = oplog.lost;
     const leap = view === "history" && !showConflicts;
-    second = null;
     oplog.compare = null;
     view = "history";
     resolving = false;
     showDetails();
     const found = await ensureLoaded(entry.id);
     if (!alive || !scope.isActive() || !session.tickets.current(ticket) || request !== moveRequest ||
-      view !== "history" || showConflicts || selected !== previous || oplog.lost !== lost || oplog.compare || second) return;
+      view !== "history" || showConflicts || selected !== previous || oplog.lost !== lost || oplog.compare) return;
     if (found) {
       oplog.lost = null;
       if (leap && entry.id !== selected) navigation.jumping = list?.position() ?? navigation.scroll;
@@ -2301,7 +2269,6 @@
 
   /** The repository now beside how it was at a step of the Operation Log, in History's details. */
   function compareStep(entry: OpEntry, after: boolean) {
-    second = null;
     oplog.lost = null;
     oplog.compare = { entry, after };
     view = "history";
@@ -2376,7 +2343,6 @@
     if (id !== selected) historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
     if (!clean && openFileList) openFiles.add(id);
     selected = id;
-    second = null;
     submoduleSel = null;
     oplog.compare = null;
     oplog.lost = null;
@@ -2403,7 +2369,6 @@
   function showSubmodule(path: string) {
     showDetails();
     submoduleSel = path;
-    second = null;
     oplog.compare = null;
     oplog.lost = null;
     if (view !== "history" || showConflicts) {
@@ -2560,6 +2525,12 @@
       bisectKey(bisectPressed(event)!);
     } else if (event.key === "Escape" && sideShown && !confirm.request && !event.defaultPrevented) {
       sideShown = false;
+    } else if (view === "compare" && !showConflicts && event.key === "Escape" && !event.defaultPrevented
+      && !event.repeat && !isImeEscape(event) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+      && (!typing(event) || (event.target as HTMLElement).closest(".compare"))
+      && !picker && !nav.quickOpen && windowCommandsFree()) {
+      event.preventDefault();
+      escapeCompare();
     } else if (logToolbar && event.key === "Escape" && !event.defaultPrevented && !isImeEscape(event)
       && !picker && !nav.quickOpen && windowCommandsFree() && operationScreen?.escape(event, operationSearch)) {
       event.preventDefault();
@@ -2568,8 +2539,6 @@
     } else if (event.key === "Escape" && (oplog.compare || oplog.lost) && view === "history" && !confirm.request && !event.defaultPrevented) {
       oplog.compare = null;
       oplog.lost = null;
-    } else if (event.key === "Escape" && second && view === "history" && !confirm.request && !event.defaultPrevented) {
-      second = null;
     } else if (event.key === "Escape" && expanded && view === "history" && !confirm.request && !event.defaultPrevented) {
       toggleExpanded();
     }
@@ -3026,6 +2995,7 @@
       {:else if view === "compare"}
         {#key repo.path}
           <CompareView.component
+            bind:this={compareScreen}
             {history}
             base={comparing.base}
             target={comparing.target}
@@ -3165,7 +3135,6 @@
               onSelect={select}
               onToggle={toggleHistoryFiles}
               onOpenChanges={showHistoryChanges}
-              onSecond={pickSecond}
               expandedIds={openFiles}
               files={showInlineFiles ? inlineFiles : undefined}
               onScroll={(position) => { if (scope.isActive()) navigation.scroll = position; }}
@@ -3174,7 +3143,6 @@
               copyLink={(url) => copyText(url, "Copied the commit link.")}
               {found}
               {outsideMatch}
-              second={pair ? second : null}
               {paging}
               onMore={() => loadOlder()}
               onUnshallow={history.defaultRemote ? () => run(unshallowRequest(history!.defaultRemote!)) : null}
@@ -3245,16 +3213,6 @@
                   onClose={() => (oplog.lost = null)}
                 />
               {/each}
-            {:else if pair}
-              <PairPanel.component
-                older={pair.older}
-                newer={pair.newer}
-                {version}
-                copy={(text) => copyText(text, "Copied the command.")}
-                onSelect={select}
-                onClear={() => (second = null)}
-                onOpenCompare={(from, to) => openCompare(from, to, "tips")}
-              />
             {/if}
             {#if onChanges || openFiles.has(WORKTREE_ID)}
               <ChangesPanel

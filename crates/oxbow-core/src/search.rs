@@ -3,10 +3,11 @@
 //! The search runs `git log` so it finds what git finds, and the command it runs is shown, so a
 //! search in Oxbow teaches the same search in a terminal.
 
+use gix::bstr::ByteSlice;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::GitCommand;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::repo::Repo;
 
 /// At most this many commits come back; the count says when there are more.
@@ -123,7 +124,79 @@ fn glob_literal(text: &str) -> String {
     out
 }
 
+/// A comparison candidate, including commits outside the loaded graph.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareCandidate {
+    pub id: String,
+    pub summary: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub time: i64,
+}
+
 impl Repo {
+    /// Each word can match a different field. Walk from all branch and tag tips and
+    /// detached HEAD, independently of History's branch filter and current page.
+    pub fn compare_candidates(&self, query: &str, exclude: &str) -> Result<Vec<CompareCandidate>> {
+        use gix::revision::walk::Sorting;
+        const MAX_MATCHES: usize = 100;
+        let mut matches = Vec::new();
+        let lower = query.to_lowercase();
+        let words: Vec<_> = lower.split_whitespace().collect();
+        if words.is_empty() {
+            return Ok(matches);
+        }
+        let repo = self.local();
+        let mut tips: Vec<_> = self
+            .refs()?
+            .into_iter()
+            .map(|r| r.target)
+            .chain(self.head()?.commit)
+            .filter_map(|id| gix::ObjectId::from_hex(id.as_bytes()).ok())
+            .collect();
+        tips.sort_unstable();
+        tips.dedup();
+        if tips.is_empty() {
+            return Ok(matches);
+        }
+        let walk = repo
+            .rev_walk(tips)
+            .sorting(Sorting::ByCommitTime(Default::default()))
+            .all()
+            .map_err(Error::git)?;
+        for info in walk {
+            crate::cli::check_stop()?;
+            let info = info.map_err(Error::git)?;
+            let id = info.id.to_string();
+            if id == exclude {
+                continue;
+            }
+            let commit = info.object().map_err(Error::git)?;
+            let author = commit.author().map_err(Error::git)?;
+            let name = author.name.to_str_lossy();
+            let email = author.email.to_str_lossy();
+            let message = commit.message_raw_sloppy().to_str_lossy();
+            let text = format!("{name}\n{email}\n{message}").to_lowercase();
+            if words
+                .iter()
+                .all(|word| text.contains(word) || (word.len() >= 4 && id.starts_with(word)))
+            {
+                matches.push(CompareCandidate {
+                    id,
+                    summary: message.lines().next().unwrap_or_default().trim().to_owned(),
+                    author_name: name.into_owned(),
+                    author_email: email.into_owned(),
+                    time: author.time().map(|t| t.seconds).unwrap_or_default(),
+                });
+                if matches.len() == MAX_MATCHES {
+                    break;
+                }
+            }
+        }
+        Ok(matches)
+    }
+
     pub fn search(&self, query: &SearchQuery) -> Result<SearchResult> {
         self.search_with(query, &std::sync::atomic::AtomicBool::new(false))
     }

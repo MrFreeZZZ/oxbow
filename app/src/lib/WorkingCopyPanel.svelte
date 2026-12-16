@@ -20,6 +20,7 @@
     color,
     version = 0,
     fullWidthOneSided = false,
+    handleEscape = true,
     panelActions,
     onClose,
   }: {
@@ -30,6 +31,8 @@
     /** Goes up on every reload, so the comparison follows the file on disk. */
     version?: number;
     fullWidthOneSided?: boolean;
+    /** Compare handles Escape together with its menus and filters. */
+    handleEscape?: boolean;
     panelActions?: Snippet;
     onClose: () => void;
   } = $props();
@@ -67,7 +70,7 @@
   }
 
   function onKey(event: KeyboardEvent) {
-    if (!scope.isActive()) return;
+    if (!handleEscape || !scope.isActive()) return;
     if (event.key === "Escape" && !event.defaultPrevented && !confirm.request) onClose();
   }
 </script>

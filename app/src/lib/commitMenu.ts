@@ -2,7 +2,7 @@ import type { RepoScope } from "./repoScope";
 // The right-click menu of a commit in the graph: what can be done with it, from where the
 // repository is now. While bisecting it answers about the commit instead.
 
-import type { History, HistoryRow } from "./types";
+import type { CompareMode, History, HistoryRow } from "./types";
 import type { BisectMark } from "./types";
 import type { Request } from "./confirm.svelte";
 import { menuIcons, type MenuEntry, type SubEntry } from "./Menu.svelte";
@@ -15,7 +15,8 @@ import { ancestors, cherryPickRequest, editMessageRequest, resetModes, resetRequ
 import { deleteTagRequest, isLocalTag, newTagRequest, pushTagsRequest } from "./tags";
 import { addToCommitRequest, dropCommitRequest, rewordRequest, squashRequest } from "./stack";
 import { bisectMarkRequest, bisectResetRequest, bisectStartRequest } from "./bisect";
-import { compareHead, compareLabel, compareRef } from "./compareRefs";
+import { compareLabel, compareRef } from "./compareRefs";
+import { patchRange } from "./historyAncestry";
 import { keys } from "./keys";
 import { branchMergeRequest, gitlabOf, signedInTo } from "./mergeRequest";
 import { dropsPushed, lockedCommit, lockedNote, protectedHead } from "./protect";
@@ -25,6 +26,8 @@ export interface CommitMenuApp {
   history: History | null;
   ctx: BranchContext | null;
   selectedRow: HistoryRow | null;
+  rowsById: ReadonlyMap<string, HistoryRow>;
+  openChanges: (id: string) => void;
   /** The checked-out branch's own commits, above the trunk, which can be rewritten in place. */
   headStack: Set<string>;
   run: (request: Request | Promise<Request>) => unknown;
@@ -34,7 +37,8 @@ export interface CommitMenuApp {
   /** Split Commit's sheet on a commit of `headStack`. */
   openSplit: (row: HistoryRow) => void;
   openFixes: (commit: string) => void;
-  openCompare: (base: string, target: string) => void;
+  openCompare: (base: string, target: string, mode: CompareMode) => void;
+  chooseBase: () => void;
   /** Browse Files at This Commit; `label` is the branch or tag naming the commit. */
   openBrowse: (rev: string, label: string | null) => void;
   /** The commits Save as Patches writes for a row. */
@@ -47,6 +51,38 @@ export interface CommitMenuApp {
 
 /** The right-click menu of a commit in the graph. */
 export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {
+  const entries = commitActions(scope, row, app);
+  const viewing: MenuEntry[] = [{ kind: "item", label: "Open Changes", icon: "file-diff", run: () => app.openChanges(row.id) }];
+  const { history, selectedRow } = app;
+  if (!row.worktree && history) {
+    viewing.push({ kind: "sep" });
+    const compare = (label: string, base: string, keys: string, mode: CompareMode = "tips") => viewing.push({
+      kind: "item", label, icon: menuIcons.compare, keys, tooltip: keys,
+      run: () => app.openCompare(base, row.id, mode),
+    });
+    if (selectedRow && !selectedRow.worktree && selectedRow.id !== row.id) {
+      compare("Compare with Selected Commit", selectedRow.id, selectedRow.id.slice(0, 7));
+    }
+    // Both shortcuts describe the current checkout. The target is always the clicked snapshot.
+    const { branch } = history.head;
+    const tracking = history.refs.find(r => r.kind === "local" && r.name === branch)?.tracking;
+    const remote = tracking && !tracking.gone && tracking.remote !== "."
+      ? history.refs.find(r => r.kind === "remote" && r.name === tracking.remote + "/" + tracking.branch) : undefined;
+    if (remote && remote.target !== row.id) {
+      compare("Compare with Remote", compareRef("remote", remote.name), remote.name);
+    }
+    const trunk = history.refs.find(r => (r.kind === "local" || r.kind === "remote") && compareRef(r.kind, r.name) === history.trunkRef);
+    if (trunk && history.trunkRef && trunk.target !== row.id && trunk !== remote && history.trunkRef !== (branch && compareRef("local", branch))) {
+      compare("Compare with Merge Base", history.trunkRef, compareLabel(history.trunkRef), "split");
+    }
+    viewing.push({ kind: "item", label: "Compare with…", icon: menuIcons.compare, run: app.chooseBase });
+  }
+  if (!entries.length) return viewing;
+  entries.splice(entries[0].kind === "header" ? 1 : 0, 0, ...viewing, { kind: "sep" });
+  return entries;
+}
+
+function commitActions(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {
   const { history, ctx, headStack, run, copyText, copyMessage } = app;
   if (!ctx || !history) return [];
   if (row.worktree) {
@@ -175,13 +211,7 @@ export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp
     });
   }
   group(reviewing);
-  // Compare this commit, named by its branch when one ends here, with HEAD or the default branch.
-  const branch = row.labels.find((l) => l.kind === "local");
-  const target = branch ? compareRef("local", branch.name) : row.id;
-  const against = [...new Set([isHead ? null : compareHead(history.head.branch), history.trunkRef])].filter((b): b is string => !!b && b !== target);
   const looking: MenuEntry[] = [browseItem(row, item, app)];
-  const comparisons = compareEntries(row, app, against, target);
-  if (comparisons.length) looking.push({ kind: "sub", label: "Compare", icon: menuIcons.compare, entries: comparisons });
   const rowBranch = row.graph.branch ?? (row.graph.color === 0 ? history.trunk : null);
   const onBranch = !!history.head.branch && !!rowBranch && rowBranch === history.head.branch;
   const applyBlocked = !onBranch
@@ -224,12 +254,7 @@ function bisectMenu(scope: RepoScope,
   }
   entries.push(item(bisect.found ? "Finish Bisect…" : "Stop Bisect…", menuIcons.bisect, () => run(bisectResetRequest(ctx, bisect))), { kind: "sep" });
   entries.push(item("New Branch from Here…", menuIcons.newBranch, () => run(newBranchRequest(scope, ctx, undefined, row))), item("New Tag Here…", menuIcons.tag, () => run(newTagRequest(scope, ctx, row))));
-  const branch = row.labels.find((l) => l.kind === "local");
-  const target = branch ? compareRef("local", branch.name) : row.id;
-  const against = [bisect.startIsBranch ? compareRef("local", bisect.start) : null, history.trunkRef].filter((b, i, all): b is string => !!b && b !== target && all.indexOf(b) === i);
   entries.push({ kind: "sep" }, browseItem(row, item, app));
-  const comparisons = compareEntries(row, app, against, target);
-  if (comparisons.length) entries.push({ kind: "sub", label: "Compare", icon: menuIcons.compare, entries: comparisons });
   entries.push(patchesMenu(scope, row, app, "Finish the bisect first."));
   entries.push({
     kind: "sub",
@@ -246,25 +271,32 @@ function bisectMenu(scope: RepoScope,
 }
 
 function patchesMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp, applyBlocked: string | undefined): MenuEntry {
-  const saving = app.patchTarget(row);
-  return {
-    kind: "sub",
-    label: "Patches",
-    icon: menuIcons.patch,
-    entries: [
-      { label: saving.since ? `Save ${saving.count} Commits as Patches…` : "Save as Patch…", run: () => app.run(savePatchesRequest(scope, saving)) },
-      { label: "Apply Patches…", off: !!applyBlocked, detail: applyBlocked, run: app.applyPatches },
-    ],
-  };
-}
-
-function compareEntries(row: HistoryRow, app: CommitMenuApp, against: string[], target: string): SubEntry[] {
-  const entries: SubEntry[] = against.map((b) => ({ label: `With ${compareLabel(b)}`, run: () => app.openCompare(b, target) }));
+  const entries: SubEntry[] = [
+    { label: "Save as Patch…", run: () => app.run(savePatchesRequest(scope, app.patchTarget(row))) },
+  ];
   const selected = app.selectedRow;
-  if (selected && !selected.worktree && selected.id !== row.id) {
-    entries.push({ label: "With Selected Commit…", hint: selected.id.slice(0, 7), run: () => app.openCompare(selected.id, row.id) });
+  const rows = app.history?.rows;
+  if (rows && selected && !selected.worktree && selected.id !== row.id) {
+    // Comparison follows the selection order. A patch series always runs forward, including both endpoints.
+    const [older, newer] = rows.findIndex(r => r.id === selected.id) > rows.findIndex(r => r.id === row.id)
+      ? [selected, row] : [row, selected];
+    const range = patchRange(app.rowsById, older, newer);
+    if (range && range.count > 0) {
+      const first = older.id.slice(0, 7);
+      const last = newer.id.slice(0, 7);
+      entries.push({
+        label: range.count === 1 ? "Save 1 Commit as Patch…" : `Save ${range.count} Commits as Patches…`,
+        hint: `${first} → ${last}`,
+        run: () => app.run(savePatchesRequest(scope, {
+          to: newer.id, ...range,
+          name: newer.labels.find((l) => l.kind === "local")?.name ?? newer.summary,
+          what: ["The commits from ", { code: first }, " ", { quote: older.summary }, " to ", { code: last }, " ", { quote: newer.summary }],
+        })),
+      });
+    }
   }
-  return entries;
+  entries.push({ label: "Apply Patches…", off: !!applyBlocked, detail: applyBlocked, run: app.applyPatches });
+  return { kind: "sub", label: "Patches", icon: menuIcons.patch, entries };
 }
 
 /** Keep the graph's branch name on historical commits, including commits with release tags. */

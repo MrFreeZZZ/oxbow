@@ -108,9 +108,9 @@
 
   $effect(() => {
     if (!scope.isActive() || loading || error) return;
-    // Each non-empty section needs a first page, even if a filter skipped earlier pages.
-    const empty = groups.find(g => !g.diffs.length && g.next !== null);
-    if (empty?.next) void load(empty.next);
+    // A Git page for another section can contain later files while skipping this section's first file.
+    const first = groups.find(g => g.next === g.paths[0])?.next;
+    if (first) void load(first);
   });
 
   function foldAll(fold: boolean) {

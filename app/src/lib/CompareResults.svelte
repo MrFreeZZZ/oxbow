@@ -8,7 +8,7 @@
   import { focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
   import { canAlignReplacements } from "./diffRows";
   import { fileListViewport } from "./fileListViewport.svelte";
-  import { lane, shortId, shortTime } from "./format";
+  import { fileDeletionWidth, lane, shortId, shortTime } from "./format";
   import { ancestors } from "./historyAncestry";
   import { HISTORY_FILE_ROW, historyFileKey, registerHistoryFiles, revealHistoryFile } from "./historyFiles";
   import { useRepoScope } from "./repoScope";
@@ -56,6 +56,7 @@
   const metadata = $derived(new Map(comparison.files.map(f => [f.path, f])));
   const all = $derived(counted ?? comparison.files);
   const summary = $derived(compareFiles(all, filters.get("") ?? ""));
+  const totals = $derived(counted && summary.length ? lineTotals(summary) : null);
   const groups = $derived(compareGroups(comparison, search));
   const hasSearch = $derived(showCompareFilter(comparison.aheadCount + comparison.behindCount));
   const commits = $derived(new Map([...comparison.ahead, ...comparison.behind,
@@ -204,6 +205,21 @@
     if (key === id && selection.path && !path) selection = { id, path: null };
   }
 
+  /** A focused filter gets the first chance. Keep filtering reversible from the diff too. */
+  export function escape() {
+    if (working) working = null;
+    else if (search) search = "";
+    else if (query) filter(id, "");
+    else {
+      // Other expanded cards keep their own filters when the diff changes.
+      const key = [...expanded].find(k => filters.get(k) &&
+        (!k || k === comparison.mergeBase?.id || !folded.has(baseIds.has(k) ? "base" : "target")));
+      if (key === undefined) return false;
+      filter(key, "");
+    }
+    return true;
+  }
+
   async function stepTo(file: string | null) {
     const from = document.activeElement;
     const move = from instanceof HTMLElement && rows?.contains(from) && from.matches("[data-file-focus]");
@@ -334,8 +350,10 @@
           <LucideIcon name="search" size={13} />
           <input aria-label="Filter commits" placeholder="Filter by commit, author or SHA" bind:value={search} spellcheck="false"
             onkeydown={e => {
-              if (e.key === "Escape") search = "";
-              else if (e.key === "ArrowDown") {
+              if (e.key === "Escape" && search) {
+                e.stopPropagation();
+                search = "";
+              } else if (e.key === "ArrowDown") {
                 e.preventDefault();
                 rows?.querySelector<HTMLButtonElement>(".commit")?.focus();
               }
@@ -350,10 +368,11 @@
       <div class="cap" class:expanded-capsule={expanded.has("") && !!all.length} class:active={!id}>
         <div class="card">
           <button class="label" data-compare-row="" data-file-focus={historyFileKey("", "")} aria-current={!id && !path ? "true" : undefined}
+            style:--file-deletion-width={fileDeletionWidth([], totals?.del)}
             aria-expanded={all.length ? expanded.has("") : undefined} onclick={() => activate("")} onkeydown={e => cardKey(e, "")}>
             {#if all.length}{@render triangle(expanded.has(""))}{:else}<LucideIcon name="file-text" size={16} />{/if}
-            <strong>File changes</strong><span class="number">{filters.get("")?.trim() ? summary.length + " of " : ""}{all.length}</span>
-            {#if counted && summary.length}<FileLineCounts {...lineTotals(summary)} />{/if}
+            <strong class="cut">File changes</strong><span class="number">{filters.get("")?.trim() ? summary.length + " of " : ""}{all.length}</span>
+            {#if totals}<FileLineCounts {...totals} />{/if}
           </button>
           {#if all.length}<button class="bar-button action" aria-label="Open Changes" title="Open Changes" onclick={() => show()} disabled={!summary.length}><LucideIcon name="file-diff" size={15} /></button>{/if}
           {#if !hasSearch}{@render tools()}{/if}
@@ -382,7 +401,7 @@
     <button class="vertical-splitter" aria-label="Resize changes" title="Drag to resize" onpointerdown={onGrip}
       onkeydown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); onResize(e.key === "ArrowLeft" ? -16 : 16); } }}></button>
     {#if working}
-      <WorkingCopyPanel {...working} {color} {version} fullWidthOneSided onClose={() => working = null} />
+      <WorkingCopyPanel {...working} {color} {version} fullWidthOneSided handleEscape={false} onClose={() => working = null} />
     {:else}
       {#if id}
         <div class="detail"><span class="mono">{shortId(id)}</span><b class="cut">{commits.get(id)?.summary ?? detail?.summary ?? ""}</b>
@@ -463,7 +482,7 @@
   .dot { width: 8px; height: 8px; margin: 0 4px; border-radius: 50%; background: var(--cap-lane); flex: none; }
   .dot.ring { background: transparent; border: 1.5px dashed var(--text2); }
   .words { gap: 2px; flex: 1; }
-  .commit .number { flex: none; }
+  .commit .number, .label .number { flex: none; }
   .item .card:is(:hover,:has(.open-changes:focus)) .commit { padding-right: 32px; }
   .item .card:is(:hover,:has(.open-changes:focus)) .number { display: none; }
   .item .card .open-changes:focus-visible { outline-offset: -1px; }
@@ -475,7 +494,6 @@
   @container (max-width: 335px) {
     .commit .number { display: none; }
     .label { gap: 5px; padding-right: 2px; }
-    .label strong { overflow: hidden; text-overflow: ellipsis; }
   }
   @container comparison (max-width: 680px) {
     .body { flex-direction: column; }

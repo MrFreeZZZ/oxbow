@@ -1,7 +1,8 @@
 <script lang="ts">
+  import CompareSearch from "./CompareSearch.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
-  import { mac, withKeys } from "./keys";
+  import { withKeys } from "./keys";
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { History, HistoryRow, Label, RowLayout, Segment, WorktreeSummary } from "./types";
@@ -28,7 +29,6 @@
     onSelect,
     onToggle,
     onOpenChanges,
-    onSecond,
     expandedIds,
     files,
     menuFor,
@@ -36,7 +36,6 @@
     copyLink,
     found = null,
     outsideMatch = null,
-    second = null,
     paging = null,
     onMore,
     onUnshallow = null,
@@ -50,18 +49,15 @@
     onSelect: (id: string) => void;
     onToggle: (id: string, select: boolean) => void;
     onOpenChanges: (id: string) => void;
-    onSecond: (id: string) => void;
     expandedIds?: ReadonlySet<string>;
     files?: Snippet<[HistoryRow, HistoryFilesViewport]>;
     /** Entries of a commit's right-click menu; none, no menu. */
-    menuFor: (row: HistoryRow) => MenuEntry[];
+    menuFor: (row: HistoryRow, picked: HistoryRow | null) => MenuEntry[];
     linkFor: (id: string) => Promise<string | null>;
     copyLink: (url: string) => void;
     /** A search: other commits fade, or only the matches are listed. */
     found?: Found | null;
     outsideMatch?: HistoryRow | null;
-    /** A second commit compared with the selected one. */
-    second?: string | null;
     /** Older commits are on their way: "more" for the next page, or the id of a commit the
      *  history is loading down to. */
     paging?: string | null;
@@ -95,8 +91,20 @@
   let flash = $state<string | null>(null);
   let menu = $state<{ x: number; y: number; id: string; entries: MenuEntry[] } | null>(null);
 
+  let comparison = $state.raw<{ row: HistoryRow; anchor: HTMLElement; pick: (base: string) => void } | null>(null);
+
+  export function chooseBase(row: HistoryRow, pick: (base: string) => void) {
+    const anchor = document.getElementById(`${rowId}-history-option-${indexOf.get(row.id)}`);
+    if (anchor) comparison = { row, anchor, pick };
+  }
+
+  $effect(() => {
+    if (comparison && (!scope.isActive() || !indexOf.has(comparison.row.id))) comparison = null;
+  });
+
   function openMenu(event: MouseEvent, row: HistoryRow) {
-    const entries = menuFor(row);
+    const at = pickedCommit ? indexOf.get(pickedCommit) : undefined;
+    const entries = menuFor(row, at === undefined ? null : rows[at]);
     if (!entries.length) return;
     event.preventDefault();
     menu = { x: event.clientX, y: event.clientY, id: row.id, entries };
@@ -198,10 +206,11 @@
   const PILL: Record<BisectPill, string> = { good: "good", bad: "bad", skipped: "skipped", testing: "HEAD · testing", found: "first bad commit", possible: "maybe first bad" };
   const faded = (row: HistoryRow) => (!!found && !only && !found.hits.has(row.id)) || (!!inRange && !row.worktree && !inRange.has(row.id));
   const indexOf = $derived(new Map(rows.map((row, i) => [row.id, i])));
+  const pickedCommit = $derived(comparison?.row.id ?? (graphSelection && indexOf.has(graphSelection) ? graphSelection : selected));
   /** The selected commit's parents, each with what it is called: "parent", or for a merge
    *  "parent 1" (the line it continues) and "parent 2" (the branch it brought in). */
   const kin = $derived.by(() => {
-    const at = selected ? indexOf.get(selected) : undefined;
+    const at = pickedCommit ? indexOf.get(pickedCommit) : undefined;
     const row = at === undefined ? null : rows[at];
     const marks = new Map<string, string>();
     if (!row || row.worktree) return { marks, color: 0 };
@@ -498,7 +507,6 @@
   }
 
   let keyboardCommit = $state<string | null>(null);
-  const pickedCommit = $derived(graphSelection && indexOf.has(graphSelection) ? graphSelection : selected);
   const focusedCommit = $derived(keyboardCommit && indexOf.has(keyboardCommit) ? keyboardCommit : pickedCommit);
   const focusedIndex = $derived(focusedCommit === null ? undefined : indexOf.get(focusedCommit));
   $effect(() => {
@@ -728,6 +736,7 @@
 <div class="wrap">
   <div
     class="viewport thin-scroll"
+    inert={!!comparison}
     role="region" aria-label="History graph and files"
     bind:this={viewport}
     bind:clientHeight={height}
@@ -743,14 +752,11 @@
         <div class="outside-match-end" style:top="{rowTop(1)}px"></div>
       {/if}
       {#each openRows as { row, index } (row.id)}
-        {@const isActive = row.id === (second ? selected : pickedCommit)}
-        {@const isSecond = row.id === second}
         {@const capTop = rowTop(index) + 1}
         {@const capHeight = Math.max(ROW - 2, ROW / 2 + blockHeight(row.id) - 1)}
         <div
           class="expanded-capsule"
-          class:active={isActive || isSecond}
-          class:compare-second={isSecond}
+          class:active={row.id === pickedCommit}
           class:faded={faded(row)}
           style:top="{capTop}px"
           style:height="{capHeight}px"
@@ -760,13 +766,10 @@
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="graph" role="tree" tabindex="0" aria-label="Commits" bind:this={graph}
         onkeydown={onKey}
-        aria-multiselectable={second ? true : undefined}
         aria-activedescendant={focusedIndex !== undefined && focusedIndex >= first && focusedIndex < last ? `${rowId}-history-option-${focusedIndex}` : undefined}>
         <LucideIcon name="file-diff" symbolId={openChangesIcon} />
         {#each visible as { row, index } (row.id)}
-          {@const isSelected = row.id === (second ? selected : pickedCommit)}
-          {@const isSecond = row.id === second}
-          {@const picked = isSelected || isSecond}
+          {@const picked = row.id === pickedCommit}
           {@const expanded = isExpanded(row.id)}
           {@const pill = pills.get(row.id)}
           {@const fit = fitLabels(row, pill)}
@@ -775,10 +778,9 @@
             class:compact
             class:worktree={!!row.worktree}
             class:expanded-head={expanded}
-            class:compare-second={isSecond}
             class:faded={faded(row)}
             class:flash={flash === row.id}
-            class:pointed={pointed === row.id}
+            class:pointed={(comparison?.row.id ?? pointed) === row.id}
             class:keyboard-current={row.id === focusedCommit}
             class:menu-open={menu?.id === row.id}
             role="treeitem"
@@ -793,29 +795,23 @@
             class:picked
             style:--flash={tint(row.graph.color, "head")}
             style:--ring={lane(row.graph.color)}
-            onclick={(event) => {
+            onclick={() => {
               keyboardCommit = row.id;
               graph?.focus({ preventScroll: true });
-              if (!row.worktree && (mac ? event.metaKey : event.ctrlKey)) onSecond(row.id);
-              else if (files) onToggle(row.id, true);
+              if (files) onToggle(row.id, true);
               else onSelect(row.id);
             }}
             oncontextmenu={(e) => openMenu(e, row)}
             onkeydown={() => {}}
           >
             <span class="top-line">
-              <span class="summary" class:selected={isSelected}>
+              <span class="summary" class:selected={picked}>
                 {#if found?.mode === "message"}
                   {#each split(row.summary, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
                 {:else}
                   {row.summary}
                 {/if}
               </span>
-              {#if second && (isSelected || isSecond)}
-                <span class="compare-badge" class:b={isSecond} title={isSelected ? "Compare base (A)" : "Compare target (B)"}>
-                  {isSelected ? "A" : "B"}
-                </span>
-              {/if}
             </span>
             <span class="meta">
               {#if pill && pill !== "testing"}
@@ -1107,6 +1103,11 @@
     {/if}
   </div>
 
+  {#if comparison && viewport}
+    <CompareSearch {history} {viewport} anchor={comparison.anchor} other={comparison.row}
+      onPick={(base) => { const pick = comparison!.pick; comparison = null; pick(base); }}
+      onClose={() => { comparison = null; void tick().then(focus); }} />
+  {/if}
   {#if menu}
     <Menu x={menu.x} y={menu.y} label="Commit menu" entries={menu.entries} onClose={() => (menu = null)} />
   {/if}
@@ -1125,9 +1126,6 @@
     right: 6px;
     pointer-events: none;
     z-index: 1;
-  }
-  .expanded-capsule.compare-second {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) 42%, transparent);
   }
   .expanded-capsule.faded {
     opacity: 0.4;
@@ -1381,11 +1379,6 @@
     background: color-mix(in srgb, var(--ring) var(--history-cap-head-wash), transparent);
     box-shadow: none;
   }
-  .row.compare-second:not(.expanded-head) {
-    background: color-mix(in srgb, var(--ring) 9%, transparent);
-    box-shadow: none;
-    border: 1px dashed color-mix(in srgb, var(--ring) 44%, transparent);
-  }
   .graph:is(:focus-visible, :global(.key-focus)) .row.keyboard-current {
     box-shadow: inset 0 0 0 1px var(--ring);
   }
@@ -1408,26 +1401,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
-  }
-  .compare-badge {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 16px;
-    min-width: 16px;
-    padding: 0 4px;
-    border-radius: 5px;
-    font-size: 10px;
-    font-weight: 700;
-    background: color-mix(in srgb, var(--ring) 24%, transparent);
-    color: var(--text);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) 48%, transparent);
-  }
-  .compare-badge.b {
-    background: transparent;
-    box-shadow: none;
-    border: 1px dashed color-mix(in srgb, var(--ring) 55%, transparent);
   }
   .meta {
     display: flex;

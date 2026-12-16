@@ -1033,6 +1033,22 @@ pub(crate) async fn split_files(
     .await
 }
 
+/// Search for a comparison base without cancelling the toolbar search.
+#[tauri::command]
+pub(crate) async fn compare_candidates(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    query: String,
+    exclude: String,
+) -> CommandResult<Vec<oxbow_core::CompareCandidate>> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some("compareCandidates".into()));
+    read(&window, at(&repo), "Find a commit to compare", move || {
+        in_lane(&cancel, || repo.compare_candidates(&query, &exclude))
+    })
+    .await
+}
+
 /// Search the history: messages, code changes, authors or file paths.
 #[tauri::command]
 pub(crate) async fn search(

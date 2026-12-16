@@ -5,10 +5,13 @@
   import type { History } from "./types";
   import { compareLabel, compareRef, isCompareSha } from "./compareRefs";
   import { lane } from "./format";
+  import { popoverEscape } from "./popoverEscape";
 
+  const subjectId = $props.id();
   let {
     label,
     value,
+    subject,
     other,
     history,
     colorOf,
@@ -16,6 +19,7 @@
   }: {
     label: string;
     value: string;
+    subject?: string;
     /** The other side's ref: shown, but it can't be picked here too. */
     other: string;
     history: History;
@@ -26,6 +30,7 @@
   let open = $state(false);
   let filter = $state("");
   let field = $state<HTMLInputElement>();
+  let trigger = $state<HTMLButtonElement>();
 
   const isTag = $derived(value.startsWith(compareRef("tag", "")));
   const groups = $derived.by(() => {
@@ -54,12 +59,13 @@
     if (name !== value && name !== other) onPick(name);
   }
 
+  function dismiss() {
+    open = false;
+    trigger?.focus({ preventScroll: true });
+  }
+
   function onKey(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      open = false;
-    } else if (event.key === "Enter") {
+    if (event.key === "Enter") {
       event.preventDefault();
       const first = groups.flatMap((g) => g.names.map((name) => compareRef(g.kind, name))).find((ref) => ref !== other);
       if (typedSha) pick(typedSha);
@@ -70,8 +76,10 @@
   const note = (ref: string) => (ref === other ? "compared" : history.head.branch && ref === compareRef("local", history.head.branch) ? "HEAD" : ref === history.trunkRef ? "default branch" : "");
 </script>
 
-<div class="picker">
-  <button class="toolbar-control toolbar-picker field" aria-label={label + " " + compareLabel(value)} onclick={toggle} aria-haspopup="listbox" aria-expanded={open}>
+<div class="picker" class:commit={!!subject}>
+  <button bind:this={trigger} class="toolbar-control toolbar-picker field" aria-label={label + " " + compareLabel(value)}
+    aria-describedby={subject ? subjectId : undefined} title={subject ? value + " · " + subject : value}
+    onclick={toggle} aria-haspopup="listbox" aria-expanded={open}>
     {#if isTag}
       <LucideIcon name="tag" size={16} color="var(--tag-border)" />
     {:else}
@@ -79,14 +87,15 @@
     {/if}
     <span class="text">
       <span class="label">{label}</span>
-      <span class="value" class:mono={isCompareSha(value)} title={value}>{compareLabel(value)}</span>
+      <span class="value" class:mono={isCompareSha(value)}>{compareLabel(value)}</span>
+      {#if subject}<span id={subjectId} class="subject">{subject}</span>{/if}
     </span>
     <LucideIcon name="chevron-down" size={13} color="var(--text2)" />
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (open = false)}></div>
-    <div class="pop" class:right={label === "Compare"}>
+    <div class="pop" class:right={label === "Compare"} use:popoverEscape={dismiss}>
       <div class="search search-control">
         <LucideIcon name="search" size={13} />
         <input bind:this={field} bind:value={filter} onkeydown={onKey} placeholder="Branch, tag or commit SHA" spellcheck="false" autocomplete="off" aria-label="Branch, tag or commit SHA" />
@@ -125,13 +134,24 @@
 </div>
 
 <style>
-  /* Up to 210 px, narrower when the window is: the field never spills over what follows it. */
   .picker {
     position: relative;
     display: flex;
     flex: 0 1 210px;
     min-width: 120px;
   }
+  .picker.commit {
+    flex-grow: 1;
+  }
+  .subject {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-weight: 400;
+    color: var(--text2);
+  }
+  .commit .value { flex-shrink: 0; }
   .field {
     gap: 8px;
     width: 100%;
@@ -261,6 +281,9 @@
     .pop.right { left: auto; right: 0; }
     .field { padding: 0 6px; gap: 4px; }
     .text { gap: 4px; }
+  }
+  @container comparison (min-width: 691px) and (max-width: 789px) {
+    .commit .label { display: none; }
   }
   @container comparison (max-width: 510px) {
     .label { display: none; }

@@ -408,6 +408,7 @@ fn main() {
             preferences::monospace_fonts,
             actions::refresh_remote_tags,
             history::search,
+            history::compare_candidates,
             history::resolve_commit,
             preferences::settings_text,
             preferences::save_settings_text,

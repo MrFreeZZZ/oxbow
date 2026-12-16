@@ -95,7 +95,7 @@ pub use patches::{PatchFile, PatchPreview};
 pub use reflog::ReflogEntry;
 pub use remote::{CommitBrief, DeletionCheck, Failure, FailureKind, Replay, Tracking, classify_failure};
 pub use repo::{DiffOptions, HeadInfo, RefInfo, RefKind, Repo, StashInfo};
-pub use search::{SearchHit, SearchMode, SearchQuery, SearchResult};
+pub use search::{CompareCandidate, SearchHit, SearchMode, SearchQuery, SearchResult};
 pub use secrets::{PatternKind, SecretFinding, SecretPattern, set_secrets_check};
 pub use series::{
     Inner, InterLine, InterSection, Outer, PairKind, Rewrite, RewriteSource, SectionKind, Series, SeriesCommit,

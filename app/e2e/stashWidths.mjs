@@ -113,22 +113,25 @@ async function checkWidths(page, stash) {
   search.value = "";
   search.dispatchEvent(new Event("input", { bubbles: true }));
   const base = await page.until(() => page.all('.history [role="treeitem"]', "Width base")[0], "base commit");
-  base.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  await page.click("Compare with Open Commit");
-  await page.until(() => page.button("Swap") && file("a-new.txt"), "History comparison");
+  base.click();
+  commit().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0])).click();
+  scope = ".compare";
   await full("a-new.txt", "added");
-  await page.click("Swap");
-  await full("a-new.txt", "removed");
-  await page.click("Open in Compare");
+  const forward = file("a-new.txt");
+  await page.click("Swap Base and Compare");
+  await page.until(() => !forward.isConnected, "reversed comparison");
   await page.until(() => page.all(".compare .section-head").length >= 2 && page.all(".compare .file-toggle").length >= 2, "grouped comparison");
   const comparison = document.querySelector(".compare");
   const [arrow, label, fileArrow] = offsets(comparison);
-  check([arrow, label, fileArrow].join() === reference.join(), "Compare and History diff insets differ");
+  check([arrow, label, fileArrow].join() === reference.join(),
+    `Compare and History diff insets differ: ${[arrow, label, fileArrow]} vs ${reference}`);
   const toolbarX = comparison.querySelector(".diff-toolbar").getBoundingClientRect().left;
   for (const section of comparison.querySelectorAll(".section-head")) {
     check(Math.round(section.querySelector(".chevron").getBoundingClientRect().left - toolbarX) === arrow &&
       Math.round(section.querySelector(".label").getBoundingClientRect().left - toolbarX) === label, "Section is indented relative to All Changes");
   }
+  await full("a-new.txt", "removed");
   const altClick = () => comparison.querySelector(".file-toggle").dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true }));
   altClick();
   await page.until(() => !comparison.querySelector('.file-toggle[aria-expanded="true"]'), "Option-click collapses every section");
@@ -137,7 +140,6 @@ async function checkWidths(page, stash) {
   (await page.until(() => page.all('.compare [data-comparison-files] button[title="a-new.txt"]')[0], "standalone Compare file")).click();
   const added = 'section.file[data-path="a-new.txt"]';
   const unchanged = (where, name) => page.until(() => page.all(`${where} ${added} .half.empty`).length, `${name} still shows the empty half`);
-  scope = ".compare";
   await page.until(() => files().length === 1 && file("a-new.txt"), "single reversed comparison");
   await full("a-new.txt", "removed");
   page.all(`.compare ${added} button[aria-label="File history"]`)[0].click();

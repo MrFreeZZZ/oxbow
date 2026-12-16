@@ -5,6 +5,7 @@
   import type { CompareMode, Comparison, History, HistoryRow } from "./types";
   import { shortId } from "./format";
   import { withKeys } from "./keys";
+  import { popoverEscape } from "./popoverEscape";
   import { combo } from "./shortcuts";
   import LucideIcon from "./LucideIcon.svelte";
   import RefPicker from "./RefPicker.svelte";
@@ -29,6 +30,7 @@
   let retry = $state(0);
   let commands = $state(false);
   let terminal = $state<HTMLButtonElement>();
+  let results = $state<CompareResults>();
   const key = $derived(JSON.stringify([base, target, mode]));
   const result = $derived(loaded?.key === key ? loaded.result : undefined);
   const a = $derived(isCompareSha(base) && result ? result.baseId : base);
@@ -60,6 +62,15 @@
     onChange({ base, target, mode: next });
   }
 
+  // A commit found by search may be outside the loaded graph.
+  function subject(id: string) {
+    if (!isCompareSha(id)) return;
+    return lookup(id)?.summary
+      ?? (result?.mergeBase?.id === id ? result.mergeBase.summary : undefined)
+      ?? result?.ahead.find(c => c.id === id)?.summary
+      ?? result?.behind.find(c => c.id === id)?.summary;
+  }
+
   function headline(c: Comparison) {
     if (!c.mergeBase) return "No common ancestor. Comparing the two tips directly.";
     const count = (n: number) => n.toLocaleString() + (n === 1 ? " commit" : " commits");
@@ -67,6 +78,10 @@
     if (!c.behindCount) return `${targetLabel} is ${count(c.aheadCount)} ahead of ${baseLabel}`;
     if (!c.aheadCount) return `${targetLabel} is ${count(c.behindCount)} behind ${baseLabel}`;
     return `${targetLabel} is ${count(c.aheadCount)} ahead and ${count(c.behindCount)} behind ${baseLabel}`;
+  }
+
+  export function escape() {
+    return results?.escape() ?? false;
   }
 
   function closeCommands() {
@@ -83,17 +98,16 @@
   }
 </script>
 
-<svelte:window onkeydown={e => { if (commands && e.key === "Escape") { e.preventDefault(); closeCommands(); } }}
-  onpointerdown={e => { if (!(e.target as Element).closest(".compare .terminal")) commands = false; }} />
+<svelte:window onpointerdown={e => { if (!(e.target as Element).closest(".compare .terminal")) commands = false; }} />
 
 <div class="compare">
   <div class="bar">
     <div class="refs">
-      <RefPicker label="Base" value={base} other={target} {history} {colorOf} onPick={x => change(x, target)} />
+      <RefPicker label="Base" value={base} subject={subject(a)} other={target} {history} {colorOf} onPick={x => change(x, target)} />
       <button class="toolbar-control" title="Swap" aria-label="Swap Base and Compare" onclick={() => change(target, base)}>
         <LucideIcon name="arrow-left-right" size={16} />
       </button>
-      <RefPicker label="Compare" value={target} other={base} {history} {colorOf} onPick={y => change(base, y)} />
+      <RefPicker label="Compare" value={target} subject={subject(b)} other={base} {history} {colorOf} onPick={y => change(base, y)} />
     </div>
     <div class="segmented" role="radiogroup" aria-label="File comparison mode">
       <button role="radio" disabled={!!result && !result.mergeBase} aria-checked={!tips} onclick={() => change(base, target, "split")}
@@ -106,7 +120,7 @@
         <LucideIcon name="square-terminal" size={16} />
       </button>
       {#if commands && result}
-        <div class="popup">
+        <div class="popup" use:popoverEscape={closeCommands}>
           <strong>Git Commands</strong>
           {#each [result.command, "git log " + quoteGitArg(a + ".." + b) + " --", "git log " + quoteGitArg(b + ".." + a) + " --", "git merge-base " + quoteGitArg(a) + " " + quoteGitArg(b)] as cmd}
             <button title="Copy {cmd}" onclick={() => { copy(cmd); closeCommands(); }}>
@@ -142,7 +156,7 @@
       <p role="status">There are no changes to show.</p>
     {:else}
       {#key key}
-        <CompareResults comparison={result} {baseLabel} {targetLabel} {history} {colorOf} {lookup} {canSplit} {onSplit}
+        <CompareResults bind:this={results} comparison={result} {baseLabel} {targetLabel} {history} {colorOf} {lookup} {canSplit} {onSplit}
           {version} {layout} {panelWidth} {onGrip} {onResize} onOpen={() => { if (layout === "list") layout = "both"; }} />
       {/key}
     {/if}
