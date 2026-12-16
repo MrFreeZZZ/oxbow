@@ -1792,11 +1792,12 @@
     z-index: 1;
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
+  }
+  header:has(.context-action) {
     container-type: inline-size;
   }
   .file.shut > header {
     position: static;
-    container-type: normal;
   }
   .file.compact > header {
     padding: 0 0 4px;
@@ -2019,10 +2020,10 @@
   .line {
     --no: calc(var(--digits, 3) * 1ch + 18px);
     display: grid;
-    grid-template-columns: var(--no) var(--no) 1fr;
+    grid-template-columns: var(--no) var(--no) minmax(0, 1fr);
   }
   .line.picking {
-    grid-template-columns: 24px var(--no) var(--no) 1fr;
+    grid-template-columns: 24px var(--no) var(--no) minmax(0, 1fr);
   }
   .line.faded > :not(.pick, .no, .text),
   .half.faded > :not(.pick, .no, .text) {

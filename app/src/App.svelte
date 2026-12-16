@@ -40,7 +40,7 @@
   import SyncButtons from "./lib/SyncButtons.svelte";
   import Welcome from "./lib/Welcome.svelte";
   import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar, setSidebarWidth } from "./lib/detailsChrome.svelte";
-  import { clampSidebarWidth, DETAILS_PANEL_MIN, SIDEBAR_MAX } from "./lib/detailsChrome";
+  import { clampSidebarWidth, DETAILS_PANEL_MIN, GRAPH_MIN, SIDEBAR_MAX } from "./lib/detailsChrome";
   import { useRepoScope } from "./lib/repoScope";
   import { repoTabDigit } from "./lib/repoTabNumbers";
   import { autoFetchScheduled, repoWorkOnFocus } from "./lib/tabWork";
@@ -415,7 +415,6 @@
   /** The «…» menu of a narrow Mac window, open under its button. */
   let moreMenu = $state<{ x: number; y: number } | null>(null);
   /** The details panel can take any width that leaves the graph 360 px. */
-  const GRAPH_MIN = 360;
   const PANEL_MIN = DETAILS_PANEL_MIN;
   const panelMaxWidth = `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`;
   const SIDEBAR = 280;
@@ -426,7 +425,7 @@
 
   function startSidebarResize(event: PointerEvent) {
     const start = sidebarWidth;
-    resizeSidebar(event, (delta) => clampSidebarWidth(Math.min(start + delta, sidebarLimit)));
+    resizeSidebar(event, (delta) => clampSidebarWidth(Math.min(start + delta, sidebarLimit)), dockedSplit);
   }
 
   const updateInMore = $derived(narrow && !tabStrip ? updates.actionLabel : null);
@@ -501,6 +500,7 @@
   const shownPanelWidth = $derived.by(() =>
     detailsChrome.panelWidth === null ? panelMax : Math.min(Math.max(detailsChrome.panelWidth + panelBonus, PANEL_MIN), panelMax),
   );
+  const dockedSplit = $derived(narrow || sideHidden ? null : { sidebarWidth, contentWidth, panelWidth: shownPanelWidth });
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
@@ -2696,7 +2696,8 @@
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
           event.preventDefault();
           event.stopPropagation();
-          setSidebarWidth(clampSidebarWidth(Math.min(sidebarWidth + (event.key === "ArrowLeft" ? -16 : 16), sidebarLimit)));
+          const next = sidebarWidth + (event.key === "ArrowLeft" ? -16 : 16);
+          setSidebarWidth(clampSidebarWidth(Math.min(next, sidebarLimit)), dockedSplit);
         }}
         onpointerdown={startSidebarResize} aria-label="Resize sidebar"></button>
     {/if}
@@ -3409,6 +3410,12 @@
     bottom: 0;
     display: flex;
     flex-direction: column;
+  }
+  /* Only the window chrome needs this width. Keep each drag frame out of the
+     inherited styles of the diff, graph and branch list. */
+  .main > :global(*),
+  .window > :global(nav > *) {
+    --sidebar-width: initial;
   }
   /* Keep the window controls centered on their row while the sidebar moves. */
   .window :is(.side-toggle, .steps) {

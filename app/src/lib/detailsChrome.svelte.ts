@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { api, settings } from "./api";
-import { applyDetailsChrome, detailsChromeEqual, type DetailsChrome } from "./detailsChrome";
+import { applyDetailsChrome, detailsChromeEqual, DETAILS_PANEL_MIN, GRAPH_MIN, type DetailsChrome } from "./detailsChrome";
 import type { AllSettings } from "./types";
 import { resizeSplitter } from "./resizeSplitter";
 
@@ -57,25 +57,72 @@ function savedWidth(field: "panelWidth" | "sidebarWidth", key: string) {
     }, settle);
   }
 
-  function resize(event: PointerEvent, widthFor: (delta: number) => number) {
-    let moved = false;
-    resizeSplitter(event, (delta) => {
-      moved = true;
-      set(widthFor(delta));
-    }, () => {
-      const width = detailsChrome[field];
-      if (moved && width !== null) save(width);
-    });
-  }
-
-  return { receive, resize, commit(width: number) { set(width); save(width); } };
+  return { receive, set, save };
 }
 
 const panel = savedWidth("panelWidth", settings.detailsWidth);
 const sidebar = savedWidth("sidebarWidth", settings.sidebarWidth);
-export const resizeDetailsChrome = panel.resize;
-export const resizeSidebar = sidebar.resize;
-export const setSidebarWidth = sidebar.commit;
+
+type Split = { sidebarWidth: number; contentWidth: number; panelWidth: number };
+// Keep the original fraction across arrow presses and drags, even at a pane's minimum.
+let lastSplit: (Split & { share: number }) | null = null;
+
+export function resizeDetailsChrome(event: PointerEvent, widthFor: (delta: number) => number) {
+  let width: number | undefined;
+  resizeSplitter(event, (delta) => {
+    lastSplit = null;
+    width = widthFor(delta);
+    panel.set(width);
+  }, () => {
+    if (width !== undefined) panel.save(width);
+  });
+}
+
+function panelShare(split: Split) {
+  if (lastSplit && lastSplit.sidebarWidth === split.sidebarWidth &&
+    lastSplit.contentWidth === split.contentWidth && lastSplit.panelWidth === split.panelWidth) {
+    return lastSplit.share;
+  }
+  return split.panelWidth / split.contentWidth;
+}
+
+function sidebarEdit(split: Split | null) {
+  const docked = split && { ...split, share: panelShare(split) };
+  let side: number | undefined, diff: number | undefined;
+
+  function set(width: number) {
+    if (width === (side ?? docked?.sidebarWidth)) return;
+    side = width;
+    sidebar.set(width);
+    if (!docked) return;
+    const { share } = docked;
+    const contentWidth = docked.contentWidth + docked.sidebarWidth - width;
+    const panelWidth = Math.max(DETAILS_PANEL_MIN, Math.min(Math.round(contentWidth * share), contentWidth - GRAPH_MIN));
+    lastSplit = { sidebarWidth: width, contentWidth, panelWidth, share };
+    if (panelWidth !== (diff ?? docked.panelWidth)) {
+      diff = panelWidth;
+      panel.set(panelWidth);
+    }
+  }
+
+  function save() {
+    if (side !== undefined) sidebar.save(side);
+    if (diff !== undefined) panel.save(diff);
+  }
+
+  return { set, save };
+}
+
+export function resizeSidebar(event: PointerEvent, widthFor: (delta: number) => number, split: Split | null) {
+  const edit = sidebarEdit(split);
+  resizeSplitter(event, (delta) => edit.set(widthFor(delta)), edit.save);
+}
+
+export function setSidebarWidth(width: number, split: Split | null) {
+  const edit = sidebarEdit(split);
+  edit.set(width);
+  edit.save();
+}
 
 function followSettings() {
   if (!followingChanges) {

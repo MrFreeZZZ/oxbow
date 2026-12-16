@@ -480,104 +480,108 @@
 {:else if showDetails}
 <div class="panel">
   {@render banner?.()}
-  <div class="head" class:history-actions={!!panelActions}>
-    <div class="head-meta">
-      <h1 class="selectable">
-        <span class="head-title" title={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
-        {#if branchName}
-          <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branchName}>
-            <LucideIcon name="git-branch" size={12} />
-            <span class="branch-name">{branchName}</span>
-          </span>
-        {/if}
-      </h1>
-      <div class="byline">
-        <div class="people">
-          <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
-          <span class="author" title={row.authorEmail ? `${row.authorName} <${row.authorEmail}>` : row.authorName}>{row.authorName}</span>
-          {#if detail}
-            {@const authorDate = fullDate(detail.author.time, detail.author.offset)}
-            <span class="date" title={authorDate}>· {authorDate}</span>
+  <div class="header-container">
+    <div class="head" class:history-actions={!!panelActions}>
+      <div class="head-meta">
+        <h1 class="selectable">
+          <span class="head-title" title={detail?.summary ?? row.summary}>{detail?.summary ?? row.summary}</span>
+          {#if branchName}
+            <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branchName}>
+              <LucideIcon name="git-branch" size={12} />
+              <span class="branch-name">{branchName}</span>
+            </span>
+          {/if}
+        </h1>
+        <div class="byline">
+          <div class="people">
+            <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
+            <span class="author" title={row.authorEmail ? `${row.authorName} <${row.authorEmail}>` : row.authorName}>{row.authorName}</span>
+            {#if detail}
+              {@const authorDate = fullDate(detail.author.time, detail.author.offset)}
+              <span class="date" title={authorDate}>· {authorDate}</span>
+            {/if}
+          </div>
+          {#if tags.length}
+            <div class="tags">
+              {#each tags as name (name)}
+                <span class="branch tag" class:local={localTags.includes(name)} title={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
+                  <LucideIcon name="tag" size={12} />
+                  <span class="tag-name">{name}</span>
+                </span>
+              {/each}
+            </div>
           {/if}
         </div>
-        {#if tags.length}
-          <div class="tags">
-            {#each tags as name (name)}
-              <span class="branch tag" class:local={localTags.includes(name)} title={localTags.includes(name) ? `${name} · Not pushed yet` : name}>
-                <LucideIcon name="tag" size={12} />
-                <span class="tag-name">{name}</span>
-              </span>
+        {#if detail && committed}
+          <div class="date committer" title="{detail.committer.name} <{detail.committer.email}> · {fullDate(detail.committer.time, detail.committer.offset)}">
+            {#if committed.by}Committed by <b>{committed.by}</b> · {committed.when}{:else}Committed {committed.when}{/if}
+          </div>
+        {/if}
+      </div>
+      <div class="actions">
+        <div class="commit-actions">
+          <button class="button small" onclick={() => copy(row.id, shortId(row.id))} title="Copy SHA {row.id}">
+            <LucideIcon name="copy" size={16} />
+            Copy SHA
+          </button>
+          <button class="button small" disabled={detail?.id !== id} onclick={openSummary}>
+            <LucideIcon name="align-left" size={16} />
+            Summary
+          </button>
+        </div>
+        {#if panelActions}<div class="panel-actions">{@render panelActions()}</div>{/if}
+      </div>
+      <div class="head-chain">
+        <CommitChain {row} {childIds} {lookup} {onSelect} />
+        {#if row.parents.length > 2}
+          <div class="more-parents">
+            More parents
+            {#each row.parents.slice(2) as parent (parent)}
+              {@const target = lookup(parent)}
+              <button class="parent mono" disabled={!target} onclick={() => onSelect(parent)} title={target ? `${shortId(parent)} ${target.summary}` : `${parent} is not loaded`}>{shortId(parent)}</button>
             {/each}
           </div>
         {/if}
       </div>
-      {#if detail && committed}
-        <div class="date committer" title="{detail.committer.name} <{detail.committer.email}> · {fullDate(detail.committer.time, detail.committer.offset)}">
-          {#if committed.by}Committed by <b>{committed.by}</b> · {committed.when}{:else}Committed {committed.when}{/if}
-        </div>
+      {#if detail?.body}
+        <p class="message selectable">{detail.body}</p>
       {/if}
     </div>
-    <div class="actions">
-      <div class="commit-actions">
-        <button class="button small" onclick={() => copy(row.id, shortId(row.id))} title="Copy SHA {row.id}">
-          <LucideIcon name="copy" size={16} />
-          Copy SHA
-        </button>
-        <button class="button small" disabled={detail?.id !== id} onclick={openSummary}>
-          <LucideIcon name="align-left" size={16} />
-          Summary
-        </button>
-      </div>
-      {#if panelActions}<div class="panel-actions">{@render panelActions()}</div>{/if}
-    </div>
-    <div class="head-chain">
-      <CommitChain {row} {childIds} {lookup} {onSelect} />
-      {#if row.parents.length > 2}
-        <div class="more-parents">
-          More parents
-          {#each row.parents.slice(2) as parent (parent)}
-            {@const target = lookup(parent)}
-            <button class="parent mono" disabled={!target} onclick={() => onSelect(parent)} title={target ? `${shortId(parent)} ${target.summary}` : `${parent} is not loaded`}>{shortId(parent)}</button>
-          {/each}
-        </div>
-      {/if}
-    </div>
-    {#if detail?.body}
-      <p class="message selectable">{detail.body}</p>
-    {/if}
   </div>
   {@render searchNote?.()}
 
   <div class="body">
     {#if !inHistory}{@render filesPane()}{/if}
     <div class="diff" aria-label="Diff">
-      <div class="dhead diff-toolbar" class:all-changes={shownTab === null} class:with-totals={inHistory}>
-        {#if shownTab === null}
-          <div class="heading-slot" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
-            <DiffSectionHeading
-              label="All Changes"
-              expanded={commitExpanded}
-              disabled={shownDiffs.length === 0}
-              onToggle={(fold) => diffView?.setAll(fold)}
-            >
-              {#snippet meta()}
-                {#if detail}
-                  <span class="diff-count">{filterDiff ? `${shownFiles.length.toLocaleString()} of ` : ""}{detail.files.length.toLocaleString()}</span>
-                  {#if inHistory && !detail.shallowEnd}{@render lineTotals()}{/if}
-                {/if}
-              {/snippet}
-            </DiffSectionHeading>
-          </div>
-          <FoldAll onFold={(fold) => diffView?.setAll(fold)} disabled={shownDiffs.length === 0} />
-        {:else}
-          {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
-          <span class="caption grow">
-            <span class="diff-count">
-              {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
+      <div class="header-container">
+        <div class="dhead diff-toolbar" class:all-changes={shownTab === null} class:with-totals={inHistory}>
+          {#if shownTab === null}
+            <div class="heading-slot" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
+              <DiffSectionHeading
+                label="All Changes"
+                expanded={commitExpanded}
+                disabled={shownDiffs.length === 0}
+                onToggle={(fold) => diffView?.setAll(fold)}
+              >
+                {#snippet meta()}
+                  {#if detail}
+                    <span class="diff-count">{filterDiff ? `${shownFiles.length.toLocaleString()} of ` : ""}{detail.files.length.toLocaleString()}</span>
+                    {#if inHistory && !detail.shallowEnd}{@render lineTotals()}{/if}
+                  {/if}
+                {/snippet}
+              </DiffSectionHeading>
+            </div>
+            <FoldAll onFold={(fold) => diffView?.setAll(fold)} disabled={shownDiffs.length === 0} />
+          {:else}
+            {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
+            <span class="caption grow">
+              <span class="diff-count">
+                {#if at >= 0 && detail}File {at + 1} of {detail.files.length.toLocaleString()}{/if}
+              </span>
             </span>
-          </span>
-        {/if}
-        <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
+          {/if}
+          <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
+        </div>
       </div>
       <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>
         {#if error}
@@ -712,6 +716,10 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+  /* Only the two headers use container queries. Keep diff rows outside their scope. */
+  .header-container {
+    flex: none;
     container: commit-panel / inline-size;
   }
   .head {

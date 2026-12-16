@@ -127,6 +127,14 @@ test("diff headings always show All Changes, section headers, and FoldAll button
   }
 });
 
+test("resizing a unified diff skips intrinsic code widths and scopes container queries to context actions", () => {
+  const css = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8").split("<style>")[1];
+  assert.match(css, /\.line\s*\{[^}]*grid-template-columns: var\(--no\) var\(--no\) minmax\(0, 1fr\);/);
+  assert.match(css, /\.line\.picking\s*\{[^}]*grid-template-columns: 24px var\(--no\) var\(--no\) minmax\(0, 1fr\);/);
+  assert.doesNotMatch(css, /\bheader\s*\{[^}]*container-type:\s*inline-size/);
+  assert.match(css, /header:has\(\.context-action\)\s*\{\s*container-type:\s*inline-size;/);
+});
+
 test("compact file headers separate expanded files and highlight sticky bars", () => {
   const diffView = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
   const changesDiff = fs.readFileSync(new URL("../src/lib/ChangesDiff.svelte", import.meta.url), "utf8");
@@ -137,7 +145,7 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   assert.match(diffView, /\.file\.compact\.next-file\s*\{\s*padding-bottom:\s*0;\s*\}/);
   assert.match(diffView, /\.file\.compact:not\(\.shut\):not\(\.next-file\)\s*\{\s*padding-bottom:\s*var\(--diff-last-file-bottom,\s*var\(--space-4\)\);\s*\}/);
   assert.match(diffView, /\.file\.compact\.next-file:not\(\.shut\)\s*\{\s*margin-bottom:\s*14px;\s*\}/);
-  assert.match(diffView, /\.file\.shut\s*>\s*header\s*\{\s*position:\s*static;\s*container-type:\s*normal;\s*\}/);
+  assert.match(diffView, /\.file\.shut\s*>\s*header\s*\{\s*position:\s*static;\s*\}/);
   assert.doesNotMatch(diffView, /:has\(\+ \.file\.compact\)/);
   assert.match(diffView, /\.bar\s*\{[\s\S]*--diff-bar-fill[\s\S]*border-radius:\s*9px;[\s\S]*inset 0 0 0 1px color-mix\(in srgb, var\(--lane\) var\(--diff-bar-border\), transparent\)/);
   assert.doesNotMatch(diffView, /inset 3px 0 0/);
