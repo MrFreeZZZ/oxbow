@@ -3483,6 +3483,11 @@
     background: linear-gradient(var(--side), var(--side)), var(--win);
     transition: transform 0.22s ease;
   }
+  :global(:root[data-background="on"]:not([data-transparency="reduce"], [data-contrast="more"])) .window.narrow > :global(nav) {
+    background: color-mix(in srgb, var(--theme-sidebar, var(--side-base)) var(--sidebar-glass-narrow-fill, 62%), transparent);
+    -webkit-backdrop-filter: var(--sidebar-glass-backdrop, blur(24px) saturate(175%));
+    backdrop-filter: var(--sidebar-glass-backdrop, blur(24px) saturate(175%));
+  }
   .window.narrow:not(.side-shown) > :global(nav),
   .window.side-hidden > :global(nav) {
     transform: translateX(-100%);

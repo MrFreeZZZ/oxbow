@@ -15,10 +15,12 @@ test("a second slider flush cannot erase the first failure when closing Settings
     destroy: async () => { destroyed = true; },
     onCloseRequested: (listener: typeof handleClose) => { handleClose = listener; },
   };
-  Function("getCurrentWindow", "backgroundIntensity", "saveIntensity", handler)(
+  Function("getCurrentWindow", "backgroundIntensity", "saveIntensity", "sidebarTransparency", "saveSidebarTransparency", handler)(
     () => testWindow,
     { get saving() { return writes.length > 0; } },
     async () => writes.shift(),
+    { get saving() { return false; } },
+    async () => true,
   );
   await handleClose({ preventDefault: () => { prevented = true; } });
   assert.equal(writes.length, 0);

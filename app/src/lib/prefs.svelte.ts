@@ -7,6 +7,7 @@ import { commandsProblem, type UserCommand } from "./userCommands";
 import { listen } from "@tauri-apps/api/event";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { ABSTRACT_PRESETS, isLegacyBackgroundSource, type BackgroundSource } from "./abstractBackgrounds";
 import { api } from "./api";
 import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchBackdrop, branchPaletteById, branchVariables } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
@@ -26,9 +27,11 @@ export const defaults = {
   "oxbow.commands": [] as UserCommand[],
   "oxbow.notifications.position": "bottomCenter" as NotificationPosition,
   "oxbow.notifications.style": "softGraphite" as NotificationStyle,
-  "oxbow.background.source": "none" as "none" | "spring" | "summer" | "autumn" | "winter" | "custom",
+  "oxbow.background.source": "none" as BackgroundSource,
   "oxbow.background.image": "",
   "oxbow.background.intensity": 20,
+  "oxbow.background.sidebarTransparency": 70,
+  "oxbow.background.tagEcho": true,
   "oxbow.history.rowStyle": "twoLines" as "twoLines" | "compact",
   "oxbow.startup.reopenRepository": true,
   "oxbow.windows.repositoryTabs": true,
@@ -167,8 +170,9 @@ type Rule = { oneOf?: readonly string[]; min?: number; max?: number; whole?: boo
 export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.notifications.position": { oneOf: NOTIFICATION_POSITIONS.map((item) => item.value) },
   "oxbow.notifications.style": { oneOf: NOTIFICATION_STYLES.map((item) => item.value) },
-  "oxbow.background.source": { oneOf: ["none", "spring", "summer", "autumn", "winter", "custom"] },
+  "oxbow.background.source": { oneOf: ["none", ...ABSTRACT_PRESETS.map((preset) => preset.id), "custom"] },
   "oxbow.background.intensity": { min: 0, max: 100, whole: true },
+  "oxbow.background.sidebarTransparency": { min: 0, max: 100, whole: true },
   "oxbow.history.rowStyle": { oneOf: ["twoLines", "compact"] },
   "oxbow.windows.tabShortcutHints": { oneOf: ["compact", "hold"] },
   "oxbow.updates.channel": { oneOf: ["auto", "release", "preview"] },
@@ -234,6 +238,7 @@ export function problemOf(key: string, value: unknown): string | null {
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);
   if (key === "oxbow.tips.seen" && (value as unknown[]).some((id) => typeof id !== "string")) return "Expected a list of tip names";
+  if (key === "oxbow.background.source" && isLegacyBackgroundSource(value)) return null;
   const rule = rules[key as PrefKey];
   if (!rule) return null;
   if (rule.oneOf && !rule.oneOf.includes(value as string)) return `Expected one of ${quoted(rule.oneOf)}`;

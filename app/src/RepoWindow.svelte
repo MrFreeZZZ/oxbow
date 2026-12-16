@@ -7,6 +7,7 @@
   import RepoTabView from "./RepoTabView.svelte";
   import RepoTabStrip, { type ProjectTabActions } from "./lib/RepoTabStrip.svelte";
   import { api, apiForSession, settings, type RepoProject, type RepoSessionId } from "./lib/api";
+  import { setBackgroundContext } from "./lib/background.svelte";
   import { keepCommitMessage, keepMessagesForRestart } from "./lib/commitDrafts.svelte";
   import { themeStore } from "./lib/themeStore.svelte";
   import { FIRST_HISTORY_PAGE } from "./lib/historyLoad.svelte";
@@ -56,6 +57,24 @@
     screens.set(scope.id, { screen, scope });
     return () => { screens.delete(scope.id); };
   }
+
+  $effect(() => {
+    if (showingHome || activeId === null) {
+      setBackgroundContext("", null);
+      return;
+    }
+    const tab = tabs.find(item => item.id === activeId);
+    if (!tab) {
+      setBackgroundContext("", null);
+      return;
+    }
+    const path = tab.repo.canonicalPath;
+    const tagId = projectForPath(projects, path)?.color ?? prefs.repositoryTabTag(path);
+    const tagHex = tagId ? prefs.repositoryTabTagStyle(tagId).color : null;
+    setBackgroundContext(path, tagHex);
+  });
+
+  onDestroy(() => setBackgroundContext("", null));
 
   const activeScreen = () => screens.get(showingHome ? null : activeId)?.screen;
   const draftSaves = () => [...screens.values()].map(({ scope }) => scope.draftSaves);

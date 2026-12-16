@@ -487,6 +487,8 @@ const RESET_GROUPS: &[&[&str]] = &[
         "oxbow.background.source",
         "oxbow.background.image",
         "oxbow.background.intensity",
+        "oxbow.background.sidebarTransparency",
+        "oxbow.background.tagEcho",
     ],
     &[
         DETECT_SYSTEM,

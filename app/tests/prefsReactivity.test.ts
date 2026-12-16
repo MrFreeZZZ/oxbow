@@ -6,6 +6,7 @@ import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import * as runtime from "svelte/internal/client";
+import { ABSTRACT_PRESETS, isLegacyBackgroundSource } from "../src/lib/abstractBackgrounds.ts";
 import { check } from "../src/lib/jsonCheck.ts";
 import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchBackdrop, branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
 import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
@@ -18,7 +19,7 @@ import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { LOOK_KEYS, THEME_SLOTS, type CachedTheme } from "../src/lib/lookCache.ts";
 import type { AllSettings } from "../src/lib/types.ts";
 
-const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
+const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity", "oxbow.background.sidebarTransparency", "oxbow.background.tagEcho"] as const;
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
 const defaults = Function("DEFAULT_BRANCH_PALETTE", "BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "defaultCodeTheme",
   ts.transpile(source.slice(source.indexOf("export const defaults"), source.indexOf("export type PrefKey")).replace("export const", "const")) + "return defaults;",
@@ -505,6 +506,8 @@ const rulesSlice = source
   .replaceAll("export ", "");
 const { problemOf: realProblemOf, knownSetting } = Function(
   "defaults",
+  "ABSTRACT_PRESETS",
+  "isLegacyBackgroundSource",
   "NOTIFICATION_POSITIONS",
   "NOTIFICATION_STYLES",
   "BRANCH_PALETTES",
@@ -519,6 +522,8 @@ const { problemOf: realProblemOf, knownSetting } = Function(
   ts.transpile(rulesSlice, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }) + "\nreturn { problemOf, knownSetting };",
 )(
   defaults,
+  ABSTRACT_PRESETS,
+  isLegacyBackgroundSource,
   NOTIFICATION_POSITIONS,
   NOTIFICATION_STYLES,
   BRANCH_PALETTES,
@@ -538,6 +543,12 @@ assert.match(realProblemOf(hintsKey, "always") ?? "", /Expected one of/);
 
 assert.equal(Object.hasOwn(defaults, "oxbow.diff.panes"), false);
 assert.equal(realProblemOf("oxbow.diff.panes", { fileListHidden: true, diffHidden: true }), null);
+
+assert.equal(realProblemOf("oxbow.background.source", "horizon"), null);
+assert.equal(realProblemOf("oxbow.background.source", "spring"), null, "legacy seasonal background IDs remain valid");
+assert.match(realProblemOf("oxbow.background.source", "neon-clouds") ?? "", /Expected one of/);
+assert.equal(realProblemOf("oxbow.background.sidebarTransparency", 70), null);
+assert.match(realProblemOf("oxbow.background.sidebarTransparency", 101) ?? "", /Expected a number from 0 to 100/);
 
 assert.equal(realProblemOf("oxbow.notifications.position", "topCenter"), null);
 assert.match(realProblemOf("oxbow.notifications.position", "middle") ?? "", /Expected one of/);

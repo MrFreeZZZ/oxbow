@@ -1,7 +1,11 @@
 // The Settings window's sections for Oxbow's own settings, which save at once to settings.json
 // and reach the main window through prefs: General, Appearance, Diff & Text and External Tools.
 
-import { backgroundIntensity, previewIntensity, saveIntensity } from "./backgroundIntensity.svelte";
+import { ABSTRACT_PRESETS, isAbstractBackground, resolveBackgroundSource } from "./abstractBackgrounds";
+import {
+  backgroundIntensity, previewIntensity, saveIntensity,
+  sidebarTransparency, previewSidebarTransparency, saveSidebarTransparency,
+} from "./backgroundIntensity.svelte";
 import { BRANCH_PALETTES, branchPaletteById } from "./branchPalettes";
 import { confirm, type Request } from "./confirm.svelte";
 import { mac, shortcut } from "./keys";
@@ -305,19 +309,21 @@ export const themeSection = (openThemePicker: () => void): Section => ({
       },
       {
         title: "Background",
-        setting: { kind: "prefGroup", keys: ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] },
+        setting: { kind: "prefGroup", keys: ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity", "oxbow.background.sidebarTransparency", "oxbow.background.tagEcho"] },
         preview: "background",
         rows: [
           prefRow("oxbow.background.source", "Background", "popup", {
             setting: { kind: "pref", key: "oxbow.background.source", resetWithGroup: true },
-            options: () => [
-              { value: "none", label: "None" },
-              { value: "spring", label: "Spring" },
-              { value: "summer", label: "Summer" },
-              { value: "autumn", label: "Autumn" },
-              { value: "winter", label: "Winter" },
-              { value: "custom", label: "Custom image" },
-            ],
+            control: {
+              type: "popup",
+              options: () => [
+                { value: "none", label: "None" },
+                ...ABSTRACT_PRESETS.map((preset) => ({ value: preset.id, label: preset.name })),
+                { value: "custom", label: "Custom image" },
+              ],
+              get: () => resolveBackgroundSource(prefs.get("oxbow.background.source")),
+              set: (value) => prefs.set("oxbow.background.source", value as never),
+            },
           }),
           {
             id: "oxbow.background.image",
@@ -329,9 +335,22 @@ export const themeSection = (openThemePicker: () => void): Section => ({
             id: "oxbow.background.intensity",
             label: "Intensity",
             setting: { kind: "pref", key: "oxbow.background.intensity", resetWithGroup: true },
-            off: () => prefs.get("oxbow.background.source") === "none",
+            off: () => resolveBackgroundSource(prefs.get("oxbow.background.source")) === "none",
             control: { type: "range", min: 0, max: 100, step: 1, suffix: "%", get: () => backgroundIntensity.value ?? prefs.get("oxbow.background.intensity"), set: previewIntensity, commit: () => { void saveIntensity(); } },
           },
+          {
+            id: "oxbow.background.sidebarTransparency",
+            label: "Sidebar transparency",
+            sub: "Controls how much of the background shows through the frosted-glass sidebar.",
+            setting: { kind: "pref", key: "oxbow.background.sidebarTransparency", resetWithGroup: true },
+            off: () => resolveBackgroundSource(prefs.get("oxbow.background.source")) === "none",
+            control: { type: "range", min: 0, max: 100, step: 1, suffix: "%", get: () => sidebarTransparency.value ?? prefs.get("oxbow.background.sidebarTransparency"), set: previewSidebarTransparency, commit: () => { void saveSidebarTransparency(); } },
+          },
+          prefRow("oxbow.background.tagEcho", "Echo repository & tab tag", "switch", {
+            setting: { kind: "pref", key: "oxbow.background.tagEcho", resetWithGroup: true },
+            sub: "Subtly adapts the composition per repository and harmonizes with its tab or project tag color.",
+            off: () => !isAbstractBackground(resolveBackgroundSource(prefs.get("oxbow.background.source"))),
+          }),
         ],
       },
     ];

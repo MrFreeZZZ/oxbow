@@ -8,7 +8,10 @@
 
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { followBackgroundStatus } from "./background.svelte";
-  import { backgroundIntensity, discardIntensity, saveIntensity } from "./backgroundIntensity.svelte";
+  import {
+    backgroundIntensity, discardIntensity, saveIntensity,
+    sidebarTransparency, discardSidebarTransparency, saveSidebarTransparency,
+  } from "./backgroundIntensity.svelte";
   import { listen } from "@tauri-apps/api/event";
   import { untrack, onDestroy } from "svelte";
   import { beforeUpdateRestart } from "./updateRestart.svelte";
@@ -50,20 +53,26 @@
   // A close can arrive before the Intensity slider's final change event.
   let closingIntensity = false;
   const closing = getCurrentWindow().onCloseRequested(async (event) => {
-    if (!backgroundIntensity.saving) return;
+    if (!backgroundIntensity.saving && !sidebarTransparency.saving) return;
     event.preventDefault();
     if (closingIntensity) return;
     closingIntensity = true;
     try {
       let saved = true;
-      while (backgroundIntensity.saving) {
-        const intensity = await saveIntensity();
-        saved &&= intensity;
+      while (backgroundIntensity.saving || sidebarTransparency.saving) {
+        if (backgroundIntensity.saving) {
+          const ok = await saveIntensity();
+          saved &&= ok;
+        }
+        if (sidebarTransparency.saving) {
+          const ok = await saveSidebarTransparency();
+          saved &&= ok;
+        }
       }
       if (saved) await getCurrentWindow().destroy();
     } finally { closingIntensity = false; }
   });
-  const flushIntensity = () => { void saveIntensity(); };
+  const flushIntensity = () => { void saveIntensity(); void saveSidebarTransparency(); };
   disposeOnClose(closing);
   window.addEventListener("blur", flushIntensity);
   onDestroy(() => {
@@ -231,6 +240,7 @@
     const resetKeys = groupResetKeys(setting);
     const beforeReset = () => {
       if (keys.includes("oxbow.background.intensity")) discardIntensity();
+      if (keys.includes("oxbow.background.sidebarTransparency")) discardSidebarTransparency();
     };
     if (resetWarning) return confirmSettingReset(resetKeys, label, resetWarning, beforeReset);
     return prefs.resetGroup(resetKeys, beforeReset);
@@ -281,7 +291,7 @@
   let jsonText = $state("");
   let jsonBaseline = $state<{ raw: string | null; text: string }>({ raw: null, text: "" });
   onDestroy(beforeUpdateRestart(() => {
-    if (backgroundIntensity.saving) return "Finish saving your settings before restarting to install the update.";
+    if (backgroundIntensity.saving || sidebarTransparency.saving) return "Finish saving your settings before restarting to install the update.";
     if (jsonText !== jsonBaseline.text || editing || Object.keys(repoFiles.drafts).length) return "Save or discard your edits in Settings before restarting to install the update.";
     return null;
   }));
@@ -386,6 +396,7 @@
         comment: "Oxbow does this itself; no git command runs",
         run: async () => {
           discardIntensity();
+          discardSidebarTransparency();
           await prefs.settleWrites();
           await api.restoreDefaultSettings();
           await reopen();
@@ -553,7 +564,7 @@
               {#if group.rows.length}
                 <div class="settings-panel">
                   {#each group.rows as row (row.id)}
-                    {#if searching || group.preview !== "background" || row.id === "oxbow.background.intensity"}
+                    {#if searching || group.preview !== "background" || row.id === "oxbow.background.intensity" || row.id === "oxbow.background.sidebarTransparency" || row.id === "oxbow.background.tagEcho"}
                       <SettingsRow
                         {row} {terms} {navigationRevision} bind:editing
                         changed={storedSetting(row.setting, stored) || row.changed?.()}

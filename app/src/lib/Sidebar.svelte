@@ -1176,6 +1176,18 @@
     -webkit-backdrop-filter: saturate(125%) blur(20px);
     backdrop-filter: saturate(125%) blur(20px);
   }
+  :global(:root[data-background="on"]:not([data-transparency="reduce"], [data-contrast="more"]) .window:not(.narrow)) nav {
+    background: color-mix(in srgb, var(--sidebar-tone) var(--sidebar-glass-fill, 30%), transparent);
+    -webkit-backdrop-filter: var(--sidebar-glass-backdrop, blur(24px) saturate(175%));
+    backdrop-filter: var(--sidebar-glass-backdrop, blur(24px) saturate(175%));
+    border-right-color: color-mix(in srgb, var(--text) 10%, transparent);
+    box-shadow: inset -1px 0 0 color-mix(in srgb, #ffffff 42%, transparent);
+  }
+  :global(:root[data-theme="dark"][data-background="on"]:not([data-transparency="reduce"], [data-contrast="more"]) .window:not(.narrow)) nav {
+    background: color-mix(in srgb, var(--sidebar-tone) var(--sidebar-glass-fill, 36%), transparent);
+    border-right-color: color-mix(in srgb, #ffffff 10%, transparent);
+    box-shadow: inset -1px 0 0 color-mix(in srgb, #ffffff 6%, transparent);
+  }
   .lights {
     height: var(--window-controls-height);
     flex-shrink: 0;
