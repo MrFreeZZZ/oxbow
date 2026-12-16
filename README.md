@@ -17,12 +17,12 @@
   Open changed files right in the commit graph, stage the lines you want, and recover lost commits from the Operation Log.
 </p>
 
-<p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> · <a href="#find-a-lost-commit">Find a lost commit</a> · <a href="#make-oxbow-yours">Make Oxbow yours</a></p>
+<p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> · <a href="#work-with-individual-files-in-a-stash">Work with stashes</a> · <a href="#find-a-lost-commit">Find a lost commit</a> · <a href="#make-oxbow-yours">Make Oxbow yours</a></p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.png">
-    <img src="docs/images/history-light.png" width="100%" alt="Oxbow History with an expanded commit file tree, its selected file’s diff, and branches that split from and merge back into main">
+    <img src="docs/images/history-light.png" width="100%" alt="History in the Payments project with the retry.ts diff beside an expanded commit and two merges into main">
   </picture>
 </p>
 
@@ -35,7 +35,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Keep staged, unstaged and untracked files in view while you review a diff and write your commit message. Choose the Horizon background in Settings → Appearance.</sub></p>
+<p align="center"><sub>Review the staged changes to <code>retry.ts</code> as you write the commit message. The other two files stay out of this commit. The background is <a href="#backgrounds">Horizon</a>.</sub></p>
 
 ## Why Oxbow
 
@@ -45,27 +45,35 @@ By default, you see the exact Git command before a risky operation runs. If a re
 
 ## Browse changed files right in History
 
-Click a commit or **Uncommitted changes** to see its files right beneath it in the graph. Keep several lists open and jump from a file in one commit to a file in another with a click. The diff follows your selection. Click a pinned file list header to return to the start of the list and keep the selected file.
+Click a commit or **Uncommitted changes** to see its files directly below it in the graph. Each expanded commit and its files stay together in a single block. Keep several lists open and click a file in any of them to see its diff. Click a pinned file list header to return to the start of that list without losing your selection.
+
+Use ↑ and ↓ to move through commits and files. Press → to expand a commit and → again to enter its file list. Press **Space** on a file to open its diff. Press ← to return to the commit, then ← again to collapse it. **Page Up** and **Page Down** move through longer histories.
 
 In **File List View**, choose **View as List** to scan filenames or **View as Tree** to browse collapsible folders. Use **Filter files** to narrow a long list by filename or path. File icons, change badges and line counts let you see what changed at a glance.
 
 Stage or unstage files from their rows in **Uncommitted changes**. Use **Hide Diff** to give the graph and its file lists the whole width, or **Hide Graph** to focus on the diff. **Collapse All File Lists** folds every open list and keeps the selected diff in view.
 
-Expand unchanged lines around a hunk when you need more context. Use **Show All** in a file’s diff header to reveal its hidden context and keep your place in the diff, or **Hide Unchanged** to fold that context again.
+Drag the divider between the graph and the diff to give either pane more room. When you resize the pinned sidebar, the panes keep their proportions until one reaches its minimum width. Oxbow remembers the layout across tabs.
+
+Each file’s diff header stays visible as you scroll through its changes. Expand unchanged lines around a hunk or choose **Show All** to see the entire file without losing your place. **Hide Unchanged** folds the context again. Added and deleted files use the full width of the diff pane in History and Stashes.
 
 ## What you can do
 
-**Switch between repositories.** Drag tabs to reorder them. Hover over a tab to see its full name, path and current branch when loaded. Ctrl+Tab and Ctrl+Shift+Tab move between tabs. The first nine visible repository tabs show their shortcuts (⌘1–⌘9 on macOS, Ctrl+1–Ctrl+9 on Windows and Linux). In **Settings → General → Windows → Tab shortcut hints**, choose **Compact** or show hints only while holding Command or Ctrl. On narrow tabs, holding the key replaces folder icons with numbers. You can change the cycling shortcuts in **Settings → Keyboard Shortcuts → Tabs**. The numbered shortcuts are fixed.
+**Switch between repositories.** Drag tabs to reorder them. Hover over a tab to see its full name, path and current branch when loaded. Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through tabs, or jump to one of the first nine visible tabs with ⌘1–⌘9 on macOS or Ctrl+1–Ctrl+9 on Windows and Linux.
+
+In **Settings → General → Windows → Tab shortcut hints**, choose **Compact** or show hints only while holding Command or Ctrl. On narrow tabs, holding the key replaces folder icons with numbers. You can change the cycling shortcuts in **Settings → Keyboard Shortcuts → Tabs**. The numbered shortcuts are fixed.
 
 Oxbow remembers your place in History and your commit draft for each working folder. With reopening enabled, it restores the main window’s tab order and loads the selected repository first. A folder passed at launch takes priority. To use one repository per window, turn off **Show repository tabs** in **Settings → General → Windows**.
 
-**Group tabs into projects.** Keep an API and its worker together, for example, and collapse them under one label while you work on the frontend. The collapsed label shows how many tabs it contains. Drag a tab into a group or drag the label to move the whole project. Right-click the label to rename the project, change its color or add a repository. **Close Project** saves the group for later. Reopen it from **Projects** in the repository menu. Closing the last tab individually removes the saved group.
+**Group tabs into projects.** In the screenshots above, the Payments project keeps the API and worker together. The active project has a stronger tint. Click its label to collapse the group and see the tab count. Drag a tab into a group or drag the label to move the whole project.
+
+Right-click the label to rename the project, change its color or add a repository. **Close Project** saves the group for later. Reopen it from **Projects** in the repository menu. Closing the last tab individually removes the saved group.
 
 Right-click a tab to color its folder icon. Each working folder, including a linked worktree, keeps its own tag. Choose **Customize Folder Tags…** to edit the palette.
 
 **Read the graph.** The checked-out branch runs down the left to its fork point. The production branch is the trunk, usually `main` or `master`. Each branch keeps its color along its line. Yellow marks tags, rings mark merges and forks, and dashed lines show commits the remote doesn’t have yet. The **Branches** sidebar shows how far each local branch is ahead of or behind its upstream. Click a branch to locate its tip or double-click to check it out.
 
-Search commit messages or changed code, compare branches or commits, then use **Back** and **Forward** to return to your place. Drag the sidebar edge to resize it. Oxbow remembers the width across tabs.
+Search commit messages or changed code, compare branches or commits, then use **Back** and **Forward** to return to your place.
 
 **Trace a file.** Choose **Browse Files at This Commit** to see a revision’s full tree. Filter paths or switch from **Files** to **Content** to find text across files in that snapshot. Compare a file with your working copy or save a copy of that revision. In **File History**, use **Select for Compare** and **Compare with Selected** to compare two versions. **Blame** shows which commit last changed each line.
 
@@ -73,7 +81,7 @@ Search commit messages or changed code, compare branches or commits, then use **
 
 In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes**. Review and stage changes by section in the full-width diff.
 
-**Compare revisions.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. You can also check line endings where available and copy selected code.
+**Compare revisions.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side. You can also check line endings where available and copy selected code.
 
 **Edit a stack.** Reorder, reword, edit, squash, fix up or drop commits across branches built on one another. Move a commit to another branch in the stack, split it in two or move the stack onto the latest trunk commit. Oxbow previews the rewrite and reports the first conflict, commits that would become empty and branches that would need a force push.
 
@@ -85,14 +93,35 @@ GitLab integration has automated tests against a local test server. Live GitLab 
 
 ### Work with repositories
 
+On Windows and Linux, press **F10** or click **⋮** beside **Settings** to open the **Main Menu** on Home or in a repository. In narrow windows, look there for actions that no longer fit in the toolbar. On macOS, use the system menu bar and the toolbar’s **More** menu.
+
 - Clone or initialize a repository, publish it on GitHub or GitLab, and fetch, pull or push. Create worktrees and open them in separate windows. Create, delete and push tags.
 - Merge, rebase, cherry-pick or revert. If Git stops for conflicts, resolve them in the three-way editor or abort the operation.
-- Stash staged changes, a hunk or selected lines. Save commits as patches or apply a patch series as commits. A plain diff goes into the working copy.
+- Save commits as patches or apply a patch series as commits. A plain diff goes into the working copy.
 - Inspect Git LFS pointers, download files with `git-lfs` and add tracking rules to `.gitattributes`. Clone and open submodules, check out their recorded commits or pull from the branches they follow.
 - Open a file from its diff or enable **Show Open in Editor button** in **Settings → General → Windows** to open the checkout from the toolbar. Open a terminal from the sidebar. Choose both apps in **Settings → External Tools**.
 - Run custom commands with live output and a **Stop** button. Search the **Console** by command or output, filter errors and copy selected operations. **Open in Console** on a Git error takes you to the matching entry.
 
 **Shared rules.** Oxbow protects `main`, `master` and the production branch by default. It blocks force pushes and rewrites of pushed commits on those branches. Use **Revert** to reverse a published change. You can still edit unpublished commits. Configure protected branches under **Branches** in the repository’s settings. Edit shared files such as `.gitignore`, `.gitattributes`, `.mailmap` and `CODEOWNERS` in **Repository Files**. Oxbow checks them as you type and saves them to the working copy for review.
+
+## Work with individual files in a stash
+
+Stash staged changes, a hunk or selected lines. Open **Stashes** and filter by message, branch or filename. Expand a stash and click a file to review its diff. Use the checkboxes or **Shift+Space** to select files for **Stash Actions**. Checked files stay selected even when a filter hides them.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/stashes-dark.png">
+    <img src="docs/images/stashes-light.png" width="100%" alt="Stashes with retry.ts and retry.test.ts checked, server.ts unchecked and the retry.ts diff open">
+  </picture>
+</p>
+
+Choose **Apply 2 Selected Files…** to bring back the retry logic and its test together. Both changes must apply cleanly. The full stash, your staged changes and `server.ts` stay as they are. **Export 2 Selected Files as Patch…** saves the same selection in one patch.
+
+Right-click a modified file and choose **Compare with Working Copy** to check your local edits first. **Take Stashed Version…** replaces the entire file and overwrites unstaged edits to it.
+
+You can also rename a stash or remove selected files from it. Undoing either of those edits in **Operation Log** changes only the stash list.
+
+Finish or abort any Git operation and resolve index conflicts before renaming a stash, applying or removing selected files, or taking a stashed version.
 
 ## Recovery, with the details visible
 
@@ -110,7 +139,7 @@ If the reset was a mistake, **Undo** in the notification or **Operation Log** le
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/undo-dark.png">
-    <img src="docs/images/undo-light.png" width="720" alt="Undo preview showing how Oxbow will return feature/retries to 7977a02 and restore the index and working files">
+    <img src="docs/images/undo-light.png" width="720" alt="Undo preview showing how Oxbow will return feature/retries to 4840583 and restore the index and working files">
   </picture>
 </p>
 
@@ -128,9 +157,9 @@ Open **Operation Log** in the sidebar. If you want to keep a lost commit without
 
 ### Review a step in Oxbow
 
-In this example, a hard reset moved `feature/retries` back three commits. Search by operation, branch or SHA. Filter by action, branch or date, or turn on **Only risky** or **Failed**. Expand a row to see where HEAD moved and whether the staging area changed.
+In this example, a hard reset moved `feature/retries` back three commits, from `4840583` to `570fe48`. Search by operation, branch or SHA. Filter by action, branch or date, or turn on **Only risky** or **Failed**. Expand a row to see where HEAD moved and whether the staging area changed.
 
-- **Overview** shows the recovery point. **Undo…** returns to the state *before* the latest step. **Redo…** is available when the latest step is an undo. For an older step, **Restore to Here…** returns to the state *after* that step and undoes every later step, including those hidden by filters.
+- **Overview** shows the recovery point. **Undo…** returns to the state *before* the latest step. **Redo…** is available when the latest step is an undo. For an older step, **Restore to Here…** returns to the state *after* that step and undoes every later step, including those hidden by filters. If a step saved only the stash list and a later step saved files, you can’t restore to that earlier step.
 - **Changes** shows what the selected step did. For a commit, that’s the committed diff. For Stage or Unstage, it’s the change to the index.
 - **Compare with Now** compares the recovery point with your current working files and flags differences in the index.
 - **Saved Files** lets you browse the snapshot and save individual files without restoring the whole repository.
@@ -138,7 +167,7 @@ In this example, a hard reset moved `feature/retries` back three commits. Search
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/operation-log-dark.png">
-    <img src="docs/images/operation-log-light.png" width="100%" alt="Operation Log timeline from commit 7977a02 through Stage and Hard reset, with a warning that restoring would undo two steps">
+    <img src="docs/images/operation-log-light.png" width="100%" alt="Operation Log timeline from commit 4840583 through Stage and Hard reset, with a warning that restoring would undo two steps">
   </picture>
 </p>
 
@@ -155,11 +184,11 @@ In this example, a hard reset moved `feature/retries` back three commits. Search
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/reflog-dark.png">
-    <img src="docs/images/reflog-light.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at 7977a02">
+    <img src="docs/images/reflog-light.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at 4840583">
   </picture>
 </p>
 
-<p align="center"><sub>A new branch at <code>7977a02</code> keeps all three commits. The checked-out branch stays at <code>13865de</code>.</sub></p>
+<p align="center"><sub>A new branch at <code>4840583</code> keeps all three commits. The checked-out branch stays at <code>570fe48</code>.</sub></p>
 
 The expiry date is an estimate based on Git’s retention rules for that entry. Git can expire the log entry and prune the commit at different times. Recover important work before running cleanup.
 
@@ -197,11 +226,30 @@ A dot marks a setting or group saved in `settings.json`, even if the file explic
 
 **General** covers startup, repository tabs, updates and Git tips. Under **Git & Accounts**, manage sign-ins, branch defaults, confirmations and recovery. **Tools** lets you choose an editor and terminal and add custom commands. Under **This Repository**, select the repository name to configure its production branch, protected branches and commit checks.
 
-Open **Settings → Appearance → Theme** to choose from 20 built-in VS Code color themes and any you’ve installed. You can also press Command+K then Command+T on macOS or Ctrl+K then Ctrl+T on Windows and Linux. Use the arrow keys to preview a theme across open windows. Press Enter to apply it or Escape to cancel.
+### Color themes
 
-Choose **Browse Additional Color Themes…** to search [Open VSX](https://open-vsx.org/) and preview individual variants before installing a package. **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow copies the theme data without running extension code. Use the gear beside a theme to check for Open VSX updates, reimport a local package or uninstall Oxbow’s copy.
+Open **Settings → Appearance → Theme** or run **Color Theme** from the command palette. The shortcut is Command+K then Command+T on macOS or Ctrl+K then Ctrl+T on Windows and Linux. Search the 20 built-in VS Code themes and your installed themes by name. Use the arrow keys to preview a theme across open windows. Press Enter to apply it or Escape to return to your saved colors.
+
+Choose **Browse Additional Color Themes…** to search [Open VSX](https://open-vsx.org/) and preview individual variants before installing a package. **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow copies the theme data without running extension code.
+
+Click the gear beside an installed theme. For an Open VSX package, choose **Check for Updates**. If a newer stable version is available, choose **Update…** to preview it before confirming. For a local package, choose **Reimport…**. If a change removes a theme you use, Oxbow shows which theme will replace it. **Uninstall…** removes only Oxbow’s copy.
 
 Keep **Detect system color mode** on to remember a theme for each system mode. The defaults are Light 2026 and Dark 2026. Turn detection off to use one theme in both modes. Click **Preview** next to **Theme** to see a sample diff, or next to **Notifications** to try the current style and position. The swatches beside **Branch palette** reflect your theme and background. **Repository Tab Tags → Customize…** lets you rename tags and change their colors.
+
+### Backgrounds
+
+In **Settings → Appearance → Background**, choose **Horizon**, **Oxbow**, **Dunes**, **Contours**, **Aurora** or **Prism**. Each design takes its colors from your theme and varies slightly by repository. **Echo repository & tab tag** blends in the color of the tab or project. If you used one of the seasonal photos, Oxbow switches to Horizon.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-appearance-dark.png">
+    <img src="docs/images/settings-appearance-light.png" width="940" alt="Appearance settings with Horizon selected, six background previews, repository tag colors and separate intensity and sidebar transparency sliders">
+  </picture>
+</p>
+
+Use **Intensity** to adjust the background across the window and **Sidebar transparency** to control how much shows through the sidebar. Select **Choose Image…** to use your own JPEG, PNG or WebP file, or **None** for a plain window.
+
+### Editing preferences
 
 Choose the diff layout and code font in **Diff & Text**. Shiki applies the theme’s syntax colors in diffs, Browse Files, Blame and code editors. In **Keyboard Shortcuts**, search by command name or use **Record Keys** to find the command assigned to a key combination.
 
@@ -264,7 +312,7 @@ From the repository root, create a demo repository in a fresh temporary director
 ```sh
 demo_dir=$(mktemp -d) && scripts/make-demo-repo.sh "$demo_dir/oxbow-demo"
 scripts/check.sh      # checks applicable to changes since preview
-scripts/check.sh all  # formatting, lint, type, unit and distribution checks
+scripts/check.sh all  # formatting, lint, type, unit, mockup and distribution checks
 ```
 
 ## Architecture
@@ -272,11 +320,13 @@ scripts/check.sh all  # formatting, lint, type, unit and distribution checks
 - `crates/oxbow-core/` — UI-independent Rust library for Git operations
 - `app/src-tauri/` — Tauri 2 desktop shell, native windows and system integration
 - `app/src/` — Svelte 5 and TypeScript interface
+- `app/mockups/` — interactive previews built from Oxbow components. Run `node scripts/mockups.mjs --help` from the repository root.
 - `app/tests/` and `app/e2e/` — frontend unit tests and application acceptance scenarios
 
 History and diffs use [gitoxide](https://github.com/GitoxideLabs/gitoxide). Oxbow uses the system
-Git CLI for operations such as commit, merge and rebase. Personal commands run only when invoked
-and show live output in a resizable native window that remembers its size and position.
+Git CLI to read refs in reftable repositories and to run operations such as commit, merge and rebase.
+Custom commands run only when invoked and show live output in a resizable native window that
+remembers its size and position.
 
 Third-party credits are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
