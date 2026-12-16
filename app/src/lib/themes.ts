@@ -164,12 +164,16 @@ type PaletteVariables = Readonly<Record<string, string>>;
 const paletteVariables = new WeakMap<CodeTheme, PaletteVariables>();
 const diffSources: Readonly<Record<string, DiffLayers>> = diffThemeOverrides;
 
+// VS Code rounds its RGBA model to three decimals, then emits CSS with two.
+function diffAlpha(color: string) {
+  const opacity = Number((parseInt(color.slice(7), 16) / 255).toFixed(3));
+  return +opacity.toFixed(2);
+}
+
 function vscodeDiffLayer(value: string): string {
   if (value.length !== 9) return value;
-  const [red, green, blue, alpha] = [1, 3, 5, 7].map(at => Number.parseInt(value.slice(at, at + 2), 16));
-  // VS Code rounds its RGBA model to three decimals, then emits CSS with two.
-  const opacity = Number((alpha / 255).toFixed(3));
-  return `rgba(${red}, ${green}, ${blue}, ${+opacity.toFixed(2)})`;
+  const [red, green, blue] = [1, 3, 5].map(at => Number.parseInt(value.slice(at, at + 2), 16));
+  return `rgba(${red}, ${green}, ${blue}, ${diffAlpha(value)})`;
 }
 
 const shellSurfaces = {
@@ -297,6 +301,63 @@ function resolveWorkbench(theme: CodeTheme): WorkbenchVariables {
   return ui;
 }
 
+function diffColors(theme: CodeTheme) {
+  const layers = theme.diffLayers ?? diffSources[theme.id];
+  return {
+    addLine: layers?.addLine ?? "#9BB95533",
+    delLine: layers?.delLine ?? "#FF000033",
+    addWord: layers?.addWord ?? (theme.look === "dark" ? "#9CCC2C33" : "#9CCC2C40"),
+    delWord: layers?.delWord ?? "#FF000033",
+    lineNumber: layers?.lineNumber ?? diffSources[defaultCodeTheme(theme.look)]?.lineNumber ?? theme.palette.com,
+    foreground: layers?.foreground ?? theme.palette.fg,
+  };
+}
+
+// A single ink must work across the row, including both ends of a varying backdrop.
+function numberInk(original: string, low: string, high: string) {
+  const min = luminance(low), max = luminance(high);
+  const onLow = luminance(opaqueOver(original, low)), onHigh = luminance(opaqueOver(original, high));
+  if (contrast(onLow, min) >= 4.5 && contrast(onHigh, max) >= 4.5 && (onLow > min) === (onHigh > max)) return original;
+
+  const lighten = contrast(1, max) >= contrast(0, min);
+  const background = lighten ? high : low;
+  const surface = lighten ? max : min;
+  const end = lighten ? "#ffffff" : "#000000";
+  const start = opaqueOver(original, background);
+  // If neither extreme can reach 4.5 across the entire image, use the stronger one.
+  let left = 0, right = 100;
+  while (left + 1 < right) {
+    const mid = (left + right) >> 1;
+    const value = luminance(blendHex(start, end, mid / 100));
+    if ((lighten ? value > surface : value < surface) && contrast(value, surface) >= 4.5) right = mid;
+    else left = mid;
+  }
+  return blendHex(start, end, right / 100);
+}
+
+export function diffNumberVariables(theme: CodeTheme, backdrop?: { windowColor: string; opacity: number; brightness: number }) {
+  const { addLine, delLine, addWord, delWord, lineNumber } = diffColors(theme);
+  const bg = theme.palette.bg;
+  // Match --surface-code over the neutral window and bound the image with black and white.
+  const base = (edge: string) => backdrop
+    ? blendHex(blendHex(backdrop.windowColor, edge, backdrop.opacity), bg, .6) : bg;
+  const low = base("#000000");
+  const high = base(blendHex("#000000", "#ffffff", backdrop?.brightness ?? 1));
+  const paint = (base: string, layer: string) => layer.length === 9
+    ? blendHex(base, layer.slice(0, 7), diffAlpha(layer)) : layer;
+  const number = (...layers: string[]) => numberInk(lineNumber, layers.reduce(paint, low), layers.reduce(paint, high));
+  const prefix = backdrop ? "--photo-no-" : "--diff-no-";
+  return {
+    [prefix + "context"]: number(),
+    [prefix + "add"]: number(addLine),
+    [prefix + "del"]: number(delLine),
+    [prefix + "add-whole"]: number(addLine, addWord),
+    [prefix + "del-whole"]: number(delLine, delWord),
+    // Open review threads replace the diff layers with --accent-quiet.
+    [prefix + "lit"]: number(theme.look === "dark" ? "#94B2CC29" : "#4A668024"),
+  };
+}
+
 export function themeVariables(theme: CodeTheme): PaletteVariables {
   const cached = paletteVariables.get(theme);
   if (cached) return cached;
@@ -309,10 +370,10 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
   const wordAlpha = dark ? 0.38 : 0.30;
   const addLine = blendHex(palette.bg, palette.add, lineAlpha);
   const delLine = blendHex(palette.bg, palette.del, lineAlpha);
-  const layers = theme.diffLayers ?? diffSources[theme.id];
+  const layers = diffColors(theme);
   const vars = {
     ...ui,
-    "--theme-fg": layers?.foreground ?? palette.fg,
+    "--theme-fg": layers.foreground,
     "--theme-kw": palette.kw,
     "--theme-str": palette.str,
     "--theme-type": palette.type,
@@ -326,11 +387,12 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
     "--add-word": blendHex(addLine, palette.add, wordAlpha),
     "--del-word": blendHex(delLine, palette.del, wordAlpha),
     // VS Code draws the word layer over the line layer. Keep each alpha until rendering.
-    "--diff-add": vscodeDiffLayer(layers?.addLine ?? "#9BB95533"),
-    "--diff-del": vscodeDiffLayer(layers?.delLine ?? "#FF000033"),
-    "--diff-add-word": vscodeDiffLayer(layers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40")),
-    "--diff-del-word": vscodeDiffLayer(layers?.delWord ?? "#FF000033"),
-    "--diff-number": layers?.lineNumber ?? diffSources[defaultCodeTheme(look)]?.lineNumber ?? palette.com,
+    "--diff-add": vscodeDiffLayer(layers.addLine),
+    "--diff-del": vscodeDiffLayer(layers.delLine),
+    "--diff-add-word": vscodeDiffLayer(layers.addWord),
+    "--diff-del-word": vscodeDiffLayer(layers.delWord),
+    "--diff-number": layers.lineNumber,
+    ...diffNumberVariables(theme),
     "--fold-bg": blendHex(palette.bg, palette.fg, 0.08),
   };
   paletteVariables.set(theme, vars);

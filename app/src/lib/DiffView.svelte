@@ -2139,7 +2139,6 @@
     -webkit-user-select: none;
   }
   .no.opens:hover {
-    color: var(--accent-text);
     text-decoration: underline;
   }
   /* Wrapped, a long line breaks between words, and inside a word only one longer than the line. */

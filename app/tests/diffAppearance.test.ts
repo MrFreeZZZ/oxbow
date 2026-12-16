@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { defaultCodeTheme, resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
+import { blendHex, CODE_THEMES, defaultCodeTheme, diffNumberVariables, opaqueOver, resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
+import { effectiveBackgroundOpacity } from "../src/lib/background.ts";
+import { branchBackdrop } from "../src/lib/branchPalettes.ts";
+import { prepareTheme } from "../src/lib/themeCatalog.ts";
+import { contrast, rgbLuminance } from "../src/lib/colorContrast.ts";
 import { themedSyntaxStyle } from "../src/lib/browseCodeSyntax.ts";
 import syntaxColors from "../src/lib/diffSyntaxColors.json" with { type: "json" };
 import { themeInk } from "../src/lib/syntaxPaint.ts";
 
-test("Ayu Light uses its original syntax and gutter colors in diff", () => {
+test("Ayu Light keeps its original syntax and source gutter colors", () => {
   const appearance = themeVariables(resolveCodeTheme("ayu/light", "light"));
   const style = (color: string) => (syntaxColors.indexOf(color) + 1) * themedSyntaxStyle;
   assert.equal(themeInk(style("#FA8532")), "#FA8532");
@@ -29,6 +33,76 @@ test("text diff keeps the four VS Code layers and independent theme overrides", 
   );
   assert.equal(atom["--diff-number"], "#636D83");
   assert.equal(themeVariables(resolveCodeTheme("winter-is-coming/dark", "dark"))["--diff-number"], "#219FD5");
+});
+
+const luminance = (hex: string) => rgbLuminance(parseInt(hex.slice(1), 16));
+
+function over(css: string, base: string) {
+  if (css.startsWith("#")) return opaqueOver(css, base);
+  const [r, g, b, alpha] = css.match(/[0-9.]+/g)!.map(Number);
+  return blendHex(base, "#" + [r, g, b].map(n => n.toString(16).padStart(2, "0")).join(""), alpha);
+}
+
+function surfaces(vars: Readonly<Record<string, string>>, bg: string, dark: boolean) {
+  const add = over(vars["--diff-add"], bg);
+  const del = over(vars["--diff-del"], bg);
+  return {
+    context: bg, add, del, "add-whole": over(vars["--diff-add-word"], add),
+    "del-whole": over(vars["--diff-del-word"], del),
+    lit: dark ? blendHex(bg, "#94b2cc", .16) : blendHex(bg, "#4a6680", .14),
+  };
+}
+
+const ratio = (ink: string, bg: string) => contrast(luminance(opaqueOver(ink, bg)), luminance(bg));
+
+test("diff numbers reach 4.5 on each painted layer without replacing readable theme colors", () => {
+  const { theme: imported } = prepareTheme({
+    id: "user/sample/test/dark", name: "Sample", packageId: "sample", variantId: "test",
+    look: "dark", source: "vsix", revision: "r1", highContrast: false,
+  }, {
+    syntax: { settings: [], brackets: [] },
+    colors: {
+      "editor.background": "#263238", "editorLineNumber.foreground": "#FFFFFF99",
+      "diffEditor.insertedLineBackground": "#EEEEEE", "diffEditor.removedLineBackground": "#12345666",
+      "diffEditor.removedTextBackground": "#FFFFFF00",
+    },
+  });
+  assert.equal(themeVariables(imported)["--diff-no-context"], "#FFFFFF99");
+  for (const theme of [...CODE_THEMES, imported]) {
+    const vars = themeVariables(theme);
+    const backgrounds = surfaces(vars, vars["--code-bg"], theme.look === "dark");
+    for (const [kind, bg] of Object.entries(backgrounds)) {
+      const color = vars["--diff-no-" + kind];
+      const label = theme.id + " " + kind;
+      assert.ok(color && ratio(color, bg) >= 4.5, label + " " + color);
+      if (ratio(vars["--diff-number"], bg) >= 4.5) assert.equal(color, vars["--diff-number"], label);
+    }
+  }
+});
+
+test("one diff number color covers the full range of pixels behind the translucent code surface", () => {
+  for (const theme of CODE_THEMES) {
+    const vars = themeVariables(theme);
+    const dark = theme.look === "dark";
+    const { windowColor, brightness } = branchBackdrop[theme.look];
+    for (const kind of ["abstract", "custom"] as const) {
+      for (const intensity of [20, 100]) {
+        const opacity = effectiveBackgroundOpacity(kind, intensity, dark);
+        const light = kind === "abstract" ? 1 : brightness;
+        const numbers = diffNumberVariables(theme, { windowColor, opacity, brightness: light });
+        const samples = [0, .5, 1].map(level => {
+          const pixel = blendHex("#000000", "#ffffff", level * light);
+          const base = blendHex(blendHex(windowColor, pixel, opacity), vars["--code-bg"], .6);
+          return surfaces(vars, base, dark);
+        });
+        for (const tone of Object.keys(samples[0]) as (keyof typeof samples[0])[]) {
+          const min = (ink: string) => Math.min(...samples.map(sample => ratio(ink, sample[tone])));
+          const target = Math.min(4.5, Math.max(min("#000000"), min("#ffffff")));
+          assert.ok(min(numbers["--photo-no-" + tone]) >= target, [theme.id, kind, intensity, tone].join(" "));
+        }
+      }
+    }
+  }
 });
 
 test("font flags leave the palette color index intact", () => {

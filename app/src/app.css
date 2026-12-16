@@ -923,20 +923,24 @@ button.top.key-focus {
 
 .diff-row {
   --line-ink: var(--code-fg);
-  --line-no: var(--diff-number);
+  --line-no: var(--diff-no-context);
 }
+.diff-row-added { --line-no: var(--diff-no-add); }
+.diff-row-removed { --line-no: var(--diff-no-del); }
+.diff-row.lit { --line-no: var(--diff-no-lit); }
 .diff-row.faded {
   --line-ink: color-mix(in srgb, var(--code-fg) 70%, transparent);
-  --line-no: color-mix(in srgb, var(--diff-number) 70%, transparent);
 }
 .diff-row.faded .syntax-token {
   color: color-mix(in srgb, var(--syntax-color) 70%, transparent);
 }
 .diff-row-added-whole:not(.lit) {
+  --line-no: var(--diff-no-add-whole);
   --whole-diff-layer: linear-gradient(var(--diff-add-word), var(--diff-add-word));
   --diff-found-bg: transparent;
 }
 .diff-row-removed-whole:not(.lit) {
+  --line-no: var(--diff-no-del-whole);
   --whole-diff-layer: linear-gradient(var(--diff-del-word), var(--diff-del-word));
   --diff-found-bg: transparent;
 }
@@ -1130,6 +1134,15 @@ button.top.key-focus {
   --text-diff-surface: var(--surface-code);
   --code-dim: var(--text2);
   --theme-com: var(--text2);
+}
+/* The settings preview and Split Commit keep their opaque code surface. */
+:root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .code.selectable:not(.solid) {
+  --diff-no-context: var(--photo-no-context);
+  --diff-no-add: var(--photo-no-add);
+  --diff-no-del: var(--photo-no-del);
+  --diff-no-add-whole: var(--photo-no-add-whole);
+  --diff-no-del-whole: var(--photo-no-del-whole);
+  --diff-no-lit: var(--photo-no-lit);
 }
 /* The photo contrast bounds for the graph and diff use this neutral underlay. */
 :root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]),

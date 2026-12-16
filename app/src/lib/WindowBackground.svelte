@@ -3,7 +3,9 @@
   import { branchPhotoOpacity, effectiveBackgroundOpacity, sidebarGlassFill, sidebarNarrowGlassFill } from "./background";
   import { backgroundIntensity, sidebarTransparency } from "./backgroundIntensity.svelte";
   import { background, followBackground } from "./background.svelte";
-  import { effectiveLook, prefs, windowPhoto } from "./prefs.svelte";
+  import { branchBackdrop } from "./branchPalettes";
+  import { diffNumberVariables } from "./themes";
+  import { effectiveCodeTheme, effectiveLook, prefs, windowPhoto } from "./prefs.svelte";
 
   followBackground();
   const intensity = $derived(backgroundIntensity.value ?? prefs.get("oxbow.background.intensity"));
@@ -68,12 +70,24 @@
     if (visible) root.dataset.background = "on";
     else delete root.dataset.background;
   });
+  let numbers: Record<string, string> = {};
+  $effect(() => {
+    if (!visible) return;
+    const theme = effectiveCodeTheme();
+    const { windowColor, brightness } = branchBackdrop[theme.look];
+    const next = diffNumberVariables(theme, { windowColor, opacity, brightness: background.kind === "abstract" ? 1 : brightness });
+    for (const name in next) {
+      if (next[name] !== numbers[name]) root.style.setProperty(name, next[name]);
+    }
+    numbers = next;
+  });
   $effect(() => { windowPhoto.opacity = visible ? photoOpacity : 0; });
 
   onDestroy(() => {
     if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
     for (const property of ["image", "position", "opacity", "filter"]) root.style.removeProperty(`--window-background-${property}`);
     for (const property of ["fill", "narrow-fill", "backdrop"]) root.style.removeProperty(`--sidebar-glass-${property}`);
+    for (const name in numbers) root.style.removeProperty(name);
     delete root.dataset.background;
     windowPhoto.opacity = 0;
   });
