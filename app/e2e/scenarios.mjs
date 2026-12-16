@@ -798,6 +798,8 @@ export const SCENARIOS = [
       const base = git(dir, "rev-parse", "--short=7", "HEAD");
       git(dir, "commit", "--allow-empty", "-qm", "Complete setup");
       git(dir, "remote", "add", "origin", dir);
+      git(dir, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
+      git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
       git(dir, "update-ref", "refs/remotes/origin/topic", "HEAD~1");
       git(dir, "branch", "--set-upstream-to=origin/topic", "topic");
       git(dir, "tag", "balance-v1", "HEAD~1");
@@ -806,7 +808,7 @@ export const SCENARIOS = [
         const row = await page.until(() => page.all('.history [role="treeitem"]', "Complete setup")[0]);
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
         await page.until(() => page.all('[role="menuitem"]', "Compare with Remote").some(el => page.words(el).includes("origin/topic")) &&
-          page.all('[role="menuitem"]', "Compare with Merge Base").some(el => page.words(el).includes("main")), "checkout comparison shortcuts");
+          page.all('[role="menuitem"]', "Compare with Merge Base").some(el => page.words(el).includes("origin/main")), "checkout comparison shortcuts");
         await page.click("Compare with…");
         const dialog = await page.until(() => page.all('[role="dialog"][aria-label="Compare with"]')[0]);
         const field = dialog.querySelector("input");
@@ -859,22 +861,38 @@ export const SCENARIOS = [
     name: "history compares from the merge base after the branches diverge",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/compare-merge-base`, 3);
-      git(dir, "switch", "-qc", "topic", "HEAD~1");
+      git(dir, "remote", "add", "origin", dir);
+      git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+      git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      git(dir, "switch", "-qc", "payments", "HEAD~1");
+      write(dir, "payments.txt", "parent work\n");
+      git(dir, "add", "payments.txt");
+      git(dir, "commit", "-qm", "Payment support");
+      git(dir, "update-ref", "refs/remotes/origin/feature/payments", "HEAD");
+      git(dir, "branch", "--set-upstream-to=origin/feature/payments", "payments");
+      git(dir, "switch", "-qc", "topic");
       write(dir, "topic.txt", "topic only\n");
       git(dir, "add", "topic.txt");
       git(dir, "commit", "-qm", "Topic change");
+      git(dir, "switch", "-q", "payments");
+      git(dir, "cherry-pick", "main");
+      git(dir, "update-ref", "refs/remotes/origin/feature/payments", "HEAD");
+      git(dir, "switch", "-q", "topic");
       const app = await ctx.start(dir);
       await app.js(async (page) => {
         const row = await page.until(() => page.all('.history [role="treeitem"]', "Topic change")[0]);
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        (await page.until(() => page.all('[role="menuitem"]', "Compare with Merge Base")[0])).click();
+        (await page.until(() => page.all('[role="menuitem"]', "Compare with Merge Base")
+          .find(el => page.words(el).includes("origin/feature/payments")), "parent branch upstream")).click();
         await page.until(() => page.all('.compare [role="radio"][aria-checked="true"]', "From Common Ancestor").length &&
+          page.button("Base origin/feature/payments") &&
           document.querySelector('.compare button[title="topic.txt"]'), "changes from the common ancestor");
-        if (document.querySelector('.compare button[title="src/f3.txt"]'))
-          throw new Error("Merge base comparison included a change made only on main");
+        if (document.querySelector('.compare button[title="src/f3.txt"], .compare button[title="payments.txt"]'))
+          throw new Error("Merge base comparison included a change from the parent branch");
         await page.click("Tip to Tip");
-        await page.until(() => document.querySelector('.compare button[title="src/f3.txt"]'), "main-only file in Tip to Tip");
+        await page.until(() => document.querySelector('.compare button[title="src/f3.txt"]'), "parent-only file in Tip to Tip");
       });
+      assert.equal(git(dir, "config", "--local", "--get", "branch.topic.vscode-merge-base"), "origin/feature/payments");
     },
   },
   {

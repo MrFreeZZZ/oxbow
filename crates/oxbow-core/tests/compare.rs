@@ -3,6 +3,145 @@ mod support;
 use oxbow_core::{CompareMode, Repo};
 use support::Fixture;
 
+fn with_remote() -> Fixture {
+    let mut fx = Fixture::new();
+    fx.commit("root", "1", "Root");
+    fx.git(&["remote", "add", "origin", "."]);
+    fx.git(&["update-ref", "refs/remotes/origin/stable", "HEAD"]);
+    fx.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/stable"]);
+    fx.git(&["switch", "-qc", "payments"]);
+    fx.commit("pay", "1", "Payment");
+    fx.git(&["update-ref", "refs/remotes/origin/team/payments", "HEAD"]);
+    fx.git(&["branch", "--set-upstream-to=origin/team/payments", "payments"]);
+    fx.git(&["tag", "payments", "HEAD~1"]);
+    fx
+}
+
+#[test]
+fn comparison_base_uses_the_first_checkout_and_caches_the_parents_upstream_only_in_the_app() {
+    let mut fx = with_remote();
+    fx.git(&["switch", "-qc", "fix/a.b-more"]);
+    fx.git(&["switch", "-q", "main"]);
+    fx.git(&["switch", "-qc", "fix/aXb"]);
+    fx.git(&["switch", "-q", "payments"]);
+    fx.git(&["switch", "-qc", "fix/a.b"]);
+    fx.commit("receipt", "1", "Receipt");
+    fx.git(&["switch", "-q", "main"]);
+    fx.git(&["switch", "-q", "fix/a.b"]);
+    let key = "branch.fix/a.b.vscode-merge-base";
+    let repo = Repo::open(fx.path()).unwrap();
+    let history = repo.history(&Default::default()).unwrap();
+    assert_eq!(
+        history.comparison_base.as_deref(),
+        Some("refs/remotes/origin/team/payments")
+    );
+    assert_eq!(history.trunk.as_deref(), Some("main"));
+    assert_eq!(repo.config_value(key), None);
+    repo.remember_comparison_base(&history);
+    assert_eq!(repo.config_value(key).as_deref(), Some("origin/team/payments"));
+    fx.git(&["config", key, "origin/stable"]);
+    repo.remember_comparison_base(&history);
+    let history = repo.history(&Default::default()).unwrap();
+    assert_eq!(history.comparison_base.as_deref(), Some("refs/remotes/origin/stable"));
+    fx.git(&["config", key, "origin/gone"]);
+    assert_eq!(
+        repo.history(&Default::default()).unwrap().comparison_base.as_deref(),
+        Some("refs/remotes/origin/team/payments")
+    );
+}
+
+#[test]
+fn comparison_base_survives_expired_logs_and_never_writes_in_restricted_mode() {
+    let mut fx = with_remote();
+    fx.git(&["switch", "-qc", "topic"]);
+    fx.git(&["reflog", "expire", "--expire=all", "--all"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let history = repo.history(&Default::default()).unwrap();
+    assert_eq!(history.comparison_base.as_deref(), Some("refs/remotes/origin/stable"));
+    oxbow_core::trust::restrict(repo.workdir(), &[]).unwrap();
+    repo.remember_comparison_base(&history);
+    oxbow_core::trust::lift(repo.workdir());
+    assert_eq!(repo.config_value("branch.topic.vscode-merge-base"), None);
+    fx.git(&["config", "branch.topic.vscode-merge-base", "origin/team/payments"]);
+    let history = repo.history(&Default::default()).unwrap();
+    assert_eq!(
+        history.comparison_base.as_deref(),
+        Some("refs/remotes/origin/team/payments")
+    );
+}
+
+#[test]
+fn comparison_base_accepts_explicit_remote_and_local_sources_and_rejects_a_cached_local_branch() {
+    let mut fx = with_remote();
+    for (branch, source) in [
+        ("local", "refs/heads/payments"),
+        ("remote", "refs/remotes/origin/team/payments"),
+    ] {
+        fx.git(&["switch", "--no-track", "-qc", branch, source]);
+        fx.git(&["config", &format!("branch.{branch}.vscode-merge-base"), "main"]);
+        let repo = Repo::open(fx.path()).unwrap();
+        let history = repo.history(&Default::default()).unwrap();
+        assert_eq!(
+            history.comparison_base.as_deref(),
+            Some("refs/remotes/origin/team/payments")
+        );
+    }
+}
+
+#[test]
+fn comparison_base_notices_remote_head_appearing_without_a_branch_moving() {
+    let mut fx = with_remote();
+    fx.git(&["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    fx.git(&["switch", "-q", "main"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut cache = oxbow_core::HistoryCache::default();
+    let read = |cache: &mut _, seen| {
+        let options = oxbow_core::HistoryOptions {
+            quiet: true,
+            seen: Some(seen),
+            ..Default::default()
+        };
+        repo.history_with(&options, cache, None).unwrap()
+    };
+    assert!(read(&mut cache, 1).comparison_base.is_none());
+    fx.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/stable"]);
+    let updated = read(&mut cache, 2);
+    assert_eq!(updated.comparison_base.as_deref(), Some("refs/remotes/origin/stable"));
+    let same = read(&mut cache, 2);
+    assert_eq!(same.comparison_base, updated.comparison_base);
+    assert!(same.reads.is_empty());
+}
+
+#[test]
+fn comparison_base_does_not_replace_a_new_remote_selected_after_the_read() {
+    let mut fx = with_remote();
+    fx.git(&["switch", "-qc", "topic"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let history = repo.history(&Default::default()).unwrap();
+    let key = "branch.topic.vscode-merge-base";
+    fx.git(&["update-ref", "refs/remotes/origin/new", "HEAD"]);
+    fx.git(&["config", key, "origin/new"]);
+    repo.remember_comparison_base(&history);
+    assert_eq!(repo.config_value(key).as_deref(), Some("origin/new"));
+}
+
+#[test]
+fn comparison_base_falls_back_to_remote_head_only_and_skips_detached_head() {
+    let mut fx = with_remote();
+    fx.git(&["switch", "-qc", "unpublished"]);
+    fx.git(&["switch", "-qc", "child"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let history = repo.history(&Default::default()).unwrap();
+    assert_eq!(history.comparison_base.as_deref(), Some("refs/remotes/origin/stable"));
+    fx.git(&["switch", "--detach", "-q"]);
+    repo.remember_comparison_base(&history);
+    assert_eq!(repo.config_value("branch.child.vscode-merge-base"), None);
+    assert!(repo.history(&Default::default()).unwrap().comparison_base.is_none());
+    fx.git(&["switch", "-q", "child"]);
+    fx.git(&["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    assert!(repo.history(&Default::default()).unwrap().comparison_base.is_none());
+}
+
 /// main and feature split at `base`; each has its own commits after that.
 fn diverged() -> (Fixture, String, String, String) {
     let mut fx = Fixture::new();

@@ -15,7 +15,7 @@ import { ancestors, cherryPickRequest, editMessageRequest, resetModes, resetRequ
 import { deleteTagRequest, isLocalTag, newTagRequest, pushTagsRequest } from "./tags";
 import { addToCommitRequest, dropCommitRequest, rewordRequest, squashRequest } from "./stack";
 import { bisectMarkRequest, bisectResetRequest, bisectStartRequest } from "./bisect";
-import { compareLabel, compareRef } from "./compareRefs";
+import { compareRef } from "./compareRefs";
 import { patchRange } from "./historyAncestry";
 import { keys } from "./keys";
 import { branchMergeRequest, gitlabOf, signedInTo } from "./mergeRequest";
@@ -71,9 +71,10 @@ export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp
     if (remote && remote.target !== row.id) {
       compare("Compare with Remote", compareRef("remote", remote.name), remote.name);
     }
-    const trunk = history.refs.find(r => (r.kind === "local" || r.kind === "remote") && compareRef(r.kind, r.name) === history.trunkRef);
-    if (trunk && history.trunkRef && trunk.target !== row.id && trunk !== remote && history.trunkRef !== (branch && compareRef("local", branch))) {
-      compare("Compare with Merge Base", history.trunkRef, compareLabel(history.trunkRef), "split");
+    const base = branch && history.comparisonBase && history.refs.find(r =>
+      r.kind === "remote" && compareRef("remote", r.name) === history.comparisonBase);
+    if (base && base !== remote && base.target !== row.id) {
+      compare("Compare with Merge Base", compareRef("remote", base.name), base.name, "split");
     }
     viewing.push({ kind: "item", label: "Compare with…", icon: menuIcons.compare, run: app.chooseBase });
   }

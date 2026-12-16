@@ -81,6 +81,8 @@ pub struct History {
     pub trunk: Option<String>,
     /// Full Git ref of the trunk, including its branch namespace.
     pub trunk_ref: Option<String>,
+    /// Remote branch used by Compare with Merge Base for the current checkout.
+    pub comparison_base: Option<String>,
     /// The protected branches' names and patterns: see [`crate::protect`].
     pub protected: Vec<String>,
     /// Row of the trunk's newest commit. Rows above it are newer commits on other branches.
@@ -508,6 +510,9 @@ pub struct HistoryCache {
 struct Asked {
     /// The upstreams of the local branches, by the refs and the settings.
     tracking: Option<(u64, Arc<HashMap<String, Tracking>>)>,
+    /// Like rewrite detection, also depends on the watch count: remote HEAD is symbolic
+    /// and can change without any of the direct refs moving.
+    comparison_base: Option<String>,
     /// git's list of the worktrees, by the refs and their records in `.git/worktrees`.
     worktrees: Option<(u64, Arc<Vec<Worktree>>)>,
     /// The uncommitted changes, by what the watch noticed, `HEAD` and what is staged.
@@ -1116,8 +1121,13 @@ impl Repo {
                 .and_then(|r| r.tracking.clone())
         });
         let rewrite_key = options.seen.map(|seen| keyed(&(seen, tracking_key, &head.branch)));
-        let tracking = match (&cache.asked.rewrite, &head.branch, upstream) {
-            (Some((key, tracking)), _, _) if quiet && Some(*key) == rewrite_key => {
+        let cached = cache
+            .asked
+            .rewrite
+            .as_ref()
+            .filter(|(key, _)| quiet && Some(*key) == rewrite_key);
+        let tracking = match (cached, &head.branch, upstream) {
+            (Some((_, tracking)), _, _) => {
                 taken += 1;
                 tracking.clone()
             }
@@ -1135,15 +1145,22 @@ impl Repo {
             asked.rewrite = Some((key, tracking.clone()));
         }
         let unchanged = quiet && taken == 4 && rows_before == Some(key);
-        cache.asked = asked;
         let default_remote = targets
             .iter()
             .find(|target| target.name() == "origin")
             .or_else(|| targets.first());
         let (local_tags, tag_comparison) = self.compare_tags(&tag_objects, default_remote);
         let default_remote = default_remote.map(|target| target.name().to_owned());
+        let comparison_base = if cached.is_some() {
+            cache.asked.comparison_base.clone()
+        } else {
+            self.comparison_base(&head, &refs, default_remote.as_deref())
+        };
+        asked.comparison_base = comparison_base.clone();
+        cache.asked = asked;
         Ok(History {
             head,
+            comparison_base,
             trunk: built.trunk.clone(),
             trunk_ref: built.trunk_ref.clone(),
             trunk_tip_row: built.trunk_tip_row,

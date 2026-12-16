@@ -146,6 +146,8 @@ export interface History {
   head: HeadInfo;
   trunk: string | null;
   trunkRef: string | null;
+  /** Remote-tracking ref used by Compare with Merge Base for the current checkout. */
+  comparisonBase: string | null;
   /** The protected branches' names and patterns (`*` for any characters): see protect.ts. */
   protected: string[];
   trunkTipRow: number | null;

@@ -99,6 +99,8 @@ pub(crate) async fn history(
     let (fresh, (mut history, cache)) = read(&window, at(&repo), title, move || {
         read_history(repo, refresh, &stop, |repo| {
             let history = repo.history_with(&options, &mut cache, known.as_deref())?;
+            check_cancel(&stop)?;
+            repo.remember_comparison_base(&history);
             Ok((history, cache))
         })
     })

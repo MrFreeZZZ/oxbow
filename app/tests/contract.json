@@ -107,6 +107,7 @@
     "bisect",
     "changes",
     "changesStamp",
+    "comparisonBase",
     "defaultRemote",
     "fetchTargets",
     "fetched",

@@ -7,7 +7,7 @@ import type { Request } from "../src/lib/confirm.svelte.ts";
 import type { PatchTarget } from "../src/lib/patches.ts";
 import type { History, HistoryRow } from "../src/lib/types.ts";
 import type { MenuEntry } from "../src/lib/Menu.svelte";
-import { compareLabel, compareRef } from "../src/lib/compareRefs.ts";
+import { compareRef } from "../src/lib/compareRefs.ts";
 import { ancestors, patchRange } from "../src/lib/historyAncestry.ts";
 import { dropsPushed, lockedCommit, lockedNote, protectedHead } from "../src/lib/protect.ts";
 
@@ -18,7 +18,7 @@ const saveRequest = Promise.resolve<Request>({ title: "Save patches", body: [], 
 const savePatchesRequest = mock.fn((_scope: typeof scope, _target: PatchTarget) => saveRequest);
 const globals = {
   menuIcons: {}, ancestors, patchRange, dropsPushed, lockedCommit, lockedNote, protectedHead,
-  resetModes: [], compareLabel, compareRef, savePatchesRequest,
+  resetModes: [], compareRef, savePatchesRequest,
   keys: (key: string) => key,
   github: { gitlab: [{ remote: "origin" }], mergeRequestOf: () => null },
   gitlabOf: (h: History, projects: { remote: string }[]) => projects.find((p) => p.remote === h.defaultRemote),
@@ -27,7 +27,7 @@ const scope = { github: globals.github };
 const menu = Function(...Object.keys(globals), `${ts.transpile(source)}; return commitMenu;`)(...Object.values(globals)) as (scope: typeof scope, row: HistoryRow, app: CommitMenuApp) => MenuEntry[];
 const row = { id: "abc1234", summary: "Commit", parents: [], labels: [], graph: { color: 1, branch: "topic" }, worktree: null, unpushed: false } as unknown as HistoryRow;
 const history = {
-  head: { branch: "topic", commit: row.id }, trunk: "main", trunkRef: null,
+  head: { branch: "topic", commit: row.id }, trunk: "main", trunkRef: null, comparisonBase: null,
   operation: null, bisect: null, stashes: [], refs: [], defaultRemote: null,
   rows: [row], protected: [], remotes: [],
 } as unknown as History;
@@ -264,11 +264,12 @@ for (const h of [
   }
 }
 
-test("the comparison group uses the checkout's upstream and trunk, always against the clicked SHA", () => {
+test("the comparison group uses the checkout's upstream and remote base against the clicked SHA", () => {
   const tracking = { remote: "fork", branch: "upstream-name", gone: false, ahead: 1, behind: 0, rewritten: null, replay: null };
   const h: History = {
-    ...history, trunkRef: "refs/heads/main", refs: [
+    ...history, trunkRef: "refs/heads/main", comparisonBase: "refs/remotes/origin/feature", refs: [
       { kind: "local", name: "topic", tracking, target: row.id, remote: null },
+      { kind: "remote", name: "origin/feature", tracking: null, target: "5555555", remote: "origin" },
       { kind: "remote", name: "fork/upstream-name", tracking: null, target: "3333333", remote: "fork" },
       { kind: "local", name: "main", tracking: null, target: "4444444", remote: null },
       { kind: "tag", name: "main", tracking: null, target: target.id, remote: null },
@@ -283,10 +284,14 @@ test("the comparison group uses the checkout's upstream and trunk, always agains
     item.run();
   }
   assert.deepEqual(openCompare.mock.calls.map(c => c.arguments), [
-    ["refs/remotes/fork/upstream-name", target.id, "tips"], ["refs/heads/main", target.id, "split"],
+    ["refs/remotes/fork/upstream-name", target.id, "tips"], ["refs/remotes/origin/feature", target.id, "split"],
   ]);
   assert.equal(chooseBase.mock.callCount(), 1);
-  assert.ok(!labels(entries(row.graph, { ...h, trunkRef: "refs/remotes/fork/upstream-name" })).includes("Compare with Merge Base"));
+  for (const comparisonBase of [null, "refs/heads/main", "refs/remotes/origin/gone", "refs/remotes/fork/upstream-name"]) {
+    assert.ok(!labels(entries(row.graph, { ...h, comparisonBase })).includes("Compare with Merge Base"));
+  }
+  assert.ok(!labels(entries(row.graph, { ...h, head: { branch: null, commit: row.id } })).includes("Compare with Merge Base"));
+  assert.ok(!labels(entries(row.graph, h, {}, { ...row, id: "5555555" })).includes("Compare with Merge Base"));
   assert.ok(!labels(entries(row.graph, h, {}, { ...row, id: "3333333" })).includes("Compare with Remote"));
   tracking.gone = true;
   assert.ok(!labels(entries(row.graph, h)).includes("Compare with Remote"));
