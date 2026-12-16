@@ -14,7 +14,7 @@ use crate::commit::{FileChange, FileStatus};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 
-fn is_commit_hex(name: &str) -> bool {
+pub(crate) fn is_commit_hex(name: &str) -> bool {
     (4..=64).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 

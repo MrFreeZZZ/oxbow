@@ -950,10 +950,17 @@ export const SCENARIOS = [
         escape();
         await page.until(() => !document.querySelector(".compare .popup") && document.activeElement === page.button("Git Commands"), "Escape closes commands");
         const base = document.querySelector(".compare .refs button");
-        base.click();
-        await page.until(() => document.activeElement.matches('input[aria-label="Branch, tag or commit SHA"]'));
-        escape();
-        await page.until(() => document.activeElement === base && !document.querySelector(".compare [role=listbox]"), "Escape closes Base");
+        for (const blur of [false, true]) {
+          base.click();
+          await page.until(() => document.activeElement.matches('.compare [role="combobox"]'), "Base search");
+          const input = document.activeElement;
+          escape({ isComposing: true });
+          await page.paint();
+          if (document.activeElement !== input) throw new Error("IME Escape dismissed Base");
+          if (blur) input.blur();
+          escape();
+          await page.until(() => document.activeElement === base && !document.querySelector(".compare [role=listbox]"), "Escape closes Base");
+        }
         for (const label of ["Filter commits", "Filter files"]) {
           const field = document.querySelector(`.compare input[aria-label="${label}"]`);
           field.focus();
@@ -2036,6 +2043,76 @@ export const SCENARIOS = [
       await shows(app, "This commit has no file changes.");
       await app.js(page => page.click("From Common Ancestor"));
       await verify("File changes");
+    },
+  },
+  {
+    name: "compare searches both revisions and excludes the opposite commit by SHA",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/compare-search-fields`, 5);
+      git(dir, "tag", "-a", "release-five", "-m", "Release five", "HEAD");
+      git(dir, "branch", "feature/five", "HEAD");
+      const [tip, fourth, third, second] = git(dir, "log", "-4", "--format=%H").split("\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page, tip, fourth, third, second) => {
+        const row = n => page.all('.history [role="treeitem"]', "Commit " + n)[0];
+        (await page.until(() => row(2))).click();
+        row(5).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        (await page.until(() => page.all('[role="menuitem"]', "Compare with Selected Commit")[0])).click();
+        const short = id => id.slice(0, 7);
+        const button = (side, id) => page.button(side + " " + short(id));
+        const mode = () => page.button("From Common Ancestor").getAttribute("aria-checked") === "true";
+        const open = async (side, id) => {
+          const trigger = await page.until(() => button(side, id), side);
+          trigger.click();
+          const input = await page.until(() => document.querySelector('.compare [role="dialog"] [role="combobox"]'));
+          const rect = input.closest('[role="dialog"]').getBoundingClientRect();
+          if (document.activeElement !== input || Math.abs(rect.top - trigger.getBoundingClientRect().bottom - 6) > 1 ||
+              rect.left < 0 || rect.right > innerWidth) throw new Error(side + " search misplaced or unfocused");
+          return input;
+        };
+        const type = (input, value) => {
+          input.value = value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const key = (input, key) => input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const option = text => page.all('.compare [role="option"]', text)[0];
+        await page.until(() => document.querySelector(".compare [data-compare-row]"));
+        await page.click("From Common Ancestor");
+        await page.until(() => mode() && document.querySelector(".compare [data-compare-row]"));
+        const base = await open("Base", second);
+        for (const text of ["main", "feature/five", "release-five", "Commit 5"]) {
+          if (!option(text)?.disabled || !page.words(option(text)).includes("Already compared"))
+            throw new Error("Missing disabled alias " + text);
+        }
+        if (option("Commit 2").getAttribute("aria-current") !== "true") throw new Error("Missing current revision");
+        type(base, tip);
+        await page.until(() => option("Commit 5")?.disabled && !option("Commit 4"), "opposite SHA");
+        key(base, "Enter");
+        await page.paint();
+        if (document.activeElement !== base) throw new Error("Enter accepted the opposite SHA");
+        type(base, "missing-search-result");
+        await page.until(() => page.all('[role="status"]', "No matching").length, "no matches");
+        type(base, "FIXTURE commit");
+        await page.until(() => option("Commit 4")?.getAttribute("aria-selected") === "true", "first available commit");
+        key(base, "ArrowDown");
+        await page.until(() => option("Commit 3")?.getAttribute("aria-selected") === "true", "keyboard result");
+        key(base, "Enter");
+        await page.until(() => button("Base", third) && button("Compare", tip) && mode() &&
+          document.querySelector('.compare button[title="src/f4.txt"]'), "changed only Base");
+        const compare = await open("Compare", tip);
+        type(compare, "@example.com 4");
+        const match = await page.until(() => option("fixture@example.com"), "combined email and subject");
+        if (!page.words(match).includes(short(fourth))) throw new Error("Wrong commit for combined query");
+        match.click();
+        await page.until(() => button("Compare", fourth) && button("Base", third) && mode() &&
+          page.all(".compare .summary", "1 commit ahead").length, "changed only Compare");
+        const paste = await open("Base", third);
+        type(paste, short(second).toUpperCase());
+        await Promise.resolve();
+        key(paste, "Enter");
+        await page.until(() => button("Base", second) && button("Compare", fourth) && mode() &&
+          page.all(".compare .summary", "2 commits ahead").length, "pasted SHA accepted before results arrive");
+      }, tip, fourth, third, second);
     },
   },
   {

@@ -553,7 +553,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   fixState: () => invoke<FixState>("fix_state"),
   compareSnapshot: (id: string, after: boolean) => invoke<SnapshotComparison>("compare_snapshot", { id, after }),
   operationChanges: (id: string, source: OperationSource) => invoke<Comparison>("operation_changes", { id, source }),
-  compareCandidates: (query: string, exclude: string) => invoke<(CompareCommit & { authorEmail: string })[]>("compare_candidates", { query, exclude }),
+  compareCandidates: (query: string) => invoke<(CompareCommit & { authorEmail: string })[]>("compare_candidates", { query }),
   /** A newer search in the same `lane` stops this one. */
   search: (query: SearchQuery, lane: string | null = null) => invoke<SearchResult>("search", { query, lane }),
   settingsText: () => invoke<string | null>("settings_text"),

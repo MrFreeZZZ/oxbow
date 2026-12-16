@@ -103,11 +103,11 @@
 <div class="compare">
   <div class="bar">
     <div class="refs">
-      <RefPicker label="Base" value={base} subject={subject(a)} other={target} {history} {colorOf} onPick={x => change(x, target)} />
+      <RefPicker label="Base" value={a} subject={subject(a)} other={b} otherId={result?.targetId} {history} {colorOf} onPick={x => change(x, target)} />
       <button class="toolbar-control" title="Swap" aria-label="Swap Base and Compare" onclick={() => change(target, base)}>
         <LucideIcon name="arrow-left-right" size={16} />
       </button>
-      <RefPicker label="Compare" value={target} subject={subject(b)} other={base} {history} {colorOf} onPick={y => change(base, y)} />
+      <RefPicker label="Compare" value={b} subject={subject(b)} other={a} otherId={result?.baseId} {history} {colorOf} onPick={y => change(base, y)} />
     </div>
     <div class="segmented" role="radiogroup" aria-label="File comparison mode">
       <button role="radio" disabled={!!result && !result.mergeBase} aria-checked={!tips} onclick={() => change(base, target, "split")}

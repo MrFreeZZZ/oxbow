@@ -1104,7 +1104,7 @@
   </div>
 
   {#if comparison && viewport}
-    <CompareSearch {history} {viewport} anchor={comparison.anchor} other={comparison.row}
+    <CompareSearch {history} {viewport} anchor={comparison.anchor} otherId={comparison.row.id} summary={comparison.row.summary}
       onPick={(base) => { const pick = comparison!.pick; comparison = null; pick(base); }}
       onClose={() => { comparison = null; void tick().then(focus); }} />
   {/if}

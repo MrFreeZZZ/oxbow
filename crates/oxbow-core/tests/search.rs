@@ -210,15 +210,28 @@ fn compare_finds_commits_across_branches_by_message_author_and_sha() {
         &topic[0..7].to_uppercase(),
         &topic,
     ] {
-        let found = repo.compare_candidates(query, &tip).unwrap();
+        let found = repo.compare_candidates(query).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, topic);
         assert_eq!(found[0].summary, "Set balance interval");
         assert_eq!(found[0].author_email, "alexander@example.com");
         assert!(found[0].time > 0);
     }
-    let found = repo.compare_candidates("alexander", &tip).unwrap();
-    assert_eq!(found.iter().map(|c| &c.id).collect::<Vec<_>>(), [&topic, &root]);
-    assert!(repo.compare_candidates("balance", &topic).unwrap().is_empty());
-    assert!(repo.compare_candidates("  ", &topic).unwrap().is_empty());
+    let found = repo.compare_candidates("alexander").unwrap();
+    assert_eq!(found.iter().map(|c| &c.id).collect::<Vec<_>>(), [&tip, &topic, &root]);
+    assert!(repo.compare_candidates("  ").unwrap().is_empty());
+}
+
+#[test]
+fn comparison_keeps_direct_sha_lookup_outside_branch_history_and_prioritizes_it_over_text() {
+    let mut fx = Fixture::new();
+    let tree = fx.git(&["write-tree"]);
+    let detached = fx.git(&["commit-tree", &tree, "-m", "Unreferenced"]);
+    let prefix = &detached[..8];
+    let tip = fx.commit("a", "1", &format!("Mention {prefix}"));
+    let repo = Repo::open(fx.path()).unwrap();
+    let found = repo.compare_candidates(prefix).unwrap();
+    assert_eq!(found.iter().map(|c| &c.id).collect::<Vec<_>>(), [&detached, &tip]);
+    assert_eq!(found[0].summary, "Unreferenced");
+    assert_eq!(repo.compare_candidates(&detached).unwrap()[0].id, detached);
 }

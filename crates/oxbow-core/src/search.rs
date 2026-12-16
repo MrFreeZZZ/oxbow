@@ -135,10 +135,30 @@ pub struct CompareCandidate {
     pub time: i64,
 }
 
+impl CompareCandidate {
+    fn from_commit(commit: &gix::Commit<'_>) -> Result<Self> {
+        let author = commit.author().map_err(Error::git)?;
+        Ok(Self {
+            id: commit.id.to_string(),
+            summary: commit
+                .message_raw_sloppy()
+                .to_str_lossy()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+            author_name: author.name.to_str_lossy().into_owned(),
+            author_email: author.email.to_str_lossy().into_owned(),
+            time: author.time().map(|t| t.seconds).unwrap_or_default(),
+        })
+    }
+}
+
 impl Repo {
     /// Each word can match a different field. Walk from all branch and tag tips and
     /// detached HEAD, independently of History's branch filter and current page.
-    pub fn compare_candidates(&self, query: &str, exclude: &str) -> Result<Vec<CompareCandidate>> {
+    pub fn compare_candidates(&self, query: &str) -> Result<Vec<CompareCandidate>> {
         use gix::revision::walk::Sorting;
         const MAX_MATCHES: usize = 100;
         let mut matches = Vec::new();
@@ -148,6 +168,21 @@ impl Repo {
             return Ok(matches);
         }
         let repo = self.local();
+        // A pasted SHA can name a commit no branch or tag reaches anymore.
+        // Check the object database first, before applying the history result limit.
+        let prefix = lower.trim();
+        let direct = if crate::compare::is_commit_hex(prefix) {
+            self.commit_from_hex_prefix(prefix, true)
+        } else {
+            None
+        };
+        if let Some(id) = &direct {
+            let commit = crate::commit::find_commit(&repo, id)?;
+            matches.push(CompareCandidate::from_commit(&commit)?);
+            if prefix.len() == id.len() {
+                return Ok(matches);
+            }
+        }
         let mut tips: Vec<_> = self
             .refs()?
             .into_iter()
@@ -169,7 +204,7 @@ impl Repo {
             crate::cli::check_stop()?;
             let info = info.map_err(Error::git)?;
             let id = info.id.to_string();
-            if id == exclude {
+            if direct.as_ref() == Some(&id) {
                 continue;
             }
             let commit = info.object().map_err(Error::git)?;
@@ -182,13 +217,7 @@ impl Repo {
                 .iter()
                 .all(|word| text.contains(word) || (word.len() >= 4 && id.starts_with(word)))
             {
-                matches.push(CompareCandidate {
-                    id,
-                    summary: message.lines().next().unwrap_or_default().trim().to_owned(),
-                    author_name: name.into_owned(),
-                    author_email: email.into_owned(),
-                    time: author.time().map(|t| t.seconds).unwrap_or_default(),
-                });
+                matches.push(CompareCandidate::from_commit(&commit)?);
                 if matches.len() == MAX_MATCHES {
                     break;
                 }

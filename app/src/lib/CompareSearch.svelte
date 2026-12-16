@@ -1,27 +1,30 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
-  import { compareRef } from "./compareRefs";
+  import { compareRef, isCompareSha } from "./compareRefs";
   import { shortId, relativeTime, lane } from "./format";
   import { keys } from "./keys";
+  import { popoverEscape } from "./popoverEscape";
   import { useRepoScope } from "./repoScope";
   import { stopped } from "./api";
   import { split } from "./search.svelte";
-  import type { History, HistoryRow, CompareCommit } from "./types";
+  import type { History, CompareCommit } from "./types";
 
-  let { history, viewport, anchor, other, onPick, onClose }: {
+  let { history, viewport, anchor, otherId, summary, field, onPick, onClose }: {
     history: History;
-    viewport: HTMLElement;
+    viewport?: HTMLElement;
     anchor: HTMLElement;
-    other: HistoryRow;
-    onPick: (base: string) => void;
+    otherId: string;
+    summary?: string;
+    field?: { label: "Base" | "Compare"; value: string; other: string };
+    onPick: (revision: string) => void;
     onClose: () => void;
   } = $props();
 
   type Candidate = CompareCommit & { authorEmail: string };
   type Item = {
     value: string; title: string; id: string; icon: LucideName;
-    disabled?: boolean; row?: Candidate; email?: boolean;
+    disabled: boolean; row?: Candidate; email?: boolean; note?: string;
   };
   const { api } = useRepoScope();
   const listId = $props.id();
@@ -29,17 +32,18 @@
   let input: HTMLInputElement;
   let list: HTMLDivElement;
   let popup: HTMLDivElement;
-  let active = $state(0);
+  let active = $state<string | null>(null);
+  let submitSha = false;
   let above = $state(false);
   let busy = $state(false);
   let problem = $state("");
   let matches = $state.raw<Candidate[]>([]);
   const words = $derived(query.trim().toLowerCase().split(/\s+/).filter(Boolean));
+  const sha = $derived(words.length === 1 && isCompareSha(words[0]) ? words[0] : null);
 
   // Blank search shows recent commits immediately. A query also reaches beyond the loaded graph.
   $effect(() => {
     const text = query.trim();
-    const exclude = other.id;
     problem = "";
     busy = !!text;
     matches = [];
@@ -49,8 +53,15 @@
     const timer = setTimeout(async () => {
       running = true;
       try {
-        const result = await api.compareCandidates(text, exclude);
-        if (live) matches = result;
+        const result = await api.compareCandidates(text);
+        if (!live) return;
+        matches = result;
+        // Pasting a SHA and pressing Enter can beat the debounce.
+        const prefix = sha;
+        if (submitSha && prefix && query.trim() === text && document.activeElement === input) {
+          const exact = result.filter(row => row.id.startsWith(prefix));
+          if (exact.length === 1 && exact[0].id !== otherId) onPick(exact[0].id);
+        }
       } catch (error) {
         if (live && !stopped(error)) problem = String(error);
       } finally {
@@ -70,12 +81,16 @@
     for (const [kind, title, icon] of [["local", "Branches", "git-branch"], ["remote", "Remote", "cloud"], ["tag", "Tags", "tag"]] as const) {
       const items = history.refs.filter(r => r.kind === kind && (kind !== "remote" || !r.name.endsWith("/HEAD"))
         && words.every(w => r.name.toLowerCase().includes(w)))
-        .map(r => ({ value: compareRef(kind, r.name), title: r.name, id: r.target, icon, disabled: r.target === other.id }));
+        .map(r => {
+          const value = compareRef(kind, r.name);
+          const note = kind === "local" && r.name === history.head.branch ? "HEAD" : value === history.trunkRef ? "default branch" : "";
+          return { value, title: r.name, id: r.target, icon, note, disabled: r.target === otherId || value === field?.other };
+        });
       if (items.length) result.push({ title, items });
     }
-    const commits = words.length ? matches : history.rows.slice(0, 52).filter(r => !r.worktree && r.id !== other.id).slice(0, 50);
+    const commits = words.length ? matches : history.rows.slice(0, 51).filter(r => !r.worktree).slice(0, 50);
     const items: Item[] = commits.map(row => ({
-      value: row.id, title: row.summary, id: row.id, icon: "git-commit-horizontal", row,
+      value: row.id, title: row.summary, id: row.id, icon: "git-commit-horizontal", row, disabled: row.id === otherId,
       email: words.some(w => row.authorEmail.toLowerCase().includes(w) && !row.authorName.toLowerCase().includes(w)),
     }));
     if (items.length) result.push({ title: "Commits", items });
@@ -83,15 +98,33 @@
   });
   const options = $derived(groups.flatMap(g => g.items).filter(o => !o.disabled));
   const indices = $derived(new Map(options.map((item, i) => [item.value, i])));
-  const current = $derived(options[active]);
+  const current = $derived.by(() => {
+    const prefix = sha;
+    const hovered = options.find(o => o.value === active);
+    if (hovered || !prefix) return hovered ?? options[0];
+    // A disabled SHA must not silently select another commit that mentions it.
+    const hit = matches.find(row => row.id.startsWith(prefix));
+    return hit ? options.find(o => o.value === hit.id) : options[0];
+  });
 
   onMount(() => {
-    // When the graph fills the window, leave room for the picker beside its rows.
     function align() {
       if (!anchor.isConnected || !anchor.getClientRects().length) {
         onClose();
         return;
       }
+      if (!viewport) {
+        const rect = anchor.getBoundingClientRect();
+        const width = Math.min(510, window.innerWidth - 20);
+        const left = field?.label === "Compare" ? rect.right - width : rect.left;
+        popup.style.width = width + "px";
+        popup.style.left = Math.max(10, Math.min(left, window.innerWidth - width - 10)) + "px";
+        popup.style.top = rect.bottom + 6 + "px";
+        popup.style.maxHeight = Math.min(570, window.innerHeight - rect.bottom - 16) + "px";
+        popup.style.visibility = "visible";
+        return;
+      }
+      // When the graph fills the window, leave room for the picker beside its rows.
       const room = window.innerWidth - viewport.getBoundingClientRect().left;
       viewport.style.maxWidth = Math.max(room * 0.34, room - 390) + "px";
       const rect = anchor.getBoundingClientRect();
@@ -115,41 +148,44 @@
     }
     align();
     const observer = new ResizeObserver(align);
-    observer.observe(viewport);
+    if (viewport) observer.observe(viewport);
     observer.observe(anchor);
     const changes = new MutationObserver(align);
     changes.observe(anchor, { attributes: true, attributeFilter: ["style"] });
     window.addEventListener("resize", align);
-    viewport.addEventListener("scroll", align);
+    viewport?.addEventListener("scroll", align);
     input.focus({ preventScroll: true });
     return () => {
       observer.disconnect();
       changes.disconnect();
       window.removeEventListener("resize", align);
-      viewport.removeEventListener("scroll", align);
-      viewport.style.removeProperty("max-width");
+      viewport?.removeEventListener("scroll", align);
+      viewport?.style.removeProperty("max-width");
     };
   });
 
   function reset() {
-    active = 0;
+    active = null;
+    submitSha = false;
     list.scrollTop = 0;
   }
 
   async function key(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (event.isComposing || event.keyCode === 229) return;
     const k = event.key;
-    if (!["Escape", "Enter", "ArrowDown", "ArrowUp", "Tab"].includes(k)) return;
+    if (!["Enter", "ArrowDown", "ArrowUp", "Tab"].includes(k)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (k === "Escape") return onClose();
     if (k === "Enter") {
-      if (current) onPick(current.value);
+      if (busy && sha && !active) submitSha = true;
+      else if (current) onPick(current.value);
       return;
     }
     if (!options.length) return;
     const step = k === "ArrowUp" || (k === "Tab" && event.shiftKey) ? -1 : 1;
-    active = (active + step + options.length) % options.length;
+    submitSha = false;
+    const index = current ? options.indexOf(current) : step > 0 ? -1 : 0;
+    active = options[(index + step + options.length) % options.length].value;
     await tick();
     list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
@@ -167,14 +203,17 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose} oncontextmenu={event => { event.preventDefault(); onClose(); }}></div>
-<div class="pop" class:above bind:this={popup} role="dialog" aria-modal="true" aria-label="Compare with">
-  <div class="context"><LucideIcon name="git-compare-arrows" size={16} /><strong>Compare with</strong><span class="sha">{shortId(other.id)}</span><span class="clip">{other.summary}</span></div>
+<div class="pop" class:above bind:this={popup} use:popoverEscape={onClose}
+  role="dialog" aria-modal="true" aria-label={field?.label ?? "Compare with"}>
+  {#if !field}
+    <div class="context"><LucideIcon name="git-compare-arrows" size={16} /><strong>Compare with</strong><span class="sha">{shortId(otherId)}</span><span class="clip">{summary}</span></div>
+  {/if}
   <div class="field">
     <div class="search-control">
       <LucideIcon name="search" size={13} />
       <input bind:this={input} bind:value={query} oninput={reset} onkeydown={key}
         role="combobox" aria-controls={listId} aria-expanded="true" aria-autocomplete="list"
-        aria-activedescendant={current ? listId + "-" + active : undefined}
+        aria-activedescendant={current ? listId + "-" + indices.get(current.value) : undefined}
         aria-label="Search branches, tags and commits" placeholder="Branch, tag, commit message, SHA or author" autocomplete="off" spellcheck="false"/>
       {#if query}<button class="clear" tabindex="-1" aria-label="Clear the filter" title="Clear the filter" onclick={() => { query = ""; reset(); input.focus(); }}><LucideIcon name="x" size={13} /></button>{/if}
     </div>
@@ -186,10 +225,11 @@
         {#each group.items as item (item.value)}
           {@const row = item.row}
           {@const i = indices.get(item.value) ?? -1}
-          <button role="option" aria-selected={current === item} class:on={current === item} disabled={item.disabled}
+          <button role="option" aria-selected={current === item} aria-current={field?.value === item.value ? "true" : undefined}
+            class:on={current === item} disabled={item.disabled}
             id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row}
             title={row ? row.summary + " · " + row.authorEmail + " · " + new Date(row.time * 1000).toLocaleString() : item.title}
-            onmousemove={() => { if (i >= 0) active = i; }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value)}>
+            onmousemove={() => { if (i >= 0) { active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value)}>
             <span class="icon" class:tag={item.icon === "tag"} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
             <span class="text">
               <span class="clip">{@render mark(item.title)}</span>
@@ -197,8 +237,15 @@
                 <span class="meta"><span class="sha">{@render mark(shortId(item.id))}</span> · {@render mark(row.authorName)}{#if item.email}<span class="email">{@render mark(row.authorEmail)}</span>{/if}</span>
               {/if}
             </span>
-            {#if row}<span class="date">{relativeTime(row.time)}</span>
-            {:else}<span class="sha">{item.disabled ? "same commit" : shortId(item.id)}</span>{/if}
+            {#if item.disabled}<span class="note">Already compared</span>
+            {:else if row}<span class="date">{relativeTime(row.time)}</span>
+            {:else}
+              {#if item.note}<span class="note">{item.note}</span>{/if}
+              <span class="sha">{shortId(item.id)}</span>
+            {/if}
+            {#if field}
+              <span class="check">{#if field.value === item.value}<LucideIcon name="check" size={14} />{/if}</span>
+            {/if}
           </button>
         {/each}
       </div>
@@ -308,6 +355,23 @@
   .commit {
     min-height: 46px;
   }
+  .check {
+    display: flex;
+    flex: none;
+    width: 14px;
+    color: var(--accent);
+  }
+  .note {
+    flex: none;
+    font-size: var(--text-caption);
+    color: var(--text2);
+    white-space: nowrap;
+  }
+  .item:disabled {
+    opacity: .62;
+    cursor: default;
+  }
+  .item:disabled .note { color: var(--text); }
   .item.on {
     background: var(--side-sel);
   }
@@ -400,6 +464,9 @@
       padding-block: 7px;
     }
   }
+  @container (max-width:390px){
+    .note { white-space: normal; max-width: 70px; text-align: right; }
+  }
   @container (max-width:335px){
     .context .clip {
       display: none;
@@ -412,9 +479,12 @@
       grid-template-columns: 16px minmax(0,1fr);
       row-gap: 2px;
     }
-    .commit .date {
+    .commit .date, .commit .note {
       grid-column: 2;
+      max-width: none;
+      text-align: left;
     }
+    .commit .check { grid-area: 1 / 3; }
     .item:not(.commit) .sha {
       display: none;
     }
