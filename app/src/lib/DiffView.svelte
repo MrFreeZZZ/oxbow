@@ -1465,7 +1465,8 @@
   {@const cut = shownCut?.diff === diff ? shownCut : null}
   {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext)}
   <section class="file" class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
-    <header class="background-sticky">
+    <!-- Only pinned headers cover code. A fixed background on each scrolling bar jitters in WebKit. -->
+    <header class:background-sticky={!isShut}>
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
@@ -1802,7 +1803,6 @@
     container-type: inline-size;
   }
   .file.shut > header {
-    /* Keep the absolute background-sticky layer inside this non-sticky header. */
     position: relative;
   }
   .file.compact > header {
