@@ -565,6 +565,9 @@ enum Stage {
     Committed,
 }
 
+// A full index must still fit alongside the settings delta and hashes for up to 128 variants.
+const JOURNAL_LIMIT: usize = DATA_LIMIT + 64 * 1024;
+
 #[derive(Deserialize, Serialize)]
 struct Journal {
     previous: ThemeCatalog,
@@ -652,7 +655,7 @@ fn discard_file(dir: &Path, name: &str, checksum: &str) {
 }
 
 fn recover(root: &Path) -> CommandResult<()> {
-    let Some(bytes) = store::read(root, &["themes", "journal.json"])? else {
+    let Some(bytes) = store::read_bounded(root, &["themes", "journal.json"], JOURNAL_LIMIT)? else {
         return Ok(());
     };
     let journal: Journal = serde_json::from_slice(&bytes).map_err(|_| "Invalid theme journal.")?;
@@ -784,8 +787,8 @@ fn publish(
     let mut stage = |stage| {
         journal.stage = stage;
         let data = json(&journal)?;
-        if data.len() > DATA_LIMIT {
-            return Err("Theme journal exceeds 8 MiB.".into());
+        if data.len() > JOURNAL_LIMIT {
+            return Err("Theme journal is too large.".into());
         }
         atomic(&log, &data)?;
         checkpoint(stage)
@@ -1221,6 +1224,50 @@ mod tests {
     fn change(root: &Path, current: &ThemeCatalog, candidate: Option<&Prepared>) -> Plan {
         let old = &current.installed[0];
         Plan::read(root, current, &old.package_id, &old.revision, candidate).unwrap()
+    }
+
+    #[test]
+    fn full_index_can_recover_an_interrupted_removal_and_uninstall() {
+        let dir = oxbow_core::cli::private_temp_folder("theme-").unwrap();
+        let root = dir.path();
+        let mut source = duo().package;
+        source.license = Some(String::new());
+        let sample = Prepared::new(source.clone()).unwrap();
+        let (index, _) = sample
+            .add(&ThemeCatalog::default(), &sample.entries[0].variant_id)
+            .unwrap();
+        let room = DATA_LIMIT - index.encode().unwrap().len();
+        source.license = Some("x".repeat(room / source.variants.len()));
+        let old = install(root, &Prepared::new(source).unwrap(), None).unwrap();
+        assert!(DATA_LIMIT - old.encode().unwrap().len() < 2);
+
+        let next = ThemeCatalog {
+            generation: old.generation + 1,
+            installed: vec![],
+        };
+        let values = settings::read(&root.join("settings.json")).unwrap();
+        let interrupted = std::panic::catch_unwind(|| {
+            publish(root, None, &old, &next, &values, &Default::default(), |stage| {
+                assert_ne!(stage, Stage::Saved, "simulated crash");
+                Ok(())
+            })
+        });
+        assert!(interrupted.is_err());
+        assert!(fs::metadata(root.join("themes/journal.json")).unwrap().len() > DATA_LIMIT as u64);
+        drop(read_guard(root).unwrap());
+        assert_eq!(ThemeCatalog::read(root).unwrap(), old);
+        assert_eq!(settings::read(&root.join("settings.json")).unwrap(), values);
+        let result = change(root, &old, None)
+            .apply(
+                root,
+                &old,
+                None,
+                || Ok(()),
+                |p| fs::rename(p, root.join("Trash")).map_err(io),
+            )
+            .unwrap();
+        assert!(matches!(result, Change::Applied(_, _, None)));
+        assert_eq!(ThemeCatalog::read(root).unwrap(), next);
     }
 
     fn revised() -> Prepared {

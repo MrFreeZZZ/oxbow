@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
+use uuid::Uuid;
 
 use super::install::Prepared;
 use super::openvsx::{Download, Downloads, Registry};
@@ -138,7 +139,12 @@ impl Review {
     }
 
     pub(crate) fn recheck(self) -> CommandResult<Prepared> {
-        let prepared = self.source.prepare(self.key, self.look.as_deref())?;
+        // A registry search key survives uninstall, even when Trash left the old directory in place.
+        let key = match &self.source {
+            Grant::Registry(download) if !download.update => Uuid::new_v4().to_string(),
+            _ => self.key,
+        };
+        let prepared = self.source.prepare(key, self.look.as_deref())?;
         if prepared.entries[0].revision != self.revision {
             return Err("The theme source changed. Review it again before installing.".into());
         }

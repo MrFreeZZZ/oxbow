@@ -59,6 +59,10 @@ fn key(value: &str) -> bool {
 pub(super) const DATA_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(super) fn read(root: &Path, parts: &[&str]) -> CommandResult<Option<Vec<u8>>> {
+    read_bounded(root, parts, DATA_LIMIT)
+}
+
+pub(super) fn read_bounded(root: &Path, parts: &[&str], limit: usize) -> CommandResult<Option<Vec<u8>>> {
     let mut path = root.to_path_buf();
     for part in parts {
         path.push(part);
@@ -70,9 +74,9 @@ pub(super) fn read(root: &Path, parts: &[&str]) -> CommandResult<Option<Vec<u8>>
     }
     let mut data = Vec::new();
     std::fs::File::open(path)
-        .and_then(|file| file.take(DATA_LIMIT as u64 + 1).read_to_end(&mut data))
+        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut data))
         .map_err(|_| "Cannot read theme data.")?;
-    if data.len() > DATA_LIMIT {
+    if data.len() > limit {
         return Err("Theme data is too large.".into());
     }
     Ok(Some(data))

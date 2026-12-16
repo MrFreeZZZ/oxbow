@@ -1285,10 +1285,51 @@ mod tests {
                 Ok,
             )
             .unwrap();
-        assert_eq!(settings["oxbow.theme.dark"], soft.id);
+        let installed = &catalog.installed[0];
+        assert_eq!(settings["oxbow.theme.dark"], installed.id);
+        assert_eq!(installed.variant_id, soft.variant_id);
         assert_eq!(catalog.installed.len(), 2);
         assert_eq!(catalog.installed[0].revision, soft.revision);
         assert_eq!(ThemeCatalog::read(root.path()).unwrap(), catalog);
+
+        // A failed Trash operation leaves the old revision behind. The cached search
+        // result must still be installable without reusing that directory.
+        use super::super::install::{Change, Plan};
+        let plan = Plan::read(root.path(), &catalog, &installed.package_id, &installed.revision, None).unwrap();
+        let Change::Applied(empty, _, Some(_)) = plan
+            .apply(
+                root.path(),
+                &catalog,
+                None,
+                || Ok(()),
+                |_| Err("Trash unavailable".into()),
+            )
+            .unwrap()
+        else {
+            panic!("expected a removal with a warning");
+        };
+        let review = profile
+            .imports
+            .lock()
+            .unwrap()
+            .review(&package.key, &soft.variant_id, &soft.id, &trial)
+            .unwrap();
+        let (again, settings) = review
+            .recheck()
+            .unwrap()
+            .apply(root.path(), &empty, "oxbow.theme.dark", &soft.variant_id, Ok)
+            .unwrap();
+        assert_ne!(again.installed[0].package_id, installed.package_id);
+        assert_eq!(settings["oxbow.theme.dark"], again.installed[0].id);
+        assert_eq!(again.installed.len(), 2);
+        assert!(
+            again
+                .installed
+                .iter()
+                .all(|e| e.package_id == again.installed[0].package_id)
+        );
+        assert!(installed.payload(root.path()).unwrap().is_some());
+        assert!(again.installed[0].payload(root.path()).unwrap().is_some());
         let changed = async |url: Url| {
             assert_eq!(url.path(), "/api/night/duo");
             Ok(ok(META.replace("2.0.0", "2.1.0")))

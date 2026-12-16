@@ -7,7 +7,7 @@ const slot = "oxbow.theme.manual";
 const name = "Twin Midnight";
 
 function theme(publisher, version, strip, background, added, removed, number, fontStyle) {
-  const packageId = publisher.toLowerCase();
+  const packageId = publisher === "Atlas" ? "a76a5425-7dbd-443e-8dea-2202b57047b5" : "b5ab3161-8c76-4352-b73d-74f717fea6bd";
   const entry = {
     id: `user/${packageId}/dark/dark`, packageId, variantId: "dark", look: "dark", highContrast: false,
     name, publisher, source: "vsix", version: version + ".0.0", revision: "rev" + version,
@@ -111,7 +111,23 @@ export default {
     };
     let saved = JSON.stringify(initial);
     write(ctx.config, "settings.json", saved);
-    let app = await ctx.start(dir);
+    let app = await ctx.start();
+    await app.js(async page => page.until(() => page.all(".welcome button.action").length, "Home"));
+    for (const answer of ["Cancel", "Uninstall"]) {
+      await openPicker(app);
+      await app.js(async (page, { id, answer }) => {
+        document.getElementById("pick-" + id).closest(".lineup").querySelector(".gear").click();
+        await page.click("Uninstall…");
+        await page.answer(answer);
+        await page.until(() => !document.querySelector(".picker, [role=alertdialog]"), "Home after confirmation");
+      }, { id: boreal.entry.id, answer });
+      const { installed } = JSON.parse(read(ctx.config, "themes/index.json"));
+      assert.deepEqual(installed.map(t => t.id), answer === "Cancel" ? [atlas.entry.id, boreal.entry.id] : [atlas.entry.id]);
+      assert.equal(read(ctx.config, "settings.json"), saved);
+    }
+
+    catalog(ctx.config, 3, boreal);
+    app = await ctx.start(dir);
     const check = async (step, { entry, expected }, preview = false) => {
       const result = await app.js(measure, { step, expected, preview });
       const { id, revision, version } = entry;
@@ -138,7 +154,7 @@ export default {
     await check("accept", boreal);
 
     // Advance the package revision under the same ID while the diff stays open.
-    catalog(ctx.config, 2, updated);
+    catalog(ctx.config, 4, updated);
     await app.js(async () => window.__TAURI_INTERNALS__.invoke("theme_catalog"));
     await check("new revision", updated);
     await openPicker(app, updated);

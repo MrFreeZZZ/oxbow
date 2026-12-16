@@ -19,6 +19,19 @@ import {
 } from "../src/lib/background.ts";
 import { CODE_THEMES } from "../src/lib/themes.ts";
 
+test("README background examples use available presets and a matching screenshot pair", () => {
+  const readme = fs.readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  for (const id of LEGACY_BACKGROUND_SOURCES) {
+    assert.doesNotMatch(readme, new RegExp(`\\b${id} background|docs/images/${id}-`, "i"));
+  }
+  const preset = ABSTRACT_PRESETS.find(p => readme.includes(`the ${p.name} background`));
+  assert.ok(preset);
+  for (const look of ["light", "dark"]) {
+    const path = `docs/images/${preset.id}-${look}.png`;
+    assert.ok(readme.includes(path) && fs.existsSync(new URL("../../" + path, import.meta.url)), path);
+  }
+});
+
 test("all 6 abstract presets render valid SVG data URLs across all 20 built-in themes", () => {
   assert.equal(ABSTRACT_PRESETS.length, 6);
   for (const theme of CODE_THEMES) {

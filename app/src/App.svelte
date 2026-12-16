@@ -3334,16 +3334,16 @@
       onClose={() => (fixing = null)}
     />
   {/if}
-  <ConfirmSheet
-    repo={repo.name}
-    branch={history.head.branch ?? operation?.branch ?? null}
-    color={headColor}
-    toastTop={tabStrip ? 92 : mac ? 48 : 52}
-    toastInsetLeft={!narrow && !sideHidden ? sidebarWidth : 0}
-    toastHeader={toolbarEl ?? null}
-    toastAnchor={toolbarCenterEl ?? null}
-  />
 {/if}
+<ConfirmSheet
+  repo={repo?.name ?? ""}
+  branch={history?.head.branch ?? operation?.branch ?? null}
+  color={headColor}
+  toastTop={tabStrip ? 92 : mac ? 48 : 52}
+  toastInsetLeft={repo && history && !overviewShown && !narrow && !sideHidden ? sidebarWidth : 0}
+  toastHeader={toolbarEl ?? null}
+  toastAnchor={toolbarCenterEl ?? null}
+/>
 {#if session.trustAsk}
   <TrustSheet name={session.trustAsk.name} findings={session.trustAsk.findings} opening={session.trustAsk.opening} home={start.info?.home ?? ""} onAnswer={session.trustAsk.answer} />
 {/if}

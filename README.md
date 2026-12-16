@@ -30,12 +30,12 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/autumn-dark.png">
-    <img src="docs/images/autumn-light.png" width="100%" alt="Oxbow with an expanded working copy file list above branch points and merges, beside the commit form and a staged diff over the Autumn background">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/horizon-dark.png">
+    <img src="docs/images/horizon-light.png" width="100%" alt="Oxbow showing the working copy file list, commit graph, commit form and staged diff over the Horizon background">
   </picture>
 </p>
 
-<p align="center"><sub>Keep staged, unstaged and untracked files in view while you review a diff and write your commit message. The Autumn background is available in Settings → Appearance.</sub></p>
+<p align="center"><sub>Keep staged, unstaged and untracked files in view while you review a diff and write your commit message. Choose the Horizon background in Settings → Appearance.</sub></p>
 
 ## Why Oxbow
 

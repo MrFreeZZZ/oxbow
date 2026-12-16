@@ -971,7 +971,7 @@
       {:else}
       <svg class="lines" class:faded={!!found} width="100%" height={rowTop(rows.length) + PAD_TOP} aria-hidden="true">
         <defs>
-          <mask id={maskId}>
+          <mask id={maskId} maskUnits="userSpaceOnUse">
             <rect width="100%" height="100%" fill="white" />
             {#each visible as { row, index } (row.id)}
               {@const d = dotSpec(row, index)}

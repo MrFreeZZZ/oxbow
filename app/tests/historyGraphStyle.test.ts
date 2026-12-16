@@ -52,6 +52,12 @@ test("GRAPH_FIRST_LANE_X stays 20 and maxPassingColumn follows lanes alongside a
   assert.equal(maxPassingColumn(history, 2, 2), 2);
 });
 
+test("the commit mask covers vertical lines even when the path group's bounding box has zero width", () => {
+  const historyList = read("../src/lib/HistoryList.svelte");
+  assert.match(historyList, /<mask id=\{maskId\} maskUnits="userSpaceOnUse"/);
+  assert.match(historyList, /<g mask=\{`url\(#\$\{maskId\}\)`\}>/);
+});
+
 test("FileLineCounts trims zeros only when requested and styles additions/deletions by class", () => {
   const counts = read("../src/lib/FileLineCounts.svelte");
   assert.match(counts, /let \{ add, del, trimZero = false \}/);
