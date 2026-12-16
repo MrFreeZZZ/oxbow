@@ -145,7 +145,8 @@ test("compact file headers separate expanded files and highlight sticky bars", (
   assert.match(diffView, /\.file\.compact\.next-file\s*\{\s*padding-bottom:\s*0;\s*\}/);
   assert.match(diffView, /\.file\.compact:not\(\.shut\):not\(\.next-file\)\s*\{\s*padding-bottom:\s*var\(--diff-last-file-bottom,\s*var\(--space-4\)\);\s*\}/);
   assert.match(diffView, /\.file\.compact\.next-file:not\(\.shut\)\s*\{\s*margin-bottom:\s*14px;\s*\}/);
-  assert.match(diffView, /\.file\.shut\s*>\s*header\s*\{\s*position:\s*static;\s*\}/);
+  assert.match(diffView, /\.file\.shut\s*>\s*header\s*\{[^}]*position:\s*relative;/,
+    "A collapsed header must contain its absolute background without sticking during scroll");
   assert.doesNotMatch(diffView, /:has\(\+ \.file\.compact\)/);
   assert.match(diffView, /\.bar\s*\{[\s\S]*--diff-bar-fill[\s\S]*border-radius:\s*9px;[\s\S]*inset 0 0 0 1px color-mix\(in srgb, var\(--lane\) var\(--diff-bar-border\), transparent\)/);
   assert.doesNotMatch(diffView, /inset 3px 0 0/);

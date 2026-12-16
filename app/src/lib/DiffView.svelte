@@ -1797,7 +1797,8 @@
     container-type: inline-size;
   }
   .file.shut > header {
-    position: static;
+    /* Keep the absolute background-sticky layer inside this non-sticky header. */
+    position: relative;
   }
   .file.compact > header {
     padding: 0 0 4px;
