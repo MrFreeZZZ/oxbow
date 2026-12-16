@@ -98,36 +98,16 @@
   color: var(--red);
 }
 
-/* Link an expanded card to its files in History and Stashes. */
-.history-file-guide {
-  --file-guide-inset: 5px;
-  --file-guide-shadow: light-dark(
-    color-mix(in srgb, var(--file-list-lane) 12%, transparent),
-    color-mix(in srgb, var(--file-list-lane) 28%, transparent)
-  );
-  padding-left: var(--file-list-inset);
-  padding-bottom: var(--file-list-gap);
-  font-weight: 400;
+/* Expanded commits and stashes share one surface for the header and its files. */
+.expanded-capsule {
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--cap-lane) var(--history-cap-fill), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) var(--history-cap-border), transparent);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
 }
-.history-file-guide::before,
-.history-file-guide::after {
-  content: "";
-  position: absolute;
-  inset-block: 0 var(--file-list-gap);
-  left: calc(var(--file-list-inset) + var(--file-guide-inset));
-  z-index: 1;
-  pointer-events: none;
-}
-.history-file-guide::before {
-  width: 24px;
-  border-bottom-left-radius: var(--radius-s);
-  background: linear-gradient(to right, var(--file-guide-shadow), transparent);
-}
-.history-file-guide::after {
-  width: 8px;
-  border: solid color-mix(in srgb, var(--file-list-lane) 46%, transparent);
-  border-width: 0 0 1px 1px;
-  border-bottom-left-radius: var(--radius-s);
+.expanded-capsule.active {
+  background: color-mix(in srgb, var(--cap-lane) var(--history-cap-active-fill), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) var(--history-cap-active-border), transparent);
 }
 
 /* History has one scroll container and uses compact rows. */
@@ -156,44 +136,6 @@
   box-shadow: none;
 }
 
-.history-file-guide .diff-list-file:is([aria-current="true"], .open, button[data-file-focus]:is(:focus-visible, .key-focus)),
-.history-file-guide .diff-list-file:has(> button[data-file-focus]:is(:focus-visible, .key-focus)) {
-  /* Match the branch label composited over the selected commit. */
-  --file-label-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-label), transparent);
-  --file-commit-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-head), transparent);
-  background: linear-gradient(var(--file-label-tint), var(--file-label-tint)),
-    linear-gradient(var(--file-commit-tint), var(--file-commit-tint));
-  background-position: right;
-  background-repeat: no-repeat;
-  background-size: calc(100% - var(--file-guide-inset)) 100%;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-}
-
-.history-file-guide button.diff-list-file:is(:focus-visible, .key-focus, [aria-current="true"]:focus) {
-  position: relative;
-  outline: none;
-}
-
-.history-file-guide :is(button.diff-list-file, .diff-list-file > :is(button.name, button.folder-name)):is(:focus-visible, .key-focus, [aria-current="true"]:focus)::after {
-  content: "";
-  position: absolute;
-  inset: 0 0 0 var(--file-guide-inset);
-  border-radius: 0 var(--radius-m) var(--radius-m) 0;
-  box-shadow: inset 0 0 0 1px var(--file-list-lane);
-  outline: none;
-  pointer-events: none;
-}
-
-/* Keep the mask on one row so a large virtualized list does not need a masked layer. */
-.history-file-guide :is(.list, .lists > .group:last-child) > :is(.history-file-rows, .file-tree):last-child [data-last-history-file] {
-  mask:
-    linear-gradient(#000 0 0) subtract,
-    radial-gradient(circle var(--radius-s) at top right, transparent calc(100% - .5px), #000 100%)
-      left bottom / calc(var(--file-guide-inset) + var(--radius-s)) var(--radius-s) no-repeat;
-}
-
-/* Redesigned History inline file list inside unified expanded soft capsule (leaves StashFiles .history-file-guide intact). */
 .history-inline-files {
   padding: 0 8px calc(var(--file-list-gap) + 6px) var(--file-list-inset);
   font-weight: 400;

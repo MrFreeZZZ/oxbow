@@ -124,8 +124,8 @@
   {@const title = entry.kind === "file" ? (entry.file.oldPath ? `${entry.file.oldPath} → ${entry.file.path}` : entry.file.path)
     : entry.kind === "folder" ? entry.path : entry.name}
   {@const current = !!file && target?.id === id && target.path === file.path}
-  <div class="pickrow" class:current class:marked={file && item.checked.has(file.path)}>
-    <button class="diff-list-row diff-list-file diff-list-row-control" class:file={!!file} class:heading={entry.kind === "untracked"}
+  <div class="pickrow diff-list-row diff-list-file" class:open={current} class:marked={file && item.checked.has(file.path)}>
+    <button class="name diff-list-row-control" class:file={!!file} class:heading={entry.kind === "untracked"}
       data-file-focus={entry.key} {title}
       aria-current={current ? "true" : undefined}
       aria-expanded={entry.kind === "file" ? undefined : entry.open}
@@ -140,7 +140,7 @@
           <HistoryIcon path={entry.file.path} />
         {/if}
         <PathName path={entry.file.path} nameFirst folders={!listView.tree} />
-        <FileBadge file={entry.file} showRename={false} />
+        <FileBadge file={entry.file} showRename={false} trimZero />
         <span class="diff-list-badge {badge.tone}" title={badge.title}>{badge.text}</span>
       {:else}
         <svg class="triangle" class:open={entry.open} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
@@ -154,7 +154,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (file buttons delegate vertical navigation) -->
-<div id={filesId} class="stash-files inline-files history-file-list history-file-guide" bind:this={root} use:registerHistoryFiles={view}
+<div id={filesId} class="stash-files inline-files history-file-list" bind:this={root} use:registerHistoryFiles={view}
   role="region" aria-label={`Files in ${item.stash.title}`} style:--history-file-row-height={`${HISTORY_FILE_ROW}px`}
   data-steps use:tabStepper={{ step: stepFile, canStep, available: scope.fileSteppers }}
   onkeydown={(event) => moveHistoryFileFocus(event, view)}>
@@ -189,17 +189,13 @@
 
 <style>
   .stash-files {
-    --file-list-inset: 24px;
-    --file-list-gap: 22px;
-    --file-list-lane: var(--stash-lane);
-    --history-file-indent: 14px;
     --history-group-action-inset: calc(var(--space-2) + 22px);
     --tick-x: calc(10px - var(--file-list-inset));
     position: relative;
   }
   .rows { position: relative; }
   /* Four ticks per History row. The open row paints its own band, even in a virtualized tree. */
-  .rows::before, .pickrow.current::before {
+  .rows::before, .pickrow.open::before {
     content: "";
     position: absolute;
     left: var(--tick-x);
@@ -208,23 +204,12 @@
     mask: repeating-linear-gradient(to bottom, #000 0 1px, transparent 1px 6px);
   }
   .rows::before {
-    inset-block: -64px 0;
-    background: color-mix(in srgb, var(--file-list-lane) 30%, transparent);
+    inset-block: -70px 0;
+    background: color-mix(in srgb, var(--cap-lane) 30%, transparent);
   }
-  .pickrow.current::before {
+  .pickrow.open::before {
     inset-block: 2px 0;
-    background: var(--file-list-lane);
-  }
-  .rows::after {
-    content: "";
-    position: absolute;
-    left: var(--tick-x);
-    bottom: -5px;
-    width: 8px;
-    height: 4px;
-    border-radius: 0 0 4px 4px;
-    background: var(--file-list-lane);
-    pointer-events: none;
+    background: var(--cap-lane);
   }
   p { color: var(--text2); font-size: var(--text-small); padding: 5px var(--history-file-indent); margin: 0; overflow-wrap: anywhere; }
   .pickrow {
@@ -234,12 +219,11 @@
     min-width: 0;
     height: var(--history-file-row-height);
     padding-inline-end: var(--history-group-action-inset);
-    border-radius: var(--radius-s);
   }
   .stash-files > .pickrow {
     height: calc(var(--history-file-row-height) + 4px);
     padding-block: 3px 1px;
-    padding-inline-start: calc(var(--history-file-indent) - var(--file-guide-inset));
+    padding-inline-start: var(--history-file-indent);
   }
   .pickrow > :global(.filter) { flex: 1; min-width: 0; }
   .pickrow > :global(.tick) {
@@ -250,21 +234,24 @@
   }
   .stash-files > .pickrow > :global(.tick) { margin-top: 1px; }
   .pickrow > :global(.tick)::before { content: ""; position: absolute; inset: -5px; }
-  .pickrow > :global(.tick:hover) { border-color: var(--stash-lane); }
-  .pickrow.marked { background: color-mix(in srgb, var(--stash-lane) 6%, transparent); }
-  .pickrow.current { background: var(--stash-selection); }
-  .pickrow > button.diff-list-file {
+  .pickrow > :global(.tick:hover) { border-color: var(--cap-lane); }
+
+  .pickrow.diff-list-file { padding: 0 var(--history-group-action-inset) 0 0; }
+  .pickrow.marked:not(.open, :hover, :focus-within) { background: color-mix(in srgb, var(--cap-lane) 6%, transparent); }
+  .pickrow > button.name {
+    display: flex;
+    align-items: center;
+    width: 100%;
     min-width: 0;
     height: 100%;
+    padding-inline-start: calc(var(--history-file-indent) + var(--tree-pad, 0px));
+    gap: 6px;
     font-size: var(--text-body);
-    gap: 8px;
-    border-radius: var(--radius-s);
+    font-weight: 400;
     white-space: nowrap;
-    padding-inline-end: 0;
+    outline: none;
   }
-  .pickrow > button.diff-list-file:hover { background: var(--hover-wash); }
-  .pickrow > button.diff-list-file[aria-current="true"] { background: transparent; }
-  .pickrow > button.heading { padding-inline-start: 2px; gap: 6px; font-size: var(--text-caption); }
+  .pickrow > button.heading { padding-inline-start: 0; font-size: var(--text-caption); }
   .heading .triangle { margin: 0 -2.5px 0 2px; color: var(--text2); }
   .warning { color: var(--orange); display: flex; flex: none; }
   .warning + :global(.path-name .file) { color: var(--orange); }

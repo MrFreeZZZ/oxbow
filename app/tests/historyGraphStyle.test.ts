@@ -73,6 +73,8 @@ test("FileLineCounts trims zeros only when requested and styles additions/deleti
 
   const commitPanel = read("../src/lib/CommitPanel.svelte");
   assert.match(commitPanel, /<FileBadge \{file\} showRename=\{!view\} trimZero=\{!!view\} \/>/);
+  const stashFiles = read("../src/lib/StashFiles.svelte");
+  assert.match(stashFiles, /<FileBadge [^>]*\btrimZero \/>/);
 
   // Working-copy rows preserve full +add −del counts (required by commitPerf assertions).
   const changesRow = read("../src/lib/ChangesFileRow.svelte");
@@ -97,7 +99,10 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
   const mirrorFill = "color-mix(in srgb, var(--text) 10%, var(--win))";
   assert.ok(tabs.includes(mirrorFill), "RepoTabStrip active light tab must use Light: Mirror fill");
   assert.ok(diffList.includes(mirrorFill), "History inline selected light file must use Light: Mirror fill");
-  assert.ok(diffList.includes(".history-file-guide"), "StashFiles guide rule must remain intact");
+  const stashList = read("../src/lib/StashList.svelte");
+  assert.ok(stashList.includes("class:expanded-capsule={open}"));
+  assert.ok(stashList.includes('class="history-inline-files"'));
+  assert.doesNotMatch(diffList, /\.history-file-guide/);
 
   const inlineSection = diffList.slice(diffList.indexOf(".history-inline-files {"));
   assert.doesNotMatch(inlineSection, /\[aria-current="true"\]:focus/, "Clicking an inline file must not add an extra focus ring");

@@ -48,6 +48,9 @@ export const stashScenarios = [
         await page.until(() => page.all(".stashes-screen .diff-toolbar", "+15").length, "15 new lines in older stash");
         page.all(".stash-list .card")[0].click();
         await page.until(() => page.all(".stash-files .file").length, "matching untracked files");
+        const added = document.querySelector('.stash-files button[title="examples/note-14.txt"] .file-line-counts');
+        const total = document.querySelector(".stash-list .card .total .del");
+        if (added?.textContent.trim() !== "+1" || total?.textContent !== "−0") throw Error("trim zero counts only in file rows");
         await page.until(() => page.all('.stashes-screen .section-head[aria-label="Untracked changes"]').length, "untracked diff loaded");
         if (page.all(".stashes-screen .section-head").length !== 1) throw Error("empty tracked group");
       });
@@ -363,8 +366,10 @@ export const stashScenarios = [
           return style.outlineStyle === "none" && style.boxShadow.includes("inset") && style.boxShadow.includes("0px 0px 0px 1px");
         };
         const ticks = (button) => getComputedStyle(button.parentElement, "::before").content !== "none";
-        const guide = getComputedStyle(files(latest), "::before");
-        check(guide.backgroundImage.includes("linear-gradient") && guide.pointerEvents === "none", "missing file guide");
+        const capsule = latest.closest(".expanded-capsule.active");
+        check(capsule?.contains(files(latest)) && getComputedStyle(capsule).borderRadius === "9px"
+          && getComputedStyle(capsule).boxShadow.includes("inset"), "the card and files must share the History capsule");
+        check(getComputedStyle(files(latest), "::before").content === "none", "unexpected separate file guide");
         check(!ticks(file(latest)) && file(latest).offsetHeight === 24, "wrong initial file row geometry");
         groups()[0].click();
         await page.paint();
@@ -379,11 +384,15 @@ export const stashScenarios = [
         await page.paint();
         check(current(file(latest)) && document.activeElement === file(latest), "click must focus and open a file");
         check(ticks(file(latest)), "the open file needs highlighted ticks");
-        check(thinFocus(file(latest), "::after"), "clicked file needs the thin History focus ring");
+        const openRow = file(latest).parentElement;
+        check(openRow.querySelector('[role=checkbox]') && getComputedStyle(openRow).borderRadius === "7px"
+          && getComputedStyle(openRow).boxShadow.includes("inset"),
+          "the open file and checkbox must share the History selection");
+        check(!thinFocus(file(latest), "::after"), "the file button must not add a second focus ring");
         await key("ArrowDown");
         const group = files(latest).querySelector('button[title="Untracked"]');
         check(document.activeElement === group && expanded(group), "group missing in arrow navigation");
-        check(thinFocus(group, "::after") && current(file(latest)), "group focus must preserve the open file");
+        check(thinFocus(group.parentElement, "::after") && current(file(latest)), "group focus must preserve the open file");
         await key(" ");
         await key(" ", { repeat: true });
         check(!expanded(group), "repeated Space toggled the group");
@@ -398,7 +407,7 @@ export const stashScenarios = [
         await key("ArrowRight");
         await key("ArrowRight");
         check(document.activeElement === file(older), "Right did not enter the file list");
-        check(thinFocus(file(older), "::after"), "keyboard navigation needs the thin History focus ring");
+        check(thinFocus(file(older).parentElement, "::after"), "keyboard navigation needs the thin History focus ring");
         await key(" ", { shiftKey: true });
         const checked = (el) => el.parentElement.querySelector('[role=checkbox]').getAttribute("aria-checked");
         check(checked(file(older)) === "true" && checked(file(latest)) === "false" && current(file(latest)), "selection leaked across stashes");

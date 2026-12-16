@@ -1125,16 +1125,8 @@
     position: absolute;
     left: 6px;
     right: 6px;
-    border-radius: 9px;
-    background: color-mix(in srgb, var(--cap-lane) var(--history-cap-fill), transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) var(--history-cap-border), transparent);
     pointer-events: none;
     z-index: 1;
-    transition: background-color 140ms ease, box-shadow 140ms ease;
-  }
-  .expanded-capsule.active {
-    background: color-mix(in srgb, var(--cap-lane) var(--history-cap-active-fill), transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) var(--history-cap-active-border), transparent);
   }
   .expanded-capsule.compare-second {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) 42%, transparent);
