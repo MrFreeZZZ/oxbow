@@ -687,7 +687,7 @@
                 </span>
               {/if}
               {#if detail?.counted || known.has(file.path)}
-                <FileBadge {file} showRename={!view} />
+                <FileBadge {file} showRename={!view} trimZero={!!view} />
               {/if}
             </button>
           {/snippet}

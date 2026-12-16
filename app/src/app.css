@@ -122,6 +122,12 @@
   --diff-bar-hover-wash: 8%;
   --diff-bar-press-wash: 14%;
   --diff-sticky-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
+  /* Expanded commit capsules in History and floating selected file pill tokens. */
+  --history-cap-fill: 5%;
+  --history-cap-border: 18%;
+  --history-cap-active-fill: 10%;
+  --history-cap-active-border: 36%;
+  --history-cap-head-wash: 2.5%;
 
   --dim: rgba(0, 0, 0, 0.16);
   --sheet-base: #fcfcfd;
@@ -316,6 +322,11 @@
   --diff-bar-hover-wash: 10%;
   --diff-bar-press-wash: 16%;
   --diff-sticky-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  --history-cap-fill: 5%;
+  --history-cap-border: 18%;
+  --history-cap-active-fill: 11%;
+  --history-cap-active-border: 38%;
+  --history-cap-head-wash: 2.5%;
 
   --dim: rgba(0, 0, 0, 0.35);
   --sheet-base: #2c2c30;
@@ -1017,6 +1028,8 @@ button.top.key-focus {
   --diff-bar-shut-text: 86%;
   --diff-bar-stuck-fill: 26%;
   --diff-bar-stuck-border: 56%;
+  --history-cap-border: 34%;
+  --history-cap-active-border: 52%;
   --update-bg: linear-gradient(
     115deg,
     #0e5fa8 0%,

@@ -6,7 +6,7 @@
   import type { FileChange } from "./types";
   import { fileBadge } from "./unusual";
 
-  let { file, showRename = true }: { file: FileChange; showRename?: boolean } = $props();
+  let { file, showRename = true, trimZero = false }: { file: FileChange; showRename?: boolean; trimZero?: boolean } = $props();
 
   const badge = $derived(fileBadge(file));
   const moveBadge = $derived(file.status === "copied" ? "Copied" : file.status === "renamed" && showRename ? "Renamed" : null);
@@ -17,7 +17,7 @@
   <span class="note" class:warn={badge.warn}>{badge.note}</span>
 {:else}
   {#if moveBadge}<span class="badge" title={file.oldPath ? `From ${file.oldPath}` : undefined}>{moveBadge}</span>{/if}
-  <FileLineCounts add={file.additions} del={file.deletions} />
+  <FileLineCounts add={file.additions} del={file.deletions} {trimZero} />
 {/if}
 
 <style>

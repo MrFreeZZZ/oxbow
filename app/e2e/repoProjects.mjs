@@ -179,7 +179,7 @@ export async function exerciseRepositoryProjects(page, paths) {
       ? `color-mix(in srgb, var(--text) 15%, ${track})`
       : dark
         ? `color-mix(in srgb, var(--text) 19%, ${track})`
-        : "color-mix(in srgb, var(--text) 2%, var(--win))";
+        : "color-mix(in srgb, var(--text) 10%, var(--win))";
     check(standalone.height === "28px" && standalone.borderRadius === "7px" &&
       standalone.backgroundColor === background(expectedActive) && standalone.boxShadow !== "none",
       `${theme}: wrong standalone selection shape or color`);

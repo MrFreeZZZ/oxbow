@@ -777,8 +777,8 @@
   }
   .item:not(.selected):has(.tab-button:active)::before { background: var(--press-wash); }
   .item.selected::before {
-    background: color-mix(in srgb, var(--text) 2%, var(--win));
-    box-shadow: 0 1px 3px rgb(0 0 0 / 11%), inset 0 0 0 1px color-mix(in srgb, var(--text) 19%, transparent), inset 0 1px 0 rgb(255 255 255 / 85%);
+    background: color-mix(in srgb, var(--text) 10%, var(--win));
+    box-shadow: 0 2px 5px rgb(0 0 0 / 14%), 0 1px 1.5px rgb(0 0 0 / 10%), inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent), inset 0 1px 0 rgb(255 255 255 / 85%);
   }
   :global(:root[data-theme="dark"]) .item.selected::before {
     background: color-mix(in srgb, var(--text) 19%, var(--track));

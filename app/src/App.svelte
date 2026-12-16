@@ -3092,7 +3092,7 @@
           <div class="graph-header" style:--graph-left={`${GRAPH_FIRST_LANE_X}px`}>
             <div class="graph-top">
               {#if cleanWorktree}
-                <div class="history-clean" style:color={lane(headColor)} style:visibility={showCleanWorktree ? undefined : "hidden"}
+                <div class="history-clean" style:visibility={showCleanWorktree ? undefined : "hidden"}
                   aria-busy={changesPhase === "loading"}>
                   <LucideIcon name="check" size={13} />
                   <span>No uncommitted changes</span>
@@ -3812,22 +3812,27 @@
   .graph-header {
     --graph-status-icon: 13px;
     --graph-status-gap: 5px;
+    container: graph-header / inline-size;
     display: flex;
     flex-direction: column;
     gap: 2px;
     flex-shrink: 0;
-    padding: 3px 10px 3px var(--graph-left);
+    padding: 0 8px 0 var(--graph-left);
+    border-bottom: 1px solid var(--sep);
     color: var(--text2);
     font-size: var(--text-caption);
     font-weight: 600;
     line-height: 1.35;
     overflow-wrap: anywhere;
   }
+  .graph-header:has(> .graph-context, > .graph-note) {
+    padding-bottom: 4px;
+  }
   .graph-top {
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    min-height: 22px;
+    height: 32px;
   }
   .graph-actions {
     display: flex;
@@ -3842,7 +3847,16 @@
     gap: var(--graph-status-gap);
     min-width: 0;
     font-size: var(--text-small);
+    font-weight: 500;
+    color: var(--text2);
     line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .history-clean :global(.icon) {
+    color: var(--green);
+    flex-shrink: 0;
   }
   .graph-context,
   .graph-note {
@@ -3876,17 +3890,19 @@
   .focus-toggle {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
-    min-width: 0;
-    min-height: 22px;
-    padding: 2px 9px 2px 7px;
-    border-radius: var(--radius-s);
+    min-width: 24px;
+    height: 24px;
+    padding: 0 9px 0 7px;
+    border-radius: 6px;
     font-size: var(--text-caption);
     font-weight: 600;
     color: var(--text2);
-    line-height: 1.2;
-    text-align: left;
-    white-space: normal;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background var(--ease), color var(--ease), box-shadow var(--ease);
   }
   .focus-toggle:hover {
     background: var(--field);
@@ -3895,6 +3911,16 @@
   .focus-toggle.on {
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+  }
+  @container graph-header (width < 360px) {
+    .focus-toggle {
+      padding: 0;
+      width: 24px;
+    }
+    .focus-toggle span {
+      display: none;
+    }
   }
   .panel.details-hidden { display: none; }
 
@@ -3933,8 +3959,10 @@
   }
   /* The details panel's bar, level with the graph's. */
   .panel-bar {
+    height: 33px;
     padding: 0 8px 0 16px;
     gap: 2px;
+    border-bottom: 1px solid var(--sep);
   }
   .graph-tools,
   .history-view-actions {
@@ -3942,6 +3970,11 @@
     align-items: center;
     flex-shrink: 0;
     gap: 2px;
+  }
+  .graph-tools :global(.bar-button) {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
   }
   /* The width limit follows the actual content width while the sidebar slides. */
   .panel {

@@ -31,13 +31,18 @@
 
 <style>
   button {
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-s);
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
     color: var(--text2);
     flex-shrink: 0;
     display: grid;
     place-items: center;
   }
-  button:hover, button[aria-expanded="true"] { color: var(--text); background: var(--field); }
+  button:hover { color: var(--text); background: var(--field); }
+  button[aria-expanded="true"] {
+    color: var(--text);
+    background: var(--side-sel);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent);
+  }
 </style>

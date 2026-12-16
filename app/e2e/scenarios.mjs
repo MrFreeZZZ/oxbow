@@ -489,9 +489,10 @@ export const SCENARIOS = [
           throw new Error("Filter files and the commit file rows do not share the same right edge");
         if (Math.abs(commitFilter.left - commitRows[0].querySelector(".history-file-icon").getBoundingClientRect().left) > 0.5)
           throw new Error("Filter files does not align with the commit file icons");
-        const shadow = getComputedStyle(files().closest(".inline-files"), "::before");
-        if (!shadow.backgroundImage.includes("linear-gradient") || shadow.pointerEvents !== "none" || pinnedTitle())
-          throw new Error("The file guide needs a non-interactive gradient, with no duplicate title before scrolling");
+        const capsule = scroll.querySelector(".expanded-capsule.active");
+        const capsuleStyle = capsule && getComputedStyle(capsule);
+        if (!capsule || capsuleStyle.backgroundColor === "rgba(0, 0, 0, 0)" || capsuleStyle.boxShadow === "none" || capsuleStyle.pointerEvents !== "none" || pinnedTitle())
+          throw new Error("The expanded commit needs a non-interactive tinted capsule, with no duplicate title before scrolling");
         const checkBand = async (label) => {
           await page.until(() => {
             const ticks = scroll.querySelector(".file-graph-ticks");
