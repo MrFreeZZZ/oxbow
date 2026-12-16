@@ -691,6 +691,19 @@ button.top.key-focus {
   background: var(--field);
   color: var(--text);
 }
+.bar-button.open-changes {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  color: var(--text);
+  opacity: 0;
+  pointer-events: none;
+}
+:hover > .bar-button.open-changes,
+.bar-button.open-changes:focus {
+  opacity: 1;
+  pointer-events: auto;
+}
 .bar-button:disabled {
   opacity: 0.45;
   cursor: default;

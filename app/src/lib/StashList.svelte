@@ -402,7 +402,6 @@
   .pill { font-weight: 530; }
   .pill.gone { text-decoration: line-through; }
   .tag { box-shadow: inset 0 0 0 1px var(--sep); }
-  .open-changes { position: absolute; right: 6px; top: 6px; width: 24px; height: 24px; opacity: 0; }
-  .card-wrap:is(:hover, :has(.open-changes:focus)) .open-changes { opacity: 1; }
+  .open-changes { right: 6px; top: 6px; }
   .card-wrap:is(:hover, :has(.open-changes:focus)) .ref { margin-right: 25px; }
 </style>

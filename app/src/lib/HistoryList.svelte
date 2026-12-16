@@ -888,18 +888,16 @@
                 {/if}
               {/if}
             </span>
-            <span class="hover-actions">
-              <button type="button" class="button icon-only mini open-changes" tabindex="-1"
-                aria-label="Open Changes" title="Open Changes"
-                onclick={(event) => {
-                  event.stopPropagation();
-                  onOpenChanges(row.id);
-                }}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <use href={`#${openChangesIcon}`} />
-                </svg>
-              </button>
-            </span>
+            <button type="button" class="open-changes bar-button" tabindex="-1"
+              aria-label="Open Changes" title="Open Changes"
+              onclick={(event) => {
+                event.stopPropagation();
+                onOpenChanges(row.id);
+              }}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <use href={`#${openChangesIcon}`} />
+              </svg>
+            </button>
           </div>
         {/each}
 
@@ -1360,48 +1358,14 @@
     background: color-mix(in srgb, var(--lane-0) 6%, transparent);
     border-color: color-mix(in srgb, var(--lane-0) 40%, transparent);
   }
-  .row .hover-actions {
-    position: absolute;
-    inset-block: 1px;
-    inset-inline-end: 1px;
-    width: 46px;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    padding-right: 7px;
-    border-top-right-radius: 8px;
-    border-bottom-right-radius: 8px;
-    background: linear-gradient(to right, transparent, var(--surface-graph, var(--graph-bg)) 42%);
-    opacity: 0;
-    pointer-events: none;
+  .row:is(:hover, :focus-within) {
+    padding-right: 38px;
+  }
+  .open-changes {
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
     transition: opacity 110ms ease;
-  }
-  .row.picked .hover-actions,
-  .row.expanded-head .hover-actions {
-    background: linear-gradient(
-      to right,
-      transparent,
-      color-mix(in srgb, var(--ring) 12%, var(--graph-bg)) 44%
-    );
-  }
-  .row .open-changes {
-    width: 24px;
-    height: 24px;
-    border-radius: var(--radius-s);
-    background: var(--win);
-    color: var(--text);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent),
-      0 1px 3px rgba(0, 0, 0, 0.12);
-  }
-  .row .open-changes:hover {
-    background: var(--field);
-  }
-  .row:hover .hover-actions,
-  .row:focus-within .hover-actions,
-  .hover-actions:has(.open-changes:focus) {
-    opacity: 1;
-    pointer-events: auto;
   }
   .row.picked {
     background: var(--flash);
