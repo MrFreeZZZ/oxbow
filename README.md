@@ -13,11 +13,11 @@
 </p>
 
 <p align="center">
-  A fast desktop Git client for macOS, Linux and Windows.<br>
-  Open changed files right in the commit graph, stage the lines you want, and recover lost commits from the Operation Log.
+  A desktop Git client for macOS, Linux and Windows.<br>
+  Browse files in the commit graph, compare branches, stage individual lines and recover lost commits.
 </p>
 
-<p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> · <a href="#work-with-individual-files-in-a-stash">Work with stashes</a> · <a href="#find-a-lost-commit">Find a lost commit</a> · <a href="#make-oxbow-yours">Make Oxbow yours</a></p>
+<p align="center"><a href="https://github.com/MrFreeZZZ/oxbow/releases/latest">Download Oxbow</a> · <a href="#compare-branches-and-commits">Compare branches</a> · <a href="#work-with-individual-files-in-a-stash">Work with stashes</a> · <a href="#find-a-lost-commit">Find a lost commit</a> · <a href="#make-oxbow-yours">Make Oxbow yours</a></p>
 
 <p align="center">
   <picture>
@@ -26,7 +26,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Open a commit’s file tree and click a file to see its diff beside the graph, with branch points and merges still in view.</sub></p>
+<p align="center"><sub>This commit adds retries for HTTP 429 responses. Click <code>retry.test.ts</code> in the tree to see how the new behavior is tested.</sub></p>
 
 <p align="center">
   <picture>
@@ -35,7 +35,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Review the staged changes to <code>retry.ts</code> as you write the commit message. The other two files stay out of this commit. The background is <a href="#backgrounds">Horizon</a>.</sub></p>
+<p align="center"><sub>Only <code>retry.ts</code> is staged. The server change and the new playbook stay out of this commit. The background is <a href="#backgrounds">Horizon</a>.</sub></p>
 
 ## Why Oxbow
 
@@ -45,7 +45,7 @@ By default, you see the exact Git command before a risky operation runs. If a re
 
 ## Browse changed files right in History
 
-Click a commit or **Uncommitted changes** to see its files directly below it in the graph. Each expanded commit and its files stay together in a single block. Keep several lists open and click a file in any of them to see its diff. Click a pinned file list header to return to the start of that list without losing your selection.
+Click a commit or **Uncommitted changes** to expand its files in the graph. Keep several lists open and click a file to see its diff. Use **Open Changes** on a row to review all its changes together. Click a pinned file list header to return to the start of that list without losing your selection.
 
 Use ↑ and ↓ to move through commits and files. Press → to expand a commit and → again to enter its file list. Press **Space** on a file to open its diff. Press ← to return to the commit, then ← again to collapse it. **Page Up** and **Page Down** move through longer histories.
 
@@ -56,6 +56,28 @@ Stage or unstage files from their rows in **Uncommitted changes**. Use **Hide Di
 Drag the divider between the graph and the diff to give either pane more room. When you resize the pinned sidebar, the panes keep their proportions until one reaches its minimum width. Oxbow remembers the layout across tabs.
 
 Each file’s diff header stays visible as you scroll through its changes. Expand unchanged lines around a hunk or choose **Show All** to see the entire file without losing your place. **Hide Unchanged** folds the context again. Added and deleted files use the full width of the diff pane in History and Stashes.
+
+## Compare branches and commits
+
+In **History**, select the starting commit, then right-click a different commit and choose **Compare with… → Selected Commit**. The first commit becomes **Base** and the one you right-clicked becomes **Compare**.
+
+To pick a branch or tag by name, choose **Compare with… → Branch, Tag or Commit…**. You can combine words from the commit message, the author’s name or email and a SHA prefix in one search. Click **Base** or **Compare** to change either side, or use the arrows between them to swap sides.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/compare-dark.png">
+    <img src="docs/images/compare-light.png" width="100%" alt="Tip to Tip comparison from notes to main, with both commits expanded and the retry.ts diff open">
+  </picture>
+</p>
+
+<p align="center"><sub>The commit on <code>notes</code> added <code>notes.ts</code>. The comparison shows a deletion because it runs from <code>notes</code> to <code>main</code>, where the file doesn’t exist.</sub></p>
+
+- **Tip to Tip**, the default, compares the two snapshots directly. Here, **File changes** lists three files, including `notes.ts`.
+- **From Common Ancestor** shows what the **Compare** side changed since the branches split. Here, only `retry.ts` and `retry.test.ts` remain in **File changes**.
+
+Expand a commit under **Only on main** or **Only on notes** to inspect its own files alongside the combined list. Click a file to see its diff. Press **Esc** to return to the graph. If a picker or filter is active, **Esc** dismisses it first.
+
+Two shortcuts use the branch you have checked out. **Remote** compares the commit you right-clicked with the locally stored upstream tip. Fetch first to update it. **Merge Base** uses the remote base branch Oxbow detects for your checkout and opens **From Common Ancestor**. If a shortcut is unavailable, the menu explains why.
 
 ## What you can do
 
@@ -73,15 +95,15 @@ Right-click a tab to color its folder icon. Each working folder, including a lin
 
 **Read the graph.** The checked-out branch runs down the left to its fork point. The production branch is the trunk, usually `main` or `master`. Each branch keeps its color along its line. Yellow marks tags, rings mark merges and forks, and dashed lines show commits the remote doesn’t have yet. The **Branches** sidebar shows how far each local branch is ahead of or behind its upstream. Click a branch to locate its tip or double-click to check it out.
 
-Search commit messages or changed code, compare branches or commits, then use **Back** and **Forward** to return to your place.
+Search commit messages or changed code. Use **Back** and **Forward** to revisit earlier selections.
 
 **Trace a file.** Choose **Browse Files at This Commit** to see a revision’s full tree. Filter paths or switch from **Files** to **Content** to find text across files in that snapshot. Compare a file with your working copy or save a copy of that revision. In **File History**, use **Select for Compare** and **Compare with Selected** to compare two versions. **Blame** shows which commit last changed each line.
 
-**Shape a commit.** Stage by file, hunk or line. Changelists group files and runs of lines and use a separate index when you commit them. Start a message from Git’s `commit.template`, amend the last commit or return to a saved draft. Oxbow checks staged lines for secrets by default and runs configured commit checks.
+**Shape a commit.** Stage by file, hunk or line. You can also stash staged changes, a hunk or selected lines. Changelists group files and runs of lines and use a separate index when you commit them. Start a message from Git’s `commit.template`, amend the last commit or return to a saved draft. Oxbow checks staged lines for secrets by default and runs configured commit checks.
 
 In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes**. Review and stage changes by section in the full-width diff.
 
-**Compare revisions.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side. You can also check line endings where available and copy selected code.
+**Read a diff.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side.
 
 **Edit a stack.** Reorder, reword, edit, squash, fix up or drop commits across branches built on one another. Move a commit to another branch in the stack, split it in two or move the stack onto the latest trunk commit. Oxbow previews the rewrite and reports the first conflict, commits that would become empty and branches that would need a force push.
 
@@ -106,7 +128,9 @@ On Windows and Linux, press **F10** or click **⋮** beside **Settings** to open
 
 ## Work with individual files in a stash
 
-Stash staged changes, a hunk or selected lines. Open **Stashes** and filter by message, branch or filename. Expand a stash and click a file to review its diff. Use the checkboxes or **Shift+Space** to select files for **Stash Actions**. Checked files stay selected even when a filter hides them.
+Open **Stashes** and filter by message, branch or filename. Expand a stash to browse its files as a list or tree, just as in History. Click a file for its diff or use **Open Changes** on the stash to review everything together.
+
+Use the checkboxes or **Shift+Space** to select files for **Stash Actions**. Checked files stay selected even when a filter hides them.
 
 <p align="center">
   <picture>
@@ -115,7 +139,7 @@ Stash staged changes, a hunk or selected lines. Open **Stashes** and filter by m
   </picture>
 </p>
 
-Choose **Apply 2 Selected Files…** to bring back the retry logic and its test together. Both changes must apply cleanly. The full stash, your staged changes and `server.ts` stay as they are. **Export 2 Selected Files as Patch…** saves the same selection in one patch.
+Choose **Apply 2 Selected Files…** to bring back the retry logic for HTTP 502 responses and its test. Both changes must apply cleanly. The full stash, your staged changes and `server.ts` stay as they are. **Export 2 Selected Files as Patch…** saves the same selection in one patch.
 
 Right-click a modified file and choose **Compare with Working Copy** to check your local edits first. **Take Stashed Version…** replaces the entire file and overwrites unstaged edits to it.
 
@@ -123,7 +147,7 @@ You can also rename a stash or remove selected files from it. Undoing either of 
 
 Finish or abort any Git operation and resolve index conflicts before renaming a stash, applying or removing selected files, or taking a stashed version.
 
-## Recovery, with the details visible
+## Before and after a hard reset
 
 Before a hard reset, the confirmation shows how many commits will leave the branch and warns about uncommitted files. Review the Git command and select **Create a backup branch** to keep the original tip. Save uncommitted changes separately.
 
@@ -139,7 +163,7 @@ If the reset was a mistake, **Undo** in the notification or **Operation Log** le
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/undo-dark.png">
-    <img src="docs/images/undo-light.png" width="720" alt="Undo preview showing how Oxbow will return feature/retries to 4840583 and restore the index and working files">
+    <img src="docs/images/undo-light.png" width="720" alt="Undo preview showing how Oxbow will return feature/retries to 7bcb8ca and restore the index and working files">
   </picture>
 </p>
 
@@ -147,17 +171,38 @@ If the reset was a mistake, **Undo** in the notification or **Operation Log** le
 
 **Force pushes** check the expected remote commit for each branch, even if a background fetch has run since the preview. Pushing several branches of a stack together requires a server that supports atomic pushes. If the server rejects one branch, none of them change.
 
-**Recovery limits.** Undo covers supported local actions, including merges, rebases, discarded changes, deleted branches and dropped stashes. It can’t reverse remote changes or arbitrary scripts. Snapshots exclude ignored files and untracked files over 50 MiB. Finish or abort an in-progress Git operation before using Undo or Restore. Snapshots can’t recreate conflict stages, operation metadata or Git’s shared rerere cache. You can still open **Saved Files** and use **Save As…** to recover an available copy.
+### What Undo can recover
+
+Undo covers supported local actions, including merges, rebases, discarded changes, deleted branches and dropped stashes. It can’t reverse remote changes or arbitrary scripts. Snapshots exclude ignored files and untracked files over 50 MiB. Finish or abort an in-progress Git operation before using Undo or Restore. Snapshots can’t recreate conflict stages, operation metadata or Git’s shared rerere cache. You can still open **Saved Files** and use **Save As…** to recover an available copy.
 
 Undo history defaults to 30 days. Git can remove objects sooner. Files Oxbow moves aside stay for 30 days. **Local History** records eligible saves from any editor while the repository is open. It keeps files up to 1 MiB for seven days by default, with a 256 MiB limit per worktree. Adjust both history periods in **Settings → Safety & Recovery**.
 
 ## Find a lost commit
 
-Open **Operation Log** in the sidebar. If you want to keep a lost commit without changing your checkout, go straight to [Git Reflog](#keep-the-commits-with-git-reflog). To reverse an action you took in Oxbow, start on the **Oxbow** tab. If neither log has the work, try [Deep Recovery](#search-local-objects-with-deep-recovery).
+A hard reset moved `feature/retries` back three commits, from `7bcb8ca` to `599f28c`. Open **Operation Log** in the sidebar. Use [Git Reflog](#keep-the-commits-with-git-reflog) to keep the commits on a new branch, or [Oxbow](#review-a-step-in-oxbow) to review and reverse a local action. If neither log has the work, try [Deep Recovery](#search-local-objects-with-deep-recovery).
+
+### Keep the commits with Git Reflog
+
+**Git Reflog** also shows moves made in a terminal or another Git client. Start with **Lost only**. In this example, one entry at the tip of the lost chain lets you recover all three commits. Turn the filter off to see each move, as shown below.
+
+1. Search by SHA, author or message. Narrow the results by source, action or date. The sources are HEAD, local branches and remote-tracking branches. Remote entries cover only updates this local repository observed.
+2. Expand a row and check **Changes**. Return to **Overview** to see how many commits you can keep. For a comparison with HEAD or a cherry-pick, open **Show in History** and choose **Compare** or **Cherry-Pick…**.
+3. To keep the original commits, choose **Create Branch…** on the newest lost commit in the chain. Enter a name and leave **Switch to the new branch** off to stay on your current branch.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/reflog-dark.png">
+    <img src="docs/images/reflog-light.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at 7bcb8ca">
+  </picture>
+</p>
+
+<p align="center"><sub>Creating <code>feature/recovered-retries</code> at <code>7bcb8ca</code> keeps all three commits. The checked-out branch stays at <code>599f28c</code>.</sub></p>
+
+The expiry date is an estimate based on Git’s retention rules for that entry. Git can expire the log entry and prune the commit at different times. Recover important work before running cleanup.
 
 ### Review a step in Oxbow
 
-In this example, a hard reset moved `feature/retries` back three commits, from `4840583` to `570fe48`. Search by operation, branch or SHA. Filter by action, branch or date, or turn on **Only risky** or **Failed**. Expand a row to see where HEAD moved and whether the staging area changed.
+On the **Oxbow** tab, search by operation, branch or SHA. Filter by action, branch or date, or turn on **Only risky** or **Failed**. Expand a row to see where HEAD moved and whether the staging area changed.
 
 - **Overview** shows the recovery point. **Undo…** returns to the state *before* the latest step. **Redo…** is available when the latest step is an undo. For an older step, **Restore to Here…** returns to the state *after* that step and undoes every later step, including those hidden by filters. If a step saved only the stash list and a later step saved files, you can’t restore to that earlier step.
 - **Changes** shows what the selected step did. For a commit, that’s the committed diff. For Stage or Unstage, it’s the change to the index.
@@ -167,30 +212,11 @@ In this example, a hard reset moved `feature/retries` back three commits, from `
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/operation-log-dark.png">
-    <img src="docs/images/operation-log-light.png" width="100%" alt="Operation Log timeline from commit 4840583 through Stage and Hard reset, with a warning that restoring would undo two steps">
+    <img src="docs/images/operation-log-light.png" width="100%" alt="Operation Log at commit 7bcb8ca showing three later steps that Restore to Here would undo">
   </picture>
 </p>
 
-<p align="center"><sub>Restoring to the commit would undo both Stage and Hard reset. To keep the staged test as well, undo just the reset.</sub></p>
-
-### Keep the commits with Git Reflog
-
-**Git Reflog** also shows moves made in a terminal or another Git client. Start with **Lost only** to find commits left behind by a reset, rebase or branch deletion. Turn it off to see the sequence of moves, including repeated visits to a commit.
-
-1. Search by SHA, author or message. Narrow the results by source, action or date. The sources are HEAD, local branches and remote-tracking branches. Remote entries cover only updates this local repository observed.
-2. Expand a row and check **Changes**. Return to **Overview** to see how many commits you can keep. For a comparison with HEAD or a cherry-pick, open **Show in History** and choose **Compare** or **Cherry-Pick…**.
-3. To keep the original commits, choose **Create Branch…** on the newest lost commit in the chain. Enter a name and leave **Switch to the new branch** off to stay on your current branch.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/reflog-dark.png">
-    <img src="docs/images/reflog-light.png" width="100%" alt="Git Reflog filtered to today’s local branch moves, with three lost commits and Create Branch at 4840583">
-  </picture>
-</p>
-
-<p align="center"><sub>A new branch at <code>4840583</code> keeps all three commits. The checked-out branch stays at <code>570fe48</code>.</sub></p>
-
-The expiry date is an estimate based on Git’s retention rules for that entry. Git can expire the log entry and prune the commit at different times. Recover important work before running cleanup.
+<p align="center"><sub>Restoring to <code>7bcb8ca</code> would undo three steps, including the creation of <code>feature/recovered-retries</code>. To recover just the staged test, open <strong>Saved Files</strong> on the Stage row.</sub></p>
 
 ### Search local objects with Deep Recovery
 
@@ -238,7 +264,7 @@ Keep **Detect system color mode** on to remember a theme for each system mode. T
 
 ### Backgrounds
 
-In **Settings → Appearance → Background**, choose **Horizon**, **Oxbow**, **Dunes**, **Contours**, **Aurora** or **Prism**. Each design takes its colors from your theme and varies slightly by repository. **Echo repository & tab tag** blends in the color of the tab or project. If you used one of the seasonal photos, Oxbow switches to Horizon.
+In **Settings → Appearance → Background**, choose **Horizon**, **Oxbow**, **Dunes**, **Contours**, **Aurora** or **Prism**. Each design takes its colors from your theme and varies slightly by repository. **Echo repository & tab tag** blends in the color of the tab or project. If you previously selected a built-in seasonal photo, Oxbow switches to Horizon.
 
 <p align="center">
   <picture>
