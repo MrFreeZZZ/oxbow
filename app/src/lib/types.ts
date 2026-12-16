@@ -439,7 +439,7 @@ export interface CompareCommit {
 }
 
 export interface CompareFile extends FileChange {
-  /** The newest commit of the compared side that touched the file. */
+  /** Newest commit touching the file on Compare, or on Base when onlyBase is true. */
   last: string | null;
   /** Tip to Tip only: the difference comes from the base side's newer commits alone. */
   onlyBase: boolean;

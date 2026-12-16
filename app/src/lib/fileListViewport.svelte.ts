@@ -1,7 +1,7 @@
 import { HISTORY_FILE_ROW, type HistoryFilesViewport } from "./historyFiles";
 
 /** A scrollable file list with its own viewport. History supplies its shared graph viewport. */
-export function fileListViewport(rowHeight = HISTORY_FILE_ROW) {
+export function fileListViewport(rowHeight = HISTORY_FILE_ROW, layout?: () => unknown, padding?: () => number) {
   let node: HTMLDivElement | undefined;
   let top = $state(0);
   let height = $state(0);
@@ -19,9 +19,9 @@ export function fileListViewport(rowHeight = HISTORY_FILE_ROW) {
     get node() { return node; },
     get top() { return top; },
     get height() { return height; },
-    get layout() { return height; },
+    get layout() { return layout ? [height, layout()] : height; },
     rowHeight,
-    scrollPadding: 0,
+    get scrollPadding() { return padding?.() ?? 0; },
     lists: new Map(),
     scrollTo(value) {
       if (!node) return;

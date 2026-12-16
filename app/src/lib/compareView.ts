@@ -1,0 +1,61 @@
+import type { CompareCommit, CompareFile, Comparison, FileChange, FileDiff, FileStatus } from "./types";
+
+export type CompareSelection = { id: string; path: string | null };
+export const summarySelection: CompareSelection = { id: "", path: null };
+
+export const showCompareFilter = (count: number) => count >= 5;
+
+// The comparison runs Base → Compare. A rename undone in this direction
+// belongs to the path on Base, even if several renames were combined.
+export function compareOrigin(file: CompareFile) {
+  const path = file.onlyBase && file.status === "renamed" ? file.oldPath ?? file.path : file.path;
+  return { path, commit: file.last };
+}
+
+export function compareGroups(c: Comparison, search: string) {
+  const needle = search.trim().toLowerCase();
+  const matches = (row: CompareCommit) => !needle ||
+    [row.summary, row.authorName, row.id].some(value => value.toLowerCase().includes(needle));
+  return [
+    { side: "target", rows: c.ahead.filter(matches), total: c.aheadCount, loaded: c.ahead.length },
+    { side: "base", rows: c.behind.filter(matches), total: c.behindCount, loaded: c.behind.length },
+  ].filter(g => g.total && (!needle || g.rows.length));
+}
+
+const order: FileStatus[] = ["modified", "added", "deleted", "renamed", "copied", "untracked", "conflicted"];
+
+// Keep Git's order within each section. Page offsets always refer to the unfiltered Git list.
+export function compareFiles(files: FileChange[], query: string) {
+  const needle = query.trim().toLowerCase();
+  const visible = files.filter(f => !needle || f.path.toLowerCase().includes(needle) || f.oldPath?.toLowerCase().includes(needle));
+  return visible.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
+}
+
+export function lineTotals(files: FileChange[]) {
+  return files.reduce((total, f) => ({ add: total.add + f.additions, del: total.del + f.deletions }), { add: 0, del: 0 });
+}
+
+export function compareSections(files: FileChange[], loaded: ReadonlyMap<string, FileDiff>) {
+  const groups = new Map<FileStatus, { status: FileStatus; paths: string[]; diffs: FileDiff[]; next: string | null }>();
+  for (const { status, path } of files) {
+    let group = groups.get(status);
+    if (!group) {
+      group = { status, paths: [], diffs: [], next: null };
+      groups.set(status, group);
+    }
+    group.paths.push(path);
+    const diff = loaded.get(path);
+    if (diff) group.diffs.push(diff);
+    else group.next ??= path;
+  }
+  return [...groups.values()];
+}
+
+// A comparison can undo a base-side change, combine many edits, or show a different
+// rename. A commit action must use that commit's own status and paths.
+export function originalChange(files: FileChange[], path: string) {
+  const exact = files.find(f => f.path === path);
+  if (exact) return exact;
+  const renamed = files.filter(f => f.status === "renamed" && f.oldPath === path);
+  return renamed.length === 1 ? renamed[0] : undefined;
+}

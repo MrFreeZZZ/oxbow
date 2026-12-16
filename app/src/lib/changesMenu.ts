@@ -147,6 +147,8 @@ export interface CommitFileContext {
   inHead: boolean | null;
   /** Compare with Working Copy, in the view. */
   compare: (file: CommitFile) => void;
+  /** A comparison may need to follow the path at a specific revision. */
+  openHistory?: () => void;
   /** Split Commit with the file picked, for a commit of the checked-out branch's own. */
   split?: ((path: string) => void) | null;
 }
@@ -183,7 +185,7 @@ export function commitFileMenu(scope: RepoScope, repo: string, file: FileChange,
     });
   }
   if (actions.length) entries.push(...actions, { kind: "sep" });
-  entries.push({ kind: "item", label: "File History", icon: menuIcons.history, run: () => scope.nav.openFile(file.path, commit) });
+  entries.push({ kind: "item", label: "File History", icon: menuIcons.history, run: ctx.openHistory ?? (() => scope.nav.openFile(file.path, commit)) });
   entries.push({
     kind: "item",
     label: "Blame at This Commit",

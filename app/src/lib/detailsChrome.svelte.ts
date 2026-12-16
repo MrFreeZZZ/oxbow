@@ -78,6 +78,12 @@ export function resizeDetailsChrome(event: PointerEvent, widthFor: (delta: numbe
   });
 }
 
+export function setPanelWidth(width: number) {
+  lastSplit = null;
+  panel.set(width);
+  panel.save(width);
+}
+
 function panelShare(split: Split) {
   if (lastSplit && lastSplit.sidebarWidth === split.sidebarWidth &&
     lastSplit.contentWidth === split.contentWidth && lastSplit.panelWidth === split.panelWidth) {

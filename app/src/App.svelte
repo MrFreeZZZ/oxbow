@@ -39,7 +39,7 @@
   import { fetchRequest as fetchRequestInRepo, pullRequest as pullRequestInRepo, pushRequest as pushRequestInRepo, syncBlock, unshallowRequest as unshallowRequestInRepo, type RemoteContext, type SyncFix } from "./lib/remote";
   import SyncButtons from "./lib/SyncButtons.svelte";
   import Welcome from "./lib/Welcome.svelte";
-  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar, setSidebarWidth } from "./lib/detailsChrome.svelte";
+  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar, setPanelWidth, setSidebarWidth } from "./lib/detailsChrome.svelte";
   import { clampSidebarWidth, DETAILS_PANEL_MIN, GRAPH_MIN, SIDEBAR_MAX } from "./lib/detailsChrome";
   import { useRepoScope } from "./lib/repoScope";
   import { repoTabDigit } from "./lib/repoTabNumbers";
@@ -809,9 +809,16 @@
   }
 
   /** What Compare shows: `target` against `base`. */
-  let comparing = $state<{ base: string; target: string; mode: CompareMode }>({ base: "", target: "", mode: "split" });
+  let comparing = $state<{ base: string; target: string; mode: CompareMode }>({ base: "", target: "", mode: "tips" });
 
-  function openCompare(base: string, target: string, mode: CompareMode = comparing.mode) {
+  let compareLayout = $state<"both" | "diff" | "list">("both");
+  function toggleComparePane(pane: "details" | "expand") {
+    const hide = pane === "details" ? "list" : "diff";
+    compareLayout = compareLayout === "both" ? hide : "both";
+  }
+
+  function openCompare(base: string, target: string, mode: CompareMode = "tips") {
+    compareLayout = "both";
     comparing = { base, target, mode };
     view = "compare";
     resolving = false;
@@ -1583,6 +1590,10 @@
     add("stashes", () => ((view = "stashes"), (resolving = false)));
     add("oplog", () => ((view = "oplog"), (resolving = false)));
     add("localHistory", () => ((view = "local"), (resolving = false)));
+    if (view === "compare" && !showConflicts) {
+      add("details", () => toggleComparePane("details"), compareLayout === "list" ? "Show Diff" : "Hide Diff");
+      add("expand", () => toggleComparePane("expand"), compareLayout === "diff" ? "Show List" : "Hide List");
+    }
     if ((view === "history" || (view === "stashes" && stashesView?.hasTarget())) && !showConflicts) {
       add("details", toggleDetails, diffLabel);
       add("expand", toggleExpanded, graphLabel);
@@ -1789,6 +1800,10 @@
         return true;
       case "details":
       case "expand":
+        if (view === "compare" && !showConflicts) {
+          toggleComparePane(id);
+          return true;
+        }
         if ((view !== "history" && !(view === "stashes" && stashesView?.hasTarget())) || showConflicts) return false;
         if (id === "details") toggleDetails();
         else toggleExpanded();
@@ -2472,7 +2487,11 @@
     // From the width it shows, which a narrow window may have cut down from the one saved.
     const startWidth = shownPanelWidth;
     // Saved without the hidden sidebar's room, so the graph keeps its width when the sidebar comes back.
-    resizeDetailsChrome(event, (delta) => Math.max(Math.min(Math.max(startWidth - delta, PANEL_MIN), panelMax) - panelBonus, PANEL_MIN));
+    resizeDetailsChrome(event, (delta) => resizedPanel(startWidth - delta));
+  }
+
+  function resizedPanel(width: number) {
+    return Math.max(Math.min(Math.max(width, PANEL_MIN), panelMax) - panelBonus, PANEL_MIN);
   }
 
   $effect(() => {
@@ -3011,10 +3030,13 @@
             base={comparing.base}
             target={comparing.target}
             mode={comparing.mode}
+            bind:layout={compareLayout}
+            onResize={(delta) => setPanelWidth(resizedPanel(shownPanelWidth - delta))}
             {version}
             {colorOf}
             lookup={(id) => rowsById.get(id)}
-            childrenOf={(id) => childrenOf.get(id) ?? []}
+            canSplit={(id) => !operation && headStack.has(id) && rowsById.get(id)?.parents.length === 1}
+            onSplit={(row, path) => openSplit(row, path)}
             onChange={(next) => (comparing = next)}
             copy={(text) => copyText(text, "Copied the command.")}
             panelWidth={shownPanelWidth}

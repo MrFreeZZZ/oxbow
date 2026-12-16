@@ -24,7 +24,7 @@ function mixedFiles(root, stash) {
 }
 
 async function checkWidths(page, stash) {
-  const scope = stash ? '[aria-label="Stash diff"]' : "aside.panel .diff";
+  let scope = stash ? '[aria-label="Stash diff"]' : "aside.panel .diff";
   const files = () => page.all(`${scope} section.file[data-path]`);
   const file = (name) => files().find((node) => node.dataset.path === name);
   const commit = () => page.all('.history [role="treeitem"]', "Mixed widths")[0];
@@ -55,6 +55,12 @@ async function checkWidths(page, stash) {
     check(half.parentElement.querySelector(".half.empty") && half.clientWidth <= half.parentElement.clientWidth / 2 + 1,
       "A single insertion in a modified file should still have two sides");
   };
+  const offsets = (root) => {
+    const toolbar = root.querySelector(".diff-toolbar");
+    const x = (n) => Math.round(n.getBoundingClientRect().left - toolbar.getBoundingClientRect().left);
+    return [x(toolbar.querySelector(".chevron")), x(toolbar.querySelector(".label")), x(root.querySelector(".file-toggle svg"))];
+  };
+  const reference = stash ? null : offsets(document.querySelector("aside.panel"));
   await page.click("Collapse all files");
   await page.until(() => !files().some((node) => node.querySelector(".code")), "folded diff");
   const more = () => page.all(`${scope} button.more:not(.lines)`)[0];
@@ -114,10 +120,26 @@ async function checkWidths(page, stash) {
   await page.click("Swap");
   await full("a-new.txt", "removed");
   await page.click("Open in Compare");
+  await page.until(() => page.all(".compare .section-head").length >= 2 && page.all(".compare .file-toggle").length >= 2, "grouped comparison");
+  const comparison = document.querySelector(".compare");
+  const [arrow, label, fileArrow] = offsets(comparison);
+  check([arrow, label, fileArrow].join() === reference.join(), "Compare and History diff insets differ");
+  const toolbarX = comparison.querySelector(".diff-toolbar").getBoundingClientRect().left;
+  for (const section of comparison.querySelectorAll(".section-head")) {
+    check(Math.round(section.querySelector(".chevron").getBoundingClientRect().left - toolbarX) === arrow &&
+      Math.round(section.querySelector(".label").getBoundingClientRect().left - toolbarX) === label, "Section is indented relative to All Changes");
+  }
+  const altClick = () => comparison.querySelector(".file-toggle").dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true }));
+  altClick();
+  await page.until(() => !comparison.querySelector('.file-toggle[aria-expanded="true"]'), "Option-click collapses every section");
+  altClick();
+  await page.until(() => !comparison.querySelector('.file-toggle[aria-expanded="false"]'), "Option-click expands every section");
   (await page.until(() => page.all('.compare [data-comparison-files] button[title="a-new.txt"]')[0], "standalone Compare file")).click();
   const added = 'section.file[data-path="a-new.txt"]';
   const unchanged = (where, name) => page.until(() => page.all(`${where} ${added} .half.empty`).length, `${name} still shows the empty half`);
-  await unchanged(".compare", "Compare");
+  scope = ".compare";
+  await page.until(() => files().length === 1 && file("a-new.txt"), "single reversed comparison");
+  await full("a-new.txt", "removed");
   page.all(`.compare ${added} button[aria-label="File history"]`)[0].click();
   (await page.until(() => page.all('[aria-label="File history mode"] button', "Changes")[0], "File History")).click();
   await unchanged('section[aria-label="Changes"]', "File History");

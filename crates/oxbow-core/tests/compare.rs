@@ -43,11 +43,35 @@ fn tip_to_tip_also_shows_the_base_side_undone() {
         files,
         [("feature.txt", false), ("main.txt", true), ("shared.txt", false)]
     );
+    assert_eq!(c.files[1].last.as_deref(), Some(main.as_str()));
     assert_eq!(c.command, "git diff main..feature");
     let diffs = repo
         .tree_diff(&c.from, &feature, Some("main.txt"), oxbow_core::DiffContext::Compact)
         .unwrap();
     assert_eq!(diffs[0].file.deletions, 1);
+}
+
+#[test]
+fn tip_to_tip_tracks_the_rename_on_either_side_even_after_an_edit() {
+    let mut fx = Fixture::new();
+    let text = "a stable line\nanother stable line\n";
+    let original = fx.commit("original.txt", text, "Original file");
+    let edited = fx.commit("original.txt", &format!("{text}edit\n"), "Edit before rename");
+    fx.git(&["mv", "original.txt", "moved.txt"]);
+    fx.git(&["commit", "-qm", "Rename file"]);
+    let renamed = fx.git(&["rev-parse", "HEAD"]);
+    let repo = Repo::open(fx.path()).unwrap();
+
+    for before in [&original, &edited] {
+        for (base, target, reverse) in [(before, &renamed, false), (&renamed, before, true)] {
+            let c = repo.compare(base, target, CompareMode::Tips).unwrap();
+            assert_eq!(c.files.len(), 1);
+            let change = &c.files[0];
+            assert_eq!(change.file.status, oxbow_core::FileStatus::Renamed);
+            assert_eq!(change.last.as_deref(), Some(renamed.as_str()));
+            assert_eq!(change.only_base, reverse);
+        }
+    }
 }
 
 #[test]

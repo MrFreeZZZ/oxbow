@@ -334,6 +334,7 @@
     find = null,
     matchCase = true,
     commit = null,
+    onFileHistory,
     history = true,
     stashContext,
     picker = null,
@@ -379,6 +380,8 @@
     matchCase?: boolean;
     /** The commit shown, so File History starts on it. */
     commit?: string | null;
+    /** Comparisons can open a different path and commit for each file. */
+    onFileHistory?: (file: FileDiff["file"]) => void;
     /** Offer File History; not on File History itself. */
     history?: boolean;
     stashContext?: "tracked" | "untracked" | "comparison";
@@ -1499,7 +1502,9 @@
           {/if}
         {/if}
         {#if openable && history && (!stashContext || diff.file.status !== "added") && diff.file.status !== "untracked" && !diff.file.submodule}
-          <button class="toggle" onclick={() => nav.openFile(stashContext ? diff.file.oldPath ?? diff.file.path : diff.file.path, commit)} aria-label="File history" title="File History and Blame">
+          <button class="toggle" onclick={() => onFileHistory ? onFileHistory(diff.file)
+            : nav.openFile(stashContext ? diff.file.oldPath ?? diff.file.path : diff.file.path, commit)}
+            aria-label="File history" title="File History and Blame">
             <LucideIcon name="history" size={16} />
           </button>
         {/if}

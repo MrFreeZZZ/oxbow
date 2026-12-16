@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { compareFiles, compareGroups, compareOrigin, compareSections, lineTotals, originalChange } from "../src/lib/compareView.ts";
+import type { Comparison, FileChange, FileDiff } from "../src/lib/types.ts";
+
+const file = (path: string, status: FileChange["status"], oldPath: string | null = null): FileChange =>
+  ({ path, oldPath, status, additions: 2, deletions: 1, binary: false });
+
+test("Compare keeps Git offsets, groups visible paths and can find a rename by its earlier path", () => {
+  const files = [file("new", "added"), file("edit", "modified"), file("renamed", "renamed", "old"), file("edit2", "modified")];
+  const visible = compareFiles(files, "");
+  assert.equal(files[0].path, "new");
+  assert.deepEqual(visible.map(f => f.path), ["edit", "edit2", "new", "renamed"]);
+  const diff: FileDiff = { file: files[3], hunks: [], tooLarge: false, limited: false, old: null, new: null };
+  const sections = compareSections(visible, new Map([["edit2", diff]]));
+  assert.deepEqual(sections[0], { status: "modified", paths: ["edit", "edit2"], diffs: [diff], next: "edit" });
+  assert.deepEqual(compareFiles(files, " OLD "), [files[2]]);
+  assert.deepEqual(lineTotals(compareFiles(files, "edit")), { add: 4, del: 2 });
+});
+
+test("A reversed rename opens the last Base path in History and the file menu", () => {
+  const reversed = { ...file("original", "renamed", "final"), onlyBase: true, last: "abc1234" };
+  const last = file("final", "renamed", "middle");
+  const source = compareOrigin(reversed);
+  assert.deepEqual(source, { path: "final", commit: "abc1234" });
+  assert.equal(originalChange([last, file("original", "added")], source.path), last);
+  assert.equal(compareOrigin({ ...reversed, onlyBase: false }).path, "original");
+  assert.equal(compareOrigin({ ...reversed, status: "copied" }).path, "original");
+});
+
+test("Compare file actions use original changes and reject ambiguous earlier names", () => {
+  const rename = file("after", "renamed", "before");
+  const added = file("before", "added");
+  assert.equal(originalChange([rename], "before"), rename);
+  assert.equal(originalChange([rename, added], "before"), added);
+  assert.equal(originalChange([rename, file("other", "renamed", "before")], "before"), undefined);
+  assert.equal(originalChange([rename], "absent"), undefined);
+});
+
+test("A behind-only comparison keeps commits even without a net diff and filters by author, SHA or subject", () => {
+  const older = { id: "abcd", authorName: "Ada", summary: "Change config", time: 23 };
+  const c: Comparison = { baseId: older.id, targetId: "def0", mergeBase: null, mode: "tips", command: "", from: older.id,
+    files: [], ahead: [], aheadCount: 0, behind: [older], behindCount: 501 };
+  for (const query of ["", "Ada", "ABC", " config "]) {
+    assert.deepEqual(compareGroups(c, query), [{ side: "base", rows: [older], total: 501, loaded: 1 }]);
+  }
+  assert.deepEqual(compareGroups(c, "unknown"), []);
+});

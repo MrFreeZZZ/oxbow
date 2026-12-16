@@ -1806,35 +1806,37 @@ export const SCENARIOS = [
         await page.click("Compare");
         (await page.until(() => page.all('.submenu [role="menuitem"]', "With Selected Commit")[0])).click();
       });
-      const verify = (text) => app.js((page, text) => page.until(() => {
-        const current = document.querySelectorAll('.compare [data-compare-row][aria-current="true"]');
-        if (current.length !== 1) return false;
-        const [row] = current;
-        if (!row || row !== document.activeElement || !page.words(row).includes(text)) return false;
-        const style = getComputedStyle(row);
-        return style.boxShadow !== "none" && style.outlineStyle === "none";
-      }, `${text} focused with only the selection border`), text);
+      const verify = (text, selected = true) => app.js((page, text, selected) => page.until(() => {
+        const row = document.activeElement;
+        return row?.matches(".compare [data-compare-row]") && page.words(row).includes(text)
+          && (row.getAttribute("aria-current") === "true") === selected;
+      }, text + " focused"), text, selected);
       await verify("File changes");
+      await app.js(page => page.until(() => page.all('.compare [role="radio"][aria-checked="true"]', "Tip to Tip").length));
+      await app.keys("Space");
       await app.keys("ArrowDown");
+      await verify("Commit 4", false);
+      await app.keys("Enter");
       await verify("Commit 4");
       await shows(app, "file 4 1");
+      await app.keys("Space");
       await app.keys("ArrowDown");
-      await verify("Commit 3");
-      // A mode change while the list has focus recreates the focused row.
-      await app.js((page) => page.click("Tip to Tip .."));
-      await verify("Commit 3");
+      await verify("Commit 3", false);
       await app.keys("ArrowDown");
-      await verify("Base commit");
-      // Tab focus can rest on a different row. Arrows still move from the selection.
-      await app.js(async (page) => page.all(".compare [data-compare-row]", "Commit 4")[0].focus());
+      await verify("Base commit", false);
       await app.keys("ArrowDown");
-      await verify("Common ancestor");
+      await verify("Common ancestor", false);
       await app.keys("ArrowUp");
+      await verify("Base commit", false);
+      await app.keys("Enter");
       await verify("Base commit");
+      await shows(app, "This commit has no file changes.");
+      await app.js(page => page.click("From Common Ancestor"));
+      await verify("File changes");
     },
   },
   {
-    name: "compare shows a standalone commit file list above its diff",
+    name: "compare shows independent file lists under commits",
     async run(ctx) {
       const r = repo(`${ctx.dir}/compare-commit-files`, 3);
       git(r, "switch", "-c", "base", "HEAD~1");
@@ -1842,6 +1844,7 @@ export const SCENARIOS = [
       git(r, "switch", "main");
       write(r, "src/router.ts", "export const retryLimit = 3;\n");
       write(r, "src/settings.ts", "export const timeoutMs = 1800;\n");
+      for (let i = 0; i < 3; i++) write(r, `src/z${i}.ts`, "export const debug = true;\n");
       git(r, "add", "-A");
       git(r, "commit", "-qm", "Configure retry limits");
       const app = await ctx.start(r);
@@ -1856,7 +1859,7 @@ export const SCENARIOS = [
         target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left + 60, clientY: box.top + 8 }));
         await page.click("Compare");
         (await page.until(() => page.all('.submenu [role="menuitem"]', "With Selected Commit")[0], "compare with the selected commit")).click();
-        const changes = '.compare [data-comparison-files]:not(.standalone-files)';
+        const changes = ".compare [data-comparison-files]";
         const first = await page.until(() => document.querySelector(`${changes} button[title="src/router.ts"]`), "router.ts in File changes");
         first.click();
         const sha = await page.until(() => first.closest("[data-file-row]")?.querySelector("button.sha"), "router.ts SHA");
@@ -1873,12 +1876,12 @@ export const SCENARIOS = [
       await app.keys("Enter");
       await app.js(async (page) => {
         const files = await page.until(() => {
-          const list = document.querySelector(".compare .standalone-files[data-comparison-files]");
+          const list = document.querySelector(".compare .item.active .history-file-list");
           return list?.querySelector('input[aria-label="Filter files"]') && list;
-        }, "the SHA opens the individual commit with its standalone file filter");
+        }, "the SHA opens the individual commit with its own file filter");
         const diff = document.querySelector('.compare [aria-label="Diff"]');
-        if (!diff || files.getBoundingClientRect().bottom > diff.getBoundingClientRect().top)
-          throw new Error("The compact standalone list should sit above the diff");
+        if (!diff || !files.closest('[aria-label="Comparison"]') || document.querySelectorAll(".compare .history-file-list").length !== 2)
+          throw new Error("The aggregate and commit file lists should stay open together");
         await page.click("File list view");
         await page.click("View as List");
         const first = await page.until(() => files.querySelector('button[title="src/router.ts"]'), "router.ts");
@@ -1895,13 +1898,106 @@ export const SCENARIOS = [
           diff.querySelector('[data-path="src/settings.ts"]'), "Space opens settings.ts without moving focus");
         await page.click("File list view");
         await page.click("View as Tree");
-        await page.until(() => files.querySelector('[aria-label="File tree"]'), "standalone file tree");
+        await page.until(() => files.querySelector('[aria-label="File tree"]'), "inline file tree");
         const filter = files.querySelector("input");
         filter.value = "settings";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => files.querySelector('button[title="src/settings.ts"][aria-current="true"]') &&
           !files.querySelector('button[title="src/router.ts"]'), "file filter retains the selected file");
       });
+    },
+  },
+  {
+    name: "compare behind a base tip uses the original file menu",
+    async run(ctx) {
+      const r = repo(`${ctx.dir}/compare-behind`, 3);
+      const sha = git(r, "rev-parse", "HEAD").slice(0, 7);
+      const app = await ctx.start(r);
+      await app.js(async (page, sha) => {
+        const row = page.all('[aria-label="Commits"] [role="treeitem"]', "Commit 2")[0];
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        await page.click("Compare");
+        (await page.until(() => page.all('.submenu [role="menuitem"]', "With main")[0])).click();
+        const removed = '.compare .history-file-list button[title="src/f3.txt"]';
+        await page.until(() => page.all(removed).length && page.all(".compare .section-head").length === 0, "Tip to Tip shows a single deletion");
+        (await page.until(() => page.all('.compare [aria-label="More actions for f3.txt"]')[0])).click();
+        await page.until(() => page.all('[role="menu"]', "added in " + sha).length, "file menu belongs to the original addition");
+        page.all('[role="menuitem"]', "Open Commit")[0].click();
+        await page.until(() => page.all('.compare .item.active .history-file-list button[title="src/f3.txt"]').length &&
+          page.all(".compare .detail", sha).length, "the SHA opens the base commit and its actual file list");
+        await page.click("From Common Ancestor");
+        await page.until(() => page.button("Compare Tip to Tip") && !page.all(removed).length, "no incoming changes");
+        await page.click("Compare Tip to Tip");
+        await page.until(() => page.all(removed).length, "reverse changes restored");
+      }, sha);
+    },
+  },
+  {
+    name: "compare reverse rename uses the final base path and commit",
+    async run(ctx) {
+      const r = repo(`${ctx.dir}/compare-rename`, 1);
+      git(r, "switch", "-c", "renamed");
+      write(r, "src/f1.txt", read(r, "src/f1.txt") + "one more line\n");
+      git(r, "commit", "-qam", "Edit before rename");
+      git(r, "mv", "src/f1.txt", "middle.txt");
+      git(r, "commit", "-qm", "First rename");
+      git(r, "mv", "middle.txt", "final.txt");
+      git(r, "commit", "-qm", "Final rename");
+      const sha = git(r, "rev-parse", "HEAD").slice(0, 7);
+      git(r, "switch", "main");
+      const app = await ctx.start(r);
+      await app.js(async (page, sha) => {
+        const branch = await page.until(() => page.all('button[data-ref="renamed"]')[0]);
+        branch.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        await page.click("Compare with main");
+        await page.click("Swap Base and Compare");
+        // The working branch has never had final.txt. Both entry points must
+        // follow its history and show Blame at the rename, not at HEAD.
+        for (const fromMenu of [true, false]) {
+          await page.until(() => page.all('.compare section.file[data-path="final.txt"]').length === 0 &&
+            page.all('.compare section.file[data-path="src/f1.txt"]').length, "reverse rename");
+          if (fromMenu) {
+            await page.click("More actions for f1.txt");
+            (await page.until(() => page.all('[role="menuitem"]', "File History")[0])).click();
+          } else {
+            await page.click("File history");
+          }
+          await page.until(() => page.all(".revision .where", "final.txt at " + sha).length &&
+            page.all(".revision .cmd", "git blame").length, "Blame reads the renamed file at its commit");
+          await page.click("Back to Compare");
+        }
+        await page.click("More actions for f1.txt");
+        await page.until(() => page.all('[role="menu"]', "final.txt · renamed in " + sha).length, "the menu targets the last rename");
+        page.all('[role="menuitem"]', "Open Commit")[0].click();
+        await page.until(() => page.all(".compare .detail", sha + " Final rename").length &&
+          page.all('.compare .item.active button[title="middle.txt → final.txt"]').length, "the actual rename opens");
+      }, sha);
+    },
+  },
+  {
+    name: "compare clears hidden filters when a branch moves",
+    async run(ctx) {
+      const r = repo(`${ctx.dir}/compare-filters`, 6);
+      git(r, "branch", "feature", "HEAD~5");
+      const app = await ctx.start(r);
+      await app.js(async (page) => {
+        const branch = await page.until(() => page.all('button[data-ref="feature"]')[0]);
+        branch.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        await page.click("Compare with main");
+        for (const [label, value] of [["Filter commits", "Commit 2"], ["Filter files", "f2.txt"]]) {
+          const input = await page.until(() => page.all(`.compare input[aria-label="${label}"]`)[0]);
+          input.value = value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        await page.until(() => page.all(".compare .group", "1 of 5").length &&
+          page.all('.compare section.file[data-path="src/f2.txt"]').length &&
+          !page.all('.compare button[title="src/f6.txt"]').length, "both filters are active");
+      });
+      git(r, "branch", "-f", "feature", "HEAD~1");
+      await app.keys("F5");
+      await app.js(page => page.until(() => !page.all(".compare input").length &&
+        page.all(".compare .commit", "Commit 6").length && page.all('.compare button[title="src/f6.txt"]').length &&
+        page.all('.compare section.file[data-path="src/f6.txt"]').length, "the remaining commit, file and diff are visible"));
     },
   },
   {
@@ -1927,10 +2023,11 @@ export const SCENARIOS = [
         const current = document.querySelector('.compare [data-compare-row][aria-current="true"]');
         return current === document.activeElement && current?.getAttribute("data-compare-row") === "";
       }, "File changes has focus after the old feature tip disappears"));
+      await app.keys("ArrowLeft");
       await app.keys("ArrowDown");
       await app.js((page) => page.until(() =>
-        document.activeElement?.matches('.compare [data-compare-row][aria-current="true"]') &&
-        page.words(document.activeElement).includes("Commit 3"), "ArrowDown moves to the remaining commit"));
+        document.activeElement?.matches(".compare [data-compare-row]") &&
+        page.words(document.activeElement).includes("Commit 3"), "ArrowDown focuses the remaining commit"));
     },
   },
   {

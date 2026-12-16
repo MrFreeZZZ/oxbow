@@ -1,491 +1,212 @@
 <script lang="ts">
-  import LucideIcon from "./LucideIcon.svelte";
-  // Compare: two branches, tags or commits side by side. The list shows the commits only one side
-  // has and where they split; the panel shows every change at once, or one commit.
-
-  import { canAlignReplacements } from "./diffRows";
+  import { tick } from "svelte";
   import { useRepoScope } from "./repoScope";
   import { compareLabel, isCompareSha, quoteGitArg } from "./compareRefs";
-  import type { CompareCommit, CompareMode, Comparison, History, HistoryRow } from "./types";
-  import { lane, relativeTime, shortId, tint } from "./format";
+  import type { CompareMode, Comparison, History, HistoryRow } from "./types";
+  import { shortId } from "./format";
+  import { withKeys } from "./keys";
+  import { combo } from "./shortcuts";
+  import LucideIcon from "./LucideIcon.svelte";
   import RefPicker from "./RefPicker.svelte";
-  import CompareChanges from "./CompareChanges.svelte";
-  import { ancestors } from "./commits";
-  import CommitPanel from "./CommitPanel.svelte";
-  import { tick } from "svelte";
+  import CompareResults from "./CompareResults.svelte";
 
-  const scope = useRepoScope();
-  const { api } = scope;
-
-  let {
-    history,
-    base,
-    target,
-    mode,
-    version,
-    colorOf,
-    lookup,
-    childrenOf,
-    onChange,
-    copy,
-    panelWidth,
-    onGrip,
-  }: {
-    history: History;
-    base: string;
-    target: string;
-    mode: CompareMode;
-    /** Goes up on every reload of the history, so the comparison reloads too. */
-    version: number;
+  const { api } = useRepoScope();
+  let { history, base, target, mode, version, colorOf, lookup, canSplit, onSplit,
+    onChange, copy, panelWidth, onGrip, onResize, layout = $bindable("both") }: {
+    history: History; base: string; target: string; mode: CompareMode; version: number;
     colorOf: (name: string) => number;
     lookup: (id: string) => HistoryRow | undefined;
-    childrenOf: (id: string) => string[];
+    canSplit: (id: string) => boolean;
+    onSplit: (row: HistoryRow, path: string) => void;
     onChange: (next: { base: string; target: string; mode: CompareMode }) => void;
     copy: (text: string) => void;
-    panelWidth: number;
-    onGrip: (event: PointerEvent) => void;
+    panelWidth: number; onResize: (delta: number) => void; onGrip: (event: PointerEvent) => void;
+    layout?: "both" | "list" | "diff";
   } = $props();
 
-  let loaded = $state<{
-    query: { base: string; target: string; mode: CompareMode };
-    comparison: Comparison;
-    base: string;
-    target: string;
-  } | null>(null);
-  const result = $derived(loaded?.query.base === base && loaded.query.target === target && loaded.query.mode === mode ? loaded : null);
-  const comparison = $derived(result?.comparison);
-  const baseLabel = $derived(compareLabel(result?.base ?? base));
-  const targetLabel = $derived(compareLabel(result?.target ?? target));
+  let loaded = $state.raw<{ key: string; result: Comparison }>();
   let error = $state<string | null>(null);
-  /** A commit picked in the list; none shows all the changes. */
-  let picked = $state<string | null>(null);
-  let list = $state<HTMLDivElement>();
-  let previousRefs: { base: string; target: string } | undefined;
-
-  function focusCurrentRow() {
-    const current = list?.querySelector<HTMLButtonElement>("[aria-current='true']");
-    const active = document.activeElement;
-    if (current && (!active || active === document.body)) {
-      current.focus({ preventScroll: true });
-      current.scrollIntoView({ block: "nearest" });
-    }
-  }
-
-  $effect(focusCurrentRow);
+  let retry = $state(0);
+  let commands = $state(false);
+  let terminal = $state<HTMLButtonElement>();
+  const key = $derived(JSON.stringify([base, target, mode]));
+  const result = $derived(loaded?.key === key ? loaded.result : undefined);
+  const a = $derived(isCompareSha(base) && result ? result.baseId : base);
+  const b = $derived(isCompareSha(target) && result ? result.targetId : target);
+  const baseLabel = $derived(compareLabel(a));
+  const targetLabel = $derived(compareLabel(b));
+  const tips = $derived((result?.mode ?? mode) === "tips");
+  const listLabel = $derived(layout === "diff" ? "Show List" : "Hide List");
+  const diffLabel = $derived(layout === "list" ? "Show Diff" : "Hide Diff");
 
   $effect(() => {
-    const query = { base, target, mode };
-    if (previousRefs?.base !== query.base || previousRefs.target !== query.target) picked = null;
-    previousRefs = query;
+    const request = key;
     version;
+    retry;
     error = null;
-    // Only the latest request counts: one for the same refs from before a reload may answer
-    // after it, with what the branches were then.
-    let latest = true;
-    api.compare(query.base, query.target, query.mode).then(
-      (c) => {
-        if (!latest) return;
-        const focused = document.activeElement;
-        const focusedRow = focused?.matches("button[data-compare-row]") && list?.contains(focused) ? focused : null;
-        loaded = {
-          query,
-          comparison: c,
-          base: isCompareSha(query.base) ? c.baseId : query.base,
-          target: isCompareSha(query.target) ? c.targetId : query.target,
-        };
-        // A commit that is no longer on either side goes back to all the changes.
-        if (picked && ![...c.ahead, ...c.behind].some((x) => x.id === picked) && c.mergeBase?.id !== picked) picked = null;
-        if (focusedRow) void tick().then(() => {
-          if (latest && !focusedRow.isConnected) focusCurrentRow();
-        });
-      },
-      (err) => {
-        if (!latest) return;
-        loaded = null;
-        error = String(err);
-      },
-    );
-    return () => {
-      latest = false;
-    };
+    commands = false;
+    let active = true;
+    api.compare(base, target, mode).then(c => {
+      if (active) loaded = { key: request, result: c };
+    }, reason => {
+      if (!active) return;
+      loaded = undefined;
+      error = String(reason);
+    });
+    return () => { active = false; };
   });
 
-  const color = $derived(colorOf(targetLabel));
-  const pickedRow = $derived(picked ? lookup(picked) : undefined);
-
-  function headline(c: Comparison): string {
-    if (!c.mergeBase) return `${targetLabel} and ${baseLabel} share no history`;
-    if (!c.aheadCount && !c.behindCount) return `${targetLabel} and ${baseLabel} are the same commit`;
-    if (!c.behindCount) return `${targetLabel} is ${n(c.aheadCount)} ahead of ${baseLabel}`;
-    if (!c.aheadCount) return `${targetLabel} is ${n(c.behindCount)} behind ${baseLabel}`;
-    return `${targetLabel} is ${n(c.aheadCount)} ahead and ${n(c.behindCount)} behind ${baseLabel}`;
+  function change(base: string, target: string, next = mode) {
+    onChange({ base, target, mode: next });
   }
 
-  const n = (count: number) => `${count.toLocaleString()} ${count === 1 ? "commit" : "commits"}`;
-
-  function subline(c: Comparison): string {
-    if (!c.mergeBase) return "Their histories never met, so the tips are compared directly.";
-    return `Common ancestor · ${shortId(c.mergeBase.id)} ${c.mergeBase.summary} · ${relativeTime(c.mergeBase.time)}`;
+  function headline(c: Comparison) {
+    if (!c.mergeBase) return "No common ancestor. Comparing the two tips directly.";
+    const count = (n: number) => n.toLocaleString() + (n === 1 ? " commit" : " commits");
+    if (!c.aheadCount && !c.behindCount) return `${targetLabel} and ${baseLabel} point to the same commit.`;
+    if (!c.behindCount) return `${targetLabel} is ${count(c.aheadCount)} ahead of ${baseLabel}`;
+    if (!c.aheadCount) return `${targetLabel} is ${count(c.behindCount)} behind ${baseLabel}`;
+    return `${targetLabel} is ${count(c.aheadCount)} ahead and ${count(c.behindCount)} behind ${baseLabel}`;
   }
 
-  function dotColor(id: string): string {
-    const row = lookup(id);
-    return row ? lane(row.graph.color) : "var(--text2)";
+  function closeCommands() {
+    commands = false;
+    terminal?.focus();
   }
 
-  function pickRow(row: HTMLButtonElement, id: string | null) {
-    picked = id;
-    row.focus({ preventScroll: true });
-  }
-
-  function onListKey(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-compare-row]"));
-    const focused = rows.findIndex((row) => row === event.target);
-    if (focused < 0) return;
-    const current = rows.findIndex((row) => row.dataset.compareRow === (picked ?? ""));
-
-    event.preventDefault();
-    const index = (current < 0 ? focused : current) + (event.key === "ArrowDown" ? 1 : -1);
-    const next = rows[Math.max(0, Math.min(rows.length - 1, index))];
-    pickRow(next, next.dataset.compareRow || null);
-    next.scrollIntoView({ block: "nearest" });
-  }
-
-  let copied = $state(false);
-  function copyCommand(command: string) {
-    copy(command);
-    copied = true;
-    setTimeout(() => (copied = false), 1500);
+  async function toggleCommands() {
+    commands = !commands;
+    if (commands) {
+      await tick();
+      terminal?.parentElement?.querySelector<HTMLButtonElement>(".popup button")?.focus();
+    }
   }
 </script>
 
-{#snippet commitRow(commit: CompareCommit)}
-  {@const rowColor = lookup(commit.id)?.graph.color ?? color}
-  <button class="commit" class:on={picked === commit.id} data-compare-row={commit.id} aria-current={picked === commit.id ? "true" : undefined} style:--pick-lane={lane(rowColor)} style:background={picked === commit.id ? tint(rowColor) : undefined} onclick={(event) => pickRow(event.currentTarget, commit.id)}>
-    <span class="dot" style:background={dotColor(commit.id)}></span>
-    <span class="lines">
-      <span class="summary">{commit.summary}</span>
-      <span class="byline"><span class="mono">{shortId(commit.id)}</span> {commit.authorName} · {relativeTime(commit.time)}</span>
-    </span>
-  </button>
-{/snippet}
+<svelte:window onkeydown={e => { if (commands && e.key === "Escape") { e.preventDefault(); closeCommands(); } }}
+  onpointerdown={e => { if (!(e.target as Element).closest(".compare .terminal")) commands = false; }} />
 
 <div class="compare">
   <div class="bar">
-    <RefPicker label="Base" value={base} other={target} {history} {colorOf} onPick={(name) => onChange({ base: name, target, mode })} />
-    <button class="toolbar-control" onclick={() => onChange({ base: target, target: base, mode })} aria-label="Swap Base and Compare" title="Swap">
-      <LucideIcon name="arrow-left-right" size={16} />
-    </button>
-    <RefPicker label="Compare" value={target} other={base} {history} {colorOf} onPick={(name) => onChange({ base, target: name, mode })} />
-    <div class="segmented" role="radiogroup" aria-label="File comparison mode">
-      <button role="radio" aria-checked={(comparison?.mode ?? mode) === "split"} class:on={(comparison?.mode ?? mode) === "split"} disabled={!!comparison && !comparison.mergeBase} onclick={() => onChange({ base, target, mode: "split" })} title="Compare the common ancestor with the Compare side (git diff A...B)">From Common Ancestor <span class="dots">...</span></button>
-      <button role="radio" aria-checked={(comparison?.mode ?? mode) === "tips"} class:on={(comparison?.mode ?? mode) === "tips"} onclick={() => onChange({ base, target, mode: "tips" })} title="Compare the Base and Compare snapshots directly (git diff A..B)">Tip to Tip <span class="dots">..</span></button>
+    <div class="refs">
+      <RefPicker label="Base" value={base} other={target} {history} {colorOf} onPick={x => change(x, target)} />
+      <button class="toolbar-control" title="Swap" aria-label="Swap Base and Compare" onclick={() => change(target, base)}>
+        <LucideIcon name="arrow-left-right" size={16} />
+      </button>
+      <RefPicker label="Compare" value={target} other={base} {history} {colorOf} onPick={y => change(base, y)} />
     </div>
-    <div class="summary-text" aria-live="polite">
-      {#if comparison}
-        <span class="headline">{headline(comparison)}</span>
-        <span class="sub">{subline(comparison)}</span>
-      {:else if !error}
-        <span class="sub">Comparing…</span>
+    <div class="segmented" role="radiogroup" aria-label="File comparison mode">
+      <button role="radio" disabled={!!result && !result.mergeBase} aria-checked={!tips} onclick={() => change(base, target, "split")}
+        title="Compare the common ancestor with the Compare side (git diff A...B)">From Common Ancestor</button>
+      <button role="radio" aria-checked={tips} onclick={() => change(base, target, "tips")}
+        title="Compare the two snapshots directly (git diff A..B)">Tip to Tip</button>
+    </div>
+    <div class="terminal">
+      <button class="toolbar-control" bind:this={terminal} disabled={!result} aria-expanded={commands} title="Git Commands" aria-label="Git Commands" onclick={toggleCommands}>
+        <LucideIcon name="square-terminal" size={16} />
+      </button>
+      {#if commands && result}
+        <div class="popup">
+          <strong>Git Commands</strong>
+          {#each [result.command, "git log " + quoteGitArg(a + ".." + b) + " --", "git log " + quoteGitArg(b + ".." + a) + " --", "git merge-base " + quoteGitArg(a) + " " + quoteGitArg(b)] as cmd}
+            <button title="Copy {cmd}" onclick={() => { copy(cmd); closeCommands(); }}>
+              <span class="mono">{cmd}</span><LucideIcon name="copy" size={14} />
+            </button>
+          {/each}
+        </div>
       {/if}
     </div>
-  </div>
-
-  {#if error}
-    <p class="error" role="alert">{error}</p>
-  {:else if result}
-    {@const { comparison: c, base: shownBase, target: shownTarget } = result}
-    {@const aheadCommand = `git log ${quoteGitArg(`${shownBase}..${shownTarget}`)} --`}
-    {@const behindCommand = `git log ${quoteGitArg(`${shownTarget}..${shownBase}`)} --`}
-    <div class="content">
-      <section class="list" aria-label="Commits">
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Delegate arrow keys from the row buttons.) -->
-        <div class="scroll" role="group" bind:this={list} onkeydown={onListKey}>
-          <button class="all" class:on={picked === null} data-compare-row="" aria-current={picked === null ? "true" : undefined} style:--pick-lane={lane(color)} style:background={picked === null ? tint(color) : undefined} onclick={(event) => pickRow(event.currentTarget, null)}>
-            <LucideIcon name="file-text" size={16} />
-            <span class="lines">
-              <span class="summary">File changes</span>
-              <span class="byline">{c.files.length} {c.files.length === 1 ? "file" : "files"}</span>
-            </span>
-          </button>
-
-          <div class="section">
-            <span><b>Only on {targetLabel}</b> {c.aheadCount}</span>
-            <button class="hint mono" onclick={() => copyCommand(aheadCommand)} title="Copy">{aheadCommand}</button>
-          </div>
-          {#each c.ahead as commit (commit.id)}{@render commitRow(commit)}{/each}
-          {#if c.aheadCount > c.ahead.length}<p class="more">and {(c.aheadCount - c.ahead.length).toLocaleString()} more</p>{/if}
-
-          <div class="section">
-            <span><b>Only on {baseLabel}</b> {c.behindCount}</span>
-            <button class="hint mono" onclick={() => copyCommand(behindCommand)} title="Copy">{behindCommand}</button>
-          </div>
-          {#each c.behind as commit (commit.id)}{@render commitRow(commit)}{/each}
-          {#if c.behindCount > c.behind.length}<p class="more">and {(c.behindCount - c.behind.length).toLocaleString()} more</p>{/if}
-
-          {#if c.mergeBase}
-            {@const m = c.mergeBase}
-            <button class="ancestor" class:on={picked === m.id} data-compare-row={m.id} aria-current={picked === m.id ? "true" : undefined} style:--pick-lane={lane(lookup(m.id)?.graph.color ?? color)} onclick={(event) => pickRow(event.currentTarget, m.id)}>
-              <span class="ring"></span>
-              <span class="lines">
-                <span class="byline">Common ancestor · git merge-base</span>
-                <span class="summary"><span class="mono">{shortId(m.id)}</span> {m.summary}</span>
-              </span>
-            </button>
-          {/if}
-        </div>
-      </section>
-      <aside class="panel" style:width="{panelWidth}px" aria-label="Changes">
-        <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the changes"></button>
-        {#if picked && pickedRow}
-          <CommitPanel alignReplacements row={pickedRow} childIds={childrenOf(pickedRow.id)} {lookup} onSelect={(id) => (picked = id)} trunk={history.trunk} localTags={history.localTags} {version} inHead={(id) => ancestors(history, history.head.commit).has(id)} />
-        {:else if picked}
-          <p class="missing">This commit is older than the loaded history, so its details aren’t shown here.</p>
-        {:else}
-          <div class="command">
-            <button class="term" onclick={() => copyCommand(c.command)} title="Copy the command" aria-label="Copy {c.command}">
-              <span class="prompt">$</span>
-              <span class="words"><b style:color="var(--term-git)">git</b> <span style:color="var(--term-sub)">diff</span> <span style:color="var(--term-text)">{c.command.replace(/^git diff /, "")}</span></span>
-              {#if copied}
-                <LucideIcon name="check" size={13} color="var(--term-dim)" />
-              {:else}
-                <LucideIcon name="copy" size={13} color="var(--term-dim)" />
-              {/if}
-            </button>
-          </div>
-          <div class="changes">
-            <CompareChanges alignReplacements={canAlignReplacements(lookup(c.baseId), lookup(c.targetId))} comparison={c} base={baseLabel} target={targetLabel} {color} onPickCommit={(id) => (picked = id)} />
-          </div>
-        {/if}
-      </aside>
+    <div class="panes" role="group" aria-label="Compare view">
+      <button class="bar-button" aria-label={listLabel} title={withKeys(listLabel, combo("expand"))} aria-expanded={layout !== "diff"}
+        disabled={layout === "list"} onclick={() => layout = layout === "diff" ? "both" : "diff"}>
+        <LucideIcon name="panel-left" size={15} paneFilled={layout !== "diff"} />
+      </button>
+      <button class="bar-button" aria-label={diffLabel} title={withKeys(diffLabel, combo("details"))} aria-expanded={layout !== "list"}
+        disabled={layout === "diff"} onclick={() => layout = layout === "list" ? "both" : "list"}>
+        <LucideIcon name="panel-right" size={15} paneFilled={layout !== "list"} />
+      </button>
     </div>
+  </div>
+  {#if error}
+    <p role="alert">{error} <button class="button small" onclick={() => retry++}>Retry</button></p>
+  {:else if result}
+    <div class="summary" aria-live="polite">
+      <strong class="cut" title={headline(result)}>{headline(result)}</strong>
+      {#if !tips && result.behindCount && !result.aheadCount}
+        <button class="tip" onclick={() => change(base, target, "tips")}>Compare Tip to Tip <LucideIcon name="arrow-right" size={13} /></button>
+      {:else if result.from !== result.baseId || !result.mergeBase}
+        <span class="range" title="Compared snapshots"><span class="cut">{shortId(result.from)}</span><LucideIcon name="arrow-right" size={13} /><span class="cut">{targetLabel}</span></span>
+      {/if}
+    </div>
+    {#if result.baseId === result.targetId}
+      <p role="status">There are no changes to show.</p>
+    {:else}
+      {#key key}
+        <CompareResults comparison={result} {baseLabel} {targetLabel} {history} {colorOf} {lookup} {canSplit} {onSplit}
+          {version} {layout} {panelWidth} {onGrip} {onResize} onOpen={() => { if (layout === "list") layout = "both"; }} />
+      {/key}
+    {/if}
+  {:else}
+    <p role="status">Comparing…</p>
   {/if}
 </div>
 
 <style>
   .compare {
-    flex-grow: 1;
     display: flex;
+    flex: 1;
     flex-direction: column;
     min-height: 0;
-  }
-  /* The two refs and the mode: a strip between hairlines, no box of its own. */
-  .bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border-top: 1px solid var(--sep);
-    border-bottom: 1px solid var(--sep);
-  }
-  .summary-text {
-    flex-basis: 100%;
     min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    container: comparison / inline-size;
+    --toolbar-control-height: 30px;
   }
-  .headline {
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .sub {
-    font-size: var(--text-caption);
-    color: var(--text2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .segmented button {
-    height: 28px;
-    padding: 0 12px;
+  .bar, .refs, .summary, .range, .panes, .tip, .popup button { display: flex; align-items: center; }
+  .bar { padding: 8px 12px; gap: 12px; background: var(--surface-toolbar); border-block: 1px solid var(--sep); z-index: 6; }
+  .refs { min-width: 0; gap: 4px; flex: 1; }
+  .segmented button { height: 26px; padding: 0 11px; font-size: var(--text-small); white-space: nowrap; }
+  .segmented button:disabled { opacity: .45; }
+  .terminal { position: relative; }
+  .terminal button[aria-expanded=true], .popup button:hover { background: var(--side-sel); }
+  .popup {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    width: min(460px, calc(100cqw - 90px));
+    padding: 6px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-pop);
+    background: var(--sheet);
+    backdrop-filter: blur(32px);
     font-size: var(--text-small);
-    white-space: nowrap;
   }
-  .segmented button:disabled {
-    opacity: 0.4;
+  .popup strong { display: block; padding: 6px 8px; }
+  .popup button { justify-content: space-between; width: 100%; padding: 7px 8px; gap: 8px; border-radius: var(--radius-s); text-align: left; }
+  .popup .mono { font-size: var(--text-caption); overflow-wrap: anywhere; user-select: text; }
+  .panes { gap: 2px; border-left: 1px solid var(--sep); padding-left: 6px; flex: none; }
+  .summary { justify-content: space-between; gap: 12px; padding: 7px 15px; font-size: var(--text-small); border-bottom: 1px solid var(--sep); }
+  .range { gap: 6px; max-width: 42%; color: var(--text2); font-family: var(--mono); font-size: var(--text-caption); }
+  .cut { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+  .tip { gap: 4px; color: var(--accent); font-weight: 500; white-space: nowrap; }
+  .tip:hover { text-decoration: underline; }
+  p { text-align: center; margin: 24px 12px; color: var(--text2); overflow-wrap: anywhere; }
+  @container comparison (max-width: 850px) {
+    .bar { gap: 6px; padding: 8px; }
+    .segmented button { padding: 0 7px; }
+    .refs { gap: 0; }
   }
-  .dots {
-    font-family: var(--mono);
-    font-weight: 700;
-    margin-left: 2px;
+  @container comparison (max-width: 690px) {
+    .bar { flex-wrap: wrap; }
+    .refs { flex-basis: 100%; }
+    .refs :global(.picker) { flex: 1; min-width: 0; }
+    .terminal { margin-left: auto; }
+    .summary { padding: 6px 10px; }
+    .range { display: none; }
   }
-  .content {
-    flex-grow: 1;
-    display: flex;
-    min-height: 0;
-  }
-  .list {
-    flex-grow: 1;
-    min-width: 0;
-    overflow: hidden;
-    background: var(--surface-graph);
-    display: flex;
-    flex-direction: column;
-  }
-  .scroll {
-    flex-grow: 1;
-    overflow-y: auto;
-    padding: 8px;
-  }
-  .all,
-  .commit,
-  .ancestor {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-    padding: 6px 10px;
-    border-radius: var(--radius-m);
-    text-align: left;
-  }
-  .all {
-    padding: 9px 10px;
-    color: var(--icon);
-  }
-  .commit:hover:not(.on),
-  .ancestor:hover:not(.on) {
-    background: var(--row-hover);
-  }
-  .ancestor.on {
-    background: var(--side-sel);
-  }
-  :is(.all, .commit, .ancestor).on {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pick-lane) 40%, transparent);
-    outline: none;
-  }
-  .lines {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    flex-grow: 1;
-  }
-  .summary {
-    color: var(--text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .on .summary {
-    font-weight: 600;
-  }
-  .byline {
-    font-size: var(--text-caption);
-    color: var(--text2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .mono {
-    font-family: var(--mono);
-    font-size: var(--text-caption);
-  }
-  .dot {
-    width: 10px;
-    height: 10px;
-    border-radius: var(--radius-pill);
-    flex-shrink: 0;
-    margin-left: 2px;
-  }
-  .ring {
-    width: 10px;
-    height: 10px;
-    border-radius: var(--radius-pill);
-    flex-shrink: 0;
-    margin-left: 2px;
-    border: 1.5px dashed var(--text2);
-  }
-  .section {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    padding: 14px 10px 4px;
-    font-size: var(--text-caption);
-    color: var(--text2);
-  }
-  .section > span {
-    flex-grow: 1;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .section b {
-    color: var(--text);
-    font-weight: 600;
-  }
-  .hint {
-    color: var(--text2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 50%;
-  }
-  .hint:hover {
-    color: var(--text);
-  }
-  .more {
-    margin: 2px 10px 4px 34px;
-    font-size: var(--text-caption);
-    color: var(--text2);
-  }
-  .ancestor {
-    margin-top: 12px;
-    border-top: 1px dashed var(--sep);
-    border-radius: 0 0 var(--radius-m) var(--radius-m);
-    padding-top: 10px;
-  }
-  .panel {
-    position: relative;
-    flex-shrink: 0;
-    border-left: 1px solid var(--sep);
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-  .command {
-    display: flex;
-    padding: var(--space-2) var(--space-3);
-    flex-shrink: 0;
-  }
-  .term {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    height: 28px;
-    min-width: 0;
-    padding: 0 10px;
-    border-radius: var(--radius-m);
-    background: var(--term);
-    border: 1px solid var(--term-border);
-    font-family: var(--mono);
-    font-size: var(--text-caption);
-  }
-  .prompt {
-    color: var(--term-dim);
-  }
-  .words {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .changes {
-    position: relative;
-    flex-grow: 1;
-    min-height: 0;
-  }
-  .missing,
-  .error {
-    margin: 20px;
-    color: var(--text2);
-  }
-  .error {
-    color: var(--red);
+  @container comparison (max-width: 410px) {
+    .segmented button { font-size: var(--text-caption); padding: 0 6px; }
+    .terminal .toolbar-control { padding: 0; min-width: 22px; }
+    .panes { padding-left: 2px; gap: 0; }
   }
 </style>

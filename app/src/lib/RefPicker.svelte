@@ -71,22 +71,22 @@
 </script>
 
 <div class="picker">
-  <button class="toolbar-control toolbar-picker field" onclick={toggle} aria-haspopup="listbox" aria-expanded={open}>
+  <button class="toolbar-control toolbar-picker field" aria-label={label + " " + compareLabel(value)} onclick={toggle} aria-haspopup="listbox" aria-expanded={open}>
     {#if isTag}
       <LucideIcon name="tag" size={16} color="var(--tag-border)" />
     {:else}
-      <LucideIcon name="git-branch" size={16} color={lane(colorOf(compareLabel(value)))} />
+      <LucideIcon name={isCompareSha(value) ? "git-commit-horizontal" : "git-branch"} size={16} color={lane(colorOf(compareLabel(value)))} />
     {/if}
     <span class="text">
       <span class="label">{label}</span>
-      <span class="value">{compareLabel(value)}</span>
+      <span class="value" class:mono={isCompareSha(value)} title={value}>{compareLabel(value)}</span>
     </span>
     <LucideIcon name="chevron-down" size={13} color="var(--text2)" />
   </button>
   {#if open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (open = false)}></div>
-    <div class="pop">
+    <div class="pop" class:right={label === "Compare"}>
       <div class="search search-control">
         <LucideIcon name="search" size={13} />
         <input bind:this={field} bind:value={filter} onkeydown={onKey} placeholder="Branch, tag or commit SHA" spellcheck="false" autocomplete="off" aria-label="Branch, tag or commit SHA" />
@@ -143,7 +143,8 @@
     flex-grow: 1;
     min-width: 0;
     display: flex;
-    flex-direction: column;
+    align-items: baseline;
+    gap: 7px;
     line-height: 1.2;
   }
   .label {
@@ -151,6 +152,7 @@
     color: var(--text2);
   }
   .value {
+    color: var(--text);
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
@@ -166,7 +168,7 @@
     left: 0;
     top: calc(100% + 6px);
     z-index: 20;
-    width: 300px;
+    width: min(300px, 90vw);
     padding: 6px;
     border-radius: var(--radius-xl);
     background: var(--sheet);
@@ -253,5 +255,14 @@
     padding: 10px;
     font-size: var(--text-small);
     color: var(--text2);
+  }
+  @container comparison (max-width: 760px) {
+    .pop { width: min(270px, 75cqw); }
+    .pop.right { left: auto; right: 0; }
+    .field { padding: 0 6px; gap: 4px; }
+    .text { gap: 4px; }
+  }
+  @container comparison (max-width: 510px) {
+    .label { display: none; }
   }
 </style>
