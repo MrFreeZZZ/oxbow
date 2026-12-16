@@ -954,10 +954,10 @@
                       {/if}
                     </div>
                     {#if e.hunk.length}
-                      <div class="code">
+                      <div class="code numbered-window">
                         <div class="code-head"><span class="muted">{file.dir}</span><b>{file.name}</b></div>
                         {#each e.hunk as line, j (j)}
-                          <div class="code-line" class:mark={line.mark}><span class="ln">{line.number ?? ""}</span><span class="src">{line.text}</span></div>
+                          <div class="code-line" class:mark={line.mark}><span class="ln code-line-number">{line.number ?? ""}</span><span class="src">{line.text}</span></div>
                         {/each}
                       </div>
                     {/if}
@@ -1691,10 +1691,7 @@
   }
   .ln {
     width: 34px;
-    text-align: right;
     padding-right: 12px;
-    color: var(--text2);
-    opacity: 0.7;
     flex-shrink: 0;
   }
   .src {

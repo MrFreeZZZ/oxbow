@@ -15,7 +15,7 @@ export const codeEditorTheme = EditorView.theme({
   ".cm-scroller": { overflow: "auto", fontFamily: "var(--code-font)", lineHeight: "var(--code-line)" },
   ".cm-content": { padding: "10px 0", caretColor: "var(--code-fg, var(--code))" },
   ".cm-line": { padding: "0 12px 0 8px" },
-  ".cm-gutters": { backgroundColor: "var(--code-bg, var(--win))", border: "none", color: "var(--diff-number)" },
+  ".cm-gutters": { backgroundColor: "var(--code-bg, var(--win))", border: "none", color: "var(--text2)" },
   ".cm-lineNumbers .cm-gutterElement": { minWidth: "32px", padding: "0 4px 0 8px" },
   ".cm-cursor": { borderLeftColor: "var(--code-fg, var(--code))" },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, & > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection": {

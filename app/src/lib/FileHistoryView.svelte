@@ -756,7 +756,7 @@
     {@const no = from + i}
     {@const text = blame!.lines[no - 1].text}
     <div class="row" data-blame-line={no}>
-      <button class="no" class:picked={line?.no === no} onclick={() => lineHistory(no)} title="Every change to line {no}">{no}</button>
+      <button class="no code-line-number" class:picked={line?.no === no} onclick={() => lineHistory(no)} title="Every change to line {no}">{no}</button>
       <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
@@ -1037,7 +1037,7 @@
       {#if blameError}
         <p class="error" role="alert">{blameError}</p>
       {:else if blame}
-        <div class="code mono selectable" style:--digits={String(blame.lines.length).length}>
+        <div class="code mono selectable numbered-code numbered-blame" style:--digits={String(blame.lines.length).length}>
           {#each groups as group (group.runs[0].from)}
             {#if group.long}
               {@render run(group.runs[0], true)}
@@ -1504,7 +1504,8 @@
     min-width: max-content;
     border-radius: var(--radius-m);
   }
-  .block.dim {
+  .block.dim .gutter,
+  .block.dim .text {
     opacity: 0.45;
   }
   .gutter {
@@ -1568,21 +1569,10 @@
     grid-template-columns: max(44px, calc(var(--digits, 4) * 1ch + 20px)) 1fr;
   }
   .no {
-    color: var(--diff-number);
-    text-align: right;
     padding-right: 12px;
-    font: inherit;
-    user-select: none;
-    -webkit-user-select: none;
     border-radius: var(--radius-s);
   }
-  .no:hover {
-    opacity: 1;
-    color: var(--text);
-  }
   .no.picked {
-    opacity: 1;
-    color: var(--text);
     font-weight: 700;
     background: var(--side-sel);
   }

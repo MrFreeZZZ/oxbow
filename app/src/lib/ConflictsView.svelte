@@ -1006,7 +1006,7 @@
       <span class="cap" style:background={tint(color, "label")} style:color={plate(color)}>{label}</span>
       <span class="ellipsis note">{note}</span>
     </header>
-    <div class="code side mono selectable">
+    <div class="code side mono selectable numbered-pane">
       {#each parts as part (part.start)}
         <Lazy lines={part.rows} of={items} force={reach !== null && part.first <= reach && reach <= part.last} onDraw={syntax && drawSide(syntax, items, part)}>
           {#each items.slice(part.start, part.end) as item, j (j)}
@@ -1038,13 +1038,13 @@
             {/if}
           </div>
         {:else if item.kind === "empty"}
-          <div class="line inblock end" style:background={tint(color, "soft")}><span class="no"></span><span class="text gone">Nothing here: {choice === null ? "these lines weren’t there" : `${label} removed these lines`}</span></div>
+          <div class="line inblock end" style:background={tint(color, "soft")}><span class="no code-line-number"></span><span class="text gone">Nothing here: {choice === null ? "these lines weren’t there" : `${label} removed these lines`}</span></div>
         {:else if item.kind === "fold"}
           <div class="fold"><LucideIcon name="ellipsis" size={13} /> {item.count} unchanged {item.count === 1 ? "line" : "lines"}</div>
         {:else}
           {@const sourceLine = syntax?.lines[item.no - 1] ?? item.no}
           <div class="line" class:inblock={item.k !== null} class:end={item.end} style:background={item.k !== null ? tint(color, "soft") : undefined}>
-            <span class="no">{sourceLine || ""}</span><span class="text">{@render ink(item.text, sideRanges(syntax, sourceLine, item.text))}</span>
+            <span class="no code-line-number">{sourceLine || ""}</span><span class="text">{@render ink(item.text, sideRanges(syntax, sourceLine, item.text))}</span>
           </div>
         {/if}
 {/snippet}
@@ -1055,7 +1055,7 @@
   {@const first = starts[piece.ci] + piece.from}
   {#if chunk.kind === "same"}
     {#each chunk.lines.slice(piece.from, piece.to) as text, j (j)}
-      <div class="line"><span class="no">{first + j}</span><span class="text">{@render resultInk(text, piece.ci, piece.from + j)}</span></div>
+      <div class="line"><span class="no code-line-number">{first + j}</span><span class="text">{@render resultInk(text, piece.ci, piece.from + j)}</span></div>
     {/each}
   {:else}
     {@const k = piece.k}
@@ -1082,8 +1082,8 @@
         </div>
       {/if}
       {#each (mergedRows[k] ?? choice.lines.map((text) => ({ text, from: null, edge: null }))).slice(piece.from, piece.to) as line, j (j)}
-        <div class="line picked automerged" style:background={line.from ? tint(colorFor(line.from), "bar") : undefined} style:border-radius={radius(line.edge)}>
-          <span class="no">{first + j}</span><span class="text">{@render resultInk(line.text, piece.ci, piece.from + j)}</span>
+        <div class="line automerged" class:picked={!!line.from} style:background={line.from ? tint(colorFor(line.from), "bar") : undefined} style:border-radius={radius(line.edge)}>
+          <span class="no code-line-number">{first + j}</span><span class="text">{@render resultInk(line.text, piece.ci, piece.from + j)}</span>
         </div>
       {/each}
     {:else if piece.head && choice && typeof choice === "object"}
@@ -1115,7 +1115,7 @@
       {/if}
       {#each pickedLines(chunk, choice).slice(piece.from, piece.to) as line, j (j)}
         <div class="line picked" style:background={tint(colorFor(line.from), "bar")} style:border-radius={radius(line.edge)}>
-          <span class="no">{first + j}</span><span class="text">{@render resultInk(line.text, piece.ci, piece.from + j)}</span>
+          <span class="no code-line-number">{first + j}</span><span class="text">{@render resultInk(line.text, piece.ci, piece.from + j)}</span>
         </div>
       {/each}
     {/if}
@@ -1323,10 +1323,10 @@
             {#if asText && asText.text === file.worktree}
               <div class="olddraft">Review this working result before staging. No markers does not prove it is correct.</div>
             {/if}
-            <div class="code mono selectable">
+            <div class="code mono selectable numbered-pane">
               {#if oldDraft && comparing}
                 {#each oldLines as line, i (i)}
-                  <div class="line"><span class="no">{i + 1}</span><span class="text">{line}</span></div>
+                  <div class="line"><span class="no code-line-number">{i + 1}</span><span class="text">{line}</span></div>
                 {:else}
                   <p class="placeholder">An empty file: every line was taken out.</p>
                 {/each}
@@ -1463,9 +1463,6 @@
   .bar.merged span:first-child {
     color: var(--accent);
   }
-  .line.automerged .no {
-    color: var(--accent);
-  }
   .small {
     font-size: var(--text-small);
     white-space: nowrap;
@@ -1581,11 +1578,7 @@
   /* Side panes are narrow: lines scroll sideways instead of wrapping. */
 
   .no {
-    color: var(--diff-number);
-    text-align: right;
     padding-right: 10px;
-    user-select: none;
-    -webkit-user-select: none;
   }
   .text {
     white-space: pre-wrap;

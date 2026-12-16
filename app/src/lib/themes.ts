@@ -313,31 +313,39 @@ function diffColors(theme: CodeTheme) {
   };
 }
 
+const LINE_NUMBER_CONTRAST = 4.5;
+
 // A single ink must work across the row, including both ends of a varying backdrop.
-function numberInk(original: string, low: string, high: string) {
+function numberInk(original: string, low: string, high = low) {
   const min = luminance(low), max = luminance(high);
   const onLow = luminance(opaqueOver(original, low)), onHigh = luminance(opaqueOver(original, high));
-  if (contrast(onLow, min) >= 4.5 && contrast(onHigh, max) >= 4.5 && (onLow > min) === (onHigh > max)) return original;
+  if (contrast(onLow, min) >= LINE_NUMBER_CONTRAST && contrast(onHigh, max) >= LINE_NUMBER_CONTRAST && (onLow > min) === (onHigh > max)) return original;
 
   const lighten = contrast(1, max) >= contrast(0, min);
   const background = lighten ? high : low;
   const surface = lighten ? max : min;
   const end = lighten ? "#ffffff" : "#000000";
   const start = opaqueOver(original, background);
-  // If neither extreme can reach 4.5 across the entire image, use the stronger one.
+  // If neither extreme can reach the target across the entire image, use the stronger one.
   let left = 0, right = 100;
   while (left + 1 < right) {
     const mid = (left + right) >> 1;
     const value = luminance(blendHex(start, end, mid / 100));
-    if ((lighten ? value > surface : value < surface) && contrast(value, surface) >= 4.5) right = mid;
+    if ((lighten ? value > surface : value < surface) && contrast(value, surface) >= LINE_NUMBER_CONTRAST) right = mid;
     else left = mid;
   }
   return blendHex(start, end, right / 100);
 }
 
-export function diffNumberVariables(theme: CodeTheme, backdrop?: { windowColor: string; opacity: number; brightness: number }) {
+type CodeBackdrop = { windowColor: string; opacity: number; brightness: number };
+
+/** Shared by every code gutter. Resolve once per surface, never per visible line. */
+export function lineNumberVariables(theme: CodeTheme, ui: WorkbenchVariables, backdrop?: CodeBackdrop) {
   const { addLine, delLine, addWord, delWord, lineNumber } = diffColors(theme);
+  const dark = theme.look === "dark";
   const bg = theme.palette.bg;
+  const win = ui["--theme-window"] ?? bg;
+  const text = ui["--theme-text"] || (dark ? "#f2f2f7" : "#1d1d1f");
   // Match --surface-code over the neutral window and bound the image with black and white.
   const base = (edge: string) => backdrop
     ? blendHex(blendHex(backdrop.windowColor, edge, backdrop.opacity), bg, .6) : bg;
@@ -346,16 +354,37 @@ export function diffNumberVariables(theme: CodeTheme, backdrop?: { windowColor: 
   const paint = (base: string, layer: string) => layer.length === 9
     ? blendHex(base, layer.slice(0, 7), diffAlpha(layer)) : layer;
   const number = (...layers: string[]) => numberInk(lineNumber, layers.reduce(paint, low), layers.reduce(paint, high));
-  const prefix = backdrop ? "--photo-no-" : "--diff-no-";
-  return {
-    [prefix + "context"]: number(),
+  // Blame sits over the window image. Conflict panes have an opaque --win below --surface-code.
+  const pane = backdrop ? blendHex(win, bg, .6) : bg;
+  const soft = dark ? .19 : .10, bar = dark ? .15 : .16;
+  // Bound every branch palette, including detached HEAD, without a style read on each row.
+  const tinted = (from: string, to: string, alpha: number) =>
+    numberInk(lineNumber, blendHex(from, "#000000", alpha), blendHex(to, "#ffffff", alpha));
+  const selected = (surface: string) => ui["--theme-list-selection"]
+    ? opaqueOver(ui["--theme-list-selection"], surface)
+    : blendHex(surface, dark ? "#ffffff" : "#000000", dark ? .1 : .07);
+  const prefix = backdrop ? "--photo-no-" : "--line-number-";
+  const numbers: Record<string, string> = {
+    [backdrop ? "--photo-no-context" : "--line-number"]: number(),
     [prefix + "add"]: number(addLine),
     [prefix + "del"]: number(delLine),
     [prefix + "add-whole"]: number(addLine, addWord),
     [prefix + "del-whole"]: number(delLine, delWord),
     // Open review threads replace the diff layers with --accent-quiet.
-    [prefix + "lit"]: number(theme.look === "dark" ? "#94B2CC29" : "#4A668024"),
+    [prefix + "lit"]: number(dark ? "#94B2CC29" : "#4A668024"),
+    [prefix + "blame"]: tinted(low, high, soft),
+    [prefix + "picked"]: numberInk(text, selected(blendHex(low, "#000000", soft)), selected(blendHex(high, "#ffffff", soft))),
+    [prefix + "pane"]: numberInk(lineNumber, pane),
+    [prefix + "side"]: tinted(pane, pane, soft),
+    [prefix + "result"]: tinted(pane, pane, bar),
   };
+  if (!backdrop) {
+    numbers["--line-number-active"] = numberInk(text, blendHex(bg, dark ? "#ffffff" : "#000000", dark ? .08 : .065));
+    numbers["--line-number-window"] = numberInk(lineNumber, win);
+    numbers["--line-number-mark"] = numberInk(lineNumber, blendHex(win, dark ? "#ebebf5" : "#3c3c43", dark ? .14 : .10));
+    numbers["--line-number-terminal"] = numberInk(lineNumber, opaqueOver(ui["--theme-terminal-bg"] || (dark ? "#141416" : "#f7f6f2"), win));
+  }
+  return numbers;
 }
 
 export function themeVariables(theme: CodeTheme): PaletteVariables {
@@ -392,7 +421,7 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
     "--diff-add-word": vscodeDiffLayer(layers.addWord),
     "--diff-del-word": vscodeDiffLayer(layers.delWord),
     "--diff-number": layers.lineNumber,
-    ...diffNumberVariables(theme),
+    ...lineNumberVariables(theme, ui),
     "--fold-bg": blendHex(palette.bg, palette.fg, 0.08),
   };
   paletteVariables.set(theme, vars);

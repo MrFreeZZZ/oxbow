@@ -96,7 +96,7 @@
           {#each [row.left, row.right] as line, s (s)}
             {#if line}
               <div class="line half {line.kind} {diffInkRow(tone(line))}" class:first={line.kind !== "ctx"} class:last={line.kind !== "ctx"}>
-                <span class="n">{(s === 0 ? line.old : line.new) ?? ""}</span>
+                <span class="n code-line-number">{(s === 0 ? line.old : line.new) ?? ""}</span>
                 {@render source(line)}
               </div>
             {:else}
@@ -112,8 +112,8 @@
       {#if line.kind === "fold"}
         <span class="fold">{line.before}</span>
       {:else}
-        <span class="n">{line.old ?? ""}</span>
-        <span class="n">{line.new ?? ""}</span>
+        <span class="n code-line-number">{line.old ?? ""}</span>
+        <span class="n code-line-number">{line.new ?? ""}</span>
         {@render source(line)}
       {/if}
     </div>
@@ -218,8 +218,6 @@
 
   .n {
     width: 30px;
-    text-align: right;
-    color: var(--line-no, var(--text2));
     flex-shrink: 0;
   }
 

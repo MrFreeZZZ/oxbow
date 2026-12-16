@@ -1234,9 +1234,9 @@
   {@const no = line.newLine}
   {@const destination = editorLine(diff, line)}
   {#if no !== null && destination !== null && openLabel}
-    <button class="no opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${openLabel} at line ${destination}`}>{no}</button>
+    <button class="no code-line-number opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${openLabel} at line ${destination}`}>{no}</button>
   {:else}
-    <span class="no">{no ?? ""}</span>
+    <span class="no code-line-number">{no ?? ""}</span>
   {/if}
 {/snippet}
 
@@ -1263,7 +1263,7 @@
     {#if picking}
       {#if line && at !== null && line.kind !== "context"}{@render pickBox(hunk, line, at, on)}{:else}<span></span>{/if}
     {/if}
-    {#if side === "right" && line}{@render newNo(diff, line, openLabel)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
+    {#if side === "right" && line}{@render newNo(diff, line, openLabel)}{:else}<span class="no code-line-number">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
       {@const words = !wordHighlight ? null : side === "left" ? rows[r].leftWords : rows[r].rightWords}
@@ -1331,7 +1331,7 @@
             {#if picking}
               {#if line.kind !== "context"}{@render pickBox(hunk, line, i, on)}{:else}<span></span>{/if}
             {/if}
-            <span class="no">{line.oldLine ?? ""}</span>
+            <span class="no code-line-number">{line.oldLine ?? ""}</span>
             {@render newNo(diff, line, openLabel)}
             {@render code(rangesFor, diff, line, tone, line.kind === "removed" ? "left" : "right", true, line.text)}
           </div>
@@ -1650,7 +1650,7 @@
       {@const near = reactiveSlot<boolean>()}
       {@const focused = reactiveSlot(false)}
       {@const onNear = (value: boolean) => { near.value = value; }}
-      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
+      <div class="code mono selectable numbered-code" class:solid use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
         onfocusin={() => { focused.value = true; }}
         onfocusout={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.value = false;
@@ -2132,14 +2132,7 @@
     stroke: #fff;
   }
   .no {
-    color: var(--line-no, var(--text2));
-    text-align: right;
     padding-right: 10px;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  .no.opens:hover {
-    text-decoration: underline;
   }
   /* Wrapped, a long line breaks between words, and inside a word only one longer than the line. */
   .text {

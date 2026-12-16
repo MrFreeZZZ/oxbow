@@ -16,7 +16,7 @@ import {
 } from "../src/lib/background.ts";
 import { MAX_PIXELS, pictureSize, Urls, inTurn } from "../src/lib/pictures.ts";
 import { branchBackdrop } from "../src/lib/branchPalettes.ts";
-import { CODE_THEMES, diffNumberVariables } from "../src/lib/themes.ts";
+import { CODE_THEMES, lineNumberVariables, themeVariables } from "../src/lib/themes.ts";
 
 const source = fs.readFileSync(new URL("../src/lib/background.svelte.ts", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
@@ -350,13 +350,13 @@ test("intensity updates opacity and diff numbers, and only abstract presets disa
     "$", "background", "backgroundIntensity", "sidebarTransparency",
     "branchPhotoOpacity", "effectiveBackgroundOpacity", "sidebarGlassFill", "sidebarNarrowGlassFill",
     "document", "effectiveLook", "followBackground", "onDestroy", "prefs", "windowPhoto",
-    "effectiveCodeTheme", "branchBackdrop", "diffNumberVariables",
+    "effectiveCodeTheme", "branchBackdrop", "lineNumberVariables", "themeVariables",
     `${js}; return mount;`,
   )(
     runtime, background, { get value() { return runtime.get(intensity); } }, { get value() { return runtime.get(transparency); } },
     branchPhotoOpacity, effectiveBackgroundOpacity, sidebarGlassFill, sidebarNarrowGlassFill,
     document, () => "light", () => {}, (callback: () => void) => { destroy = callback; }, { get: () => 20 }, windowPhoto,
-    () => CODE_THEMES[0], branchBackdrop, diffNumberVariables,
+    () => CODE_THEMES[0], branchBackdrop, lineNumberVariables, themeVariables,
   );
   const close = runtime.effect_root(mount);
   try {
@@ -371,7 +371,7 @@ test("intensity updates opacity and diff numbers, and only abstract presets disa
     runtime.flush();
     assert.deepEqual(writes.filter(key => !key.startsWith("--photo-no-")), ["--window-background-opacity"]);
     assert.ok(writes.includes("--photo-no-add-whole"));
-    const numbers = diffNumberVariables(CODE_THEMES[0], {
+    const numbers = lineNumberVariables(CODE_THEMES[0], themeVariables(CODE_THEMES[0]), {
       windowColor: "#ffffff", brightness: 1, opacity: effectiveBackgroundOpacity("abstract", 50, false),
     });
     for (const [name, value] of Object.entries(numbers)) assert.equal(writtenValues.get(name), value);

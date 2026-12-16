@@ -4,7 +4,7 @@
   import { backgroundIntensity, sidebarTransparency } from "./backgroundIntensity.svelte";
   import { background, followBackground } from "./background.svelte";
   import { branchBackdrop } from "./branchPalettes";
-  import { diffNumberVariables } from "./themes";
+  import { lineNumberVariables, themeVariables } from "./themes";
   import { effectiveCodeTheme, effectiveLook, prefs, windowPhoto } from "./prefs.svelte";
 
   followBackground();
@@ -75,7 +75,7 @@
     if (!visible) return;
     const theme = effectiveCodeTheme();
     const { windowColor, brightness } = branchBackdrop[theme.look];
-    const next = diffNumberVariables(theme, { windowColor, opacity, brightness: background.kind === "abstract" ? 1 : brightness });
+    const next = lineNumberVariables(theme, themeVariables(theme), { windowColor, opacity, brightness: background.kind === "abstract" ? 1 : brightness });
     for (const name in next) {
       if (next[name] !== numbers[name]) root.style.setProperty(name, next[name]);
     }

@@ -96,8 +96,7 @@
     ".cm-scroller": { overflow: "visible" },
     ".cm-content": { padding: "0" },
     ".cm-line": { padding: "0 8px 0 0" },
-    ".cm-gutters": { backgroundColor: "transparent" },
-    ".cm-lineNumbers .cm-gutterElement": { minWidth: "var(--gutter, 36px)", padding: "0 10px 0 0", boxSizing: "border-box", textAlign: "right" },
+    ".cm-lineNumbers .cm-gutterElement": { minWidth: "var(--gutter, 36px)", padding: "0 10px 0 0", boxSizing: "border-box" },
   });
 
   onMount(() => {

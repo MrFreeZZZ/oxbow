@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { blendHex, CODE_THEMES, defaultCodeTheme, diffNumberVariables, opaqueOver, resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
+import { blendHex, CODE_THEMES, defaultCodeTheme, lineNumberVariables, opaqueOver, resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
 import { effectiveBackgroundOpacity } from "../src/lib/background.ts";
 import { branchBackdrop } from "../src/lib/branchPalettes.ts";
 import { prepareTheme } from "../src/lib/themeCatalog.ts";
@@ -67,12 +67,12 @@ test("diff numbers reach 4.5 on each painted layer without replacing readable th
       "diffEditor.removedTextBackground": "#FFFFFF00",
     },
   });
-  assert.equal(themeVariables(imported)["--diff-no-context"], "#FFFFFF99");
+  assert.equal(themeVariables(imported)["--line-number"], "#FFFFFF99");
   for (const theme of [...CODE_THEMES, imported]) {
     const vars = themeVariables(theme);
     const backgrounds = surfaces(vars, vars["--code-bg"], theme.look === "dark");
     for (const [kind, bg] of Object.entries(backgrounds)) {
-      const color = vars["--diff-no-" + kind];
+      const color = vars[kind === "context" ? "--line-number" : "--line-number-" + kind];
       const label = theme.id + " " + kind;
       assert.ok(color && ratio(color, bg) >= 4.5, label + " " + color);
       if (ratio(vars["--diff-number"], bg) >= 4.5) assert.equal(color, vars["--diff-number"], label);
@@ -89,7 +89,7 @@ test("one diff number color covers the full range of pixels behind the transluce
       for (const intensity of [20, 100]) {
         const opacity = effectiveBackgroundOpacity(kind, intensity, dark);
         const light = kind === "abstract" ? 1 : brightness;
-        const numbers = diffNumberVariables(theme, { windowColor, opacity, brightness: light });
+        const numbers = lineNumberVariables(theme, vars, { windowColor, opacity, brightness: light });
         const samples = [0, .5, 1].map(level => {
           const pixel = blendHex("#000000", "#ffffff", level * light);
           const base = blendHex(blendHex(windowColor, pixel, opacity), vars["--code-bg"], .6);

@@ -48,7 +48,8 @@
   const theme = EditorView.theme({
     ".cm-foldGutter .cm-gutterElement": { padding: "0 3px", cursor: "pointer" },
     ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "transparent" },
-    "&.cm-focused .cm-activeLine, &.cm-focused .cm-activeLineGutter": { backgroundColor: "var(--hover-wash)", color: "var(--text)" },
+    "&.cm-focused .cm-activeLine, &.cm-focused .cm-activeLineGutter": { backgroundColor: "var(--hover-wash)" },
+    "&.cm-focused .cm-activeLine": { color: "var(--text)" },
     ".cm-foldPlaceholder": { backgroundColor: "var(--field)", border: "none", color: "var(--text2)" },
     ".error, .warn": { textDecoration: "underline wavy", textDecorationThickness: "1px", textUnderlineOffset: "3px", textDecorationSkipInk: "none" },
     ".error": { textDecorationColor: "var(--danger)" },
