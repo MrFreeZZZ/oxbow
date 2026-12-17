@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FileListPane from "./FileListPane.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   // The Conflicts screen: conflicted files on the left; for the open file, both sides on top
   // (named by branch, never "ours" and "theirs"), with the version they started from when asked,
@@ -26,6 +27,7 @@
   import { paintWithSyntax } from "./syntax";
   import { hasWork, makeDraft, mergedCount, readDraft, takeDraft, type Draft, type DraftState, type DraftText, type OldDraft } from "./drafts";
   import {
+    conflictGroups,
     conflictSteps,
     clearConflictScans,
     joinLines,
@@ -192,8 +194,16 @@
   );
 
   const conflicted = $derived(tree?.conflicted.map((f) => f.path) ?? []);
-  const resolved = $derived(seen.filter((p) => !conflicted.includes(p)));
-  const automatic = $derived((tree?.staged ?? []).map((f) => f.path).filter((p) => !seen.includes(p)));
+  const groups = $derived(conflictGroups(tree?.conflicted ?? [], seen, tree?.staged ?? []));
+  const resolved = $derived(groups[1].files);
+
+  function conflictNote(path: string, left: number | null, strays: number) {
+    const what = current === path && kind && kind.short !== "Text" ? kind.short : null;
+    if (left === null) return what ?? "Conflicted";
+    const note = left ? `${left} ${left === 1 ? "conflict" : "conflicts"} left`
+      : strays ? `${strays} stray ${strays === 1 ? "marker" : "markers"}` : "Ready to mark resolved";
+    return [what, note, texts.has(path) && "as text"].filter(Boolean).join(" · ");
+  }
 
   async function reload() {
     const ticket = ++reloadTicket;
@@ -1134,42 +1144,21 @@
         {applying ? "Merging…" : "Apply Non-Conflicting Changes"}
       </button>
     {/if}
-    <div class="list">
-      {#each conflicted as path (path)}
-        {@const p = splitPath(path)}
-        {@const left = conflictsIn(path)}
-        {@const strays = texts.get(path)?.stray ?? 0}
-        {@const what = current === path && kind && kind.short !== "Text" ? kind.short : null}
-        <button class="file" class:on={current === path} onclick={() => open(path)}>
-          <span class="mark warn"><LucideIcon name="triangle-alert" size={12} /></span>
-          <span class="fwords">
-            <span class="ellipsis"><span class="dir">{p.dir}</span>{p.name}</span>
-            <span class="sub ellipsis" class:orange={left !== 0 || strays > 0} class:green={left === 0 && !strays}>
-              {left === null ? (what ?? "Conflicted") : `${what ? `${what} · ` : ""}${left === 0 && strays ? `${strays} stray ${strays === 1 ? "marker" : "markers"}` : left === 0 ? "Ready to mark resolved" : `${left} ${left === 1 ? "conflict" : "conflicts"} left`}${texts.has(path) ? " · as text" : ""}`}{old.has(path) ? " · old draft" : ""}
-            </span>
-            {#if mergedIn(path)}<span class="sub ellipsis accent">{mergedIn(path)} merged by Oxbow</span>{/if}
-          </span>
-        </button>
-      {/each}
-      {#each resolved as path (path)}
-        {@const p = splitPath(path)}
-        <div class="file done">
-          <span class="mark ok"><LucideIcon name="check" size={12} /></span>
-          <span class="fwords">
-            <span class="ellipsis"><span class="dir">{p.dir}</span>{p.name}</span>
-            <span class="sub green">Resolved · staged</span>
-            {#if mergedIn(path)}<span class="sub ellipsis accent" title="Oxbow merged these where the sides changed different lines; check them before you continue">{mergedIn(path)} merged by Oxbow</span>{/if}
-          </span>
-        </div>
-      {/each}
-      {#if automatic.length}
-        <div class="ghead sub-head"><span>Merged automatically</span></div>
-        {#each automatic as path (path)}
-          {@const p = splitPath(path)}
-          <div class="auto"><span class="check"><LucideIcon name="check" size={13} /></span><span class="ellipsis"><span class="dir">{p.dir}</span>{p.name}</span></div>
-        {/each}
-      {/if}
-    </div>
+    {#key step}
+      <FileListPane variant="conflicts" title="Files" {groups} color={rightColor} selected={current}
+        loading={!step ? "Reading files…" : undefined} onOpen={entry => open(entry.path)}>
+        {#snippet metadata(entry, group)}
+          {@const path = entry.path}
+          {@const merged = mergedIn(path)}
+          {@const left = group.disabled ? 0 : conflictsIn(path)}
+          {@const strays = texts.get(path)?.stray ?? 0}
+          {@const note = group.disabled ? (group.label === "Resolved" ? "Resolved · staged" : group.label) : conflictNote(path, left, strays)}
+          {@const text = [note, !group.disabled && old.has(path) && "old draft", merged && `${merged} merged by Oxbow`].filter(Boolean).join(" · ")}
+          {@const ready = group.disabled || left === 0 && !strays}
+          <span class="sub ellipsis" class:green={ready} class:orange={!ready} title={text}>{text}</span>
+        {/snippet}
+      </FileListPane>
+    {/key}
     {#if op.kind === "rebase"}<div class="tip"><TipCard id="rebaseConflict" /></div>{/if}
     <p class="hint">
       {#if op.kind === "stashApply"}
@@ -1395,53 +1384,12 @@
     background: var(--green);
     transition: width 0.25s;
   }
-  .list {
-    flex-grow: 1;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .file {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 7px 8px;
-    border-radius: var(--radius-m);
-    text-align: left;
-    width: 100%;
-  }
-  .file.on {
-    background: var(--side-sel);
-  }
-  .mark {
-    width: 16px;
-    height: 16px;
-    flex-shrink: 0;
-    margin-top: 1px;
-    border-radius: var(--radius-pill);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .mark.warn {
-    background: var(--orange-soft);
-    color: var(--orange);
-  }
-  .mark.ok {
-    background: var(--green-soft);
-    color: var(--green);
-  }
-  .fwords {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
   .dir {
     color: var(--text2);
   }
   .sub {
+    flex: none;
+    max-width: 55%;
     font-size: var(--text-caption);
   }
   .orange {
@@ -1449,9 +1397,6 @@
   }
   .green {
     color: var(--green);
-  }
-  .accent {
-    color: var(--accent);
   }
   .apply-all {
     align-self: stretch;
@@ -1466,17 +1411,6 @@
   .small {
     font-size: var(--text-small);
     white-space: nowrap;
-  }
-  .auto {
-    display: flex;
-    gap: 8px;
-    padding: 4px 8px 4px 12px;
-    font-size: var(--text-small);
-    color: var(--text2);
-  }
-  .check {
-    display: flex;
-    color: var(--green);
   }
   .tip {
     margin-top: 8px;

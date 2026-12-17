@@ -12,6 +12,7 @@ import commitSearch from "./browse-commit-search.mjs";
 import cloneExisting from "./clone-existing.mjs";
 import { commitTemplateScenarios } from "./commitTemplate.mjs";
 import { stashScenarios } from "./stashes.mjs";
+import { reviewFileScenarios } from "./reviewFiles.mjs";
 import { stashWidthScenarios } from "./stashWidths.mjs";
 import { operationLogScenarios, savedFilesScenario, standaloneFiles } from "./operationLog.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
@@ -43,17 +44,21 @@ const screen = (app) => app.js(async (page) => page.words(document.body));
 const conflictFiles = (app, n) =>
   app.js(
     async (page, n) => {
-      if (!page.all(".conflicts .file").length) await page.click("Resolve Conflicts");
-      await page.until(() => page.all(".conflicts .file").length >= n, "the conflicted files");
+      // Continue can keep the screen mounted while the next step loads its new files.
+      const rows = () => page.all(".conflicts button[data-path]:not([aria-disabled])");
+      await page.until(() => {
+        if (!page.all(".conflicts .files").length) page.button("Resolve Conflicts")?.click();
+        return rows().length >= n && page.all(".conflicts .filebar .fname").length;
+      }, "the conflicted files");
       await page.sleep(300);
-      return page.all(".conflicts .file").map(page.words);
+      return rows().map(page.words);
     },
     n,
   );
 
 const openConflict = (app, name) =>
   app.js(async (page, name) => {
-    page.all(".conflicts .file", name)[0].click();
+    page.all(".conflicts button[data-path]:not([aria-disabled])", name)[0].click();
     await page.until(() => page.words(document.querySelector(".filebar .fname") ?? document.body).includes(name), name);
     await page.paint();
   }, name);
@@ -2725,6 +2730,89 @@ export const SCENARIOS = [
       return `an outside change shows in ${seen} ms; picked, then changed outside: ${last}`;
     },
   },
+  {
+    name: "split keeps hidden partial lines and whole files across list modes",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/split-files`, 1);
+      git(dir, "switch", "-qc", "topic");
+      write(dir, "src/f1.txt", read(dir, "src/f1.txt") + "first addition\nsecond addition\n");
+      write(dir, "z/logo.bin", "\0binary");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Split fixture");
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        const commit = await page.until(() => page.all('.history [role="treeitem"]', "Split fixture")[0]);
+        commit.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        await page.click("Split Commit…");
+        const root = await page.until(() => document.querySelector('[data-file-list="split"]'));
+        const find = selector => root.querySelector(selector);
+        (await page.until(() => document.querySelector('.sheet [aria-label="Select line 22"]'), "second added line")).click();
+        const mixed = () => find('[aria-label="Pick src/f1.txt"][aria-checked=mixed]');
+        await page.until(mixed, "partial pick");
+        find('[aria-label="Show file filter"]').click();
+        const input = await page.until(() => find("input"));
+        if (document.activeElement !== input) throw Error("Split filter did not take focus");
+        input.value = "LOGO";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.paint();
+        find('[aria-label="File list view"]').click();
+        await page.click("View as Tree");
+        const folder = await page.until(() => find(".folder-name"));
+        if (mixed() || folder.title !== "z" || !page.words(root).includes("whole only")) throw Error("Unexpected filtered split tree");
+        const key = (node, key, shiftKey = false) => {
+          node.focus();
+          node.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+        };
+        key(folder, "ArrowDown");
+        const logo = find('[data-path="z/logo.bin"]');
+        await page.until(() => document.activeElement === logo, "focus on binary file");
+        key(logo, " ", true);
+        await page.until(() => page.button("Leave in This Commit"), "whole file picked");
+        key(input, "Escape");
+        await page.until(mixed, "hidden mixed pick restored");
+        find('[aria-label="File list view"]').click();
+        await page.click("View as List");
+        if (!mixed() || !find('[aria-label="Pick z/logo.bin"][aria-checked=true]')) throw Error("List lost picks");
+        if (!page.words(document.querySelector(".sheet .picked")).includes("2 files · +1 −0")) throw Error("Wrong split total");
+      });
+      // Inspect the actual dry run with the partial file hidden. Leave the confirmation untouched.
+      const files = await app.js(async page => {
+        for (const [selector, value] of [['[data-file-list="split"] input', "logo"], [".sheet textarea", "Picked"]]) {
+          const field = document.querySelector(selector);
+          field.value = value;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        await page.paint();
+        if (document.querySelector('[aria-label="Pick src/f1.txt"]')) throw Error("Partial pick should be hidden");
+        let plan;
+        const fetch = window.fetch;
+        const port = window.webkit?.messageHandlers?.ipc;
+        const post = port?.postMessage;
+        try {
+          window.fetch = (url, init) => {
+            if (String(url).endsWith("/stack_preview")) plan = JSON.parse(init.body).plan;
+            return fetch.call(window, url, init);
+          };
+          if (port) port.postMessage = data => {
+            const message = typeof data === "string" ? JSON.parse(data) : data;
+            if (message.cmd === "stack_preview") plan = message.payload.plan;
+            return post.call(port, data);
+          };
+          await page.click("Split…");
+          await page.until(() => plan && page.button("Split Commit"), "split dry run");
+          return plan.splits[0].files;
+        } finally {
+          window.fetch = fetch;
+          if (port) port.postMessage = post;
+        }
+      });
+      assert.deepEqual(files, [
+        { path: "src/f1.txt", lines: { removed: [], added: [22] } },
+        { path: "z/logo.bin", lines: null },
+      ]);
+    },
+  },
+  ...reviewFileScenarios,
   savedFilesScenario({ conflictFiles, openConflict, eventually }),
   {
     name: "conflicts kept over a restart",
@@ -2733,7 +2821,7 @@ export const SCENARIOS = [
     async run(ctx) {
       const r = rebaseInConflict(`${ctx.dir}/r`);
       let app = await ctx.start(r);
-      assert.deepEqual(await conflictFiles(app, 2), ["! a.txt 1 conflict left · as text", "! b.txt Conflicted"]);
+      assert.deepEqual(await conflictFiles(app, 2), ["a.txt 1 conflict left · as text", "b.txt Conflicted"]);
       await openConflict(app, "a.txt");
       await chooseConflictSides(app);
       await app.js(async (page) => page.all(".result .open .pick", "feature")[0].click());
@@ -2742,20 +2830,45 @@ export const SCENARIOS = [
       await app.js(async (page) => page.all(".result .open .pick", "Edit")[0].click());
       await app.tap(() => document.querySelector(".typed .cm-content"));
       await app.keys("Ctrl+a", "typed by hand");
+      await app.js(async page => {
+        const root = document.querySelector('[data-file-list="conflicts"]');
+        const field = root.querySelector("input");
+        const editor = document.querySelector(".typed .cm-content");
+        field.value = "a.txt";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.paint();
+        for (const mode of ["Tree", "List"]) {
+          root.querySelector('[aria-label="File list view"]').click();
+          await page.click("View as " + mode);
+          if (root.querySelector('[data-path="b.txt"]') || !editor.isConnected || !editor.textContent.includes("typed by hand"))
+            throw Error("Filtering or switching modes replaced the conflict draft");
+        }
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => root.querySelector('[data-path="b.txt"][aria-current=true]'), "same conflict after clearing");
+      });
       await shows(app, "Draft saved");
       await app.js((page) => page.click("History"));
       app = await ctx.start(r);
       const again = await conflictFiles(app, 2);
-      assert.match(again[0], /^! a.txt Ready to mark resolved/, "side choice kept over a restart");
-      assert.match(again[1], /^! b.txt Ready to mark resolved/, "typed choice kept over a restart");
+      assert.match(again[0], /^a.txt Ready to mark resolved/, "side choice kept over a restart");
+      assert.match(again[1], /^b.txt Ready to mark resolved/, "typed choice kept over a restart");
       await openConflict(app, "b.txt");
       assert.match(await screen(app), /typed by you .*typed by hand/, "typed lines kept over a restart");
       await app.js((page) => page.act("Mark Resolved"));
       await openConflict(app, "a.txt");
+      await app.js(async page => {
+        const done = await page.until(() => document.querySelector('.conflicts [data-path="b.txt"][aria-disabled=true]'), "resolved file");
+        done.click();
+        done.focus();
+        done.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+        await page.paint();
+        if (!document.querySelector('.conflicts [data-path="a.txt"][aria-current=true]') || !page.words(document.querySelector(".filebar .fname")).includes("a.txt"))
+          throw Error("A resolved file replaced the editable conflict");
+      });
       await app.js((page) => page.act("Mark Resolved"));
       await app.js((page) => page.until(() => page.button("Continue Rebase") && !page.button("Continue Rebase").disabled, "Continue"));
       await app.js((page) => page.act("Continue Rebase"));
-      assert.deepEqual(await conflictFiles(app, 1), ["! b.txt 1 conflict left · as text"]);
+      assert.deepEqual(await conflictFiles(app, 1), ["b.txt 1 conflict left · as text"]);
       const step2 = await screen(app);
       assert.match(step2, /Commit 2 of 2/);
       assert.match(step2, /Result · Working file/, "the next step starts from its new working conflict");

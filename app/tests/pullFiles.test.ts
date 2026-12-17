@@ -37,6 +37,7 @@ const js = ts.transpile(`
       canComment: () => notes.can(null, null, 0),
       get since() { return since; },
       get comparison() { return comparison; },
+      get reviewPaths() { return session.reviewPaths; },
       get diffs() { return diffs; },
       get loading() { return loading; },
       get error() { return error; },
@@ -382,3 +383,32 @@ test("late mode pages cannot change the selected mode or comments for a newer sn
   assert.equal(state.diffs[0].file.path, "new root");
   assert.equal(state.error, null);
 });
+
+for (const lab of [false, true]) {
+  test(`${lab ? "GitLab" : "GitHub"} keeps full review paths across a filtered rename and a changed-since comparison`, async t => {
+    const { state, fetches, compares, pages, stop } = fixture(lab);
+    t.after(stop);
+    state.draftOn("review");
+    fetches[0].resolve(result("root"));
+    await settle();
+    const files = [{ path: "src/new", oldPath: "old" }, { path: "hidden" }];
+    compares[0].resolve({ ...comparison("root"), files });
+    await settle();
+    compares[1].resolve(comparison("review"));
+    await settle();
+    assert.deepEqual([...state.reviewPaths], ["src/new", "hidden"]);
+    const { filterFileGroups } = await import("../src/lib/fileFilter.ts");
+    const groups = filterFileGroups([{ label: "Files", files: state.comparison.files }], { text: " OLD " });
+    assert.deepEqual(groups[0].files, [files[0]]);
+    pages[0].resolve({ diffs: [], next: null });
+    await settle();
+    state.choose(true);
+    await settle();
+    compares.at(-1)!.resolve(comparison("review"));
+    await settle();
+    pages[1].resolve({ diffs: [diff("review")], next: null });
+    await settle();
+    assert.equal(state.since, true);
+    assert.deepEqual([...state.reviewPaths], ["src/new", "hidden"]);
+  });
+}

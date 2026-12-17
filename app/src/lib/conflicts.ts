@@ -538,3 +538,17 @@ export const simpleCount = (chunks: Chunk[], decisions: Decision[]): number => m
 export function workingText(file: ConflictFile): { text: string; start: string; stray: number } | null {
   return file.worktree == null ? null : { text: file.worktree, start: file.worktree, stray: strayMarkers(file.worktree, file.chunks) };
 }
+
+type ConflictPath = { path: string; oldPath?: string | null };
+
+/** A resolved deletion can be absent from staged, but still belongs to this step. */
+export function conflictGroups(conflicted: ConflictPath[], seen: string[], staged: ConflictPath[]) {
+  const pending = new Set(conflicted.map(file => file.path));
+  const known = new Set(seen);
+  const indexed = new Map(staged.map(file => [file.path, file]));
+  return [
+    { label: "Conflicts", files: conflicted, disabled: false },
+    { label: "Resolved", files: seen.filter(path => !pending.has(path)).map(path => indexed.get(path) ?? { path }), disabled: true },
+    { label: "Merged automatically", files: staged.filter(file => !known.has(file.path)), disabled: true },
+  ];
+}

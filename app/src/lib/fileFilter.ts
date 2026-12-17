@@ -20,3 +20,12 @@ export function showFileFilter(policy: FileFilterPolicy, total: number, state: F
   return policy === "always" || opened || state.text.length > 0
     || !Number.isFinite(total) || total < 0 || total >= fileListDefaults.threshold;
 }
+
+export type FileListGroup<T> = { label: string; files: T[]; disabled?: boolean };
+
+/** Keep the original groups and their permissions independent of the visible subset. */
+export function filterFileGroups<T extends FileFilterTarget>(groups: FileListGroup<T>[], filter: FileFilterState) {
+  const match = compileFileFilter(filter);
+  const visible = fileFilterActive(filter) ? groups.map(group => ({ ...group, files: group.files.filter(match) })) : groups;
+  return visible.filter(group => group.files.length);
+}

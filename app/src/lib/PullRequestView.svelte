@@ -862,7 +862,7 @@
         {#if error}<span class="load-error">{error}</span>{/if}
         {#if rewrite || worktreeLabel || (tab === "files" && review)}<span class="grow"></span>{/if}
         {#if tab === "files" && review}
-          <span class="viewed-count">{review.viewed.size} of {review.files} viewed</span>
+          <span class="viewed-count">{review.viewedCount} of {review.files} viewed</span>
           {#if reviewable}
             <span class="finish">
               {@render finishButton(review)}
@@ -1107,7 +1107,7 @@
         <span class="next-title">{what ? "Finish it" : "Review it"}</span>
         <span class="next-text"
           >{what ? `${what} ${review.count === 1 ? "isn’t" : "aren’t"} sent yet.` : `${pr.author.login} asked you to review it.`}
-          {review.viewed.size} of {review.files} files viewed.</span
+          {review.viewedCount} of {review.files} files viewed.</span
         >
         <div class="buttons">
           <span class="finish">
