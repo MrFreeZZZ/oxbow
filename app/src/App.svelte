@@ -505,6 +505,7 @@
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
   // Without tabs the repository picker shares this row with the extra menu button.
   const compactHistoryToolbar = $derived(!tabStrip && (narrow || (!mac && contentWidth < 1000)) && view === "history" && !showConflicts);
+  const recoveryFiles = $derived(oplog.screen.tab === "deep" && oplog.screen.deep.category === "files");
   const logToolbar = $derived(view === "oplog" && !showConflicts);
   const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
@@ -1490,6 +1491,7 @@
     if (searchTarget === "file") findField?.focus();
     else if (searchTarget === "browse") browseView?.focusFind();
     else if (searchTarget === "oplog") {
+      if (recoveryFiles) return operationScreen?.focusFileFilter();
       operationSearch?.focus();
       operationSearch?.select();
     }
@@ -2795,11 +2797,11 @@
           {/if}
         </div>
         <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
-          {#if logToolbar}
+          {#if logToolbar && !recoveryFiles}
             {@const reflog = oplog.screen.tab === "reflog"}
             {@const deep = oplog.screen.tab === "deep"}
             {@const filters = oplog.screen[oplog.screen.tab].filters}
-            {@const placeholder = deep ? (oplog.screen.deep.category === "files" ? "Search by object ID" : "Search SHA or description")
+            {@const placeholder = deep ? "Search SHA or description"
               : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"}
             <div class="search-control log-search">
               <LucideIcon name="search" size={13} />

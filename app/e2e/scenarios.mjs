@@ -102,6 +102,99 @@ async function exerciseFileGroupFocus(page) {
 
 export const SCENARIOS = [
   {
+    name: "Commit Summary shares the file list mode and copies the full snapshot",
+    async run(ctx) {
+      const dir = repo(path.join(ctx.dir, "summary"), 2);
+      git(dir, "mv", "src/f1.txt", "src/new.txt");
+      git(dir, "rm", "src/f2.txt");
+      for (const file of ["lib/one.ts", "lib/two.ts", "lib/three.ts"]) write(dir, file, file + "\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Summary changes");
+      const app = await ctx.start(dir);
+      const main = await app.window();
+      await app.js(async page => {
+        await page.click("File list view");
+        page.button("View as Tree").click();
+        if (localStorage.getItem("oxbow.changes.folders") !== "true") throw Error("Tree was not saved synchronously");
+        await page.paint();
+        const row = await page.until(() => page.all('.history [role=treeitem]', "Summary changes")[0]);
+        if (row.ariaExpanded !== "true") row.click();
+        await page.until(() => page.all(".head-title", "Summary changes").length && page.button("Summary")?.disabled === false, "commit details");
+        await page.click("Summary");
+      });
+      const handles = await eventually(async () => (await app.windows()).length === 2 && await app.windows(), "the Summary window");
+      const summary = handles.find(handle => handle !== main);
+      await app.switchTo(summary);
+      await app.js(async page => {
+        const root = await page.until(() => document.querySelector('[data-file-list="summary"]'), "standalone summary");
+        const filter = root.querySelector("input");
+        if (!filter) throw Error("Five files across groups require a visible filter");
+        const leaf = () => root.querySelector('[data-path="src/new.txt"]');
+        await page.until(() => leaf()?.closest(".tree-row"), "initial Tree from History");
+        const copies = [];
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => copies.push(text) } });
+        try {
+          await page.click("Copy Summary");
+          filter.value = " F1.TXT ";
+          filter.dispatchEvent(new Event("input", { bubbles: true }));
+          await page.until(() => root.querySelectorAll("[data-path]").length === 1 && leaf(), "old path");
+          if (leaf().title !== "src/f1.txt → src/new.txt" || !page.words(root).includes("Modified") ||
+            page.words(leaf().querySelector(".diff-list-badge")) !== "R") throw Error("Rename identity or status");
+          await page.click("File list view");
+          await page.click("View as List");
+          await page.until(() => leaf() && !leaf().closest(".tree-row"), "flat list");
+          const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+          root.querySelector(".group-toggle").focus();
+          key("ArrowDown");
+          await page.until(() => document.activeElement === leaf(), "keyboard focus");
+          key(" ");
+          await page.until(() => leaf().ariaCurrent === "true", "selection");
+          await page.click("Copy Summary");
+          if (filter.value !== " F1.TXT " || copies.length !== 2 || copies[0] !== copies[1] ||
+            !copies[1].includes("src/new.txt  (Renamed from src/f1.txt)") || !copies[1].includes("Deleted\nsrc/f2.txt") ||
+            !copies[1].includes("lib/three.ts")) throw Error("Copy Summary must retain all groups");
+        } finally {
+          delete navigator.clipboard;
+        }
+      });
+      await app.switchTo(main);
+      await app.js(async page => {
+        await page.click("File list view");
+        await page.until(() => page.button("View as List")?.getAttribute("aria-checked") === "true", "mode from summary");
+        if (localStorage.getItem("oxbow.changes.folders") !== "false") throw Error("Summary mode was not saved");
+        await page.click("View as Tree");
+      });
+      await app.switchTo(summary);
+      await app.js(async page => {
+        await page.until(() => page.all('.tree-row [data-path="src/new.txt"][aria-current=true]').length, "selection in Tree");
+        const input = document.querySelector('[data-file-list="summary"] input');
+        if (!input.value) throw Error("Lost filter on mode change");
+        input.focus();
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !input.value && page.all("[data-path]").length === 5, "clear filter");
+        input.value = "no matches";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => page.all("[role=status]", "No files match").length, "no matches");
+      });
+      await app.switchTo(main);
+      await app.js(async page => {
+        const row = page.all(".history [role=treeitem]", "Commit 2")[0];
+        row.click();
+        (await page.until(() => document.getElementById(row.getAttribute("aria-controls"))?.querySelector('[title="src/f2.txt"]'), "second commit file")).click();
+        await page.until(() => page.all(".head-title", "Commit 2").length && page.button("Summary")?.disabled === false, "second commit");
+        await page.click("Summary");
+      });
+      await app.switchTo(summary);
+      await app.js(async page => {
+        await page.until(() => page.all("h1", "Commit 2").length && page.button("Show file filter"), "updated small summary");
+        await page.click("Show file filter");
+        if (!document.activeElement.matches('input[aria-label="Filter files"]') || document.activeElement.value)
+          throw Error("New summary inherited the previous query");
+      });
+      await app.switchTo(main);
+    },
+  },
+  {
     name: "Local History keeps the exact saved version across filtering and folder changes",
     async run(ctx) {
       const dir = repo(ctx.dir + "/versions", 1);

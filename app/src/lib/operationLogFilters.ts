@@ -1,13 +1,14 @@
+import { compileFileFilter, type FileFilterState } from "./fileFilter.ts";
 import type { OpEntry, ReflogEntry } from "./types";
 
 export type RecoveredFile = { id: string; size: number };
 export type SizeBand = "all" | "small" | "medium" | "large";
 
-export function filterRecoveredFiles(files: readonly RecoveredFile[], text: string, size: SizeBand): RecoveredFile[] {
-  const query = text.trim().toLowerCase();
+export function filterRecoveredFiles(files: readonly RecoveredFile[], filter: FileFilterState, size: SizeBand): RecoveredFile[] {
+  const match = compileFileFilter(filter);
   const mib = 1024 * 1024;
   return files.filter(file => {
-    if (query && !file.id.toLowerCase().includes(query)) return false;
+    if (!match({ objectId: file.id })) return false;
     switch (size) {
       case "all": return true;
       case "small": return file.size < mib;

@@ -7,6 +7,9 @@ import * as server from "svelte/internal/server";
 import { render } from "svelte/server";
 import ts from "typescript";
 import { actionIconNames, lucideArrowUp } from "../src/lib/icons.ts";
+import * as settings from "../src/lib/fileListSettings.ts";
+import { showFileFilter } from "../src/lib/fileFilter.ts";
+import * as history from "../src/lib/historyFiles.ts";
 import * as filters from "../src/lib/operationLogFilters.ts";
 import * as layout from "../src/lib/operationLogView.ts";
 import type { OpEntry } from "../src/lib/types.ts";
@@ -158,11 +161,13 @@ const LucideIcon = Function("$", "lucideArrowUp", iconCode)(server, lucideArrowU
 // Render the real source switch and controls, including accessible names and titles.
 function renderLog(oplog: InstanceType<typeof OplogState>) {
   const bindings: Record<string, unknown> = {
+    ...settings, ...history, showFileFilter, listView: { tree: false }, SvelteSet: Set,
+    fileListViewport: () => ({ view: { top: 0, height: 480 } }),
     ...filters, ...layout, useRepoScope: () => ({ oplog, confirm: {} }), defaults: {}, prefs: { get: () => ({}) },
     SnapshotComparisonState: class {}, onDestroy() {}, untrack: (read: () => unknown) => read(),
     LucideIcon, menuIcons: {}, bytes: String,
   };
-  for (const name of ["OperationLogFilters", "OperationTable", "DeepRecoveryView", "OperationLogScreen"]) {
+  for (const name of ["FileFilter", "FileListMode", "FileList", "FileListRow", "HistoryFileRows", "OperationLogFilters", "OperationTable", "DeepRecoveryView", "OperationLogScreen"]) {
     const source = lib(name + ".svelte");
     const code = compile(source, { generate: "server" }).js.code
       .replace(/^import [^;]*;$/gm, "").replace("export default function", "return function");
@@ -182,26 +187,34 @@ test("deep recovery never offers reflog filters", () => {
     assert.match(html, /Scan Again/);
     assert.doesNotMatch(html, /All sources|All actions/i);
     assert.equal(html.includes("All sizes"), category === "files");
+    assert.equal(html.includes('data-file-list="deep"'), category === "files");
+    assert.equal((html.match(/aria-label="Filter files"/g) ?? []).length, Number(category === "files"));
   }
 });
 
-test("size filter precedes visible page", () => {
+test("object ID and size filter precede the visible page", () => {
   const log = new OplogState();
   const files = Array.from({ length: 60 }, (_, i) => ({ id: i.toString(16).padStart(40, "0"), size: 8388609 }));
   files.push({ id: sha, size: 1048576 });
-  const result = filters.filterRecoveredFiles(files, "", "medium");
+  const result = filters.filterRecoveredFiles(files, { text: "" }, "medium");
   assert.deepEqual(result.map(file => file.id), [sha]);
   log.recovery = { commits: [], stashes: [], files };
   log.screen.tab = "deep";
   log.screen.deep.category = "files";
   log.screen.deep.filters.size = "medium";
+  log.recovery.files.unshift(...Array.from({ length: 60 }, (_, i) => ({ id: "b" + String(i).padStart(39, "0"), size: 1048576 })),
+    { id: "aa" + "0".repeat(38), size: 0 });
+  log.screen.deep.filters.text = " AA ";
   const html = renderLog(log)();
+  assert.match(html, /Unknown/);
+  assert.match(html, new RegExp('title="' + sha + '"'));
+  assert.doesNotMatch(html, /Show More/);
   assert.deepEqual([...html.matchAll(/data-key="([^"]+)"/g)].map(match => match[1]), [sha]);
   const sizes = [0, 1048575, 1048576, 8388608, 8388609].map(size => ({ size, id: "abc" + size }));
-  assert.deepEqual(filters.filterRecoveredFiles(sizes, "", "small"), sizes.slice(0, 2));
-  assert.deepEqual(filters.filterRecoveredFiles(sizes, "", "medium"), sizes.slice(2, 4));
-  assert.deepEqual(filters.filterRecoveredFiles(sizes, " BC838 ", "large"), sizes.slice(4));
-  assert.deepEqual(filters.filterRecoveredFiles(sizes, "ABC0", "all"), [sizes[0]]);
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, { text: "" }, "small"), sizes.slice(0, 2));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, { text: "" }, "medium"), sizes.slice(2, 4));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, { text: " BC838 " }, "large"), sizes.slice(4));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, { text: "ABC0" }, "all"), [sizes[0]]);
 });
 
 test("late preview cannot replace the next scan", async () => {

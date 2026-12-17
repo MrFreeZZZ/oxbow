@@ -246,6 +246,12 @@ async function recovery(ctx) {
     invalid: Buffer.from([255, 254, 64]),
     large: Buffer.alloc(8 * 1024 * 1024 + 1, 65),
   };
+  const extras = Array.from({ length: 61 }, (_, i) => {
+    const file = "blob-" + i;
+    write(ctx.dir, file, i ? "Additional lost file " + i : "Late file\n");
+    return path.join(ctx.dir, file);
+  });
+  const [late] = git(dir, "hash-object", "-w", ...extras).split("\n");
   const ids = {};
   for (const [name, bytes] of Object.entries(blobs)) {
     write(ctx.dir, name, bytes);
@@ -294,7 +300,7 @@ async function recovery(ctx) {
     await page.click("Scan Again");
     await page.until(() => page.all('[role=status]', "Scan complete").length, "completed scan");
   }, lost, total);
-  await app.js(async (page, orphan, large) => {
+  await app.js(async (page, orphan, empty, late) => {
     const screen = page.all('section[aria-label="Operation Log"]')[0];
     for (const category of ["Commits", "Stashes", "Files"]) {
       page.all('.categories [role=tab]', category)[0].click();
@@ -306,19 +312,103 @@ async function recovery(ctx) {
         await page.until(() => page.all(".summary", orphan).length, "full orphan ID");
       }
     }
+    const list = screen.querySelector('[data-file-list="deep"]');
+    if (!list || list.querySelectorAll('input[aria-label="Filter files"]').length !== 1 || page.all(".log-search input").length)
+      throw Error("Expected just one file filter");
+    // The empty object sorts last by size, beyond the first page.
+    if (!page.button("Show More")) throw Error("Missing second page of recovered files");
+    const query = async text => {
+      const field = list.querySelector("input");
+      field.focus();
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await page.paint();
+    };
+    const selected = () => list.querySelector("[aria-current=true]");
+    await query(empty);
+    await page.click("Details for " + empty);
+    await page.until(() => page.all(".file-panel", "Empty file").length, "last object preview");
+    await query("missing");
+    await page.until(() => !selected() && !page.all(".file-panel").length, "hidden preview");
+    await query("");
+    await page.until(() => {
+      if (selected()?.title !== empty || !page.all(".file-panel", "Empty file").length) return false;
+      const row = selected().getBoundingClientRect(), box = list.querySelector(".list").getBoundingClientRect();
+      return row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+    }, "last object and preview after clearing the filter", 3000);
+    selected().click();
+    await query("missing");
+    await query("");
+    await page.until(() => selected()?.title === empty && !page.all(".file-panel").length, "explicitly closed preview");
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as Tree");
+    await query(late);
+    await page.click("Details for " + late);
+    await page.until(() => page.all(".file-panel", "Late file").length, "second object preview");
+    await page.click("Clear the filter");
+    await page.until(() => selected()?.title === late && page.all(".file-panel .cm-line", "Late file").some(line => {
+      const box = line.closest(".reader").getBoundingClientRect(), text = line.getBoundingClientRect();
+      return text.height > 0 && text.top >= box.top - 1 && text.bottom <= box.bottom + 1;
+    }), "visible text under a long tree");
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as List");
+    page.all('.categories [role=tab]', "Stashes")[0].click();
+    await page.paint();
+    page.all('.categories [role=tab]', "Files")[0].click();
+    await page.paint();
+  }, orphan, ids.empty, late);
+  await app.js(async (page, large) => {
+    const list = document.querySelector('[data-file-list="deep"]');
+    if (list.querySelector("[aria-current=true]") || page.all(".file-panel").length) throw Error("Stale selection on category change");
+    const height = list.querySelector(".list").scrollHeight;
+    await page.click("Show More");
+    await page.until(() => !page.button("Show More") && list.querySelector(".list").scrollHeight > height, "second page of blobs");
     await page.click("Size: All sizes");
     await page.click("Over 8 MiB");
-    await page.until(() => page.all('[aria-label="Files"] .toggle').length === 1 && page.button("Details for " + large), "only large blob");
+    await page.until(() => page.all('[data-file-list="deep"] [data-key]').length === 1 && page.button("Details for " + large), "only large blob");
+    const input = list.querySelector("input");
+    input.value = large.toUpperCase();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as Tree");
+    await page.until(() => list.querySelector(".folder-name")?.title === large.slice(0, 2), "object prefix");
+    const row = page.button("Details for " + large);
+    if (!page.words(list).includes("Grouped by object ID prefix") || row.title !== large || !page.words(row).includes("Unknown"))
+      throw Error("Missing file metadata");
+    const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    input.focus();
+    key("ArrowDown");
+    await page.until(() => document.activeElement === list.querySelector(".folder-name"), "prefix focus");
+    key("ArrowRight");
+    await page.until(() => document.activeElement === row, "blob focus");
+    key(" ");
+    await page.until(() => page.all(".file-panel", "too large").length, "preview from keyboard");
+    key("ContextMenu");
+    const menu = await page.until(() => page.all('[role=menu]', "Copy Object ID")[0], "blob menu");
+    if (!page.words(menu).includes("Save As") || /Path|File History|Reveal/.test(page.words(menu))) throw Error("Unexpected object menu");
+    key("Escape");
+    await page.until(() => !menu.isConnected, "closed blob menu");
+  }, ids.large);
+  await app.js(async (page, large) => {
+    const list = document.querySelector('[data-file-list="deep"]');
+    const input = list.querySelector("input");
+    const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as List");
+    await page.until(() => !list.querySelector(".folder-name") && list.querySelector("[aria-current=true]")?.title === large, "selected object in List");
+    input.focus();
+    key("Escape");
+    await page.until(() => !input.value && page.button("Details for " + large), "clear object ID");
     await page.click("Size: Over 8 MiB");
     await page.click("All sizes");
-    const search = page.all('input[aria-label="Search by object ID"]')[0];
+    const search = page.all('[data-file-list="deep"] input')[0];
     search.value = "no-such-object";
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await page.until(() => page.all(".screen", "No matching files").length, "empty search");
-  }, orphan, ids.large);
+  }, ids.large);
   for (const [name, id] of Object.entries(ids)) {
     await app.js(async (page, name, id) => {
-      const search = page.all('input[aria-label="Search by object ID"]')[0];
+      const search = page.all('[data-file-list="deep"] input')[0];
       search.value = id.toUpperCase();
       search.dispatchEvent(new Event("input", { bubbles: true }));
       (await page.until(() => page.button("Details for " + id), "file " + name)).click();
@@ -340,6 +430,8 @@ async function recovery(ctx) {
   await app.js(async page => {
     page.all('.categories [role=tab]', "Stashes")[0].click();
     (await page.until(() => page.all('[aria-label="Stashes"] .toggle', "Deleted draft")[0], "lost stash")).click();
+    if (page.all('[data-file-list="deep"]').length || !page.all('input[aria-label="Search SHA or description"]').length)
+      throw Error("Stash table search was not restored");
     await page.click("Restore Stash…");
     await page.answer("Restore Stash");
     await page.until(() => !page.all('section[aria-label="Operation Log"]').length, "back to Stashes");

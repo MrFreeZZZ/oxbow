@@ -208,6 +208,10 @@
     return true;
   }
 
+  export function focusFileFilter() {
+    deepView?.focusFileFilter();
+  }
+
   export function focusRow() {
     if (isDeep) deepView?.focusRow();
     else if (isReflog) reflogView?.focusRow();
@@ -608,7 +612,7 @@
   .tabs > button.series:not(.toolbar-control) { padding-inline: var(--space-2); color: var(--accent-text); }
   .tabs .toolbar-control { margin-left: var(--space-2); }
   .screen:has(:global(.zoomed)) { contain: layout; }
-  .screen:has(:global(.zoomed)) > :global(*) { visibility: hidden; }
+  .screen:has(:global(.zoomed)) > :global(:not(.zoomed)) { visibility: hidden; }
   .detail-panel.zoomed {
     visibility: visible; position: fixed; inset: 0; z-index: 3; margin: 0; padding: var(--space-3);
     display: flex; flex-direction: column; overflow: auto;
