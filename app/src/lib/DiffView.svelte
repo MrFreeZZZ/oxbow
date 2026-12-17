@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import { useRepoScope } from "./repoScope";
   import type { Snippet } from "svelte";
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
@@ -1210,7 +1211,7 @@
     aria-label="{on ? 'Unselect' : 'Select'} line {line.newLine ?? line.oldLine}"
     title="Pick this line; Shift-click picks a range"
     onclick={(e) => picker!.toggle(hunk, i, e.shiftKey)}
-  ><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></button>
+  ><CheckboxMark {on} /></button>
 {/snippet}
 
 {#snippet plus(diff: FileDiff, hunk: Hunk, line: DiffLine, i: number)}
@@ -2109,27 +2110,7 @@
     width: 14px;
     height: 14px;
     border-radius: var(--radius-xs);
-    border: 1.2px solid var(--text2);
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-  }
-  .pick svg {
-    width: 11px;
-    height: 11px;
-    fill: none;
-    stroke: transparent;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .pick.on {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  .pick.on svg {
-    stroke: #fff;
   }
   .no {
     padding-right: 10px;

@@ -32,7 +32,7 @@
     | { kind: "details"; label: string; path: string; color: number; branches: string; remotes: { label: string; lines: string[] }[] }
     | { kind: "sep" };
 
-  type Swatch = { label: string; checked: boolean; run: () => void } & ({ color: string } | { icon: string });
+  type Swatch = { label: string; checked: boolean; run: () => void } & ({ color: string } | { clear: true });
 
   /** An item of a submenu, with an optional second line and a grey hint on the right. */
   export type SubEntry = { id?: string; icon?: LucideName; separatorBefore?: boolean; label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
@@ -87,7 +87,6 @@
 <script lang="ts">
   import { tooltip } from "./tooltip";
   import LucideIcon from "./LucideIcon.svelte";
-  import { menuPaths } from "./icons";
   import Menu from "./Menu.svelte";
   import { anchoredMenuPosition, nextMenuIndex } from "./menuNavigation";
   import { useRepoScope } from "./repoScope";
@@ -335,19 +334,16 @@
       <div class="swatches" role="group" aria-label={entry.label}>
         {#each entry.choices as choice}
           <button type="button" role="menuitemradio" aria-checked={choice.checked} aria-label={choice.label}
-            title={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"icon" in choice}
+            title={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"clear" in choice}
             style:--swatch={"color" in choice ? choice.color : undefined}
             onmouseenter={() => (sub = null)} onclick={() => entry.keepOpen ? choice.run() : choose(choice.run)}>
-            {#if "icon" in choice}
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-                <path class="clear-tag" d={choice.icon} />
-                <path class="slash-gap" d="M2 2l12 12" />
-                <path d="M2 2l12 12" />
-              </svg>
+            {#if "clear" in choice}
+              <LucideIcon name="tag" size={18} />
+              <LucideIcon name="slash" size={18} color="var(--menu-bg)" />
+              <LucideIcon name="slash" size={18} />
             {:else if choice.checked}
-              <svg class="icon swatch-check" viewBox="0 0 16 16" aria-hidden="true">
-                <path d={menuPaths.good} /><path d={menuPaths.good} />
-              </svg>
+              <LucideIcon name="check" size={17} color="black" />
+              <LucideIcon name="check" size={17} color="white" />
             {/if}
           </button>
         {/each}
@@ -539,6 +535,7 @@
   }
   .swatch:focus-visible { outline-color: var(--accent); outline-width: 2px; }
   .swatch.clear {
+    color: var(--icon);
     width: 24px;
     height: 24px;
     margin-right: var(--space-2);
@@ -555,11 +552,10 @@
   }
   .swatch.clear:hover, .swatch.clear[aria-checked="true"] { background: var(--hover-wash); }
   .swatch.clear[aria-checked="true"] { box-shadow: inset 0 0 0 1px var(--icon); }
-  .clear .icon { width: 18px; height: 18px; }
-  .clear-tag { transform: translateX(16px) scaleX(-1); }
-  .slash-gap { stroke: var(--menu-bg); stroke-width: 4px; }
-  .swatch-check path:first-child { stroke: black; stroke-width: 4px; }
-  .swatch-check path:last-child { stroke: white; stroke-width: 2px; }
+  .swatch :global(svg) { grid-area: 1 / 1; }
+  .swatch.clear :global(svg:nth-child(2)) { stroke-width: 4.8; }
+  .swatch:not(.clear) :global(svg:first-child) { stroke-width: 5.5; }
+  .swatch:not(.clear) :global(svg:last-child) { stroke-width: 2.7; }
   .note {
     padding: 1px 10px 4px 34px;
     font-size: var(--text-caption);

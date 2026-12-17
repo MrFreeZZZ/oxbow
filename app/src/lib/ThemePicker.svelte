@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Spinner from "./Spinner.svelte";
   import { onDestroy, tick } from "svelte";
   import { api } from "./api";
   import { candidateRows, changeRows, reimportKind, refreshListing, updatePreview, type CandidatePackage, type ImportKind, type ThemeListing, type ImportSummary } from "./themeImport";
@@ -544,7 +545,7 @@
             </div>
           {:else}
             <div class="blank" role="status">
-              {#if remote && market.loading}<span class="spin"></span>Searching for themes…
+              {#if remote && market.loading}<Spinner color="currentColor" />Searching for themes…
               {:else if remote && market.error}<LucideIcon name="cloud-off" size={20} />{market.error}
               {:else}
                 <LucideIcon name="search" size={18} />{query ? "No matching themes" : "No themes found"}
@@ -565,7 +566,7 @@
       <div class="foot">
         <span class="state" role="status">
           {#if error || themePreview.error}{error || themePreview.error}
-          {:else if waiting || themePreview.loading}<span class="spin"></span>Loading preview…
+          {:else if waiting || themePreview.loading}<Spinner color="currentColor" />Loading preview…
           {:else if remote}{results.length} {results.length === 1 ? "theme" : "themes"}{market.failed ? " · " + market.failed + " unavailable" : ""}
           {:else if replacing}Reimport {packageInfo(replacing).name}
           {:else if page !== "list"}Local import
@@ -633,8 +634,6 @@
   .picker .state { gap: 5px; overflow-wrap: anywhere; max-height: 64px; overflow: auto; }
   .picker kbd { font-family: var(--font); font-size: var(--text-caption); min-width: 16px; text-align: center; padding: 1px 3px; border-radius: var(--radius-s); background: var(--field); border: .5px solid var(--sep); }
   .picker .blank { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; min-height: 120px; color: var(--text2); }
-  .picker .spin { display: inline-block; width: 13px; height: 13px; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: waiting .8s linear infinite; }
-  @keyframes waiting { to { transform: rotate(360deg); } }
   @media (max-width: 500px) {
     .picker, .picker.package { width: calc(100% - 16px); }
     .picker .foot { gap: 6px; padding: 0 8px; }

@@ -18,7 +18,7 @@
 </script>
 
 <script lang="ts">
-  import { menuPaths } from "./icons";
+  import Spinner from "./Spinner.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import type { RepoSessionId } from "./api";
@@ -301,7 +301,7 @@
       ...(actions.terminal ? [{ kind: "item" as const, icon: menuIcons.terminal, ...actions.terminal }] : []),
       { kind: "sep" },
       { kind: "swatches", label: "Repository Tab Tag", choices: [
-        { label: "No Tag", icon: menuPaths.tag, checked: selected === null, run: () => actions.tag(null) },
+        { label: "No Tag", clear: true, checked: selected === null, run: () => actions.tag(null) },
         ...REPOSITORY_TAB_TAGS.map(({ id }) => ({
           ...prefs.repositoryTabTagStyle(id), checked: selected === id, run: () => actions.tag(id),
         })),
@@ -462,7 +462,7 @@
           onfocus={() => focused = tab.id} onkeydown={(event) => tabKey(event, tab)}
           oncontextmenu={(event) => showContext(event, tab)}>
           {#if opening}
-            <span class="spinner" aria-hidden="true"></span>
+            <Spinner size={14} color="var(--accent)" />
           {:else}
             <LucideIcon name="folder" size={14} />
             {#if showNumbers && hasShortcut}
@@ -834,19 +834,6 @@
     flex: none;
     color: var(--tag-color, currentColor);
     fill: var(--tag-color, none);
-  }
-  .spinner {
-    flex: 0 0 12px;
-    height: 12px;
-    margin-inline: 1px;
-    border-radius: 50%;
-    border: 1.5px solid color-mix(in srgb, var(--text2) 30%, transparent);
-    border-top-color: var(--accent);
-    border-right-color: var(--accent);
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to { transform: rotate(360deg); }
   }
   .number, kbd {
     flex: none;

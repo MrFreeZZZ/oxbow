@@ -4,12 +4,12 @@
   import type { Snippet } from "svelte";
   import type { Section } from "./settingsRows";
 
-  export type LucideName = Section["id"] | "bug"
+  export type LucideName = Section["id"] | "bug" | "github" | "gitlab" | "slash" | "chevrons-left-right"
     | "history" | "file-diff" | "archive" | "git-pull-request" | "message-square-text" | "scroll-text" | "file-clock"
     | "layers" | "folder" | "house" | "globe" | "tag" | "git-commit-horizontal" | "git-branch" | "box" | "hard-drive"
     | "triangle-alert" | "plus" | "ellipsis" | "download" | "lock" | "chevron-down" | "chevron-right" | "chevron-up"
     | "panel-left" | "panel-right" | "chevron-left" | "git-branch-plus" | "code-xml" | "search" | "x" | "refresh-cw"
-    | "check" | "circle-help" | "info" | "cloud" | "chevrons-down-up" | "chevrons-up-down"
+    | "check" | "circle" | "loader-circle" | "circle-help" | "info" | "cloud" | "chevrons-down-up" | "chevrons-up-down"
     | "arrow-down" | "arrow-up" | "upload" | "external-link" | "undo-2" | "life-buoy"
     | "square-check" | "square-minus" | "list-plus" | "list-checks" | "trash-2" | "copy"
     | "align-left" | "space" | "wrap-text" | "text" | "columns-2" | "rows-2"
@@ -51,6 +51,10 @@
       "house": iconHouse,
       "repoFiles": iconRepofiles,
       "bug": iconBug,
+      "github": iconGitHub,
+      "gitlab": iconGitLab,
+      "slash": iconSlash,
+      "chevrons-left-right": iconChevronsLeftRight,
       "history": iconHistory,
       "file-diff": iconFileDiff,
       "archive": iconArchive,
@@ -66,6 +70,8 @@
       "hard-drive": iconHardDrive,
       "triangle-alert": iconTriangleAlert,
       "check": iconCheck,
+      "circle": iconCircle,
+      "loader-circle": iconLoaderCircle,
       "circle-help": iconCircleHelp,
       "info": iconInfo,
       "cloud": iconCloud,
@@ -294,6 +300,24 @@
   <path d="M3 7.6v12.8A1.6 1.6 0 0 0 4.6 22h9.8" />
 {/snippet}
 
+{#snippet iconGitHub()}
+  <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" />
+  <path d="M9 18c-4.51 2-5-2-7-2" />
+{/snippet}
+
+{#snippet iconGitLab()}
+  <path d="m22 13.29-3.33-10a.42.42 0 0 0-.14-.18.38.38 0 0 0-.22-.11.39.39 0 0 0-.23.07.42.42 0 0 0-.14.18l-2.26 6.67H8.32L6.1 3.26a.42.42 0 0 0-.1-.18.38.38 0 0 0-.26-.08.39.39 0 0 0-.23.07.42.42 0 0 0-.14.18L2 13.29a.74.74 0 0 0 .27.83L12 21l9.69-6.88a.71.71 0 0 0 .31-.83Z" />
+{/snippet}
+
+{#snippet iconSlash()}
+  <path d="M22 2 2 22" />
+{/snippet}
+
+{#snippet iconChevronsLeftRight()}
+  <path d="m9 7-5 5 5 5" />
+  <path d="m15 7 5 5-5 5" />
+{/snippet}
+
 {#snippet iconBug()}
   <path d="m8 2 1.88 1.88" />
   <path d="M14.12 3.88 16 2" />
@@ -394,6 +418,14 @@
   <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
   <path d="M12 9v4" />
   <path d="M12 17h.01" />
+{/snippet}
+
+{#snippet iconCircle()}
+  <circle cx="12" cy="12" r="10" pathLength="100" />
+{/snippet}
+
+{#snippet iconLoaderCircle()}
+  <path d="M21 12a9 9 0 1 1-6.219-8.56" />
 {/snippet}
 
 {#snippet iconCheck()}

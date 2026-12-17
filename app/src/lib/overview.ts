@@ -56,21 +56,23 @@ export function overviewFacts(summary: RepoOverview): Row[] {
   return rows;
 }
 
+type StatusPart = string | { ahead: number; behind: number };
 
 /** Compact Welcome status, using local tracking information only. */
-export function overviewStatus(repo: RecentRepo, summary: RepoOverview | null): { text: string; warn?: boolean } {
+export function overviewStatus(repo: RecentRepo, summary: RepoOverview | null): { text: string; parts?: StatusPart[]; warn?: boolean } {
   if (repo.missing) {
     const why = repo.gone?.why;
     return { text: why === "disk" ? `Disk “${repo.gone?.disk}” not connected` : why === "trash" ? "In the Trash" : why === "moved" ? "Moved" : why === "noAccess" ? "Can’t read it" : "Folder not found" };
   }
   if (!summary) return { text: "Can’t read it" };
-  const parts: string[] = [];
+  const parts: StatusPart[] = [];
   if (summary.operation) parts.push(summary.operation);
   if (summary.conflicts) parts.push(`${summary.conflicts} conflict${summary.conflicts === 1 ? "" : "s"}`);
-  if (summary.ahead) parts.push(`↑${summary.ahead}`);
-  if (summary.behind) parts.push(`↓${summary.behind}`);
+  if (summary.ahead || summary.behind) parts.push({ ahead: summary.ahead ?? 0, behind: summary.behind ?? 0 });
   if (summary.changed) parts.push(`${summary.changed} changed`);
   if (summary.stashes) parts.push(`${summary.stashes} stash${summary.stashes === 1 ? "" : "es"}`);
   if (!parts.length) parts.push(!summary.commit ? "No commits" : !summary.branch ? "Detached HEAD" : !summary.upstream ? "No upstream" : summary.ahead === null || summary.behind === null ? "Comparison unavailable" : "Up to date with local refs");
-  return { text: parts.join(" · "), warn: !!summary.operation || summary.conflicts > 0 };
+  const text = parts.map(part => typeof part === "string" ? part
+    : [part.ahead && `${part.ahead} ahead`, part.behind && `${part.behind} behind`].filter(Boolean).join(" · ")).join(" · ");
+  return { text, parts, warn: !!summary.operation || summary.conflicts > 0 };
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { onDestroy, tick, untrack, type ComponentProps } from "svelte";
   import { lane } from "./format";
@@ -596,7 +597,7 @@
 {/snippet}
 
 {#snippet check(key: typeof optional[number][0] | "seconds", label: string)}
-  <label><input type="checkbox" checked={layout[key]} disabled={!writable} onchange={() => save({ [key]: !layout[key] })} />{label}</label>
+  <label><CheckboxMark on={layout[key]}><input type="checkbox" checked={layout[key]} disabled={!writable} onchange={() => save({ [key]: !layout[key] })} /></CheckboxMark>{label}</label>
 {/snippet}
 
 <style>
@@ -649,7 +650,7 @@
   .options hr { border: 0; border-top: 1px solid var(--menu-border); width: 100%; margin: var(--space-2) 0; }
   .options label, .reset, .group { height: 24px; padding-inline: 3px; border-radius: var(--radius-s); }
   .options label:hover, .reset:hover, .group:hover { background: var(--row-hover); }
-  .options input { width: 16px; height: 16px; margin: 0 3px 0 0; accent-color: var(--accent); }
+  .options :global(.checkbox-mark) { margin-right: 3px; }
   .group { justify-content: space-between; padding-inline: 0; }
   .switch { position: relative; width: 30px; height: 17px; border-radius: var(--radius-pill); background: var(--switch-off); }
   .switch.on { background: var(--accent); }

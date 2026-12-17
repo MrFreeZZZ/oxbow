@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Spinner from "./Spinner.svelte";
   import CompareSearch from "./CompareSearch.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
@@ -1096,7 +1097,7 @@
 
       {#if loadingOlder}
         <div class="foot" style:top="{rowTop(rows.length)}px" style:height="{ROW}px" style:padding-left="{x(0) + 4}px" role="status">
-          <span class="spinner" aria-hidden="true"></span>
+          <Spinner />
           {#if paging && paging !== "more"}
             Loading history down to <code>{paging.slice(0, 7)}</code>…
           {:else}
@@ -1233,20 +1234,6 @@
   .foot code {
     font-family: var(--mono);
     color: var(--text);
-  }
-  .spinner {
-    width: 11px;
-    height: 11px;
-    flex-shrink: 0;
-    border-radius: 50%;
-    border: 1.5px solid color-mix(in srgb, var(--text2) 30%, transparent);
-    border-top-color: var(--text2);
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
   .end {
     position: absolute;

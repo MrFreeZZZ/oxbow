@@ -208,7 +208,7 @@
         <div class="publication">
           <span>{context.publication}</span>
           {#if context.url}
-            <button class="commit-link" title={context.url} onclick={openCommitLink}>Open commit in browser ↗</button>
+            <button class="commit-link" title={context.url} onclick={openCommitLink}>Open commit in browser <LucideIcon name="arrow-up-right" size={14} /></button>
           {/if}
         </div>
       </div>
@@ -282,7 +282,7 @@
   dd { margin: var(--space-1) 0 0; }
   .repo-remotes, .publication { margin-top: var(--space-3); padding-top: var(--space-3); border-top: .5px solid var(--sep); }
   .publication { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
-  .commit-link { color: var(--accent-text); }
+  .commit-link { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); }
   .commit-link:hover { text-decoration: underline; }
   h1 { margin: 0; font-size: var(--text-title); font-weight: 600; }
   p { margin: 0; }

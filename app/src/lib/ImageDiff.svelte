@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Two versions of a picture, the way GitHub and Kaleidoscope compare them: side by side,
   // a divider to swipe, one faded over the other, or their difference (black where nothing changed).
 
@@ -207,7 +208,7 @@
           }}>
           <img src={before.url} alt="Before" />
           <img src={after.url} alt="After" style:clip-path="inset(0 0 0 {swipe}%)" />
-          <span class="divider" style:left="{swipe}%"><span class="knob">‹›</span></span>
+          <span class="divider" style:left="{swipe}%"><span class="knob"><LucideIcon name="chevrons-left-right" size={15} /></span></span>
         </div>
         <p class="hint">Drag across the picture to move the divider.</p>
       {:else if mode === "onion"}
@@ -372,7 +373,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: var(--text-caption);
     color: var(--text);
   }
   .black {

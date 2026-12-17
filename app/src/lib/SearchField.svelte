@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Spinner from "./Spinner.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { shortcut, withKeys } from "./keys";
@@ -154,7 +155,7 @@
     {#if search.active}
       <span class="place" aria-live="polite">
         {#if search.busy && !search.result}
-          <span class="spinner" aria-label="Searching"></span>
+          <Spinner label="Searching" />
         {:else if matches.length}
           {at >= 0 ? `${at + 1} of ${matches.length}` : `${matches.length}`}
         {:else}
@@ -281,21 +282,6 @@
   }
   .arrow:not(:disabled):hover {
     background: var(--side-sel);
-  }
-  .spinner {
-    display: inline-block;
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    border: 1.5px solid var(--sep);
-    border-top-color: var(--text2);
-    animation: spin 0.8s linear infinite;
-    vertical-align: -2px;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
   .catcher {
     position: fixed;

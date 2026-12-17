@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import { tooltip } from "./tooltip";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
@@ -52,6 +53,7 @@
   let measuredTop = $state<number | null>(null);
   let measuredCenterX = $state<number | null>(null);
 
+  const toastIcons = { done: "check", info: "info", warn: "triangle-alert", error: "circle-x" } as const;
   const toastPosition = $derived(prefs.get("oxbow.notifications.position"));
 
   function measureToastPlacement() {
@@ -562,7 +564,7 @@
         <div class="options">
           {#each request.options as option (option.label)}
             <button class="option" use:tooltip={option.tooltip} role="checkbox" aria-checked={option.on} onclick={() => confirm.change(option.toggle())}>
-              <span class="box" class:on={option.on}><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
+              <CheckboxMark on={option.on} />
               <span class="option-words"><span>{option.label}</span>{#if option.sub}<span class="sub">{option.sub}</span>{/if}</span>
             </button>
           {/each}
@@ -754,15 +756,7 @@
       onpointerleave={() => confirm.release()}
     >
       <span class="mark" aria-hidden="true">
-        <svg viewBox="0 0 16 16" width="14" height="14">
-          {#if toast.tone === "done"}
-            <path d="M3.5 8.4l3 3 6-6.6" />
-          {:else if toast.tone === "info"}
-            <path d="M8 7.2v4.6" /><circle cx="8" cy="4.6" r="0.4" />
-          {:else}
-            <path d="M8 3.6v5.2" /><circle cx="8" cy="11.8" r="0.4" />
-          {/if}
-        </svg>
+        <LucideIcon name={toastIcons[toast.tone]} size={16} />
       </span>
       <span class="words">{toast.text}</span>
       {#if confirm.toastUndo}<button class="undo" onclick={() => confirm.undo()}>Undo</button>{/if}
@@ -1312,32 +1306,7 @@
     white-space: normal;
     text-align: left;
   }
-  .box {
-    width: 14px;
-    height: 14px;
-    margin-top: 2px;
-    flex-shrink: 0;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--text2);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: transparent;
-  }
-  .box.on {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
-  }
-  .box svg {
-    width: 10px;
-    height: 10px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
+  .option :global(.checkbox-mark) { margin-top: 2px; }
   .option-words {
     display: flex;
     flex-direction: column;
@@ -1500,13 +1469,6 @@
     border-radius: var(--radius-pill);
     background: var(--tone-soft);
     color: var(--tone);
-  }
-  .toast .mark svg {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .toast .words {
     flex-grow: 1;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // The title at the start of a repository window's header: what it shows, and under it the
   // path that led there, as quiet links back.
 
@@ -10,7 +11,7 @@
 <div class="title" data-tauri-drag-region>
   <span class="name">{title.name}</span>
   <span class="sub" class:amber={title.amber}
-    >{#if title.steps}{#each steps as step (step.at)}<button class="crumb" onclick={() => onStep(step.at)} title="Back to {step.label}">{step.label}</button><span class="crumb-sep" aria-hidden="true">›</span>{/each}{/if}{title.sub}</span
+    >{#if title.steps}{#each steps as step (step.at)}<button class="crumb" onclick={() => onStep(step.at)} title="Back to {step.label}">{step.label}</button><span class="crumb-sep" aria-hidden="true"><LucideIcon name="chevron-right" size={12} /></span>{/each}{/if}{title.sub}</span
   >
 </div>
 
@@ -50,7 +51,9 @@
     text-decoration: underline;
   }
   .crumb-sep {
-    margin: 0 5px;
+    display: inline-flex;
+    vertical-align: -2px;
+    margin: 0 4px;
     opacity: 0.7;
   }
 </style>

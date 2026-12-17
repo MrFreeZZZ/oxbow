@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { save } from "@tauri-apps/plugin-dialog";
   import { tick, type Snippet } from "svelte";
@@ -321,7 +322,7 @@
         <strong>File Preview</strong>
         {#if text !== null}
           <span>UTF-8</span>
-          <label><input type="checkbox" bind:checked={wrap} /> Wrap Lines</label>
+          <label><CheckboxMark on={wrap}><input type="checkbox" bind:checked={wrap} /></CheckboxMark> Wrap Lines</label>
           {@const label = zoomed ? "Exit expanded view" : "Expand preview"}
           <button class="toolbar-control" title={label} aria-label={label} onclick={() => zoomed = !zoomed}>
             <LucideIcon name={zoomed ? "minimize-2" : "maximize-2"} size={16} />
@@ -437,7 +438,6 @@
   .heading strong { font-size: var(--text-heading); font-weight: 600; }
   .heading span, .summary > div:not(.buttons), p { color: var(--text2); }
   label { margin-left: auto; gap: var(--space-1); }
-  input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
   .reader { height: clamp(120px, 26vh, 360px); min-height: 3lh; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius-s); }
   .zoomed { position: fixed; inset: 0; z-index: 3; margin: 0; visibility: visible; overflow: auto; }
   .zoomed .reader { flex: 1; }

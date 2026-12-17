@@ -80,10 +80,7 @@ export function objectsOf(history: History, {
         if (ref.name === head.branch) notes.push({ text: "checked out", tone: "accent" });
         else if (wt) notes.push(wt.missing ? { text: `in ${wt.name}, folder gone`, tone: "warn" } : { text: `in ${wt.name}` });
         if (t?.gone) notes.push({ text: `deleted on ${t.remote}`, tone: "warn" });
-        else if (t) {
-          if (t.ahead) notes.push({ text: `↑${t.ahead}` });
-          if (t.behind) notes.push({ text: `↓${t.behind}` });
-        } else if (history.remotes.length) notes.push({ text: "not pushed", tone: "dim" });
+        else if (!t && history.remotes.length) notes.push({ text: "not pushed", tone: "dim" });
         const upstream = t && !t.gone ? ` → ${t.remote}/${t.branch}` : "";
         return { key: `branch:${ref.name}`, kind: "branches", name: ref.name, path: `refs/heads/${ref.name}${upstream}`, about: aboutOf(ref.target, rowOf), commit: ref.target, branch: ref.name, notes, ref };
       }),

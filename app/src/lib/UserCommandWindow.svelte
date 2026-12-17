@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Spinner from "./Spinner.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { api } from "./api";
   import { onMount, tick, untrack } from "svelte";
@@ -81,7 +82,7 @@
           <div class="body">
             <div class="head">
               <span class="entry-title">{title}</span><span class="ms">{running ? "running…" : duration(entry.millis)}</span>
-              {#if running}<span class="spinner" aria-label="Running"></span>
+              {#if running}<Spinner color="var(--accent)" label="Running" />
               {:else if entry.stopped}<span class="badge">stopped</span>
               {:else if entry.failed}<span class="badge exit">{exitOf(entry) === null ? "failed" : `exit ${exitOf(entry)}`}</span>
               {:else}<LucideIcon name="check" size={13} color="var(--term-dim)" label="Done" />{/if}
@@ -119,9 +120,6 @@
   .ms { font-size: var(--text-caption); color: var(--term-dim); }
   .badge { padding: 1px 7px; border-radius: var(--radius-pill); font-size: var(--text-caption); font-weight: 500; background: var(--field); color: var(--text2); }
   .badge.exit { background: var(--orange-soft); color: var(--orange); }
-  .spinner { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--term-border); border-top-color: var(--accent); animation: spin .8s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
   .cmd { margin-top: 3px; color: var(--term-git); font-size: var(--term-size); line-height: var(--term-line); white-space: pre-wrap; word-break: break-word; text-indent: -1.3em; padding-left: 1.3em; }
   .prompt, .empty-output { color: var(--term-dim); }
   .empty-output { margin-top: 3px; font-size: var(--text-caption); }

@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import Menu from "./Menu.svelte";
   import { diffFileMenu } from "./changesMenu";
   import LucideIcon from "./LucideIcon.svelte";
@@ -456,7 +457,7 @@
       setViewed(path, !on);
     }}
   >
-    <span class="box" class:on><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
+    <CheckboxMark {on} />
     <span>Viewed</span>
   </button>
 {/snippet}
@@ -662,33 +663,6 @@
     font-size: var(--text-small);
     color: var(--text);
     padding: 0 6px;
-  }
-  .box {
-    width: 15px;
-    height: 15px;
-    border-radius: var(--radius-xs);
-    border: 1.3px solid var(--lead-in);
-    background: var(--win);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .box svg {
-    width: 11px;
-    height: 11px;
-    fill: none;
-    stroke: #fff;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    visibility: hidden;
-  }
-  .box.on {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  .box.on svg {
-    visibility: visible;
   }
   .diff {
     flex-grow: 1;

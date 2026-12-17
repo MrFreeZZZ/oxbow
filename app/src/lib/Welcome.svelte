@@ -1,4 +1,6 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
+  import BranchTrackingCounts from "./BranchTrackingCounts.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { openInFileManagerLabel } from "./openFile";
   import { useRepoScope } from "./repoScope";
@@ -237,7 +239,7 @@
       aria-checked={!prefs.get("oxbow.startup.reopenRepository")}
       onclick={() => prefs.set("oxbow.startup.reopenRepository", !prefs.get("oxbow.startup.reopenRepository"))}
     >
-      <span class="box" class:on={!prefs.get("oxbow.startup.reopenRepository")}><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
+      <CheckboxMark on={!prefs.get("oxbow.startup.reopenRepository")} />
       Show this window when Oxbow opens
     </button>
   </section>
@@ -278,7 +280,12 @@
             <span class="words"><span class="name">{r.name}</span><span class="where" title={r.path}>{tilde(r.path, home)} · {relativeTime(r.opened)}</span></span>
             <span class="side">
               {#if s}<span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} title={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>{/if}
-              <span class="status" class:warn={state.warn} title={state.text}>{#if state.warn}<LucideIcon name="triangle-alert" size={11} />{/if}{state.text}
+              <span class="status" class:warn={state.warn} title={state.text}>
+                {#if state.warn}<LucideIcon name="triangle-alert" size={11} />{/if}
+                {#each state.parts ?? [state.text] as part, index}
+                  {#if index}{" · "}{/if}
+                  {#if typeof part === "string"}{part}{:else}<BranchTrackingCounts {...part} separated />{/if}
+                {/each}
                 {#if r.missing}
                   <!-- svelte-ignore a11y_click_events_have_key_events -->
                   <span class="locate" role="button" tabindex="-1" onclick={(event) => { event.stopPropagation(); selectedPath = r.path; onLocate(r.path); }}>Locate…</span>
@@ -522,30 +529,6 @@
     margin-top: 12px;
     font-size: var(--text-small);
     color: var(--text2);
-  }
-  .box {
-    width: 14px;
-    height: 14px;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--text2);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: transparent;
-  }
-  .box.on {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
-  }
-  .box svg {
-    width: 10px;
-    height: 10px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .repos {
     position: relative;
@@ -836,7 +819,8 @@
   .head .title { white-space: nowrap; }
   .side { min-width: 0; }
   .status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: block; }
-  .status :global(svg) { vertical-align: -1px; margin-right: 4px; }
+  .status :global(.branch-counts) { color: inherit; font: inherit; vertical-align: -2px; }
+  .status > :global(svg) { vertical-align: -1px; margin-right: 4px; }
   .foot { text-align: center; padding: 0 8px; font-size: var(--text-caption); }
   aside { width: clamp(300px, 28vw, 380px); flex-shrink: 0; border-left: 0.5px solid var(--sep); background: var(--surface-main); overflow: auto; }
   .inspector { padding: 32px 28px; }

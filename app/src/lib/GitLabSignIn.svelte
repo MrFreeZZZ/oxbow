@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Sign in to GitLab with a personal access token: gitlab.com or a server of your own, one
   // account each. GitLab says whose the token is, its scopes and the server's version before
   // Oxbow keeps it in the computer's credential store; the requests show in the terminal block.
@@ -104,7 +105,7 @@
   <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={checking}>
     <div class="head">
       <span class="mark" aria-hidden="true">
-        <svg viewBox="0 0 16 16"><path d="m14.6 6.4-.02-.05-1.8-4.7a.47.47 0 0 0-.9.05l-1.2 3.7H5.3L4.1 1.7a.47.47 0 0 0-.9-.05l-1.8 4.7-.02.05a3.3 3.3 0 0 0 1.1 3.8l.01.01 2.7 2 1.3 1 .8.6a.55.55 0 0 0 .66 0l.8-.6 1.3-1 2.7-2 .01-.01a3.3 3.3 0 0 0 1.1-3.8" /></svg>
+        <LucideIcon name="gitlab" size={22} />
       </span>
       <span class="words">
         <span class="title" id={titleId}>Sign in to GitLab</span>
@@ -208,11 +209,6 @@
     justify-content: center;
     background: color-mix(in srgb, var(--lane-0) 16%, transparent);
     color: var(--lane-0);
-  }
-  .mark svg {
-    width: 22px;
-    height: 22px;
-    fill: currentColor;
   }
   .words {
     display: flex;

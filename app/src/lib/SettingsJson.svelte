@@ -5,6 +5,7 @@
   import { foldGutter, foldedRanges, foldKeymap, indentUnit, unfoldEffect } from "@codemirror/language";
   import { EditorState, StateField, Transaction } from "@codemirror/state";
   import { Decoration, EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
   import { themeStore } from "./themeStore.svelte";
@@ -19,6 +20,8 @@
   let error = $state<string | null>(null);
   let saving = $state(false);
   let host: HTMLDivElement;
+  let foldMarker: HTMLSpanElement;
+  let unfoldMarker: HTMLSpanElement;
   let view: EditorView | undefined;
   let synced = "";
   let caret = $state(0);
@@ -72,7 +75,7 @@
       extensions: [
         json(),
         lineNumbers(),
-        foldGutter({ openText: "▾", closedText: "▸" }),
+        foldGutter({ markerDOM: open => (open ? foldMarker : unfoldMarker).cloneNode(true) as HTMLSpanElement }),
         highlightActiveLine(),
         highlightActiveLineGutter(),
         drawSelection(),
@@ -175,6 +178,10 @@
     Only values that differ from the defaults are listed. Git’s own settings (identity, pull, default branch, signing) stay in ~/.gitconfig, where Settings writes them with
     <code>git config</code>.
   </p>
+  <div hidden>
+    <span class="marker" bind:this={foldMarker} title="Fold line"><LucideIcon name="chevron-down" size={13} /></span>
+    <span class="marker" bind:this={unfoldMarker} title="Unfold line"><LucideIcon name="chevron-right" size={13} /></span>
+  </div>
   <div class="code selectable" bind:this={host}></div>
   <div class="json-bar">
     {#if error}
@@ -217,6 +224,8 @@
     font-family: var(--mono);
     font-size: var(--text-caption);
   }
+
+  .marker { display: inline-flex; vertical-align: middle; }
 
   .code {
     flex: 1 1 0;

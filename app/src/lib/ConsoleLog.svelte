@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Spinner from "./Spinner.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { tick, untrack } from "svelte";
   import { clock, duration, consoleEntryKey as keyOf } from "./console";
@@ -159,7 +160,7 @@
             onclick={event => { pick(entry, event); focus(); }} oncontextmenu={event => context(event, entry)}>
             <span class="summary">
               {#if compact && layout.timestamps}<span class="time">{clock(entry.time)}</span>{/if}
-              {#if entry.running}<span class="spinner" aria-label="Running"></span>
+              {#if entry.running}<Spinner size={15} color="var(--accent)" label="Running" />
               {:else}
                 <LucideIcon
                   name={entry.stopped ? "x" : entry.failed ? "triangle-alert" : "check"}
@@ -218,6 +219,4 @@
   .entry:has(+ .repeat) { padding-right: 32px; }
   .compact .day, .compact .summary { font-size: var(--text-small); }
   .compact .entry { gap: 2px; }
-  .spinner { width: 15px; height: 15px; flex-shrink: 0; border-radius: 50%; border: 2px solid var(--term-border); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
 </style>

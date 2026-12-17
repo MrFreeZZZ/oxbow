@@ -2293,7 +2293,12 @@ export const SCENARIOS = [
             await page.paint();
             if (name === "diverged") {
               const counts = [...document.querySelectorAll('.local-branch[data-ref="diverged"] .branch-counts > span')];
-              if (counts.map((count) => count.textContent).join(" ") !== "1↑ 2↓")
+              const arrows = ["Push", "Pull"].map(action => toolbar.querySelector(`[aria-label^="${action} "] svg`));
+              if (counts.length !== 2 || counts.some((count, i) => {
+                const icon = count.querySelector("svg");
+                return count.textContent.trim() !== String(i + 1) || !icon || !arrows[i] ||
+                  icon.innerHTML !== arrows[i].innerHTML || icon.getBoundingClientRect().left <= count.getBoundingClientRect().left;
+              }))
                 throw new Error("The sidebar must show the counts before their tracking arrows");
               if (toolbar.querySelector(".sync .count"))
                 throw new Error("The compact toolbar must hide sync counts");
