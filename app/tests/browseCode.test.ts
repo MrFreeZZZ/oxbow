@@ -57,6 +57,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   const blocks = new Map<number, SyntaxBlock[]>();
   const done = new Map<number, () => void>();
   const failed = new Set<number>();
+  const terminal: SyntaxMessage[] = [];
   const restarted = new Set<number>();
   let onBlock: ((block: SyntaxBlock) => void) | undefined;
   let idleId = 0;
@@ -80,6 +81,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
         blocks.get(result.id)?.push(result);
         onBlock?.(result);
       } else {
+        terminal.push(result);
         if ("failed" in result) failed.add(result.id);
         if ("restart" in result) restarted.add(result.id);
         done.get(result.id)?.();
@@ -98,25 +100,64 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   try {
     await import("../src/lib/browseCode.worker.ts");
     worker.onmessage({ data: { ink: diffSyntaxColors } });
-    // TextMate checks Date.now() before each scan. Expire the first budget after "export".
+    // TextMate checks Date.now() before each scan. The worker checks performance.now()
+    // between lines and on resuming a retry. Expire one scan per selected line.
+    const interruptions = new Set([1, 4, SYNTAX_BLOCK_LINES]);
+    let currentLine = 1;
     let reads = 0;
-    const coldClock = t.mock.method(Date, "now", () => ++reads <= 2 ? 0 : 201);
-    const profile = "export const profile = {\n timeout:30\n};";
-    const cold = start(73, "client.ts", profile, undefined, undefined, undefined, undefined, "vscode-2026/dark");
+    const lineClock = t.mock.method(performance, "now", () => {
+      if (reads) currentLine++;
+      reads = 0;
+      return 0;
+    });
+    const coldClock = t.mock.method(Date, "now", () => {
+      if (++reads === (currentLine === SYNTAX_BLOCK_LINES ? 2 : 3) && interruptions.delete(currentLine)) return 201;
+      return 0;
+    });
+    onYield = () => { reads = 0; };
+    const profile = [
+      "export const profile = {", " timeout:30,", " // 🐱", " nested: [", " /*",
+      ...Array<string>(SYNTAX_BLOCK_LINES - 5).fill("a comment }"),
+      "still a comment ]", "*/ 1]", "};",
+    ].join("\n");
+    const cold = start(73, "client.ts", profile, undefined, undefined, 110, undefined, "vscode-2026/dark");
     await cold.complete;
     coldClock.mock.restore();
-    const spans = syntaxRanges(cold.received[0].ranges, 0, profile.length);
-    for (const [token, ink] of [["export", "#C586C0"], ["const", "#FF7B72"], ["{", "#FFD700"], ["}", "#FFD700"]]) {
+    lineClock.mock.restore();
+    onYield = undefined;
+    assert.equal(interruptions.size, 0);
+    assert.equal(turns, 4, "each interrupted line and the block boundary yield once");
+    const reference = start(78, "client.ts", profile, undefined, undefined, undefined, undefined, "vscode-2026/dark");
+    await reference.complete;
+    assert.deepEqual(cold.received.map(b => b.ranges), reference.received.map(b => b.ranges));
+    const spans = cold.received.flatMap(({ ranges }) => syntaxRanges(ranges, 0, profile.length));
+    for (const [token, ink] of [["export", "#C586C0"], ["const", "#FF7B72"], ["{", "#FFD700"], ["[", "#DA70D6"],
+      ["still a comment ]", "#8B949E"], ["]", "#DA70D6"], ["}", "#FFD700"]]) {
       const span = spans.find(({ from, to }) => profile.slice(from, to) === token);
       assert.equal(span && themeInk(span.style!), ink, token);
     }
-    assert.equal(turns, 1, "the cold retry yields to newer requests");
+    const saved = cold.received[0].checkpoints![0];
+    const continued = start(79, "client.ts", profile.slice(saved.offset), undefined, 1, 110,
+      undefined, "vscode-2026/dark", false, saved);
+    await continued.complete;
+    assert.deepEqual(continued.received[0].ranges, reference.received[1].ranges);
 
     let elapsed = 0;
     const slowClock = t.mock.method(Date, "now", () => elapsed += 201);
-    await start(74, "slow.js", profile).complete;
-    await start(75, "slow.js", profile).complete;
-    assert.equal(turns, 2, "a slow grammar gets only one retry across lines and requests");
+    const beforeSlow = turns;
+    for (const id of [74, 75]) {
+      const slow = start(id, "slow.js", profile);
+      await slow.complete;
+      assert.deepEqual(slow.received, []);
+      assert.deepEqual(terminal.filter(message => message.id === id), [{ id, incomplete: true, line: 1 }]);
+    }
+    assert.equal(turns - beforeSlow, 2, "one retry per interrupted line on each request");
+    const partialText = "\n".repeat(SYNTAX_BLOCK_LINES) + profile;
+    const stalled = start(80, "slow.js", partialText, undefined, undefined, 111);
+    await stalled.complete;
+    assert.deepEqual(stalled.received.map(b => b.block), [0]);
+    assert.deepEqual(stalled.received[0].checkpoints, [{ block: 1, offset: SYNTAX_BLOCK_LINES }]);
+    assert.deepEqual(terminal.filter(message => message.id === 80), [{ id: 80, incomplete: true, line: SYNTAX_BLOCK_LINES + 1 }]);
     const cancelRetry = new Promise<void>((resolve) => done.set(77, resolve));
     onYield = () => worker.onmessage({ data: { id: 77, cancel: true } });
     const interruptedRetry = start(76, "slow.json", "{}");
@@ -131,6 +172,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     const browse = start(1, "example.ts", document);
     await browse.complete;
     assert.deepEqual(interruptedRetry.received, [], "a cancelled retry emits no tokens");
+    assert.ok(!terminal.some(message => message.id === 76), "cancelled jobs emit no completion");
     const run = codeRun({ start: 1, text: document })!;
     for (const { block, ranges } of browse.received) run.blocks[block].value = packDiffRanges(ranges);
     const comment = syntaxRoles.indexOf("com");
@@ -543,16 +585,19 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
   assert.equal(await nearDeadline, false);
   const generations: number[] = [];
   const text = "a".repeat(1024);
-  const initial = syntax.read("example.ts", text, () => {}, { signal: noSignal, resume: 42 });
+  const initial = syntax.read("example.ts", text + "tail", () => {}, { signal: noSignal, resume: 42 });
   const first = firstWorker.sent.at(-1)!;
   const checkpoint = { block: 1, offset: 1024 };
   firstWorker.onmessage!({ data: { id: first.id, block: 0, ranges: new Uint32Array(), checkpoints: [checkpoint] } });
-  firstWorker.onmessage!({ data: { id: first.id, done: true } });
-  assert.equal(await initial, true);
   const resumed = syntax.read("example.ts", text + "tail beyond the window", () => {}, {
     signal: noSignal, resume: 42, fromBlock: 1, endOffset: text.length + 4,
     onGeneration: (generation) => { generations.push(generation); },
   });
+  firstWorker.onmessage!({ data: { id: first.id, incomplete: true, line: SYNTAX_BLOCK_LINES + 1 } });
+  assert.notEqual(firstWorker.sent.at(-1)!.id, first.id, "the next queued job starts immediately");
+  assert.equal(await initial, false);
+  assert.equal(firstWorker.stopped, false);
+  assert.equal(workers.length, 1);
   const delta = firstWorker.sent.at(-1)!;
   assert.ok("text" in delta);
   assert.equal(delta.text, "tail");

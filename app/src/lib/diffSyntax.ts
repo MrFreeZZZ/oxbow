@@ -135,7 +135,7 @@ export function codeRun({ start, text }: CodeText, slot = plainSyntaxSlot) {
   return {
     start, offsets: Uint32Array.from(offsets), hashes: Uint32Array.from(hashes), blocks, id: nextSyntaxRun(), textLength: text.length,
     bytes: (offsets.length + hashes.length) * 4 + blocks.length * 128,
-    retry: undefined as { first: number; block: number; generation?: number } | undefined,
+    retry: undefined as { first: number; block: number; generation?: number; budgetMs?: number } | undefined,
   };
 }
 

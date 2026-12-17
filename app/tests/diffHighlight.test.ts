@@ -1080,6 +1080,46 @@ test("two stalled attempts settle to plain text, and reactivating schedules fres
   } finally { syntax.active(false); }
 });
 
+test("an incomplete second block retries within the side budget without delaying the other side", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const target = SYNTAX_BLOCK_LINES + 1;
+  const jobs: [number, number | undefined][] = [];
+  const syntax = createDiffHighlight(async source =>
+    encode(source.kind === "blob" && source.id === "before" ? "let" : "let\n".repeat(target)), {
+    async readSyntax(_path, text, accept, { fromBlock = 0, budgetMs, onGeneration }) {
+      onGeneration?.(1);
+      jobs.push([fromBlock, budgetMs]);
+      if (fromBlock === 0) accept({ id: 1, block: 0, ranges: blockTokens(0, 1, 0) });
+      if (text === "let") return true;
+      if (jobs.length < 4) {
+        now += 450;
+        return false;
+      }
+      accept({ id: 1, block: 1, ranges: blockTokens(1, 1, 0) });
+      return true;
+    },
+  });
+  const diff = diffOf(blob("before"), blob("after"));
+  const ranges = syntax.rangesFor(diff);
+  const second = { ...line, newLine: target };
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: true, near: true });
+    syntax.need(diff, true, { right: [1, target], left: [1, 1] });
+    await until(() => jobs.length >= 3);
+    await frame();
+    assert.deepEqual(jobs, [[0, 2000], [0, 2000], [1, 1550]]);
+    assert.ok(ranges(line, "left", "let").length);
+    assert.ok(ranges(line, "right", "let").length);
+    assert.deepEqual(ranges(second, "right", "let"), []);
+    syntax.active(false);
+    syntax.active(true);
+    await until(() => ranges(second, "right", "let").length > 0);
+    assert.deepEqual(jobs.slice(3), [[1, 2000]]);
+  } finally { syntax.active(false); }
+});
+
 test("deactivation retains demanded blocks on the displayed sides and drops the rest", async () => {
   const second = SYNTAX_BLOCK_LINES + 1;
   const third = SYNTAX_BLOCK_LINES * 2 + 1;

@@ -243,8 +243,9 @@ async function drain() {
           finishWarmup = undefined;
         }
         if (job.id !== latest) continue;
-        if (!await highlight(job, language, themeKey, prepared)) {
-          if (job.id === latest) self.postMessage({ id: job.id, restart: true } satisfies SyntaxMessage);
+        const interrupted = await highlight(job, language, themeKey, prepared);
+        if (interrupted) {
+          if (job.id === latest) self.postMessage(interrupted);
           continue;
         }
       } catch {
@@ -263,19 +264,19 @@ async function drain() {
 async function highlight(
   { id, path, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets, checkpoint }: SyntaxJob, language: Language,
   themeKey: string | undefined, { name, styles, plain, bracketColors }: ThemeColors,
-) {
+): Promise<SyntaxMessage | undefined> {
   const shiki = await highlighter;
-  if (id !== latest) return true;
+  if (id !== latest) return;
   shiki.setTheme(name);
   const imported = name !== theme;
   let grammar = loaded.get(language);
-  let cold = !grammar;
   if (!grammar) {
     const grammarsForLanguage = (await grammars[language]()).default;
-    if (id !== latest) return true;
+    if (id !== latest) return;
     const lang = grammarsForLanguage.at(-1)!.name;
     if (!shiki.getLoadedLanguages().includes(lang)) shiki.loadLanguageSync(grammarsForLanguage);
     grammar = shiki.getLanguage(lang);
+    loaded.set(language, grammar);
   }
 
   const key = resume === undefined ? undefined : syntaxResumeKey(resume, path, themeKey, skipBrackets);
@@ -288,7 +289,7 @@ async function highlight(
     if (boundary.block > fromBlock || boundary.line > maxLine) break;
     if (!checkpoint || (boundary.block === checkpoint.block && boundary.offset === checkpoint.offset)) position = boundary;
   }
-  if (checkpoint && !position) return false;
+  if (checkpoint && !position) return { id, restart: true };
   const baseOffset = checkpoint?.offset ?? 0;
   const endOffset = baseOffset + text.length;
   if (key !== undefined) {
@@ -316,20 +317,16 @@ async function highlight(
       if (length > 0 && length < 2000) {
         const source = text.slice(offset - baseOffset, end - baseOffset);
         let result = grammar.tokenizeLine2(source, state, 200);
-        if (cold) {
-          cold = false;
-          loaded.set(language, grammar);
-          // Lazy regex compilation can exhaust the first budget before the line is tokenized.
-          if (result.stoppedEarly) {
-            await yieldTurn();
-            if (id !== latest) return true;
-            slice = performance.now();
-            result = grammar.tokenizeLine2(source, state, 200);
-          }
+        // A later line may compile new regexes too. Never advance with a partial stack.
+        if (result.stoppedEarly) {
+          await yieldTurn();
+          if (id !== latest) return;
+          slice = performance.now();
+          result = grammar.tokenizeLine2(source, state, 200);
+          if (result.stoppedEarly) return { id, incomplete: true, line: line + 1 };
         }
-        const { tokens, ruleStack, stoppedEarly } = result;
+        const { tokens, ruleStack } = result;
         state = ruleStack;
-        if (stoppedEarly) brackets = undefined;
         if (emit || brackets) {
           for (let i = 0; i < tokens.length; i += 2) {
             const from = offset + tokens[i];
@@ -354,7 +351,7 @@ async function highlight(
       // A slow grammar can consume a full budget before it finishes a single block.
       if (line < limit && offset < endOffset && performance.now() - slice >= 24) {
         await yieldTurn();
-        if (id !== latest) return true;
+        if (id !== latest) return;
         slice = performance.now();
       }
     }
@@ -376,5 +373,4 @@ async function highlight(
     }
     if (offset < endOffset && line < maxLine) await yieldTurn();
   }
-  return true;
 }

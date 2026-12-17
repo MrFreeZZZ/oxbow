@@ -104,6 +104,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
     if (data.id !== active?.id) return;
     if ("failed" in data) failed();
     else if ("restart" in data) active.restart();
+    else if ("incomplete" in data) active.finish(false);
     else if ("done" in data) active.finish(true);
     else {
       clearWatchdog();

@@ -619,31 +619,39 @@ export function createDiffHighlight(
       };
       let progress = -1;
       let generation: number | undefined;
+      const previous = run.retry?.first === first ? run.retry : undefined;
+      const budgetMs = Math.min(remaining, previous?.budgetMs ?? remaining);
+      let started: number | undefined;
       job.window = { side, lines: [run.start + first * SYNTAX_BLOCK_LINES, run.start + maxLine - 1] };
       prefetch(job);
       const done = await readSyntax(path, parts[j].text, ({ block, ranges }) => {
         if (signal.aborted) return false;
+        if (block >= first && block <= last && !readyForTheme(run, block)) {
+          if (!replaceBlock(block, { ...packDiffRanges(ranges), theme })) return false;
+        }
         progress = Math.max(progress, block);
-        if (block < first || block > last || readyForTheme(run, block)) return;
-        if (!replaceBlock(block, { ...packDiffRanges(ranges), theme })) return false;
       }, {
-        signal, budgetMs: remaining, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
-        theme, skipBrackets: run.start > 1, onGeneration: (next) => { generation = next; },
+        signal, budgetMs, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
+        theme, skipBrackets: run.start > 1, onGeneration: (next) => {
+          started ??= performance.now();
+          generation = next;
+        },
       });
       job.window = undefined;
       if (signal.aborted || current.unavailable || budgetBlocked.has(state.key)) break;
-      const previous = run.retry;
+      // Queue time is outside the worker's budget. A deep prefix can span multiple slices.
+      const left = started === undefined ? budgetMs : budgetMs - (performance.now() - started);
       if (done) {
         for (let block = first; block <= last; block++) if (!readyForTheme(run, block)) replaceBlock(block, plain);
         run.retry = undefined;
-      } else if (previous?.first === first && syntaxStalled(previous, progress, generation)) {
+      } else if (syntaxStalled(previous, progress, generation) || (left <= 0 && progress < 0)) {
         const fallback = run.blocks[first].value;
         // Never relabel a previous external revision as the newly selected one.
         const keep = fallback && !isExternalSyntaxKey(fallback.theme) && !isExternalSyntaxKey(theme) && sameSyntaxLook(fallback.theme, theme);
         replaceBlock(first, { ...(keep ? fallback : plain), theme, stalled: true });
         run.retry = undefined;
       } else {
-        run.retry = { first, block: progress, generation };
+        run.retry = { first: Math.max(first, progress + 1), block: progress, generation, budgetMs: left > 0 ? left : undefined };
       }
     }
   }
