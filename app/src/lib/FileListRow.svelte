@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import type { HTMLButtonAttributes } from "svelte/elements";
+  import type { HTMLAttributes, HTMLButtonAttributes } from "svelte/elements";
   import { changeBadge } from "./changesList";
   import FileBadge from "./FileBadge.svelte";
   import HistoryIcon from "./HistoryIcon.svelte";
@@ -11,12 +11,13 @@
   import type { FileFilterTarget } from "./fileFilter";
 
   let { fileKey, selected = false, target, change, counts = !!change, checkbox, metadata, actions, preview,
-    identity, strong, class: className, ...attrs }: {
+    row, identity, strong, class: className, ...attrs }: {
     fileKey: string;
     selected?: boolean;
     target: FileFilterTarget;
     change?: FileChange;
     counts?: boolean;
+    row?: HTMLAttributes<HTMLDivElement>;
     checkbox?: Snippet;
     metadata?: Snippet;
     actions?: Snippet;
@@ -26,7 +27,7 @@
   } & HTMLButtonAttributes = $props();
   const title = $derived("objectId" in target ? target.objectId
     : target.oldPath ? `${target.oldPath} → ${target.path}` : target.path);
-  const grouped = $derived(!!checkbox || !!actions);
+  const grouped = $derived(!!row || !!checkbox || !!actions);
 </script>
 
 {#snippet main()}
@@ -53,7 +54,7 @@
 {/snippet}
 
 {#if grouped}
-  <div class="diff-list-row diff-list-file" class:open={selected} data-file-row>
+  <div {...row} class={["diff-list-row diff-list-file", row?.class]} class:open={selected} data-file-row>
     {@render checkbox?.()}
     {@render main()}
     {@render actions?.()}

@@ -1,3 +1,4 @@
+import { compileFileFilter } from "../src/lib/fileFilter.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
@@ -80,7 +81,7 @@ test("new index write supersedes only old counts", async () => {
   reads[0].resolve(null);
   await load;
   const diff = section("unstaged");
-  diff.show({ kind: "file", side: "unstaged", path: "part.txt" }, false, "", {}, () => "");
+  diff.show({ kind: "file", side: "unstaged", path: "part.txt" }, false, "", {});
   state.suspendCounts();
   assert.deepEqual(stops.map(s => s.lanes), [["changes-counts"]]);
   counts[0].resolve(totals(10, 4));
@@ -243,7 +244,7 @@ test("Changes rejects old hunk coordinates and counts only after the new diff", 
   const old = { header: "@@ -48,3 +49,3 @@", check: "before" };
   const fresh = { header: "@@ -48,3 +48,3 @@", check: "after" };
   const reply = (hunk: typeof old) => ({ diffs: [{ file: { path }, hunks: [hunk] }], files: 1, next: null });
-  const show = () => state.show(shown, false, "", {}, () => "");
+  const show = () => state.show(shown, false, "", {});
   const accepts = (hunk: typeof old) => state.acceptsHunk("unstaged", path, hunk.header, hunk.check);
   const before = state.load(tree(path), 1);
   reads[0].resolve(lists("before"));
@@ -278,9 +279,9 @@ test("the selected file can show its new diff while changelists are still loadin
 
   const grouped = { tracked: [], untracked: [], lists: [] };
   const readSection = section("staged");
-  const showSection = () => readSection.show({ kind: "files", side: "staged", paths: [path] }, false, "", grouped, () => "");
+  const showSection = () => readSection.show({ kind: "files", side: "staged", paths: [path] }, false, "", grouped);
   showSection();
-  const showFile = () => state.show(shown, false, "", grouped, () => "");
+  const showFile = () => state.show(shown, false, "", grouped);
   showFile();
   assert.deepEqual(pages.map(page => [page.lane, page.reading, page.paths]), [["changes-staged", 2, [path]]]);
   const diffs = [{ file: { path }, hunks: [] }];
@@ -301,7 +302,7 @@ test("the selected file can show its new diff while changelists are still loadin
 test("adopting a working snapshot again reuses its in-flight lists and diff", async () => {
   const { state, reads, pages } = setup();
   const path = "selected.txt";
-  const show = () => state.show({ kind: "file", side: "unstaged", path }, false, "", {}, () => "");
+  const show = () => state.show({ kind: "file", side: "unstaged", path }, false, "", {});
   const first = state.load(tree(path, false), 2);
   show();
   const adopted = state.load(tree(path, false), 2);
@@ -386,7 +387,7 @@ test("a stopped changelist read preserves the displayed lists until a fresh snap
 test("a stopped first diff page settles without enabling hunk actions", async () => {
   const { state, reads, pages, counts } = setup();
   const path = "selected.txt";
-  const show = () => state.show({ kind: "file", side: "unstaged", path }, false, "", {}, () => "");
+  const show = () => state.show({ kind: "file", side: "unstaged", path }, false, "", {});
   const cancelled = state.load(tree(path, false), 1, true);
   reads[0].resolve(lists("old"));
   await cancelled;
@@ -429,7 +430,7 @@ for (const diffFirst of [true, false]) {
     const file = { kind: "file", side: "unstaged", path } as const;
     const inList = { ...file, list: "new" };
     const grouped = { tracked: [], untracked: [], lists: [] };
-    const show = (target: typeof file | typeof inList) => state.show(target, false, "", grouped, () => "");
+    const show = (target: typeof file | typeof inList) => state.show(target, false, "", grouped);
     const reading = state.load(tree(path, false), 2, true);
     show(file);
     const diff = { diffs: [{ file: { path }, hunks: [] }], next: null, files: 1 };
@@ -507,7 +508,7 @@ for (const options of [{ mode: "collapsed" }, { allFolded: true }]) test(`folded
   let clickMore!: () => void;
   const stop = runtime.effect_root(() => { clickMore = pagingView(state, options); });
   try {
-    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked });
     pages[0].reply.resolve({ diffs: [{ file: { path: "a" } }], files: 3, next: 1 });
     await turn();
     runtime.flush();
@@ -529,7 +530,7 @@ test("the first Show More reveals the incoming page when the first one spent the
   let clickMore!: (() => void) & { shown(): { files: { file: { path: string } }[]; hidden: number; left: number } };
   const stop = runtime.effect_root(() => { clickMore = pagingView(state); });
   try {
-    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked });
     pages[0].reply.resolve({ diffs: [{ file: { path: "a" }, hunks: [{ lines: { length: 4120 } }] }], files: 2, next: 1 });
     await turn();
     runtime.flush();
@@ -555,7 +556,7 @@ test("short hunks spend the rendering budget even when there are few lines", asy
   let clickMore!: (() => void) & { shown(): { files: { file: { path: string } }[]; hidden: number } };
   const stop = runtime.effect_root(() => { clickMore = pagingView(state, { allFolded: false }); });
   try {
-    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked });
     pages[0].reply.resolve({ diffs: tracked.map(file => ({ file, hunks })), files: tracked.length, next: null });
     await turn();
     assert.ok(clickMore.shown().hidden > 0);
@@ -582,7 +583,7 @@ test("the render budget cuts a single file with hundreds of short hunks", async 
   let clickMore!: (() => void) & { shown(): { cut: { lines: number[]; more: number; next: number } | null } };
   const stop = runtime.effect_root(() => { clickMore = pagingView(state, { allFolded: false }); });
   try {
-    state.show({ kind: "file", side: "unstaged", path: "part.txt" }, false, "", {}, () => "");
+    state.show({ kind: "file", side: "unstaged", path: "part.txt" }, false, "", {});
     pages[0].reply.resolve({ diffs: [{ file: { path: "part.txt" }, hunks }], files: 1, next: null });
     await turn();
     const cut = clickMore.shown().cut;
@@ -607,7 +608,7 @@ for (const lineBudget of [4000, 2000, 8]) {
     let clickMore!: (() => void) & { shown(): { files: typeof diffs; hidden: number; cut: unknown } };
     const stop = runtime.effect_root(() => { clickMore = pagingView(state, { allFolded: false, lineBudget }); });
     try {
-      state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+      state.show({ kind: "all", side: "unstaged" }, false, "", { tracked });
       pages[0].reply.resolve({ diffs, files: diffs.length, next: null });
       await turn();
       assert.equal(clickMore.shown().files.length, short.length);
@@ -627,7 +628,7 @@ test("Smart paging reads past a leading folded file but caps a run of folded hea
   await loaded;
   const stop = runtime.effect_root(() => { pagingView(state); });
   try {
-    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => "");
+    state.show({ kind: "all", side: "unstaged" }, false, "", { tracked });
     pages[0].reply.resolve({ diffs: [{ file: tracked[0], folded: true }], files: 12, next: 1 });
     await turn();
     runtime.flush();
@@ -646,7 +647,7 @@ for (const staleFails of [false, true]) {
     const loaded = state.load({ ...tree(""), unstaged: tracked }, 1);
     reads[0].reject(new Error("lists failed"));
     await loaded;
-    const show = (needle: string) => state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, () => needle);
+    const show = (needle: string) => state.show({ kind: "all", side: "unstaged" }, false, "", { tracked }, compileFileFilter({ text: needle }));
     const offsets = () => pages.map(page => page.from);
     const diff = (path: string) => ({ file: { path } });
     const visible = () => state.diffs.map((d: ReturnType<typeof diff>) => d.file.path);
@@ -711,9 +712,9 @@ test("working diff sections use the same snapshot and separate read lanes", asyn
   const edits = section("unstaged");
   const fresh = section("untracked");
   const index = section("staged");
-  edits.show({ kind: "files", side: "unstaged", paths: ["partly.txt"] }, false, "", {}, () => "ignored");
-  fresh.show({ kind: "files", side: "unstaged", paths: ["new.txt"] }, false, "", {}, () => "ignored");
-  index.show({ kind: "all", side: "staged" }, false, "", {}, () => "");
+  edits.show({ kind: "files", side: "unstaged", paths: ["partly.txt"] }, false, "", {}, compileFileFilter({ text: "ignored" }));
+  fresh.show({ kind: "files", side: "unstaged", paths: ["new.txt"] }, false, "", {}, compileFileFilter({ text: "ignored" }));
+  index.show({ kind: "all", side: "staged" }, false, "", {});
   const diff = (path: string) => ({ file: { path } });
   assert.deepEqual(pages.map(({ paths, side, reading, lane }) => ({ paths, side, reading, lane })), [
     { paths: ["partly.txt"], side: "unstaged", reading: 4, lane: "changes-section-unstaged" },
@@ -738,7 +739,7 @@ test("working diff sections keep previous diffs while reloading and clear on sho
 
   const edits = section("unstaged");
   const diff = (path: string, tag: string) => ({ file: { path }, tag });
-  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt"] }, false, "", {}, () => "");
+  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt"] }, false, "", {});
   pages[0].reply.resolve({ diffs: [diff("a.txt", "v1")], files: 1, next: null });
   await turn();
   assert.deepEqual(edits.diffs, [diff("a.txt", "v1")]);
@@ -748,7 +749,7 @@ test("working diff sections keep previous diffs while reloading and clear on sho
   reads[1].resolve(null);
   await load2;
 
-  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt", "b.txt"] }, false, "", {}, () => "");
+  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt", "b.txt"] }, false, "", {});
   // While the new snapshot page is pending, previous diffs remain visible.
   assert.deepEqual(edits.diffs, [diff("a.txt", "v1")]);
   assert.deepEqual(edits.diffsOf, { kind: "files", side: "unstaged", paths: ["a.txt"] });
@@ -758,11 +759,11 @@ test("working diff sections keep previous diffs while reloading and clear on sho
   assert.deepEqual(edits.diffs, [diff("a.txt", "v2"), diff("b.txt", "v2")]);
   assert.deepEqual(edits.diffsOf, { kind: "files", side: "unstaged", paths: ["a.txt", "b.txt"] });
 
-  edits.show(null, false, "", {}, () => "");
+  edits.show(null, false, "", {});
   assert.deepEqual(edits.diffs, []);
   assert.equal(edits.diffsOf, null);
 
-  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt"] }, false, "", {}, () => "");
+  edits.show({ kind: "files", side: "unstaged", paths: ["a.txt"] }, false, "", {});
   pages[2].reply.resolve({ diffs: [diff("a.txt", "v3")], files: 1, next: null });
   await turn();
   assert.deepEqual(edits.diffs, [diff("a.txt", "v3")]);

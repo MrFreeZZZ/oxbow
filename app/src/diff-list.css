@@ -269,7 +269,7 @@
   padding: 0 var(--fl-right-inset) var(--file-list-gap) var(--file-list-inset);
   font-size: var(--fl-font);
 }
-.file-list[data-file-list="history"] { padding: 0; }
+.file-list:is([data-file-list="history"], [data-file-list="worktree"]) { padding: 0; }
 .file-list .tools {
   display: flex;
   align-items: center;

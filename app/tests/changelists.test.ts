@@ -1,3 +1,4 @@
+import { compileFileFilter } from "../src/lib/fileFilter.ts";
 import { groupFiles, hunkLists, runsOfLines, idOf, keyOf, listName, nameProblem, nameRequest, ownerOf, runList, shareOf, stagePartRequest, discardPartRequest, diffOfList, lineInWorktree, originalHunk, stagedPathInList } from "../src/lib/changelists.ts";
 import { sameShown } from "../src/lib/changesView.ts";
 import type { Changelists, FileChange, FileDiff, Hunk } from "../src/lib/types.ts";
@@ -35,6 +36,13 @@ const grouped = groupFiles(unstaged, lists);
 assert.deepEqual(grouped.tracked.map((f) => [f.path, f.additions, f.deletions]), [["main.ts", 3, 1], ["client.ts", 0, 2]]);
 assert.deepEqual(grouped.untracked.map((f) => f.path), ["new.ts"]);
 assert.deepEqual(grouped.lists.map((g) => g.files.map((f) => [f.path, f.additions])), [[["login.ts", 3], ["client.ts", 2], ["token.ts", 3]], [["log.ts", 3], ["client.ts", 1]], []]);
+// Filter before assigning split runs. Matching an old path keeps each share and empty headings.
+const renamedClient = unstaged.map(f => f.path === "client.ts" ? { ...f, oldPath: "src/legacy.ts" } : f);
+const visible = groupFiles(renamedClient, lists, compileFileFilter({ text: " LEGACY " }));
+assert.deepEqual(visible.tracked.map(f => [f.path, f.deletions]), [["client.ts", 2]]);
+assert.deepEqual(visible.untracked, []);
+assert.deepEqual(visible.lists.map(g => g.files.map(f => [f.path, f.additions])), [[["client.ts", 2]], [["client.ts", 1]], []]);
+assert.equal(renamedClient.length, unstaged.length);
 // A list's file with no unstaged changes left isn't listed; without lists, nothing moves.
 assert.deepEqual(groupFiles([file("main.ts")], lists).lists[0].files, []);
 assert.deepEqual(groupFiles(unstaged, null).tracked.map((f) => f.path), ["main.ts", "login.ts", "client.ts", "log.ts"]);

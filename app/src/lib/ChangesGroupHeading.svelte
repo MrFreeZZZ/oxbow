@@ -8,9 +8,9 @@
   import { historyFileKey } from "./historyFiles";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
 
-  let { group, files, total, color, needle, expanded, selected, ticked, picked,
+  let { group, files, total, color, filtering, expanded, selected, ticked, picked,
     changelist = null, active = false, foldDisabled = false, blocked = false, feedback = null, events }: {
-    group: ListKey; files: FileChange[]; total: number; color: number; needle: string;
+    group: ListKey; files: FileChange[]; total: number; color: number; filtering: boolean;
     expanded: boolean; selected: boolean; ticked: Set<string>; picked: FileChange[];
     changelist?: Changelist | null; active?: boolean; foldDisabled?: boolean; blocked?: boolean; feedback?: string | null; events: ChangesGroupEvents;
   } = $props();
@@ -40,7 +40,7 @@
     aria-current={selected ? "true" : undefined} aria-expanded={expanded} title={showTitle}>
     <span class="gtitle" class:cltitle={!!changelist} style:color={plate(color)}>{name}</span>
     {#if changelist}<span class="clmark" style:color={plate(color)}><LucideIcon name="list-checks" size={13} /></span>{/if}
-    <span class="n">{needle ? `${files.length} of ${total}` : total}</span>
+    <span class="n">{filtering ? `${files.length} of ${total}` : total}</span>
     {#if changelist && active}<span class="active" title="New changes go here: files that start changing join this list">Active</span>{/if}
   </button>
   {#if picked.length}
@@ -56,7 +56,7 @@
     </button>
   {:else if changelist ? total > 0 : files.length > 0}
     <button class="button mini" disabled={blocked} onclick={events.all} title={changelist ? `Commit the changes of ${name}, and only those` : undefined}>
-      {feedback ?? (changelist ? "Commit…" : needle && files.length < total ? `${verb} Shown` : `${verb} All`)}
+      {feedback ?? (changelist ? "Commit…" : filtering && files.length < total ? `${verb} Shown` : `${verb} All`)}
     </button>
   {/if}
   {#if changelist}
@@ -79,7 +79,7 @@
     height: 100%;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--fl-gap);
     margin-inline-start: -0.5px;
     padding: 0;
     padding-inline-end: 4px;
@@ -168,8 +168,8 @@
     position: absolute;
     right: 2px;
     top: 2px;
-    width: 24px;
-    height: 24px;
+    width: var(--history-file-row-height);
+    height: var(--history-file-row-height);
     border-radius: var(--radius-s);
     display: flex;
     align-items: center;

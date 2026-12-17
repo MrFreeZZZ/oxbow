@@ -39,7 +39,7 @@
     onRetry,
     lastOpen,
     lastDiffs,
-    needle,
+    filtering,
     whole = $bindable(),
     sel = $bindable(),
     scroller = $bindable(),
@@ -89,8 +89,7 @@
     /** A file of the commit Amend replaces, its diff in that commit shown instead. */
     lastOpen: string | null;
     lastDiffs: FileDiff[];
-    /** The filter of the lists, lower case. */
-    needle: string;
+    filtering: boolean;
     whole: boolean;
     /** Lines picked in one hunk, with the one clicked last for Shift-click. */
     sel: { hunk: Hunk; lines: number[]; anchor: number } | null;
@@ -355,7 +354,7 @@
     <DiffView {fullWidthOneSided} diffs={lastDiffs} {color} {whole} onToggleWhole={() => (whole = !whole)} tools={false} compactFileHeaders />
   {:else if !shown}
     {#if !embedded}<p class="nothing">No uncommitted changes.</p>{/if}
-  {:else if shown.kind === "all" && !sideFiles.length && !needle}
+  {:else if shown.kind === "all" && !sideFiles.length && !filtering}
     <!-- Nothing left on this side: a short line with the way on, not a big empty screen. -->
     <div class="done-strip">
       <LucideIcon name="circle-check" size={15} />

@@ -1,22 +1,26 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import Menu from "./Menu.svelte";
+  import ChangesFileList from "./ChangesFileList.svelte";
+  import FileList from "./FileList.svelte";
+  import FileListRow from "./FileListRow.svelte";
   import { diffFileMenu, openMenuWithKey } from "./changesMenu";
   import { useRepoScope } from "./repoScope";
   import type { FileChange } from "./types";
-  import { SvelteSet } from "svelte/reactivity";
-  import { changeBadge as badge } from "./changesList";
-  import { activateFile, fileFocusDirection, fileFocusOrigin, focusFileRow } from "./diffFileNavigation";
-  import { fileTree } from "./fileTree";
-  import FileTree from "./FileTree.svelte";
-  import HistoryFileRows from "./HistoryFileRows.svelte";
-  import HistoryIcon from "./HistoryIcon.svelte";
-  import { historyFileKey, type HistoryFilesViewport } from "./historyFiles";
-  import PathName from "./PathName.svelte";
+  import { activateFile, moveHistoryFileFocus } from "./diffFileNavigation";
+  import { fileTree, openFileAncestors } from "./fileTree";
+  import { fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { fileListVariants } from "./fileListSettings";
+  import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
   import { listView } from "./listView.svelte";
 
-  let { files, total, opened, expanded = true, onToggle, onOpen, onKeyDown, onKeyUp, view, strong = false }: {
-    view?: HistoryFilesViewport; strong?: boolean;
+  let { files, total, opened, expanded = true, onToggle, onOpen, onKeyDown, onKeyUp, view,
+    filter, onFilter, outerMatch, color, strong = false }: {
+    view: HistoryFilesViewport; strong?: boolean;
     files: FileChange[]; total: number; opened: string | null;
+    filter: FileFilterState; onFilter?: (state: FileFilterState) => void;
+    outerMatch?: (file: FileChange) => boolean; color?: number;
     expanded?: boolean; onToggle?: () => void;
     onOpen: (path: string) => void; onKeyDown?: (event: KeyboardEvent) => void; onKeyUp?: (event: KeyboardEvent) => void;
   } = $props();
@@ -24,89 +28,98 @@
   let menu = $state.raw<ReturnType<typeof diffFileMenu> | null>(null);
   $effect(() => { if (!scope.isActive()) menu = null; });
   const help = "Files of the commit Amend replaces: they stay in it, with the staged changes added";
-  const tree = $derived(!onToggle && listView.tree);
+  let root = $state<HTMLDivElement>();
   const closedFolders = new SvelteSet<string>();
-  const treeRows = $derived(tree ? fileTree(files, "amend", closedFolders) : []);
-  const historyRows = $derived(view ? files.map((file) => ({ key: historyFileKey("amend", file.path), file })) : []);
+  const filteredFolders = new SvelteSet<string>();
+  const folders = $derived(outerMatch || fileFilterActive(filter) ? filteredFolders : closedFolders);
+  const rows = $derived(listView.tree && expanded ? fileTree(files, "amend", folders) : undefined);
 
   function toggleFolder(key: string) {
-    if (!closedFolders.delete(key)) closedFolders.add(key);
+    if (!folders.delete(key)) folders.add(key);
   }
 
-  function onFileKey(event: KeyboardEvent, file: FileChange, index?: number) {
-    if (openMenuWithKey(event)) return;
+  $effect(() => {
+    filter;
+    outerMatch;
+    filteredFolders.clear();
+  });
+  $effect(() => {
+    filter;
+    outerMatch;
+    listView.tree;
+    if (!expanded) return;
+    untrack(() => {
+      const path = opened;
+      if (!path || !files.some(file => file.path === path)) return;
+      if (listView.tree) openFileAncestors(folders, "amend", path);
+      void tick().then(() => {
+        if (expanded && opened === path) revealHistoryFile(root, historyFileKey("amend", path));
+      });
+    });
+  });
+
+  function onFileKey(event: KeyboardEvent, file: FileChange) {
     if (onKeyDown) return onKeyDown(event);
-    const by = fileFocusDirection(event);
-    if (!by) return activateFile(event, () => onOpen(file.path));
-    event.preventDefault();
-    const from = fileFocusOrigin(event);
-    const root = from?.closest<HTMLElement>(".amend-files");
-    const next = index === undefined ? undefined : files[index + by];
-    if (from && root && next) focusFileRow(root, historyFileKey("amend", next.path), from);
+    if (!openMenuWithKey(event)) activateFile(event, () => onOpen(file.path), true);
   }
 </script>
 
-<!-- Amend: the commit it replaces keeps its files, and the staged ones join them. -->
-{#if onToggle}
-  <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} title={help} onclick={onToggle}>
-    <svg class="icon" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
-    From last commit <span>{total.toLocaleString()}</span>
-  </button>
-{:else}
-  <div class="from-last" class:history-heading={!!view} title={help}>
-    <span class="grow">From last commit</span><span class="n">{total}</span>
-  </div>
-{/if}
-{#if expanded}
-  {#if onToggle && !files.length}<p class="no-match">No files from the last commit match the filter.</p>{/if}
-  {#snippet fileRow(file: FileChange, index?: number)}
-    {@const b = badge[file.status]}
-    {@const open = opened === file.path}
-    <div class="file diff-list-row diff-list-file" class:open>
-      <button class="name diff-list-row-control" data-group="amend" data-path={file.path} data-file-focus={historyFileKey("amend", file.path)} onkeydown={(event) => onFileKey(event, file, index)} onkeyup={onKeyUp}
+{#snippet entries()}
+  {#if !files.length && total}<p class="no-match">No files from the last commit match the filter.</p>{/if}
+  <ChangesFileList {files} group="amend" {view} tree={rows ? { rows, onToggle: toggleFolder } : undefined}>
+    {#snippet row(file)}
+      <FileListRow fileKey={historyFileKey("amend", file.path)} selected={opened === file.path} target={file}
+        change={file} counts={fileListVariants.amend.counts} {strong} class="name" data-group="amend" data-path={file.path}
+        onkeydown={(event) => onFileKey(event, file)} onkeyup={onKeyUp}
         oncontextmenu={event => (menu = diffFileMenu(scope, event, file.path, onOpen))}
-        onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onOpen(file.path); }} aria-current={open ? "true" : undefined} title="{file.path} · its changes in the last commit">
-        {#if view || tree}<HistoryIcon path={file.path} />{/if}
-        <span class="diff-list-badge {b.tone}" title={b.title}>{b.text}</span>
-        <PathName path={file.path} nameFirst={!!view} strong={!!view && strong} folders={!tree} />
-      </button>
-    </div>
-  {/snippet}
-  {#if tree}
-    <FileTree rows={treeRows} {view} enterToggles={!!view} row={fileRow} onToggle={toggleFolder} />
-  {:else if view}
-    <HistoryFileRows rows={historyRows} {view}>
-      {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}
-    </HistoryFileRows>
+        onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onOpen(file.path); }} />
+    {/snippet}
+  </ChangesFileList>
+{/snippet}
+
+<!-- The wide review shares its scroll container with the diff. The Staged group uses History's navigation. -->
+<!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
+<div bind:this={root} use:registerHistoryFiles={view} onkeydown={onToggle ? (event) => moveHistoryFileFocus(event, view) : undefined}>
+  {#if onToggle && onFilter}
+    <FileList variant="amend" {total} {filter} {onFilter} {color} collapsed={!expanded}>
+      {#snippet header(controls)}
+        <div class="heading">
+          <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} title={help} onclick={onToggle}>
+            <svg class="icon" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
+            From last commit <span>{total.toLocaleString()}</span>
+          </button>
+          {@render controls()}
+        </div>
+      {/snippet}
+      {@render entries()}
+    </FileList>
   {:else}
-    {#each files as file, index (file.path)}{@render fileRow(file, index)}{/each}
+    <div class="from-last" title={help}>
+      <span class="grow">From last commit</span><span>{total}</span>
+    </div>
+    {@render entries()}
   {/if}
-{/if}
+</div>
 
 {#if menu}
   <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
 {/if}
 
 <style>
-  .from-last {
+  .from-last, .heading {
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 24px;
-    margin-top: 2px;
-    padding: 0 var(--space-2) 0 22px;
+    gap: var(--fl-gap);
+    height: var(--history-file-row-height);
     font-size: var(--text-caption);
     color: var(--text2);
   }
-  .n {
-    font-weight: 400;
-  }
-  .from-last.history-heading {
-    height: var(--history-file-row-height);
-    margin-top: 0;
+  .from-last {
+    padding: 0 var(--fl-right-inset) 0 22px;
   }
   .disclosure {
     gap: 5px;
+    margin-right: auto;
     margin-left: -4px;
     padding-left: 4px;
     font-size: var(--text-caption);
@@ -129,16 +142,4 @@
     flex-grow: 1;
     min-width: 0;
   }
-  .file {
-    position: relative;
-  }
-  .name {
-    flex-grow: 1;
-    min-width: 0;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .name { cursor: var(--changes-row-cursor, default); }
 </style>

@@ -4,12 +4,11 @@
   import type { FileChange } from "./types";
   import type { ListKey } from "./changelists";
   import { BIG_FILE, bytes } from "./unusual";
-  import { changeBadge as badge, keysTo } from "./changesList";
+  import { keysTo } from "./changesList";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
-  import HistoryIcon from "./HistoryIcon.svelte";
+  import FileListRow from "./FileListRow.svelte";
   import { historyFileKey } from "./historyFiles";
-  import PathName from "./PathName.svelte";
-  import { listView } from "./listView.svelte";
+  import { fileListDefaults } from "./fileListSettings";
 
   import type { ChangesFileEvents } from "./changesList";
 
@@ -22,42 +21,26 @@
     strong?: boolean; stageBlocked: boolean;
     events: ChangesFileEvents;
   } = $props();
-  const b = $derived(badge[file.status]);
   const unstaged = $derived(group !== "staged" && group !== "conflicted");
   const stageLabel = $derived(group === "staged" ? "Unstage File" : "Stage File");
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div
-  class="file diff-list-row diff-list-file"
-  class:open
-  class:checkable={group !== "conflicted"}
-  class:bin={unstaged}
-  class:can-stage={!!events.stageAction}
-  class:moving={moving}
-  class:ticked={on && !open}
-  data-group={group}
-  data-path={file.path}
-  oncontextmenu={events.menu}
+<FileListRow fileKey={historyFileKey(group, file.path)} selected={open} target={file} change={file} counts={false} {strong}
+  row={{
+    class: ["file", { checkable: group !== "conflicted", bin: unstaged, "can-stage": !!events.stageAction, moving, ticked: on && !open }],
+    "data-group": group, "data-path": file.path, oncontextmenu: events.menu,
+  }}
+  onclick={events.open} onpointerdown={events.drag} onkeydown={events.keyDown} onkeyup={events.keyUp}
+  title={dragging ? undefined : `${file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}${group === "conflicted" ? "" : ` · ${modClick} to select, Shift-click to select a range, drag to ${group === "staged" ? "unstage" : "stage"}`}`}
 >
-  {#if group !== "conflicted"}
-    <ChangesCheckbox {on} label="{on ? 'Unselect' : 'Select'} {file.path}"
-      title="Select for {group === 'staged' ? 'Unstage' : 'Stage'} and the file menu · Shift-click selects a range"
-      onclick={(e) => { keysTo(e, ".name"); events.tick(e); }} />
-  {/if}
-  <button
-    class="name diff-list-row-control"
-    data-file-focus={historyFileKey(group, file.path)}
-    onclick={events.open}
-    onpointerdown={events.drag}
-    onkeydown={events.keyDown}
-    onkeyup={events.keyUp}
-    aria-current={open ? "true" : undefined}
-    title={dragging ? undefined : `${file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}${group === "conflicted" ? "" : ` · ${modClick} to select, Shift-click to select a range, drag to ${group === "staged" ? "unstage" : "stage"}`}`}
-  >
-    <HistoryIcon path={file.path} />
-    <span class="diff-list-badge {b.tone}" title={b.title}>{b.text}</span>
-    <PathName path={file.path} nameFirst {strong} folders={!listView.tree} />
+  {#snippet checkbox()}
+    {#if group !== "conflicted"}
+      <ChangesCheckbox {on} label="{on ? 'Unselect' : 'Select'} {file.path}"
+        title="Select for {group === 'staged' ? 'Unstage' : 'Stage'} and the file menu · Shift-click selects a range"
+        onclick={(e) => { keysTo(e, ".name"); events.tick(e); }} />
+    {/if}
+  {/snippet}
+  {#snippet metadata()}
     {#if share}
       <span class="note partial" title={share.title}>
         <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path class="fill" d="M8 2.5a5.5 5.5 0 0 0 0 11z" /></svg>{share.runs} of {share.total}
@@ -77,46 +60,28 @@
     {:else if (counted.newSize ?? 0) >= BIG_FILE}
       <span class="note warn" title="Too big for a git repository: GitHub refuses files over 100 MB">{bytes(counted.newSize!)}</span>
     {:else if !counted.binary && !counted.uncounted && file.status !== "conflicted"}
-      <FileLineCounts add={counted.additions} del={counted.deletions} />
+      <FileLineCounts add={counted.additions} del={counted.deletions} trimZero={fileListDefaults.trimZero} />
     {/if}
-  </button>
-  {#if unstaged || events.stageAction}
-    <div class="row-actions">
-      {#if events.stageAction}
-        <button class="stage-action" disabled={stageBlocked} onclick={events.stageAction} aria-label="{stageLabel}: {file.path}" title={stageLabel}>
-          <LucideIcon name={group === "staged" ? "square-minus" : "square-check"} size={14} />
-        </button>
-      {/if}
-      {#if unstaged}
-        <button class="discard" onclick={events.discard} aria-label="{file.status === 'untracked' ? 'Delete' : 'Discard changes in'} {file.path}" title={file.status === "untracked" ? "Delete this new file" : "Discard changes"}>
-          <LucideIcon name="trash-2" size={14} />
-        </button>
-      {/if}
-    </div>
-  {/if}
-</div>
+  {/snippet}
+  {#snippet actions()}
+    {#if unstaged || events.stageAction}
+      <div class="row-actions">
+        {#if events.stageAction}
+          <button class="stage-action" disabled={stageBlocked} onclick={events.stageAction} aria-label="{stageLabel}: {file.path}" title={stageLabel}>
+            <LucideIcon name={group === "staged" ? "square-minus" : "square-check"} size={14} />
+          </button>
+        {/if}
+        {#if unstaged}
+          <button class="discard" onclick={events.discard} aria-label="{file.status === 'untracked' ? 'Delete' : 'Discard changes in'} {file.path}" title={file.status === "untracked" ? "Delete this new file" : "Discard changes"}>
+            <LucideIcon name="trash-2" size={14} />
+          </button>
+        {/if}
+      </div>
+    {/if}
+  {/snippet}
+</FileListRow>
 
 <style>
-  .file.moving {
-    opacity: 0.4;
-  }
-  .file {
-    position: relative;
-  }
-  .file.bin {
-    --row-actions-width: 50px;
-  }
-  .file.ticked {
-    background: var(--side-sel);
-  }
-  .name {
-    flex-grow: 1;
-    min-width: 0;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
   .note {
     font-size: var(--text-caption);
     color: var(--text2);
@@ -153,8 +118,8 @@
     pointer-events: none;
   }
   .row-actions button {
-    width: 24px;
-    height: 24px;
+    width: var(--history-file-row-height);
+    height: var(--history-file-row-height);
     border-radius: var(--radius-s);
     display: flex;
     align-items: center;
@@ -162,37 +127,27 @@
     color: var(--text2);
     opacity: 0;
   }
-  .file:hover .discard,
+  :global(.file:hover) .discard,
   .discard:focus-visible {
     opacity: 1;
     background: var(--changes-action-bg, var(--win));
     pointer-events: auto;
   }
-  .can-stage:is(:hover, :has(:focus-visible)) .row-actions button {
+  :global(.can-stage:is(:hover, :has(:focus-visible))) .row-actions button {
     opacity: 1;
     background: var(--changes-action-bg, var(--win));
     pointer-events: auto;
   }
-  .can-stage:is(:hover, :has(:focus-visible)) .stage-action:disabled {
+  :global(.can-stage:is(:hover, :has(:focus-visible))) .stage-action:disabled {
     opacity: 0.45;
-  }
-  .can-stage:is(:hover, :has(:focus-visible)) .name {
-    padding-inline-end: var(--row-actions-width, 24px);
-  }
-  .can-stage:is(:hover, :has(:focus-visible)) :is(.counts, .diff-list-badge, :global(.file-line-counts)) {
-    display: none;
   }
   .stage-action:hover:not(:disabled) {
     color: var(--green);
   }
-  .file[data-group="staged"] .stage-action:hover:not(:disabled) {
+  :global(.file[data-group="staged"]) .stage-action:hover:not(:disabled) {
     color: var(--orange);
-  }
-  .file.bin:hover :is(.counts, :global(.file-line-counts)) {
-    visibility: hidden;
   }
   .discard:hover {
     color: var(--red);
   }
-  .name { cursor: var(--changes-row-cursor, default); }
 </style>

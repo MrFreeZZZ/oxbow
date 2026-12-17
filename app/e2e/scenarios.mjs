@@ -382,6 +382,85 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "history keeps the working copy viewport in place after Stage",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/worktree-scroll`, 1);
+      const paths = Array.from({ length: 130 }, (_, i) => `src/edit-${String(i).padStart(3, "0")}.txt`);
+      for (const path of paths) write(dir, path, "edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page, path) => {
+        await page.click("Changes");
+        const scroll = document.querySelector(".history .viewport");
+        const row = () => document.querySelector(`.history [data-group="untracked"][data-path="${path}"]`);
+        await page.until(() => document.querySelector('.history [data-group="untracked"] .name'), "untracked files");
+        scroll.scrollTop = scroll.scrollHeight / 2 - scroll.clientHeight / 2;
+        const stage = await page.until(() => row()?.querySelector(".stage-action:enabled"), "a visible Stage action");
+        const top = scroll.scrollTop;
+        const y = row().getBoundingClientRect().top;
+        stage.click();
+        await page.until(() => !row() && document.querySelector('.history [data-group="staged"] .n')?.textContent === "1", "one staged file");
+        await page.paint();
+        const next = document.querySelector('.history [data-group="untracked"][data-path="src/edit-066.txt"]');
+        if (!next || Math.abs(next.getBoundingClientRect().top - y) > 1 || Math.abs(scroll.scrollTop - top) > 1)
+          throw new Error("Stage moved the working copy viewport");
+      }, paths[65]);
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), paths[65]);
+    },
+  },
+  {
+    name: "history filters Amend within the working copy review in List and Tree",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/amend-filter`, 1);
+      for (const path of ["src/a.ts", "src/b.ts", "lib/c.ts", "lib/d.ts", "lib/e.ts"]) write(dir, path, "before\n");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "Five paths");
+      write(dir, "src/a.ts", "after\n");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        await page.click("Changes");
+        await page.click("Commit…");
+        await page.click("Amend");
+        (await page.until(() => document.querySelector(".wide-amend .disclosure:enabled"), "Amend disclosure")).click();
+        const work = '[data-file-list="worktree"]';
+        const wide = '[data-file-list="amend"]';
+        const leaves = (list) => page.all(list + ' [data-group="amend"]');
+        const input = (list) => document.querySelector(list + " input");
+        const type = (list, value) => {
+          const field = input(list);
+          field.value = value;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const key = (node, key) => {
+          node.focus();
+          node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        };
+        await page.until(() => input(wide) && leaves(wide).length === 5 && leaves(work).length === 5, "five last-commit files");
+        type(wide, " B.TS ");
+        await page.until(() => leaves(wide).length === 1 && leaves(work).length === 5, "local Amend filter");
+        document.querySelector(wide + ' [aria-label="File list view"]').click();
+        await page.click("View as Tree");
+        const folder = await page.until(() => document.querySelector(wide + " .folder-name"), "filtered Amend tree");
+        if (input(wide).value !== " B.TS " || folder.title !== "src" || page.all(wide + " .folder-name").length !== 1)
+          throw new Error("Amend Tree lost its query or included hidden folders");
+        key(folder, "ArrowDown");
+        await page.until(() => document.activeElement === leaves(wide)[0], "focus on b.ts");
+        key(document.activeElement, " ");
+        await page.until(() => document.querySelector(".wide-amend .code"), "file under focus opened");
+        type(work, "src/a");
+        await page.until(() => leaves(work).length === 1 && !leaves(wide).length && !document.querySelector(".wide-amend .code"), "the delayed outer filter narrows Amend");
+        key(input(work), "Escape");
+        await page.until(() => leaves(work).length === 5 && leaves(wide)[0]?.ariaCurrent === "true" && document.querySelector(".wide-amend .code"), "clearing restores b.ts");
+        key(input(wide), "Escape");
+        await page.until(() => leaves(wide).length === 5, "cleared local filter");
+        document.querySelector(wide + ' [aria-label="File list view"]').click();
+        await page.click("View as List");
+        await page.until(() => !document.querySelector(wide + " .folder-name") && leaves(wide).some(file => file.ariaCurrent === "true"), "Amend selection in List");
+        await page.click("Collapse");
+        await page.until(() => !page.button("What to commit"), "commit form closed");
+      });
+    },
+  },
+  {
     name: "history retains the amend review and closes file lists for vanished rows",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/amend-review`, 1);
@@ -392,7 +471,14 @@ export const SCENARIOS = [
         await page.click("Commit…");
         await page.click("Amend");
         (await page.until(() => page.all(".wide-amend button:not(:disabled)", "From last commit")[0], "Amend file list")).click();
-        const file = () => page.all(".wide-amend .diff-list-file button.name", "f1.txt")[0];
+        const file = () => page.all(".wide-amend button[data-file-focus]", "f1.txt")[0];
+        await page.click("Show file filter");
+        const field = document.querySelector(".wide-amend input");
+        if (!field || document.activeElement !== field) throw new Error("The small Amend list did not focus its filter");
+        field.value = "missing";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => !file() && document.querySelector(".wide-amend .no-match"), "empty filtered Amend");
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         const diff = () => document.querySelector(".wide-amend .code");
         (await page.until(file, "file from last commit")).click();
         await page.until(diff, "inline amend diff");
@@ -1447,8 +1533,8 @@ export const SCENARIOS = [
           const filter = block().querySelector(".search-control").getBoundingClientRect().left;
           for (const name of ["unstaged", "untracked", "staged"]) {
             const icon = group(name).querySelector(".history-file-icon").getBoundingClientRect().left;
-            // Each fixture path has one folder. Tree adds 6 px, one level (8) and the leaf inset (19).
-            const inset = mode === "Tree" ? 33 : 0;
+            // Each fixture path has one folder. Tree adds one group indent (8), one level (8) and the shared leaf inset (18).
+            const inset = mode === "Tree" ? 34 : 0;
             if (Math.abs(icon - left - inset) > 0.5 || Math.abs(icon - filter - inset) > 0.5)
               throw new Error(`${name} (${mode}): expected icon ${inset}px from title ${left} and filter ${filter}, got ${icon}`);
           }
@@ -1466,9 +1552,18 @@ export const SCENARIOS = [
         await page.until(() => folder("untracked", "folder-test"), "Material closed folder icon");
         group("untracked").querySelector("button.folder-name").click();
         const filter = block().querySelector('input[aria-label="Filter files"]');
+        const remaining = file("unstaged", "src/f1.txt");
+        const indexed = file("staged", "src/f1.txt");
+        if (!remaining.querySelector(".partial") || !indexed.querySelector(".partial")) throw new Error("Missing partial staging markers");
+        remaining.querySelector(".name").dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true, bubbles: true, cancelable: true }));
+        await page.until(() => remaining.querySelector('[aria-checked="true"]') && indexed.querySelector('[aria-checked="false"]'), "independent checkboxes");
         filter.value = "tests/";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => totals() && page.words(totals()) === "+2 −0", "filtered totals follow the visible changes");
+        if (file("unstaged", "src/f1.txt") || group("unstaged").querySelector(".primary")) throw new Error("A hidden check became actionable");
+        filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => file("unstaged", "src/f1.txt")?.querySelector('[aria-checked="true"]') &&
+          file("staged", "src/f1.txt")?.querySelector('[aria-checked="false"]'), "clearing restores the checked side");
       });
       assert.match(git(dir, "diff", "--cached"), /staged edit/);
       assert.match(git(dir, "diff"), /unstaged edit/);
@@ -3155,6 +3250,12 @@ export const SCENARIOS = [
         chips[1].click();
         (await page.until(() => page.all("[role=menu] [role=menuitem]").find((b) => page.words(b) === "Fix"), "Fix in the menu")).click();
         await page.until(() => page.all(".note.partial", "1 of 2").length === 2, "f2.txt in both lists");
+        const filter = document.querySelector('[data-file-list="worktree"] input');
+        filter.value = "f2.txt";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => !document.querySelector('.history [data-path="src/f1.txt"]') && page.all(".note.partial", "1 of 2").length === 2, "both visible shares");
+        filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => document.querySelector('.history [data-path="src/f1.txt"]'), "the full changelist restored");
         if (page.button("What to commit")) throw new Error("The commit form should start collapsed");
         const onMac = navigator.platform.startsWith("Mac");
         document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {

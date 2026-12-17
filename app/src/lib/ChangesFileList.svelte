@@ -9,7 +9,7 @@
 
   let { files, group, view, row: fileRow, tree }: {
     files: FileChange[];
-    group: ListKey | "conflicted";
+    group: ListKey | "conflicted" | "amend";
     view: HistoryFilesViewport;
     row: Snippet<[FileChange]>;
     tree?: {
@@ -21,11 +21,11 @@
     };
   } = $props();
 
-  const historyRows = $derived(files.map((file) => ({ key: historyFileKey(group, file.path), file })));
+  const historyRows = $derived(tree ? [] : files.map((file) => ({ key: historyFileKey(group, file.path), file })));
 </script>
 
 {#if tree}
-  <FileTree {...tree} {view} enterToggles={!!view} row={fileRow} />
+  <FileTree {...tree} {view} enterToggles row={fileRow} />
 {:else}
   <HistoryFileRows rows={historyRows} {view}>
     {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}

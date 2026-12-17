@@ -77,9 +77,10 @@ test("FileLineCounts trims zeros only when requested and styles additions/deleti
   const stashFiles = read("../src/lib/StashFiles.svelte");
   assert.match(stashFiles, /<FileBadge [^>]*\btrimZero \/>/);
 
-  // Working-copy rows preserve full +add −del counts (required by commitPerf assertions).
+  // Only working-copy rows opt into trimming. The overview keeps both totals.
   const changesRow = read("../src/lib/ChangesFileRow.svelte");
-  assert.doesNotMatch(changesRow, /trimZero/);
+  assert.match(changesRow, /trimZero=\{fileListDefaults.trimZero\}/);
+  assert.doesNotMatch(read("../src/lib/ChangesPanel.svelte"), /trimZero/);
 });
 
 test("Light: Mirror floating pill and history capsule tokens stay unified across tabs and inline files", () => {

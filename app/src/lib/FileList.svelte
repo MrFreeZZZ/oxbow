@@ -6,7 +6,7 @@
   import { showFileFilter, type FileFilterState } from "./fileFilter";
   import { fileListDefaults, fileListStyle, fileListVariants, type FileListVariant } from "./fileListSettings";
 
-  let { variant, total, filter, onFilter, color, onkeydown, header, children,
+  let { variant, total, filter, onFilter, color, onkeydown, header, tools, children, collapsed = false,
     sharedMode = false, trigger = $bindable(), externalTrigger = false }: {
     variant: FileListVariant;
     total: number;
@@ -15,7 +15,9 @@
     color?: number;
     onkeydown?: (event: KeyboardEvent) => void;
     header?: Snippet<[Snippet]>;
+    tools?: Snippet;
     children: Snippet;
+    collapsed?: boolean;
     sharedMode?: boolean;
     trigger?: Snippet;
     externalTrigger?: boolean;
@@ -64,21 +66,22 @@
 {/snippet}
 
 {#snippet controls()}
-  {#if !externalTrigger && !visible}{@render reveal()}{/if}
+  {#if !externalTrigger && !visible && !collapsed}{@render reveal()}{/if}
   {#if !sharedMode}<FileListMode />{/if}
 {/snippet}
 
-<div class="file-list history-inline-files" class:rail={fileListDefaults.rail && !sharedMode} style={fileListStyle} data-file-list={variant}>
+<div class="file-list history-inline-files" class:rail={fileListDefaults.rail && !sharedMode && !collapsed} style={fileListStyle} data-file-list={variant}>
   <div class="history-file-list">
     {#if header}{@render header(controls)}{/if}
-    {#if visible || !header && (!sharedMode || !externalTrigger)}
+    {#if !collapsed && (visible || tools || !header && (!sharedMode || !externalTrigger))}
       <div class="tools">
         {#if visible}
           <FileFilter bind:this={field} {filter} onFilter={change} {color} onkeydown={keydown} />
         {/if}
+        {@render tools?.()}
         {#if !header}{@render controls()}{/if}
       </div>
     {/if}
-    {@render children()}
+    {#if !collapsed}{@render children()}{/if}
   </div>
 </div>
