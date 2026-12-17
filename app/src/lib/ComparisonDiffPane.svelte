@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Menu from "./Menu.svelte";
+  import { diffFileMenu, openMenuWithKey } from "./changesMenu";
   import FileLineCounts from "./FileLineCounts.svelte";
   import { untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
@@ -40,7 +42,11 @@
     children: Snippet;
   } = $props();
 
-  const { fileSteppers } = useRepoScope();
+  const scope = useRepoScope();
+  const { fileSteppers } = scope;
+  let menu = $state.raw<ReturnType<typeof diffFileMenu> | null>(null);
+  $effect(() => { if (!scope.isActive()) menu = null; });
+
   const rowHeight = untrack(() => embedded ? HISTORY_FILE_ROW : 34);
   const viewport = fileListViewport(rowHeight);
   const statusIcon: Record<string, string> = { added: "A", deleted: "D", modified: "M", renamed: "R", copied: "C" };
@@ -174,7 +180,8 @@
           {#snippet row(file)}
             <button class="diff-list-row diff-list-file diff-list-row-control" data-file-focus={fileKey(file.path)}
               aria-current={path === file.path ? "true" : undefined} onclick={event => rowClick(event, file.path)}
-              onkeydown={event => activateFile(event, () => onOpen(file.path))}
+              onkeydown={event => openMenuWithKey(event) || activateFile(event, () => onOpen(file.path))}
+              oncontextmenu={event => (menu = diffFileMenu(scope, event, file.path, onOpen))}
               title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
               <HistoryIcon path={file.path} />
               <PathName path={file.path} folders={false} />
@@ -186,7 +193,10 @@
       <HistoryFileRows {rows} view={viewport.view}>
         {#snippet row({ file })}
         <div class="diff-list-row diff-list-file file" class:open={path === file.path} data-file-row>
-          <button class="diff-list-row-control name" data-file-focus={file.path} aria-current={path === file.path ? "true" : undefined} onclick={(event) => rowClick(event, file.path)} onkeydown={(event) => activateFile(event, () => onOpen(file.path))} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
+          <button class="diff-list-row-control name" data-file-focus={file.path} aria-current={path === file.path ? "true" : undefined} onclick={(event) => rowClick(event, file.path)}
+            onkeydown={event => openMenuWithKey(event) || activateFile(event, () => onOpen(file.path))}
+            oncontextmenu={event => (menu = diffFileMenu(scope, event, file.path, onOpen))}
+            title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
             <span class="diff-list-badge {tone[file.status] ?? "orange"}">{statusIcon[file.status] ?? "M"}</span>
             <PathName path={file.path} />
           </button>
@@ -216,6 +226,10 @@
     </div>
   </div>
 </div>
+
+{#if menu}
+  <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
+{/if}
 
 <style>
   .body { position: relative; display: flex; flex: 1; min-height: 0; }

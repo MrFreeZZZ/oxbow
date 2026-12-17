@@ -35,7 +35,7 @@
   import type { HeadInfo } from "./types";
   import { tick, type Snippet } from "svelte";
 
-  let { tabs, tabHead, projects, savedProjects, projectActions, activeId, openingId, showNumbers, openMenu, openRecent, copyPath, openInFileManager, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
+  let { tabs, tabHead, projects, savedProjects, projectActions, activeId, openingId, showNumbers, openMenu, openRecent, copyPath, openInFileManager, openInEditor, openInTerminal, activate, close, closeOthers, canSwitch, activeNow, move, saveTag, customizeTags,
     home, homeSelected, showHome, closeHome, update }: {
     tabs: readonly ShownTab[];
     tabHead: (id: RepoSessionId) => HeadInfo | undefined;
@@ -50,6 +50,8 @@
     openRecent: (pick?: (path: string) => void) => void;
     copyPath: (path: string) => void;
     openInFileManager: (tab: ShownTab) => void;
+    openInEditor?: (id: RepoSessionId) => void;
+    openInTerminal: (id: RepoSessionId) => void;
     activate: (id: RepoSessionId) => Promise<void>;
     close: (id: RepoSessionId) => Promise<void>;
     closeOthers: (id: RepoSessionId) => Promise<void>;
@@ -284,7 +286,7 @@
   function contextEntries(tab: ShownTab): MenuEntry[] {
     const actions = repoTabActions(tab, tabs.length, {
       copyPath,
-      openInFileManager,
+      openInFileManager, openInEditor, openInTerminal,
       saveTag,
       close: (id) => void withTabFocus(close(id)),
       closeOthers: (id) => void withTabFocus(closeOthers(id)),
@@ -295,6 +297,8 @@
     return [
       { kind: "item", icon: menuIcons.copy, ...actions.copy },
       { kind: "item", icon: menuIcons.reveal, ...actions.openInFileManager },
+      ...(actions.editor ? [{ kind: "item" as const, icon: "code-xml" as const, ...actions.editor }] : []),
+      ...(actions.terminal ? [{ kind: "item" as const, icon: menuIcons.terminal, ...actions.terminal }] : []),
       { kind: "sep" },
       { kind: "swatches", label: "Repository Tab Tag", choices: [
         { label: "No Tag", icon: menuPaths.tag, checked: selected === null, run: () => actions.tag(null) },
@@ -305,12 +309,12 @@
       { kind: "item", label: "Customize Folder Tags…", icon: menuIcons.tag, run: customizeTags },
       { kind: "sep" },
       { kind: "sub", label: "Add Tab to Project", icon: menuIcons.folder, entries: [
-        { label: "New Project", run: () => void createAndEdit(path) },
+        { label: "New Project", icon: "folder-plus", run: () => void createAndEdit(path) },
         ...projects.filter(item => item !== project).map(item => ({
           id: item.id, label: item.name || "Unnamed Project", run: () => void projectActions.moveTab(path, item.id, null),
         })),
       ] },
-      ...(project ? [{ kind: "item" as const, label: "Remove from Project", icon: menuIcons.bad,
+      ...(project ? [{ kind: "item" as const, label: "Remove from Project", icon: "minus" as const,
         run: () => projectActions.remove(path) }] : []),
       { kind: "sep" },
       { kind: "item", icon: menuIcons.bad, ...actions.close },
@@ -330,6 +334,7 @@
     const open = projects.find(item => item.id === project.id);
     return open ? projectContextEntries(open) : [
       { kind: "item", label: "Open Project", icon: menuIcons.open, run: () => projectActions.reopen(project) },
+      { kind: "sep" },
       deleteProjectEntry(project),
     ];
   }
@@ -344,8 +349,9 @@
       { kind: "sep" },
       { kind: "item", label: "Open Repository in Project…", icon: menuIcons.open,
         run: () => openRecent(path => projectActions.openRepository(project.id, path)) },
-      { kind: "item", label: "Ungroup Tabs", icon: menuIcons.folder, run: () => projectActions.ungroup(project.id) },
+      { kind: "item", label: "Ungroup Tabs", icon: "layers", run: () => projectActions.ungroup(project.id) },
       { kind: "item", label: "Close Project", icon: menuIcons.bad, run: () => projectActions.close(project.id) },
+      { kind: "sep" },
       deleteProjectEntry(project),
     ];
   }

@@ -251,23 +251,23 @@
     const setting = row.setting;
     if (setting?.kind === "pref" || setting?.kind === "prefGroup") {
       const keys = (): readonly PrefKey[] => setting.kind === "pref" ? [prefKey(setting.key)] : setting.keys;
-      if (setting.kind === "prefGroup" || !setting.resetWithGroup) {
-        const storedKeys = setting.kind === "prefGroup" ? groupResetKeys(setting) : keys();
-        entries.push({
-          kind: "item",
-          label: "Reset Setting",
-          icon: menuIcons.reset,
-          off: !storedKeys.some((key) => prefs.hasStored(key)),
-          run: () => setting.kind === "pref" ? prefs.reset(prefKey(setting.key)) : resetGroupSetting(setting, text(row.label)),
-        }, { kind: "sep" });
-      }
       const fallback = defaultLabel(row);
       if (fallback) entries.push({ kind: "note", label: "Default: " + fallback });
       entries.push(
         { kind: "item", label: "Copy Setting ID", icon: menuIcons.copy, run: () => copy(row.id, keys().join("\n")) },
-        { kind: "item", label: "Copy Setting as JSON", icon: menuIcons.copy, run: () => copy(row.id, keys().map((key) => `"${key}": ${JSON.stringify(prefs.get(key))}`).join(",\n")) },
+        { kind: "item", label: "Copy Setting as JSON", icon: "file-json", run: () => copy(row.id, keys().map((key) => `"${key}": ${JSON.stringify(prefs.get(key))}`).join(",\n")) },
         { kind: "item", label: "Edit in settings.json", icon: menuIcons.edit, run: openJson },
       );
+      if (setting.kind === "prefGroup" || !setting.resetWithGroup) {
+        const storedKeys = setting.kind === "prefGroup" ? groupResetKeys(setting) : keys();
+        entries.push({ kind: "sep" }, {
+          kind: "item",
+          label: "Reset Setting",
+          icon: "rotate-ccw",
+          off: !storedKeys.some((key) => prefs.hasStored(key)),
+          run: () => setting.kind === "pref" ? prefs.reset(prefKey(setting.key)) : resetGroupSetting(setting, text(row.label)),
+        });
+      }
     } else if (setting?.kind === "git") {
       const commands = setting.commands();
       entries.push(

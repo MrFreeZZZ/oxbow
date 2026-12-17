@@ -651,6 +651,34 @@ export const safetySection: Section = {
   ],
 };
 
+function remoteRow(remote: RemoteInfo): Row {
+  const { name, fetchUrl, pushUrl } = remote;
+  const separate = pushUrl && pushUrl !== fetchUrl;
+  const edit = () => runRepo(setUrlRequest(remote));
+  return {
+    id: `remote:${name}`,
+    label: name,
+    mono: true,
+    sub: separate ? `${fetchUrl} · pushes to ${pushUrl}` : fetchUrl,
+    badge: () => separate ? "fetch" : "fetch · push",
+    control: { type: "button", label: "Edit", run: edit },
+    more: () => {
+      const entries: MenuEntry[] = [{ kind: "item", label: "Edit…", icon: menuIcons.edit, run: edit }];
+      if (separate) {
+        entries.push(
+          { kind: "item", label: "Copy Fetch URL", icon: menuIcons.down, run: () => copy(name, fetchUrl) },
+          { kind: "item", label: "Copy Push URL", icon: menuIcons.up, run: () => copy(name, pushUrl) },
+        );
+      } else {
+        entries.push({ kind: "item", label: "Copy Address", icon: menuIcons.copy, run: () => copy(name, fetchUrl) });
+      }
+      entries.push({ kind: "sep" },
+        { kind: "item", label: `Remove ${name}…`, icon: menuIcons.drop, danger: true, run: () => runRepo(removeRemoteRequest(remote)) });
+      return entries;
+    },
+  };
+}
+
 export const repoSection: Section = {
   id: "repo",
   head: "This Repository",
@@ -703,21 +731,7 @@ export const repoSection: Section = {
       {
         title: "Remotes",
         rows: [
-          ...r.remotes.map(
-            (remote: RemoteInfo): Row => ({
-              id: `remote:${remote.name}`,
-              label: remote.name,
-              mono: true,
-              sub: remote.pushUrl && remote.pushUrl !== remote.fetchUrl ? `${remote.fetchUrl} · pushes to ${remote.pushUrl}` : remote.fetchUrl,
-              badge: () => (remote.pushUrl && remote.pushUrl !== remote.fetchUrl ? "fetch" : "fetch · push"),
-              control: { type: "button", label: "Edit", run: () => runRepo(setUrlRequest(remote)) },
-              more: () => [
-                { kind: "item", label: "Copy Address", icon: menuIcons.copy, run: () => copy(remote.name, remote.fetchUrl) },
-                { kind: "sep" },
-                { kind: "item", label: `Remove ${remote.name}…`, icon: menuIcons.drop, danger: true, run: () => runRepo(removeRemoteRequest(remote)) },
-              ],
-            }),
-          ),
+          ...r.remotes.map(remoteRow),
           {
             id: "remote:add",
             label: r.remotes.length ? "Add a remote" : "No remotes yet",

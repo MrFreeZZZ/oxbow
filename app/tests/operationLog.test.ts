@@ -8,7 +8,7 @@ import { test } from "node:test";
 import type { OpEntry, ReflogEntry, SnapshotComparison } from "../src/lib/types.ts";
 import * as view from "../src/lib/operationLogView.ts";
 import { stepTarget } from "../src/lib/operationLogView.ts";
-import { stepDates } from "../src/lib/operationLogFilters.ts";
+import { reflogKey, stepDates } from "../src/lib/operationLogFilters.ts";
 import { shortId, splitPath } from "../src/lib/format.ts";
 
 const sha = "a".repeat(40);
@@ -612,6 +612,9 @@ test("Browse Saved Files keeps the captured side even if the row is still presen
   log.entries = entries.slice(1);
   const before = actions(log.entries, entries[1], false);
   const after = actions(log.entries, entries[2], true);
+  assert.equal(before.icon, "undo-2");
+  assert.equal(after.icon, "history");
+  assert.equal(actions(log.entries, { ...entries[1], kind: "undo", title: "Undo “Stage”" }, false).icon, "rotate-cw");
   log.entries = entries;
   before.saved();
   after.saved();
@@ -754,6 +757,46 @@ test("creating a branch from a snapshot pins its commit even if it matches HEAD"
   assert.equal(branch.action.switch, false);
 });
 
+test("the Reflog menu targets the clicked move even when multiple rows share a commit", async () => {
+  const code = reflogView.slice(reflogView.indexOf("  function show("), reflogView.lastIndexOf("  $effect.pre("));
+  const entries = ["HEAD@{0}", "HEAD@{2}"].map(selector => ({
+    id: sha, selector, source: "HEAD", remote: false, time: 1797200000,
+  }));
+  const rows = entries.map(entry => ({ key: reflogKey(entry), entry }));
+  const log = { selected: rows[0].key, expanded: rows[0].key, details: "overview", entries };
+  const calls: unknown[] = [];
+  const receive = (entry: unknown) => calls.push(entry);
+  const confirm = { request: false };
+  const { open, close } = Function("log", "rows", "reflogKey", "confirm", "copy", "onBranch", "onShow", "table", ts.transpile(`
+    const menuIcons = {}, oplog = {}, tick = () => Promise.resolve();
+    let menu;
+    ${code}
+    return {
+      open(entry) {
+        rowMenu(entry, { preventDefault() {}, clientX: 20, clientY: 10 });
+        return rowEntries(menu.entry);
+      },
+      close: closeMenu,
+    };
+  `, { target: ts.ScriptTarget.ES2022 }))(log, rows, reflogKey, confirm, receive, receive, receive, { focusRow: receive });
+  const items = open(entries[1]);
+  assert.deepEqual(items.map((item: { label?: string }) => item.label ?? "sep"),
+    ["Open Changes", "Show in History", "Copy SHA", "sep", "Create Branch…"]);
+  close();
+  items[0].run();
+  await Promise.resolve();
+  assert.equal(log.selected, rows[1].key);
+  assert.equal(log.expanded, rows[1].key);
+  assert.equal(log.details, "changes");
+  items[1].run();
+  items[2].run();
+  items[4].run();
+  confirm.request = true;
+  assert.ok(open(entries[1])[4].off);
+  items[4].run();
+  assert.deepEqual(calls, [rows[1].key, entries[1], sha, entries[1]]);
+});
+
 test("the row menu uses its own recovery commit and disables a missing commit", () => {
   const code = fs.readFileSync(new URL("../src/lib/operationLogMenu.ts", import.meta.url), "utf8")
     .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
@@ -762,7 +805,12 @@ test("the row menu uses its own recovery commit and disables a missing commit", 
   const actions = { show: (id: string) => calls.push(id), branch: (id: string) => calls.push(id), copy: (s: string) => calls.push(s) };
   const entry = { ...entries[2], headAfter: { ...head, commit: "f".repeat(40) }, before: { ...entries[2].before, worktree: "private" } };
   for (const after of [false, true]) {
-    const list = menu(entry, after, actions);
+    const label = after ? "Restore to Here…" : "Undo…";
+    const list = menu(entry, after, { ...actions, label });
+    const groups = ["Compare with Now", "Browse Saved Files", "Show in History", "sep",
+      "Copy SHA", "Copy Operation Details", "sep", "Create Branch from Commit…"];
+    assert.deepEqual(list.map((item: { label?: string }) => item.label ?? "sep"),
+      after ? [...groups, "sep", label] : [label, "sep", ...groups]);
     const trees = { ...entry.before, worktree: "" };
     const stash = menu({ ...entry, before: trees, after: trees }, after, actions);
     for (const label of ["Compare with Now", "Browse Saved Files"]) {
@@ -877,11 +925,11 @@ test("restoring a stash returns to Stashes only while the original scan is curre
   const action = app.slice(app.indexOf("  async function recoverStash("), app.indexOf("  async function branchAtMove("));
   const mount = Function("oplog", "run", "restoreStashRequest", ts.transpile(`
     let repo = {}, view = "oplog", stashSel = null, resolving = false;
-    let stashJump = 0;
+    let stashJump = 0, stashJumpIndex = 5;
     function showDetails() {}
     ${app.slice(app.indexOf("  function goToStash("), app.indexOf("  /** Fix a Mistake", app.indexOf("  function goToStash(")))}
     ${action}
-    return { recoverStash, current: () => [view, stashSel] };
+    return { recoverStash, current: () => [view, stashSel, stashJumpIndex] };
   `, { target: ts.ScriptTarget.ES2022 }));
   const entry = { id: sha, summary: "Recovered work" };
   for (const next of ["same", "running", "complete"]) {
@@ -900,7 +948,7 @@ test("restoring a stash returns to Stashes only while the original scan is curre
     }
     restored.resolve(true);
     await restoring;
-    assert.deepEqual(screen.current(), next === "same" ? ["stashes", sha] : ["oplog", null]);
+    assert.deepEqual(screen.current(), next === "same" ? ["stashes", sha, undefined] : ["oplog", null, 5]);
     if (next === "running") {
       assert.ok(log.scanning);
       scan.resolve({ commits: [], stashes: [entry], files: [] });

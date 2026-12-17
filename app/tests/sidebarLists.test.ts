@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import ts from "typescript";
+import type { MenuEntry } from "../src/lib/Menu.svelte";
 import { test } from "node:test";
 import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, shownSidebarRefs } from "../src/lib/sidebarLists.ts";
 
@@ -27,4 +30,72 @@ test("the list keeps an extra row only for a selected ref of its own kind", () =
   const tags = refs.map(({ ref }) => ({ ref: { ...ref, kind: "tag" as const } }));
   assert.deepEqual(shownSidebarRefs(tags, 10, refs[31].ref), tags.slice(0, 10));
   assert.deepEqual(shownSidebarRefs(tags, 10, tags[31].ref), [...tags.slice(0, 10), tags[31]]);
+});
+
+// Exercise the sidebar's actual grouping and visibility rules without mounting the app.
+test("branch menus keep checkout, sync and deletion scoped to the clicked branch", () => {
+  const sidebar = fs.readFileSync(new URL("../src/lib/Sidebar.svelte", import.meta.url), "utf8");
+  const source = sidebar.slice(sidebar.indexOf("  function branchMenu("), sidebar.indexOf("  function serverMenu("));
+  const history = { head: { branch: "preview" }, trunk: "main", defaultRemote: "origin", rows: [] };
+  const calls: string[] = [];
+  let elsewhere = false;
+  const deps = {
+    history, menuIcons: {}, github: {}, pullBlock: null, pushBlock: null,
+    isProtected: () => false, dropsPushed: () => false, gitlabOf: () => null,
+    compareItem: () => ({ kind: "item", label: "Compare" }), browseItem: () => ({ kind: "item", label: "Browse" }),
+    upstreamOf: (ref: { tracking: { gone: boolean } | null }) => !ref.tracking?.gone && ref.tracking,
+    worktreeOf: () => elsewhere ? { name: "worktree" } : null,
+    onSync: (name: string, kind: string) => calls.push(kind + " " + name),
+  };
+  const menu = Function(...Object.keys(deps), `
+    let entries;
+    function open(event, title, name, items) { entries = items; }
+    ${ts.transpile(source)}
+    return (name, tracking) => {
+      branchMenu({}, { name, tracking });
+      return entries.filter(e => e.kind === "item");
+    };
+  `)(...Object.values(deps)) as (name: string, tracking: { gone: boolean } | null) => Extract<MenuEntry, {kind: "item"}>[];
+  const labels = (name: string, tracking: { gone: boolean } | null) => menu(name, tracking).map(e => e.label);
+  for (const upstream of [null, { gone: false }, { gone: true }]) {
+    assert.ok(!labels("main", upstream).some(label => /^(Delete|Rename)/.test(label)));
+    assert.ok(!labels("preview", upstream).some(label => label.startsWith("Delete")));
+  }
+  const gone = labels("topic", { gone: true });
+  assert.equal(gone.filter(label => label.startsWith("Delete")).length, 1);
+  assert.equal(gone.at(-1), "Delete…");
+  assert.ok(!gone.includes("Pull"));
+  assert.ok(!labels("preview", { gone: true }).includes("Push"));
+  const head = menu("preview", { gone: false });
+  assert.deepEqual(head.slice(0, 4).map(e => e.label), ["Copy Name", "Browse", "Pull", "Push"]);
+  for (const item of head.slice(2, 4)) item.run();
+  assert.deepEqual(calls, ["pull preview", "push preview"]);
+  elsewhere = true;
+  assert.equal(labels("topic", { gone: true })[0], "Open worktree");
+  assert.ok(!labels("topic", { gone: true }).includes("Delete…"));
+});
+
+test("branch sync stops if the checkout or active tab changes during a read", async () => {
+  const app = fs.readFileSync(new URL("../src/App.svelte", import.meta.url), "utf8");
+  const source = app.slice(app.indexOf("  async function sync("), app.indexOf("  activity.queueBlocked ="));
+  for (const change of ["checkout", "tab", "upstream", "none"]) {
+    const remoteCtx = { branch: "topic", tracking: { gone: false } };
+    const requests: string[] = [];
+    let active = true;
+    const deps = {
+      remoteCtx, repo: {}, history: { submodules: [] }, activity: { queued: [] },
+      scope: { isActive: () => active }, prefs: { get: () => false }, syncBlock: () => null,
+      loader: { refreshForSync: async () => { if (change === "checkout") remoteCtx.branch = "main"; } },
+      api: { pullSetup: async () => {
+        if (change === "tab") active = false;
+        if (change === "upstream") remoteCtx.tracking.gone = true;
+        return {};
+      } },
+      pullRequest: (ctx: typeof remoteCtx) => ctx.branch,
+      confirm: { run: (branch: string) => requests.push(branch) },
+    };
+    const sync = Function(...Object.keys(deps), ts.transpile(source + "return sync;", { target: ts.ScriptTarget.ES2022 }))(...Object.values(deps));
+    await sync("pull", undefined, undefined, "topic");
+    assert.deepEqual(requests, change === "none" ? ["topic"] : []);
+  }
 });

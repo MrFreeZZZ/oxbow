@@ -161,11 +161,13 @@ function partlyRecovery(scope: RepoScope, failure: Failure): Recovery | null {
 }
 
 /** The menu of a submodule, the same in the sidebar and on its card. */
-export function submoduleMenu(scope: RepoScope, sub: Submodule, subs: Submodule[], repoPath: string, run: (request: Request) => void): MenuEntry[] {
+export function submoduleMenu(scope: RepoScope, sub: Submodule, subs: Submodule[], repoPath: string, run: (request: Request) => void, showDetails?: () => void): MenuEntry[] {
   const pending = checking(sub);
   const at = pending ? "checking…" : sub.current ? sub.current.slice(0, 7) : sub.cloned ? "no commit" : "not cloned";
   const entries: MenuEntry[] = [{ kind: "header", label: `${sub.path} · ${at}` }];
+  if (showDetails) entries.push({ kind: "item", label: "Show Details", icon: "info", run: showDetails });
   if (sub.cloned) entries.push({ kind: "item", label: "Open in New Window", icon: menuIcons.open, run: () => openSubmoduleWindow(scope, sub) });
+  if (showDetails || sub.cloned) entries.push({ kind: "sep" });
   for (const action of submoduleActions(sub, pending)) {
     entries.push({
       kind: "item",
@@ -185,19 +187,13 @@ export function submoduleMenu(scope: RepoScope, sub: Submodule, subs: Submodule[
       { kind: "item", label: "Open in Terminal", icon: menuIcons.terminal, run: () => scope.api.openInTerminal(sub.path).catch((err) => scope.confirm.fail(err)) },
     );
   }
-  if (sub.url) {
-    const url = sub.url;
-    entries.push({
-      kind: "item",
-      label: "Copy URL",
-      icon: menuIcons.copy,
-      run: () =>
-        navigator.clipboard.writeText(url).then(
-          () => scope.confirm.say(`Copied ${url}.`, "done"),
-          () => scope.confirm.say("Couldn’t copy to the clipboard.", "error"),
-        ),
-    });
-  }
+  const copy = (value: string, done: string) => navigator.clipboard.writeText(value).then(
+    () => scope.confirm.say(done, "done"),
+    () => scope.confirm.say("Couldn’t copy to the clipboard.", "error"),
+  );
+  entries.push({ kind: "item", label: "Copy Path", icon: menuIcons.copy, run: () => copy(sub.path, "Copied the submodule path.") });
+  const url = sub.url;
+  if (url) entries.push({ kind: "item", label: "Copy URL", icon: "link", run: () => copy(url, "Copied the submodule URL.") });
   entries.push({ kind: "sep" }, { kind: "item", label: "Remove Submodule…", icon: menuIcons.drop, danger: true, run: () => run(removeSubmoduleRequest(sub)) });
   return entries;
 }

@@ -35,7 +35,7 @@
   type Swatch = { label: string; checked: boolean; run: () => void } & ({ color: string } | { icon: string });
 
   /** An item of a submenu, with an optional second line and a grey hint on the right. */
-  export type SubEntry = { id?: string; label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
+  export type SubEntry = { id?: string; icon?: LucideName; separatorBefore?: boolean; label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
 
   export const menuIcons = {
     checkout: "arrow-right-to-line",
@@ -57,7 +57,8 @@
     tag: "tag",
     compare: "git-compare-arrows",
     fetch: "refresh-cw",
-    pop: "archive-restore",
+    applyStash: "archive-restore",
+    pop: "arrow-up-from-line",
     stage: "square-check",
     unstage: "square-minus",
     ignore: "eye-off",
@@ -425,7 +426,9 @@
   {:else}
     <div class="menu submenu plain" role="menu" aria-label={subEntry.label} bind:this={subBox} style:left="{subLeft}px" style:top="{subTop}px">
       {#each subEntry.entries as entry (entry.id ?? entry.label)}
+        {#if entry.separatorBefore}<div class="sep"></div>{/if}
         <button role="menuitem" class:danger={entry.danger} class:two={entry.detail} class:off={entry.off} aria-disabled={entry.off} onclick={() => !entry.off && choose(entry.run)}>
+          {#if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} /></span>{/if}
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
@@ -654,9 +657,6 @@
     min-width: 0;
     max-width: min(380px, calc(100vw - 16px));
   }
-  .plain button {
-    gap: 28px;
-  }
   .plain button.two {
     height: auto;
     min-height: 38px;
@@ -673,6 +673,7 @@
     color: var(--menu-text2);
   }
   .plain .hint {
+    margin-left: 19px;
     flex-grow: 0;
     min-width: 0;
     overflow: hidden;
@@ -682,7 +683,7 @@
     color: var(--menu-text2);
   }
   /* A long hint, such as a path, gives way; the label stays whole. */
-  .plain button > span:first-child:not(.lines) {
+  .plain button > span:not(.lines, .hint) {
     flex-shrink: 0;
   }
   .row {

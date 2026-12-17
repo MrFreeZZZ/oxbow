@@ -2,7 +2,7 @@ import {
   anchoredTop, commandStatus, copyStillValid, findEntries, findPattern, highlights, hitAt, logRows, markdown,
   matchParts, rowEntry, scrollAnchor, selectAllEntries, status, visibleRows, type Layout, type Shown,
 } from "../src/lib/consoleView.ts";
-import { afterClear, consoleClearPlan, consoleClearTargets, consoleDays, consoleEntryFor, dayOf, duration, entryText, exitOf, outputOpen, picked, retainedFolds, revealFolds, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
+import { afterClear, consoleClearPlan, consoleClearTargets, consoleDays, consoleEntryFor, dayOf, duration, entryText, exitOf, outputOpen, ownCommands, picked, retainedFolds, revealFolds, shows, stamp, trimmed, upsert, type ConsoleEntry, type ConsoleRan } from "../src/lib/console.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import ts from "typescript";
@@ -20,6 +20,28 @@ const entry = (id: number, extra: Partial<ConsoleEntry> = {}): ConsoleEntry => (
   gitoxide: false,
   commands: [],
   ...extra,
+});
+
+test("the Console offers selected text only for a selection and keeps single-entry output out of group copies", () => {
+  const source = fs.readFileSync(new URL("../src/lib/ConsoleWindow.svelte", import.meta.url), "utf8");
+  const code = source.slice(source.indexOf("  function copyOptions("), source.indexOf("  function onKey("));
+  const copied: string[] = [];
+  const items = [entry(1, { commands: [ran("git status", { output: [{ t: "clean" }] })] })];
+  const menu = Function("copyItems", "ownCommands", "copy", "menuIcons", "mac",
+    ts.transpile(code, { target: ts.ScriptTarget.ES2022 }) + ";return copyOptions;",
+  )(items, ownCommands, (value: string) => copied.push(value), { copy: "copy", terminal: "square-terminal" }, true);
+  const row = menu("");
+  assert.deepEqual(row.map((item: { icon?: string }) => item.icon ?? "sep"),
+    ["copy", "square-terminal", "scroll-text", "sep", "file-text"]);
+  row[2].run();
+  const details = menu("selected");
+  assert.equal(details[3].label, "Copy Selected Text");
+  details[3].run();
+  assert.deepEqual(copied, ["clean", "selected"]);
+  items.push(entry(2));
+  const group = menu("");
+  assert.equal(group[0].label, "Copy 2 Entries");
+  assert.ok(group[1].off && group[2].off);
 });
 
 // The filters: My Actions is what the user started; Background the timer's fetches and the reads.

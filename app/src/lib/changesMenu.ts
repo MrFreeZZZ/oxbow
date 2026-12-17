@@ -16,6 +16,8 @@ import type { FileChange, Side } from "./types";
 /** What the menu's items do, in the panel. */
 export interface FileMenuActions {
   stage: (files: FileChange[]) => unknown;
+  stageNext?: () => unknown;
+  resolve?: () => void;
   unstage: (files: FileChange[]) => unknown;
   discard: (files: FileChange[]) => unknown;
   act: (request: Request) => unknown;
@@ -25,14 +27,16 @@ export interface FileMenuActions {
   stashCandidates: () => StashCandidate[];
   /** How many files are staged, for Stash Staged. */
   stagedCount: () => number;
-  /** Items after Stage or Unstage, e.g. Move to Changelist. */
+  /** E.g. Move to Changelist. */
   extra?: MenuEntry[];
+  /** A folder uses the same selection operations even when only one file matches. */
+  folder?: { path: string; open: boolean; toggle: () => void };
   /** Which changelist the files are in, after the heading: "in Login fix". */
   where?: string;
 }
 
 /** Stash All Staged Changes…, in the menus of staged files. */
-const stashStagedItem = (a: FileMenuActions): MenuEntry => ({ kind: "item", label: "Stash All Staged Changes…", icon: menuIcons.stash, run: () => a.act(stashStagedRequest(a.stagedCount(), "")) });
+export const stashStagedItem = (a: Pick<FileMenuActions, "act" | "stagedCount">, off = false): MenuEntry => ({ off, kind: "item", label: "Stash All Staged Changes…", icon: menuIcons.stash, run: () => a.act(stashStagedRequest(a.stagedCount(), "")) });
 
 export interface FileMenu {
   entries: MenuEntry[];
@@ -47,9 +51,8 @@ export function fileMenuAnchor(event: MouseEvent): { x: number; y: number; align
 }
 
 /** WebKit leaves the keyboard context-menu gesture to the page. */
-export function openMenuWithKey(event: KeyboardEvent): boolean {
+export function openMenuWithKey(event: KeyboardEvent, target = event.currentTarget as HTMLElement): boolean {
   if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return false;
-  const target = event.currentTarget as HTMLElement;
   const box = target.getBoundingClientRect();
   event.preventDefault();
   target.dispatchEvent(new MouseEvent("contextmenu", {
@@ -67,8 +70,8 @@ export function copyMenu(scope: RepoScope, repo: string, paths: string[]): MenuE
   const sep = repo.includes("\\") && !repo.includes("/") ? "\\" : "/";
   const absolute = (path: string) => repo.replace(/[\\/]+$/, "") + sep + path.replaceAll("/", sep);
   const one = paths.length === 1;
-  const item = (label: string, texts: string[]): SubEntry => ({
-    label,
+  const item = (label: string, texts: string[], icon: SubEntry["icon"]): SubEntry => ({
+    label, icon,
     hint: one ? texts[0] : undefined,
     run: () => navigator.clipboard.writeText(texts.join("\n")).then(() => scope.confirm.say(one ? `Copied ${texts[0]}.` : `Copied ${paths.length} paths.`, "done"), () => {}),
   });
@@ -77,30 +80,66 @@ export function copyMenu(scope: RepoScope, repo: string, paths: string[]): MenuE
     label: "Copy Path/Reference",
     icon: menuIcons.copy,
     entries: [
-      item(one ? "Absolute Path" : "Absolute Paths", paths.map(absolute)),
-      item(one ? "File Name" : "File Names", paths.map((p) => splitPath(p).name)),
-      item(one ? "Path from Repository Root" : "Paths from Repository Root", paths),
+      item(one ? "Absolute Path" : "Absolute Paths", paths.map(absolute), "hard-drive"),
+      item(one ? "File Name" : "File Names", paths.map((p) => splitPath(p).name), "file"),
+      item(one ? "Path from Repository Root" : "Paths from Repository Root", paths, "folder-git-2"),
     ],
   };
+}
+
+/** These lists have a path and a diff, but may have no single source commit. */
+export function copyPathItem(scope: RepoScope, path: string): MenuEntry {
+  return { kind: "item", label: "Copy Path", icon: menuIcons.copy, run: () => navigator.clipboard.writeText(path).then(() => scope.confirm.say(`Copied ${path}.`, "done"), () => {}) };
+}
+
+export function diffFileMenu(scope: RepoScope, event: MouseEvent, path: string, open: (path: string) => unknown) {
+  event.preventDefault();
+  const entries: MenuEntry[] = [
+    { kind: "header", label: path },
+    { kind: "item", label: "Open File Diff", icon: "file-diff", run: () => open(path) },
+    copyPathItem(scope, path),
+  ];
+  return { ...fileMenuAnchor(event), label: `${path} menu`, entries };
+}
+
+export function folderEntries(scope: RepoScope, path: string, open: boolean, toggle: () => void): MenuEntry[] {
+  return [
+    { kind: "item", label: open ? "Collapse Folder" : "Expand Folder", icon: open ? "chevron-down" : "chevron-right", run: toggle },
+    copyPathItem(scope, path),
+  ];
+}
+
+/** Actions on a Changes heading always distinguish checked files from all matching files. */
+export function groupStageEntries(group: Side | "untracked", shown: FileChange[], total: number, picked: FileChange[], blocked: boolean, move: (files: FileChange[]) => unknown): MenuEntry[] {
+  const verb = group === "staged" ? "Unstage" : "Stage";
+  const icon = group === "staged" ? menuIcons.unstage : menuIcons.stage;
+  const entries: MenuEntry[] = [];
+  if (picked.length) entries.push({ kind: "item", label: `${verb} ${picked.length} ${picked.length === 1 ? "File" : "Files"}`, icon, off: blocked, run: () => move(picked) });
+  if (shown.length) entries.push({ kind: "item", label: `${verb} ${shown.length < total ? "Shown" : "All"}`, icon, off: blocked, run: () => move(shown) });
+  return entries;
 }
 
 /** The menu of several picked files of one list. */
 export function filesMenu(scope: RepoScope, repo: string, several: FileChange[], group: Side | "untracked", a: FileMenuActions): FileMenu {
   const n = several.length;
+  const count = `${n} ${n === 1 ? "File" : "Files"}`;
   const fresh = several.every((f) => f.status === "untracked");
-  const entries: MenuEntry[] = [{ kind: "header", label: `${n} selected files${a.where ? ` ${a.where}` : ""}` }];
-  if (group === "staged") entries.push({ kind: "item", label: `Unstage ${n} Files`, icon: menuIcons.unstage, run: () => a.actOnPicked() });
-  else entries.push({ kind: "item", label: `Stage ${n} Files`, icon: menuIcons.stage, run: () => a.actOnPicked() });
+  const folder = a.folder;
+  const title = folder ? `${folder.path} · ${n} ${n === 1 ? "file" : "files"}` : `${n} selected files${a.where ? ` ${a.where}` : ""}`;
+  const entries: MenuEntry[] = [{ kind: "header", label: title }];
+  if (folder) entries.push(...folderEntries(scope, folder.path, folder.open, folder.toggle), { kind: "sep" });
+  if (group === "staged") entries.push({ kind: "item", label: `Unstage ${count}`, icon: menuIcons.unstage, run: () => a.actOnPicked() });
+  else entries.push({ kind: "item", label: `Stage ${count}`, icon: menuIcons.stage, run: () => a.actOnPicked() });
   entries.push(...(a.extra ?? []));
-  entries.push({ kind: "item", label: "Stash These Files…", icon: menuIcons.stash, run: () => a.act(stashFilesRequest(a.stashCandidates(), several.map((f) => f.path), stashMessageFor(several[0].path))) });
+  entries.push({ kind: "item", label: n === 1 ? "Stash This File…" : "Stash These Files…", icon: menuIcons.stash, run: () => a.act(stashFilesRequest(a.stashCandidates(), several.map((f) => f.path), stashMessageFor(several[0].path))) });
   if (group === "staged") entries.push(stashStagedItem(a));
   entries.push({ kind: "sep" });
   entries.push(copyMenu(scope, repo, several.map((f) => f.path)));
   if (group !== "staged") {
     entries.push({ kind: "sep" });
-    entries.push({ kind: "item", label: fresh ? `Delete ${n} Files…` : `Discard ${n} Files…`, icon: menuIcons.drop, danger: true, run: () => a.actOnPicked("discard") });
+    entries.push({ kind: "item", label: fresh ? `Delete ${count}…` : `Discard ${count}…`, icon: menuIcons.drop, danger: true, run: () => a.actOnPicked("discard") });
   }
-  return { entries, label: `${n} files menu` };
+  return { entries, label: folder ? `${folder.path} menu` : `${n} files menu` };
 }
 
 /** The menu of one file. */
@@ -111,18 +150,9 @@ export function fileMenu(scope: RepoScope, repo: string, file: FileChange, group
   const entries: MenuEntry[] = [{ kind: "header", label: `${name} · ${what}${side === "staged" ? ", staged" : ""}${a.where ? ` ${a.where}` : ""}` }];
   if (side === "staged") entries.push({ kind: "item", label: "Unstage File", icon: menuIcons.unstage, run: () => a.unstage([file]) });
   else if (side === "unstaged") entries.push({ kind: "item", label: "Stage File", icon: menuIcons.stage, run: () => a.stage([file]) });
-  entries.push(...(a.extra ?? []));
-  if (side !== "conflicted")
-    entries.push({ kind: "item", label: "Stash This File…", icon: menuIcons.stash, run: () => a.act(stashFilesRequest(a.stashCandidates(), [file.path], stashMessageFor(file.path))) });
-  if (side === "staged") entries.push(stashStagedItem(a));
-  if (file.status !== "conflicted" && file.status !== "deleted")
-    entries.push({
-      kind: "sub",
-      label: "Add to .gitignore",
-      icon: menuIcons.ignore,
-      entries: ignoreChoices(file.path, file.status !== "untracked").map((choice) => ({ label: choice.label, hint: choice.pattern, run: () => a.act(ignoreRequest(file.path, choice)) })),
-    });
-  entries.push({ kind: "sep" });
+  if (side === "unstaged" && a.stageNext) entries.push({ kind: "item", label: "Stage & Next File", icon: menuIcons.skip, run: a.stageNext });
+  if (side === "conflicted" && a.resolve) entries.push({ kind: "item", label: "Resolve Conflicts…", icon: "triangle-alert", run: a.resolve });
+  if (entries.length > 1) entries.push({ kind: "sep" });
   if (!file.submodule)
     entries.push(workingFileMenuItem(scope, file.path, side === "staged"));
   if (file.status !== "deleted")
@@ -132,6 +162,22 @@ export function fileMenu(scope: RepoScope, repo: string, file: FileChange, group
   if (file.status !== "untracked" && file.status !== "added") entries.push({ kind: "item", label: "File History", icon: menuIcons.history, run: () => scope.nav.openFile(file.path) });
   // Saved versions of any file, new or deleted ones too.
   entries.push({ kind: "item", label: "Local History", icon: menuIcons.localHistory, run: () => scope.nav.openFile(file.path, NEWEST_SAVED) });
+  if (side !== "conflicted") entries.push({ kind: "sep" });
+  entries.push(...(a.extra ?? []));
+  if (side !== "conflicted")
+    entries.push({ kind: "item", label: "Stash This File…", icon: menuIcons.stash, run: () => a.act(stashFilesRequest(a.stashCandidates(), [file.path], stashMessageFor(file.path))) });
+  if (side === "staged") entries.push(stashStagedItem(a));
+  if (file.status !== "conflicted" && file.status !== "deleted")
+    entries.push({
+      kind: "sub",
+      label: "Add to .gitignore",
+      icon: menuIcons.ignore,
+      entries: ignoreChoices(file.path, file.status !== "untracked").map((choice) => ({
+        label: choice.label, hint: choice.pattern,
+        icon: choice.pattern.endsWith("/") ? "folder" : choice.wide ? "layers" : "file",
+        run: () => a.act(ignoreRequest(file.path, choice)),
+      })),
+    });
   if (side === "unstaged") {
     entries.push({ kind: "sep" });
     entries.push({ kind: "item", label: file.status === "untracked" ? "Delete File…" : "Discard Changes…", icon: menuIcons.drop, danger: true, run: () => a.discard([file]) });
@@ -159,66 +205,69 @@ export function commitFileMenu(scope: RepoScope, repo: string, file: FileChange,
   const name = splitPath(file.path).name;
   const what = { modified: "modified", added: "added", untracked: "added", deleted: "deleted", renamed: "renamed", copied: "copied", conflicted: "conflicted" }[file.status];
   const entries: MenuEntry[] = [{ kind: "header", label: `${name} · ${what} in this commit` }];
-  const actions = commitFileEntries(scope, file, commit, ctx);
-  const split = ctx.split;
-  if (split) actions.push({ kind: "item", label: "Split into a New Commit…", icon: menuIcons.split, run: () => split(file.path) });
-  if (!file.submodule) {
-    const { path, oldPath, status } = file;
-    actions.push({
-      kind: "item",
-      label: "Save File Patch…",
-      icon: menuIcons.patch,
-      run: async () => {
-        try {
-          const to = await save({
-            title: "Save File Patch",
-            defaultPath: `${shortId(commit)}-${name}.patch`,
-            filters: [{ name: "Patch", extensions: ["patch"] }],
-          });
-          if (!to) return;
-          await scope.api.saveFilePatch(repo, commit, path, status === "renamed" ? oldPath ?? null : null, to);
-          scope.confirm.say(`Saved a patch for ${name}.`, "done");
-        } catch (err) {
-          scope.confirm.fail(err);
-        }
-      },
-    });
-  }
-  if (actions.length) entries.push(...actions, { kind: "sep" });
+  entries.push(...commitFileEntries(scope, file, commit, ctx, "compare"));
   entries.push({ kind: "item", label: "File History", icon: menuIcons.history, run: ctx.openHistory ?? (() => scope.nav.openFile(file.path, commit)) });
   entries.push({
     kind: "item",
     label: "Blame at This Commit",
-    icon: menuIcons.history,
+    icon: "user",
     get hidden() { return !canBlame(); },
     run: () => {
       scope.nav.fileMode = "blame";
       scope.nav.openFile(file.path, commit, { base: commit, at: commit });
     },
   });
+  entries.push(copyMenu(scope, repo, [file.path]), { kind: "sep" });
   if (file.status !== "deleted" && !file.submodule) entries.push({ kind: "item", label: "Browse Files at This Commit", icon: menuIcons.folder, run: () => scope.nav.openBrowse(commit, null, file.path) });
-  entries.push({ kind: "sep" });
   if (!file.submodule) entries.push(workingFileMenuItem(scope, file.path, true));
   if (file.status !== "deleted") {
     entries.push({ kind: "item", label: revealLabel, icon: menuIcons.reveal, run: () => scope.api.revealFile(file.path).catch((err) => scope.confirm.fail(err)) });
   }
   entries.push({ kind: "item", label: "Local History", icon: menuIcons.localHistory, run: () => scope.nav.openFile(file.path, NEWEST_SAVED) });
-  entries.push(copyMenu(scope, repo, [file.path]));
+  const split = ctx.split;
+  if (!file.submodule || split) entries.push({ kind: "sep" });
+  if (!file.submodule) entries.push(saveFilePatchItem(scope, repo, file, commit));
+  if (split) entries.push({ kind: "item", label: "Split into a New Commit…", icon: menuIcons.split, run: () => split(file.path) });
+  const changes = commitFileEntries(scope, file, commit, ctx, "changes");
+  if (changes.length) entries.push({ kind: "sep" }, ...changes);
   return { entries, label: `${name} menu` };
 }
 
-const actionIcons = { revertFile: menuIcons.revert, cherryPickFile: menuIcons.cherry, takeVersion: menuIcons.checkout, compare: menuIcons.compare };
-
-/** Revert This File, Cherry-Pick This File, Take This Version and Compare with Working Copy, as
- *  menu items; the same in File History. */
-export function commitFileEntries(scope: RepoScope, file: CommitFile, commit: string, ctx: CommitFileContext): MenuEntry[] {
-  return commitFileActions(file, ctx.inHead).map((action) => ({
+export function saveFilePatchItem(scope: RepoScope, repo: string, file: CommitFile, commit: string): MenuEntry {
+  const name = splitPath(file.path).name;
+  const { path, oldPath, status } = file;
+  return {
     kind: "item",
-    label: action.label,
-    icon: actionIcons[action.id],
-    run: () => {
-      if (action.id === "compare") ctx.compare(file);
-      else scope.confirm.runner?.(commitFileRequest(action.id, file, commit, ctx.summary));
+    label: "Save File Patch…",
+    icon: menuIcons.patch,
+    run: async () => {
+      try {
+        const to = await save({
+          title: "Save File Patch",
+          defaultPath: `${shortId(commit)}-${name}.patch`,
+          filters: [{ name: "Patch", extensions: ["patch"] }],
+        });
+        if (!to) return;
+        await scope.api.saveFilePatch(repo, commit, path, status === "renamed" ? oldPath ?? null : null, to);
+        scope.confirm.say(`Saved a patch for ${name}.`, "done");
+      } catch (err) {
+        scope.confirm.fail(err);
+      }
     },
-  }));
+  };
+}
+
+const actionIcons = { revertFile: menuIcons.revert, cherryPickFile: menuIcons.cherry, takeVersion: menuIcons.undo, compare: menuIcons.compare };
+
+/** Commit files and File History both put comparisons first and working copy changes last. */
+export function commitFileEntries(scope: RepoScope, file: CommitFile, commit: string, ctx: CommitFileContext, group?: "compare" | "changes"): MenuEntry[] {
+  return commitFileActions(file, ctx.inHead)
+    .filter(action => !group || (action.id === "compare") === (group === "compare"))
+    .map(action => ({
+      kind: "item", label: action.label, icon: actionIcons[action.id],
+      run: () => {
+        if (action.id === "compare") ctx.compare(file);
+        else scope.confirm.runner?.(commitFileRequest(action.id, file, commit, ctx.summary));
+      },
+    }));
 }

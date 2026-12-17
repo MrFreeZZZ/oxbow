@@ -27,12 +27,13 @@
     upstreamOf,
     type BranchContext,
   } from "./branches";
-  import { pushRequest as pushRequestInRepo } from "./remote";
+  import { pushRequest as pushRequestInRepo, type SyncBlock } from "./remote";
+  import { setUrlRequest } from "./repoSettings";
   import { mergeRequest as mergeRequestInRepo } from "./merge";
   import { dropsPushed, isProtected, lockedNote } from "./protect";
   import { branchMergeRequest as branchMergeRequestInRepo, gitlabOf, signedInTo as signedInToInRepo } from "./mergeRequest";
   import { savePatchesRequest as savePatchesRequestInRepo } from "./patches";
-  import { stashMenu as stashMenuInRepo } from "./stash";
+  import { stashMenu as stashMenuInRepo, stashRequest } from "./stash";
   import { deleteTagRequest as deleteTagRequestInRepo, fetchTagsRequest as fetchTagsRequestInRepo, isLocalTag, newTagRequest as newTagRequestInRepo, pushTagsRequest as pushTagsRequestInRepo, useRemoteTagRequest } from "./tags";
   import { downloadRequest as downloadRequestInRepo, installRequest, patternNote, pruneRequest, lfsTrackRequest, untrackRequest } from "./lfs.svelte";
   import { bytes } from "./unusual";
@@ -93,6 +94,11 @@
     onSubmodule,
     onReload,
     onActivity,
+    editorButtonOff,
+    onSync,
+    pullBlock,
+    pushBlock,
+    onFetchRemote,
   }: {
     repo: RepoSummary;
     history: History;
@@ -119,7 +125,7 @@
     /** Open the uncommitted changes in the details panel, next to History. */
     onChanges: () => void;
     /** On the Stashes screen a stash in the list is picked there instead of in History. */
-    onPickStash: (id: string) => void;
+    onPickStash: (id: string, compare?: boolean, index?: number) => void;
     /** Open Compare: what `target` has against `base`. */
     onCompare: (base: string, target: string) => void;
     /** Open Edit Stack for the stack `branch` is in. */
@@ -135,6 +141,11 @@
     onReload: () => void;
     /** Open Activity, under Fetch; null with no remote to fetch from. */
     onActivity: (() => void) | null;
+    editorButtonOff: boolean;
+    onSync: (branch: string, kind: "pull" | "push") => void;
+    pullBlock: SyncBlock | null;
+    pushBlock: SyncBlock | null;
+    onFetchRemote: (remote: string) => void;
   } = $props();
 
   /** The uncommitted changes, counted on their row above HEAD; null when there are none. */
@@ -331,17 +342,21 @@
         }],
       },
     ];
-    if (history.head.commit) entries.push({ kind: "item", label: "Add Submodule…", icon: "box", run: () => run(addSubmoduleRequest(submodules, repo.path)) });
     entries.push(
-      { kind: "item", label: "Reload", icon: "rotate-cw", keys: shortcut("reload"), run: onReload },
-      ...(onActivity ? [{ kind: "item" as const, label: "Activity", icon: "activity" as const, run: onActivity }] : []),
       { kind: "item", label: "Copy Repository Path", icon: menuIcons.copy, run: () => copy(repo.path, "Copied the repository path.") },
       { kind: "item", label: openInFileManagerLabel(), icon: menuIcons.reveal, run: () => api.openInFileManager().catch((err) => confirm.fail(err)) },
+      ...(!editorButtonOff ? [{ kind: "item" as const, label: "Open Repository in Editor", icon: "code-xml" as const, run: () => api.openRepositoryInEditor().catch((err) => confirm.fail(err)) }] : []),
       { kind: "item", label: "Open in Terminal", icon: menuIcons.terminal, run: () => api.openInTerminal().catch((err) => confirm.fail(err)) },
       { kind: "sep" },
-      { kind: "item", label: "Clone Repository…", icon: menuIcons.download, keys: shortcut("clone"), run: () => start.clone() },
+      { kind: "item", label: "Reload", icon: "rotate-cw", keys: shortcut("reload"), run: onReload },
+      ...(onActivity ? [{ kind: "item" as const, label: "Activity", icon: "activity" as const, run: onActivity }] : []),
+      { kind: "sep" },
       { kind: "item", label: "Open Local Repository…", icon: menuIcons.folder, keys: shortcut("open"), run: onOpen },
-      { kind: "item", label: "New Repository…", icon: "plus", keys: shortcut("newRepo"), run: () => start.newRepo() },
+      { kind: "item", label: "Clone Repository…", icon: menuIcons.download, keys: shortcut("clone"), run: () => start.clone() },
+      { kind: "item", label: "New Repository…", icon: "folder-plus", keys: shortcut("newRepo"), run: () => start.newRepo() },
+    );
+    if (history.head.commit) entries.push({ kind: "sep" }, { kind: "item", label: "Add Submodule…", icon: "box", run: () => run(addSubmoduleRequest(submodules, repo.path)) });
+    entries.push(
       { kind: "sep" },
       { kind: "item", label: "Oxbow Home", icon: menuIcons.home, run: onWelcome },
       ...repoMenuExtra,
@@ -394,21 +409,20 @@
     const elsewhere = worktreeOf(history, ref.name);
     const entries: MenuEntry[] = [{ kind: "header", label: `${ref.name} · ${elsewhere ? `in ${elsewhere.name}` : status}` }];
     const remove = () => run(api.deletionCheck(ref.name).then((check) => deleteRequest(ctx, ref, check)));
-    if (t?.gone && !isHead && !elsewhere) {
-      entries.push(item(`Delete ${ref.name}…`, menuIcons.drop, remove, true));
-      entries.push({ kind: "note", label: "Its branch on the remote is gone, usually after its pull request was merged." });
-      entries.push({ kind: "sep" });
-    }
     if (elsewhere && !elsewhere.missing) entries.push(item(`Open ${elsewhere.name}`, menuIcons.open, () => openWorktree(elsewhere)));
-    else if (!isHead) entries.push(item("Check Out", menuIcons.checkout, () => run(switchRequest(ctx, ref.name))));
-    if (!isHead && !elsewhere) entries.push(item("Open in New Worktree…", menuIcons.worktree, () => run(newWorktreeRequest(ctx, repo.path, ref.name))));
-    if (!isHead) entries.push(...mergeItems(ref));
+    else if (!isHead && !elsewhere) entries.push(item("Check Out", menuIcons.checkout, () => run(switchRequest(ctx, ref.name))));
     if (!isHead) entries.push(compareItem("local", ref.name));
-    entries.push(browseItem(ref));
-    if (!upstreamOf(ref) && history.defaultRemote) {
-      entries.push({ kind: "sep" });
+    entries.push(item("Copy Name", menuIcons.copy, () => copy(ref.name)), browseItem(ref));
+
+    const sharing = isHead ? [] : mergeItems(ref);
+    if (isHead && upstreamOf(ref)) {
+      sharing.push(
+        { kind: "item", label: "Pull", icon: menuIcons.down, off: !!pullBlock, detail: pullBlock?.title, run: () => onSync(ref.name, "pull") },
+        { kind: "item", label: "Push", icon: menuIcons.push, off: !!pushBlock, detail: pushBlock?.title, run: () => onSync(ref.name, "push") },
+      );
+    } else if (!upstreamOf(ref) && history.defaultRemote) {
       const unpushed = history.rows.filter((r) => r.unpushed && !r.worktree && r.graph.branch === ref.name);
-      entries.push(
+      sharing.push(
         item(`Publish to ${history.defaultRemote}`, menuIcons.push, () =>
           run(
             pushRequest({
@@ -423,24 +437,18 @@
         ),
       );
     }
-    // A protected branch on a remote has pushed commits Edit Stack would rewrite.
-    const locked = isProtected(history.protected, ref.name) && !!t && !t.gone;
-    if (!isTrunk && !history.operation) {
-      entries.push({ kind: "sep" });
-      if (locked) entries.push({ kind: "note", label: lockedNote(ref.name) });
-      else entries.push(item("Edit Stack…", menuIcons.rebase, () => onEditStack(ref.name)));
-    }
     if (!isTrunk && github.repo) {
       const pull = github.pullOf(ref.name);
-      if (history.operation) entries.push({ kind: "sep" });
-      entries.push(item(pull ? `Pull Request #${pull.number}` : "Create Pull Request…", menuIcons.pullRequest, () => onPullRequest(ref.name)));
+      sharing.push(item(pull ? `Pull Request #${pull.number}` : "Create Pull Request…", menuIcons.pullRequest, () => onPullRequest(ref.name)));
     }
     const project = !isTrunk ? gitlabOf(history, github.gitlab, ref) : null;
     const mr = project ? github.mergeRequestOf(ref.name) : null;
-    if (mr) entries.push(item(`Merge Request !${mr.number}`, menuIcons.pullRequest, () => onPullRequest(ref.name, null, "gitlab")));
-    else if (project) entries.push(item("Create Merge Request…", menuIcons.pullRequest, () => (ref.kind === "local" && signedInTo(project) ? onPullRequest(ref.name, null, "gitlab") : run(branchMergeRequest(ctx, ref, project)))));
+    if (mr) sharing.push(item(`Merge Request !${mr.number}`, menuIcons.pullRequest, () => onPullRequest(ref.name, null, "gitlab")));
+    else if (project) sharing.push(item("Create Merge Request…", menuIcons.pullRequest, () => (ref.kind === "local" && signedInTo(project) ? onPullRequest(ref.name, null, "gitlab") : run(branchMergeRequest(ctx, ref, project)))));
+    if (sharing.length) entries.push({ kind: "sep" }, ...sharing);
     entries.push({ kind: "sep" });
     entries.push(item(`New Branch from ${ref.name}…`, menuIcons.newBranch, () => run(newBranchRequest(ctx, ref.name))));
+    if (!isHead && !elsewhere) entries.push(item("Open in New Worktree…", menuIcons.worktree, () => run(newWorktreeRequest(ctx, repo.path, ref.name))));
     if (!isTrunk) entries.push(item("Rename…", menuIcons.edit, () => run(renameRequest(ctx, ref))));
     // The branch's own commits, the ones the default branch doesn't have.
     const trunk = history.trunk;
@@ -449,10 +457,16 @@
       const what = ["The commits of ", { branch: ref.name, color: ctx.colorOf(ref.name) }, " that ", { branch: trunk, color: ctx.colorOf(trunk) }, " doesn’t have"];
       entries.push(item("Save as Patches…", menuIcons.patch, () => run(savePatchesRequest({ to: compareRef("local", ref.name), since: trunkRef, count: 0, name: ref.name, what }))));
     }
-    entries.push(item("Copy Name", menuIcons.copy, () => copy(ref.name)));
-    if (!isHead && !isTrunk && !t?.gone && !elsewhere) {
+    // A protected branch on a remote has pushed commits Edit Stack would rewrite.
+    const locked = isProtected(history.protected, ref.name) && !!t && !t.gone;
+    if (!isTrunk && !history.operation) {
       entries.push({ kind: "sep" });
-      entries.push(item("Delete…", menuIcons.drop, remove, true));
+      if (locked) entries.push({ kind: "note", label: lockedNote(ref.name) });
+      else entries.push(item("Edit Stack…", menuIcons.rebase, () => onEditStack(ref.name)));
+    }
+    if (!isHead && !isTrunk && !elsewhere) {
+      entries.push({ kind: "sep" }, item("Delete…", menuIcons.drop, remove, true));
+      if (t?.gone) entries.push({ kind: "note", label: "Its branch on the remote is gone, usually after its pull request was merged." });
     }
     if (elsewhere) entries.push({ kind: "note", label: elsewhere.missing ? `Checked out in ${elsewhere.name}, whose folder is gone. Prune it under Worktrees to free the branch.` : `Checked out in ${elsewhere.name}. Git keeps a branch in one folder at a time.` });
     else if (isTrunk) entries.push({ kind: "note", label: "Default branch: rename and delete are turned off." });
@@ -472,6 +486,27 @@
     ];
   }
 
+  function serverMenu(event: MouseEvent, name: string) {
+    const path = repo.path;
+    async function withRemote(action: (remote: RemoteInfo) => void) {
+      try {
+        const result = await api.repositoryRemotes();
+        if (!scope.isActive() || repo.path !== path) return;
+        const remote = result?.[0] === path && result[1].find((r) => r.name === name);
+        if (!remote) return confirm.say(`Couldn’t read the address of ${name}.`, "warn");
+        action(remote);
+      } catch (error) {
+        confirm.fail(error);
+      }
+    }
+    open(event, "Remote menu", `remote:${name}`, [
+      { kind: "item", label: `Fetch from ${name}`, icon: menuIcons.fetch, run: () => onFetchRemote(name) },
+      { kind: "item", label: "Copy Address", icon: menuIcons.copy, run: () => withRemote((r) => copy(r.fetchUrl, "Copied the remote address.")) },
+      { kind: "sep" },
+      { kind: "item", label: "Edit Remote…", icon: menuIcons.edit, run: () => withRemote((r) => run(setUrlRequest(r))) },
+    ]);
+  }
+
   /** The right-click menu of a remote branch nobody tracks locally. */
   function remoteMenu(event: MouseEvent, ref: RefInfo, author: string) {
     const short = ref.name.slice((ref.remote ?? "").length + 1);
@@ -479,10 +514,17 @@
     const entries: MenuEntry[] = [{ kind: "header", label: `${ref.name}${author ? ` · ${author}` : ""}` }];
     if (!taken) entries.push({ kind: "item", label: "Check Out as Local Branch", icon: menuIcons.checkout, run: () => run(trackRequest(ctx, ref, author)) });
     else entries.push({ kind: "note", label: `A local branch ${short} already exists, so it can’t be checked out under that name.` });
-    entries.push(...mergeItems(ref));
     entries.push(compareItem("remote", ref.name));
-    entries.push(browseItem(ref));
-    entries.push({ kind: "item", label: "Copy Name", icon: menuIcons.copy, run: () => copy(ref.name) });
+    entries.push({ kind: "item", label: "Copy Name", icon: menuIcons.copy, run: () => copy(ref.name) }, browseItem(ref));
+    const sharing = mergeItems(ref);
+    const project = github.gitlab.find((p) => p.remote === ref.remote);
+    if (project && !taken && short !== "HEAD" && short !== history.trunk) {
+      const mr = github.mergeRequestOf(short);
+      sharing.push(mr
+        ? { kind: "item", label: `Merge Request !${mr.number}`, icon: menuIcons.pullRequest, run: () => onPullRequest(short, null, "gitlab") }
+        : { kind: "item", label: "Create Merge Request…", icon: menuIcons.pullRequest, run: () => run(branchMergeRequest(ctx, ref, project)) });
+    }
+    if (sharing.length) entries.push({ kind: "sep" }, ...sharing);
     entries.push({ kind: "sep" });
     entries.push({ kind: "item", label: `Delete on ${ref.remote}…`, icon: menuIcons.drop, danger: true, run: () => run(api.remoteDeletionCheck(ref.name).then((lost) => deleteRemoteRequest(ctx, ref, author, lost))) });
     open(event, "Remote branch menu", ref.name, entries);
@@ -505,6 +547,18 @@
     const comparison = history.tagComparison;
     const difference = comparison?.differences.find((tag) => tag.name === ref.name);
     const entries: MenuEntry[] = [{ kind: "header", label: difference ? `${ref.name} · differs from ${comparison!.remote}` : ref.name }];
+    entries.push(compareItem("tag", ref.name));
+    entries.push({ kind: "item", label: "Copy Name", icon: menuIcons.copy, run: () => copy(ref.name) });
+    entries.push(browseItem(ref));
+    if (row) entries.push({ kind: "sep" });
+    if (row) entries.push({ kind: "item", label: `New Branch from ${ref.name}…`, icon: menuIcons.newBranch, run: () => run(newBranchRequest(ctx, undefined, row)) });
+    if (row && row.id !== history.head.commit) {
+      entries.push({ kind: "item", label: "Check Out", icon: menuIcons.checkout, run: () => run(detachRequest(ctx, row, ref.name)) });
+      entries.push({ kind: "note", label: "HEAD goes to the tagged commit, on no branch." });
+    }
+    const remote = history.defaultRemote;
+    const canPush = remote && isLocalTag(ctx, ref.name);
+    if (difference || canPush) entries.push({ kind: "sep" });
     if (difference && comparison) {
       if (comparison.stale) {
         entries.push({ kind: "note", label: "Last comparison. Fetch to confirm the remote tag again." });
@@ -516,22 +570,19 @@
         } });
       }
     }
-    if (row && row.id !== history.head.commit) {
-      entries.push({ kind: "item", label: "Check Out", icon: menuIcons.checkout, run: () => run(detachRequest(ctx, row, ref.name)) });
-      entries.push({ kind: "note", label: "HEAD goes to the tagged commit, on no branch." });
-    }
-    if (row) entries.push({ kind: "item", label: `New Branch from ${ref.name}…`, icon: menuIcons.newBranch, run: () => run(newBranchRequest(ctx, undefined, row)) });
-    entries.push(compareItem("tag", ref.name));
-    entries.push(browseItem(ref));
-    const remote = history.defaultRemote;
-    if (remote && isLocalTag(ctx, ref.name)) {
-      entries.push({ kind: "sep" });
+    if (canPush) {
       entries.push({ kind: "item", label: `Push to ${remote}`, icon: menuIcons.push, run: () => run(pushTagsRequest(ctx, [ref.name])) });
     }
-    entries.push({ kind: "item", label: "Copy Name", icon: menuIcons.copy, run: () => copy(ref.name) });
     entries.push({ kind: "sep" });
     entries.push({ kind: "item", label: "Delete Tag…", icon: menuIcons.drop, danger: true, run: () => run(deleteTagRequest(ctx, ref.name)) });
     open(event, "Tag menu", ref.name, entries);
+  }
+
+  function stashesMenu(event: MouseEvent) {
+    const off = !changes || !!history.operation || !!history.bisect;
+    open(event, "Stashes menu", "stashes-heading", [
+      { kind: "item", label: "Stash Changes…", icon: menuIcons.stash, off, run: () => run(stashRequest(ctx)) },
+    ]);
   }
 
   /** The menu of the Tags heading: tags as a whole. */
@@ -578,21 +629,22 @@
   /** The menu of one LFS pattern. */
   function patternMenu(event: MouseEvent, p: LfsPattern) {
     const entries: MenuEntry[] = [{ kind: "header", label: `${p.pattern} · ${p.files} ${p.files === 1 ? "file" : "files"}` }];
-    if (!lfs.ready) entries.push(...needsLfs());
-    else if (p.missing) entries.push({ kind: "item", label: `Download ${p.missing} ${p.missing === 1 ? "File" : "Files"}`, icon: menuIcons.download, run: () => run(downloadRequest(p)) });
     entries.push({
       kind: "item",
       label: "Show Matching Files",
-      icon: menuIcons.folder,
+      icon: "folder-search",
       run: () => {
         nav.quickPattern = p.pattern;
         nav.quickOpen = true;
       },
     });
     entries.push({ kind: "item", label: "Copy Pattern", icon: menuIcons.copy, run: () => copy(p.pattern) });
+    if (!lfs.ready || p.missing) entries.push({ kind: "sep" });
+    if (!lfs.ready) entries.push(...needsLfs());
+    else if (p.missing) entries.push({ kind: "item", label: `Download ${p.missing} ${p.missing === 1 ? "File" : "Files"}`, icon: menuIcons.download, run: () => run(downloadRequest(p)) });
     if (lfs.ready) {
       entries.push({ kind: "sep" });
-      entries.push({ kind: "item", label: "Stop Tracking…", icon: menuIcons.lfs, run: () => run(untrackRequest(p.pattern)) });
+      entries.push({ kind: "item", label: "Stop Tracking…", icon: menuIcons.ignore, run: () => run(untrackRequest(p.pattern)) });
     }
     open(event, "Git LFS pattern menu", `lfs:${p.pattern}`, entries);
   }
@@ -659,10 +711,10 @@
         : [{ kind: "item", label: "Lock…", icon: "lock", run: () => run(lockRequest(wt)) }];
     if (wt.missing) {
       entries.push({ kind: "note", label: `Folder not found at ${tilde(wt.path)}.` });
-      entries.push({ kind: "item", label: "Locate Folder…", icon: menuIcons.folder, run: () => locateRequest(ctx, wt).then((request) => request && run(request)) });
-      if (wt.locked === null) entries.push({ kind: "item", label: "Prune…", icon: menuIcons.drop, run: () => run(pruneWorktreesRequest(ctx)) });
-      entries.push(...lock);
+      entries.push({ kind: "item", label: "Locate Folder…", icon: "folder-search", run: () => locateRequest(ctx, wt).then((request) => request && run(request)) });
       entries.push({ kind: "item", label: "Copy Path", icon: menuIcons.copy, run: () => copy(wt.path) });
+      if (lock.length) entries.push({ kind: "sep" }, ...lock);
+      if (wt.locked === null) entries.push({ kind: "sep" }, { kind: "item", label: "Prune…", icon: menuIcons.drop, danger: true, run: () => run(pruneWorktreesRequest(ctx)) });
       if (wt.locked !== null) entries.push({ kind: "note", label: "Locked, so Prune leaves it. Unlock it to let Prune forget it." });
       open(event, "Worktree menu", `worktree:${wt.path}`, entries);
       return;
@@ -675,11 +727,11 @@
       { kind: "item", label: "Copy Path", icon: menuIcons.copy, run: () => copy(wt.path) },
     );
     const removable = !wt.main && !wt.current;
-    if (lock.length || removable) entries.push({ kind: "sep" });
+    if (lock.length) entries.push({ kind: "sep" });
     entries.push(...lock);
     if (wt.locked !== null) entries.push({ kind: "note", label: `Locked${wt.locked ? `: ${wt.locked}` : ""}. Prune leaves it, and Remove unlocks it first.` });
     else if (!wt.main) entries.push({ kind: "note", label: "Lock keeps Prune from forgetting it while its folder is away, e.g. on a drive that isn’t connected." });
-    if (removable) entries.push({ kind: "item", label: "Remove Worktree…", icon: menuIcons.drop, danger: true, run: () => run(removeWorktreeRequest(ctx, wt)) });
+    if (removable) entries.push({ kind: "sep" }, { kind: "item", label: "Remove Worktree…", icon: menuIcons.drop, danger: true, run: () => run(removeWorktreeRequest(ctx, wt)) });
     if (wt.main) entries.push({ kind: "note", label: "The main folder: it holds the repository, so it can’t be removed." });
     else if (wt.current) entries.push({ kind: "note", label: "Open in this window. To remove it, use the main folder’s window." });
     open(event, "Worktree menu", `worktree:${wt.path}`, entries);
@@ -690,20 +742,19 @@
 
   /** The menu of a submodule, the same as on its card. */
   function submoduleMenu(event: MouseEvent, sub: Submodule) {
-    open(event, "Submodule menu", `submodule:${sub.path}`, submoduleEntries(sub, submodules, repo.path, run));
+    open(event, "Submodule menu", `submodule:${sub.path}`, submoduleEntries(sub, submodules, repo.path, run, () => onSubmodule(sub.path)));
   }
 
   /** The menu of the Submodules heading: all of them at once. */
   function submodulesMenu(event: MouseEvent) {
-    const entries: MenuEntry[] = [];
+    const entries: MenuEntry[] = [{ kind: "item", label: "Add Submodule…", icon: "box", run: () => run(addSubmoduleRequest(submodules, repo.path)) }];
     if (submodules.length) {
       entries.push(
+        { kind: "sep" },
         { kind: "item", label: "Update All", icon: "box", run: () => run(updateRequest(submodules, null, repo.path)) },
         { kind: "item", label: "Sync All URLs", icon: menuIcons.fetch, run: () => run(syncRequest(null)) },
-        { kind: "sep" },
       );
     }
-    entries.push({ kind: "item", label: "Add Submodule…", icon: "box", run: () => run(addSubmoduleRequest(submodules, repo.path)) });
     open(event, "Submodules menu", "submodules-heading", entries);
   }
 
@@ -831,7 +882,8 @@
       </button>
     </SidebarSection>
 
-    <SidebarSection label="Branches" setting="oxbow.sidebar.branchesCollapsed">
+    <SidebarSection label="Branches" setting="oxbow.sidebar.branchesCollapsed"
+      oncontextmenu={(e) => open(e, "Branches menu", "branches-heading", [{ kind: "item", label: "New Branch…", icon: menuIcons.newBranch, run: () => run(newBranchRequest(ctx)) }])}>
       {#snippet actions()}
         <button class="add" onclick={() => run(newBranchRequest(ctx))} aria-label="New branch" title="New Branch…">
           <LucideIcon name="plus" size={15} />
@@ -904,15 +956,15 @@
     </SidebarSection>
 
     {#if stashes.length}
-      <SidebarSection label="Stashes" setting="oxbow.sidebar.stashesCollapsed">
+      <SidebarSection label="Stashes" setting="oxbow.sidebar.stashesCollapsed" oncontextmenu={stashesMenu}>
         {#each shown("stashes", stashes) as s (s.ref.name)}
           <button
             class="item"
             data-ref={s.ref.name}
             data-ref-kind={s.ref.kind}
             style:background={view === "history" && sameSidebarRef(s.ref, focused) ? "var(--side-sel)" : undefined}
-            onclick={() => (view === "stashes" ? onPickStash(s.ref.target) : focus(s.ref))}
-            oncontextmenu={(e) => open(e, "Stash menu", s.ref.name, stashMenu(ctx, s.info, run, copy))}
+            onclick={() => (view === "stashes" ? onPickStash(s.ref.target, false, s.info.index) : focus(s.ref))}
+            oncontextmenu={(e) => open(e, "Stash menu", s.ref.name, stashMenu(ctx, s.info, run, copy, onPickStash))}
             title="{s.ref.name}{s.branch ? ` on ${s.branch}` : ''}: {s.title}"
           >
             <LucideIcon name="layers" />
@@ -986,7 +1038,8 @@
     {/snippet}
 
     {#if history.head.commit && (worktrees.length || reads?.worktrees.error)}
-      <SidebarSection label="Worktrees" setting="oxbow.sidebar.worktreesCollapsed">
+      <SidebarSection label="Worktrees" setting="oxbow.sidebar.worktreesCollapsed"
+        oncontextmenu={(e) => open(e, "Worktrees menu", "worktrees-heading", [{ kind: "item", label: "New Worktree…", icon: menuIcons.worktree, run: () => run(newWorktreeRequest(ctx, repo.path)) }])}>
         {#snippet actions()}
           <button class="add" onclick={() => run(newWorktreeRequest(ctx, repo.path))} aria-label="New worktree" title="New Worktree…">
             <LucideIcon name="plus" size={15} />
@@ -1078,7 +1131,7 @@
           {@const leads = sharedLeads(lists.own.map((rb) => rb.ref.name.slice(remote.length + 1)))}
           {@const count = lists.own.length + lists.tracked.length}
           {@const expandedRemote = !collapsedRemotes[remote]}
-          <button class="item" onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} title="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
+          <button class="item" oncontextmenu={(e) => serverMenu(e, remote)} onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} title="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
             <LucideIcon name="globe" />
             <span class="grow">{remote}</span>
             <LucideIcon name={expandedRemote ? "chevron-down" : "chevron-right"} size={12} color="var(--text2)" />

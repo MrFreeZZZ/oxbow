@@ -22,7 +22,7 @@
   import DiffView from "./DiffView.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
-  import { commitFileEntries as commitFileEntriesInRepo, openMenuWithKey } from "./changesMenu";
+  import { commitFileEntries as commitFileEntriesInRepo, copyMenu, openMenuWithKey, saveFilePatchItem } from "./changesMenu";
   import Lazy, { BLOCK, matchesIn, placeOf, type FindHits } from "./Lazy.svelte";
   import LocalVersionView from "./LocalVersionView.svelte";
   import { countsOf, keyOf, NEWEST_SAVED, whenSaved } from "./localHistory";
@@ -556,16 +556,24 @@
     event.preventDefault();
     const entries: MenuEntry[] = [{ kind: "header", label: `${splitPath(c.path).name} in ${shortId(c.id)}` }];
     entries.push(
-      { kind: "item", label: "Select for Compare", icon: menuIcons.compare, run: () => {
+      { kind: "item", label: "Select for Compare", icon: "target", run: () => {
         compareSelection = c;
         closeVersionComparison();
         focusCommit(c.id);
       } },
       { kind: "item", label: "Compare with Selected", icon: menuIcons.compare, off: !compareSelection || compareSelection.id === c.id, run: () => compareVersions(c) },
     );
-    entries.push(...commitFileEntries(c, c.id, { summary: c.summary, inHead: inHead(c), compare: () => (select(c.id), (comparing = c)) }));
+    const ctx = { summary: c.summary, inHead: inHead(c), compare: () => (select(c.id), (comparing = c)) };
+    entries.push(...commitFileEntries(c, c.id, ctx, "compare"), { kind: "sep" },
+      { kind: "item", label: "Blame Here", icon: "user", off: c.status === "deleted", run: () => { select(c.id); blameHere(c); } },
+      { kind: "item", label: "Blame Before", icon: menuIcons.undo, off: !c.parents[0] || c.status === "added", run: () => { select(c.id); blameBefore(c); } },
+    );
     if (c.status !== "deleted") entries.push({ kind: "item", label: "Browse Files at This Commit", icon: menuIcons.folder, run: () => nav.openBrowse(c.id, null, c.path) });
-    entries.push({ kind: "sep" }, { kind: "item", label: "Copy SHA", icon: menuIcons.copy, run: () => copy(c.id) });
+    entries.push({ kind: "sep" }, { kind: "item", label: "Copy SHA", icon: menuIcons.commit, run: () => copy(c.id) }, copyMenu(scope, nav.repo, [c.path]));
+    // File History has no per-parent change for a merge.
+    if (c.parents.length < 2) entries.push(saveFilePatchItem(scope, nav.repo, c, c.id));
+    const changes = commitFileEntries(c, c.id, ctx, "changes");
+    if (changes.length) entries.push({ kind: "sep" }, ...changes);
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu = { x: event.type === "contextmenu" ? event.clientX : box.left, y: event.type === "contextmenu" ? event.clientY : box.bottom + 4, entries };
   }
@@ -790,7 +798,7 @@
 
 {#snippet savedRow(v: LocalVersion)}
   {@const counts = countsOf(v)}
-  <button class="commit saved" class:on={savedPick !== null && keyOf(savedPick) === keyOf(v)} class:dim={!v.kept} style:--lane={lane(colorOfCommit(headCommit ?? ""))} style:--sel={tint(colorOfCommit(headCommit ?? ""))} onclick={() => pickSaved(v)} oncontextmenu={(e) => savedMenu(e, v)}>
+  <button class="commit saved" class:on={savedPick !== null && keyOf(savedPick) === keyOf(v)} class:dim={!v.kept} style:--lane={lane(colorOfCommit(headCommit ?? ""))} style:--sel={tint(colorOfCommit(headCommit ?? ""))} onclick={() => pickSaved(v)} oncontextmenu={(e) => savedMenu(e, v)} onkeydown={openMenuWithKey}>
     <span class="rail"><span class="dot"></span></span>
     <span class="lines">
       <span class="summary">Saved {whenSaved(v.at)}</span>

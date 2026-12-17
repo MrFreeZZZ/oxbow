@@ -18,7 +18,7 @@ const saveRequest = Promise.resolve<Request>({ title: "Save patches", body: [], 
 const savePatchesRequest = mock.fn((_scope: typeof scope, _target: PatchTarget) => saveRequest);
 const globals = {
   menuIcons: { compare: "git-compare-arrows", commit: "git-commit-horizontal" }, ancestors, patchRange, dropsPushed, lockedCommit, lockedNote, protectedHead,
-  resetModes: [], compareRef, savePatchesRequest,
+  stashRequest: mock.fn(), resetModes: [{ mode: "soft" }, { mode: "mixed" }, { mode: "hard" }], compareRef, savePatchesRequest,
   keys: (key: string) => key,
   github: { gitlab: [{ remote: "origin" }], mergeRequestOf: () => null },
   gitlabOf: (h: History, projects: { remote: string }[]) => projects.find((p) => p.remote === h.defaultRemote),
@@ -86,7 +86,9 @@ test("Browse Files uses the graph branch before a tag on a historical commit", (
   }
 });
 
-test("the ordinary branch tip puts Open Changes first and Drop last among edits", () => {
+const viewing = ["Open Changes", "Compare with…", "Copy", "Browse Files at This Commit", null];
+
+test("the branch tip puts viewing and quick edits first and isolates Drop at the end", () => {
   const tip = {
     ...row, parents: ["parent"], labels: [{ name: "topic", kind: "local", color: 1, head: true }],
   } satisfies HistoryRow;
@@ -94,18 +96,44 @@ test("the ordinary branch tip puts Open Changes first and Drop last among edits"
     ...history, trunkRef: "refs/heads/main", defaultRemote: "origin", remotes: ["origin"], rows: [tip],
     refs: [{ name: "topic", kind: "local", target: tip.id, remote: null, tracking: null }],
   };
-  const items = entries(tip.graph, h, { headStack: new Set([tip.id]) }, tip);
+  const items = entries(tip.graph, h, { headStack: new Set([tip.id, "parent"]) }, tip);
   assert.deepEqual(labels(items.slice(1)), [
-    "Open Changes", "Compare with…", null,
-    "Undo Commit", "Edit Message…", "Split Commit…", "Edit Stack…", "Drop Commit…",
-    null,
-    "Revert Commit…", "Fix a Mistake…", "Find What Broke This…",
-    null,
-    "Create Merge Request for topic…", "New Branch from Here…", "New Tag Here…",
-    null,
-    "Browse Files at This Commit", "Patches", "Copy",
+    ...viewing,
+    "Edit Message…", "Undo Commit", null,
+    "Create Merge Request for topic…", "New Branch from Here…", "New Tag Here…", "Patches", null,
+    "Revert Commit…", "Fix a Mistake…", "Find What Broke This…", null,
+    "Squash into Previous…", "Split Commit…", "Edit Stack…", null,
+    "Drop Commit…",
   ]);
-  assert.deepEqual(items.slice(-2).map((entry) => entry.kind), ["sub", "sub"]);
+  const drop = items.at(-1);
+  assert.ok(drop?.kind === "item" && drop.danger);
+});
+
+test("a commit outside HEAD offers Cherry-Pick before Merge and Rebase", () => {
+  const other = {
+    ...row, id: "other", labels: [{ name: "feature", kind: "local", color: 2, head: false }],
+  } satisfies HistoryRow;
+  const items = entries(other.graph, { ...history, rows: [row, other] }, {}, other);
+  assert.deepEqual(labels(items.slice(1)), [
+    ...viewing,
+    "Check Out feature", "Check Out This Commit…", "Cherry-Pick onto topic",
+    "Merge feature into topic…", "Rebase topic onto feature…", null,
+    "New Branch from Here…", "New Tag Here…", "Patches", null,
+    "Find What Broke This…", null, "Reset topic to Here",
+  ]);
+});
+
+test("an earlier stack commit groups Reset and Drop below the stack edits", () => {
+  const older = { ...row, id: "older", parents: ["base"] };
+  const h = { ...history, rows: [{ ...row, parents: [older.id] }, older] };
+  const items = entries(older.graph, h, { headStack: new Set([row.id, older.id]) }, older);
+  assert.deepEqual(labels(items.slice(1)), [
+    ...viewing,
+    "Check Out This Commit…", null, "Edit Message…", null,
+    "New Branch from Here…", "New Tag Here…", "Patches", null,
+    "Revert Commit…", "Fix a Mistake…", "Find First Bad Commit After This…", null,
+    "Split Commit…", "Edit Stack…", null, "Reset topic to Here", "Drop Commit…",
+  ]);
 });
 
 test("Checkout, Merge and Rebase share the optional top group and respect branch protection", () => {
@@ -114,13 +142,14 @@ test("Checkout, Merge and Rebase share the optional top group and respect branch
   } satisfies HistoryRow;
   const h = { ...history, rows: [{ ...row, parents: [older.id] }, older], remotes: ["origin"] };
   const items = entries(older.graph, h, {}, older);
-  assert.deepEqual(labels(items.slice(4, 9)), [
+  const start = 1 + viewing.length;
+  assert.deepEqual(labels(items.slice(start, start + 5)), [
     "Check Out other", "Check Out This Commit…", "Merge other into topic…", "Rebase topic onto other…", null,
   ]);
   assert.ok(items.some((entry) => entry.kind === "sub" && entry.label === "Reset topic to Here"));
 
   const protectedItems = entries(older.graph, { ...h, protected: ["topic"] }, {}, older);
-  assert.deepEqual(labels(protectedItems.slice(4, 8)), [
+  assert.deepEqual(labels(protectedItems.slice(start, start + 4)), [
     "Check Out other", "Check Out This Commit…", "Merge other into topic…", null,
   ]);
   assert.ok(!labels(protectedItems).some((label) => label?.startsWith("Reset ") || label?.startsWith("Rebase ")));
@@ -130,14 +159,41 @@ test("Checkout, Merge and Rebase share the optional top group and respect branch
   assert.deepEqual(labels(protectedItems.slice(protectionNote - 4, protectionNote)), [
     null, "Revert Commit…", "Fix a Mistake…", "Find What Broke This…",
   ]);
-  assert.equal(protectedItems[protectionNote + 1]?.kind, "sep");
+  assert.equal(protectionNote, protectedItems.length - 1);
   assert.ok(labels(protectedItems).includes("New Branch from Here…"));
 
   const busy = labels(entries(older.graph, { ...h, operation: merging.operation }, {}, older));
-  assert.deepEqual(busy.slice(4, 7), ["Check Out other", "Check Out This Commit…", null]);
-  assert.ok(busy.includes("New Branch from Here…"));
+  assert.deepEqual(busy.slice(1), [
+    ...viewing, "Check Out other", "Check Out This Commit…", null, "New Branch from Here…", "New Tag Here…", "Patches",
+  ]);
   const detached = { ...history, head: { ...history.head, branch: null } };
   assert.ok(labels(entries(row.graph, detached)).includes("Create Branch…"));
+});
+
+test("uncommitted changes keep stash, staged stash and new changelist in separate groups", () => {
+  const target = { ...row, worktree: { staged: 1 } } as HistoryRow;
+  const newChangelist = mock.fn();
+  const items = entries(row.graph, history, { newChangelist, run: mock.fn() }, target);
+  assert.deepEqual(labels(items), [row.summary, "Open Changes", null, "Stash Changes…", "Stash All Staged Changes…", null, "New Changelist…"]);
+  for (const entry of items.slice(3)) if (entry.kind === "item") entry.run();
+  assert.deepEqual(globals.stashRequest.mock.calls.map(call => call.arguments.slice(1)), [[], ["", false, true]]);
+  assert.equal(newChangelist.mock.callCount(), 1);
+  assert.deepEqual(labels(entries(row.graph, merging, {}, target)), [row.summary, "Open Changes", null, "New Changelist…"]);
+  assert.ok(!labels(entries(row.graph, history, {}, { ...target, worktree: { ...target.worktree!, staged: 0 } })).includes("Stash All Staged Changes…"));
+});
+
+test("command submenus distinguish copy formats, reset modes and patch directions", () => {
+  const older = { ...row, id: "older" };
+  const items = entries(older.graph, { ...history, rows: [row, older] }, {}, older);
+  function icons(label: string) {
+    const sub = items.find(e => e.kind === "sub" && e.label === label);
+    assert.ok(sub?.kind === "sub" && sub.entries);
+    return sub.entries.map(e => e.icon);
+  }
+  assert.deepEqual(icons("Copy"), ["git-commit-horizontal", "text", "message-square-text", "link"]);
+  assert.deepEqual(icons("Reset topic to Here"), ["square-check", "square-minus", "triangle-alert"]);
+  assert.deepEqual(icons("Patches"), ["file-down", "file-diff"]);
+  assert.equal(patches(items).at(-1)?.separatorBefore, true);
 });
 
 assert.deepEqual(patches().map((entry) => entry.label), ["Save as Patch…", "Apply Patches…"]);
@@ -271,7 +327,8 @@ for (const h of [
   assert.ok(!selected.off);
   selected.run();
   assert.deepEqual(calls.pop(), [base.id, target.id]);
-  assert.deepEqual(labels(items.slice(1, 4)), ["Open Changes", "Compare with…", null]);
+  const firstGroup = h.bisect ? ["Open Changes", "Compare with…", null] : viewing;
+  assert.deepEqual(labels(items.slice(1, 1 + firstGroup.length)), firstGroup);
   assert.ok(!labels(items).includes("Compare"));
   for (const selectedRow of [null, { ...base, worktree: { staged: 0, unstaged: 1 } }, { ...target }]) {
     const invalid = entries(target.graph, h, { selectedRow } as Partial<CommitMenuApp>, target);

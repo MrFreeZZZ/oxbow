@@ -482,13 +482,13 @@
     const entries: MenuEntry[] = [];
     const may = p.settings.canPush || mine;
     if (p.state === "open" && may) {
-      entries.push(p.draft ? item("Ready for Review…", menuIcons.edit, () => act(readyRequest(p))) : item("Mark as Draft…", menuIcons.edit, () => act(draftRequest(p))));
-      entries.push(item(lab ? "Change Target Branch…" : "Change Base Branch…", menuIcons.merge, () => act(targetRequest(ctx, p, targets))));
-      if (lab ? p.gitlab?.behind !== 0 : p.mergeableState === "behind") entries.push(item(lab ? `Rebase onto ${p.base}…` : "Update Branch…", lab ? menuIcons.rebase : menuIcons.merge, () => act(updateBranchRequest(ctx, p))));
+      entries.push(p.draft ? item("Ready for Review…", "circle-check", () => act(readyRequest(p))) : item("Mark as Draft…", menuIcons.edit, () => act(draftRequest(p))));
+      entries.push(item(lab ? "Change Target Branch…" : "Change Base Branch…", "git-branch", () => act(targetRequest(ctx, p, targets))));
+      if (lab ? p.gitlab?.behind !== 0 : p.mergeableState === "behind") entries.push(item(lab ? `Rebase onto ${p.base}…` : "Update Branch…", lab ? menuIcons.rebase : menuIcons.fetch, () => act(updateBranchRequest(ctx, p))));
     }
     if (p.state !== "merged" && may) {
       if (entries.length) entries.push({ kind: "sep" });
-      entries.push(p.state === "open" ? item(`Close ${lab ? "Merge" : "Pull"} Request…`, menuIcons.drop, () => act(closeRequest(p, false)), true) : item("Reopen…", menuIcons.undo, () => act(closeRequest(p, true))));
+      entries.push(p.state === "open" ? item(`Close ${lab ? "Merge" : "Pull"} Request…`, "circle-x", () => act(closeRequest(p, false)), true) : item("Reopen…", menuIcons.undo, () => act(closeRequest(p, true))));
     }
     menu = { x: box.left, y: box.bottom + 4, entries };
   }

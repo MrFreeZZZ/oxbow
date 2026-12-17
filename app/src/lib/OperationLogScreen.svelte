@@ -272,9 +272,11 @@
   }
 
   function actionsFor(entries: OpEntry[], entry: OpEntry, after: boolean): OperationActions {
+    const redo = !after && isRedo(entry);
     return {
       busy,
-      label: after ? "Restore to Here…" : isRedo(entry) ? "Redo…" : "Undo…",
+      label: after ? "Restore to Here…" : redo ? "Redo…" : "Undo…",
+      icon: after ? "history" : redo ? "rotate-cw" : "undo-2",
       reason: blocked(entry, after),
       write: () => write(entries, entry.id),
       compare: () => { oplog.open = false; props.onCompare(entry, after); },
@@ -292,12 +294,12 @@
 
   function menuItems(entries: OpEntry[], entry?: OpEntry): MenuEntry[] {
     if (isDeep) return [
-      { kind: "item", label: "Clear Filters", run: () => view.filterDeep({ text: "", size: "all" }) },
-      { kind: "item", label: "Collapse All", off: !view.deep.expanded, run: () => view.deep.expanded = null },
+      { kind: "item", label: "Clear Filters", icon: "list-x", run: () => view.filterDeep({ text: "", size: "all" }) },
+      { kind: "item", label: "Collapse All", icon: "chevrons-down-up", off: !view.deep.expanded, run: () => view.deep.expanded = null },
     ];
     if (isReflog) return [
       { kind: "item", label: "Refresh Git Reflog", icon: "rotate-cw", off: log.loading, run: () => oplog.loadReflog(view) },
-      { kind: "item", label: "Clear Filters", run: () => view.filter() },
+      { kind: "item", label: "Clear Filters", icon: "list-x", run: () => view.filter() },
     ];
     if (entry) {
       const target = stepTarget(entries, entry.id);
@@ -555,14 +557,14 @@
     {#if jump}
       <Menu anchor={jump} label="Jump to Latest" entries={[
         { kind: "note", label: "Filters hide the latest operation." },
-        { kind: "item", label: "Clear Filters and Jump to Latest", run: clearAndJump },
+        { kind: "item", label: "Clear Filters and Jump to Latest", icon: menuIcons.up, run: clearAndJump },
       ]} onClose={() => { jump?.focus(); jump = undefined; }} />
     {/if}
     {#if hidden}
       {@const point = hidden}
       <Menu anchor={point.anchor} label="Hidden Operation" entries={[
         { kind: "note", label: "Filters hide this operation." },
-        { kind: "item", label: "Clear Filters and Show Operation", run: () => { view.clearStepFilters(); void reveal(point.id); } },
+        { kind: "item", label: "Clear Filters and Show Operation", icon: menuIcons.history, run: () => { view.clearStepFilters(); void reveal(point.id); } },
       ]} onClose={() => { point.anchor.focus(); hidden = undefined; }} />
     {/if}
     {/if}

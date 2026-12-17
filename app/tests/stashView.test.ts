@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { originalStashFile, stashDiffGroups, initialStash, toggleStash, openStashTarget, reconcileStashes, stashKeys, stashFiles, matchesFile, togglePaths, stashStatus, selectedLabel, detailQueue } from "../src/lib/stashView.ts";
+import { originalStashFile, stashDiffGroups, initialStash, toggleStash, openStashTarget, reconcileStashes, stashKeys, stashPosition, stashFiles, matchesFile, togglePaths, stashStatus, selectedLabel, detailQueue } from "../src/lib/stashView.ts";
 import type { FileChange } from "../src/lib/types.ts";
 
 const tracked: FileChange = { path: "same.ts", oldPath: "Old.ts", status: "modified", binary: false, additions: 6, deletions: 4 };
@@ -21,6 +21,11 @@ test("expanding B keeps the file of A until explicit activation", () => {
 });
 
 test("unique SHAs survive renumbering and repeated ones have separate keys", () => {
+  const entries = [{ id: "A" }, { id: "B" }, { id: "A" }];
+  assert.equal(stashPosition(entries, "A", 2), 2);
+  assert.equal(stashPosition(entries, "B", 2), 1);
+  assert.equal(stashPosition(entries, "C", 2), -1);
+  assert.equal(stashPosition(entries, "A"), 0);
   assert.deepEqual(stashKeys(["A", "B", "A"]), ["A:0", "B", "A:1"]);
   assert.deepEqual(stashKeys(["A","B"]), ["A","B"]);
 });

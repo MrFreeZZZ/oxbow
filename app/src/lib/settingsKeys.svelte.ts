@@ -45,18 +45,25 @@ function keyRow(id: ShortcutId): Row {
     subTone: () => (kept ? undefined : shortcutEdit.note(id)?.tone),
     control: { type: "keys", id },
     changed: () => changedKeys(id),
-    ...(kept ? {} : { more: () => {
+    more: () => {
+      const copyId: MenuEntry = { kind: "item", label: "Copy Command ID", icon: menuIcons.copy, run: () => copy(id, id) };
+      if (kept) return [copyId];
       const combos = bindingsOf(id);
-      const fallback = defaultsOf(id);
-      return [
+      const entries: MenuEntry[] = [
         ...combos.map((c): MenuEntry => ({ kind: "item", label: `Change ${keys(c)}…`, icon: menuIcons.edit, run: () => shortcutEdit.start(id, c) })),
         { kind: "item", label: combos.length ? "Add Another Key…" : "Add Key…", icon: "plus", run: () => shortcutEdit.start(id) },
-        ...combos.map((c): MenuEntry => ({ kind: "item", label: `Remove ${keys(c)}`, icon: menuIcons.drop, run: () => shortcutEdit.remove(id, c) })),
         { kind: "sep" },
-        { kind: "item", label: "Copy Command ID", icon: menuIcons.copy, run: () => copy(id, id) },
-        ...(changedKeys(id) ? [{ kind: "sep" } as MenuEntry, { kind: "item", label: `Reset to Default (${fallback.length ? fallback.map((c) => keys(c)).join(", ") : "no key"})`, icon: menuIcons.reset, run: () => shortcutEdit.reset(id) } as MenuEntry] : []),
+        copyId,
       ];
-    } }),
+      if (combos.length) entries.push({ kind: "sep" },
+        ...combos.map((c): MenuEntry => ({ kind: "item", label: `Remove ${keys(c)}`, icon: menuIcons.drop, run: () => shortcutEdit.remove(id, c) })));
+      if (changedKeys(id)) {
+        const fallback = defaultsOf(id);
+        entries.push({ kind: "sep" }, { kind: "item", label: `Reset to Default (${fallback.length ? fallback.map((c) => keys(c)).join(", ") : "no key"})`,
+          icon: "rotate-ccw", run: () => shortcutEdit.reset(id) });
+      }
+      return entries;
+    },
   };
 }
 

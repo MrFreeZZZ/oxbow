@@ -10,9 +10,8 @@
   import { listView } from "./listView.svelte";
   import { stashName } from "./stash";
   import { stashSummary } from "./stashList";
-  import type { StashRow, StashTarget } from "./stashView";
+  import type { StashMenuTarget, StashRow, StashTarget } from "./stashView";
   import { keyFocus } from "./tabs";
-  import type { FileChange } from "./types";
 
   let { rows, onNearby, picked, expanded, target, words, here, visible = true, onToggle, onOpen, onFilter, onCheck, onMenu, onRetry }: {
     rows: StashRow[]; onNearby: (ids: string[]) => void; picked: string | null; expanded: ReadonlySet<string>; target: StashTarget | null;
@@ -21,7 +20,7 @@
     onOpen: (target: StashTarget, focusDiff: boolean) => void;
     onFilter: (key: string, query: string) => void;
     onCheck: (key: string, paths: string[]) => void;
-    onMenu: (event: MouseEvent, row: StashRow, file?: FileChange) => void;
+    onMenu: (event: MouseEvent, row: StashRow, target?: StashMenuTarget) => void;
     onRetry: (key: string) => void;
   } = $props();
 

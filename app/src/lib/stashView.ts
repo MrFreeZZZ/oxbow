@@ -18,6 +18,7 @@ export interface StashRow {
 }
 
 export type StashTarget = { id: string; path: string | null };
+export type StashMenuTarget = FileChange | { path: string; open: boolean; toggle: () => void };
 export interface StashState {
   picked: string | null;
   expanded: ReadonlySet<string>;
@@ -53,6 +54,11 @@ export function stashKeys(ids: string[]) {
     repeated.set(id, n + 1);
     return id + ":" + n;
   });
+}
+
+/** Repeated SHAs have distinct reflog positions. A stale position must never select another SHA. */
+export function stashPosition(entries: Pick<StashInfo, "id">[], id: string | null, index?: number) {
+  return index !== undefined && entries[index]?.id === id ? index : entries.findIndex(entry => entry.id === id);
 }
 
 /** An explicit sidebar or Go To request opens the stash. A reload preserves the visible file. */

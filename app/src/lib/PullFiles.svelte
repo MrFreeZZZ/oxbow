@@ -8,6 +8,8 @@
 </script>
 
 <script lang="ts">
+  import Menu from "./Menu.svelte";
+  import { diffFileMenu, openMenuWithKey } from "./changesMenu";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
@@ -276,6 +278,18 @@
   const shownFiles = $derived(filter.trim() ? files.filter((f) => f.path.toLowerCase().includes(filter.trim().toLowerCase())) : files);
   const viewedCount = $derived(files.filter((f) => session.viewed.has(f.path)).length);
 
+  let menu = $state.raw<ReturnType<typeof diffFileMenu> | null>(null);
+  $effect(() => { if (!scope.isActive()) menu = null; });
+
+  function fileMenu(event: MouseEvent, path: string) {
+    const opened = diffFileMenu(scope, event, path, reveal);
+    const viewed = session.viewed.has(path);
+    const source = comparison;
+    opened.entries.push({ kind: "item", label: viewed ? "Mark as Unviewed" : "Mark as Viewed", icon: viewed ? "square-minus" : "square-check",
+      run: () => { if (source === comparison && viewed === session.viewed.has(path)) setViewed(path, !viewed); } });
+    menu = opened;
+  }
+
   /** Tick or untick a file's Viewed box, here at once and then on GitHub (GitLab's stay here). */
   function setViewed(path: string, on: boolean) {
     diffView?.fold(path, on);
@@ -467,7 +481,8 @@
         {@const p = splitPath(file.path)}
         <div class="file" class:on={picked === file.path} class:done={session.viewed.has(file.path)}>
           {@render viewedBox(file.path, false)}
-          <button class="name" onclick={() => reveal(file.path)} title={file.path}>
+          <button class="name" onclick={() => reveal(file.path)} title={file.path}
+            oncontextmenu={event => fileMenu(event, file.path)} onkeydown={openMenuWithKey}>
             <span class="letter {file.status}">{statusIcon[file.status] ?? "M"}</span>
             <span class="path"><span class="dir">{p.dir}</span>{p.name}</span>
             {#if session.dismissed.has(file.path)}<span class="changed" title="Changed since you viewed it">changed</span>{:else if reviewed && changed?.has(file.path)}<span class="changed" title="Changed since your review started">changed</span>{/if}
@@ -520,6 +535,10 @@
     {/if}
   </div>
 </div>
+
+{#if menu}
+  <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
+{/if}
 
 <style>
   .files-tab {

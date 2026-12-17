@@ -24,7 +24,7 @@ type ChangesRequests = Pick<typeof import("../src/lib/changes.ts"),
 const requests = load<ChangesRequests>(
   "changes", "discardRequest, ignoreChoices, ignoreRequest, stashFilesRequest, stashMessageFor", { splitPath },
 );
-const scoped = load<Pick<typeof import("../src/lib/changesMenu.ts"), "fileMenu" | "fileMenuAnchor" | "filesMenu">>("changesMenu", "fileMenu, fileMenuAnchor, filesMenu", {
+const scoped = load<Pick<typeof import("../src/lib/changesMenu.ts"), "fileMenu" | "fileMenuAnchor" | "filesMenu" | "groupStageEntries" | "folderEntries" | "diffFileMenu" | "copyPathItem">>("changesMenu", "fileMenu, fileMenuAnchor, filesMenu, groupStageEntries, folderEntries, diffFileMenu, copyPathItem", {
   ...requests, splitPath, stashStagedRequest, navigator: { platform: "MacIntel" },
   menuIcons: new Proxy({}, { get: () => "" }),
   workingFileMenuItem: () => ({ kind: "item", label: "Open Working Copy", icon: "", run() {} }),
@@ -67,8 +67,8 @@ function dangerItem(entries: MenuEntry[], label?: string) {
 }
 
 test("single-file menus preserve order, groups and the final danger action", () => {
-  const stage = ["Stage File", move.label, "Stash This File…"];
-  const unstage = ["Unstage File", move.label, "Stash This File…", "Stash All Staged Changes…"];
+  const stage = [move.label, "Stash This File…"];
+  const unstage = [move.label, "Stash This File…", "Stash All Staged Changes…"];
   const ignore = "Add to .gitignore";
   const open = "Open Working Copy";
   const reveal = "Reveal in Finder";
@@ -87,12 +87,76 @@ test("single-file menus preserve order, groups and the final danger action", () 
   ] as const) {
     const calls: FileChange[][] = [];
     const { entries } = fileMenu(repo, entry, side, {
-      ...actions, extra: side === "conflicted" ? [] : actions.extra,
+      ...actions, extra: side === "conflicted" ? [] : actions.extra, resolve: () => {},
       discard: (files) => calls.push(files),
     });
-    assert.deepEqual(labels(entries), [header, ...operations, "---", ...tools, "---", ...versions, ...(danger ? ["---", danger] : [])]);
+    const first = side === "conflicted" ? "Resolve Conflicts…" : side === "staged" ? "Unstage File" : "Stage File";
+    assert.deepEqual(labels(entries), [header, first, "---", ...tools, "---", ...versions, ...(operations.length ? ["---", ...operations] : []), ...(danger ? ["---", danger] : [])]);
     dangerItem(entries, danger)?.run();
     assert.deepEqual(calls, danger ? [[entry]] : []);
+  }
+});
+
+test("headings separate picked files, shown files, the full group and an empty filter", () => {
+  for (const group of ["unstaged", "untracked", "staged"] as const) {
+    const verb = group === "staged" ? "Unstage" : "Stage";
+    const seen: FileChange[][] = [];
+    const shown = [modified, fresh];
+    const picked = [fresh];
+    const build = (files: FileChange[], total: number, picked: FileChange[] = [], blocked = false) =>
+      scoped.groupStageEntries(group, files, total, picked, blocked, files => seen.push(files));
+    assert.deepEqual(labels(build([], 2)), []);
+    assert.deepEqual(labels(build(shown, 2)), [`${verb} All`]);
+    assert.deepEqual(labels(build(picked, 2)), [`${verb} Shown`]);
+    const entries = build(shown, 3, picked);
+    assert.deepEqual(labels(entries), [`${verb} 1 File`, `${verb} Shown`]);
+    for (const entry of entries) if (entry.kind === "item") entry.run();
+    assert.deepEqual(seen, [picked, shown]);
+    assert.ok(build(shown, 3, picked, true).every(entry => entry.kind === "item" && entry.off));
+  }
+});
+
+test("Stage & Next and Resolve use only the applicable callback", () => {
+  const calls: string[] = [];
+  const handlers = { ...actions, extra: [], stageNext: () => calls.push("next"), resolve: () => calls.push("resolve") };
+  for (const side of ["unstaged", "conflicted", "staged"] as const) {
+    const { entries } = fileMenu(repo, side === "conflicted" ? file("conflicted") : modified, side, handlers);
+    for (const entry of entries) {
+      if (entry.kind === "item" && ["Stage & Next File", "Resolve Conflicts…"].includes(entry.label)) entry.run();
+    }
+    const copy = entries.find(entry => entry.kind === "sub" && entry.label === "Copy Path/Reference");
+    assert.ok(copy?.kind === "sub");
+    assert.deepEqual(copy.entries?.map(item => item.icon), ["hard-drive", "file", "folder-git-2"]);
+  }
+  assert.deepEqual(calls, ["next", "resolve"]);
+});
+
+test("folders and files without a revision have only scoped navigation and path actions", () => {
+  const calls: string[] = [];
+  const folder = scoped.folderEntries(scope, "src", true, () => calls.push("toggle"));
+  assert.deepEqual(labels(folder), ["Collapse Folder", "Copy Path"]);
+  if (folder[0].kind === "item") folder[0].run();
+  const event = { type: "contextmenu", clientX: 7, clientY: 9, preventDefault() {} } as MouseEvent;
+  const { entries } = scoped.diffFileMenu(scope, event, fresh.path, path => calls.push(path));
+  assert.deepEqual(labels(entries), [fresh.path, "Open File Diff", "Copy Path"]);
+  if (entries[1].kind === "item") entries[1].run();
+  assert.deepEqual(calls, ["toggle", fresh.path]);
+});
+
+test("kept and evicted Local History entries keep Restore last and avoid nested history", () => {
+  const { localVersionEntries } = load<Pick<typeof import("../src/lib/localHistoryMenu.ts"), "localVersionEntries">>(
+    "localHistoryMenu", "localVersionEntries", { menuIcons: {}, copyPathItem: scoped.copyPathItem,
+      workingFileMenuItem: () => ({ kind: "item", label: "Open Working Copy" }) },
+  );
+  for (const kept of [true, false]) {
+    const version = { path: fresh.path, kept } as Parameters<typeof localVersionEntries>[1];
+    const entries = localVersionEntries(scope, version, { compare() {}, history: false });
+    assert.deepEqual(labels(entries), ["Compare with Current File", "Save As…", "Copy Path", "---", "Open Working Copy", "---", "Restore This Version…"]);
+    const restore = entries.at(-1);
+    assert.ok(restore?.kind === "item");
+    assert.equal(restore.off, !kept);
+    assert.equal(restore.detail, kept ? undefined : "Local History no longer has this version");
+    assert.deepEqual(labels(localVersionEntries(scope, version, { compare: null, history: true })), ["Save As…", "Copy Path", "---", "File History", "Open Working Copy", "---", "Restore This Version…"]);
   }
 });
 
@@ -179,6 +243,9 @@ test("tracked Ignore names and confirms what Git will stop tracking", () => {
     const ignore = fileMenu(repo, entry, side, a).entries.find((item) => item.kind === "sub" && item.label === "Add to .gitignore");
     assert.ok(ignore?.kind === "sub");
     assert.deepEqual(ignore.entries.map((item) => item.label), expected);
+    assert.deepEqual(ignore.entries.map(item => [item.icon, item.hint]), side === "untracked"
+      ? [["file", "/src/new.py"], ["layers", "*.py"], ["folder", "/src/"]]
+      : [["file", "/src/app.py"], ["folder", "/src/"]]);
     ignore.entries[0].run();
     ignore.entries.at(-1)?.run();
   }

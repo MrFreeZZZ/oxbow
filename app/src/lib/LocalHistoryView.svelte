@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openMenuWithKey } from "./changesMenu";
   import { useRepoScope } from "./repoScope";
   import FileFilter from "./FileFilter.svelte";
   // Local History: every version of a file saved in the working copy lately, of every file,
@@ -125,7 +126,7 @@
         <div class="day background-sticky">{day.day}</div>
         {#each day.versions as v (keyOf(v))}
           {@const name = splitPath(v.path)}
-          <button class="row" class:on={keyOf(v) === picked} class:dim={!v.kept} onclick={(e) => (choose(v), (e.currentTarget as HTMLElement).focus())} oncontextmenu={(e) => rowMenu(e, v)} title={v.path} aria-label="{time(v.at)} {v.path}{v.gone ? ', deleted' : ''}">
+          <button class="row" class:on={keyOf(v) === picked} class:dim={!v.kept} onclick={(e) => (choose(v), (e.currentTarget as HTMLElement).focus())} oncontextmenu={(e) => rowMenu(e, v)} onkeydown={openMenuWithKey} title={v.path} aria-label="{time(v.at)} {v.path}{v.gone ? ', deleted' : ''}">
             <span class="time">{time(v.at)}</span>
             <span class="name"><b>{name.name}</b>{#if name.dir}<span class="dir">{name.dir.slice(0, -1)}</span>{/if}</span>
             {#if v.gone}<span class="tag">deleted</span>{/if}

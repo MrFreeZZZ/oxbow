@@ -45,15 +45,21 @@ test("another worktree file edit cannot overwrite a removal in flight", async ()
   const saving = Promise.withResolvers<void>();
   const { group, open, writes, failures } = settings('[".env.local","nested/config.json"]', saving.promise);
   const edit = open(1).edit("nested/replacement.json");
-  const run = (index: number) => {
-    const item = group.rows[index].more?.({} as never)?.[0];
+  const remove = (index: number) => {
+    const item = group.rows[index].more?.().find(e => e.kind === "item" && e.label === "Remove File");
     assert.ok(item?.kind === "item");
     return item.run();
   };
-  const first = run(0);
+  const row = group.rows[1];
+  const menuEdit = row.more!()[0];
+  assert.ok(menuEdit.kind === "item" && row.control?.type === "button");
+  assert.equal(menuEdit.label, "Edit…");
+  assert.equal(menuEdit.run, row.control.run);
+  const first = remove(0);
   assert.ok(group.rows[1].off?.());
+  assert.ok(row.more!().every(e => e.kind !== "item" || e.off));
   await assert.rejects(edit.local!.run, /already being saved/);
-  await run(1);
+  await remove(1);
   saving.resolve();
   await first;
   assert.deepEqual(writes, [["local", [[key, '["nested/config.json"]']], "/repo"]]);

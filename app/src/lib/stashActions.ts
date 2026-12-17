@@ -1,15 +1,14 @@
-import { save } from "@tauri-apps/plugin-dialog";
 import type { BranchContext } from "./branches";
 import type { Request } from "./confirm.svelte";
 import { copyMenu, revealLabel } from "./changesMenu";
-import { shortId, splitPath } from "./format";
+import { splitPath } from "./format";
 import { NEWEST_SAVED } from "./localHistory";
 import { menuIcons as icons, type MenuEntry } from "./Menu.svelte";
 import { workingFileMenuItem } from "./openFile.svelte";
 import type { RepoScope } from "./repoScope";
-import { applyRequest, dropRequest, stashBranchRequest, stashName } from "./stash";
+import { applyRequest, dropRequest, exportStashPatch, stashBranchRequest, stashCopyMenu, stashEditEntries, stashName } from "./stash";
 import { selectablePaths, selectedLabel, type StashRow } from "./stashView";
-import type { FileChange, StashCheck, StashInfo } from "./types";
+import type { FileChange, StashCheck } from "./types";
 
 interface Actions {
   scope: RepoScope;
@@ -24,42 +23,6 @@ interface Actions {
 
 const sep: MenuEntry = { kind: "sep" };
 const busy = "Finish or abort the operation in progress first.";
-
-async function exportPatch({ scope, row: { stash } }: Actions, paths: string[] | null) {
-  if (paths?.length === 0) return;
-  const repository = scope.nav.repo;
-  const single = paths?.length === 1;
-  const name = !paths ? "stash" : single ? splitPath(paths[0]).name : `${paths.length}-files`;
-  try {
-    const to = await save({
-      title: !paths ? "Export as Patch" : single ? "Save File Patch" : "Export Selected Files as Patch",
-      defaultPath: `${shortId(stash.id)}-${name}.patch`,
-      filters: [{ name: "Patch", extensions: ["patch"] }],
-    });
-    if (!to) return;
-    await scope.api.saveStashPatch(repository, stash.index, stash.id, paths, to);
-    const subject = paths && !single ? `${paths.length} selected files` : name;
-    scope.confirm.say(`Saved a patch for ${subject}.`, "done");
-  } catch (error) {
-    scope.confirm.fail(error);
-  }
-}
-
-function rename(stash: StashInfo, value = stash.title): Request {
-  const message = value.trim().replace(/[\t ]+/g, " ");
-  return {
-    title: "Rename Stash",
-    icon: "stash",
-    body: ["Change the message of ", { code: stashName(stash) }, " and keep its position and contents."],
-    fields: [{ label: "Message", text: { value, focus: true, edit: (text) => rename(stash, text) } }],
-    invalid: !message ? "Enter a message." : message === stash.title ? "Enter a different message." : null,
-    note: "If Git stops midway, extra copies may remain. Reload Stashes before trying again.",
-    button: "Rename",
-    done: `Renamed the stash to “${message}”.`,
-    always: true,
-    action: { kind: "stashRename", id: stash.id, index: stash.index, message },
-  };
-}
 
 async function applyFiles({ scope, row: { stash }, ctx, check }: Actions, paths: string[]): Promise<Request> {
   const known = check ?? await scope.api.stashCheck(stash.index, stash.id).catch(() => null);
@@ -91,7 +54,7 @@ function removeEntry({ row: { stash, files }, ctx, run }: Actions, paths: string
   const name = stashName(stash);
   return {
     kind: "item", label: single ? "Remove from Stash…" : selectedLabel(paths.length, "Remove"),
-    icon: icons.drop, danger: true, off: !!disabled,
+    icon: single ? icons.drop : "list-x", danger: true, off: !!disabled,
     detail: disabled ?? (all ? "All files selected. Review before dropping the stash."
       : single ? undefined : "Keep your working copy and staged changes intact"),
     tooltip: disabled ?? (all ? "Review dropping the entire stash." : single ? "Remove only this file’s changes from the stash."
@@ -126,37 +89,32 @@ export function stashActions(actions: Actions): MenuEntry[] {
   const paths = files && checked.size ? selectablePaths([...files.tracked, ...files.untracked]).filter(path => checked.has(path)) : [];
   return [
     { kind: "header", label: `${name} · ${stash.title}` },
-    { kind: "item", label: "Apply Stash…", icon: icons.stash, off, detail: off ? busy : "Apply changes and keep the stash",
+    { kind: "item", label: "Apply Stash…", icon: icons.applyStash, off, detail: off ? busy : "Apply changes and keep the stash",
       tooltip: off ? busy : "Apply these changes to your working copy and keep the stash.",
       run: () => run(applyRequest(scope, ctx, stash, false, false, check)) },
-    { kind: "item", label: "Pop Stash…", icon: icons.pop, off, detail: off ? busy : "Apply changes and drop the stash on success",
-      tooltip: off ? busy : "Keep the stash until changes apply successfully and any conflicts are resolved.",
-      run: () => run(applyRequest(scope, ctx, stash, true, false, check)) },
     { kind: "item", label: selectedLabel(paths.length, "Apply"), icon: icons.changelist, off: off || !paths.length,
       detail: off ? busy : paths.length ? "Apply only the selected files and keep the stash" : "Select files using the checkboxes in the file list",
       tooltip: off ? busy : paths.length ? "Apply all checked files, including those hidden by filters." : "Check files in this stash to apply them together.",
       run: () => run(applyFiles(actions, paths)) },
+    { kind: "item", label: "Pop Stash…", icon: icons.pop, off, detail: off ? busy : "Apply changes and drop the stash on success",
+      tooltip: off ? busy : "Keep the stash until changes apply successfully and any conflicts are resolved.",
+      run: () => run(applyRequest(scope, ctx, stash, true, false, check)) },
+    sep,
+    { kind: "item", label: "Compare with Working Copy", icon: icons.compare, tooltip: "Compare the stashed paths with your files on disk.", run: () => compare(null) },
+    { kind: "item", label: "Browse Files", icon: icons.folder, tooltip: "Browse the tracked snapshot saved in this stash.",
+      run: () => scope.nav.openBrowse(stash.id, name, null, { origin: "stash" }) },
+    { kind: "item", label: "Show in History", icon: icons.history, tooltip: "Find this stash in the History graph.", run: () => onHistory(stash.id) },
+    stashCopyMenu(stash, copy),
+    sep,
     { kind: "item", label: "New Branch from Stash…", icon: icons.newBranch, off,
       detail: off ? busy : "Create a branch at the base commit and apply changes",
       tooltip: off ? busy : "Switch to a new branch at the base commit and drop the stash after applying it successfully.",
       run: () => run(stashBranchRequest(ctx, stash)) },
-    sep,
-    { kind: "item", label: "Browse Files", icon: icons.folder, tooltip: "Browse the tracked snapshot saved in this stash.",
-      run: () => scope.nav.openBrowse(stash.id, name, null, { origin: "stash" }) },
-    { kind: "item", label: "Compare with Working Copy", icon: icons.compare, tooltip: "Compare the stashed paths with your files on disk.", run: () => compare(null) },
-    { kind: "item", label: "Show in History", icon: icons.history, tooltip: "Find this stash in the History graph.", run: () => onHistory(stash.id) },
-    sep,
-    { kind: "item", label: "Rename Stash…", icon: icons.edit, off, tooltip: off ? busy : "Change the stash message.", run: () => run(rename(stash)) },
-    { kind: "item", label: "Export as Patch…", icon: icons.patch, tooltip: "Save a patch for the entire stash, including untracked files.", run: () => exportPatch(actions, null) },
+    ...stashEditEntries(scope, ctx, stash, run),
     { kind: "item", label: selectedLabel(paths.length, "Export"), icon: icons.patch, off: !paths.length,
       detail: paths.length ? undefined : "Select files using the checkboxes in the file list",
       tooltip: paths.length ? "Save one patch for all checked files, including those hidden by filters." : "Check files in this stash to export them.",
-      run: () => exportPatch(actions, paths) },
-    { kind: "sub", label: "Copy", icon: icons.copy, entries: [
-      { label: "Stash Reference", hint: name, run: () => copy(name) },
-      { label: "Message", run: () => copy(stash.title) },
-      { label: "Commit SHA", hint: shortId(stash.id), run: () => copy(stash.id) },
-    ] },
+      run: () => exportStashPatch(scope, stash, paths) },
     sep,
     removeEntry(actions, paths),
     { kind: "item", label: "Drop Stash…", icon: icons.drop, danger: true, detail: "Remove the stash without applying changes",
@@ -164,58 +122,60 @@ export function stashActions(actions: Actions): MenuEntry[] {
   ];
 }
 
-export function stashFileActions(actions: Actions, file: FileChange): MenuEntry[] {
+export function stashFileActions(actions: Actions, file: FileChange, blame: { visible: boolean }): MenuEntry[] {
   const { row, ctx, scope, run, compare, copy } = actions;
   const { stash } = row;
   const { path, status, submodule } = file;
   const name = stashName(stash);
   const third = row.files?.untracked.some((f) => f.path === path);
-  const basePath = file.oldPath ?? path;
   const off = !!ctx.history.operation;
   const entries: MenuEntry[] = [{ kind: "header", label: `${splitPath(path).name} · ${third ? "untracked" : status} in ${name}` }];
   if (!submodule) {
-    entries.push({ kind: "item", label: "Apply This File…", icon: icons.stash, off, detail: off ? busy : undefined,
+    entries.push({ kind: "item", label: "Compare with Working Copy", icon: icons.compare, run: () => compare(path) });
+    entries.push({ kind: "item", label: "Apply This File…", icon: icons.applyStash, off, detail: off ? busy : undefined,
       run: () => run(applyFiles(actions, [path])) });
-    if (status === "modified" && !third) entries.push({
-      kind: "item", label: "Take Stashed Version…", icon: icons.checkout, off, run: () => run({
-        title: "Take Stashed Version?", icon: "stash", danger: true, always: true,
-        body: ["Replace ", { code: path }, " with the entire file from ", { code: name }, " on ", { code: ctx.history.head.branch ?? "HEAD" }, "."],
-        note: "Any unstaged edits to this file will be lost. The stash and index are kept.",
-        button: "Replace File", done: `Restored ${path} from ${name}.`,
-        action: { kind: "stashTakeVersion", head: ctx.history.head, index: stash.index, id: stash.id, path },
-      }),
-    });
-    entries.push(
-      { kind: "item", label: "Compare with Working Copy", icon: icons.compare, run: () => compare(path) },
-      { kind: "item", label: "Save File Patch…", icon: icons.patch, run: () => exportPatch(actions, [path]) }, sep,
-    );
-  }
-  if (!third && status !== "added" && !submodule) entries.push(
-    { kind: "item", label: "File History", icon: icons.history, run: () => scope.nav.openFile(basePath, stash.base) },
-    { kind: "item", label: "Blame at Base Commit", icon: icons.history, run: () => {
-      scope.nav.fileMode = "blame";
-      scope.nav.openFile(basePath, stash.base, { base: stash.base, at: stash.base });
-    } },
-  );
-  if (status !== "deleted" && !submodule) entries.push({
-    kind: "item", label: "Browse Files in Stash", icon: icons.folder,
-    run: () => scope.nav.openBrowse(third && stash.untracked ? stash.untracked : stash.id, name, path, { origin: "stash" }),
-  });
-  if (!submodule) {
-    const editor = workingFileMenuItem(scope, path, true);
-    const unavailable = () => editor.kind !== "item" || !!editor.off;
-    if (entries.at(-1)?.kind !== "sep") entries.push(sep);
-    entries.push(editor, {
-      kind: "item", label: revealLabel, icon: icons.reveal, get hidden() { return unavailable(); },
-      run: () => scope.api.revealFile(path).catch((err) => scope.confirm.fail(err)),
-    }, { kind: "item", label: "Local History", icon: icons.localHistory, run: () => scope.nav.openFile(path, NEWEST_SAVED) });
   }
   const paths = copyMenu(scope, scope.nav.repo, [path]);
   if (paths.kind === "sub" && paths.entries && status !== "deleted") {
     const ref = `${name}${third ? "^3" : ""}:${path}`;
-    paths.entries.push({ label: "Stash Reference", hint: ref, run: () => copy(ref) });
+    paths.entries.push({ label: "Stash Reference", icon: icons.stash, hint: ref, run: () => copy(ref) });
   }
   entries.push(paths);
-  if (!submodule) entries.push(sep, removeEntry(actions, [path], true));
+  if (submodule) return entries;
+  entries.push(sep);
+  if (!third && status !== "added") {
+    const basePath = file.oldPath ?? path;
+    // The diff flag covers both sides. Inspect the base blob for this menu only.
+    void scope.api.fileIsBinaryAt(stash.base, basePath).then(binary => { blame.visible = !binary; }, () => {});
+    entries.push(
+      { kind: "item", label: "File History", icon: icons.history, run: () => scope.nav.openFile(basePath, stash.base) },
+      { kind: "item", label: "Blame at Base Commit", icon: "user", get hidden() { return !blame.visible; }, run: () => {
+        scope.nav.fileMode = "blame";
+        scope.nav.openFile(basePath, stash.base, { base: stash.base, at: stash.base });
+      } },
+    );
+  }
+  if (status !== "deleted") entries.push({
+    kind: "item", label: "Browse Files in Stash", icon: icons.folder,
+    run: () => scope.nav.openBrowse(third && stash.untracked ? stash.untracked : stash.id, name, path, { origin: "stash" }),
+  });
+  const editor = workingFileMenuItem(scope, path, true);
+  const unavailable = () => editor.kind !== "item" || !!editor.off;
+  if (entries.at(-1)?.kind !== "sep") entries.push(sep);
+  entries.push(editor, {
+    kind: "item", label: revealLabel, icon: icons.reveal, get hidden() { return unavailable(); },
+    run: () => scope.api.revealFile(path).catch((err) => scope.confirm.fail(err)),
+  }, { kind: "item", label: "Local History", icon: icons.localHistory, run: () => scope.nav.openFile(path, NEWEST_SAVED) });
+  entries.push(sep, { kind: "item", label: "Save File Patch…", icon: icons.patch, run: () => exportStashPatch(scope, stash, [path]) });
+  if (status === "modified" && !third) entries.push({
+    kind: "item", label: "Take Stashed Version…", icon: icons.undo, off, run: () => run({
+      title: "Take Stashed Version?", icon: "stash", danger: true, always: true,
+      body: ["Replace ", { code: path }, " with the entire file from ", { code: name }, " on ", { code: ctx.history.head.branch ?? "HEAD" }, "."],
+      note: "Any unstaged edits to this file will be lost. The stash and index are kept.",
+      button: "Replace File", done: `Restored ${path} from ${name}.`,
+      action: { kind: "stashTakeVersion", head: ctx.history.head, index: stash.index, id: stash.id, path },
+    }),
+  });
+  entries.push(sep, removeEntry(actions, [path], true));
   return entries;
 }

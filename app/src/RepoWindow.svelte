@@ -521,6 +521,8 @@
       tabHead={id => screens.get(id)?.screen.tabHead()}
       {activeId} openingId={openingTab?.id} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath}
       openInFileManager={openTabInFileManager} {update}
+      openInEditor={folderEditorName === null && !prefs.get("oxbow.openIn.editor") ? undefined : (id) => void apiForSession(id).openRepositoryInEditor().catch(report)}
+      openInTerminal={(id) => void apiForSession(id).openInTerminal().catch(report)}
       home={home !== "closed"} homeSelected={showingHome} {showHome} {closeHome}
       activate={activateTab} close={closeTab} closeOthers={closeOtherTabs}
       canSwitch={canSwitch} activeNow={activeNow} move={moveTab}

@@ -138,7 +138,7 @@
       ({ kind: "item", label, icon, checked: layout[key], run: () => toggle(key) });
     return [
       { kind: "header", label: "Log" },
-      option("Show Timestamps", "timestamps", "clock"),
+      option("Show Timestamps", "timestamps", "calendar-days"),
       option("Show Duration", "duration", "clock"),
       option("Group by Day", "days", "calendar-days"),
       option("Group Repeated Commands", "repeated", menuIcons.copy),
@@ -296,11 +296,11 @@
         keys: text ? undefined : mac ? "⌘C" : "Ctrl+C", run: () => void copy(pickedText(items)) },
       { kind: "item", label: commands && commands.length > 1 ? "Copy Commands" : "Copy Command", icon: menuIcons.terminal,
         off: !commands?.length, run: () => void copy(commands!.map(c => c.display).join("\n")) },
-      { kind: "item", label: "Copy Output", icon: menuIcons.copy, off: !output, run: () => void copy(output!) },
-      { kind: "item", label: "Copy Selected Text", icon: menuIcons.copy, off: !text,
-        keys: text ? mac ? "⌘C" : "Ctrl+C" : undefined, run: () => void copy(text) },
+      { kind: "item", label: "Copy Output", icon: "scroll-text", off: !output, run: () => void copy(output!) },
+      ...(text ? [{ kind: "item" as const, label: "Copy Selected Text", icon: menuIcons.copy,
+        keys: mac ? "⌘C" : "Ctrl+C", run: () => void copy(text) }] : []),
       { kind: "sep" },
-      { kind: "item", label: "Copy as Markdown", icon: menuIcons.copy, run: () => void copy(markdown(pickedText(items))) },
+      { kind: "item", label: "Copy as Markdown", icon: "file-text", run: () => void copy(markdown(pickedText(items))) },
     ];
   }
 

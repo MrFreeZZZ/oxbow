@@ -838,11 +838,24 @@
   /** The stash picked on the Stashes screen. */
   let stashSel = $state<string | null>(null);
   let stashJump = $state(0);
-  function goToStash(id: string | null) {
+  let stashJumpIndex = $state<number>();
+  function goToStash(id: string | null, index?: number) {
+    stashJumpIndex = index;
     stashSel = id;
     stashJump++;
     showDetails();
   }
+  async function openStash(id: string, compare = false, index?: number) {
+    if (!history?.stashes.some((stash) => stash.id === id && (index === undefined || index === stash.index))) return;
+    resolving = false;
+    view = "stashes";
+    goToStash(id, index);
+    if (compare) {
+      await tick();
+      if (scope.isActive() && view === "stashes" && stashSel === id) stashesView?.compareStash(id);
+    }
+  }
+
   /** Fix a Mistake's list, open, with what it planned from. */
   let fixing = $state<FixContext | null>(null);
   /** Split Commit's sheet, open on a commit, with the file it was opened on picked. */
@@ -1950,7 +1963,7 @@
   function commitMenu(row: HistoryRow, picked: HistoryRow | null): MenuEntry[] {
     return commitMenuOf(row, {
       history, ctx: branchCtx, selectedRow: picked, rowsById, headStack, run, copyText, copyMessage,
-      openStack, openSplit, openFixes, openCompare, openChanges: showHistoryChanges,
+      openStack, openSplit, openFixes, openCompare, openChanges: showHistoryChanges, openStash, newChangelist,
       chooseBase: () => list?.chooseBase(row, base => openCompare(base, row.id)),
       openBrowse: (rev, label) => nav.openBrowse(rev, label), patchTarget, applyPatches, openPull,
     });
@@ -2042,8 +2055,24 @@
     await run(request);
   }
 
+  function fetchRemote(remote: string) {
+    if (!scope.isActive() || !remoteCtx?.remotes.includes(remote)) return;
+    const opened = repo;
+    const request = fetchRequest({ ...remoteCtx, remote, remotes: [remote] });
+    void confirm.run({ ...request, background: () => {
+      if (repo === opened && remoteCtx?.remotes.includes(remote)) void backgroundFetch(false, remote);
+    } });
+  }
+
   /** `mode` picks merge or rebase for this one pull, over Settings › Git. */
-  async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number) {
+  async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number, expectedBranch?: string) {
+    // A branch menu must not follow HEAD across a checkout or queue work for a different tab.
+    const stillCurrent = () => expectedBranch === undefined || (scope.isActive() && remoteCtx?.branch === expectedBranch && !!remoteCtx.tracking && !remoteCtx.tracking.gone);
+    if (!stillCurrent()) return;
+    if (expectedBranch && (activity.hasFetch || activity.queued.length)) {
+      activity.open = true;
+      return;
+    }
     // While a fetch runs, Fetch shows its progress, and Pull or Push waits for it in line.
     if (kind === "fetch" && (activity.running || activity.problem)) {
       activity.open = !activity.open;
@@ -2064,7 +2093,7 @@
     const opened = repo;
     await (kind === "fetch" ? refreshQuietly() : loader.refreshForSync(kind === "pull"));
     if (queuedId !== undefined && !activity.queuedReady(queuedId)) return;
-    if (!opened || repo !== opened || !remoteCtx) {
+    if (!opened || repo !== opened || !remoteCtx || !stillCurrent()) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
       return;
     }
@@ -2102,7 +2131,7 @@
         return;
       }
     }
-    if (repo !== opened || !remoteCtx) return;
+    if (repo !== opened || !remoteCtx || !stillCurrent()) return;
     const request = kind === "pull" ? pullRequest(remoteCtx, setup) : pushRequest(remoteCtx, unpushedSubs);
     const opBefore = history?.operation ?? null;
     let started = false;
@@ -2137,7 +2166,8 @@
     const result = await activity.fetch(target?.remote ?? null, auto, expectedTarget);
     if (typeof result !== "boolean") return result.retryAfterMs;
     if (!result || repo !== opened) return;
-    await api.refreshRemoteTags(auto).catch(() => false);
+    // The tag comparison contacts the default remote, which may be a different server.
+    if (!only || only === history?.defaultRemote) await api.refreshRemoteTags(auto).catch(() => false);
     if (repo !== opened) return;
     await refreshQuietly();
     if (target && repo === opened) confirm.say(activity.recent[0]?.sub === "Nothing new" ? `Fetched ${target.label}. Nothing new.` : `Fetched ${target.label}.`, "done");
@@ -2669,7 +2699,10 @@
         if (v === "history" && selected) requestAnimationFrame(() => list?.reveal(selected!));
       }}
       onChanges={aside(showChanges)}
-      onPickStash={aside(goToStash)}
+      onPickStash={aside(openStash)}
+      {editorButtonOff} {pullBlock} {pushBlock}
+      onSync={(branch, kind) => sync(kind, undefined, undefined, branch)}
+      onFetchRemote={fetchRemote}
       onCompare={aside(openCompare)}
       onEditStack={aside(openStack)}
       onPullRequest={aside(openPull)}
@@ -3066,7 +3099,7 @@
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}
-          <StashesView jump={stashJump} {panelActions} {expanded} hidden={detailsChrome.detailsHidden} {showDetails}
+          <StashesView jump={stashJump} jumpIndex={stashJumpIndex} {panelActions} {expanded} hidden={detailsChrome.detailsHidden} {showDetails}
             showList={() => setChangesExpanded(false)} onHistory={(id) => { setChangesExpanded(false); pick(id, notInHistory(id)); }}
             onRecover={recoverDeletedStash} bind:this={stashesView} {history} ctx={branchCtx} {colorOf} bind:selected={stashSel} {version} {run} copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)} panelWidth={shownPanelWidth} onGrip={startResize} />
         {/key}

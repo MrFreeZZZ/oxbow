@@ -1,5 +1,6 @@
 <script lang="ts">
   import LucideIcon from "./LucideIcon.svelte";
+  import { openInFileManagerLabel } from "./openFile";
   import { useRepoScope } from "./repoScope";
   import { onMount, onDestroy, untrack, type Snippet } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -115,10 +116,14 @@
     event.preventDefault();
     selectedPath = row.repository.path;
     menu = { x: event.clientX, y: event.clientY, label: row.repository.name, entries: [
-      { kind: "item", label: row.repository.missing ? "Locate…" : "Open", icon: menuIcons.folder, run: () => activate(row) },
+      { kind: "item", label: row.repository.missing ? "Locate…" : "Open", icon: row.repository.missing ? "folder-search" : menuIcons.folder, run: () => activate(row) },
       { kind: "item", label: "Copy Path", icon: menuIcons.copy, run: () => { void navigator.clipboard.writeText(row.repository.path).catch(() => {}); } },
+      ...(row.repository.missing ? [] : [{
+        kind: "item" as const, label: openInFileManagerLabel(), icon: menuIcons.reveal,
+        run: () => api.openInFileManager(row.repository.path).catch((err) => { error = String(err); }),
+      }]),
       { kind: "sep" },
-      { kind: "item", label: "Remove from Recent", icon: menuIcons.drop, run: () => { void forget(row.repository.path); } },
+      { kind: "item", label: "Remove from Recent", icon: "list-x", run: () => { void forget(row.repository.path); } },
     ] };
   }
   async function saveIdentity() {

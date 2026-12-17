@@ -2,15 +2,15 @@
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { stopped } from "./api";
-  import type { FileChange, History, StashCheck, StashInfo } from "./types";
+  import type { History, StashCheck, StashInfo } from "./types";
   import type { Request } from "./confirm.svelte";
   import { changesUnknown, type BranchContext } from "./branches";
   import { useRepoScope } from "./repoScope";
   import { stashName, stashRequest } from "./stash";
   import { filterWords, stashMatches } from "./stashFilter";
-  import { fileMenuAnchor } from "./changesMenu";
-  import { detailQueue, initialStash, matchesFile, openStashTarget, reconcileStashes, stashKeys, togglePaths, toggleStash,
-    type StashFilesData, type StashRow, type StashTarget } from "./stashView";
+  import { fileMenuAnchor, folderEntries } from "./changesMenu";
+  import { detailQueue, initialStash, matchesFile, openStashTarget, reconcileStashes, stashKeys, stashPosition, togglePaths, toggleStash,
+    type StashFilesData, type StashMenuTarget, type StashRow, type StashTarget } from "./stashView";
   import { stashActions, stashFileActions } from "./stashActions";
   import LucideIcon from "./LucideIcon.svelte";
   import StashDetails from "./StashDetails.svelte";
@@ -23,7 +23,7 @@
   const scope = useRepoScope();
   const { api } = scope;
   let {
-    history, ctx, colorOf, selected = $bindable(), jump, version, run, copy, panelWidth, onGrip,
+    history, ctx, colorOf, selected = $bindable(), jump, jumpIndex, version, run, copy, panelWidth, onGrip,
     onRecover, onHistory, panelActions, expanded, hidden, showDetails, showList,
   }: {
     history: History;
@@ -31,6 +31,7 @@
     colorOf: (name: string) => number;
     selected: string | null;
     jump: number;
+    jumpIndex?: number;
     version: number;
     run: (request: Request | Promise<Request>) => void;
     copy: (text: string) => void;
@@ -102,6 +103,11 @@
   export function hasTarget() {
     return !!current && shown.includes(current);
   }
+
+  // A jump can fall back to another stash if the requested one has disappeared.
+  export function compareStash(id: string) {
+    if (current?.stash.id === id) void open({ id: current.key, path: null }, false, true, true);
+  }
   $effect(() => {
     if (expanded && !hasTarget() && words.length) showList();
   });
@@ -130,7 +136,7 @@
     const entries = stashes;
     untrack(() => {
       const explicit = lastJump !== sequence || request !== lastSelection;
-      let at = explicit ? entries.findIndex((s) => s.id === request) : -1;
+      let at = explicit ? stashPosition(entries, request, jumpIndex) : -1;
       if (!explicit && previousRows.length === entries.length && selection.target && !ids.includes(selection.target.id)) {
         const old = previousRows.find((r) => r.key === selection.target?.id)?.stash;
         const next = old && entries[old.index];
@@ -275,10 +281,11 @@
     stashes.map((s) => [s.index, s.id, s.title])]);
   $effect(() => { if (menu && menu.context !== menuContext()) menu = null; });
 
-  function openMenu(e: MouseEvent, row: StashRow, file?: FileChange, displayPath?: string) {
+  function openMenu(e: MouseEvent, row: StashRow, target?: StashMenuTarget, displayPath?: string) {
     e.preventDefault();
     const at = fileMenuAnchor(e);
     const button = at.fromButton ? e.currentTarget as HTMLElement : null;
+    const blame = $state({ visible: false });
     const actions = {
       scope, ctx, row, run, copy, onHistory,
       compare: (path: string | null) => void open({ id: row.key, path }, false, true, true),
@@ -286,8 +293,10 @@
     };
     menu = {
       context: menuContext(), x: at.x, y: at.y, button, focus: button ?? document.activeElement as HTMLElement | null,
-      entries: file ? stashFileActions(actions, file) : stashActions(actions),
-      label: file ? file.path + " menu" : "Stash Actions", path: displayPath ?? file?.path ?? null,
+      entries: !target ? stashActions(actions) : "toggle" in target
+        ? [{ kind: "header", label: target.path }, ...folderEntries(scope, target.path, target.open, target.toggle)]
+        : stashFileActions(actions, target, blame),
+      label: target ? target.path + " menu" : "Stash Actions", path: displayPath ?? target?.path ?? null,
     };
   }
 

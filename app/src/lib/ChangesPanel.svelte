@@ -28,7 +28,7 @@
   import ChangesGroupHeading from "./ChangesGroupHeading.svelte";
   import CommitForm from "./CommitForm.svelte";
   import Menu, { menuIcons, type MenuEntry, type SubEntry } from "./Menu.svelte";
-  import { fileMenu as fileMenuInRepo, fileMenuAnchor, filesMenu as filesMenuInRepo, openMenuWithKey, type FileMenuActions } from "./changesMenu";
+  import { fileMenu as fileMenuInRepo, fileMenuAnchor, filesMenu as filesMenuInRepo, groupStageEntries, openMenuWithKey, stashStagedItem, type FileMenuActions } from "./changesMenu";
   import ChangesFileRow from "./ChangesFileRow.svelte";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
@@ -1019,31 +1019,42 @@
     menu = { x, y, entries, label: "Stage menu", stageDiff: diffsOf };
   }
 
-  function openFileMenu(event: MouseEvent, file: FileChange, group: List | "conflicted", folderFiles?: FileChange[]) {
+  function nextFileAction(file: FileChange, group: List | "conflicted") {
+    if (!unstagedList(group) || indexBlocked) return;
+    const order = unstagedOrder();
+    if (order.length > 1 && order.includes(`${group}\n${file.path}`)) return () => stageAndNext(file, group);
+  }
+
+  function openFileMenu(event: MouseEvent, target: FileChange | FileTreeFolder<FileChange>, group: List | "conflicted") {
     event.preventDefault();
-    // A right-click on one of several picked files acts on all of them.
-    const several = folderFiles ?? (group !== "conflicted" && ticksOf(group).has(file.path) ? pickedFiles(group) : []);
+    // A folder always acts on its matching files. A checked row acts on the selection.
+    const files = "files" in target ? target.files : group !== "conflicted" && ticksOf(group).has(target.path) ? pickedFiles(group) : [target];
     const list = idOf(group);
     const actions: FileMenuActions = {
       stage: (files) => stageIn(group, files),
+      stageNext: "status" in target && files.length === 1 ? nextFileAction(target, group) : undefined,
+      resolve: onResolve,
       unstage,
       discard: (files) => discardIn(group, files),
       act,
       actOnPicked: (how) => {
         if (group === "conflicted") return;
-        if (!folderFiles) return actOnPicked(group, how);
-        if (how === "discard") return discardIn(group, folderFiles);
-        return group === "staged" ? unstage(folderFiles) : stageIn(group, folderFiles);
+        if (how === "discard") return discardIn(group, files);
+        return group === "staged" ? unstage(files) : stageIn(group, files);
       },
       stashCandidates,
       stagedCount: () => staged.length,
-      extra: group === "conflicted" ? [] : [moveEntry(several.length > 1 ? several : [file], group)],
+      extra: group === "conflicted" ? [] : [moveEntry(files, group)],
       where: list ? `in ${listName(lists, list)}` : undefined,
+      folder: "files" in target ? { path: target.path, open: target.open, toggle: () => toggleFolder(target.key) } : undefined,
     };
-    // The menus of Unstaged and Untracked serve the changelists' files too.
-    const kind = group === "staged" || group === "conflicted" ? group : file.status === "untracked" ? "untracked" : "unstaged";
-    const opened = several.length > 1 && kind !== "conflicted" ? filesMenu(repo, several, kind, actions) : fileMenu(repo, file, kind, actions);
-    menu = { x: event.clientX, y: event.clientY, ...opened };
+    if ("status" in target && (files.length === 1 || group === "conflicted")) {
+      const kind = group === "staged" || group === "conflicted" ? group : target.status === "untracked" ? "untracked" : "unstaged";
+      menu = { x: event.clientX, y: event.clientY, ...fileMenu(repo, target, kind, actions) };
+    } else if (group !== "conflicted") {
+      const kind = group === "staged" || group === "untracked" ? group : "unstaged";
+      menu = { x: event.clientX, y: event.clientY, ...filesMenu(repo, files, kind, actions) };
+    }
   }
 
   /** Opens a single file's menu from its diff header bar (right-click or ⋯ button). */
@@ -1060,6 +1071,8 @@
     const list = idOf(group);
     const actions: FileMenuActions = {
       stage: (files) => stageIn(group, files),
+      stageNext: nextFileAction(file, group),
+      resolve: onResolve,
       unstage,
       discard: (files) => discardIn(group, files),
       act,
@@ -1087,10 +1100,10 @@
     const what = files.length === 1 ? splitPath(files[0].path).name : `${files.length} files`;
     const to = (list: string | null) => group === "staged" ? unstageInto(files, list) : moveFiles(files, group, list);
     const entries: SubEntry[] = [];
-    if (group !== "unstaged" && group !== "untracked") entries.push({ label: "Unstaged", hint: group === "staged" ? "unstage" : undefined, run: () => to(null) });
+    if (group !== "unstaged" && group !== "untracked") entries.push({ label: "Unstaged", icon: menuIcons.unstage, hint: group === "staged" ? "unstage" : undefined, run: () => to(null) });
     for (const l of lists?.lists ?? []) if (keyOf(l.id) !== group) entries.push({ label: l.name, hint: lists?.active === l.id ? "active" : undefined, run: () => to(l.id) });
     const moving: Moving = group === "staged" ? { kind: "files", paths } : { kind: "part", paths, from: idOf(group) };
-    entries.push({ label: "New Changelist…", run: () => newList(moving, what, group === "staged" ? () => unstage(files) : null) });
+    entries.push({ label: "New Changelist…", icon: "list-plus", run: () => newList(moving, what, group === "staged" ? () => unstage(files) : null) });
     return { kind: "sub", label: "Move to Changelist", icon: menuIcons.changelist, entries };
   }
 
@@ -1108,15 +1121,16 @@
   }
 
   /** A list's menu, from its ⋯ button or a right-click on its heading. */
-  function openListMenu(event: MouseEvent, g: { list: Changelist; files: FileChange[] }) {
+  function openListMenu(event: MouseEvent, g: { list: Changelist; files: FileChange[]; shown: FileChange[] }) {
     event.preventDefault();
     const { list, files } = g;
     const key = keyOf(list.id);
     const n = files.length;
-    const none = n ? {} : { off: true, detail: "It has no changes" };
+    const count = n === 1 ? "1 file" : `${n} files`;
+    const none = n ? { off: indexBlocked } : { off: true, detail: "It has no changes" };
     const active = lists?.active === list.id;
     const entries: MenuEntry[] = [
-      { kind: "header", label: `${list.name} · ${n === 1 ? "1 file" : `${n} files`}` },
+      { kind: "header", label: `${list.name} · ${g.shown.length < n ? `all ${count}, ${g.shown.length} shown` : count}` },
       { kind: "item", label: `Commit “${list.name}”…`, icon: menuIcons.commit, run: () => commitList(list.id), ...none },
       { kind: "item", label: n === 1 ? "Stage File" : `Stage All ${n} Files`, icon: menuIcons.stage, run: () => stageIn(key, files), ...none },
       { kind: "item", label: "Stash These Files…", icon: menuIcons.stash, run: () => act(stashFilesRequest(stashCandidates(), files.map((f) => f.path), list.name)), ...none },
@@ -1129,9 +1143,9 @@
         run: () => editLists({ kind: "activate", id: active ? null : list.id }, active ? "New changes go to Unstaged." : `New changes go to “${list.name}”.`),
       },
       { kind: "item", label: "Rename…", icon: menuIcons.edit, run: () => renameList(list) },
-      { kind: "item", label: "New Changelist…", icon: menuIcons.changelist, run: () => newList() },
+      { kind: "item", label: "New Changelist…", icon: "list-plus", run: () => newList() },
       { kind: "sep" },
-      { kind: "item", label: "Delete Changelist", icon: menuIcons.bad, detail: "Its changes go back to Unstaged", run: () => editLists({ kind: "delete", id: list.id }, `Deleted “${list.name}”: its changes are in Unstaged.`) },
+      { kind: "item", label: "Delete Changelist", icon: "list-x", detail: "Its changes go back to Unstaged", run: () => editLists({ kind: "delete", id: list.id }, `Deleted “${list.name}”: its changes are in Unstaged.`) },
       { kind: "item", label: "Discard All Changes…", icon: menuIcons.drop, danger: true, run: () => discardIn(key, files), ...none },
     ];
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -1139,14 +1153,22 @@
     menu = { ...at, entries, label: `${list.name} menu` };
   }
 
-  /** The menu of Unstaged's heading. */
-  function openUnstagedMenu(event: MouseEvent) {
+  function openGroupMenu(event: MouseEvent, group: Side | "untracked") {
     event.preventDefault();
-    const entries: MenuEntry[] = [{ kind: "header", label: "Unstaged" }];
-    if (shownTracked.length) entries.push({ kind: "item", label: "Stage All", icon: menuIcons.stage, run: () => stageIn("unstaged", shownTracked) });
-    entries.push({ kind: "item", label: "New Changelist…", icon: menuIcons.changelist, run: () => newList() });
-    if (lists?.active) entries.push({ kind: "item", label: "New Changes Go Here", icon: menuIcons.good, detail: `Instead of to “${listName(lists, lists.active)}”`, run: () => editLists({ kind: "activate", id: null }, "New changes go to Unstaged.") });
-    menu = { x: event.clientX, y: event.clientY, entries, label: "Unstaged menu" };
+    const name = group === "staged" ? "Staged" : group === "untracked" ? "Untracked" : "Unstaged";
+    const total = group === "staged" ? staged.length : group === "untracked" ? untracked.length : tracked.length;
+    const move = (files: FileChange[]) => group === "staged" ? unstage(files) : stageIn(group, files);
+    const entries = groupStageEntries(group, listOf(group), total, pickedFiles(group), indexBlocked, move);
+    if (group === "staged") {
+      if (!total) return;
+      entries.push(stashStagedItem({ act, stagedCount: () => staged.length }, indexBlocked));
+    } else {
+      if (entries.length) entries.push({ kind: "sep" });
+      entries.push({ kind: "item", label: "New Changelist…", icon: "list-plus", run: () => newList() });
+      if (group === "unstaged" && lists?.active) entries.push({ kind: "item", label: "New Changes Go Here", icon: menuIcons.good, detail: `Instead of to “${listName(lists, lists.active)}”`, run: () => editLists({ kind: "activate", id: null }, "New changes go to Unstaged.") });
+    }
+    entries.unshift({ kind: "header", label: name });
+    menu = { x: event.clientX, y: event.clientY, entries, label: `${name} menu` };
   }
 
   function renameList(list: Changelist) {
@@ -1207,7 +1229,7 @@
     entries.push({ kind: "item", label: "Unstaged", icon: here(null) ? menuIcons.good : menuIcons.changelist, run: () => move(null), ...(here(null) ? { off: true, detail: "It is here" } : off) });
     for (const l of lists?.lists ?? []) entries.push({ kind: "item", label: l.name, icon: here(l.id) ? menuIcons.good : menuIcons.changelist, run: () => move(l.id), ...(here(l.id) ? { off: true, detail: "It is here" } : off) });
     entries.push({ kind: "sep" });
-    entries.push({ kind: "item", label: "New Changelist…", icon: menuIcons.changelist, run: () => newList({ kind: "runs", path, keys }, `a change of ${splitPath(path).name}`), ...off });
+    entries.push({ kind: "item", label: "New Changelist…", icon: "list-plus", run: () => newList({ kind: "runs", path, keys }, `a change of ${splitPath(path).name}`), ...off });
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu = { x: box.left, y: box.bottom + 4, entries, label: "Move this change menu" };
   }
@@ -1368,7 +1390,7 @@
     tree={rows ? {
       rows, controls, onToggle: toggleFolder,
       onSelect: group === "conflicted" ? undefined : (folder) => tickAll(group, folder.files.map((file) => file.path)),
-      onMenu: group === "conflicted" ? undefined : (event, folder) => openFileMenu(event, folder.files[0], group, folder.files),
+      onMenu: group === "conflicted" ? undefined : (event, folder) => openFileMenu(event, folder, group),
     } : undefined}>
     {#snippet row(file)}{@render fileRow(file, group)}{/snippet}
   </ChangesFileList>
@@ -1624,7 +1646,7 @@
               selectAll: () => tickAll("unstaged", shownTracked.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
               picked: () => actOnPicked("unstaged"), all: () => stageIn("unstaged", shownTracked),
               discard: () => discardIn("unstaged", pickedUnstaged),
-              menu: openUnstagedMenu,
+              menu: (e) => openGroupMenu(e, "unstaged"),
             }} />
           {#if dragging?.group === "staged"}{@render dropRow("Drop to Unstage")}{/if}
           {#if !shut.unstaged}
@@ -1668,7 +1690,7 @@
               selectAll: () => tickAll("untracked", shownUntracked.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
               picked: () => actOnPicked("untracked"), all: () => stageIn("untracked", shownUntracked),
               discard: () => discardIn("untracked", pickedUntracked),
-
+              menu: (e) => openGroupMenu(e, "untracked"),
             }} />
             {#if untrackedOpen}
               {@render fileList(shownUntracked, "untracked", view)}
@@ -1683,7 +1705,7 @@
             events={{ open: (e) => openGroup(e, "staged"), toggle: () => { shut.staged = !shut.staged; },
               selectAll: () => tickAll("staged", shownStaged.map((f) => f.path)), keyDown: onFilesKey, keyUp: onFilesKeyUp,
               picked: () => actOnPicked("staged"), all: () => unstage(shownStaged),
-
+              menu: (e) => openGroupMenu(e, "staged"),
             }} />
           {#if dragging && dragging.group !== "staged"}{@render dropRow("Drop to Stage")}{/if}
           {#if !shut.staged}

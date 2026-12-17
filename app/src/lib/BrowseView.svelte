@@ -23,6 +23,7 @@
   import type { BrowseSearchHit, FileAt, HistoryRow, TreeItem } from "./types";
   import { shortId, splitPath } from "./format";
   import { bytes, imageType } from "./unusual";
+  import { folderEntries, openMenuWithKey } from "./changesMenu";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { BrowseMatches, browseText, foldersOf, leftOf, stepRow, treeRows, type BrowseJump, type BrowseLocation, type FileSearchCursor } from "./browseTree";
   import type { BrowseFindRequest, BrowseFindResult } from "./browseFind.worker";
@@ -444,6 +445,10 @@
   const order = $derived(query.trim() ? found?.map(({ key }) => key) ?? [] : rows.map((r) => r.item.path));
 
   function keydown(e: KeyboardEvent) {
+    if (e.currentTarget === list && cursor) {
+      const row = list?.querySelector<HTMLElement>(`[data-path="${CSS.escape(cursor)}"]`);
+      if (row && openMenuWithKey(e, row)) return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const next = stepRow(order, cursor, e.key === "ArrowDown" ? 1 : -1);
@@ -505,20 +510,24 @@
   function rowMenu(e: MouseEvent, item: TreeItem) {
     e.preventDefault();
     const entries: MenuEntry[] = [{ kind: "header", label: item.path }];
-    if (item.kind !== "folder" && item.kind !== "submodule") {
-      if (!snapshot) entries.push({ kind: "item", label: "File History", icon: menuIcons.history, run: () => fileHistory(item.path) });
+    const copyPath: MenuEntry = { kind: "item", label: "Copy Path", icon: menuIcons.copy, run: () => copy(item.path, `Copied ${item.path}.`) };
+    if (item.kind === "folder") entries.push(...folderEntries(scope, item.path, open.has(item.path), () => toggle(item.path)));
+    else if (item.kind === "submodule") entries.push(copyPath);
+    else {
+      if (!snapshot) entries.push(
+        { kind: "item", label: "Compare with Working Copy", icon: menuIcons.compare, run: () => compare(item.path) },
+        { kind: "item", label: "File History", icon: menuIcons.history, run: () => fileHistory(item.path) },
+      );
       entries.push(
         { kind: "item", label: "Local History", icon: menuIcons.localHistory, run: () => nav.openFile(item.path, NEWEST_SAVED) },
+        { kind: "sep" }, copyPath,
         { kind: "item", label: "Save As…", icon: menuIcons.patch, run: () => saveAs(item.path) },
       );
       if (!snapshot) entries.push(
         { kind: "sep" },
-        { kind: "item", label: "Take This Version…", icon: menuIcons.checkout, run: () => confirm.runner?.(takeVersionRequest(asFile(item.path), rev, row?.summary ?? null)) },
-        { kind: "item", label: "Compare with Working Copy", icon: menuIcons.compare, run: () => compare(item.path) },
-        { kind: "sep" },
+        { kind: "item", label: "Take This Version…", icon: menuIcons.undo, run: () => confirm.runner?.(takeVersionRequest(asFile(item.path), rev, row?.summary ?? null)) },
       );
     }
-    entries.push({ kind: "item", label: "Copy Path", icon: menuIcons.copy, run: () => copy(item.path, `Copied ${item.path}.`) });
     menu = { x: e.clientX, y: e.clientY, label: `Menu of ${item.name}`, entries };
   }
 

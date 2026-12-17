@@ -126,17 +126,20 @@
   function rowMenu(entry: Entry, event: MouseEvent, anchor?: HTMLElement) {
     event.preventDefault();
     const entries: MenuEntry[] = [
-      { kind: "item", label: "Copy Object ID", icon: menuIcons.copy, run: () => copy(entry.id, "Copied the object ID.") },
-    ];
-    if ("size" in entry) {
-      entries.push({ kind: "item", label: "Preview", run: () => {
+      { kind: "item", label: "Preview", icon: "search", run: () => {
+        if (!("size" in entry)) return show(entry);
         deep.selected = deep.expanded = entry.id;
         void tick().then(() => table?.focusRow(entry.id));
-      } }, { kind: "item", label: "Save As…", run: () => saveFile(entry.id) });
+      } },
+      { kind: "item", label: "Copy Object ID", icon: menuIcons.copy, run: () => copy(entry.id, "Copied the object ID.") },
+      { kind: "sep" },
+    ];
+    if ("size" in entry) {
+      entries.push({ kind: "item", label: "Save As…", icon: menuIcons.patch, run: () => saveFile(entry.id) });
     } else {
-      entries.push({ kind: "item", label: "Preview", run: () => show(entry) },
-        entry.kind === "stash" ? { kind: "item", label: "Restore Stash…", off: !!confirm.request, run: () => recover(entry) }
-          : { kind: "item", label: "Create Branch…", off: !!confirm.request, run: () => recover(entry) });
+      const stash = entry.kind === "stash";
+      entries.push({ kind: "item", label: stash ? "Restore Stash…" : "Create Branch…",
+        icon: stash ? "archive-restore" : menuIcons.newBranch, off: !!confirm.request, run: () => recover(entry) });
     }
     const position = anchor ? { anchor } : { x: event.clientX, y: event.clientY };
     menu = { ...position, label: "Recovery Actions", entries };

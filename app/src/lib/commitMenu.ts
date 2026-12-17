@@ -28,6 +28,8 @@ export interface CommitMenuApp {
   selectedRow: HistoryRow | null;
   rowsById: ReadonlyMap<string, HistoryRow>;
   openChanges: (id: string) => void;
+  openStash: (id: string, compare?: boolean, index?: number) => void;
+  newChangelist: () => void;
   /** The checked-out branch's own commits, above the trunk, which can be rewritten in place. */
   headStack: Set<string>;
   run: (request: Request | Promise<Request>) => unknown;
@@ -47,19 +49,6 @@ export interface CommitMenuApp {
   /** The Pull Request screen of a branch: its pull request, or the form for a new one. */
   /** The Pull Request screen of `branch`; `forge` "gitlab": its merge request. */
   openPull: (branch: string, number?: number | null, forge?: "github" | "gitlab") => void;
-}
-
-/** The right-click menu of a commit in the graph. */
-export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {
-  const entries = commitActions(scope, row, app);
-  const viewing: MenuEntry[] = [{ kind: "item", label: "Open Changes", icon: "file-diff", run: () => app.openChanges(row.id) }];
-  const { history } = app;
-  if (!row.worktree && history) {
-    viewing.push({ kind: "sub", label: "Compare with…", icon: menuIcons.compare, menu: () => comparisonMenu(history, row, app) });
-  }
-  if (!entries.length) return viewing;
-  entries.splice(entries[0].kind === "header" ? 1 : 0, 0, ...viewing, { kind: "sep" });
-  return entries;
 }
 
 function comparisonMenu(history: History, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {
@@ -109,24 +98,34 @@ function comparisonMenu(history: History, row: HistoryRow, app: CommitMenuApp): 
   return items;
 }
 
-function commitActions(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {
-  const { history, ctx, headStack, run, copyText, copyMessage } = app;
-  if (!ctx || !history) return [];
+/** The right-click menu of a commit in the graph. */
+export function commitMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): MenuEntry[] {
+  const { history, ctx, headStack, run, copyText } = app;
+  const viewing: MenuEntry[] = [{ kind: "item", label: "Open Changes", icon: "file-diff", run: () => app.openChanges(row.id) }];
+  if (!row.worktree && history) {
+    viewing.push({ kind: "sub", label: "Compare with…", icon: menuIcons.compare, menu: () => comparisonMenu(history, row, app) });
+  }
+  if (!ctx || !history) return viewing;
+  const withViewing = ([header, ...actions]: MenuEntry[]): MenuEntry[] => [header, ...viewing, { kind: "sep" }, ...actions];
   if (row.worktree) {
-    return [
-      { kind: "header", label: row.summary },
-      { kind: "item", label: "Stash Changes…", icon: menuIcons.stash, run: () => run(stashRequest(ctx)) },
-    ];
+    const entries: MenuEntry[] = [{ kind: "header", label: row.summary }, ...viewing];
+    if (!history.operation && !history.bisect) {
+      entries.push({ kind: "sep" }, { kind: "item", label: "Stash Changes…", icon: menuIcons.stash, run: () => run(stashRequest(ctx)) });
+      if (row.worktree.staged) entries.push({ kind: "item", label: "Stash All Staged Changes…", icon: menuIcons.stash, run: () => run(stashRequest(ctx, "", false, true)) });
+    }
+    entries.push({ kind: "sep" }, { kind: "item", label: "New Changelist…", icon: "list-plus", run: app.newChangelist });
+    return entries;
   }
   const stash = history.stashes.find((s) => s.id === row.id);
-  if (stash) return stashMenu(scope, ctx, stash, run, (text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`));
+  if (stash) return withViewing(stashMenu(scope, ctx, stash, run, (text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`), app.openStash));
   const item = (label: string, icon: LucideName, act: () => void, danger = false): MenuEntry => ({ kind: "item", label, icon, run: act, danger });
-  if (history.bisect) return bisectMenu(scope, row, ctx, item, history, app);
+  if (history.bisect) return withViewing(bisectMenu(scope, row, ctx, item, history, app));
   const isHead = row.id === history.head.commit;
   const here = history.head.branch ?? "HEAD";
   const entries: MenuEntry[] = [{ kind: "header", label: `${row.id.slice(0, 7)} · ${row.summary}` }];
+  entries.push(...viewing, copyMenu(row, app), browseItem(row, item, app));
   const group = (items: MenuEntry[]) => {
-    if (items.length) entries.push(...(entries.length > 1 ? [{ kind: "sep" } as MenuEntry] : []), ...items);
+    if (items.length) entries.push({ kind: "sep" }, ...items);
   };
   // A commit many branches point at lists the first few; the rest are in the branch list.
   const others = row.labels.filter((l) => l.kind === "local" && l.name !== history!.head.branch);
@@ -134,6 +133,10 @@ function commitActions(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): M
   if (others.length > 3) switching.push({ kind: "note", label: `${others.length - 3} more branches here, in the branch list.` });
   if (!isHead) switching.push(item("Check Out This Commit…", menuIcons.checkout, () => run(detachRequest(ctx, row))));
 
+  const editing: MenuEntry[] = [];
+  const fixes: MenuEntry[] = [];
+  const stack: MenuEntry[] = [];
+  const resetOrDrop: MenuEntry[] = [];
   // Branches at this commit can be merged or rebased onto right here, as from the branch list;
   // the commit itself can be copied, undone or made the branch's tip. None of it while a merge
   // or rebase waits to be finished.
@@ -146,14 +149,14 @@ function commitActions(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): M
     const inHead = ancestors(history, history.head.commit).has(row.id);
     const locked = inHead && lockedCommit(history, row);
     const dropping = dropsPushed(history, row.id);
+    if (!inHead && history.head.commit) switching.push(item(`Cherry-Pick onto ${here}`, menuIcons.cherry, () => run(cherryPickRequest(ctx, row))));
     for (const label of mergeable) {
       switching.push(item(`Merge ${label.name} into ${here}…`, menuIcons.merge, () => run(mergeRequest(scope, ctx, label))));
       if (history.head.branch && !dropping) switching.push(item(`Rebase ${here} onto ${label.name}…`, menuIcons.rebase, () => run(mergeRequest(scope, ctx, label, "rebase"))));
     }
-    group(switching);
-    const editing: MenuEntry[] = [];
-    if (isHead && row.parents.length === 1 && !locked) editing.push(item("Undo Commit", menuIcons.undo, () => run(undoCommitRequest(ctx, row))));
+
     if (isHead && !locked) editing.push(item("Edit Message…", menuIcons.edit, () => run(editMessageRequest(scope, ctx, row))));
+    if (isHead && row.parents.length === 1 && !locked) editing.push(item("Undo Commit", menuIcons.undo, () => run(undoCommitRequest(ctx, row))));
     // The checked-out branch's own commits, above the trunk, can be rewritten in place.
     const own = headStack.has(row.id);
     if (own && !isHead) {
@@ -161,33 +164,28 @@ function commitActions(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): M
       const staged = history.rows[0]?.worktree?.staged ?? 0;
       if (staged) editing.push(item("Add Staged Changes to This Commit…", menuIcons.stage, () => run(addToCommitRequest(ctx, row))));
     }
-    if (own && row.parents.length === 1) editing.push(item("Split Commit…", menuIcons.split, () => app.openSplit(row)));
-    if (own && headStack.has(row.parents[0] ?? "")) editing.push(item("Squash into Previous…", menuIcons.merge, () => run(squashRequest(scope, ctx, row))));
-    if (own) editing.push(item("Edit Stack…", menuIcons.rebase, () => app.openStack(null)));
-    if (own) editing.push(item("Drop Commit…", menuIcons.drop, () => run(dropCommitRequest(scope, ctx, row)), true));
-    group(editing);
+    if (own && headStack.has(row.parents[0] ?? "")) stack.push(item("Squash into Previous…", menuIcons.merge, () => run(squashRequest(scope, ctx, row))));
+    if (own && row.parents.length === 1) stack.push(item("Split Commit…", menuIcons.split, () => app.openSplit(row)));
+    if (own) stack.push(item("Edit Stack…", menuIcons.rebase, () => app.openStack(null)));
 
-    const branchActions: MenuEntry[] = [];
-    if (!inHead && history.head.commit) branchActions.push(item(`Cherry-Pick onto ${here}`, menuIcons.cherry, () => run(cherryPickRequest(ctx, row))));
-    if (inHead) branchActions.push(item("Revert Commit…", menuIcons.revert, () => run(revertRequest(ctx, row))));
+    if (inHead) fixes.push(item("Revert Commit…", menuIcons.revert, () => run(revertRequest(ctx, row))));
+    if (inHead && history.head.branch) fixes.push(item("Fix a Mistake…", menuIcons.fix, () => app.openFixes(row.id)));
+
+    // Bisect: from a branch tip (or HEAD) back to a tag, or from an older commit up to HEAD.
+    if (isHead || row.labels.some((l) => l.kind === "local")) fixes.push(item("Find What Broke This…", menuIcons.bisect, () => run(bisectStartRequest(ctx, { bad: row }))));
+    else if (inHead) fixes.push(item("Find First Bad Commit After This…", menuIcons.bisect, () => run(bisectStartRequest(ctx, { good: row }))));
+    const branch = protectedHead(history);
+    if (branch && (locked || dropping)) fixes.push({ kind: "note", label: lockedNote(branch) });
+
     if (!isHead && history.head.commit && !dropping) {
-      branchActions.push({
+      resetOrDrop.push({
         kind: "sub",
         label: `Reset ${here} to Here`,
         icon: menuIcons.reset,
-        entries: resetModes.map((m) => ({ label: m.label, hint: m.keeps, danger: m.mode === "hard", run: () => run(resetRequest(ctx, row, m.mode)) })),
+        entries: resetModes.map((m) => ({ label: m.label, icon: m.mode === "soft" ? "square-check" : m.mode === "mixed" ? "square-minus" : "triangle-alert", hint: m.keeps, danger: m.mode === "hard", run: () => run(resetRequest(ctx, row, m.mode)) })),
       });
     }
-    if (inHead && history.head.branch) branchActions.push(item("Fix a Mistake…", menuIcons.fix, () => app.openFixes(row.id)));
-
-    // Bisect: from a branch tip (or HEAD) back to a tag, or from an older commit up to HEAD.
-    if (isHead || row.labels.some((l) => l.kind === "local")) branchActions.push(item("Find What Broke This…", menuIcons.bisect, () => run(bisectStartRequest(ctx, { bad: row }))));
-    else if (inHead) branchActions.push(item("Find First Bad Commit After This…", menuIcons.bisect, () => run(bisectStartRequest(ctx, { good: row }))));
-    const branch = protectedHead(history);
-    if (branch && (locked || dropping)) branchActions.push({ kind: "note", label: lockedNote(branch) });
-    group(branchActions);
-  } else {
-    group(switching);
+    if (own) resetOrDrop.push(item("Drop Commit…", menuIcons.drop, () => run(dropCommitRequest(scope, ctx, row)), true));
   }
 
   // Pull and merge requests of the branches that end here, as from the branch list.
@@ -237,28 +235,19 @@ function commitActions(scope: RepoScope, row: HistoryRow, app: CommitMenuApp): M
       entries: tagsHere.map((name) => ({ label: `${name}…`, danger: true, run: () => run(deleteTagRequest(scope, ctx, name)) })),
     });
   }
-  group(reviewing);
-  const looking: MenuEntry[] = [browseItem(row, item, app)];
   const rowBranch = row.graph.branch ?? (row.graph.color === 0 ? history.trunk : null);
   const onBranch = !!history.head.branch && !!rowBranch && rowBranch === history.head.branch;
   const applyBlocked = !onBranch
     ? "Switch to this branch to apply patches."
     : history.operation ? "Finish or abort what git is in the middle of first." : undefined;
-  looking.push(
-    patchesMenu(scope, row, app, applyBlocked),
-    {
-      kind: "sub",
-      label: "Copy",
-      icon: menuIcons.copy,
-      entries: [
-        { label: "SHA", hint: row.id.slice(0, 7) + "…", run: () => copyText(row.id, `Copied ${row.id.slice(0, 7)}.`) },
-        { label: "Short SHA", hint: row.id.slice(0, 7), run: () => copyText(row.id.slice(0, 7), `Copied ${row.id.slice(0, 7)}.`) },
-        { label: "Message", run: () => copyMessage(row.id) },
-        { label: "Commit Link", off: true, run: () => {} },
-      ],
-    },
-  );
-  group(looking);
+  reviewing.push(patchesMenu(scope, row, app, applyBlocked));
+
+  group(switching);
+  group(editing);
+  group(reviewing);
+  group(fixes);
+  group(stack);
+  group(resetOrDrop);
   return entries;
 }
 
@@ -271,7 +260,7 @@ function bisectMenu(scope: RepoScope,
   history: History,
   app: CommitMenuApp,
 ): MenuEntry[] {
-  const { run, copyText, copyMessage } = app;
+  const { run } = app;
   const bisect = history.bisect!;
   const entries: MenuEntry[] = [{ kind: "header", label: `${row.id.slice(0, 7)} · ${row.summary}` }];
   if (!bisect.found) {
@@ -283,23 +272,27 @@ function bisectMenu(scope: RepoScope,
   entries.push(item("New Branch from Here…", menuIcons.newBranch, () => run(newBranchRequest(scope, ctx, undefined, row))), item("New Tag Here…", menuIcons.tag, () => run(newTagRequest(scope, ctx, row))));
   entries.push({ kind: "sep" }, browseItem(row, item, app));
   entries.push(patchesMenu(scope, row, app, "Finish the bisect first."));
-  entries.push({
+  entries.push(copyMenu(row, app));
+  return entries;
+}
+
+function copyMenu(row: HistoryRow, { copyText, copyMessage }: CommitMenuApp): MenuEntry {
+  return {
     kind: "sub",
     label: "Copy",
     icon: menuIcons.copy,
     entries: [
-      { label: "SHA", hint: row.id.slice(0, 7) + "…", run: () => copyText(row.id, `Copied ${row.id.slice(0, 7)}.`) },
-      { label: "Short SHA", hint: row.id.slice(0, 7), run: () => copyText(row.id.slice(0, 7), `Copied ${row.id.slice(0, 7)}.`) },
-      { label: "Message", run: () => copyMessage(row.id) },
-      { label: "Commit Link", off: true, run: () => {} },
+      { label: "SHA", icon: "git-commit-horizontal", hint: row.id.slice(0, 7) + "…", run: () => copyText(row.id, `Copied ${row.id.slice(0, 7)}.`) },
+      { label: "Short SHA", icon: "text", hint: row.id.slice(0, 7), run: () => copyText(row.id.slice(0, 7), `Copied ${row.id.slice(0, 7)}.`) },
+      { label: "Message", icon: "message-square-text", run: () => copyMessage(row.id) },
+      { label: "Commit Link", icon: "link", off: true, run: () => {} },
     ],
-  });
-  return entries;
+  };
 }
 
 function patchesMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp, applyBlocked: string | undefined): MenuEntry {
   const entries: SubEntry[] = [
-    { label: "Save as Patch…", run: () => app.run(savePatchesRequest(scope, app.patchTarget(row))) },
+    { label: "Save as Patch…", icon: "file-down", run: () => app.run(savePatchesRequest(scope, app.patchTarget(row))) },
   ];
   const selected = app.selectedRow;
   const rows = app.history?.rows;
@@ -312,6 +305,7 @@ function patchesMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp, appl
       const first = older.id.slice(0, 7);
       const last = newer.id.slice(0, 7);
       entries.push({
+        icon: "layers",
         label: range.count === 1 ? "Save 1 Commit as Patch…" : `Save ${range.count} Commits as Patches…`,
         hint: `${first} → ${last}`,
         run: () => app.run(savePatchesRequest(scope, {
@@ -322,7 +316,7 @@ function patchesMenu(scope: RepoScope, row: HistoryRow, app: CommitMenuApp, appl
       });
     }
   }
-  entries.push({ label: "Apply Patches…", off: !!applyBlocked, detail: applyBlocked, run: app.applyPatches });
+  entries.push({ label: "Apply Patches…", icon: "file-diff", separatorBefore: true, off: !!applyBlocked, detail: applyBlocked, run: app.applyPatches });
   return { kind: "sub", label: "Patches", icon: menuIcons.patch, entries };
 }
 

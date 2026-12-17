@@ -18,7 +18,7 @@
   import { useRepoScope } from "./repoScope";
   import { combo, pressed } from "./shortcuts";
   import { revealStashPath, stashFileRows, type StashFileRow } from "./stashList";
-  import { filteredFiles, selectablePaths, type StashRow, type StashTarget } from "./stashView";
+  import { filteredFiles, selectablePaths, type StashMenuTarget, type StashRow, type StashTarget } from "./stashView";
   import { fileTabs, tabStepper } from "./tabs";
   import type { FileChange } from "./types";
 
@@ -27,7 +27,7 @@
     onOpen: (target: StashTarget, focusDiff: boolean) => void;
     onFilter: (key: string, query: string) => void;
     onCheck: (key: string, paths: string[]) => void;
-    onMenu: (event: MouseEvent, row: StashRow, file?: FileChange) => void;
+    onMenu: (event: MouseEvent, row: StashRow, target: StashMenuTarget) => void;
     onRetry: (key: string) => void;
     focusCard: (key: string) => void;
   } = $props();
@@ -84,7 +84,7 @@
   }
 
   function rowKey(event: KeyboardEvent, row: StashFileRow) {
-    if (row.kind === "file" && openMenuWithKey(event)) return;
+    if (row.kind !== "untracked" && openMenuWithKey(event)) return;
     if (fileFocusDirection(event)) return;
     if (pressed("tickFile", event) || pressed("selectAllFiles", event)) {
       event.preventDefault();
@@ -131,7 +131,8 @@
       aria-expanded={entry.kind === "file" ? undefined : entry.open}
       onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); activate(entry, false); }}
       onkeydown={(event) => rowKey(event, entry)}
-      oncontextmenu={file ? (event) => onMenu(event, item, file) : undefined}>
+      oncontextmenu={entry.kind === "untracked" ? undefined : (event) => onMenu(event, item, entry.kind === "file"
+        ? entry.file : { path: entry.path, open: entry.open, toggle: () => toggle(entry.key) })}>
       {#if entry.kind === "file"}
         {@const badge = changeBadge[untrackedPaths.has(entry.file.path) ? "untracked" : entry.file.status]}
         {#if conflicts.has(entry.file.path)}

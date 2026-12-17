@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Menu from "./Menu.svelte";
+  import { diffFileMenu, openMenuWithKey } from "./changesMenu";
+  import { useRepoScope } from "./repoScope";
   import type { FileChange } from "./types";
   import { SvelteSet } from "svelte/reactivity";
   import { changeBadge as badge } from "./changesList";
@@ -17,6 +20,9 @@
     expanded?: boolean; onToggle?: () => void;
     onOpen: (path: string) => void; onKeyDown?: (event: KeyboardEvent) => void; onKeyUp?: (event: KeyboardEvent) => void;
   } = $props();
+  const scope = useRepoScope();
+  let menu = $state.raw<ReturnType<typeof diffFileMenu> | null>(null);
+  $effect(() => { if (!scope.isActive()) menu = null; });
   const help = "Files of the commit Amend replaces: they stay in it, with the staged changes added";
   const tree = $derived(!onToggle && listView.tree);
   const closedFolders = new SvelteSet<string>();
@@ -28,6 +34,7 @@
   }
 
   function onFileKey(event: KeyboardEvent, file: FileChange, index?: number) {
+    if (openMenuWithKey(event)) return;
     if (onKeyDown) return onKeyDown(event);
     const by = fileFocusDirection(event);
     if (!by) return activateFile(event, () => onOpen(file.path));
@@ -57,6 +64,7 @@
     {@const open = opened === file.path}
     <div class="file diff-list-row diff-list-file" class:open>
       <button class="name diff-list-row-control" data-group="amend" data-path={file.path} data-file-focus={historyFileKey("amend", file.path)} onkeydown={(event) => onFileKey(event, file, index)} onkeyup={onKeyUp}
+        oncontextmenu={event => (menu = diffFileMenu(scope, event, file.path, onOpen))}
         onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onOpen(file.path); }} aria-current={open ? "true" : undefined} title="{file.path} · its changes in the last commit">
         {#if view || tree}<HistoryIcon path={file.path} />{/if}
         <span class="diff-list-badge {b.tone}" title={b.title}>{b.text}</span>
@@ -73,6 +81,10 @@
   {:else}
     {#each files as file, index (file.path)}{@render fileRow(file, index)}{/each}
   {/if}
+{/if}
+
+{#if menu}
+  <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
 {/if}
 
 <style>

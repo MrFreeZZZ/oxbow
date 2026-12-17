@@ -59,21 +59,22 @@ function edit(repo: RepoSettings, paths: string[], at: number | null, path: stri
 export function worktreeFilesGroup(repo: RepoSettings): Group {
   const paths = configuredFiles(repo);
   const busy = () => model.loading || model.worktreeFilesSaving;
-  const rows = paths.map((path, at): Row => ({
-    id: `worktree-file:${at}`,
-    label: path,
-    mono: true,
-    off: busy,
-    control: { type: "button", label: "Edit…", run: () => confirm.run(edit(repo, paths, at, path)) },
-    more: () => [{
-      kind: "item",
-      label: "Remove File",
-      danger: true,
-      icon: menuIcons.drop,
-      off: busy(),
-      run: () => save(repo, paths.filter((_, index) => index !== at)).catch((err) => confirm.fail(err)),
-    }],
-  }));
+  const rows = paths.map((path, at): Row => {
+    const open = () => confirm.run(edit(repo, paths, at, path));
+    return {
+      id: `worktree-file:${at}`,
+      label: path,
+      mono: true,
+      off: busy,
+      control: { type: "button", label: "Edit…", run: open },
+      more: () => [
+        { kind: "item", label: "Edit…", icon: menuIcons.edit, off: busy(), run: open },
+        { kind: "sep" },
+        { kind: "item", label: "Remove File", danger: true, icon: menuIcons.drop, off: busy(),
+          run: () => save(repo, paths.filter((_, index) => index !== at)).catch((err) => confirm.fail(err)) },
+      ],
+    };
+  });
   rows.push({
     id: "worktree-file:add",
     label: paths.length ? "Add a file" : "No worktree files",

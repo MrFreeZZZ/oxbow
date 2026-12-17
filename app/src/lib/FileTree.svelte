@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { openMenuWithKey } from "./changesMenu";
+  import Menu, { type MenuEntry } from "./Menu.svelte";
+  import { useRepoScope } from "./repoScope";
+  import { folderEntries, openMenuWithKey } from "./changesMenu";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, plainEnter } from "./diffFileNavigation";
   import type { FileTreeFolder, FileTreeRow } from "./fileTree";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
@@ -20,6 +22,17 @@
     enterToggles?: boolean;
   } = $props();
   let root = $state<HTMLDivElement>();
+
+  const scope = useRepoScope();
+  let menu = $state.raw<{ x: number; y: number; label: string; entries: MenuEntry[] } | null>(null);
+  $effect(() => { if (!scope.isActive()) menu = null; });
+
+  function folderMenu(event: MouseEvent, folder: FileTreeFolder<FileChange>) {
+    if (onMenu) return onMenu(event, folder);
+    event.preventDefault();
+    const entries: MenuEntry[] = [{ kind: "header", label: folder.path }, ...folderEntries(scope, folder.path, folder.open, () => onToggle(folder.key))];
+    menu = { x: event.clientX, y: event.clientY, label: `${folder.path} menu`, entries };
+  }
 
   function onKey(event: KeyboardEvent) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -47,7 +60,7 @@
   }
 
   function folderKey(event: KeyboardEvent, folder: FileTreeFolder<FileChange>) {
-    if (onMenu && openMenuWithKey(event)) return;
+    if (openMenuWithKey(event)) return;
     if (onSelect && pressed("tickFile", event)) {
       event.preventDefault();
       if (!event.repeat) onSelect(folder);
@@ -72,7 +85,7 @@
           aria-expanded={entry.open} aria-label={`${entry.name}, ${entry.files.length} changed ${entry.files.length === 1 ? "file" : "files"}`} title={entry.path}
           onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onToggle(entry.key); }}
           onkeydown={(event) => folderKey(event, entry)}
-          oncontextmenu={onMenu && ((event) => onMenu?.(event, entry))}
+          oncontextmenu={(event) => folderMenu(event, entry)}
         >
           <FileTreeFolderIcon path={entry.path} open={entry.open} />
           <span>{entry.name}</span>
@@ -90,6 +103,10 @@
     {#each rows as entry (entry.key)}{@render treeRow(entry)}{/each}
   {/if}
 </div>
+
+{#if menu}
+  <Menu {...menu} onClose={() => (menu = null)} />
+{/if}
 
 <style>
   .folder-row { position: relative; }

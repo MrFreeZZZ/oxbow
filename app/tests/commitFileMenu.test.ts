@@ -17,6 +17,7 @@ const saved: unknown[][] = [];
 const notes: unknown[][] = [];
 const failures: unknown[] = [];
 const nav = {
+  repo,
   fileMode: "changes",
   files: [] as unknown[],
   openFile(...args: unknown[]) { this.files.push(args); },
@@ -75,18 +76,17 @@ function reset() {
   api.saveFilePatch = async (...args: unknown[]) => { saved.push(args); };
 }
 
-// Blame keeps its slot between File History and Browse when the caller reveals it.
+// Blame keeps its slot between File History and Copy when the caller reveals it.
 {
   let allow = false;
   const entries = menu(file("modified"), () => allow).entries;
   const blame = item(entries, "Blame at This Commit");
   const order = [
     "app.py · modified in this commit",
-    "Revert This File", "Take This Version…", "Compare with Working Copy", "Save File Patch…",
-    "---",
-    "File History", "Blame at This Commit", "Browse Files at This Commit",
-    "---",
-    "Open Working Copy", "Reveal in Finder", "Local History", "Copy Path/Reference",
+    "Compare with Working Copy", "File History", "Blame at This Commit", "Copy Path/Reference",
+    "---", "Browse Files at This Commit", "Open Working Copy", "Reveal in Finder", "Local History",
+    "---", "Save File Patch…",
+    "---", "Revert This File", "Take This Version…",
   ];
   const at = order.indexOf(blame.label);
   assert.equal(entries[at], blame);
@@ -96,7 +96,7 @@ function reset() {
   assert.equal(blame.hidden, false);
   assert.equal(entries[at], blame);
   assert.deepEqual(visibleLabels(entries), order);
-  assert.equal(entries.at(-1)?.kind, "sub");
+  assert.equal(blame.icon, "user");
   blame.run();
   assert.equal(nav.fileMode, "blame");
   assert.deepEqual(nav.files, [[file().path, sha, { base: sha, at: sha }]]);
@@ -108,8 +108,8 @@ for (const [inHead, actions] of [
   [null, ["Revert This File", "Cherry-Pick This File"]],
 ] as const) {
   const entries = visibleLabels(menu(file("modified"), undefined, { ...ctx, inHead, split() {} }).entries);
-  assert.deepEqual(entries.slice(1, entries.indexOf("---")), [
-    ...actions, "Take This Version…", "Compare with Working Copy", "Split into a New Commit…", "Save File Patch…",
+  assert.deepEqual(entries.slice(entries.indexOf("Save File Patch…")), [
+    "Save File Patch…", "Split into a New Commit…", "---", ...actions, "Take This Version…",
   ]);
 }
 
@@ -152,19 +152,17 @@ for (const split of [undefined, () => {}]) {
   const splitLabels = split ? ["Split into a New Commit…"] : [];
   assert.deepEqual(visibleLabels(menu(file("deleted"), undefined, context).entries), [
     "app.py · deleted in this commit",
-    "Revert This File", ...splitLabels, "Save File Patch…",
-    "---",
-    "File History",
-    "---",
-    "Open Working Copy", "Local History", "Copy Path/Reference",
+    "File History", "Copy Path/Reference",
+    "---", "Open Working Copy", "Local History",
+    "---", "Save File Patch…", ...splitLabels,
+    "---", "Revert This File",
   ]);
   const submodule = file("modified", { path: "vendor/module", submodule: { moved: true } });
   assert.deepEqual(visibleLabels(menu(submodule, undefined, context).entries), [
     "module · modified in this commit",
-    ...(split ? [...splitLabels, "---"] : []),
-    "File History",
-    "---",
-    "Reveal in Finder", "Local History", "Copy Path/Reference",
+    "File History", "Copy Path/Reference",
+    "---", "Reveal in Finder", "Local History",
+    ...(split ? ["---", ...splitLabels] : []),
   ]);
 }
 
@@ -188,4 +186,39 @@ for (const split of [undefined, () => {}]) {
   const shown = list.indexOf("{:else if !entry.hidden}");
   const index = list.indexOf("data-index={i}");
   assert.ok(shown > 0 && index > shown);
+}
+
+// File History must act on the right-clicked row, including its pre-rename path at the parent.
+{
+  reset();
+  const view = fs.readFileSync(new URL("../src/lib/FileHistoryView.svelte", import.meta.url), "utf8");
+  const handlers = view.slice(view.indexOf("  function select(id:"), view.indexOf("  async function lineHistory("))
+    + view.slice(view.indexOf("  function changeMenu("), view.indexOf("  function savedMenu("));
+  const historyMenu = Function(...Object.keys(globals), "scope", `${js}
+    return c => {
+      const commitFileEntriesInRepo = commitFileEntries.bind(null, scope);
+      const inHead = () => true, closeVersionComparison = () => {};
+      let at, menu, compareSelection, selected = "another", comparing = {}, savedPick = {}, line;
+      ${ts.transpile(handlers.replaceAll("commitFileEntries(", "commitFileEntriesInRepo("), { target: ts.ScriptTarget.ES2022 })}
+      changeMenu({ type: "contextmenu", preventDefault() {}, currentTarget: { getBoundingClientRect() { return {}; } } }, c);
+      return { entries: menu.entries, state: () => ({ at, selected, comparing, savedPick }) };
+    };`)(...Object.values(globals), globals);
+  const c = { ...file("renamed", { oldPath: "src/old.py" }), id: sha, summary: "Rename", parents: ["parent"] };
+  const { entries, state } = historyMenu(c);
+  assert.deepEqual(visibleLabels(entries), [
+    `app.py in ${shortId(sha)}`, "Select for Compare", "Compare with Selected", "Compare with Working Copy",
+    "---", "Blame Here", "Blame Before", "Browse Files at This Commit",
+    "---", "Copy SHA", "Copy Path/Reference", "Save File Patch…",
+    "---", "Revert This File", "Take This Version…",
+  ]);
+  item(entries, "Blame Here").run();
+  assert.deepEqual(state(), { selected: sha, at: { rev: sha, path: c.path }, comparing: null, savedPick: null });
+  item(entries, "Blame Before").run();
+  assert.deepEqual(state().at, { rev: c.parents[0], path: c.oldPath });
+  assert.equal(item(historyMenu({ ...c, status: "added" }).entries, "Blame Before").off, true);
+  assert.equal(item(historyMenu({ ...c, parents: [] }).entries, "Blame Before").off, true);
+  assert.equal(item(historyMenu({ ...c, status: "deleted" }).entries, "Blame Here").off, true);
+  assert.ok(!visibleLabels(historyMenu({ ...c, parents: ["left", "right"] }).entries).includes("Save File Patch…"));
+  await item(entries, "Save File Patch…").run();
+  assert.deepEqual(saved, [[repo, sha, c.path, c.oldPath, dialog.to]]);
 }
