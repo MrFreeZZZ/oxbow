@@ -1,0 +1,400 @@
+// The Ubuntu controller owns the only decision for one public attempt and phase.
+import { execFileSync } from "node:child_process";
+import { createHash, sign } from "node:crypto";
+import { appendFileSync, createWriteStream, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { identity, platforms } from "./release.mjs";
+import { verifyTransfer } from "./macos-package.mjs";
+
+const source = "MrFreeZZZ/oxbow";
+const build = "MrFreeZZZ/oxbow-build";
+const buildId = 1501045709;
+const workflow = 458331536;
+const policy = "4dc1272376f5ba3b08519ea3804097603f498383";
+const runnerId = 2;
+const grace = 120000;
+const poll = 15000;
+const workLimit = phase => phase === "tests" ? 3600000 : 7200000;
+const unavailableLimit = 300000;
+const positive = value => Number.isSafeInteger(value) && value > 0;
+const digest = value => createHash("sha256").update(value).digest("hex");
+
+function check(ok) {
+  if (!ok) throw Error("Invalid Mac controller input or response");
+}
+
+export function prepare(channel, outputs) {
+  const { sha, version, tag, epoch, base_release, commits_since_release } = outputs;
+  const info = identity(channel, version, sha, tag);
+  const all = JSON.parse(outputs.matrix).include.map(item => item.platform);
+  check(isDeepStrictEqual(all, platforms[channel]));
+  const matrix = all.filter(name => name.startsWith("darwin-"));
+  const resolve = JSON.stringify({ repository: source, ...info, epoch, base_release, commits_since_release, matrix });
+  return { resolve, digest: digest(resolve) };
+}
+
+function request(env) {
+  const { GITHUB_REF: ref, GITHUB_EVENT_NAME: event, PHASE: phase, MAC_RESOLVE: resolve } = env;
+  const spec = JSON.parse(resolve);
+  const { channel, version, sha, tag } = spec;
+  identity(channel, version, sha, tag);
+  check(spec.repository === source && digest(resolve) === env.MAC_DIGEST &&
+    isDeepStrictEqual(spec.matrix, platforms[channel].filter(name => name.startsWith("darwin-"))));
+  check(env.RUNNER_OS === "Linux" && env.RUNNER_ENVIRONMENT === "github-hosted" &&
+    env.GITHUB_REPOSITORY === source && env.GITHUB_REPOSITORY_ID === "1405592001" &&
+    env.GITHUB_WORKFLOW_REF === source + "/.github/workflows/" + channel + ".yml@" + ref);
+  check(event === "workflow_dispatch" || event === "push");
+  const manual = event === "workflow_dispatch" && channel === "release";
+  check(ref === (channel === "preview" ? "refs/heads/preview" : manual ? "refs/heads/main" : "refs/tags/" + tag));
+  check(manual || env.GITHUB_SHA === sha);
+  const id = [env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, phase].join("-");
+  check(/^[1-9]\d*-[1-9]\d*-(tests|package)$/.test(id));
+  return { id, phase, resolve, spec };
+}
+
+// All clocks are milliseconds. Offline requires consecutive observations. An API
+// outage breaks that interval and never counts as evidence of a disconnected Mac.
+export function decide(state, observation, now) {
+  if (["accept", "hosted", "fail", "cancel"].includes(state.action)) return state;
+  const { kind } = observation;
+  const next = { ...state };
+  const result = (action, reason) => ({ ...next, action, reason });
+  if (kind === "cancelled") return result("cancel", "cancelled");
+  if (kind === "success") return result("accept", "verified private job");
+  if (kind === "failure") return result("fail", "private job failed or invalid");
+  if (kind === "disk") return result("hosted", "insufficient disk space");
+  if (kind === "expired" && now - state.sent >= grace) return result("hosted", "late start");
+  if (state.sent == null) {
+    if (kind !== "ready") return result("hosted", observation.reason ?? "Mac unavailable");
+    next.sent = now;
+    return result("dispatch", "Mac ready");
+  }
+  if (kind === "running" || kind === "offline") {
+    next.started ??= observation.started ?? now;
+  }
+  if (next.started != null && now - next.started >= workLimit(state.phase)) return result("fail", "Mac job time limit");
+  next.offline = kind === "offline" ? state.offline ?? now : undefined;
+  next.unknown = kind === "unknown" ? state.unknown ?? now : undefined;
+  if (kind === "unknown") {
+    if (now - next.unknown >= unavailableLimit) return result("fail", "private status unavailable");
+  } else if (kind === "queued" || kind === "unmatched") {
+    if (next.started != null) return result("fail", "lost job identity");
+    if (now - state.sent >= grace) return result("hosted", "no start confirmed");
+  } else if (kind === "offline") {
+    if (now - next.offline >= grace) return result("hosted", "Mac disconnected");
+  } else if (kind !== "running") return result("fail", "unexpected private status");
+  return result("wait", kind);
+}
+
+async function mac(api, signal) {
+  const { total_count, runners } = await api("/runners?per_page=100", undefined, signal);
+  function eligible(item) {
+    const labels = item.labels.map(label => label.name.toLowerCase());
+    return ["self-hosted", "macos", "arm64", "oxbow-mac"].every(label => labels.includes(label));
+  }
+  const matches = runners.filter(item => item.id === runnerId || item.name === "oxbow-mac" || eligible(item));
+  const [runner] = matches;
+  check(total_count === runners.length && matches.length === 1 && runner.id === runnerId && runner.name === "oxbow-mac");
+  check(eligible(runner));
+  return runner;
+}
+
+function trusted(run, requestId, id) {
+  return positive(id) && run.id === id && run.run_attempt === 1 && run.display_title === requestId &&
+    run.workflow_id === workflow && run.path === ".github/workflows/macos.yml" && run.event === "workflow_dispatch" &&
+    run.head_branch === "main" && run.head_sha === policy &&
+    [run.repository, run.head_repository].every(repo => repo?.id === buildId && repo.full_name === build);
+}
+
+async function observe(session, api, signal) {
+  const get = path => api(path, undefined, signal);
+  const failure = { kind: "failure" };
+  if (!session.id) {
+    // A lost POST response is ambiguous. Never dispatch a second time.
+    const created = encodeURIComponent(">=" + new Date(session.sent - 60000).toISOString().slice(0, 19) + "Z");
+    const path = `/workflows/${workflow}/runs?branch=main&event=workflow_dispatch&created=${created}&per_page=100`;
+    let match;
+    const seen = new Set();
+    for (let page = 1; ; page++) {
+      const { total_count, workflow_runs } = await get(path + "&page=" + page);
+      // A filtered search is limited to 1000 results. Reject truncated or
+      // shifting pages rather than claiming uniqueness from a partial list.
+      if (total_count > 1000 || page > 10 || workflow_runs.length !== Math.min(100, total_count - seen.size)) return failure;
+      for (const item of workflow_runs) {
+        if (!positive(item.id) || seen.has(item.id)) return failure;
+        seen.add(item.id);
+        if (item.display_title !== session.requestId) continue;
+        if (match || (session.candidate && session.candidate !== item.id) || !trusted(item, session.requestId, item.id)) return failure;
+        // Remember a partial match across API failures. Until uniqueness is
+        // proven we may neither cancel this ID nor treat the attempt as absent.
+        session.candidate = item.id;
+        match = item;
+      }
+      if (seen.size === total_count) break;
+    }
+    if (!match) return session.candidate ? failure : { kind: "unmatched" };
+    session.id = match.id;
+  }
+  const path = "/runs/" + session.id;
+  const run = await get(path);
+  if (!trusted(run, session.requestId, session.id)) {
+    session.id = undefined; // Never cancel an unrelated run.
+    return failure;
+  }
+  session.done = run.status === "completed";
+  if (run.conclusion === "cancelled") return { kind: "cancelled" };
+  const { total_count, jobs } = await get(path + "/attempts/1/jobs?per_page=100");
+  if (!total_count && !jobs.length && !run.conclusion && !session.job) return { kind: "queued" };
+  const [job] = jobs;
+  if (total_count !== 1 || jobs.length !== 1 || job.name !== "Mac" || job.run_id !== session.id ||
+    job.run_attempt !== 1 || job.head_sha !== policy || !positive(job.id) || (session.job && session.job !== job.id)) return failure;
+  session.job = job.id;
+  if (job.conclusion === "cancelled") return { kind: "cancelled" };
+  if (job.runner_id && job.runner_id !== runnerId) return failure;
+  if (!job.conclusion && !run.conclusion && ["queued", "waiting", "pending"].includes(job.status)) return { kind: "queued" };
+  if (job.runner_id !== runnerId) return failure;
+  const errors = job.steps.filter(step => step.conclusion === "failure");
+  // An always() cleanup can keep a failed guard in progress. Wait for its
+  // conclusion before classifying it, so a failed cleanup cannot be hidden.
+  if (errors.length === 1 && ["Insufficient disk space", "Reject expired requests"].includes(errors[0].name)) {
+    if (!job.conclusion && !run.conclusion) return { kind: "unknown" };
+    if (job.conclusion !== "failure" || (run.conclusion && run.conclusion !== "failure")) return failure;
+    if (errors[0].name === "Insufficient disk space") return { kind: "disk" };
+    if (errors[0].name === "Reject expired requests") return { kind: "expired" };
+  }
+  if (errors.length || (run.conclusion && run.conclusion !== "success")) return failure;
+  if (job.status === "completed" && job.conclusion === "success") {
+    if (!run.conclusion) return { kind: "unknown" };
+    const complete = session.required.every(name => job.steps.some(step => step.name === name && step.conclusion === "success"));
+    return run.status === "completed" && complete ? { kind: "success" } : failure;
+  }
+  if (job.status !== "in_progress" || job.conclusion || run.conclusion) return failure;
+  const started = Date.parse(job.started_at);
+  if (!Number.isFinite(started)) return failure;
+  const { status } = await mac(api, signal);
+  return { kind: status === "online" ? "running" : status === "offline" ? "offline" : "unknown", started };
+}
+
+export async function runPhase(env, options = {}) {
+  const { now = Date.now, signal = new AbortController().signal, sleep = delay, api = github(env) } = options;
+  const phase = env.PHASE;
+  const initial = { phase };
+  const hosted = reason => decide(initial, { kind: "unavailable", reason }, now());
+  if (signal.aborted) return decide(initial, { kind: "cancelled" }, now());
+  const mode = env.OXBOW_LOCAL_MAC;
+  if (env.FORCE_HOSTED === "true" || !["all", "preview"].includes(mode)) return hosted("hosted mode");
+  const req = request(env);
+  if (mode === "preview" && req.spec.channel !== "preview") return hosted("preview only");
+  let runner;
+  try { runner = await mac(api, signal); }
+  catch { if (!signal.aborted) return hosted("runner lookup failed"); }
+  if (signal.aborted) return decide(initial, { kind: "cancelled" }, now());
+  if (runner.status !== "online" || runner.busy !== false) return hosted("Mac busy or offline");
+
+  let state = decide(initial, { kind: "ready" }, now());
+  const required = phase === "tests" ? ["Test core and application"] :
+    ["Verify and package Apple Silicon", "Upload the complete unsigned transfer"];
+  if (phase === "package" && req.spec.channel === "release") required.push("Verify and package Intel");
+  const session = { requestId: req.id, required, sent: state.sent };
+  const inputs = { request_id: req.id, phase, start_by: new Date(state.sent + grace).toISOString(), resolve: req.resolve };
+  try {
+    const response = await api(`/workflows/${workflow}/dispatches`, { ref: "main", inputs }, signal);
+    if (positive(response.workflow_run_id)) session.id = response.workflow_run_id;
+  } catch { /* Recover by exact request ID below. */ }
+
+  function deadline() {
+    const hard = state.started == null ? Infinity : state.started + workLimit(phase);
+    if (state.unknown != null) return Math.min(hard, state.unknown + unavailableLimit);
+    if (state.offline != null) return Math.min(hard, state.offline + grace);
+    return state.started == null ? state.sent + grace : hard;
+  }
+  async function read() {
+    // Limit the whole observation, including its sequential GETs. At a deadline
+    // allow a bounded final read to catch results already committed by GitHub.
+    const left = deadline() - now();
+    const timeout = AbortSignal.timeout(left > 0 ? Math.min(left, 10000) : 10000);
+    try { return await observe(session, api, AbortSignal.any([signal, timeout])); }
+    catch { return { kind: session.id || session.candidate ? "unknown" : "unmatched" }; }
+  }
+  while (!signal.aborted) {
+    const tick = now();
+    const due = deadline();
+    let observation = await read();
+    // A GET cut short by our own deadline does not start a new five-minute
+    // outage or reset the offline timer without a final status check.
+    if (tick < due && now() >= due && observation.kind === "unknown" && !signal.aborted) observation = await read();
+    let next = decide(state, observation, now());
+    // Re-read before committing to fallback. A result may have arrived while
+    // we were checking the runner. Once closed, cancellation is best effort.
+    if (next.action === "hosted" && !signal.aborted) next = decide(state, await read(), now());
+    state = next;
+    if (state.action !== "wait" || signal.aborted) break;
+    try { await sleep(Math.max(0, Math.min(tick + poll, deadline()) - now()), undefined, { signal }); }
+    catch { break; }
+  }
+  if (signal.aborted) state = { action: "cancel", reason: "parent cancelled" };
+  if (state.action === "wait") state = { action: "fail", reason: "poll interrupted" };
+  if (session.id && !session.done && state.action !== "accept") {
+    try { await api("/runs/" + session.id + "/cancel", {}, AbortSignal.timeout(4500)); }
+    catch { /* The private workflow has its own deadline and cannot publish. */ }
+  }
+  if (signal.aborted) return { action: "cancel", reason: "parent cancelled" };
+  if (state.action === "accept" && phase === "package") {
+    try { await receive(req, session.id, api, env.RUNNER_TEMP, signal); }
+    catch { return { action: signal.aborted ? "cancel" : "fail", reason: "transfer rejected" }; }
+  }
+  return { ...state, runId: session.id };
+}
+
+const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+// No ambient gh credentials. The signing key and installation token stay in
+// this Ubuntu process. Mint again before expiry for long packaging jobs.
+export function github(env, send = fetch, now = Date.now, mask = value => console.log("::add-mask::" + value)) {
+  let token, expires = 0;
+  async function call(path, body, bearer, signal) {
+    return send("https://api.github.com" + path, {
+      method: body ? "POST" : "GET", body: JSON.stringify(body), signal, redirect: "manual",
+      headers: { Authorization: "Bearer " + bearer, Accept: "application/vnd.github+json",
+        "Content-Type": "application/json", "X-GitHub-Api-Version": "2026-03-10" },
+    });
+  }
+  async function refresh(signal) {
+    const { MAC_APP_ID: app, MAC_INSTALLATION_ID: installation, MAC_APP_PRIVATE_KEY: key } = env;
+    check(/^[1-9]\d*$/.test(app) && /^[1-9]\d*$/.test(installation) && key);
+    const seconds = Math.floor(now() / 1000);
+    const unsigned = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iss: app, iat: seconds - 60, exp: seconds + 540 });
+    const jwt = unsigned + "." + sign("RSA-SHA256", Buffer.from(unsigned), key).toString("base64url");
+    mask(jwt);
+    const permissions = { actions: "write", administration: "read" };
+    const response = await call("/app/installations/" + installation + "/access_tokens",
+      { repository_ids: [buildId], permissions }, jwt, signal);
+    check(response.status === 201);
+    const grant = await response.json();
+    check(typeof grant.token === "string" && grant.token.length && !/\s/.test(grant.token));
+    mask(grant.token);
+    check(grant.repositories?.length === 1 && grant.repositories[0].id === buildId &&
+      isDeepStrictEqual({ metadata: "read", ...grant.permissions }, { ...permissions, metadata: "read" }));
+    const expiry = Date.parse(grant.expires_at);
+    check(expiry > now() + 300000);
+    token = grant.token;
+    expires = expiry;
+  }
+  return async (path, body, parent) => {
+    const timeout = AbortSignal.timeout(10000);
+    const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
+    if (now() + 300000 >= expires) await refresh(signal);
+    const response = await call("/repos/" + build + "/actions" + path, body, token, signal);
+    if (response.status === 401) expires = 0;
+    if (path.endsWith("/zip")) {
+      check(response.status === 302);
+      const url = new URL(response.headers.get("location"));
+      check(url.protocol === "https:" && (url.hostname.endsWith(".blob.core.windows.net") ||
+        url.hostname.endsWith(".actions.githubusercontent.com")));
+      const deadline = AbortSignal.timeout(300000);
+      const download = await send(url.href, { redirect: "error", signal: parent ? AbortSignal.any([parent, deadline]) : deadline });
+      check(download.status === 200);
+      return download;
+    }
+    if (path.endsWith("/cancel")) { check(response.status === 202); return; }
+    check(response.status === 200);
+    return response.json();
+  };
+}
+
+// Read only the expected files into fresh regular files. Do not extract paths,
+// permissions, links or timestamps supplied by the private artifact.
+const unpack = `
+import json, os, shutil, sys, zipfile
+expected = json.loads(sys.argv[2])
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    for item in archive.infolist():
+        name = item.orig_filename
+        if name not in expected or item.file_size > expected.pop(name):
+            raise ValueError("Unexpected transfer entry")
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+        with archive.open(item) as src, open(name, "xb") as dest:
+            shutil.copyfileobj(src, dest)
+    if expected:
+        raise ValueError("Missing transfer entry")
+`;
+
+async function receive(req, runId, api, temp, signal) {
+  const { total_count, artifacts } = await api("/runs/" + runId + "/artifacts", undefined, signal);
+  const [artifact] = artifacts;
+  const name = "macos-" + req.id;
+  check(total_count === 1 && artifacts.length === 1 && positive(artifact.id) && artifact.name === name && artifact.expired === false);
+  const origin = artifact.workflow_run;
+  check(origin.id === runId && origin.repository_id === buildId && origin.head_repository_id === buildId &&
+    origin.head_branch === "main" && origin.head_sha === policy);
+  const { channel, version, tag, sha, matrix } = req.spec;
+  const info = identity(channel, version, sha, tag);
+  check(positive(artifact.size_in_bytes) && artifact.size_in_bytes <= matrix.length * 513 * 1024 ** 2);
+  const expected = {};
+  for (const platform of matrix) {
+    const prefix = platform + "/Oxbow_" + version + "_" + platform;
+    expected[prefix + ".app.tar.gz"] = expected[prefix + ".zip"] = 256 * 1024 ** 2;
+    expected[platform + "/receipt.json"] = 4096;
+  }
+  const root = realpathSync(temp);
+  const dir = mkdtempSync(join(root, "mac-transfer-"));
+  const file = join(dir, "download.zip");
+  try {
+    const zip = await api("/artifacts/" + artifact.id + "/zip", undefined, signal);
+    const hash = createHash("sha256");
+    let bytes = 0;
+    await pipeline(zip.body, async function* (stream) {
+      for await (const chunk of stream) {
+        bytes += chunk.length;
+        check(bytes <= artifact.size_in_bytes);
+        hash.update(chunk);
+        yield chunk;
+      }
+    }, createWriteStream(file, { flags: "wx" }), { signal });
+    check(bytes === artifact.size_in_bytes && "sha256:" + hash.digest("hex") === artifact.digest);
+    execFileSync("python3", ["-I", "-c", unpack, file, JSON.stringify(expected)],
+      { cwd: dir, env: { PATH: process.env.PATH }, timeout: 60000, stdio: "ignore" });
+    rmSync(file);
+    for (const platform of matrix) verifyTransfer(join(dir, platform), info, platform, req.id);
+    signal.throwIfAborted();
+    renameSync(dir, join(root, name));
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export async function execute(env, options = {}) {
+  const now = options.now ?? Date.now;
+  const start = now();
+  let result;
+  try { result = await runPhase(env, options); }
+  catch { result = { action: "fail", reason: "invalid controller input" }; }
+  if (options.signal?.aborted) result = { action: "cancel", reason: "parent cancelled" };
+  const seconds = Math.ceil((now() - start) / 1000);
+  appendFileSync(env.GITHUB_STEP_SUMMARY, `Mac controller — ${result.action} (${result.reason}, ${seconds}s)\n`);
+  if (result.action === "accept") appendFileSync(env.GITHUB_OUTPUT, `executor=local\nrun_id=${result.runId}\n`);
+  if (result.action === "hosted") appendFileSync(env.GITHUB_OUTPUT, "executor=hosted\n");
+  return result;
+}
+
+if (import.meta.main) {
+  try {
+    const env = process.env;
+    if (process.argv[2] === "prepare") {
+      const prepared = prepare(env.CHANNEL, JSON.parse(env.RESOLVED));
+      appendFileSync(env.GITHUB_OUTPUT, `resolve=${prepared.resolve}\ndigest=${prepared.digest}\n`);
+    } else if (process.argv[2] === "run") {
+      const controller = new AbortController();
+      for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => controller.abort());
+      const result = await execute(env, { signal: controller.signal });
+      if (result.action === "cancel" || result.action === "fail") process.exitCode = 1;
+    } else throw Error();
+  } catch {
+    console.error("Mac controller failed");
+    process.exitCode = 1;
+  }
+}
