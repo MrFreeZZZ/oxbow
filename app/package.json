@@ -22,7 +22,8 @@
     "@shikijs/primitive": "~4.6.1",
     "@tauri-apps/api": "~2.13.0",
     "@tauri-apps/plugin-dialog": "~2.9.0",
-    "material-icon-theme": "5.41.0"
+    "material-icon-theme": "5.41.0",
+    "vscode-textmate": "9.4.1"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",

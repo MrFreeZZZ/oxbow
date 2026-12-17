@@ -1,5 +1,5 @@
 import { syntaxLanguage, syntaxResumeKey, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
-import { chooseDiffEngine, type SyntaxEngine } from "./diffSyntaxEngine.ts";
+import { chooseDiffEngine, type SyntaxEngine, type WasmEngine } from "./diffSyntaxEngine.ts";
 import { syntaxPalette } from "./syntaxPalette.ts";
 import { isExternalSyntaxKey, isImportedSyntaxTheme, syntaxThemeKey, type ExternalSyntaxTheme } from "./diffSyntaxThemes.ts";
 
@@ -17,6 +17,7 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
   let worker: Worker | undefined;
   let available = true;
   const ready = new Set<string>();
+  let checkpointTheme: string | undefined;
   let sentTheme: string | undefined;
   let sentColors = 0;
   let unsubscribe: (() => void) | undefined;
@@ -89,7 +90,7 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
   }
 
   function failed() {
-    if (engine === "oniguruma") available = false;
+    if (engine !== "javascript") available = false;
     clearWatchdog();
     disposeWorker();
     cancellation = undefined;
@@ -192,6 +193,10 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
         const start = () => {
           if (!available) return finish(false, true);
           const id = ++requestId;
+          if (engine === "rust" && checkpointTheme !== theme) {
+            checkpoints.clear();
+            checkpointTheme = theme;
+          }
           const key = resume === undefined ? undefined : syntaxResumeKey(resume, path, syntaxThemeKey(theme), skipBrackets);
           let boundaries = (key && checkpoints.get(key)) || [];
           const retainBoundaries = () => {
@@ -223,7 +228,7 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
           };
           function reportGeneration(budget?: number) {
             // Distinguish a replay on JS from a stalled retry in the WASM worker.
-            onGeneration?.(engine === "oniguruma" ? -1 - generation : generation, budget);
+            onGeneration?.(engine !== "javascript" ? -1 - generation : generation, budget);
           }
           function send(checkpoint?: SyntaxBoundary) {
             worker!.postMessage({
@@ -263,10 +268,10 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
   };
 }
 
-export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPalette) {
+export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPalette, wasmEngine: WasmEngine = "oniguruma") {
   const selection: Selection = {};
   const js = createClient("javascript", selection, watchdogMs, palette);
-  const wasm = createClient("oniguruma", selection, watchdogMs, palette);
+  const wasm = createClient(wasmEngine, selection, watchdogMs, palette);
   const engines = new WeakMap<object, SyntaxEngine>();
 
   return {
@@ -290,14 +295,24 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
       if (!engine) {
         const language = syntaxLanguage(path);
         if (!language) return Promise.resolve(false);
-        engine = chooseDiffEngine(language, diff.mac, js.isReady(language), wasm.available);
+        engine = chooseDiffEngine(language, diff.mac, js.isReady(language), wasm.available, wasmEngine);
         engines.set(diff.run, engine);
       }
       if (engine === "javascript") return js.read(args);
 
-      return wasm.read(args, budgetMs => js.read([path, text, accept, { ...options, budgetMs }]));
+      // JS replays the prefix to rebuild its stack. Keep progress before the requested
+      // window, but suppress replays of blocks already published inside it.
+      const first = options.fromBlock ?? 0;
+      let fromBlock = first;
+      return wasm.read([path, text, block => {
+        fromBlock = Math.max(fromBlock, block.block + 1);
+        return accept(block);
+      }, options], budgetMs => js.read([path, text, block => {
+        if (block.block < first || block.block >= fromBlock) return accept(block);
+      }, { ...options, fromBlock, budgetMs }]));
     },
   };
 }
 
-export const codeSyntaxWorker = createSyntaxWorker();
+export const codeSyntaxWorker = createSyntaxWorker(WATCHDOG_MS, syntaxPalette,
+  import.meta.env?.VITE_DIFF_WASM === "rust" ? "rust" : "oniguruma");

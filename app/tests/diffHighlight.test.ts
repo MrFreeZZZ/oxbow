@@ -1086,15 +1086,20 @@ test("eviction uses the last visible access and drops disconnected patch sides",
   }
 });
 
-test("Diff reserves Oniguruma for cold heavy grammars on macOS", () => {
+test("Diff reserves the selected WASM engine for cold heavy grammars on macOS", () => {
   for (const language of ["javascript", "typescript", "svelte"]) {
     assert.equal(chooseDiffEngine(language, true, false, true), "oniguruma");
+    assert.equal(chooseDiffEngine(language, true, false, true, "rust"), "rust");
+    assert.equal(chooseDiffEngine(language, true, true, true, "rust"), "javascript");
+    assert.equal(chooseDiffEngine(language, false, false, true, "rust"), "javascript");
+    assert.equal(chooseDiffEngine(language, true, false, false, "rust"), "javascript");
     assert.equal(chooseDiffEngine(language, true, true, true), "javascript");
     assert.equal(chooseDiffEngine(language, false, false, true), "javascript");
     assert.equal(chooseDiffEngine(language, true, false, false), "javascript");
   }
   for (const language of ["rust", "json", "tsx", "jsx"]) {
     assert.equal(chooseDiffEngine(language, true, false, true), "javascript");
+    assert.equal(chooseDiffEngine(language, true, false, true, "rust"), "javascript");
   }
 });
 

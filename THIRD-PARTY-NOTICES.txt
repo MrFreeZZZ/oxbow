@@ -311,10 +311,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 Oxbow uses Shiki with its JavaScript and Oniguruma regex engines and TextMate
 grammars. https://github.com/shikijs/shiki
+The optional vscode-textmate 9.4.1 WASM engine includes rustc-hash 2.1.3
+(MIT) and Oniguruma 6.9.8 (see below). https://github.com/microsoft/vscode-textmate
 
 Copyright (c) 2021 Pine Wu (Shiki)
 Copyright (c) 2023 Anthony Fu (tm-grammars, Shiki Oniguruma engine)
 Copyright (c) Microsoft Corporation (vscode-textmate, vscode-oniguruma)
+Copyright (c) The Rust Project Developers (rustc-hash, https://github.com/rust-lang/rustc-hash)
 Copyright (c) 2024-2026 Steven Levithan (oniguruma-to-es)
 Copyright (c) 2025-2026 Steven Levithan (oniguruma-parser)
 Copyright (c) 2025 Steven Levithan (regex, regex-recursion)
@@ -360,6 +363,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 https://github.com/kkos/oniguruma
 
 Copyright (c) 2002-2020  K.Kosako  <kkosako0@gmail.com>
+Copyright (c) 2002-2021  K.Kosako  <kkosako0@gmail.com>
 All rights reserved.
 
 The BSD License

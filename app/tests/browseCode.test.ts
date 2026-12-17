@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { BrowseMatches, browseText, scanBrowseMatches } from "../src/lib/browseTree.ts";
 import { SYNTAX_BLOCK_LINES, saveSyntaxBoundary, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
@@ -536,6 +537,131 @@ test("evicted Diff sides use the live JS grammar for fresh runs and reproduce th
   } finally { syntax.active(false); syntax.reset(); }
 });
 
+function rustWorkers(t: TestContext) {
+  const workers = localWorkers(t);
+  const bytes = readFileSync(new URL(import.meta.resolve("vscode-textmate/release/wasm/vscode-textmate.wasm")));
+  const assets = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier.endsWith("/vscode-textmate.wasm?url")) {
+        return { shortCircuit: true, url: 'data:text/javascript,export default "local.wasm"' };
+      }
+      return next(specifier, context);
+    },
+  });
+  t.after(() => assets.deregister());
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "local.wasm");
+    return new Response(bytes);
+  });
+  return { workers, fetch, bytes };
+}
+
+test("Rust matches JS ranges through embedded languages, theme revisions and a fresh worker", async (t) => {
+  const { workers } = rustWorkers(t);
+  const palette = createSyntaxPalette();
+  const client = createSyntaxWorker(3000, palette, "rust");
+  const signal = new AbortController().signal;
+  const diff = { run: {}, mac: true };
+  const read = async (path: string, text: string, engine: "rust" | "javascript", fromBlock = 0) => {
+    const blocks: SyntaxBlock[] = [];
+    assert.ok(await client.read(path, text, block => { blocks.push(block); }, {
+      signal, resume: 42, fromBlock, diff: engine === "rust" ? diff : undefined,
+    }));
+    assert.ok(blocks.length);
+    for (const block of blocks) assert.equal(block.engine, engine);
+    return blocks.filter(block => block.block >= fromBlock).map(block => block.ranges);
+  };
+  client.setTheme("vscode-2026/dark");
+  for (const [path, text] of [
+    ["file.js", "const value = ['🐈', 42]; // текст\r\nvalue.push(1)"],
+    ["file.ts", "type Value = { id: number };\nconst v: Value = { id: 1 }"],
+    ["file.svelte", '<script lang="ts">let count: number = 1;</script>\n<p>{count}</p>\n<style>p { color: red }</style>'],
+  ]) {
+    const rust = await read(path, text, "rust");
+    assert.ok(rust[0].length > 3);
+    assert.deepEqual(rust, await read(path, text, "javascript"));
+  }
+  const text = "/*\n" + "line\n".repeat(255) + "текст 🐈 */ const v = 1";
+  const tail = async () => {
+    const before = workers[0].sent.length;
+    const [rust] = await read("file.ts", text, "rust", 1);
+    assert.equal(workers[0].sent.slice(before).filter(input => "path" in input).length, 1);
+    const input = workers[0].sent.at(-1)!;
+    assert.ok("path" in input);
+    assert.equal(input.checkpoint, undefined);
+    assert.deepEqual(rust, (await read("file.ts", text, "javascript"))[1]);
+    return rust;
+  };
+  const dark = await tail();
+  await read("file.ts", text, "rust", 1);
+  const resumed = workers[0].sent.at(-1)!;
+  assert.ok("path" in resumed && resumed.checkpoint?.block === 1);
+  client.setTheme("vscode-2026/light");
+  assert.notDeepEqual(await tail(), dark);
+  client.setTheme("vscode-2026/dark");
+  assert.deepEqual(await tail(), dark);
+  for (const revision of [1, 2, 3, 4, 1, 5, 1]) {
+    const foreground = "#ABC00" + revision;
+    client.setTheme({ key: `user/p/example/r${revision}/dark`, syntax: {
+      fg: "#FFFFFF", bg: "#000000", brackets: [],
+      settings: [{ scope: "comment", settings: { foreground, fontStyle: "italic" } }],
+    } });
+    const ranges = await tail();
+    assert.equal(palette.colors[(ranges[2] >> 4) - 1], foreground);
+  }
+  assert.equal(workers.length, 2);
+  const fresh = createSyntaxWorker(3000, palette, "rust");
+  fresh.setTheme("vscode-2026/dark");
+  const result: SyntaxBlock[] = [];
+  assert.ok(await fresh.read("file.ts", text, block => { result.push(block); }, { signal, resume: 42, diff, fromBlock: 1 }));
+  assert.equal(result.at(-1)?.engine, "rust");
+  assert.deepEqual(result.at(-1)?.ranges, dark);
+});
+
+test("canceling a Rust load cannot publish stale colors and a stopped line never becomes ready", { timeout: 5000 }, async (t) => {
+  const { workers, fetch, bytes } = rustWorkers(t);
+  const loading = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  fetch.mock.mockImplementationOnce(() => { started.resolve(); return loading.promise; });
+  const client = createSyntaxWorker(3000, undefined, "rust");
+  const controller = new AbortController();
+  const diff = { run: {}, mac: true };
+  const blocks: SyntaxBlock[] = [];
+  const read = (signal: AbortSignal) => client.read("file.js", "const text = 'hello';", block => { blocks.push(block); }, { signal, diff });
+  const obsolete = read(controller.signal);
+  await started.promise;
+  controller.abort();
+  assert.equal(await obsolete, false);
+  const signal = new AbortController().signal;
+  const next = read(signal);
+  loading.resolve(new Response(bytes));
+  assert.ok(await next);
+  assert.deepEqual(blocks.map(block => block.engine), ["rust"]);
+  let now = 0;
+  const clock = t.mock.method(performance, "now", () => now += 201);
+  assert.equal(await read(signal), false);
+  clock.mock.restore();
+  assert.equal(blocks.length, 1);
+  assert.ok(await read(signal));
+  assert.deepEqual(blocks[1].ranges, blocks[0].ranges);
+  assert.equal(workers.length, 1);
+});
+
+test("a missing Rust asset falls back once and disables further WASM loads", async (t) => {
+  const { workers, fetch } = rustWorkers(t);
+  fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }));
+  const client = createSyntaxWorker(3000, undefined, "rust");
+  for (const path of ["file.js", "another.ts"]) {
+    const blocks: SyntaxBlock[] = [];
+    assert.ok(await client.read(path, "const x = 1", block => { blocks.push(block); }, {
+      signal: new AbortController().signal, diff: { run: {}, mac: true }, budgetMs: 2000,
+    }));
+    assert.deepEqual(blocks.map(block => block.engine), ["javascript"]);
+  }
+  assert.deepEqual(workers.map(worker => worker.scope.name), ["rust", "javascript"]);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("external palettes survive revisions, eviction, worker restart and generation reset", { timeout: 10000 }, async (t) => {
   const workers = localWorkers(t);
   const palette = createSyntaxPalette(2052);
@@ -856,6 +982,70 @@ function fakeEngines(t: TestContext, create?: (name?: string) => void) {
   Object.assign(globalThis, { Worker: FakeWorker });
   return workers;
 }
+
+test("JS rebuilds the stack after a Rust failure without publishing the prefix twice", async (t) => {
+  const workers = fakeEngines(t);
+  const syntax = createSyntaxWorker(3000, undefined, "rust");
+  const blocks: number[] = [];
+  const text = "/*\n".repeat(SYNTAX_BLOCK_LINES) + "*/";
+  const request = syntax.read("file.ts", text, block => { blocks.push(block.block); }, {
+    signal: new AbortController().signal, diff: { mac: true, run: {} }, resume: 42, budgetMs: 2000,
+  });
+  const rust = workers[0];
+  const id = rust.sent[0].id;
+  rust.onmessage!({ data: { id, block: 0, ranges: Uint32Array.of(0, 2, 16), checkpoints: [{ block: 1, offset: text.length - 2 }] } });
+  rust.onmessage!({ data: { id, failed: true } });
+  const js = workers[1];
+  const replay = js.sent[0];
+  assert.ok("path" in replay);
+  assert.equal(replay.text, text);
+  assert.equal(replay.checkpoint, undefined);
+  assert.equal(replay.fromBlock, 1);
+  // A slow replay may emit a heartbeat while rebuilding the prefix.
+  js.onmessage!({ data: { id: replay.id, block: 0, ranges: new Uint32Array() } });
+  js.onmessage!({ data: { id: replay.id, block: 1, ranges: Uint32Array.of(text.length - 2, text.length, 16) } });
+  js.done();
+  assert.ok(await request);
+  assert.deepEqual(blocks, [0, 1]);
+  t.mock.timers.tick(180_000);
+});
+
+test("JS fallback reports deep replay progress before the remaining budget expires", async (t) => {
+  const workers = fakeEngines(t);
+  const syntax = createSyntaxWorker(3000, undefined, "rust");
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const blocks: number[] = [];
+  const text = "let\n".repeat(30_000);
+  const diff = { mac: true, run: {} };
+  const read = () => syntax.read("file.ts", text, block => { blocks.push(block.block); }, {
+    signal: new AbortController().signal, diff, resume: 42, budgetMs: 2000, fromBlock: 117,
+  });
+  const first = read();
+  const rust = workers[0];
+  now = 450;
+  rust.onmessage!({ data: { id: rust.sent[0].id, failed: true } });
+  const js = workers[1];
+  const replay = js.sent[0];
+  assert.ok("path" in replay && replay.fromBlock === 117);
+  const checkpoint = { block: 116, offset: 116 * SYNTAX_BLOCK_LINES * 4 };
+  t.mock.timers.tick(1549);
+  js.onmessage!({ data: { id: replay.id, block: 115, ranges: new Uint32Array(), checkpoints: [checkpoint] } });
+  t.mock.timers.tick(1);
+  assert.ok("cancel" in js.sent.at(-1)!);
+  js.done();
+  assert.equal(await first, false);
+  assert.deepEqual(blocks, [115]);
+  const next = read();
+  const resumed = js.sent.at(-1)!;
+  assert.ok("path" in resumed);
+  assert.deepEqual(resumed.checkpoint, checkpoint);
+  js.onmessage!({ data: { id: resumed.id, block: 117, ranges: Uint32Array.of(text.length - 4, text.length - 1, 16) } });
+  js.done();
+  assert.ok(await next);
+  assert.deepEqual(blocks, [115, 117]);
+  t.mock.timers.tick(180_000);
+});
 
 test("Diff pins an engine per run and falls back once within the remaining budget", async (t) => {
   const workers = fakeEngines(t);

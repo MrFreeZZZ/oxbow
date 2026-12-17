@@ -1,4 +1,4 @@
-import { createShikiPrimitiveAsync } from "@shikijs/primitive";
+import { createShikiPrimitiveAsync, type Grammar } from "@shikijs/primitive";
 import { EncodedTokenMetadata, INITIAL } from "@shikijs/primitive/textmate";
 import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
 import { saveSyntaxBoundary, SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxResumeKey, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
@@ -64,19 +64,35 @@ async function oniguruma() {
   return createOnigurumaEngine(load);
 }
 
-const engine = self.name === "oniguruma" ? "oniguruma" : "javascript";
-const highlighter = createShikiPrimitiveAsync({
-  engine: engine === "oniguruma" ? oniguruma() : createJavaScriptRegexEngine(),
-  langs: [],
-  themes: [{
-    name: theme,
-    fg: "#000000",
-    bg: "#ffffff",
-    // Theme colors carry role indices so the viewer follows Oxbow's palette without re-tokenizing.
-    settings: [...colors.keys()].map((foreground, index) => ({ scope: scopes[index].split(" "), settings: { foreground } })),
-  }],
-});
+// Vite removes the unselected WASM import. Node tests use the injected worker name.
+const wasm = (import.meta.env ? import.meta.env.VITE_DIFF_WASM : self.name) === "rust" ? "rust" : "oniguruma";
+const engine = self.name === "rust" || self.name === "oniguruma" ? wasm : "javascript";
+const baseTheme = {
+  name: theme,
+  fg: "#000000",
+  bg: "#ffffff",
+  // Theme colors carry role indices so the viewer follows Oxbow's palette without re-tokenizing.
+  settings: [...colors.keys()].map((foreground, index) => ({ scope: scopes[index].split(" "), settings: { foreground } })),
+};
 
+async function createHighlighter() {
+  if (engine === "javascript") {
+    return createShikiPrimitiveAsync({ engine: createJavaScriptRegexEngine(), langs: [], themes: [baseTheme] });
+  }
+  if (wasm === "rust") {
+    const [{ createRustTextMate }, { default: url }] = await Promise.all([
+      import("./rustTextMate.ts"), import("vscode-textmate/release/wasm/vscode-textmate.wasm?url"),
+    ]);
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("TextMate WASM unavailable");
+    const rust = await createRustTextMate(await response.arrayBuffer(), () => positions.clear());
+    rust.loadThemeSync(baseTheme);
+    return rust;
+  }
+  return createShikiPrimitiveAsync({ engine: oniguruma(), langs: [], themes: [baseTheme] });
+}
+
+const highlighter = createHighlighter();
 const roleCodes = highlighter.then((shiki) => Int32Array.from(shiki.setTheme(theme).colorMap, (color) => colors.get(color) ?? -1));
 // A failed WASM import is reported by drain when it awaits the highlighter.
 void roleCodes.catch(() => {});
@@ -114,7 +130,7 @@ function prepareColors(shiki: Awaited<typeof highlighter>, roles: Int32Array, th
   if (imported && isExternalSyntaxKey(themeKey)) {
     name = externalSlot(themeKey!);
     // Shiki skips setTheme when the preceding name is unchanged.
-    shiki.setTheme(theme);
+    if (!("grammar" in shiki)) shiki.setTheme(theme);
   }
   if (imported) shiki.loadThemeSync({ name, fg: imported.fg, bg: imported.bg, settings: imported.settings.slice() });
   const styles = imported ? Int32Array.from(shiki.setTheme(name).colorMap, (color) => inkCodes.get(color) ?? -1) : roles;
@@ -132,13 +148,14 @@ function prepareColors(shiki: Awaited<typeof highlighter>, roles: Int32Array, th
   return resolved;
 }
 
-async function colorsFor(themeKey: string | undefined) {
+async function colorsFor(id: number, themeKey: string | undefined) {
   const cached = themeColors.get(themeKey);
   if (cached) return cached;
-  const shiki = await highlighter;
-  const roles = await roleCodes;
+  const [shiki, roles] = await Promise.all([highlighter, roleCodes]);
+  if (id !== latest) return;
   const imported = isImportedSyntaxTheme(themeKey) ? await importedTheme(themeKey)
     : activeTheme && activeTheme.key === themeKey ? activeTheme.syntax : undefined;
+  if (id !== latest) return;
   if (!imported && isExternalSyntaxKey(themeKey)) throw new Error("Missing external syntax theme");
   return prepareColors(shiki, roles, themeKey, imported);
 }
@@ -176,7 +193,7 @@ function appendBrackets(ranges: number[], text: string, baseOffset: number, from
 
 type Position = { block: number; line: number; offset: number; state: typeof INITIAL; brackets: Uint8Array | undefined };
 const positions = new Map<string, Position[]>();
-const loaded = new Map<Language, ReturnType<Awaited<typeof highlighter>["getLanguage"]>>();
+const loaded = new Map<Language, Pick<Grammar, "tokenizeLine2">>();
 const turns = typeof self.MessageChannel === "function" ? new self.MessageChannel() : undefined;
 let idle: number | undefined;
 
@@ -248,12 +265,12 @@ async function drain() {
     if (language && (job.text || job.checkpoint)) {
       try {
         const themeKey = syntaxThemeKey(job.theme);
-        const prepared = await colorsFor(themeKey);
+        const prepared = await colorsFor(job.id, themeKey);
+        if (!prepared || job.id !== latest) continue;
         if (speculativeTheme === themeKey) {
           speculativeTheme = undefined;
           finishWarmup = undefined;
         }
-        if (job.id !== latest) continue;
         const result = await highlight(job, language, themeKey, prepared);
         if (result && job.id === latest) self.postMessage(result);
         continue;
@@ -282,9 +299,14 @@ async function highlight(
   if (!grammar) {
     const grammarsForLanguage = (await grammars[language]()).default;
     if (id !== latest) return;
-    const lang = grammarsForLanguage.at(-1)!.name;
-    if (!shiki.getLoadedLanguages().includes(lang)) shiki.loadLanguageSync(grammarsForLanguage);
-    grammar = shiki.getLanguage(lang);
+    if ("grammar" in shiki) {
+      grammar = await shiki.grammar(grammarsForLanguage);
+      if (id !== latest) return;
+    } else {
+      const lang = grammarsForLanguage.at(-1)!.name;
+      if (!shiki.getLoadedLanguages().includes(lang)) shiki.loadLanguageSync(grammarsForLanguage);
+      grammar = shiki.getLanguage(lang);
+    }
     loaded.set(language, grammar);
   }
 
@@ -306,7 +328,7 @@ async function highlight(
     positions.set(key, saved);
     if (positions.size > 16) positions.delete(positions.keys().next().value!);
   }
-  let state = position?.state ?? INITIAL;
+  let state = position?.state ?? ("initial" in shiki ? shiki.initial : INITIAL);
   let brackets = !skipBrackets && bracketColors.length && bracketLanguages.has(language)
     ? (position ? position.brackets && Array.from(position.brackets) : [])
     : undefined;
