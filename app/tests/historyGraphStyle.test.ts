@@ -72,7 +72,8 @@ test("FileLineCounts trims zeros only when requested and styles additions/deleti
   assert.match(badge, /<FileLineCounts add=\{file\.additions\} del=\{file\.deletions\} \{trimZero\} \/>/);
 
   const commitPanel = read("../src/lib/CommitPanel.svelte");
-  assert.match(commitPanel, /<FileBadge \{file\} showRename=\{!view\} trimZero=\{!!view\} \/>/);
+  assert.match(commitPanel, /<FileBadge \{file\} \/>/);
+  assert.match(read("../src/lib/FileListRow.svelte"), /trimZero=\{fileListDefaults.trimZero\}/);
   const stashFiles = read("../src/lib/StashFiles.svelte");
   assert.match(stashFiles, /<FileBadge [^>]*\btrimZero \/>/);
 

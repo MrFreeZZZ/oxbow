@@ -1,4 +1,4 @@
-<script lang="ts">
+<script lang="ts" generics="T extends { path: string }">
   import type { Snippet } from "svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { useRepoScope } from "./repoScope";
@@ -10,15 +10,14 @@
   import { historyFileIndex, historyFilePosition, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import HistoryFileRows from "./HistoryFileRows.svelte";
   import { pressed } from "./shortcuts";
-  import type { FileChange } from "./types";
 
   let { rows, view, row, controls, onToggle, onSelect, onMenu, enterToggles = false }: {
-    rows: FileTreeRow<FileChange>[]; view?: HistoryFilesViewport;
-    row: Snippet<[FileChange]>;
-    controls?: Snippet<[FileTreeFolder<FileChange>]>;
+    rows: FileTreeRow<T>[]; view?: HistoryFilesViewport;
+    row: Snippet<[T]>;
+    controls?: Snippet<[FileTreeFolder<T>]>;
     onToggle: (key: string) => void;
-    onSelect?: (folder: FileTreeFolder<FileChange>) => void;
-    onMenu?: (event: MouseEvent, folder: FileTreeFolder<FileChange>) => void;
+    onSelect?: (folder: FileTreeFolder<T>) => void;
+    onMenu?: (event: MouseEvent, folder: FileTreeFolder<T>) => void;
     enterToggles?: boolean;
   } = $props();
   let root = $state<HTMLDivElement>();
@@ -27,7 +26,7 @@
   let menu = $state.raw<{ x: number; y: number; label: string; entries: MenuEntry[] } | null>(null);
   $effect(() => { if (!scope.isActive()) menu = null; });
 
-  function folderMenu(event: MouseEvent, folder: FileTreeFolder<FileChange>) {
+  function folderMenu(event: MouseEvent, folder: FileTreeFolder<T>) {
     if (onMenu) return onMenu(event, folder);
     event.preventDefault();
     const entries: MenuEntry[] = [{ kind: "header", label: folder.path }, ...folderEntries(scope, folder.path, folder.open, () => onToggle(folder.key))];
@@ -59,7 +58,7 @@
     focusFileRow(root, next.key, from);
   }
 
-  function folderKey(event: KeyboardEvent, folder: FileTreeFolder<FileChange>) {
+  function folderKey(event: KeyboardEvent, folder: FileTreeFolder<T>) {
     if (openMenuWithKey(event)) return;
     if (onSelect && pressed("tickFile", event)) {
       event.preventDefault();
@@ -73,7 +72,7 @@
   }
 </script>
 
-{#snippet treeRow(entry: FileTreeRow<FileChange>)}
+{#snippet treeRow(entry: FileTreeRow<T>)}
   <TreeRow depth={entry.depth} fileKey={entry.key} folderOpen={entry.kind === "folder" ? entry.open : undefined}>
     {#if entry.kind === "file"}
       {@render row(entry.file)}

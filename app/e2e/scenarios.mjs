@@ -367,6 +367,17 @@ export const SCENARIOS = [
         file.focus({ preventScroll: true });
         file.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
         await page.until(() => folder() && document.activeElement === folder(), "focus on the revealed folder");
+        const first = page.all(".history button.diff-list-file", "file-000.txt")[0];
+        first.click();
+        await page.until(() => first.matches("[aria-current=true]"), "first file selected");
+        folder().click();
+        await page.until(() => !first.isConnected, "folder collapsed");
+        await page.click("File list view");
+        await page.click("View as List");
+        await page.click("File list view");
+        await page.click("View as Tree");
+        await page.until(() => folder()?.ariaExpanded === "true" &&
+          page.all(".history button.diff-list-file[aria-current=true]", "file-000.txt").length, "Tree reveals the selected file again");
       });
     },
   },
@@ -514,6 +525,11 @@ export const SCENARIOS = [
         await checkBand("filtered");
         setFilter("");
         await page.until(() => scroll.scrollHeight > 7000, "unfiltered list height");
+        await page.until(() => {
+          const selected = files()?.querySelector('[aria-current=true]')?.getBoundingClientRect();
+          const viewport = scroll.getBoundingClientRect();
+          return selected && selected.top >= viewport.top && selected.bottom <= viewport.bottom + 1;
+        }, "clearing the filter reveals the selected file by key");
         scroll.scrollTop = 3650;
         const fileAt = (name) => page.all(".history button.diff-list-file", name)[0];
         const previous = await page.until(() => fileAt("file-149.ts"), "previous file in the middle of the list");
@@ -1266,7 +1282,7 @@ export const SCENARIOS = [
         if (actions.join("|") !== "View as List|View as Tree" || menu.querySelector(".sep"))
           throw new Error("The file list menu should contain only List and Tree");
         page.button("View as Tree").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        await page.until(() => !menu.isConnected, "file list menu closed");
+        await page.until(() => !menu.isConnected && document.activeElement === modeButton(), "file list menu returns focus to its button");
         await page.click("Collapse All File Lists");
         await page.until(() => !document.querySelector(".history .inline-files") &&
           document.querySelector('aside .diff [data-path="app/src/lib/alpha.ts"]'), "Collapse All leaves the selected diff open");
@@ -1340,11 +1356,11 @@ export const SCENARIOS = [
       git(dir, "commit", "--allow-empty", "-qm", "Newer commit");
       for (let i = 0; i < 100; i++) write(dir, `src/working-${i}.txt`, "Working copy file\n");
       const app = await ctx.start(dir);
-      await app.js(async (page) => {
+      await app.js(async (page, commitId) => {
         const viewport = document.querySelector(".history .viewport");
         const commit = (title) => page.all('[aria-label="Commits"] [role=treeitem]', title)[0];
         for (const [title, group, path] of [
-          ["Long commit", "commit", "src/commit-0.txt"],
+          ["Long commit", commitId, "src/commit-0.txt"],
           ["Uncommitted changes", "untracked", "src/working-0.txt"],
         ]) {
           viewport.scrollTop = 0;
@@ -1383,7 +1399,7 @@ export const SCENARIOS = [
             return fileBox.top >= box.top && fileBox.bottom <= box.bottom;
           }, `${step}: return to ${start} with the selected file visible`);
         }
-      });
+      }, git(dir, "rev-parse", "HEAD~1"));
     },
   },
   {
@@ -1465,7 +1481,8 @@ export const SCENARIOS = [
       git(dir, "mv", "src/f1.txt", "src/4-path-1.txt");
       for (const [count, summary] of [[4, "Four paths"], [5, "Five paths"]]) {
         if (count === 5) git(dir, "mv", "src/4-path-1.txt", "src/5-path-1.txt");
-        for (let i = 2; i <= count; i++) write(dir, `src/${count}-path-${i}.txt`, `Path ${i} of ${count}\n`);
+        write(dir, "src/shared.txt", `Shared in ${summary}\n`);
+        for (let i = 3; i <= count; i++) write(dir, `src/${count}-path-${i}.txt`, `Path ${i} of ${count}\n`);
         git(dir, "add", "-A");
         git(dir, "commit", "-qm", summary);
       }
@@ -1512,7 +1529,8 @@ export const SCENARIOS = [
             commit.getAttribute("aria-expanded") === "true", `${title} focused in the graph`);
           // Record where each real key lands without a WebDriver round trip per key.
           const list = document.getElementById(commit.getAttribute("aria-controls"));
-          const entry = title === "Four paths" ? "button.diff-list-file" : 'input[aria-label="Filter files"]';
+          const entry = title === "Four paths" ? commit.querySelector('[aria-label="Show file filter"]')
+            : list.querySelector('input[aria-label="Filter files"]');
           const trace = [];
           window.__historyFocus = trace;
           const record = (event) => {
@@ -1520,7 +1538,7 @@ export const SCENARIOS = [
             const active = document.activeElement;
             if (active === graph && graph.getAttribute("aria-activedescendant") === commit.id) trace.push("graph");
             else if (active === commit.querySelector(".open-changes")) trace.push("Open Changes");
-            else if (active === list.querySelector(entry)) trace.push("entry");
+            else if (active === entry) trace.push("entry");
             else trace.push(active?.outerHTML.slice(0, 120));
             if (event.key === "ArrowRight") window.removeEventListener("keydown", record, true);
           };
@@ -1538,7 +1556,7 @@ export const SCENARIOS = [
           return trace;
         }, title);
         assert.deepEqual(trace, ["graph", "Open Changes", "graph", "Open Changes", "entry", "graph"],
-          `${title}: Tab and Shift+Tab between graph, Open Changes and ${title === "Four paths" ? "first file" : "filter"}`);
+          `${title}: Tab and Shift+Tab between graph, Open Changes and ${title === "Four paths" ? "filter button" : "filter"}`);
       }
       await app.js(async (page) => {
         const inline = ".history .inline-files.active";
@@ -1548,11 +1566,39 @@ export const SCENARIOS = [
           (await page.until(() => page.all('[aria-label="Commits"] [role=treeitem]', label)[0], label)).click();
         };
         const filter = document.querySelector(`${inline} ${field}`);
+        const four = document.querySelector('.inline-files[aria-label="Files in Four paths"]');
+        const trigger = () => document.querySelector(`[aria-controls="${four.id}"] [aria-label="Show file filter"]`);
+        trigger().click();
+        const small = await page.until(() => four.querySelector(field), "manual filter below threshold");
+        await page.until(() => document.activeElement === small, "manual filter receives focus");
+        small.value = "shared";
+        small.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => four.querySelectorAll(".diff-list-file").length === 1 && rows().length === 5, "independent small filter");
+        const sharedKey = (list) => list.querySelector('[title="src/shared.txt"]').dataset.fileFocus;
+        const key = sharedKey(four);
+        if (!key || key === sharedKey(document.querySelector(inline))) throw new Error("Shared file has the same key across two commits");
+        await page.click("File list view");
+        await page.click("View as Tree");
+        await page.until(() => four.querySelector(".tree-row.leaf") && sharedKey(four) === key &&
+          four.querySelectorAll(".tree-row.leaf").length === 1 && small.value === "shared", "Tree preserves filtered file identity");
+        await page.click("File list view");
+        await page.click("View as List");
+        small.focus();
+        const escape = () => small.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        escape();
+        await page.until(() => !small.value && document.activeElement === small && four.querySelectorAll(".diff-list-file").length === 4,
+          "first Escape clears the manual filter");
+        escape();
+        await page.until(() => !small.isConnected && document.activeElement === trigger(), "second Escape returns focus to the filter button");
         filter.value = "src/4-path-1.txt";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => rows().length === 1 && rows()[0].title.includes("5-path-1"), "filter matches the old rename path");
         filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         await page.until(() => rows().length === 5 && !filter.value, "Escape clears the filter");
+        filter.focus();
+        filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => document.activeElement.matches('[role="tree"][aria-label="Commits"]'),
+          "Escape in the empty five-file filter returns to History");
         filter.value = "no matching path";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => !rows().length && filter.isConnected, "filter retained with zero matches");

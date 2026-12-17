@@ -1,0 +1,84 @@
+<script lang="ts">
+  import { tick, type Snippet } from "svelte";
+  import FileFilter from "./FileFilter.svelte";
+  import FileListMode from "./FileListMode.svelte";
+  import LucideIcon from "./LucideIcon.svelte";
+  import { showFileFilter, type FileFilterState } from "./fileFilter";
+  import { fileListDefaults, fileListStyle, fileListVariants, type FileListVariant } from "./fileListSettings";
+
+  let { variant, total, filter, onFilter, color, onkeydown, header, children,
+    sharedMode = false, trigger = $bindable(), externalTrigger = false }: {
+    variant: FileListVariant;
+    total: number;
+    filter: FileFilterState;
+    onFilter: (state: FileFilterState) => void;
+    color?: number;
+    onkeydown?: (event: KeyboardEvent) => void;
+    header?: Snippet<[Snippet]>;
+    children: Snippet;
+    sharedMode?: boolean;
+    trigger?: Snippet;
+    externalTrigger?: boolean;
+  } = $props();
+
+  let field = $state<FileFilter>();
+  let button = $state<HTMLButtonElement>();
+  let opened = $state(false);
+  const policy = $derived(fileListVariants[variant].filter);
+  const visible = $derived(showFileFilter(policy, total, filter, opened));
+
+  // History owns the commit heading outside the virtualized block.
+  $effect(() => {
+    if (!externalTrigger) return;
+    trigger = visible ? undefined : reveal;
+    return () => { trigger = undefined; };
+  });
+
+  export async function focus() {
+    opened = true;
+    await tick();
+    field?.focus();
+  }
+
+  function change(state: FileFilterState) {
+    // A small list can remount with a query while the graph is hidden.
+    opened = true;
+    onFilter(state);
+  }
+
+  function keydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && !showFileFilter(policy, total, filter, false)) {
+      event.preventDefault();
+      event.stopPropagation();
+      opened = false;
+      void tick().then(() => button?.focus({ preventScroll: true }));
+    } else onkeydown?.(event);
+  }
+</script>
+
+{#snippet reveal()}
+  <button type="button" class="bar-button show-file-filter" title="Filter files" aria-label="Show file filter"
+    bind:this={button} onclick={(event) => { event.stopPropagation(); void focus(); }}>
+    <LucideIcon name="search" size={14} />
+  </button>
+{/snippet}
+
+{#snippet controls()}
+  {#if !externalTrigger && !visible}{@render reveal()}{/if}
+  {#if !sharedMode}<FileListMode />{/if}
+{/snippet}
+
+<div class="file-list history-inline-files" class:rail={fileListDefaults.rail && !sharedMode} style={fileListStyle} data-file-list={variant}>
+  <div class="history-file-list">
+    {#if header}{@render header(controls)}{/if}
+    {#if visible || !header && (!sharedMode || !externalTrigger)}
+      <div class="tools">
+        {#if visible}
+          <FileFilter bind:this={field} {filter} onFilter={change} {color} onkeydown={keydown} />
+        {/if}
+        {#if !header}{@render controls()}{/if}
+      </div>
+    {/if}
+    {@render children()}
+  </div>
+</div>

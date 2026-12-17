@@ -311,6 +311,7 @@
   let changesPanel = $state<ChangesPanel>();
   let list = $state<HistoryList>();
   const openFiles = new SvelteSet<string>();
+  const filterTriggers = new SvelteMap<string, Snippet>();
   const commitFiles = new SvelteMap<string, Snippet<[HistoryFilesViewport]>>();
   let worktreeFiles = $state<Snippet<[HistoryFilesViewport]>>();
   let historyFile = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
@@ -2437,7 +2438,8 @@
     if (isTab) {
       if (event.defaultPrevented) return;
       const inline = content?.querySelector(".inline-files.active");
-      const inlineEntry = inline?.querySelector<HTMLElement>('input[aria-label="Filter files"]') ??
+      const trigger = inline && list?.filterButton(inline.id);
+      const inlineEntry = trigger ?? inline?.querySelector<HTMLElement>('input[aria-label="Filter files"]') ??
         inline?.querySelector<HTMLElement>("button.folder-name, button.diff-list-file");
       const fromGraph = target.matches('.history [role="tree"][aria-label="Commits"], .history .open-changes');
       if (!event.shiftKey && fromGraph && inlineEntry) {
@@ -3169,6 +3171,7 @@
               onToggle={toggleHistoryFiles}
               onOpenChanges={showHistoryChanges}
               expandedIds={openFiles}
+              {filterTriggers}
               files={showInlineFiles ? inlineFiles : undefined}
               onScroll={(position) => { if (scope.isActive()) navigation.scroll = position; }}
               menuFor={commitMenu}
@@ -3282,6 +3285,10 @@
                 inHistory={showInlineFiles && (!focusIds || focusIds.has(row.id) || outsideMatchId === row.id)}
                 showDetails={activeCommit?.id === row.id}
                 onActivate={() => activateHistoryFile(row.id)}
+                bind:filterTrigger={() => filterTriggers.get(row.id), (trigger) => {
+                  if (trigger) filterTriggers.set(row.id, trigger);
+                  else filterTriggers.delete(row.id);
+                }}
                 bind:filesInHistory={() => commitFiles.get(row.id), (files) => {
                   if (files) commitFiles.set(row.id, files);
                   else commitFiles.delete(row.id);

@@ -100,7 +100,7 @@
 
 /* Expanded commits and stashes share one surface for the header and its files. */
 .expanded-capsule {
-  border-radius: 9px;
+  border-radius: var(--fl-capsule-radius, 9px);
   background: color-mix(in srgb, var(--cap-lane) var(--history-cap-fill), transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) var(--history-cap-border), transparent);
   transition: background-color 140ms ease, box-shadow 140ms ease;
@@ -127,7 +127,7 @@
 }
 
 .file-tree .tree-folder-label {
-  column-gap: 5px;
+  column-gap: var(--fl-folder-gap, 5px);
 }
 
 .history-file-list .diff-list-row[aria-current="true"],
@@ -137,15 +137,15 @@
 }
 
 .history-inline-files {
-  padding: 0 8px calc(var(--file-list-gap) + 6px) var(--file-list-inset);
+  padding: 0 var(--fl-right-inset, 8px) calc(var(--file-list-gap) + var(--fl-gap, 6px)) var(--file-list-inset);
   font-weight: 400;
 }
 .history-inline-files .history-file-list {
-  --history-file-indent: 6px;
+  --history-file-indent: var(--fl-gap, 6px);
 }
 .history-inline-files .diff-list-file {
-  border-radius: 7px;
-  padding-inline-end: 8px;
+  border-radius: var(--fl-radius, 7px);
+  padding-inline-end: var(--fl-right-inset, 8px);
 }
 .history-inline-files .diff-list-file:where(:hover) {
   background: var(--row-hover);
@@ -177,7 +177,7 @@
 .history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
   position: relative;
   z-index: 1;
-  border-radius: 7px;
+  border-radius: var(--fl-radius, 7px);
   background: color-mix(in srgb, var(--text) 10%, var(--win));
   box-shadow:
     0 2px 5px rgb(0 0 0 / 14%),
@@ -218,7 +218,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: 7px;
+  border-radius: var(--fl-radius, 7px);
   outline: none;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 36%, transparent);
   pointer-events: none;
@@ -241,4 +241,80 @@
 
 .history-file-list .history-file-icon {
   position: relative;
+}
+
+.history .viewport, .file-list {
+  --fl-tick-step: calc(var(--history-file-row-height) / 4);
+  --fl-ticks: repeating-linear-gradient(to bottom, #000 0 1px, transparent 1px var(--fl-tick-step));
+}
+.file-list.rail > .history-file-list { position: relative; }
+.file-list.rail > .history-file-list::before,
+.file-list.rail .diff-list-file:is(.open, [aria-current="true"])::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 calc(var(--fl-guide-x) - var(--file-list-inset));
+  width: var(--fl-guide-width);
+  background: var(--cap-lane);
+  mask: var(--fl-ticks);
+  pointer-events: none;
+}
+.file-list.rail > .history-file-list::before { opacity: .3; }
+
+/* The graph already reserves the outer insets and draws its own rail. */
+.file-list.history-inline-files {
+  --diff-header-height: var(--history-file-row-height);
+  /* The folder icon is two pixels wider. Keep both names on the same indent grid. */
+  --fl-folder-gap: calc(var(--fl-gap) - 2px);
+  min-width: 0;
+  padding: 0 var(--fl-right-inset) var(--file-list-gap) var(--file-list-inset);
+  font-size: var(--fl-font);
+}
+.file-list[data-file-list="history"] { padding: 0; }
+.file-list .tools {
+  display: flex;
+  align-items: center;
+  gap: var(--fl-gap);
+  padding: var(--fl-filter-padding-top) 0 var(--fl-filter-padding-bottom) var(--history-file-indent);
+}
+.file-list .tools > .search-control { flex: 1; }
+.file-list .diff-list-file,
+.file-list .diff-list-file > button.name,
+.file-list .file-mainline,
+.file-list .file-line-counts {
+  gap: var(--fl-gap);
+}
+.file-list .diff-list-file,
+.file-list .diff-list-file > button,
+.file-list .file-mainline { font-size: var(--fl-font); }
+.file-list .history-icon { width: var(--fl-icon); height: var(--fl-icon); }
+.file-list .history-folder-icon { width: calc(var(--fl-icon) + 2px); height: calc(var(--fl-icon) + 2px); }
+.file-list .diff-list-file > button.name,
+.file-list button.diff-list-file {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  row-gap: 0;
+  min-width: 0;
+  text-align: left;
+}
+.file-list .diff-list-file > button.name { flex: 1; height: 100%; }
+.file-list .file-mainline {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--history-file-row-height);
+}
+.file-list .file-mainline .path-name { overflow: hidden; }
+.file-list .file-mainline .diff-list-badge { margin-inline-start: 0; }
+.file-list .diff-list-file:has(.file-preview),
+.file-list .tree-row:has(.file-preview) { height: var(--fl-match-height); }
+.file-list .file-preview {
+  height: var(--fl-preview-height);
+  padding-inline-start: calc(var(--fl-icon) + var(--fl-gap));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text2);
+  font-size: var(--text-caption);
 }

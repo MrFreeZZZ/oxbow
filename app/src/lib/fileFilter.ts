@@ -3,6 +3,10 @@ import { fileListDefaults, type FileFilterPolicy } from "./fileListSettings.ts";
 export type FileFilterState = { text: string };
 export type FileFilterTarget = { path: string; oldPath?: string | null } | { objectId: string };
 
+export function fileFilterActive(state: FileFilterState): boolean {
+  return !!state.text.trim();
+}
+
 export function compileFileFilter(state: FileFilterState): (file: FileFilterTarget) => boolean {
   const needle = state.text.trim().toLowerCase();
   if (!needle) return () => true;

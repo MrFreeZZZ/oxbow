@@ -1,6 +1,16 @@
-import { fileRowHeight } from "./fileListSettings.ts";
+import { fileListDefaults, fileRowHeight } from "./fileListSettings.ts";
 
 export const HISTORY_FILE_ROW = fileRowHeight("file");
+// The mockup starts at the capsule edge. Offset the rail by the commit lane,
+// but clear every passing lane with the list itself.
+export function historyFileGeometry(firstLane: number, lane: number, outerLane: number, edge: number, settings = fileListDefaults) {
+  return {
+    inset: settings.inset + outerLane - firstLane,
+    guideLeft: edge + settings.guideX + lane - firstLane,
+    guideWidth: settings.guideWidth,
+  };
+}
+
 export type HistoryFileRow = { key: string };
 export type HistoryFilePosition = { key: string; index: number };
 export type HistoryFileLocation = { block: HTMLElement; index: number };

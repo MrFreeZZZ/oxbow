@@ -13,7 +13,8 @@
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
   import { GRAPH_FIRST_LANE_X, maxPassingColumn, segmentsAt } from "./graph";
   import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
-  import { HISTORY_FILE_ROW, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
+  import { fileListDefaults, fileListStyle } from "./fileListSettings";
+  import { HISTORY_FILE_ROW, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
   import { keyFocus } from "./tabs";
 
@@ -30,6 +31,7 @@
     onToggle,
     onOpenChanges,
     expandedIds,
+    filterTriggers,
     files,
     menuFor,
     linkFor,
@@ -49,6 +51,7 @@
     onSelect: (id: string) => void;
     onToggle: (id: string, select: boolean) => void;
     onOpenChanges: (id: string) => void;
+    filterTriggers?: ReadonlyMap<string, Snippet>;
     expandedIds?: ReadonlySet<string>;
     files?: Snippet<[HistoryRow, HistoryFilesViewport]>;
     /** Entries of a commit's right-click menu; none, no menu. */
@@ -435,10 +438,14 @@
     return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * lanes + 15;
   }
 
-  function fileListInset(index: number, row: HistoryRow): number {
-    if (only) return 28;
-    const maxCol = maxPassingColumn(history, index, row.graph.column);
-    return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * maxCol + 9;
+  function fileGeometry(index: number, row: HistoryRow) {
+    const lane = only ? FLAT_LANE_X : x(columnOf(row));
+    const outer = only ? lane : x(maxPassingColumn(history, index, row.graph.column));
+    return historyFileGeometry(GRAPH_FIRST_LANE_X, lane, outer, PAD_LEFT);
+  }
+
+  export function filterButton(listId: string) {
+    return graph?.querySelector<HTMLButtonElement>(`[aria-controls="${CSS.escape(listId)}"] .show-file-filter`);
   }
 
   /** Where a match is when the summary doesn't show it: the files, or the description. */
@@ -566,7 +573,16 @@
   }
 
   function onFileKey(event: KeyboardEvent, id: string) {
-    if (event.defaultPrevented || !fileFocusOrigin(event)) return;
+    if (event.defaultPrevented) return;
+    if (event.key === "Escape" && event.target instanceof HTMLInputElement && !event.target.value) {
+      const index = indexOf.get(id);
+      if (index !== undefined && !rows[index].worktree) {
+        event.preventDefault();
+        focusCommit(index);
+      }
+      return;
+    }
+    if (!fileFocusOrigin(event)) return;
     cancelRestore();
     if (navigationKey(event)) return;
     if (event.key !== "ArrowLeft" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -741,7 +757,7 @@
     bind:this={viewport}
     bind:clientHeight={height}
     bind:clientWidth={width}
-    style:--history-file-row-height={`${HISTORY_FILE_ROW}px`}
+    style={fileListStyle}
     onscroll={syncScroll}
     onwheel={cancelRestore}
     onpointerdown={cancelRestore}
@@ -884,6 +900,7 @@
                 {/if}
               {/if}
             </span>
+            {#if expanded}{@render filterTriggers?.get(row.id)?.()}{/if}
             <button type="button" class="open-changes bar-button" tabindex="-1"
               aria-label="Open Changes" title="Open Changes"
               onclick={(event) => {
@@ -915,8 +932,8 @@
             aria-label={`Files in ${row.summary}`}
             onkeydown={(event) => onFileKey(event, row.id)}
             style:top={`${top}px`}
-            style:--file-list-inset={`${fileListInset(index, row)}px`}
-            style:--file-list-gap={`${gap}px`}
+            style:--file-list-inset={`${fileGeometry(index, row).inset}px`}
+            style:--file-list-gap={`${gap + fileListDefaults.bottomGap}px`}
             style:--file-list-lane={lane(row.graph.color)}
             bind:offsetHeight={null, (size) => { if (typeof size === "number" && heights.get(row.id) !== size) heights.set(row.id, size); }}
           >
@@ -946,9 +963,10 @@
         {#if isExpanded(row.id)}
           {@const activeTop = selected === row.id && selectedFileBand?.id === row.id ? ROW / 2 + selectedFileBand.top : null}
           {@const activeEnd = activeTop === null ? null : activeTop + (selectedFileBand?.height ?? HISTORY_FILE_ROW)}
-          <span class="file-graph-ticks" class:faded={!!found && !only} aria-hidden="true"
-            style:left={`${only ? FLAT_LANE_X : x(columnOf(row))}px`}
-            style:top={`${y(index)}px`} style:width={`${diameter}px`} style:height={`${blockHeight(row.id)}px`}
+          {@const geometry = fileGeometry(index, row)}
+          <span class="file-graph-ticks" hidden={!fileListDefaults.rail} class:faded={!!found && !only} aria-hidden="true"
+            style:left={`${geometry.guideLeft + geometry.guideWidth / 2}px`}
+            style:top={`${y(index)}px`} style:width={`${geometry.guideWidth * diameter / 8}px`} style:height={`${blockHeight(row.id)}px`}
             style:--selected-file-start={activeTop === null ? null : `${activeTop}px`}
             style:--selected-file-end={activeEnd === null ? null : `${activeEnd}px`}
             style:--tick-color={lane(row.graph.color)}></span>
@@ -1137,20 +1155,20 @@
   }
   .file-list-keep-title {
     position: absolute;
-    inset: 0 8px calc(var(--file-list-gap) + 6px) var(--file-list-inset);
+    inset: 0 var(--fl-right-inset) calc(var(--file-list-gap) + var(--fl-gap)) var(--file-list-inset);
     z-index: 4;
     pointer-events: none;
   }
   .file-list-title {
     position: sticky;
-    top: 4px;
+    top: 0;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--fl-gap);
     width: 100%;
-    height: 26px;
-    padding: 0 8px;
-    border-radius: 8px;
+    height: var(--history-file-row-height);
+    padding: 0 var(--fl-right-inset);
+    border-radius: var(--fl-radius);
     background: color-mix(in srgb, var(--file-list-lane) 18%, var(--surface-graph, var(--graph-bg)));
     box-shadow:
       inset 0 0 0 1px color-mix(in srgb, var(--file-list-lane) 38%, transparent),
@@ -1318,7 +1336,7 @@
     justify-content: center;
     gap: 3px;
     padding-right: 12px;
-    border-radius: 9px;
+    border-radius: var(--fl-capsule-radius);
     transition: background-color 0.2s;
   }
   /* One line: the message, then labels, author and time at the right. */
@@ -1358,6 +1376,13 @@
   }
   .row:is(:hover, :focus-within) {
     padding-right: 38px;
+  }
+  .row:has(:global(.show-file-filter)) { padding-right: 64px; }
+  .row :global(.show-file-filter) {
+    position: absolute;
+    top: 50%;
+    right: 34px;
+    transform: translateY(-50%);
   }
   .open-changes {
     right: 8px;
@@ -1643,8 +1668,7 @@
       var(--tick-color) var(--selected-file-start, 100%) var(--selected-file-end, 100%),
       var(--tick-muted) var(--selected-file-end, 100%)
     );
-    mask: repeating-linear-gradient(to bottom, #000 0 1px, transparent 1px 6px)
-      left bottom / 100% calc(100% - 6px) no-repeat;
+    mask: var(--fl-ticks) left bottom / 100% calc(100% - var(--fl-tick-step)) no-repeat;
   }
   .file-graph-ticks.faded { --tick-opacity: calc(30% * 0.35); }
   .flat-dot.lower { animation: none; }

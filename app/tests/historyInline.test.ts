@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, newNavigationTrail, recordPlace } from "../src/lib/backStack.ts";
-import { historyFileAt, historyFileIndex, historyFileTop, type HistoryFileRow, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
+import { fileListDefaults } from "../src/lib/fileListSettings.ts";
+import { historyFileGeometry, historyFileAt, historyFileIndex, historyFileTop, type HistoryFileRow, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
 
 test("the index of a focused file is validated against the current rows", () => {
   const rows = [{ key: "folder" }, { key: "selected" }, { key: "next" }];
@@ -83,4 +84,12 @@ test("a History jump keeps the position before moving to another entry", () => {
   assert.deepEqual(nav.trail.places[0], {
     view: "history", commit: "a", file: { path: "f.ts" }, scroll: saved,
   });
+});
+
+test("History offsets the list past crossing lanes while keeping the guide on the commit", () => {
+  const lane = 20;
+  const settings = { ...fileListDefaults, inset: 31, guideX: 13, guideWidth: 6 };
+  assert.deepEqual(historyFileGeometry(lane, lane, lane, 6), { inset: 23, guideLeft: 16, guideWidth: 8 });
+  assert.deepEqual(historyFileGeometry(lane, 35, 65, 6, settings), { inset: 76, guideLeft: 34, guideWidth: 6 });
+  assert.deepEqual(historyFileGeometry(lane, 24, 24, 6), { inset: 27, guideLeft: 20, guideWidth: 8 });
 });

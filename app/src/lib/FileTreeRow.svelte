@@ -20,17 +20,16 @@
 
 <style>
   .tree-row {
-    --tree-indent: 8px;
     --tree-twistie: 14px;
     position: relative;
   }
   .tree-row, .guide {
-    --tree-pad: min(calc(var(--tree-depth) * var(--tree-indent) + var(--tree-twistie) + var(--tree-file-inset, 0px)), 40%);
+    --tree-pad: min(calc(var(--tree-depth) * var(--tree-indent, 8px) + var(--tree-twistie) + var(--tree-file-inset, 0px)), 40%);
   }
-  .tree-row.leaf { --tree-file-inset: 5px; }
+  .tree-row.leaf { --tree-file-inset: var(--fl-folder-gap, 5px); }
   :global(.history-file-list) .tree-row.leaf > :global(.diff-list-file),
   :global(.history-file-list) .tree-row.leaf :global(.diff-list-file > button.name) {
-    column-gap: 7px;
+    column-gap: calc(var(--fl-folder-gap, 5px) + 2px);
   }
   :global(.history-file-list) .tree-row, :global(.history-file-list) .tree-row > :global(.diff-list-file) {
     height: var(--history-file-row-height);

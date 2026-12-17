@@ -10,8 +10,21 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "bas
 const byName = (a: string, b: string) => collator.compare(a, b) || a.localeCompare(b);
 const makeFolder = <T>(name: string, path: string): Folder<T> => ({ name, path, folders: new Map(), files: [], descendants: [] });
 
+const folderKey = (group: string, path: string) => JSON.stringify([group, "folder", path]);
+
+export function openFileAncestors(closed: Set<string>, group: string, path: string) {
+  for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+    closed.delete(folderKey(group, path.slice(0, i)));
+  }
+}
+
 /** Flatten visible rows for the History viewport. The top-level directory keeps its own row. */
-export function fileTree<T extends Path>(files: readonly T[], group: string, closed?: ReadonlySet<string>): FileTreeRow<T>[] {
+export function fileTree<T extends Path>(
+  files: readonly T[],
+  group: string,
+  closed?: ReadonlySet<string>,
+  keyOf: (file: T) => string = (file) => historyFileKey(group, file.path),
+): FileTreeRow<T>[] {
   const root = makeFolder<T>("", "");
   for (const file of files) {
     let node = root;
@@ -35,13 +48,13 @@ export function fileTree<T extends Path>(files: readonly T[], group: string, clo
         folder = folder.folders.values().next().value!;
         names.push(folder.name);
       }
-      const key = JSON.stringify([group, "folder", folder.path]);
+      const key = folderKey(group, folder.path);
       const open = !closed?.has(key);
       rows.push({ kind: "folder", key, parent, depth, name: names.join(" / "), path: folder.path, files: folder.descendants, open });
       if (open) append(folder, key, depth + 1);
     }
     for (const file of node.files.sort((a, b) => byName(a.path, b.path))) {
-      rows.push({ kind: "file", key: historyFileKey(group, file.path), parent, depth, file });
+      rows.push({ kind: "file", key: keyOf(file), parent, depth, file });
     }
   }
   append(root, null, 0);

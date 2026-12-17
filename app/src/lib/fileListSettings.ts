@@ -66,3 +66,5 @@ export function fileListVariables(settings = fileListDefaults) {
     "--fl-filter-padding-bottom": settings.filterPaddingBottom + "px",
   };
 }
+
+export const fileListStyle = Object.entries(fileListVariables()).map(([key, value]) => `${key}:${value}`).join(";");
