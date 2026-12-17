@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::cli::GitCommand;
 use crate::error::Result;
-use crate::repo::{Repo, branch_label};
+use crate::repo::{HeadInfo, Repo, branch_label};
 
 mod copy;
 pub use copy::{WORKTREE_FILES_CONFIG, WorktreeCopy, validate_worktree_files};
@@ -87,14 +87,24 @@ impl Repo {
     /// Stands for what git's list of worktrees is made of besides the refs: the main folder's
     /// `HEAD`, each other one's record in `.git/worktrees` (where it is, its `HEAD`, a lock) and
     /// whether its folder is there.
-    pub(crate) fn worktrees_print(&self) -> u64 {
+    pub(crate) fn worktrees_print(&self, head: &HeadInfo) -> (u64, Option<Worktree>) {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let common = self.common_dir();
         std::fs::read(common.join("HEAD")).ok().hash(&mut hasher);
-        let mut records: Vec<_> = std::fs::read_dir(common.join("worktrees"))
-            .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default();
+        let entries = match std::fs::read_dir(common.join("worktrees")) {
+            Ok(dir) => dir
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(err),
+        };
+        // Keep Git's full listing for linked, nonstandard or unreadable layouts.
+        let single = entries.as_ref().is_ok_and(Vec::is_empty)
+            && common == self.workdir().join(".git")
+            && common == self.git_dir();
+        single.hash(&mut hasher);
+        let mut records = entries.unwrap_or_default();
         records.sort();
         for record in records {
             record.hash(&mut hasher);
@@ -105,7 +115,25 @@ impl Repo {
             let gitdir = std::fs::read_to_string(record.join("gitdir")).unwrap_or_default();
             record.join(gitdir.trim()).exists().hash(&mut hasher);
         }
-        hasher.finish()
+        let main = single.then(|| {
+            let path = canonical(self.workdir()).display().to_string();
+            #[cfg(windows)]
+            let path = windows_worktree_path(&path);
+            Worktree {
+                name: folder_name(&path),
+                path,
+                branch: head.branch.clone(),
+                head: head.commit.clone(),
+                main: true,
+                current: true,
+                locked: None,
+                missing: false,
+                changed: Some(0),
+                status_error: None,
+                pending: false,
+            }
+        });
+        (hasher.finish(), main)
     }
 
     /// `path` as a command line here would take it: `../name` next to this folder, relative
@@ -573,6 +601,22 @@ fn folder_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
+/// Match Git's slash-separated spelling for drive and network paths.
+/// Other device namespaces have no ordinary path equivalent.
+#[cfg(any(windows, test))]
+fn windows_worktree_path(path: &str) -> String {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!("//{}", share.replace('\\', "/"));
+    }
+    if let Some(disk) = path.strip_prefix(r"\\?\") {
+        if !matches!(disk.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]) {
+            return path.to_owned();
+        }
+        return disk.replace('\\', "/");
+    }
+    path.replace('\\', "/")
+}
+
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
@@ -589,6 +633,19 @@ pub(crate) fn same_path(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_worktree_paths_match_git_spelling() {
+        for (path, expected) in [
+            (r"\\?\C:\Users\Me\repo", "C:/Users/Me/repo"),
+            (r"c:\src\repo", "c:/src/repo"),
+            (r"\\?\UNC\server\share\repo", "//server/share/repo"),
+            (r"\\server\share\repo", "//server/share/repo"),
+            (r"\\?\Volume{abc}\repo", r"\\?\Volume{abc}\repo"),
+        ] {
+            assert_eq!(windows_worktree_path(path), expected);
+        }
+    }
 
     #[test]
     fn reads_the_porcelain_list() {

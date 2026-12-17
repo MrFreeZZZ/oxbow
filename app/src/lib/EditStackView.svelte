@@ -251,16 +251,22 @@
   function openActions(event: MouseEvent, id: string) {
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     selected = id;
+    const action = (a: typeof ACTIONS[number]): MenuEntry => ({
+      kind: "item", label: `${a.label}  ·  ${a.hint}`, icon: stepIcons[a.id], keys: shortcut(a.command) || undefined,
+      danger: a.id === "drop", run: () => setAct(id, a.id),
+    });
     menu = {
       x: box.left,
       y: box.bottom + 4,
       label: "Commit action",
       entries: [
-        ...ACTIONS.map((a): MenuEntry => ({ kind: "item", label: `${a.label}  ·  ${a.hint}`, icon: stepIcons[a.id], keys: shortcut(a.command) || undefined, danger: a.id === "drop", run: () => setAct(id, a.id) })),
+        ...ACTIONS.filter(a => a.id !== "drop").map(action),
         { kind: "sep" },
         ...splitEntries(id),
         { kind: "sep" },
         ...moveEntries(id),
+        { kind: "sep" },
+        ...ACTIONS.filter(a => a.id === "drop").map(action),
       ],
     };
   }

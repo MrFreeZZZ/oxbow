@@ -1,6 +1,7 @@
 /** The sidebar and details panel are shared by every repository tab. */
 
 export const DETAILS_PANEL_MIN = 320;
+export const GRAPH_MIN = 360;
 export const SIDEBAR_MAX = 400;
 
 export const DETAILS_WIDTH_KEY = "oxbow.history.detailsWidth";

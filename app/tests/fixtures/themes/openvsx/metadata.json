@@ -1,0 +1,8 @@
+{
+  "namespace": "night", "name": "duo", "version": "2.0.0",
+  "files": {
+    "manifest": "https://open-vsx.org/api/night/duo/2.0.0/file/package.json",
+    "download": "/api/night/duo/2.0.0/file/night.duo-2.0.0.vsix",
+    "sha256": "/api/night/duo/2.0.0/file/night.duo-2.0.0.sha256"
+  }
+}

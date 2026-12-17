@@ -1,7 +1,21 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { save } from "@tauri-apps/plugin-dialog";
   import { tick, type Snippet } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import { openMenuWithKey } from "./changesMenu";
+  import { activateFile, fileFocusDirection, focusHistoryFileEdge, moveHistoryFileFocus, plainEnter } from "./diffFileNavigation";
+  import type { FileFilterState } from "./fileFilter";
+  import FileList from "./FileList.svelte";
+  import FileListRow from "./FileListRow.svelte";
+  import { fileListDefaults } from "./fileListSettings";
+  import { fileListViewport } from "./fileListViewport.svelte";
+  import FileTree from "./FileTree.svelte";
+  import { fileTree, openFileAncestors } from "./fileTree";
+  import HistoryFileRows from "./HistoryFileRows.svelte";
+  import { historyFileAt, historyFileTop, registerHistoryFiles, revealHistoryFile } from "./historyFiles";
+  import { listView } from "./listView.svelte";
   import BrowseCode from "./BrowseCode.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import { filterRecoveredFiles, type RecoveredFile, type SizeBand } from "./operationLogFilters";
@@ -12,18 +26,19 @@
   import type { ReflogEntry } from "./types";
   import { bytes } from "./unusual";
 
-  let { compact, copy, onShow, onBranch, onRestore, viewButtons, toolsHeight = $bindable(0) }: {
+  let { compact, popover = false, copy, onShow, onBranch, onRestore, viewButtons, toolsHeight = $bindable(0) }: {
     compact: boolean;
+    popover?: boolean;
     copy: OperationActions["copy"];
     onShow: (entry: ReflogEntry) => void;
     onBranch: (entry: ReflogEntry) => void;
     onRestore: (entry: ReflogEntry) => void;
-    viewButtons: Snippet;
-    toolsHeight: number;
+    viewButtons?: Snippet;
+    toolsHeight?: number;
   } = $props();
 
   const { oplog, api, confirm } = useRepoScope();
-  const view = $derived(oplog.screen);
+  const view = $derived(popover ? oplog.menu : oplog.screen);
   const deep = $derived(view.deep);
   const result = $derived(oplog.recovery);
   const groups = { commits: "Commits", stashes: "Stashes", files: "Files" };
@@ -34,47 +49,114 @@
   const files = $derived(category === "files");
   const total = $derived(result?.[category].length ?? 0);
   type Entry = RecoveredFile | ReflogEntry;
-  const matches = $derived.by((): Entry[] => {
-    if (!result) return [];
-    const { text, size } = deep.filters;
-    if (category === "files") return filterRecoveredFiles(result.files, text, size);
-    const query = text.trim().toLowerCase();
+  const matches = $derived.by(() => {
+    if (!result || category === "files") return [];
+    const query = deep.filters.text.trim().toLowerCase();
     return result[category].filter(entry => entry.id.includes(query) || entry.summary.toLowerCase().includes(query));
   });
   const rows = $derived(matches.slice(0, deep.limit).map(entry => ({ key: entry.id, entry })));
-  const actionColumn = { key: "actions", label: "", width: 44, priority: 3 };
+  const fileMatches = $derived(files && result ? filterRecoveredFiles(result.files, deep.filters, deep.filters.size) : []);
+  const fileRows = $derived(fileMatches.slice(0, deep.limit).map(entry => ({ key: entry.id, entry })));
+  const count = $derived(files ? fileMatches.length : matches.length);
+  const expanded = $derived(fileRows.find(row => row.key === deep.expanded)?.entry);
   let width = $state(0);
   const columns = $derived([
-    { key: "id", label: files ? "Object ID" : "Commit" },
-    ...(files ? [
-      { key: "size", label: "Size", width: Math.min(136, Math.max(90, Math.round(width * 0.14))), priority: 2 },
-      { key: "name", label: "Original name", width: Math.round(width * 0.5), priority: 1 },
-    ] : [
-      { key: "summary", label: "Description", width: Math.round(width * 0.42), priority: 2 },
-      { key: "date", label: "Date", width: 160, priority: 1 },
-    ]),
-    actionColumn,
+    { key: "id", label: "Commit" },
+    { key: "summary", label: "Description", width: Math.round(width * 0.42), priority: 2 },
+    { key: "date", label: "Date", width: 160, priority: 1 },
+    { key: "actions", label: "", width: 44, priority: 3 },
   ]);
-  let table = $state<OperationTable<Entry>>();
+  let table = $state<OperationTable<ReflogEntry>>();
+  let list = $state<FileList>();
+  let root = $state<HTMLDivElement>();
+  const folders = new SvelteSet<string>();
+  const filteredFolders = new SvelteSet<string>();
+  const closed = $derived(deep.filters.text ? filteredFolders : folders);
+  // Only the tree layout sees a hierarchy. Commands and row identity always use the full ID.
+  const hierarchy = (id: string) => id.slice(0, 2) + "/" + id;
+  const tree = $derived(listView.tree && files ? fileTree(fileRows.map(({ entry }) => ({
+    path: hierarchy(entry.id), entry,
+  })), "objects", closed, file => file.entry.id) : null);
+  const viewport = fileListViewport(undefined, () => tree ?? fileRows);
+  const pageSize = fileListDefaults.deepPageSize;
+  let anchor: { key: string; offset: number; limit: number } | undefined;
+
+  function toggle(key: string) {
+    if (!closed.delete(key)) closed.add(key);
+  }
+
+  function filterFiles(next: FileFilterState) {
+    if (!deep.filters.text && next.text) {
+      const top = root?.scrollTop ?? 0;
+      const hit = historyFileAt(viewport.view, top, true);
+      anchor = hit && { key: hit.key, offset: top - hit.top, limit: deep.limit };
+    }
+    filteredFolders.clear();
+    deep.filters = { ...deep.filters, text: next.text };
+    // A hit on page one of the search can belong to a later page of the full scan.
+    const index = deep.selected ? fileMatches.findIndex(file => file.id === deep.selected) : -1;
+    const initial = next.text ? pageSize : anchor?.limit ?? pageSize;
+    deep.limit = Math.max(initial, Math.ceil((index + 1) / pageSize) * pageSize);
+    if (next.text) viewport.view.scrollTo(0);
+  }
+
+  function reveal(id: string) {
+    if (listView.tree) openFileAncestors(closed, "objects", hierarchy(id));
+    void tick().then(() => revealHistoryFile(root, id));
+  }
+
+  function restore() {
+    const saved = anchor;
+    anchor = undefined;
+    if (root?.contains(document.activeElement)) return;
+    if (deep.selected && fileRows.some(row => row.key === deep.selected)) return reveal(deep.selected);
+    if (!saved) return;
+    const top = historyFileTop(viewport.view, saved.key);
+    if (top !== undefined) viewport.view.scrollTo(top + saved.offset);
+  }
+
+  function pick(id: string) {
+    deep.selected = id;
+    deep.expanded = deep.expanded === id ? null : id;
+    reveal(id);
+  }
+
+  function filterKey(event: KeyboardEvent) {
+    const by = fileFocusDirection(event) || (plainEnter(event) ? 1 : 0);
+    if (!by || !root || !(event.target instanceof HTMLElement) || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    focusHistoryFileEdge(root, viewport.view, event.target, by);
+  }
+
+  export function focusFileFilter() {
+    void list?.focus();
+  }
+
   let menu = $state.raw<{ anchor?: HTMLElement; x?: number; y?: number; label: string; entries: MenuEntry[] }>();
   let wrap = $state(true);
   let zoomed = $state(false);
-  const preview = $derived(oplog.filePreview);
+  const preview = $derived(view.filePreview);
 
   $effect(() => {
+    // The Undo popover owns its scan across category switches.
+    if (popover) return;
     const owner = view;
     return () => oplog.stopScan(owner);
   });
 
   $effect.pre(() => {
+    const owner = view;
     const id = deep.expanded;
     zoomed = false;
-    if (id && files) void oplog.previewFile(id);
-    return () => oplog.clearFilePreview();
+    if (id && files) void oplog.previewFile(id, owner);
+    return () => oplog.clearFilePreview(owner);
   });
 
   $effect.pre(() => {
-    if (deep.expanded && !rows.some(row => row.key === deep.expanded)) deep.expanded = null;
+    // A text filter hides the preview temporarily. A new scan, category or size resets the target.
+    if (deep.expanded && !(files ? result?.files.some(file => file.id === deep.expanded) : rows.some(row => row.key === deep.expanded))) {
+      deep.expanded = null;
+    }
     if (!result) menu = undefined;
   });
 
@@ -82,8 +164,23 @@
     void table?.focusRow();
   }
 
+  $effect.pre(() => {
+    if (!result || !files) {
+      anchor = undefined;
+      folders.clear();
+      filteredFolders.clear();
+    }
+  });
+
+  $effect(() => {
+    listView.tree;
+    if (files && deep.selected) reveal(deep.selected);
+  });
+
   export function escape() {
     if (zoomed) zoomed = false;
+    else if (files && deep.filters.text) filterFiles({ text: "" });
+    else if (files && deep.expanded) deep.expanded = null;
     else if (table?.closeDetails()) return true;
     else if (deep.filters.text) view.filterDeep({ text: "" });
     else return false;
@@ -126,64 +223,147 @@
   function rowMenu(entry: Entry, event: MouseEvent, anchor?: HTMLElement) {
     event.preventDefault();
     const entries: MenuEntry[] = [
+      { kind: "item", label: "Preview", icon: "search", run: () => {
+        if (!("size" in entry)) return show(entry);
+        deep.selected = deep.expanded = entry.id;
+        reveal(entry.id);
+        void tick().then(() => root?.querySelector<HTMLButtonElement>(`[data-key="${CSS.escape(entry.id)}"]`)?.focus());
+      } },
       { kind: "item", label: "Copy Object ID", icon: menuIcons.copy, run: () => copy(entry.id, "Copied the object ID.") },
+      { kind: "sep" },
     ];
     if ("size" in entry) {
-      entries.push({ kind: "item", label: "Preview", run: () => {
-        deep.selected = deep.expanded = entry.id;
-        void tick().then(() => table?.focusRow(entry.id));
-      } }, { kind: "item", label: "Save As…", run: () => saveFile(entry.id) });
+      entries.push({ kind: "item", label: "Save As…", icon: menuIcons.patch, run: () => saveFile(entry.id) });
     } else {
-      entries.push({ kind: "item", label: "Preview", run: () => show(entry) },
-        entry.kind === "stash" ? { kind: "item", label: "Restore Stash…", off: !!confirm.request, run: () => recover(entry) }
-          : { kind: "item", label: "Create Branch…", off: !!confirm.request, run: () => recover(entry) });
+      const stash = entry.kind === "stash";
+      entries.push({ kind: "item", label: stash ? "Restore Stash…" : "Create Branch…",
+        icon: stash ? "archive-restore" : menuIcons.newBranch, off: !!confirm.request, run: () => recover(entry) });
     }
     const position = anchor ? { anchor } : { x: event.clientX, y: event.clientY };
     menu = { ...position, label: "Recovery Actions", entries };
   }
 </script>
 
-<div class="categories" bind:offsetHeight={toolsHeight} bind:clientWidth={width}>
-  <div role="tablist" aria-label="Recovered objects">
-    {#each categories as group}
-      <button role="tab" aria-selected={category === group}
-        onclick={() => { if (group !== category) view.filterDeep({ text: "" }, group); }}>
-        <LucideIcon name={icons[group]} size={16} />
-        {groups[group]}
-        {#if result}<span class="badge">{result[group].length.toLocaleString("en-US")}</span>{/if}
+{#snippet leaf(entry: RecoveredFile)}
+  <FileListRow fileKey={entry.id} target={{ objectId: entry.id }} data-key={entry.id} selected={deep.selected === entry.id}
+    aria-label="Details for {entry.id}" aria-expanded={deep.expanded === entry.id}
+    onclick={event => { event.currentTarget.focus({ preventScroll: true }); pick(entry.id); }}
+    oncontextmenu={event => rowMenu(entry, event)}
+    onkeydown={event => { if (!openMenuWithKey(event)) activateFile(event, () => pick(entry.id), true); }}>
+    {#snippet identity()}
+      <LucideIcon name="file" size={fileListDefaults.icon} />
+      <span class="mono">{entry.id.slice(0, 12)}</span>
+      <span class="unknown">Unknown</span>
+      <span class="size">{bytes(entry.size)}</span>
+    {/snippet}
+    {#snippet actions()}
+      <button class="toolbar-control" aria-label="Actions for {entry.id}" aria-haspopup="menu" onclick={e => rowMenu(entry, e, e.currentTarget)}>
+        <LucideIcon name="ellipsis" size={fileListDefaults.icon} />
       </button>
-    {/each}
-  </div>
-  <div class="controls">
-    {#if files}
-      <button class="toolbar-control toolbar-picker" aria-label="Size: {sizes[deep.filters.size]}" aria-haspopup="menu"
-        aria-expanded={menu?.label === "Size"} onclick={event => sizeMenu(event.currentTarget)}>
-        {sizes[deep.filters.size]} <LucideIcon name="chevron-down" size={16} />
-      </button>
-    {/if}
-    {@render viewButtons()}
-  </div>
-</div>
+    {/snippet}
+  </FileListRow>
+{/snippet}
 
-{#if oplog.scanError}
-  <p role="alert">Couldn’t scan local Git objects. {errorLine(oplog.scanError)}</p>
+{#snippet sizePicker()}
+  <button class="toolbar-control toolbar-picker" aria-label="Size: {sizes[deep.filters.size]}" aria-haspopup="menu"
+    aria-expanded={menu?.label === "Size"} onclick={event => sizeMenu(event.currentTarget)}>
+    {sizes[deep.filters.size]} <LucideIcon name="chevron-down" size={16} />
+  </button>
+{/snippet}
+
+{#if !popover}
+  <div class="categories" bind:offsetHeight={toolsHeight} bind:clientWidth={width}>
+    <div role="tablist" aria-label="Recovered objects">
+      {#each categories as group}
+        <button role="tab" aria-selected={category === group}
+          onclick={() => { if (group !== category) view.filterDeep({ text: "" }, group); }}>
+          <LucideIcon name={icons[group]} size={16} />
+          {groups[group]}
+          {#if result}<span class="badge">{result[group].length.toLocaleString("en-US")}</span>{/if}
+        </button>
+      {/each}
+    </div>
+    <div class="controls">
+      {#if files}{@render sizePicker()}{/if}
+      {@render viewButtons?.()}
+    </div>
+  </div>
+{/if}
+
+{#if files}
+  <div class="standalone-files expanded-capsule active" class:popover>
+    <FileList bind:this={list} variant="deep" {total} filter={deep.filters} onFilter={filterFiles} onFilterCleared={restore} onkeydown={filterKey}
+      tools={popover ? sizePicker : undefined}>
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
+      <div class="list" role="group" aria-label="Files" bind:this={root} use:viewport.attach
+        use:registerHistoryFiles={viewport.view} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
+        {#if !result}
+          {@render scanNotice()}
+        {:else if !fileRows.length}
+          <p role="status">{total ? "No matching files." : "No files found in this scan."}</p>
+        {:else if tree}
+          <div class="diff-list-row diff-list-group">Grouped by object ID prefix</div>
+          <FileTree rows={tree} view={viewport.view} onToggle={toggle} unit="object" enterToggles onMenu={event => event.preventDefault()}>
+            {#snippet row(file)}{@render leaf(file.entry)}{/snippet}
+          </FileTree>
+        {:else}
+          <HistoryFileRows rows={fileRows} view={viewport.view}>
+            {#snippet row(file)}{@render leaf(file.entry)}{/snippet}
+          </HistoryFileRows>
+        {/if}
+      </div>
+    </FileList>
+  </div>
+  {#if expanded}
+    {@const entry = expanded}
+    {@const text = preview?.id === entry.id ? preview.text : null}
+    <div class="file-panel" class:zoomed class:popover>
+      <div class="heading">
+        <strong>File Preview</strong>
+        {#if text !== null}
+          <span>UTF-8</span>
+          <label><CheckboxMark on={wrap}><input type="checkbox" bind:checked={wrap} /></CheckboxMark> Wrap Lines</label>
+          {@const label = zoomed ? "Exit expanded view" : "Expand preview"}
+          <button class="toolbar-control" title={label} aria-label={label} onclick={() => zoomed = !zoomed}>
+            <LucideIcon name={zoomed ? "minimize-2" : "maximize-2"} size={16} />
+          </button>
+        {/if}
+      </div>
+      {#if preview?.id !== entry.id || preview.loading}
+        <p role="status">Reading…</p>
+      {:else if preview.error}
+        <p role="alert">Couldn’t read this object. {errorLine(preview.error)}
+          <button class="link" onclick={() => oplog.scan(view)}>Scan Again</button>
+        </p>
+      {:else if text === null}
+        <p>Binary, non-UTF-8 or too large to preview. Save As keeps the original bytes.</p>
+      {:else if text === ""}
+        <p>Empty file</p>
+      {:else}
+        <div class="reader">
+          <BrowseCode path={entry.id} {text} {wrap} matches={null} at={0} jump={null} scrollToFind={false} />
+        </div>
+      {/if}
+      <div class="buttons">
+        {#if !popover}<span><LucideIcon name="info" size={16} /> Git did not keep the original file name.</span>{/if}
+        {#if text !== null}<button class="button" onclick={() => copy(text, "Copied contents.")}>Copy Contents</button>{/if}
+        <button class="button primary" onclick={() => saveFile(entry.id)}>Save As…</button>
+      </div>
+    </div>
+  {/if}
 {:else if !result}
-  <p>Scan local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
+  {@render scanNotice()}
 {:else}
   <OperationTable bind:this={table} {rows} {columns} {compact} state={deep} label={groups[category]}
-    name={entry => "size" in entry ? entry.id : entry.summary + " · " + entry.id} onContext={rowMenu}
+    name={entry => entry.summary + " · " + entry.id} onContext={rowMenu}
     empty={total ? "No matching " + category + "." : "No " + category + " found in this scan."}>
     {#snippet cell(entry, column)}
       {#if column === "id"}
         <LucideIcon name={icons[category]} size={16} />
         <span class="mono" title={entry.id}>{entry.id.slice(0, 12)}</span>
-      {:else if column === "size" && "size" in entry}
-        <span class="mono">{bytes(entry.size)}</span>
-      {:else if column === "name"}
-        Unknown
-      {:else if column === "summary" && "summary" in entry}
+      {:else if column === "summary"}
         <span class="truncate" title={entry.summary}>{entry.summary}</span>
-      {:else if column === "date" && "time" in entry}
+      {:else if column === "date"}
         <span class="truncate">{new Date(entry.time * 1000).toLocaleString()}</span>
       {/if}
     {/snippet}
@@ -193,65 +373,36 @@
       </button>
     {/snippet}
     {#snippet details(entry)}
-      {#if "size" in entry}
-        {@const text = preview?.id === entry.id ? preview.text : null}
-        <div class="file-panel" class:zoomed>
-          <div class="heading">
-            <strong>File Preview</strong>
-            {#if text !== null}
-              <span>UTF-8</span>
-              <label><input type="checkbox" bind:checked={wrap} /> Wrap Lines</label>
-              {@const label = zoomed ? "Exit expanded view" : "Expand preview"}
-              <button class="toolbar-control" title={label} aria-label={label} onclick={() => zoomed = !zoomed}>
-                <LucideIcon name={zoomed ? "minimize-2" : "maximize-2"} size={16} />
-              </button>
-            {/if}
-          </div>
-          {#if preview?.id !== entry.id || preview.loading}
-            <p role="status">Reading…</p>
-          {:else if preview.error}
-            <p role="alert">Couldn’t read this object. {errorLine(preview.error)}
-              <button class="link" onclick={() => oplog.scan(view)}>Scan Again</button>
-            </p>
-          {:else if text === null}
-            <p>Binary, non-UTF-8 or too large to preview. Save As keeps the original bytes.</p>
-          {:else if text === ""}
-            <p>Empty file</p>
+      <div class="summary">
+        <strong>{entry.summary}</strong>
+        <div>{entry.message} · {entry.authorName || entry.authorEmail} · {new Date(entry.time * 1000).toLocaleString()}</div>
+        <div class="buttons">
+          <span class="mono selectable">{entry.id}</span>
+          <button class="button" onclick={() => show(entry)}>Preview</button>
+          {#if entry.kind === "stash"}
+            <button class="button primary" disabled={!!confirm.request} onclick={() => recover(entry)}>Restore Stash…</button>
           {:else}
-            <div class="reader">
-              <BrowseCode path={entry.id} {text} {wrap} matches={null} at={0} jump={null} scrollToFind={false} />
-            </div>
+            <button class="button primary" disabled={!!confirm.request} onclick={() => recover(entry)}>Create Branch…</button>
           {/if}
-          <div class="buttons">
-            <span><LucideIcon name="info" size={16} /> Git did not keep the original file name.</span>
-            {#if text !== null}<button class="button" onclick={() => copy(text, "Copied contents.")}>Copy Contents</button>{/if}
-            <button class="button primary" onclick={() => saveFile(entry.id)}>Save As…</button>
-          </div>
         </div>
-      {:else}
-        <div class="summary">
-          <strong>{entry.summary}</strong>
-          <div>{entry.message} · {entry.authorName || entry.authorEmail} · {new Date(entry.time * 1000).toLocaleString()}</div>
-          <div class="buttons">
-            <span class="mono selectable">{entry.id}</span>
-            <button class="button" onclick={() => show(entry)}>Preview</button>
-            {#if entry.kind === "stash"}
-              <button class="button primary" disabled={!!confirm.request} onclick={() => recover(entry)}>Restore Stash…</button>
-            {:else}
-              <button class="button primary" disabled={!!confirm.request} onclick={() => recover(entry)}>Create Branch…</button>
-            {/if}
-          </div>
-        </div>
-      {/if}
+      </div>
     {/snippet}
   </OperationTable>
 {/if}
 
-<footer>
+{#snippet scanNotice()}
+  {#if oplog.scanError}
+    <p role="alert">Couldn’t scan local Git objects. {errorLine(oplog.scanError)}</p>
+  {:else if !result}
+    <p>Scan local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
+  {/if}
+{/snippet}
+
+<footer class:popover>
   {#if result}
-    <span role="status">{matches.length}{matches.length === total ? "" : " of " + total} {total === 1 ? category === "stashes" ? "stash" : category.slice(0, -1) : category}</span>
-    {#if rows.length < matches.length}
-      <button class="link" onclick={() => deep.limit += 60}>Show More</button>
+    <span role="status">{count}{count === total ? "" : " of " + total} {total === 1 ? category === "stashes" ? "stash" : category.slice(0, -1) : category}</span>
+    {#if deep.limit < count}
+      <button class="link" onclick={() => deep.limit += pageSize}>Show More</button>
     {/if}
   {/if}
   <span>Only Git objects still stored locally can be recovered.</span>
@@ -265,6 +416,11 @@
 {/if}
 
 <style>
+  .standalone-files { --cap-lane: var(--accent); margin-inline: var(--space-3); }
+  .standalone-files .toolbar-control:not(.toolbar-picker) { width: var(--history-file-row-height); height: var(--history-file-row-height); padding: 0; justify-content: center; }
+  .unknown, .size { font-size: var(--text-small); color: var(--text2); white-space: nowrap; }
+  .unknown { flex: 1; }
+  .file-panel:not(.zoomed) { flex: none; max-height: 40vh; margin-block: var(--space-2); overflow: auto; }
   .categories, [role=tablist], [role=tab], .controls, .buttons, .buttons span, .heading, label, footer {
     display: flex; align-items: center; gap: var(--space-2);
   }
@@ -275,15 +431,14 @@
   [role=tab][aria-selected=true] { box-shadow: inset 0 -2px var(--accent); font-weight: 600; }
   .badge { background: var(--field); border-radius: var(--radius-pill); padding: 1px var(--space-2); font-size: var(--text-small); }
   .controls { margin-left: auto; min-height: 38px; }
-  .controls .toolbar-picker { color: var(--text); }
+  .toolbar-picker { color: var(--text); }
   .mono, .truncate { overflow: hidden; text-overflow: ellipsis; }
   .summary, .file-panel { display: flex; flex-direction: column; padding: var(--space-2) var(--space-3); margin-inline: var(--space-2);
     border-radius: var(--radius-m); border: 1px solid var(--sep); background: var(--panel); gap: var(--space-2); overflow-wrap: anywhere; }
   .heading strong { font-size: var(--text-heading); font-weight: 600; }
   .heading span, .summary > div:not(.buttons), p { color: var(--text2); }
   label { margin-left: auto; gap: var(--space-1); }
-  input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
-  .reader { height: clamp(120px, 26vh, 360px); min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius-s); }
+  .reader { height: clamp(120px, 26vh, 360px); min-height: 3lh; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius-s); }
   .zoomed { position: fixed; inset: 0; z-index: 3; margin: 0; visibility: visible; overflow: auto; }
   .zoomed .reader { flex: 1; }
   .buttons, footer { flex-wrap: wrap; gap: var(--space-3); }
@@ -293,6 +448,15 @@
   .link { color: var(--accent-text); }
   footer { margin-top: auto; padding: var(--space-2) var(--space-4); min-height: 42px; border-top: 1px solid var(--sep); font-size: var(--text-small); }
   footer span:last-child { margin-left: auto; }
+  .standalone-files.popover {
+    min-height: calc(2 * var(--history-file-row-height) + var(--fl-filter-padding-top) + var(--fl-filter-padding-bottom));
+    max-height: min(320px, 45vh);
+  }
+  .popover .toolbar-picker { height: var(--history-file-row-height); font-size: var(--text-small); }
+  .file-panel.popover:not(.zoomed) { min-height: 110px; }
+  .popover:not(.zoomed) .reader { height: 120px; }
+  .popover .buttons { justify-content: end; }
+  footer.popover { margin-top: var(--space-2); padding-block: var(--space-2) 0; min-height: 24px; }
   @media (max-width: 900px) {
     [role=tab] { padding-inline: var(--space-2); }
     .categories { padding-inline: var(--space-2); }

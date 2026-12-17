@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import CommitPanel from "./CommitPanel.svelte";
   import { shortId } from "./format";
-  import { reflogActions } from "./operationLogFilters";
+  import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
+  import { reflogActions, reflogKey } from "./operationLogFilters";
   import type { OperationActions } from "./operationLogMenu";
   import type { OperationColumn, OperationRow } from "./operationLogView";
   import OperationTable from "./OperationTable.svelte";
@@ -29,6 +31,7 @@
   } = $props();
 
   let table = $state<OperationTable<ReflogEntry>>();
+  let menu = $state.raw<{ x: number; y: number; entry: ReflogEntry }>();
   const view = $derived(oplog.screen);
   const log = $derived(view.reflog);
   const columns = $derived([
@@ -66,6 +69,47 @@
     oplog.reflog = log.entries;
     onShow(entry);
   }
+
+  function branch(entry: ReflogEntry) {
+    if (confirm.request) return;
+    oplog.open = false;
+    onBranch(entry);
+  }
+
+  function openChanges(entry: ReflogEntry) {
+    const key = reflogKey(entry);
+    if (!rows.some(row => row.key === key)) return;
+    log.details = "changes";
+    log.selected = log.expanded = key;
+  }
+
+  function rowMenu(entry: ReflogEntry, event: MouseEvent) {
+    event.preventDefault();
+    menu = { x: event.clientX, y: event.clientY, entry };
+  }
+
+  function closeMenu() {
+    if (!menu) return;
+    const key = reflogKey(menu.entry);
+    menu = undefined;
+    void tick().then(() => table?.focusRow(key));
+  }
+
+  function rowEntries(entry: ReflogEntry): MenuEntry[] {
+    return [
+      { kind: "item", label: "Open Changes", icon: "file-diff", run: () => openChanges(entry) },
+      { kind: "item", label: "Show in History", icon: menuIcons.history, run: () => show(entry) },
+      { kind: "item", label: "Copy SHA", icon: menuIcons.copy, run: () => copy(entry.id, "Copied the commit SHA.") },
+      { kind: "sep" },
+      { kind: "item", label: "Create Branch…", icon: menuIcons.newBranch, off: !!confirm.request, run: () => branch(entry) },
+    ];
+  }
+
+  $effect.pre(() => {
+    if (!menu) return;
+    const key = reflogKey(menu.entry);
+    if (!rows.some(row => row.key === key)) menu = undefined;
+  });
 </script>
 
 {#if log.error}
@@ -74,7 +118,7 @@
     <button class="link" disabled={log.loading} onclick={() => oplog.loadReflog(view)}>Retry</button>
   </div>
 {/if}
-<OperationTable bind:this={table} {rows} {columns} {compact} state={log} label="Git Reflog"
+<OperationTable bind:this={table} {rows} {columns} {compact} state={log} label="Git Reflog" onContext={rowMenu}
   name={entry => entry.selector + " · " + entry.summary + (entry.lost ? " · Lost" : "")}
   empty={log.loading ? "Reading Git Reflog…" : log.error ? "" : log.empty ? "No local reflog entries found."
     : log.filters.allMoves ? "No matching moves." : "No lost commits found. Turn off Lost only or open Deep Recovery."}>
@@ -107,7 +151,7 @@
       </div>
       {#if changes}
         <div class="changes">
-          <CommitPanel row={lostRow(entry, moveColor(entry))} childIds={[]} {lookup} {version}
+          <CommitPanel variant="reflog" row={lostRow(entry, moveColor(entry))} childIds={[]} {lookup} {version}
             onSelect={onCommit} inHead={entry.lost ? () => false : null} />
         </div>
       {:else}
@@ -153,7 +197,7 @@
             {/if}
             <button class="button" onclick={() => show(entry)}>Show in History</button>
             <button class="button primary" disabled={!!confirm.request} aria-label="Create a branch for {entry.summary}"
-              onclick={() => { oplog.open = false; onBranch(entry); }}>
+              onclick={() => branch(entry)}>
               <LucideIcon name="git-branch-plus" size={16} /> Create Branch…
             </button>
           </div>
@@ -162,6 +206,9 @@
     </div>
   {/snippet}
 </OperationTable>
+{#if menu}
+  <Menu x={menu.x} y={menu.y} label="Reflog Actions" entries={rowEntries(menu.entry)} onClose={closeMenu} />
+{/if}
 <footer>
   <span role="status">{rows.length.toLocaleString("en-US")} of {log.total.toLocaleString("en-US")}
     {log.filters.allMoves ? log.total === 1 ? "move" : "moves" : log.total === 1 ? "lost commit" : "lost commits"}</span>

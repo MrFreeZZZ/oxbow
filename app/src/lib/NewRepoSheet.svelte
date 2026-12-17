@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   // New Repository: git init in a new or existing folder, starter files, and the first commit,
   // with the exact commands. A folder that is a repository already is opened instead.
@@ -298,7 +299,7 @@
         <div class="starts">
           <div class="row wrap">
             <button class="check" role="checkbox" aria-checked={readme && !hasFiles} disabled={hasFiles} onclick={() => (readme = !readme)} title={hasFiles ? "The folder has files already" : undefined}>
-              <span class="box" class:on={readme && !hasFiles}><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
+              <CheckboxMark on={readme && !hasFiles} />
               README.md
             </button>
             <label class="popup">
@@ -320,7 +321,7 @@
             <span class="hint">The folder keeps its own {plan.kept.join(" and ")}.</span>
           {/if}
           <button class="check" role="checkbox" aria-checked={commit} onclick={() => (commit = !commit)}>
-            <span class="box" class:on={commit}><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
+            <CheckboxMark on={commit} />
             Make the first commit
             {#if commitNote}<span class="grey">· {commitNote}</span>{/if}
           </button>
@@ -334,7 +335,7 @@
           {#if owners}
             <div class="row wrap">
               <button class="check" role="checkbox" aria-checked={publishing} disabled={!commit} onclick={() => ((publish = !publish), (publishLab = false))} title={commit ? undefined : "Publishing needs the first commit"}>
-                <span class="box" class:on={publishing}><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
+                <CheckboxMark on={publishing} />
                 Publish to GitHub
               </button>
               {#if owners.orgs.length}
@@ -363,7 +364,7 @@
           <div class="starts">
             <div class="row wrap">
               <button class="check" role="checkbox" aria-checked={labPublishing} disabled={!commit} onclick={() => ((publishLab = !publishLab), (publish = false))} title={commit ? undefined : "Publishing needs the first commit"}>
-                <span class="box" class:on={labPublishing}><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
+                <CheckboxMark on={labPublishing} />
                 Publish to GitLab
               </button>
               <label class="popup" class:off={!labPublishing}>
@@ -557,31 +558,6 @@
   }
   .check:disabled {
     opacity: 0.45;
-  }
-  .box {
-    width: 14px;
-    height: 14px;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--text2);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: transparent;
-    flex-shrink: 0;
-  }
-  .box.on {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
-  }
-  .box svg {
-    width: 10px;
-    height: 10px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .popup {
     display: flex;

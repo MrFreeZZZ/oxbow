@@ -167,7 +167,7 @@ test('a sole heavy replay keeps the traced bulk preparation and previous state t
 });
 
 test('open waits for the exact active repository without interacting with trust prompts', () => {
-  const tab = { title: '/fixture/one', getAttribute: () => 'repo-panel-3' };
+  const tab = { dataset: { tabPath: '/fixture/one' }, getAttribute: () => 'repo-panel-3' };
   const root = { id: 'repo-panel-3' };
   assert.ok(currentTab('/fixture/one', tab, root));
   assert.ok(!currentTab('/fixture/two', tab, root));

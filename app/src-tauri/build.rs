@@ -66,13 +66,19 @@ fn generate_code_theme_ids() {
             "missing default code theme {default_id}/{look}"
         );
     }
-    // Estuary Light is local and has no upstream source record.
-    variants.insert(("estuary", "light"));
     let mut ids = variants
         .into_iter()
         .map(|(id, look)| format!("{id}/{look}"))
         .collect::<Vec<_>>();
     ids.sort_unstable();
+    // The local TextMate limit includes the default inks used by partial themes.
+    let [light_inks, dark_inks] = ["light", "dark"].map(|look| {
+        let path = format!("../src/lib/diffSyntaxThemes/{default_id}-{look}.json");
+        println!("cargo:rerun-if-changed={path}");
+        let syntax: serde_json::Value = serde_json::from_slice(&std::fs::read(path).expect("read default theme inks"))
+            .expect("parse default theme inks");
+        ["fg", "bg"].map(|key| syntax[key].as_str().expect("default theme ink").to_owned())
+    });
     let default_light = format!("{default_id}/light");
     let default_dark = format!("{default_id}/dark");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
@@ -82,7 +88,9 @@ fn generate_code_theme_ids() {
             "const CODE_THEME_IDS: &[&str] = &{ids:?};\n\
              const DEFAULT_CODE_THEME_ID: &str = {default_id:?};\n\
              const DEFAULT_LIGHT_THEME: &str = {default_light:?};\n\
-             const DEFAULT_DARK_THEME: &str = {default_dark:?};\n"
+             const DEFAULT_DARK_THEME: &str = {default_dark:?};\n\
+             pub(crate) const DEFAULT_LIGHT_INKS: [&str; 2] = {light_inks:?};\n\
+             pub(crate) const DEFAULT_DARK_INKS: [&str; 2] = {dark_inks:?};\n"
         ),
     )
     .expect("write code theme IDs");

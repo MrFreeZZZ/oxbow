@@ -1,5 +1,9 @@
+import type { PreviewChoice, PreviewSnapshot, ThemeSlot } from "./themePreview.svelte";
+import type { CandidatePackage, ImportKind, ImportSummary, ThemeListing, ThemeChange } from "./themeImport";
+import type { ThemeEntry, ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { expandHistory } from "./reads.ts";
 import type { MenuPart } from "./appMenu";
 import type { SettingsTarget } from "./settingsNavigation";
 import type { RepositoryTabTagId, TabTagStyle } from "./repositoryTabTags";
@@ -46,13 +50,14 @@ import type {
   DeletionCheck,
   FileAt,
   FileDiff,
-  History,
+  WireHistory,
   MergePreview,
   PatchPreview,
   Plan,
   RepoSummary,
   SearchQuery,
   SearchResult,
+  CompareCommit,
   Side,
   StashCheck,
   WorkingTree,
@@ -117,6 +122,19 @@ import type { ConsoleEntry, ConsoleReference, ConsoleRepo, ConsoleRepos, Console
 export const stopped = (err: unknown) => String(err) === "stopped";
 
 export type RepoSessionId = number;
+
+/** Increase sequence on a new search, keep it across pages and retries. */
+export type ThemeSearchId = { sessionId: number; sequence: number };
+export type ThemeSearchPage = {
+  requestId: ThemeSearchId;
+  offset: number;
+  totalSize: number;
+  packageCount: number;
+  nextOffset: number | null;
+  failed: number;
+  packages: CandidatePackage[];
+  rows: { key: string; variantId: string }[];
+};
 
 export interface CloneMatch {
   path: string;
@@ -234,7 +252,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
    *  refresh for no action of the window's own: what the watch saw no change in isn't asked of
    *  git again, and `History.unchanged` says when nothing changed. */
   history: (limit: number, until: string | null = null, known: string | null = null, focus = false, quiet = false, knownSnapshot?: number) =>
-    invoke<History>("history", { limit, until, known, focus, quiet, knownSnapshot, lane: "history" }),
+    invoke<WireHistory>("history", { limit, until, known, focus, quiet, knownSnapshot, lane: "history" }).then(expandHistory),
   /** What the folders of the worktrees and submodules the last history listed have, each passed
    *  to `onState` as soon as it is read. One read before `since` (ms) is read again even when
    *  it shows no change. A newer call stops this one. */
@@ -385,12 +403,47 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   performAction: ({ backup, expectedLogTip, ...action }: Action, withoutUndo = false) => invoke<string>("perform_action", { action, withoutUndo, backup, expectedLogTip }),
   stopAction: () => invoke<void>("stop_action"),
   getSetting: <T>(key: string) => invoke<T | null>("get_setting", { key }),
+  themePreviewState: () => invoke<PreviewSnapshot>("theme_preview_state"),
+  beginThemePreview: (slot: ThemeSlot) => invoke<PreviewSnapshot>("begin_theme_preview", { slot }),
+  previewTheme: (sessionId: number, sequence: number, choice: PreviewChoice | null, pending = false) =>
+    invoke<PreviewSnapshot>("preview_theme", { sessionId, sequence, choice, pending }),
+  cancelThemePreview: (sessionId: number, sequence: number) =>
+    invoke<PreviewSnapshot>("cancel_theme_preview", { sessionId, sequence }),
+  acceptTheme: (sessionId: number, sequence: number) => invoke<void>("accept_theme", { sessionId, sequence }),
+  searchThemePackages: (query: string, offset: number, requestId: ThemeSearchId) =>
+    invoke<ThemeSearchPage>("search_theme_packages", { query, offset, requestId }),
+  cancelThemeSearch: (requestId: ThemeSearchId) => invoke<void>("cancel_theme_search", { requestId }),
+  refreshThemePackage: (requestId: ThemeSearchId, candidate: string) =>
+    invoke<CandidatePackage>("refresh_theme_package", { requestId, candidate }),
+  checkThemeUpdate: (requestId: ThemeSearchId, packageId: string, revision: string) =>
+    invoke<CandidatePackage | null>("check_theme_update", { requestId, packageId, revision }),
+  prepareThemePackage: (sessionId: number, sequence: number, candidate: string, variant: string) =>
+    invoke<ImportSummary>("prepare_theme_package", { sessionId, sequence, candidate, variant }),
+  discoverThemes: (sessionId: number, kind: ImportKind) =>
+    invoke<ThemeListing | null>("discover_themes", { sessionId, kind }),
+  prepareThemeImport: (sessionId: number, sequence: number, candidate: string, look?: string) =>
+    invoke<ImportSummary>("prepare_theme_import", { sessionId, sequence, candidate, look }),
+  themeImportPayload: (id: string, revision: string) =>
+    invoke<[ThemeEntry, ThemePayload]>("theme_import_payload", { id, revision }),
+  installTheme: (candidate: string, variant: string, sessionId: number, sequence: number) =>
+    invoke<void>("install_theme", { candidate, variant, sessionId, sequence }),
+  planThemeChange: (packageId: string, revision: string, candidate?: string) =>
+    invoke<ThemeChange>("plan_theme_change", { packageId, revision, candidate }),
+  applyThemeChange: (planId: string) =>
+    invoke<{ conflict: ThemeChange | null; warning: string | null }>("apply_theme_change", { planId }),
+  themeCatalog: () => invoke<ThemeCatalog>("theme_catalog"),
+  themePayload: (id: string, revision: string) => invoke<ThemePayload | null>("theme_payload", { id, revision }),
   allSettings: () => invoke<AllSettings>("all_settings"),
   userCommandShell: () => invoke<string>("user_command_shell"),
   openSettings: (section?: SettingsTarget) => invoke<void>("open_settings", { section }),
   warmCodeTheme: (theme: string) => invoke<void>("warm_code_theme", { theme }),
   /** The key of the app menu's Settings…, "CmdOrCtrl+,", or null for none (macOS). */
   setSettingsKey: (accelerator: string | null) => invoke<void>("set_settings_key", { accelerator }),
+  recentMenu: () => invoke<[[string, string][], boolean]>("recent_menu"),
+  clearRecentMenu: () => invoke<void>("clear_recent_menu"),
+  openAbout: () => invoke<void>("open_about"),
+  openReleaseNotes: () => invoke<void>("open_release_notes"),
+  quit: () => invoke<void>("quit"),
   setMenu: (menus: MenuPart[]) => invoke<void>("set_menu", { menus }),
   commitLink: (repository: string, id: string) => invoke<string | null>("commit_link", { repository, id }),
   openCommitSummary: (repository: string, summary: import("./commitSummary").CommitSummary) => invoke<void>("open_commit_summary", { repository, summary }),
@@ -501,6 +554,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   fixState: () => invoke<FixState>("fix_state"),
   compareSnapshot: (id: string, after: boolean) => invoke<SnapshotComparison>("compare_snapshot", { id, after }),
   operationChanges: (id: string, source: OperationSource) => invoke<Comparison>("operation_changes", { id, source }),
+  compareCandidates: (query: string) => invoke<(CompareCommit & { authorEmail: string })[]>("compare_candidates", { query }),
   /** A newer search in the same `lane` stops this one. */
   search: (query: SearchQuery, lane: string | null = null) => invoke<SearchResult>("search", { query, lane }),
   settingsText: () => invoke<string | null>("settings_text"),

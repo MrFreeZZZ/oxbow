@@ -7,8 +7,9 @@
   import RepoTabView from "./RepoTabView.svelte";
   import RepoTabStrip, { type ProjectTabActions } from "./lib/RepoTabStrip.svelte";
   import { api, apiForSession, settings, type RepoProject, type RepoSessionId } from "./lib/api";
+  import { setBackgroundContext } from "./lib/background.svelte";
   import { keepCommitMessage, keepMessagesForRestart } from "./lib/commitDrafts.svelte";
-  import { codeSyntaxWorker } from "./lib/codeSyntaxWorker";
+  import { themeStore } from "./lib/themeStore.svelte";
   import { FIRST_HISTORY_PAGE } from "./lib/historyLoad.svelte";
   import type { RepoScope } from "./lib/repoScope";
   import { loadDetailsChrome } from "./lib/detailsChrome.svelte";
@@ -56,6 +57,24 @@
     screens.set(scope.id, { screen, scope });
     return () => { screens.delete(scope.id); };
   }
+
+  $effect(() => {
+    if (showingHome || activeId === null) {
+      setBackgroundContext("", null);
+      return;
+    }
+    const tab = tabs.find(item => item.id === activeId);
+    if (!tab) {
+      setBackgroundContext("", null);
+      return;
+    }
+    const path = tab.repo.canonicalPath;
+    const tagId = projectForPath(projects, path)?.color ?? prefs.repositoryTabTag(path);
+    const tagHex = tagId ? prefs.repositoryTabTagStyle(tagId).color : null;
+    setBackgroundContext(path, tagHex);
+  });
+
+  onDestroy(() => setBackgroundContext("", null));
 
   const activeScreen = () => screens.get(showingHome ? null : activeId)?.screen;
   const draftSaves = () => [...screens.values()].map(({ scope }) => scope.draftSaves);
@@ -310,7 +329,7 @@
     toggle: id => {
       const selector = `[data-strip-item="p:${id}"] button`;
       const hadFocus = document.activeElement?.matches(selector);
-      void manager.toggleProject(id, showingHome).then(async () => {
+      return manager.toggleProject(id, showingHome).then(async () => {
         await tick();
         if (hadFocus && document.activeElement === document.body) document.querySelector<HTMLButtonElement>(selector)?.focus();
       }).catch(report);
@@ -419,7 +438,7 @@
       window.onFocusChanged(({ payload }) => { if (payload) activeScreen()?.windowFocused(); }),
       listen("account-changed", () => { for (const { screen } of screens.values()) screen.accountChanged(); }),
       listen("repo-projects-changed", () => void refreshProjects().catch(report)),
-      listen<string>("code-theme-warmup", ({ payload }) => codeSyntaxWorker.warmupTheme(payload)),
+      listen<string>("code-theme-warmup", ({ payload }) => void themeStore.warmup(payload)),
       listen<string>("trust-changed", ({ payload }) => { for (const { screen } of screens.values()) screen.trustChanged(payload); }),
       window.listen<string>("open-file-error", ({ payload }) => { if (activeId === null) report(payload); }),
       listen<string>("worktree-removed", ({ payload }) => {
@@ -459,13 +478,12 @@
     eventsReady = api.repoEvents((notice) => { void manager.receive(notice)?.catch(report); });
     void Promise.all([eventsReady, ...stops]).then(async () => {
       const previous = finishing;
-      const enabled = await api.repoTabsEnabled();
+      const [enabled, { path, restoreTabs, explicit }] = await Promise.all([api.repoTabsEnabled(), api.initialRepo()]);
       if (!alive) return;
       if (previous === finishing) {
         tabsEnabled = enabled;
         await manager.setMode(enabled, [], main && !enabled ? readTabLayout() : null);
       }
-      const { path, restoreTabs, explicit } = await api.initialRepo();
       if (!alive) return;
       void refreshProjects().catch(report);
       const layout = restoreTabs ? readTabLayout() : null;
@@ -499,8 +517,11 @@
 {#snippet tabStrip(openMenu: ((event: MouseEvent, extra: MenuEntry[]) => void) | undefined, openRecent: (pick?: (path: string) => void) => void, copyPath: (path: string) => void, update: Snippet | undefined)}
   {#if tabs.length > 0 || home !== "closed" || savedProjects.length}
     <RepoTabStrip {tabs} {projects} {savedProjects} {projectActions}
+      tabHead={id => screens.get(id)?.screen.tabHead()}
       {activeId} openingId={openingTab?.id} showNumbers={numberPhase === "showing"} {openMenu} {openRecent} {copyPath}
       openInFileManager={openTabInFileManager} {update}
+      openInEditor={folderEditorName === null && !prefs.get("oxbow.openIn.editor") ? undefined : (id) => void apiForSession(id).openRepositoryInEditor().catch(report)}
+      openInTerminal={(id) => void apiForSession(id).openInTerminal().catch(report)}
       home={home !== "closed"} homeSelected={showingHome} {showHome} {closeHome}
       activate={activateTab} close={closeTab} closeOthers={closeOtherTabs}
       canSwitch={canSwitch} activeNow={activeNow} move={moveTab}

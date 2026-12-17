@@ -1,0 +1,17 @@
+{
+  "colors": {
+    "editor.background": "#FFFFFF",
+    "editorBracketHighlight.foreground2": "#AABBCC",
+    "diffEditor.insertedLineBackground": "#00FF0044",
+    "diffEditor.removedTextBackground": "#BB223344"
+  },
+  "syntax": {
+    "fg": "#222222",
+    "bg": "#EEEEEE",
+    "brackets": [null, "#AABBCC"],
+    "settings": [
+      { "scope": "keyword", "settings": { "foreground": "#112233", "fontStyle": "bold italic" } },
+      { "scope": ["keyword","storage"], "settings": { "foreground": "#1234AB", "fontStyle": "" } }
+    ]
+  }
+}

@@ -3,7 +3,7 @@ import type { RepoScope } from "./repoScope";
 // lines once counted, and the diffs of the diff column, a page at a time.
 
 import { stopped } from "./api";
-import type { Changelists, FileDiff, Side, WorkingTree } from "./types";
+import type { Changelists, FileChange, FileDiff, Side, WorkingTree } from "./types";
 import type { Grouped } from "./changelists";
 import { sameShown, type Shown } from "./changesView";
 
@@ -36,7 +36,7 @@ function sameAsk(a: Ask, b: Ask) {
 }
 
 export class ChangesReads {
-  tree = $state<WorkingTree | null>(null);
+  tree = $state.raw<WorkingTree | null>(null);
   /** The changelists, read with the files; null until read, or when they can't be. */
   lists = $state<Changelists | null>(null);
   error = $state<string | null>(null);
@@ -210,9 +210,9 @@ export class ChangesReads {
     this.tree = { ...tree, staged: apply("staged"), unstaged: apply("unstaged"), counted: true };
   }
 
-  /** Read the diffs of `target` for the diff column; `needle` filters every file of a side. Runs
+  /** Read the diffs of `target` for the diff column; `matches` filters every file of a side. Runs
    *  in an effect: it reads again when what it reads changes. */
-  show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, needle: () => string) {
+  show(target: Shown | null, wholeFile: boolean, settings: string, grouped: Grouped, matches?: (file: FileChange) => boolean) {
     const source = this.sectionOf?.source ?? this;
     const round = source.loads;
     const early = source.#pendingFiles;
@@ -226,7 +226,6 @@ export class ChangesReads {
       this.diffsOf = target;
       return;
     }
-    const n = target.kind === "all" ? needle() : "";
     const pool =
       target.side === "staged"
         ? t.staged
@@ -239,7 +238,7 @@ export class ChangesReads {
               : [...t.conflicted, ...g.tracked];
     const chosen = target.kind === "files" ? new Set(target.paths) : null;
     const paths = pool
-      .filter((f) => (target.kind === "file" ? f.path === target.path : chosen ? chosen.has(f.path) : !n || f.path.toLowerCase().includes(n) || !!f.oldPath?.toLowerCase().includes(n)))
+      .filter((f) => (target.kind === "file" ? f.path === target.path : chosen ? chosen.has(f.path) : !matches || matches(f)))
       .map((f) => f.path);
     const ask: Ask = { side: target.side, paths, whole: wholeFile, reading: early ? early.reading : source.reading, settings, round, target };
     if (this.#asked && sameAsk(this.#asked, ask)) {

@@ -1,5 +1,6 @@
 // The view and width of file lists are shared by commits and the working copy.
 
+import { emit, listen } from "@tauri-apps/api/event";
 import { resizeSplitter } from "./resizeSplitter";
 
 const WIDTH_KEY = "oxbow.changes.filesWidth";
@@ -20,10 +21,33 @@ function readTree(): boolean {
   }
 }
 
+// Auxiliary WebViews need not share the repository window's local storage.
+let ownsStorage = true;
+export function followFileListMode(summary: boolean) {
+  ownsStorage = !summary;
+  const ready = listen<boolean>("file-list-mode", ({ payload }) => {
+    if (typeof payload !== "boolean" || listView.tree === payload) return;
+    listView.tree = payload;
+    if (ownsStorage) saveTree(payload);
+  });
+  if (summary) {
+    void ready.then(() => emit("file-list-mode-request")).catch(() => {});
+  } else {
+    void ready.then(() => listen("file-list-mode-request", () => {
+      void emit("file-list-mode", listView.tree).catch(() => {});
+    })).catch(() => {});
+  }
+}
+
 export function setTree(on: boolean) {
   listView.tree = on;
+  if (ownsStorage) saveTree(on);
+  void emit("file-list-mode", on).catch(() => {});
+}
+
+function saveTree(on: boolean) {
   try {
-    localStorage.setItem(TREE_KEY, String(on));
+    if (localStorage.getItem(TREE_KEY) !== String(on)) localStorage.setItem(TREE_KEY, String(on));
   } catch {
     // Lasts until the app quits.
   }

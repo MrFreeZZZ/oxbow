@@ -1,25 +1,26 @@
 <script lang="ts">
   import LucideIcon from "./LucideIcon.svelte";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { prefs } from "./prefs.svelte";
+  import { ABSTRACT_PRESETS, renderAbstractSvgUrl, resolveBackgroundSource } from "./abstractBackgrounds";
   import { background, retryBackground } from "./background.svelte";
-  import spring from "../assets/backgrounds/spring.jpg";
-  import summer from "../assets/backgrounds/summer.jpg";
-  import autumn from "../assets/backgrounds/autumn.jpg";
-  import winter from "../assets/backgrounds/winter.jpg";
+  import { effectiveCodeTheme, prefs } from "./prefs.svelte";
 
-  const choices = [
-    { id: "none", name: "None", image: "" },
-    { id: "spring", name: "Spring", image: spring },
-    { id: "summer", name: "Summer", image: summer },
-    { id: "autumn", name: "Autumn", image: autumn },
-    { id: "winter", name: "Winter", image: winter },
-  ] as const;
   let choosing = $state(false);
   let problem = $state("");
-  const source = $derived(prefs.get("oxbow.background.source"));
+  const source = $derived(resolveBackgroundSource(prefs.get("oxbow.background.source")));
   const file = $derived(prefs.get("oxbow.background.image"));
   const filename = $derived(file.split(/[\\/]/).pop() || "Choose Image…");
+  const cards = $derived(
+    ABSTRACT_PRESETS.map((preset) => ({
+      ...preset,
+      image: renderAbstractSvgUrl(preset.id, {
+        theme: effectiveCodeTheme(),
+        tagHex: null,
+        repoPath: "",
+        tagEcho: false,
+      }).url,
+    })),
+  );
 
   async function chooseImage() {
     if (choosing) return;
@@ -49,13 +50,14 @@
 </script>
 
 <div class="cards" role="radiogroup" aria-label="Background" tabindex="-1" onkeydown={move}>
-  {#each choices as choice (choice.id)}
+  <button class="card" role="radio" aria-checked={source === "none"} tabindex={source === "none" || source === "custom" ? 0 : -1} onclick={() => prefs.set("oxbow.background.source", "none")}>
+    <span class="swatch" class:on={source === "none"}><LucideIcon name="image-off" size={24} /></span>
+    <span class="name" class:strong={source === "none"}>None</span>
+  </button>
+  {#each cards as choice (choice.id)}
     {@const on = source === choice.id}
-    <button class="card" role="radio" aria-checked={on} tabindex={on || (source === "custom" && choice.id === "none") ? 0 : -1} onclick={() => prefs.set("oxbow.background.source", choice.id)}>
-      <span class="swatch" class:on>
-        {#if choice.image}<img src={choice.image} alt="" />
-        {:else}<LucideIcon name="image-off" size={24} />{/if}
-      </span>
+    <button class="card" role="radio" aria-checked={on} tabindex={on ? 0 : -1} title={choice.blurb} onclick={() => prefs.set("oxbow.background.source", choice.id)}>
+      <span class="swatch" class:on><img src={choice.image} alt="" /></span>
       <span class="name" class:strong={on}>{choice.name}</span>
     </button>
   {/each}

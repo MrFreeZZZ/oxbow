@@ -1,27 +1,23 @@
 import { emit, listen } from "@tauri-apps/api/event";
+import { isAbstractBackground, renderAbstractSvgUrl, resolveBackgroundSource } from "./abstractBackgrounds";
 import { api } from "./api";
-import { backgroundOpacity, backgroundType } from "./background";
+import { backgroundType, branchPhotoOpacity, type BackgroundKind } from "./background";
 import { backgroundIntensity } from "./backgroundIntensity.svelte";
 import { MAX_PIXELS, pictureSize, Urls, inTurn } from "./pictures";
-import { effectiveLook, prefs, windowPhoto } from "./prefs.svelte";
-import spring from "../assets/backgrounds/full/spring.webp";
-import summer from "../assets/backgrounds/full/summer.webp";
-import autumn from "../assets/backgrounds/full/autumn.webp";
-import winter from "../assets/backgrounds/full/winter.webp";
+import { effectiveCodeTheme, effectiveLook, prefs, windowPhoto } from "./prefs.svelte";
 
-const presets = {
-  spring: { url: spring, position: "50% 60%" },
-  summer: { url: summer, position: "50% 58%" },
-  autumn: { url: autumn, position: "50% 55%" },
-  winter: { url: winter, position: "50% 60%" },
-};
-
-export const background = $state({ url: "", position: "50% 50%", loading: false, problem: "" });
+export const background = $state({ url: "", position: "50% 50%", kind: "none" as BackgroundKind, loading: false, problem: "" });
+export const backgroundContext = $state({ repoPath: "", tagHex: null as string | null });
 let started = false;
 let revision = $state(0);
 
+export function setBackgroundContext(repoPath: string, tagHex: string | null) {
+  backgroundContext.repoPath = repoPath;
+  backgroundContext.tagHex = tagHex;
+}
+
 type Status = { selection: string; decoded: boolean; loading: boolean; problem: string };
-const identityOf = () => JSON.stringify([prefs.get("oxbow.background.source"), prefs.get("oxbow.background.image")]);
+const identityOf = () => JSON.stringify([resolveBackgroundSource(prefs.get("oxbow.background.source")), prefs.get("oxbow.background.image")]);
 
 export function retryBackground() {
   if (started) revision += 1;
@@ -38,15 +34,31 @@ export function followBackgroundStatus() {
     background.problem = payload.problem;
   });
   $effect(() => {
+    const source = resolveBackgroundSource(prefs.get("oxbow.background.source"));
     identityOf();
-    decoded = false;
-    background.problem = "";
-    void ready.then(() => emit("background-status-request")).catch(() => {});
+    if (source === "custom") {
+      decoded = false;
+      background.kind = "custom";
+      background.problem = "";
+      void ready.then(() => emit("background-status-request")).catch(() => {});
+    } else if (isAbstractBackground(source)) {
+      decoded = true;
+      background.kind = "abstract";
+      background.loading = false;
+      background.problem = "";
+    } else {
+      decoded = false;
+      background.kind = "none";
+      background.loading = false;
+      background.problem = "";
+    }
   });
   // Share the renderer's decode result, but use the local slider preview on each frame.
   $effect(() => {
+    const source = resolveBackgroundSource(prefs.get("oxbow.background.source"));
+    const kind: BackgroundKind = isAbstractBackground(source) ? "abstract" : source === "custom" ? "custom" : "none";
     windowPhoto.opacity = decoded
-      ? backgroundOpacity(backgroundIntensity.value ?? prefs.get("oxbow.background.intensity"), effectiveLook() === "dark")
+      ? branchPhotoOpacity(kind, backgroundIntensity.value ?? prefs.get("oxbow.background.intensity"), effectiveLook() === "dark")
       : 0;
   });
   $effect(() => () => { void ready.then((stop) => stop()).catch(() => {}); });
@@ -63,7 +75,7 @@ export function followBackground() {
   void listen("background-status-request", publish).catch(() => {});
   void listen("background-retry", () => { revision += 1; }).catch(() => {});
   window.addEventListener("focus", async () => {
-    if (prefs.get("oxbow.background.source") !== "custom" || background.loading) return;
+    if (resolveBackgroundSource(prefs.get("oxbow.background.source")) !== "custom" || background.loading) return;
     const identity = identityOf();
     try {
       const version = await api.backgroundImageVersion();
@@ -77,36 +89,56 @@ export function followBackground() {
     let shownUrls: Urls | null = null;
     const release = () => { shownUrls?.close(); shownUrls = null; };
     $effect(() => { publish(); });
-    const selection = $derived(JSON.stringify([
-      prefs.get("oxbow.background.source"),
-      prefs.get("oxbow.background.source") === "custom" ? prefs.get("oxbow.background.image") : "",
-      prefs.get("oxbow.background.source") === "custom" && (prefs.pending("oxbow.background.source") || prefs.pending("oxbow.background.image")),
-    ]));
+    const selection = $derived.by(() => {
+      const source = resolveBackgroundSource(prefs.get("oxbow.background.source"));
+      return JSON.stringify([
+        source,
+        source === "custom" ? prefs.get("oxbow.background.image") : "",
+        source === "custom" && (prefs.pending("oxbow.background.source") || prefs.pending("oxbow.background.image")),
+      ]);
+    });
     $effect(() => {
-      const [source, file, pending] = JSON.parse(selection) as ["none" | "custom" | keyof typeof presets, string, boolean];
+      const [source, file, pending] = JSON.parse(selection) as ["none" | "custom" | ReturnType<typeof resolveBackgroundSource>, string, boolean];
       revision;
+      if (isAbstractBackground(source)) {
+        const theme = effectiveCodeTheme();
+        const tagEcho = prefs.get("oxbow.background.tagEcho");
+        const { url } = renderAbstractSvgUrl(source, {
+          theme,
+          tagHex: backgroundContext.tagHex,
+          repoPath: backgroundContext.repoPath,
+          tagEcho,
+        });
+        release();
+        shownSelection = JSON.stringify([source, ""]);
+        shownVersion = "";
+        background.kind = "abstract";
+        background.position = "50% 50%";
+        background.problem = "";
+        background.loading = false;
+        background.url = url;
+        return;
+      }
+
       let gone = false;
       const urls = new Urls();
       const identity = JSON.stringify([source, file]);
       if (identity !== shownSelection) { background.url = ""; shownVersion = ""; release(); }
       shownSelection = identity;
+      background.kind = source === "custom" ? "custom" : "none";
       background.problem = "";
-      background.loading = source !== "none";
-      if (source === "none" || pending) return;
-      const preset = source !== "custom" ? presets[source] : null;
-      background.position = preset?.position ?? "50% 50%";
+      background.loading = source === "custom";
+      if (source !== "custom" || pending) return;
+      background.position = "50% 50%";
       let version = "";
       inTurn(async () => {
-        let url = preset?.url;
-        if (!url) {
-          if (!file) throw new Error("Choose a background image in Settings › Appearance.");
-          version = await api.backgroundImageVersion();
-          if (gone) return null;
-          const data = await api.backgroundImage() as Uint8Array<ArrayBuffer>;
-          if (gone) return null;
-          const type = backgroundType(data, pictureSize(data), MAX_PIXELS);
-          url = urls.make(new Blob([data], { type }));
-        }
+        if (!file) throw new Error("Choose a background image in Settings › Appearance.");
+        version = await api.backgroundImageVersion();
+        if (gone) return null;
+        const data = await api.backgroundImage() as Uint8Array<ArrayBuffer>;
+        if (gone) return null;
+        const type = backgroundType(data, pictureSize(data), MAX_PIXELS);
+        const url = urls.make(new Blob([data], { type }));
         const image = new Image();
         image.src = url;
         await image.decode();

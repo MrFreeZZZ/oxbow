@@ -12,8 +12,7 @@
   import { shortId, fileDeletionWidth } from "./format";
   import { withKeys } from "./keys";
   import DiffView, { type LinePicker } from "./DiffView.svelte";
-  import FileBadge from "./FileBadge.svelte";
-  import PathName from "./PathName.svelte";
+  import FileListPane from "./FileListPane.svelte";
   import WhyNote from "./WhyNote.svelte";
   import {
     byLine,
@@ -77,6 +76,7 @@
     );
   });
 
+  const files = $derived((diffs ?? []).map(diff => ({ ...diff.file, diff })));
   const current = $derived(diffs?.find((d) => d.file.path === open) ?? null);
   const counts = $derived(diffs ? pickedCounts(picks, diffs) : { files: 0, additions: 0, deletions: 0 });
   const problem = $derived(diffs ? splitProblem(picks, diffs, message) : "Reading the commit…");
@@ -152,32 +152,22 @@
       <p class="error">{error}</p>
     {:else}
       <div class="panes">
-        <div class="files" role="list" style:--file-deletion-width={fileDeletionWidth(diffs?.map((d) => d.file) ?? [])} aria-label="Files of the commit">
-          {#each diffs ?? [] as d (d.file.path)}
-            {@const state = fileState(picks, d)}
-            <div class="file" class:on={open === d.file.path} role="listitem">
-              <button
-                class="tick"
-                class:on={state === "all"}
-                class:some={state === "some"}
-                role="checkbox"
-                aria-checked={state === "all" ? true : state === "some" ? "mixed" : false}
-                aria-label="Pick {d.file.path}"
-                title={byLine(d) ? "Pick the whole file, or pick lines in its diff" : "This file goes whole: it has no lines to pick"}
-                onclick={() => tickFile(d)}
-              >
-                <svg viewBox="0 0 16 16"><path d={state === "some" ? "M4 8h8" : "M3.5 8.5l3 3 6-7"} /></svg>
-              </button>
-              <button class="name" title={d.file.path} onclick={() => (open = d.file.path)}>
-                <PathName path={d.file.path} />
-                <span class="sub">
-                  {#if d.file.status === "added"}New file · {:else if d.file.status === "deleted"}Deleted · {/if}{#if !byLine(d)}whole only{:else}<FileBadge file={d.file} />{/if}
-                </span>
-              </button>
-            </div>
-          {:else}
-            <p class="muted">Reading the commit…</p>
-          {/each}
+        <div class="files" style:--file-deletion-width={fileDeletionWidth(files)}>
+          <FileListPane variant="split" title="Files of the commit" groups={[{ label: "Files", files }]} {color}
+            selected={open} loading={!diffs ? "Reading the commit…" : undefined}
+            onOpen={file => open = file.path} change={file => file} counts={file => byLine(file.diff)}
+            check={({ diff }) => {
+              const state = fileState(picks, diff);
+              return {
+                on: state === "all", some: state === "some", label: `Pick ${diff.file.path}`,
+                title: byLine(diff) ? "Pick the whole file, or pick lines in its diff" : "This file goes whole: it has no lines to pick",
+                toggle: () => tickFile(diff),
+              };
+            }}>
+            {#snippet metadata(file)}
+              {#if !byLine(file.diff)}<span class="whole-only">whole only</span>{/if}
+            {/snippet}
+          </FileListPane>
         </div>
         <div class="diff" use:diffScroll={color}>
           {#if current}
@@ -285,67 +275,17 @@
   .files {
     width: 260px;
     flex-shrink: 0;
-    overflow-y: auto;
+    min-height: 0;
     padding: var(--space-2);
     border-right: 0.5px solid var(--sep);
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
-  .file {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 6px;
-    border-radius: var(--radius-m);
-  }
-  .file.on {
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-  }
-  .name {
-    flex-grow: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 1px;
-    text-align: left;
-  }
-  .sub {
-    display: flex;
-    gap: 6px;
-    align-items: center;
+  .whole-only {
+    flex-shrink: 0;
     font-size: var(--text-caption);
     color: var(--text2);
-  }
-  .tick {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
-    padding: 0;
-    border-radius: var(--radius-xs);
-    border: 1.2px solid var(--text2);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .tick svg {
-    width: 11px;
-    height: 11px;
-    fill: none;
-    stroke: transparent;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .tick.on,
-  .tick.some {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  .tick.on svg,
-  .tick.some svg {
-    stroke: #fff;
   }
   .diff {
     flex-grow: 1;
@@ -418,10 +358,6 @@
   }
   .grow {
     flex-grow: 1;
-  }
-  .muted {
-    padding: var(--space-2);
-    color: var(--text2);
   }
   .foot .button {
     min-width: 96px;

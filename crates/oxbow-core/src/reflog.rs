@@ -421,7 +421,7 @@ impl Repo {
                 check_stop()?;
                 stamp_path(&objects.join(name), &mut stamp)?;
             }
-            self.settings_sections(&head, &["gc"]).hash(&mut stamp);
+            self.hash_settings(&head, &["gc"], &mut stamp);
         }
         Ok((logs, stamp.finish(), head.commit.is_some()))
     }

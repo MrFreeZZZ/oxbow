@@ -253,3 +253,18 @@ const chunks: Chunk[] = [
     assert.equal(strayMarkers(partial, []), 3);
   }
 }
+
+// Filtering cannot promote staged paths to editable conflicts, even after a rename.
+{
+  const { conflictGroups } = await import("../src/lib/conflicts.ts");
+  const { filterFileGroups } = await import("../src/lib/fileFilter.ts");
+  const groups = conflictGroups([{ path: "src/live" }], ["src/live", "done"], [
+    { path: "done", oldPath: "src/old" }, { path: "src/auto" }, { path: "elsewhere" },
+  ]);
+  const matches = filterFileGroups(groups, { text: "src/" });
+  assert.deepEqual(matches.map(g => [g.label, g.files.map(f => f.path), g.disabled]), [
+    ["Conflicts", ["src/live"], false], ["Resolved", ["done"], true], ["Merged automatically", ["src/auto"], true],
+  ]);
+  assert.equal(groups[2].files.length, 2);
+  assert.deepEqual(filterFileGroups(groups, { text: "missing" }), []);
+}

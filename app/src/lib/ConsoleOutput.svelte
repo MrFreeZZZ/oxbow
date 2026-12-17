@@ -20,7 +20,7 @@
   }
 </script>
 
-<div class="out mono selectable" class:numbers class:nowrap={!wrap}>
+<div class="out mono selectable" class:numbered-output={numbers} class:nowrap={!wrap}>
   {#each lines as line, i (i)}
     {@const kind = lineKind(line.t, !!line.e)}
     {@const ranges = marks?.get(command + ":" + i)}
@@ -43,10 +43,10 @@
     word-break: break-word;
   }
   .out.nowrap { overflow-x: auto; white-space: pre; word-break: normal; }
-  .out.numbers { padding-left: 0; border: 0; }
+  .out.numbered-output { padding-left: 0; border: 0; }
   .out:not(.nowrap) .line { content-visibility: auto; contain-intrinsic-block-size: auto 1lh; }
-  .numbers .line { position: relative; padding-left: 5ch; min-height: 1lh; }
-  .numbers .line::before {
+  .numbered-output .line { position: relative; padding-left: 5ch; min-height: 1lh; }
+  .numbered-output .line::before {
     content: attr(data-number);
     position: absolute;
     left: 0;
@@ -55,11 +55,7 @@
     width: 3ch;
     padding-right: 1ch;
     box-sizing: content-box;
-    color: var(--text2);
-    text-align: right;
     border-right: 1px solid var(--term-border);
-    user-select: none;
-    -webkit-user-select: none;
   }
   .out .hint {
     color: var(--term-hint);

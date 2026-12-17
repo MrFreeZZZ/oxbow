@@ -8,7 +8,8 @@ import { nameProblem } from "./branches";
 import { stoppedOnConflicts } from "./merge";
 import { menuIcons, type MenuEntry } from "./Menu.svelte";
 import type { StashCheck, StashInfo } from "./types";
-import { shortId } from "./format";
+import { shortId, splitPath } from "./format";
+import { save } from "@tauri-apps/plugin-dialog";
 import { stashStagedRequest } from "./stashLines";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -199,13 +200,77 @@ export function stashBranchRequest(ctx: BranchContext, stash: StashInfo, typed =
   };
 }
 
+export async function exportStashPatch(scope: RepoScope, stash: StashInfo, paths: string[] | null) {
+  if (paths?.length === 0) return;
+  const repository = scope.nav.repo;
+  const single = paths?.length === 1;
+  const name = !paths ? "stash" : single ? splitPath(paths[0]).name : `${paths.length}-files`;
+  try {
+    const to = await save({
+      title: !paths ? "Export as Patch" : single ? "Save File Patch" : "Export Selected Files as Patch",
+      defaultPath: `${shortId(stash.id)}-${name}.patch`,
+      filters: [{ name: "Patch", extensions: ["patch"] }],
+    });
+    if (!to) return;
+    await scope.api.saveStashPatch(repository, stash.index, stash.id, paths, to);
+    const subject = paths && !single ? `${paths.length} selected files` : name;
+    scope.confirm.say(`Saved a patch for ${subject}.`, "done");
+  } catch (error) {
+    scope.confirm.fail(error);
+  }
+}
+
+function rename(stash: StashInfo, value = stash.title): Request {
+  const message = value.trim().replace(/[\t ]+/g, " ");
+  return {
+    title: "Rename Stash",
+    icon: "stash",
+    body: ["Change the message of ", { code: stashName(stash) }, " and keep its position and contents."],
+    fields: [{ label: "Message", text: { value, focus: true, edit: (text) => rename(stash, text) } }],
+    invalid: !message ? "Enter a message." : message === stash.title ? "Enter a different message." : null,
+    note: "If Git stops midway, extra copies may remain. Reload Stashes before trying again.",
+    button: "Rename",
+    done: `Renamed the stash to “${message}”.`,
+    always: true,
+    action: { kind: "stashRename", id: stash.id, index: stash.index, message },
+  };
+}
+
+export function stashCopyMenu(stash: StashInfo, copy: (text: string) => void): MenuEntry {
+  const name = stashName(stash);
+  return { kind: "sub", label: "Copy", icon: menuIcons.copy, entries: [
+    { label: "Stash Reference", icon: menuIcons.stash, hint: name, run: () => copy(name) },
+    { label: "Message", icon: "message-square-text", run: () => copy(stash.title) },
+    { label: "Commit SHA", icon: menuIcons.commit, hint: shortId(stash.id), run: () => copy(stash.id) },
+  ] };
+}
+
+export function stashEditEntries(scope: RepoScope, ctx: BranchContext, stash: StashInfo, run: (request: Request) => void): MenuEntry[] {
+  const off = !!ctx.history.operation;
+  return [
+    { kind: "item", label: "Rename Stash…", icon: menuIcons.edit, off,
+      tooltip: off ? "Finish or abort the operation in progress first." : "Change the stash message.", run: () => run(rename(stash)) },
+    { kind: "item", label: "Export as Patch…", icon: menuIcons.patch,
+      tooltip: "Save a patch for the entire stash, including untracked files.", run: () => exportStashPatch(scope, stash, null) },
+  ];
+}
+
 /** The menu of a stash, in History and in the sidebar. */
-export function stashMenu(scope: RepoScope, ctx: BranchContext, stash: StashInfo, run: (request: Request | Promise<Request>) => void, copy: (text: string) => void): MenuEntry[] {
-  const busy = !!ctx.history.operation;
-  const entries: MenuEntry[] = [{ kind: "header", label: `${stashName(stash)} · ${stash.title}` }];
-  if (!busy) {
+export function stashMenu(scope: RepoScope, ctx: BranchContext, stash: StashInfo,
+  run: (request: Request | Promise<Request>) => void, copy: (text: string) => void,
+  onPickStash: (id: string, compare: boolean, index: number) => void): MenuEntry[] {
+  const name = stashName(stash);
+  const entries: MenuEntry[] = [
+    { kind: "header", label: `${name} · ${stash.title}` },
+    { kind: "item", label: "Show in Stashes", icon: menuIcons.stash, run: () => onPickStash(stash.id, false, stash.index) },
+    { kind: "item", label: "Compare with Working Copy", icon: menuIcons.compare, run: () => onPickStash(stash.id, true, stash.index) },
+    { kind: "item", label: "Browse Files", icon: menuIcons.folder, run: () => scope.nav.openBrowse(stash.id, name, null, { origin: "stash" }) },
+    stashCopyMenu(stash, copy),
+    { kind: "sep" },
+  ];
+  if (!ctx.history.operation) {
     entries.push(
-      { kind: "item", label: `Apply to ${hereName(ctx)}…`, icon: menuIcons.stash, run: () => run(applyRequest(scope, ctx, stash, false)) },
+      { kind: "item", label: `Apply to ${hereName(ctx)}…`, icon: menuIcons.applyStash, run: () => run(applyRequest(scope, ctx, stash, false)) },
       { kind: "item", label: `Pop onto ${hereName(ctx)}…`, icon: menuIcons.pop, run: () => run(applyRequest(scope, ctx, stash, true)) },
       { kind: "item", label: "New Branch from Stash…", icon: menuIcons.newBranch, run: () => run(stashBranchRequest(ctx, stash)) },
     );
@@ -214,18 +279,7 @@ export function stashMenu(scope: RepoScope, ctx: BranchContext, stash: StashInfo
   }
   entries.push(
     { kind: "sep" },
-    // The files as the stash keeps them: the working copy when it was made.
-    { kind: "item", label: "Browse Files", icon: menuIcons.folder, run: () => scope.nav.openBrowse(stash.id, stashName(stash), null, { origin: "stash" }) },
-    {
-      kind: "sub",
-      label: "Copy",
-      icon: menuIcons.copy,
-      entries: [
-        { label: "Name", hint: stashName(stash), run: () => copy(stashName(stash)) },
-        { label: "Message", run: () => copy(stash.title) },
-        { label: "SHA", hint: shortId(stash.id), run: () => copy(stash.id) },
-      ],
-    },
+    ...stashEditEntries(scope, ctx, stash, run),
     { kind: "sep" },
     { kind: "item", label: "Drop…", icon: menuIcons.drop, danger: true, run: () => run(dropRequest(ctx, stash)) },
   );

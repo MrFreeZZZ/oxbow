@@ -3,8 +3,7 @@ import type { CommitDetail, FileChange, RemoteInfo, RowLayout } from "./types";
 const groupNames = ["Added", "Modified", "Deleted"] as const;
 type GroupName = typeof groupNames[number];
 
-interface SummaryFile {
-  path: string;
+export interface SummaryFile extends Pick<FileChange, "path" | "oldPath" | "status"> {
   origin: string;
   counts: { additions: number; deletions: number } | null;
 }
@@ -43,7 +42,7 @@ export function commitSummary(
     const origin = status === "renamed" ? "Renamed from" : status === "copied" ? "Copied from" : "";
     const counted = detail.counted && index >= detail.countedFrom ? file : loaded.get(path);
     groups[group].push({
-      path,
+      path, oldPath, status,
       origin: origin && oldPath !== null ? `${origin} ${oldPath}` : status === "renamed" ? "Renamed" : "",
       counts: counted && !counted.binary && !counted.submodule
         ? { additions: counted.additions, deletions: counted.deletions }

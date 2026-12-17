@@ -106,6 +106,13 @@ struct Entry {
 /// The settings of the repository at `dir` that make git run a program, and its hooks. Reading
 /// them runs nothing of the repository's: `git config` reads no index and runs no hook.
 pub fn scan(dir: &Path) -> Result<Vec<TrustFinding>> {
+    crate::cli::check_stop()?;
+    scan_repo(&crate::Repo::open(dir)?)
+}
+
+/// Scan an already open repository and its initialized submodules.
+pub fn scan_repo(root: &crate::Repo) -> Result<Vec<TrustFinding>> {
+    let dir = root.workdir();
     // Git status of a superproject also runs status inside its initialized submodules.
     // Their programs must be shown and disabled before that first read too.
     let mut folders = vec![dir.to_path_buf()];
@@ -116,7 +123,14 @@ pub fn scan(dir: &Path) -> Result<Vec<TrustFinding>> {
             continue;
         }
         crate::cli::check_stop()?;
-        let mut own = scan_one(&folder)?;
+        let submodule;
+        let repo = if folder == dir {
+            root
+        } else {
+            submodule = crate::Repo::open(&folder)?;
+            &submodule
+        };
+        let mut own = scan_one(repo)?;
         if folder != dir {
             for finding in &mut own {
                 if !Path::new(&finding.origin).is_absolute() {
@@ -125,7 +139,6 @@ pub fn scan(dir: &Path) -> Result<Vec<TrustFinding>> {
             }
         }
         found.extend(own);
-        let repo = crate::Repo::open(&folder)?;
         for sub in repo.submodule_list()?.into_iter().filter(|s| s.cloned) {
             folders.push(folder.join(sub.path));
         }
@@ -133,8 +146,20 @@ pub fn scan(dir: &Path) -> Result<Vec<TrustFinding>> {
     Ok(found)
 }
 
-fn scan_one(dir: &Path) -> Result<Vec<TrustFinding>> {
-    let own = entries(dir, &["local", "worktree"])?;
+fn scan_one(repo: &crate::Repo) -> Result<Vec<TrustFinding>> {
+    let dir = repo.workdir();
+    let mut user_hooks = false;
+    let own: Vec<_> = scoped_entries(dir)?
+        .into_iter()
+        .filter_map(|(scope, entry)| match scope.as_str() {
+            "local" | "worktree" => Some(entry),
+            "system" | "global" if entry.key == "core.hookspath" => {
+                user_hooks = true;
+                None
+            }
+            _ => None,
+        })
+        .collect();
     let mut found: Vec<TrustFinding> = own
         .iter()
         .filter_map(|entry| {
@@ -148,20 +173,19 @@ fn scan_one(dir: &Path) -> Result<Vec<TrustFinding>> {
         .collect();
     // Hooks run from the repository's own folder unless the user's settings send git elsewhere.
     let set_here = own.iter().rev().find(|e| e.key == "core.hookspath");
-    let set_by_user = set_here.is_none() && user_entries().iter().any(|e| e.key == "core.hookspath");
-    if !set_by_user {
-        let folder = hooks_folder(dir, set_here.map(|e| e.value.as_str()))?;
-        let origin = shown_folder(dir, &folder);
-        for name in HOOKS {
-            if runnable(&folder.join(name)) {
-                found.push(TrustFinding {
-                    kind: TrustKind::Hook,
-                    key: format!("hooks/{name}"),
-                    value: format!("{origin}/{name}"),
-                    origin: origin.clone(),
-                });
-            }
-        }
+    if user_hooks && set_here.is_none() {
+        return Ok(found);
+    }
+    let folder = hooks_folder(repo, set_here.map(|e| e.value.as_str()))?;
+    let hooks = HOOKS.iter().filter(|name| runnable(&folder.join(name)));
+    let origin = shown_folder(dir, &folder);
+    for name in hooks {
+        found.push(TrustFinding {
+            kind: TrustKind::Hook,
+            key: format!("hooks/{name}"),
+            value: format!("{origin}/{name}"),
+            origin: origin.clone(),
+        });
     }
     Ok(found)
 }
@@ -279,16 +303,20 @@ fn shown_key(key: &str) -> String {
 
 /// The settings `git config --list` gives in `dir`, of these scopes only.
 fn entries(dir: &Path, scopes: &[&str]) -> Result<Vec<Entry>> {
+    Ok(scoped_entries(dir)?
+        .into_iter()
+        .filter(|(scope, _)| scopes.contains(&scope.as_str()))
+        .map(|(_, entry)| entry)
+        .collect())
+}
+
+fn scoped_entries(dir: &Path) -> Result<Vec<(String, Entry)>> {
     let out = crate::cli::run_in(
         dir,
         &GitCommand::new(["config", "--list", "--show-scope", "--show-origin", "-z"]),
         None,
     )?;
-    Ok(parse_list(&out.stdout)
-        .into_iter()
-        .filter(|(scope, _)| scopes.contains(&scope.as_str()))
-        .map(|(_, entry)| entry)
-        .collect())
+    Ok(parse_list(&out.stdout))
 }
 
 /// `scope NUL origin NUL key LF value NUL`, the value and its LF left out for a key set with
@@ -319,7 +347,7 @@ fn user_entries() -> Vec<Entry> {
 /// Where git looks for the hooks of the repository at `dir`: the `core.hooksPath` it sets, or
 /// the hooks folder of its git folder. Not asked of git, which may run restricted there already
 /// and name Oxbow's empty folder.
-fn hooks_folder(dir: &Path, set: Option<&str>) -> Result<PathBuf> {
+fn hooks_folder(repo: &crate::Repo, set: Option<&str>) -> Result<PathBuf> {
     let path = match set {
         Some(path) => match path.strip_prefix("~/") {
             Some(rest) => crate::config::home_dir()
@@ -327,12 +355,13 @@ fn hooks_folder(dir: &Path, set: Option<&str>) -> Result<PathBuf> {
                 .join(rest),
             None => PathBuf::from(path),
         },
-        None => {
-            let out = crate::cli::run_in(dir, &GitCommand::new(["rev-parse", "--git-common-dir"]), None)?;
-            PathBuf::from(out.stdout.trim_end_matches(['\n', '\r'])).join("hooks")
-        }
+        None => return Ok(repo.common_dir().join("hooks")),
     };
-    Ok(if path.is_absolute() { path } else { dir.join(path) })
+    Ok(if path.is_absolute() {
+        path
+    } else {
+        repo.workdir().join(path)
+    })
 }
 
 /// `folder` as the sheet shows it: inside the working tree from its top, otherwise whole.
@@ -370,26 +399,44 @@ struct Restriction {
     no_merge_tool: bool,
 }
 
-/// The restricted repositories: each folder git may run in, with how.
-static RESTRICTED: RwLock<Vec<(PathBuf, Arc<Restriction>)>> = RwLock::new(Vec::new());
+/// Keep both spellings together: Git may list a canonical path even when
+/// the user opened the folder via a symlink.
+struct RestrictedFolder {
+    path: PathBuf,
+    canonical: PathBuf,
+    restriction: Arc<Restriction>,
+}
+
+static RESTRICTED: RwLock<Vec<RestrictedFolder>> = RwLock::new(Vec::new());
 
 /// Run git in the repository at `dir`, and in its linked worktrees, with `found` turned off.
 pub fn restrict(dir: &Path, found: &[TrustFinding]) -> Result<()> {
     let mut folders = vec![dir.to_path_buf()];
     folders.extend(linked_worktrees(dir)?);
     let restriction = Arc::new(restriction(found, &user_entries())?);
+    let folders: Vec<_> = folders
+        .into_iter()
+        .map(|path| RestrictedFolder {
+            canonical: real(&path),
+            path,
+            restriction: restriction.clone(),
+        })
+        .collect();
     let mut list = RESTRICTED.write().expect("restricted lock");
-    for folder in folders {
-        for path in [folder.clone(), real(&folder)] {
-            list.retain(|(known, _)| known != &path);
-            list.push((path, restriction.clone()));
-        }
-    }
+    list.retain(|known| {
+        !folders
+            .iter()
+            .any(|f| f.path == known.path || f.canonical == known.canonical)
+    });
+    list.extend(folders);
     Ok(())
 }
 
 /// Run git in the repository at `dir`, and in its linked worktrees, as it is set up again.
 pub fn lift(dir: &Path) {
+    if !is_restricted(dir) {
+        return;
+    }
     let mut folders = vec![dir.to_path_buf()];
     // Trust still lifts the restriction for this folder if Git cannot list the others.
     folders.extend(linked_worktrees(dir).unwrap_or_default());
@@ -397,7 +444,7 @@ pub fn lift(dir: &Path) {
     RESTRICTED
         .write()
         .expect("restricted lock")
-        .retain(|(known, _)| !folders.contains(known));
+        .retain(|known| !folders.contains(&known.path) && !folders.contains(&known.canonical));
 }
 
 /// Whether git runs restricted in `dir`.
@@ -418,6 +465,7 @@ fn restriction_for(dir: &Path) -> Option<Arc<Restriction>> {
     }
     let find = |dir: &Path| {
         list.iter()
+            .flat_map(|f| [(&f.path, &f.restriction), (&f.canonical, &f.restriction)])
             .filter(|(known, _)| dir.starts_with(known))
             .max_by_key(|(known, _)| known.as_os_str().len())
             .map(|(_, r)| r.clone())
@@ -587,7 +635,7 @@ mod tests {
         let dir = folder.path();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
         crate::cli::stoppable(&stop, || {
-            assert!(matches!(hooks_folder(dir, None), Err(Error::Cancelled)));
+            assert!(matches!(scan(dir), Err(Error::Cancelled)));
             assert!(matches!(restrict(dir, &[]), Err(Error::Cancelled)));
             assert!(!is_restricted(dir));
         });

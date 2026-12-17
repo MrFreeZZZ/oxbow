@@ -50,7 +50,7 @@ export function lineCounts(code, reverse, neighbor = false) {
 }
 
 export function currentTab(repo, tab, current) {
-  return tab?.title === repo && current && current.id === tab.getAttribute('aria-controls') && current;
+  return tab?.dataset.tabPath === repo && current && current.id === tab.getAttribute('aria-controls') && current;
 }
 
 export function commitTarget(subject, value, button) {
@@ -209,8 +209,11 @@ export function install(trace, pauses, ready, checkTime, lineCounts, currentTab,
     // previous observation. Only the final sample waits, after the click timer.
     if (job.mode !== 'replay' && job.mode !== 'setup' && code !== 'C') {
       const expectedCounts = Object.entries(lineCounts(code, job.reverse, path !== 'a.txt'));
-      const measured = () => expectedCounts.every(([group, text]) =>
-        row(group)?.querySelector('.file-line-counts')?.textContent.trim() === text);
+      const measured = () => expectedCounts.every(([group, text]) => {
+        // Paired runs can include an older build that displays both counters.
+        const actual = row(group)?.querySelector('.file-line-counts')?.textContent.trim();
+        return actual === text || actual === text.replace(/^\+0 | −0$/, '');
+      });
       const observe = async () => {
         while (generation === current && activeTab()) {
           const elapsed = Math.round(now() - start);

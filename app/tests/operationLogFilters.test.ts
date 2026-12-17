@@ -7,6 +7,9 @@ import * as server from "svelte/internal/server";
 import { render } from "svelte/server";
 import ts from "typescript";
 import { actionIconNames, lucideArrowUp } from "../src/lib/icons.ts";
+import * as settings from "../src/lib/fileListSettings.ts";
+import { showFileFilter } from "../src/lib/fileFilter.ts";
+import * as history from "../src/lib/historyFiles.ts";
 import * as filters from "../src/lib/operationLogFilters.ts";
 import * as layout from "../src/lib/operationLogView.ts";
 import type { OpEntry } from "../src/lib/types.ts";
@@ -139,8 +142,19 @@ const lib = (file: string) => fs.readFileSync(new URL("../src/lib/" + file, impo
 const logSource = lib("oplog.svelte.ts").replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const compiledLog = compileModule(ts.transpile(logSource, { target: ts.ScriptTarget.ES2022 }),
   { filename: "oplog.svelte.js", generate: "server" }).js.code.replace(/^import .*;$/gm, "");
-const { OplogState, entryIcon, moveIcon } = Function("$", "windowApi", "actionIconNames", "ReadLane",
-  compiledLog + "; return { OplogState, entryIcon, moveIcon };")(server, {}, actionIconNames, ReadLane);
+const createLogModule = Function("$", "windowApi", "actionIconNames", "ReadLane", "fileListDefaults",
+  compiledLog + "; return { OplogState, entryIcon, moveIcon };");
+const { OplogState, entryIcon, moveIcon } = createLogModule(server, {}, actionIconNames, ReadLane, settings.fileListDefaults);
+
+test("Deep Recovery starts and resets the filtered list with the same page size", () => {
+  const defaults = { ...settings.fileListDefaults, deepPageSize: 17 };
+  const { OplogState } = createLogModule(server, {}, actionIconNames, ReadLane, defaults);
+  const { screen } = new OplogState();
+  assert.equal(screen.deep.limit, 17);
+  screen.deep.limit = 51;
+  screen.filterDeep({ text: "abc" }, "files");
+  assert.equal(screen.deep.limit, 17);
+});
 
 test("log icons distinguish staging, commits and reflog moves", () => {
   assert.equal(entryIcon({ kind: "stage" }), "square-check");
@@ -156,19 +170,21 @@ const iconCode = compile(lib("LucideIcon.svelte"), { generate: "server" }).js.co
 const LucideIcon = Function("$", "lucideArrowUp", iconCode)(server, lucideArrowUp);
 
 // Render the real source switch and controls, including accessible names and titles.
-function renderLog(oplog: InstanceType<typeof OplogState>) {
+function renderLog(oplog: InstanceType<typeof OplogState>, popover = false) {
   const bindings: Record<string, unknown> = {
+    ...settings, ...history, showFileFilter, listView: { tree: false }, SvelteSet: Set,
+    fileListViewport: () => ({ view: { top: 0, height: 480 } }),
     ...filters, ...layout, useRepoScope: () => ({ oplog, confirm: {} }), defaults: {}, prefs: { get: () => ({}) },
     SnapshotComparisonState: class {}, onDestroy() {}, untrack: (read: () => unknown) => read(),
     LucideIcon, menuIcons: {}, bytes: String,
   };
-  for (const name of ["OperationLogFilters", "OperationTable", "DeepRecoveryView", "OperationLogScreen"]) {
+  for (const name of ["FileFilter", "FileListMode", "FileList", "FileListRow", "HistoryFileRows", "OperationLogFilters", "OperationTable", "DeepRecoveryView", popover ? "OperationLog" : "OperationLogScreen"]) {
     const source = lib(name + ".svelte");
     const code = compile(source, { generate: "server" }).js.code
       .replace(/^import [^;]*;$/gm, "").replace("export default function", "return function");
     bindings[name] = Function("$", ...Object.keys(bindings), code)(server, ...Object.values(bindings));
   }
-  return () => render(bindings.OperationLogScreen as Parameters<typeof render>[0]).body;
+  return () => render(bindings[popover ? "OperationLog" : "OperationLogScreen"] as Parameters<typeof render>[0]).body;
 }
 
 test("deep recovery never offers reflog filters", () => {
@@ -182,26 +198,54 @@ test("deep recovery never offers reflog filters", () => {
     assert.match(html, /Scan Again/);
     assert.doesNotMatch(html, /All sources|All actions/i);
     assert.equal(html.includes("All sizes"), category === "files");
+    assert.equal(html.includes('data-file-list="deep"'), category === "files");
+    assert.equal((html.match(/aria-label="Filter files"/g) ?? []).length, Number(category === "files"));
   }
 });
 
-test("size filter precedes visible page", () => {
+test("Undo renders the shared recovery list with its own search, size and view controls", () => {
+  const log = new OplogState();
+  log.open = true;
+  log.menu.tab = "deep";
+  log.menu.filterDeep({ size: "medium" }, "files");
+  log.screen.filterDeep({ text: "unrelated" }, "files");
+  log.recovery = { commits: [], stashes: [], files: [{ id: sha, size: 1048576 }] };
+  const undo = renderLog(log, true);
+  const html = undo();
+  assert.match(html, /data-file-list="deep"/);
+  assert.match(html, /aria-label="Size: 1–8 MiB"/);
+  assert.match(html, /aria-label="File list view"/);
+  assert.equal(html.match(/aria-label="Filter files"/g)?.length, 1);
+  assert.ok(html.includes('title="' + sha + '"'));
+  log.menu.filterDeep({ text: "no match" });
+  assert.match(undo(), /No matching files/);
+  log.menu.filterDeep({}, "commits");
+  assert.doesNotMatch(undo(), /data-file-list="deep"|Filter files|Size: 1–8 MiB/);
+});
+
+test("object ID and size filter precede the visible page", () => {
   const log = new OplogState();
   const files = Array.from({ length: 60 }, (_, i) => ({ id: i.toString(16).padStart(40, "0"), size: 8388609 }));
   files.push({ id: sha, size: 1048576 });
-  const result = filters.filterRecoveredFiles(files, "", "medium");
+  const result = filters.filterRecoveredFiles(files, { text: "" }, "medium");
   assert.deepEqual(result.map(file => file.id), [sha]);
   log.recovery = { commits: [], stashes: [], files };
   log.screen.tab = "deep";
   log.screen.deep.category = "files";
   log.screen.deep.filters.size = "medium";
+  log.recovery.files.unshift(...Array.from({ length: 60 }, (_, i) => ({ id: "b" + String(i).padStart(39, "0"), size: 1048576 })),
+    { id: "aa" + "0".repeat(38), size: 0 });
+  log.screen.deep.filters.text = " AA ";
   const html = renderLog(log)();
+  assert.match(html, /Unknown/);
+  assert.match(html, new RegExp('title="' + sha + '"'));
+  assert.doesNotMatch(html, /Show More/);
   assert.deepEqual([...html.matchAll(/data-key="([^"]+)"/g)].map(match => match[1]), [sha]);
   const sizes = [0, 1048575, 1048576, 8388608, 8388609].map(size => ({ size, id: "abc" + size }));
-  assert.deepEqual(filters.filterRecoveredFiles(sizes, "", "small"), sizes.slice(0, 2));
-  assert.deepEqual(filters.filterRecoveredFiles(sizes, "", "medium"), sizes.slice(2, 4));
-  assert.deepEqual(filters.filterRecoveredFiles(sizes, " BC838 ", "large"), sizes.slice(4));
-  assert.deepEqual(filters.filterRecoveredFiles(sizes, "ABC0", "all"), [sizes[0]]);
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, { text: "" }, "small"), sizes.slice(0, 2));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, { text: "" }, "medium"), sizes.slice(2, 4));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, { text: " BC838 " }, "large"), sizes.slice(4));
+  assert.deepEqual(filters.filterRecoveredFiles(sizes, { text: "ABC0" }, "all"), [sizes[0]]);
 });
 
 test("late preview cannot replace the next scan", async () => {
@@ -211,12 +255,12 @@ test("late preview cannot replace the next scan", async () => {
   log.screen.tab = "deep";
   log.screen.deep.category = "files";
   await log.scan(log.screen);
-  const reading = log.previewFile(sha);
-  assert.equal(log.filePreview.loading, true);
+  const reading = log.previewFile(sha, log.screen);
+  assert.equal(log.screen.filePreview.loading, true);
   await log.scan(log.screen);
   old.resolve("stale");
   await reading;
-  assert.equal(log.filePreview, null);
+  assert.equal(log.screen.filePreview, null);
 });
 
 test("Stop cancels only deepRecovery and ignores late progress and completion", async () => {

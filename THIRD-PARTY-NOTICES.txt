@@ -20,67 +20,6 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-## Seasonal background images
-
-The Settings thumbnails in app/src/assets/backgrounds/ are resized JPEG copies of
-the photographs below. The full/ directory contains WebP copies resized to
-3200 pixels wide, keeping their aspect ratios (WebP quality 85).
-Metadata is removed from the full images. The app displays cover crops, blends
-images with the window background and darkens/desaturates them in the dark look.
-No endorsement is implied. These notices and image licenses cover both sizes.
-
-Spring: Firehole River Biscuit Basin Spring 2019 34, by Mike Cline.
-Source: https://commons.wikimedia.org/wiki/File:Firehole_River_Biscuit_Basin_Spring_2019_34.jpg
-Licensed under Creative Commons Attribution-ShareAlike 4.0 International:
-https://creativecommons.org/licenses/by-sa/4.0/
-License text: https://creativecommons.org/licenses/by-sa/4.0/legalcode
-The resized and converted Spring images are distributed under that same license.
-
-Summer: Yellowstone River from Brink of Lower Falls (121392), by USGS
-Communications and Publishing, September 6, 2023.
-Source: https://commons.wikimedia.org/wiki/File:Yellowstone_River_from_Brink_of_Lower_Falls_(121392).jpg
-U.S. Geological Survey work, public domain in the United States.
-Copyright policy: https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits
-
-Autumn: Brule River Fall Colors - Judge CR Magney State Park, Minnesota,
-by Tony Webster, September 28, 2017.
-Source: https://www.flickr.com/photos/diversey/37177116850/
-Commons record: https://commons.wikimedia.org/wiki/File:Brule_River_Fall_Colors_-_Judge_CR_Magney_State_Park,_Minnesota_(37177116850).jpg
-Licensed under Creative Commons Attribution-ShareAlike 2.0 Generic:
-https://creativecommons.org/licenses/by-sa/2.0/
-License text: https://creativecommons.org/licenses/by-sa/2.0/legalcode
-The resized and converted Autumn images are distributed under that same license.
-
-Winter: Firehole River along the Lone Star Geyser Trail (2),
-by Yellowstone National Park.
-Source: https://www.flickr.com/photos/80223459@N05/39320051994/
-Commons record: https://commons.wikimedia.org/wiki/File:Firehole_River_along_the_Lone_Star_Geyser_Trail_(2)_(39320051994).jpg
-Marked public domain by Yellowstone National Park in the Commons source record.
-
-## Oceanic Next
-
-The dark version of the Estuary code theme (`app/src/lib/themes.ts`) uses the colors of the
-Oceanic Next color scheme by Dmitri Voronianski: https://github.com/voronianski/oceanic-next-color-scheme
-
-MIT License
-
-Copyright (c) Dmitri Voronianski
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software
-and associated documentation files (the "Software"), to deal in the Software without
-restriction, including without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or
-substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
-BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
 ## Code theme palettes
 
 Oxbow adapts the following palettes to its code colors. Its text diffs also use
@@ -370,12 +309,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 ## Shiki and TextMate grammars
 
-Browse Files uses the Shiki tokenizer, its JavaScript regex engine, and its TextMate
+Oxbow uses Shiki with its JavaScript and Oniguruma regex engines and TextMate
 grammars. https://github.com/shikijs/shiki
+The optional vscode-textmate 9.4.1 WASM engine includes rustc-hash 2.1.3
+(MIT) and Oniguruma 6.9.8 (see below). https://github.com/microsoft/vscode-textmate
 
 Copyright (c) 2021 Pine Wu (Shiki)
-Copyright (c) 2023 Anthony Fu (tm-grammars)
-Copyright (c) Microsoft Corporation (vscode-textmate)
+Copyright (c) 2023 Anthony Fu (tm-grammars, Shiki Oniguruma engine)
+Copyright (c) Microsoft Corporation (vscode-textmate, vscode-oniguruma)
+Copyright (c) The Rust Project Developers (rustc-hash, https://github.com/rust-lang/rustc-hash)
 Copyright (c) 2024-2026 Steven Levithan (oniguruma-to-es)
 Copyright (c) 2025-2026 Steven Levithan (oniguruma-parser)
 Copyright (c) 2025 Steven Levithan (regex, regex-recursion)
@@ -416,10 +358,41 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FO
 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Oniguruma
+
+https://github.com/kkos/oniguruma
+
+Copyright (c) 2002-2020  K.Kosako  <kkosako0@gmail.com>
+Copyright (c) 2002-2021  K.Kosako  <kkosako0@gmail.com>
+All rights reserved.
+
+The BSD License
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
 ## Material Icon Theme
 
-File and folder SVG icons and path associations are from Material Icon Theme 5.40.0.
-https://github.com/material-extensions/vscode-material-icon-theme/tree/v5.40.0
+File and folder SVG icons and path associations are from Material Icon Theme 5.41.0.
+https://github.com/material-extensions/vscode-material-icon-theme/tree/v5.41.0
 
 The MIT License (MIT)
 Copyright (c) 2025 Material Extensions
@@ -429,3 +402,73 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## VS Code theme import
+
+json-strip-comments 3.1.3, https://github.com/oxc-project/json-strip-comments
+Apache License 2.0 (full text under Material Theme above).
+
+The following libraries use the MIT License reproduced above.
+
+zip 9.9.0, https://github.com/zip-rs/zip2
+Copyright (c) 2014 Mathijs van de Nes
+
+plist 1.10.5, https://github.com/ebarnard/rust-plist
+Copyright (c) 2015 Edward Barnard
+
+sha2 0.11.3, https://github.com/RustCrypto/hashes
+Copyright (c) 2016-2026 The RustCrypto Project Developers
+Copyright (c) 2016 Artyom Pavlov
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
+
+uuid 1.29.3, https://github.com/uuid-rs/uuid
+Copyright (c) 2014 The Rust Project Developers
+Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
+
+rustix 1.1.6, https://github.com/bytecodealliance/rustix
+Copyrights in the rustix project are retained by their contributors.
+
+windows 0.101.0 and windows-sys 0.101.0, https://github.com/microsoft/windows-rs
+Copyright (c) Microsoft Corporation.
+
+## Release notes
+
+Marked 18.4.2, https://github.com/markedjs/marked
+
+## Marked
+
+Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/)
+Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+## Markdown
+
+Copyright © 2004, John Gruber
+http://daringfireball.net/
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+* Neither the name “Markdown” nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+This software is provided by the copyright holders and contributors “as is” and any express or implied warranties, including, but not limited to, the implied warranties of merchantability and fitness for a particular purpose are disclaimed. In no event shall the copyright owner or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages (including, but not limited to, procurement of substitute goods or services; loss of use, data, or profits; or business interruption) however caused and on any theory of liability, whether in contract, strict liability, or tort (including negligence or otherwise) arising in any way out of the use of this software, even if advised of the possibility of such damage.

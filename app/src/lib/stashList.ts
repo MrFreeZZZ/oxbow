@@ -1,4 +1,4 @@
-import { fileTree, type FileTreeRow } from "./fileTree.ts";
+import { fileTree, openFileAncestors, type FileTreeRow } from "./fileTree.ts";
 import { historyFileKey } from "./historyFiles.ts";
 import { filesBrief } from "./stashFilter.ts";
 import type { StashFilesData } from "./stashView.ts";
@@ -66,8 +66,6 @@ export function revealStashPath(id: string, untracked: boolean, closed: Readonly
   const next = new Set(closed);
   const group = historyFileKey(id, untracked ? "untracked" : "tracked");
   if (untracked) next.delete(group);
-  for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) {
-    next.delete(JSON.stringify([group, "folder", path.slice(0, slash)]));
-  }
+  openFileAncestors(next, group, path);
   return next;
 }

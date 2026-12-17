@@ -741,6 +741,8 @@ test("the tab context menu targets the tab that opened it", () => {
   const actions = {
     copyPath: (path: string) => calls.push(["copy", path]),
     openInFileManager: (tab: ShownTab) => calls.push(["openInFileManager", tab.repo.path]),
+    openInEditor: (id: number) => calls.push(["editor", id]),
+    openInTerminal: (id: number) => calls.push(["terminal", id]),
     close: (id: number) => calls.push(["close", id]),
     closeOthers: (id: number) => calls.push(["keep", id]),
     saveTag: (path: string, id: string | null) => calls.push(["tag", path, id]),
@@ -757,6 +759,12 @@ test("the tab context menu targets the tab that opened it", () => {
     ["copy", "/repo/2"], ["openInFileManager", "/repo/2"], ["tag", "/canonical/worktree", "gray"],
     ["tag", "/canonical/worktree", "gray"], ["tag", "/canonical/worktree", null], ["close", -1], ["keep", -1],
   ]);
+  assert.equal(menu.editor, null);
+  assert.equal(menu.terminal, null);
+  const loaded = repoTabActions({ id: 2, repo: target.repo, history }, 3, actions, "MacIntel");
+  loaded.editor?.run();
+  loaded.terminal?.run();
+  assert.deepEqual(calls.slice(-2), [["editor", 2], ["terminal", 2]]);
   assert.equal(menu.openInFileManager.label, "Open in Finder");
   assert.equal(repoTabActions(target, 3, actions, "Win32").openInFileManager.label, "Open in Explorer");
   assert.equal(repoTabActions(target, 3, actions, "Linux x86_64").openInFileManager.label, "Open in File Manager");
@@ -857,7 +865,7 @@ test("a late session is closed when its source closes during the first History r
 test("A → B → A leaves History, diff, fetch, Stop, and notices with their original session", async (t) => {
   const a = apiForSession(1);
   const b = apiForSession(2);
-  const delayed = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<History>();
   const calls: [string, unknown][] = [];
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: {
     transformCallback: () => 0,
@@ -882,7 +890,7 @@ test("A → B → A leaves History, diff, fetch, Stop, and notices with their or
   tabs.receive(notice);
   await tabs.receive({ session: 1, event: "repo-activate-request", payload: null });
   await b.stopFetch(1);
-  delayed.resolve();
+  delayed.resolve({ ...history, rows: [], focus: null });
   await pending;
   await api.openRepo("/legacy");
   assert.equal(state.active, 1);

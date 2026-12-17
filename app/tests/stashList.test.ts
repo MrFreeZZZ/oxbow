@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stashFileRows, stashSummary, revealStashPath } from "../src/lib/stashList.ts";
+import { filteredFiles } from "../src/lib/stashView.ts";
 import type { FileChange } from "../src/lib/types.ts";
 
 const tracked: FileChange = { path: "src/one.ts", oldPath: null, status: "modified", additions: 6, deletions: 4, binary: false };
@@ -23,6 +24,15 @@ test("folder, group and file keys distinguish stashes and groups and survive a c
   assert.equal(new Set([...tree, ...stashFileRows("b", files, true)].map((row) => row.key)).size, 10);
   assert.deepEqual(tree.map((row) => row.kind === "file" ? row.file : row.files), [[tracked], tracked, [fresh], [fresh], fresh]);
   assert.deepEqual(stashFileRows("a", { tracked: [], untracked: [] }, true), []);
+});
+
+test("filtering before building the tree keeps leaf keys without leaving empty groups", () => {
+  const list = stashFileRows("a", files, false);
+  const tree = (text: string) => stashFileRows("a", filteredFiles(files, { text }), true);
+  assert.deepEqual(tree("ONE").map(r => r.kind), ["folder", "file"]);
+  assert.deepEqual(tree("new").map(r => r.kind), ["untracked", "folder", "file"]);
+  assert.equal(tree("new").at(-1)?.key, list[2].key);
+  assert.deepEqual(tree("missing"), []);
 });
 
 test("revealing an untracked path restores just its group and ancestors, including compact folders", () => {

@@ -163,7 +163,8 @@ export interface Grouped {
 
 /** The unstaged files sorted into Unstaged, Untracked and the changelists. A file shared
  *  between lists is in each, with the lines of its own part there. */
-export function groupFiles(unstaged: FileChange[], lists: Changelists | null): Grouped {
+export function groupFiles(source: FileChange[], lists: Changelists | null, matches?: (file: FileChange) => boolean): Grouped {
+  const unstaged = matches ? source.filter(matches) : source;
   const byPath = new Map(unstaged.map((f) => [f.path, f]));
   const listed = new Set<string>();
   const groups = (lists?.lists ?? []).map((list) => {

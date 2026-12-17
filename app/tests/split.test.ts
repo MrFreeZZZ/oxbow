@@ -150,3 +150,24 @@ assert.equal(byLine({ ...app, tooLarge: true }), false);
     ],
   );
 }
+
+// A pick in a filtered tree must not drop a partial pick in a hidden file.
+{
+  const { filterFileGroups } = await import("../src/lib/fileFilter.ts");
+  const { fileTree } = await import("../src/lib/fileTree.ts");
+  const moved = file("img/logo.png", [], { binary: true, status: "renamed", oldPath: "old.png" });
+  const source = [app, moved, file("ignored", [])];
+  let picks = toggleLines(new Map(), app, [first.lines[1], second.lines[1]]);
+  const groups = filterFileGroups([{ label: "Files", files: source.map(d => ({ ...d.file, diff: d })) }], { text: " OLD.PNG " });
+  const rows = fileTree(groups[0].files, "split");
+  assert.equal(rows.length, 2);
+  assert.ok(rows[1].kind === "file");
+  assert.equal(byLine(rows[1].file.diff), false);
+  picks = toggleFile(picks, rows[1].file.diff);
+  assert.equal(fileState(picks, app), "some");
+  assert.deepEqual(splitFiles(picks, source), [
+    { path: "app.rs", lines: { removed: [2], added: [8] } },
+    { path: "img/logo.png", lines: null },
+  ]);
+  assert.deepEqual(pickedCounts(picks, source), { files: 2, additions: 1, deletions: 1 });
+}

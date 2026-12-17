@@ -92,7 +92,10 @@ const STOP = Symbol("stop");
 
 /** Read settings.json; `known` says whether Oxbow has a setting, `problemOf` what is wrong with
  *  its value, if anything. */
-export function check(text: string, known: (key: string) => boolean, problemOf: (key: string, value: unknown) => string | null): Checked {
+export function check(
+  text: string, known: (key: string) => boolean, problemOf: (key: string, value: unknown) => string | null,
+  knownTheme?: (id: string) => boolean,
+): Checked {
   const tokens = tokenize(text);
   const problems: Problem[] = [];
   const error = (token: Token, message: string) => problems.push({ from: token.from, to: token.to, message, level: "error" });
@@ -216,6 +219,10 @@ export function check(text: string, known: (key: string) => boolean, problemOf: 
     }
     const problem = problemOf(entry.key, entry.value);
     if (problem) problems.push({ from: entry.from, to: entry.to, message: problem, level: "error" });
+    else if (knownTheme && /^oxbow\.theme\.(manual|light|dark)$/.test(entry.key)
+        && typeof entry.value === "string" && !knownTheme(entry.value)) {
+      problems.push({ from: entry.from, to: entry.to, message: "This color theme is not installed", level: "warn" });
+    }
   }
   problems.sort((a, b) => a.from - b.from);
   return { tokens, problems };

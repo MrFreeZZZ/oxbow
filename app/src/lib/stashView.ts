@@ -1,3 +1,4 @@
+import { compileFileFilter, fileFilterActive, type FileFilterState } from "./fileFilter.ts";
 import type { FileChange, StashCheck, StashInfo } from "./types";
 
 export interface StashFilesData {
@@ -12,12 +13,14 @@ export interface StashRow {
   gone: boolean;
   files: StashFilesData | null;
   error: string | null;
-  query: string;
+  query: FileFilterState;
+  shown: StashFilesData | null;
   checked: ReadonlySet<string>;
   conflicts: readonly string[];
 }
 
 export type StashTarget = { id: string; path: string | null };
+export type StashMenuTarget = FileChange | { path: string; open: boolean; toggle: () => void };
 export interface StashState {
   picked: string | null;
   expanded: ReadonlySet<string>;
@@ -55,6 +58,11 @@ export function stashKeys(ids: string[]) {
   });
 }
 
+/** Repeated SHAs have distinct reflog positions. A stale position must never select another SHA. */
+export function stashPosition(entries: Pick<StashInfo, "id">[], id: string | null, index?: number) {
+  return index !== undefined && entries[index]?.id === id ? index : entries.findIndex(entry => entry.id === id);
+}
+
 /** An explicit sidebar or Go To request opens the stash. A reload preserves the visible file. */
 export function reconcileStashes(state: StashState, keys: string[], request: string | null): StashState {
   const live = new Set(keys);
@@ -76,18 +84,9 @@ export function stashFiles(all: readonly FileChange[], untracked: readonly FileC
   return { tracked, untracked: extra };
 }
 
-export function matchesFile(file: FileChange, query: string) {
-  return matchesNeedle(file, query.trim().toLowerCase());
-}
-
-function matchesNeedle(file: FileChange, needle: string) {
-  return !needle || file.path.toLowerCase().includes(needle) || !!file.oldPath?.toLowerCase().includes(needle);
-}
-
-export function filteredFiles(files: StashFilesData, query: string) {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return files;
-  const matches = (file: FileChange) => matchesNeedle(file, needle);
+export function filteredFiles(files: StashFilesData, query: FileFilterState) {
+  if (!fileFilterActive(query)) return files;
+  const matches = compileFileFilter(query);
   return { tracked: files.tracked.filter(matches), untracked: files.untracked.filter(matches) };
 }
 

@@ -448,7 +448,7 @@ function historyLoader(
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   const globals = {
     Reloads,
-    $state: (value: unknown) => value,
+    $state: Object.assign((value: unknown) => value, { raw: (value: unknown) => value }),
     $derived: (value: unknown) => value,
     api: { history, workingSnapshot, stopReads: async () => {} },
     confirm: { running: false, indexUpdate: null as "running" | number | null, request: null as { action: { kind: string } } | null },

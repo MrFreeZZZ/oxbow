@@ -1,9 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
+import { defaultBracketInk, isImportedSyntaxTheme, syntaxThemeKey, unexpectedBracketInk } from "../src/lib/diffSyntaxThemes.ts";
 import { blendHex, codeThemeEntries, codeThemeSetting, CODE_THEMES, defaultCodeTheme, resolveCodeTheme, themeVariables } from "../src/lib/themes.ts";
 
 const HEX = /^#[0-9a-f]{6}$/i;
+
+test("all 20 built-in themes use their own syntax", () => {
+  const ids = new Set(CODE_THEMES.map(theme => theme.id));
+  assert.equal(ids.size, 20);
+  assert.equal(CODE_THEMES.length, ids.size);
+  assert.deepEqual(fs.readdirSync(new URL("../src/lib/diffSyntaxThemes/", import.meta.url)).filter(file => file.endsWith(".json")).sort(),
+    [...ids].map(id => id.replace("/", "-") + ".json").sort());
+  for (const id of ["estuary/light", "estuary/dark"]) {
+    assert.ok(!ids.has(id));
+    assert.ok(!isImportedSyntaxTheme(id));
+  }
+  for (const id of ids) {
+    const key = syntaxThemeKey(id);
+    assert.equal(key, id, id);
+    assert.equal(isImportedSyntaxTheme(key), true, id);
+  }
+});
 
 for (const look of ["light", "dark"] as const) {
   const resolved = resolveCodeTheme("missing-theme", look);
@@ -45,7 +63,7 @@ for (const theme of CODE_THEMES) {
   for (const key of ["--add", "--del", "--add-word", "--del-word", "--fold-bg", "--theme-window", "--theme-sidebar", "--theme-raised"]) {
     assert.match(vars[key], HEX, `${id} ${key}`);
   }
-  if (id !== "estuary/light") expectedSources.set(id, name);
+  expectedSources.set(id, name);
 }
 
 const sources = JSON.parse(fs.readFileSync(new URL("../code-theme-sources.json", import.meta.url), "utf8"));
@@ -54,18 +72,35 @@ const runtimeOverrides = JSON.parse(fs.readFileSync(new URL("../src/lib/diffThem
 assert.deepEqual(runtimeOverrides, Object.fromEntries(sources.filter(source => source.diffColors)
   .map(source => [`${source.id}/${source.look}`, source.diffColors])));
 const workbench = JSON.parse(fs.readFileSync(new URL("../src/lib/workbenchColors.json", import.meta.url), "utf8"));
-assert.equal(sources.length, 21);
+assert.equal(sources.length, 20);
+assert.deepEqual(Object.keys(workbench).sort(), [...expectedSources.keys()].sort());
+const inks = new Set([...Object.values(defaultBracketInk).flat(), unexpectedBracketInk]);
 const atomRepositories = {
   light: "https://github.com/akamud/vscode-theme-onelight",
   dark: "https://github.com/akamud/vscode-theme-onedark",
 };
-for (const { id, look, label, repository, commit, themePath, licensePath } of sources) {
+const roles = {
+  kw: "keyword", str: "string", type: "entity.name.type", fn: "entity.name.function", num: "constant.numeric", com: "comment",
+};
+for (const { id, look, label, repository, commit, themePath, licensePath, roleOverrides } of sources) {
   const key = `${id}/${look}`;
   assert.equal(label, expectedSources.get(key), key);
   assert.ok(expectedSources.delete(key), `unexpected or duplicate source ${key}`);
   const syntax = JSON.parse(fs.readFileSync(new URL(`../src/lib/diffSyntaxThemes/${id}-${look}.json`, import.meta.url), "utf8"));
   const theme = resolveCodeTheme(key, look as "light" | "dark");
-  assert.equal(Array.isArray(workbench[key]) && workbench[key].length > 0, !themePath.endsWith(".tmTheme"), key);
+  assert.ok(Array.isArray(workbench[key]) && workbench[key].length > 0, key);
+  inks.add(syntax.fg);
+  for (const color of syntax.brackets) if (color && color !== "#00000000") inks.add(color);
+  const scopes = new Map<string, string>();
+  for (const { scope, settings } of syntax.settings) {
+    if (!settings.foreground) continue;
+    inks.add(settings.foreground);
+    for (const name of Array.isArray(scope) ? scope : scope.split(",")) scopes.set(name.trim(), settings.foreground);
+  }
+  for (const role of Object.keys(roles) as (keyof typeof roles)[]) {
+    const selector = roleOverrides?.[role] ?? roles[role];
+    if (!selector.startsWith("semanticTokenColors.")) assert.equal(theme.palette[role], scopes.get(selector), `${key} ${selector}`);
+  }
   const rendered = themeVariables(theme);
   assert.equal(rendered["--theme-fg"], syntax.fg, key);
   assert.equal(rendered["--code-bg"], syntax.bg, key);
@@ -76,6 +111,7 @@ for (const { id, look, label, repository, commit, themePath, licensePath } of so
   if (id === "atom-one") assert.equal(repository, atomRepositories[look as keyof typeof atomRepositories], key);
 }
 assert.equal(expectedSources.size, 0);
+assert.deepEqual(JSON.parse(fs.readFileSync(new URL("../src/lib/diffSyntaxColors.json", import.meta.url), "utf8")), [...inks].sort());
 
 assert.equal(blendHex("#FBFBFB", "#08916A", 0), "#fbfbfb");
 assert.equal(blendHex("#FBFBFB", "#08916A", 1), "#08916a");
@@ -85,15 +121,14 @@ assert.equal(blendHex("#FBFBFB", "#08916A", 0.13), "#dbede8");
 assert.equal(blendHex("#dbede8", "#08916A", 0.30), "#9cd1c2");
 assert.equal(blendHex("#FBFBFB", "#403F53", 0.08), "#ececee");
 
-for (const look of ["light", "dark"] as const) {
-  const theme = resolveCodeTheme(`estuary/${look}`, look);
-  const { palette } = theme;
-  const vars = themeVariables(theme);
-  assert.equal(vars["--add"], palette.diff!.addLine);
-  assert.equal(vars["--add-word"], palette.diff!.addWord);
-  assert.equal(vars["--del"], palette.diff!.delLine);
-  assert.equal(vars["--del-word"], palette.diff!.delWord);
-  assert.equal(vars["--fold-bg"], palette.diff!.hunk);
+for (const { id, look, palette } of CODE_THEMES) {
+  const vars = themeVariables(resolveCodeTheme(id, look));
+  for (const role of ["add", "del"] as const) {
+    const line = blendHex(palette.bg, palette[role], look === "dark" ? 0.17 : 0.13);
+    assert.equal(vars[`--${role}`], line, id);
+    assert.equal(vars[`--${role}-word`], blendHex(line, palette[role], look === "dark" ? 0.38 : 0.30), id);
+  }
+  assert.equal(vars["--fold-bg"], blendHex(palette.bg, palette.fg, 0.08), id);
 }
 
 const github = resolveCodeTheme("github/light", "light");
@@ -119,7 +154,7 @@ test("Ayu Light uses its own colors for the tab strip, sidebar and active tab bo
 });
 
 test("a new theme inherits each absent interface role and applies its own supplied colors", () => {
-  const theme = resolveCodeTheme("estuary/light", "light");
+  const theme = resolveCodeTheme("ayu/light", "light");
   const colors = {
     "tab.activeBorderTop": "#3A6472",
     "editor.background": "#EAEFEE",
@@ -278,6 +313,9 @@ for (const name of ["--add", "--add-word", "--del", "--del-word"]) {
 }
 
 test("uses the OS preference slot independently of the theme's own appearance", () => {
+  assert.equal(codeThemeSetting(true, "light"), "oxbow.theme.light");
+  assert.equal(codeThemeSetting(false, "light"), "oxbow.theme.manual");
+  assert.equal(resolveCodeTheme("github/dark", "light").name, "GitHub Dark Default");
   assert.equal(codeThemeSetting(true, "dark"), "oxbow.theme.dark");
   assert.equal(codeThemeSetting(false, "dark"), "oxbow.theme.manual");
   assert.equal(resolveCodeTheme("ayu/light", "dark").name, "Ayu Light");

@@ -18,9 +18,8 @@
 
   let {
     comparison: c,
-    embedded = false,
+    variant,
     copy,
-    alignReplacements = false,
     fullWidthOneSided = false,
     base,
     target,
@@ -29,19 +28,19 @@
     header,
   }: {
     comparison: Comparison;
-    embedded?: boolean;
+    variant: "working" | "snapshot" | "changes" | "now";
     copy?: (text: string, done: string) => void;
-    alignReplacements?: boolean;
     fullWidthOneSided?: boolean;
     base: string;
     target: string;
     color: number;
     /** Show one commit of the compared side. */
     onPickCommit: (id: string) => void;
-    /** Shown in place of the headline, as when two commits are compared in History. */
+    /** The working copy or snapshot panel supplies its own heading. */
     header?: Snippet;
   } = $props();
 
+  const embedded = $derived(variant === "changes" || variant === "now");
   let pane = $state<ComparisonDiffPane>();
   let diffView = $state<DiffView>();
 
@@ -94,12 +93,15 @@
   const metadataByPath = $derived(new Map(c.files.map((file) => [file.path, file])));
 
   // The view's reads stop when it closes: their answers would go nowhere.
+  let closed = false;
   $effect(() => () => {
+    closed = true;
+    request++;
     api.stopReads([COUNTS, DIFF, FULL]).catch(() => {});
   });
 
   // The compact viewer opens a file directly. Its Files heading opens the paged summary.
-  $effect(() => {
+  $effect.pre(() => {
     comparisonKey;
     untrack(() => {
       tab = embedded ? c.files[0]?.path ?? null : null;
@@ -122,7 +124,7 @@
     api.compareCounts(from, to, skip, COUNTS).then(
       (list) => {
         turns.end(run);
-        if (countKey === key) counted = { key, files: list, from: skip };
+        if (!closed && countKey === key) counted = { key, files: list, from: skip };
       },
       // Counts are a nicety: the list stays without them, and the next read asks again.
       () => turns.end(run),
@@ -155,6 +157,7 @@
       const failed = (err: unknown) => {
         if (still() && !stopped(err)) error = String(err);
       };
+      if (!comparison.files.length) return;
       const run = turns.read(key, counted?.key === key);
       if (path === null) {
         if (summary) {
@@ -253,12 +256,12 @@
   {/snippet}
 
   {#key comparisonKey}
-    <ComparisonDiffPane bind:this={pane} {embedded} {files} {color} path={tab} shownPath={shownTab} onOpen={(path) => (tab = path)}
+    <ComparisonDiffPane bind:this={pane} {variant} {embedded} {files} {color} path={tab} shownPath={shownTab} onOpen={(path) => (tab = path)}
       {whole} onToggleWhole={() => (whole = !whole)} {totals} {metadata}
       counted={(file) => !!totals || known.has(file.path)}
       onFold={shownTab === null && diffs.length > 1 ? (fold) => diffView?.setAll(fold) : undefined}>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
-      {#if !c.files.length}
+      {#if !embedded && !c.files.length}
         <p class="empty">
           {#if c.mode === "split" && c.from === c.targetId}
             {target} is at the common ancestor. There are no changes on this side since that commit.
@@ -271,7 +274,6 @@
       {/if}
       <DiffView
         {fullWidthOneSided}
-        {alignReplacements}
         fileActions={embedded && shownTab !== null ? fileActions : undefined}
         bind:this={diffView}
         foldable={shownTab === null}

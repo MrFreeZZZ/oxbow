@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blobSyntaxKey, codeAt, codeLimits, codePath, codeRun, decodeCode, matchesCodeRun, MAX_CODE_BYTES, packDiffRanges, patchCodeRuns } from "../src/lib/diffSyntax.ts";
+import { appendDiffRanges, blobSyntaxKey, codeAt, codeLimits, codePath, codeRun, decodeCode, diffPartial, matchesCodeRun, MAX_CODE_BYTES, packDiffRanges, patchCodeRuns } from "../src/lib/diffSyntax.ts";
 import { syntaxRoles } from "../src/lib/browseCodeSyntax.ts";
 import { paintWithSyntax } from "../src/lib/syntax.ts";
 import type { DiffLine, FileDiff, Hunk } from "../src/lib/types.ts";
@@ -57,6 +57,55 @@ test("the diff cache uses two words per range without dropping font or comment f
     { from: 0, to: 2, role: "kw" }, { from: 3, to: 6, style },
   ]);
   assert.deepEqual(codeAt([run], 2, "next"), [{ from: 0, to: 4, role: "str" }]);
+});
+
+test("partial block coverage is measured from the run, independent of patch line numbers", () => {
+  const part = codeRun({ start: 99, text: "let\n".repeat(258) })!;
+  const block = packDiffRanges(Uint32Array.of(1024, 1027, 0, 1028, 1031, 0));
+  part.blocks[1].value = { ...block, throughLine: 257 };
+  assert.deepEqual(codeAt([part], 355, "let"), [{ from: 0, to: 3, role: "kw" }]);
+  assert.deepEqual(codeAt([part], 356, "let"), []);
+  part.blocks[1].value = block;
+  assert.deepEqual(codeAt([part], 356, "let"), [{ from: 0, to: 3, role: "kw" }]);
+});
+
+test("all 21 token bits round-trip and larger styles retain their original triples", () => {
+  const run = codeRun({ start: 1, text: "abc" })!;
+  for (const style of [65_536 * 16 + 15, (1 << 21) - 1, 1 << 21]) {
+    const ranges = Uint32Array.of(0, 3, style);
+    const block = packDiffRanges(ranges);
+    assert.equal(block.packed, style < 1 << 21);
+    if (!block.packed) assert.equal(block.ranges, ranges);
+    run.blocks[0].value = block;
+    assert.deepEqual(codeAt([run], 1, "abc"), [{ from: 0, to: 3, style }]);
+  }
+});
+
+test("a partial Diff boundary requires a live prefix in the exact theme and palette generation", () => {
+  const run = codeRun({ start: 17, text: "😀\nπ\nend" })!;
+  const prefix = { ...packDiffRanges(new Uint32Array()), throughLine: 1, theme: "user/p/a/r1/dark" };
+  run.blocks[0].value = prefix;
+  assert.deepEqual(diffPartial(run, 0, prefix.theme), { block: 0, throughLine: 1, offset: 3 });
+  assert.equal(diffPartial(run, 0, "user/p/a/r2/dark"), undefined);
+  for (const changed of [{ generation: -1 }, { stalled: true }, { throughLine: 3 }, { throughLine: undefined }]) {
+    run.blocks[0].value = { ...prefix, ...changed };
+    assert.equal(diffPartial(run, 0, prefix.theme), undefined);
+  }
+});
+
+test("joining mixed Diff triples keeps absolute offsets, styles and the original packed prefix", () => {
+  for (const [first, second] of [[16, 25], [1 << 21, 25], [16, 1 << 21]]) {
+    const prefix = packDiffRanges(Uint32Array.of(10, 12, first));
+    const before = prefix.ranges.slice();
+    const tail = Uint32Array.of(13, 14, second);
+    const merged = appendDiffRanges(prefix, tail, 13, 14);
+    assert.deepEqual(merged, packDiffRanges(Uint32Array.of(10, 12, first, 13, 14, second)));
+    assert.deepEqual(appendDiffRanges(prefix, new Uint32Array(), 13, 14), prefix);
+    for (const bad of [[12, 14, 16], [13, 15, 16], [13, 14], [13, 14, 16, 13, 14, 16]]) {
+      assert.equal(appendDiffRanges(prefix, Uint32Array.from(bad), 13, 14), undefined);
+    }
+    assert.deepEqual(prefix.ranges, before);
+  }
 });
 
 test("only immutable source versions reuse syntax across separate diff loads", () => {

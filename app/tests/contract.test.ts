@@ -14,6 +14,7 @@ const read = (path: string) => fs.readFileSync(new URL(path, import.meta.url), "
   const commands = new Set(names.map((name) => name.split("::").pop()!));
   const api = read("../src/lib/api.ts");
   const wrapped = new Set([...api.matchAll(/invoke(?:<[\s\S]*?>)?\(\s*"([a-z_0-9]+)"/g)].map((m) => m[1]));
+  for (const name of ["theme_catalog", "theme_payload"]) assert.ok(commands.has(name), name);
   assert.ok(commands.size > 100, `only ${commands.size} commands found in main.rs`);
   assert.deepEqual([...commands].filter((c) => !wrapped.has(c)), [], "commands without a wrapper in api.ts");
   assert.deepEqual([...wrapped].filter((c) => !commands.has(c)), [], "wrappers of commands main.rs doesn't list");

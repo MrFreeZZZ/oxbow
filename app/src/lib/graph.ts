@@ -3,7 +3,7 @@
 
 import type { History, Run, Segment } from "./types";
 
-export const GRAPH_FIRST_LANE_X = 22;
+export const GRAPH_FIRST_LANE_X = 20;
 
 /** Rows per bucket of the run index. */
 const BLOCK = 64;
@@ -34,6 +34,15 @@ export function segmentsAt(history: History, row: number): Segment[] {
   const runs = index.at(row);
   if (!runs.length) return own;
   return [...runs.map((r) => ({ from: r.column, to: r.column, color: r.color, dashed: r.dashed, thick: r.thick })), ...own];
+}
+
+/** Rightmost lane column passing vertically alongside row `row` (for inline file list inset). */
+export function maxPassingColumn(history: History, row: number, column: number): number {
+  let maxCol = column;
+  for (const seg of segmentsAt(history, row)) {
+    if (seg.from > maxCol) maxCol = seg.from;
+  }
+  return maxCol;
 }
 
 const focusedViews = new WeakMap<History, History>();

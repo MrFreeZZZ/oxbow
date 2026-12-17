@@ -1,19 +1,29 @@
 <script lang="ts">
   import LucideIcon from "./LucideIcon.svelte";
-  import { tick, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import FileList from "./FileList.svelte";
+  import FileListRow from "./FileListRow.svelte";
+  import FileTree from "./FileTree.svelte";
+  import { fileTree, openFileAncestors } from "./fileTree";
+  import { listView } from "./listView.svelte";
+  import { compileFileFilter, fileFilterCount, fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { fileRowHeight } from "./fileListSettings";
+  import { activateFile, fileFocusDirection, focusFileRow, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
   import HistoryFileRows from "./HistoryFileRows.svelte";
-  import HistoryIcon from "./HistoryIcon.svelte";
-  import PathName from "./PathName.svelte";
   import { stopped } from "./api";
   import { browseLiteral } from "./browseTree";
   import { fileListViewport } from "./fileListViewport.svelte";
-  import { historyFilePosition, registerHistoryFiles, revealHistoryFile } from "./historyFiles";
-  import { shortId } from "./format";
+  import { historyFileAt, historyFileTop, registerHistoryFiles, revealHistoryFile } from "./historyFiles";
+  import { lane, shortId } from "./format";
   import { useRepoScope } from "./repoScope";
   import type { BrowseSearchCursor, BrowseSearchHit, BrowseSearchLocation } from "./types";
 
-  let { rev, picked, onPick, modeControl }: {
+  type Match = BrowseSearchHit & { key: string };
+
+  let { rev, color, picked, onPick, modeControl }: {
     rev: string;
+    color?: number;
     picked: BrowseSearchLocation | null;
     onPick: (hit: BrowseSearchHit, query: string, matchCase: boolean) => void;
     modeControl: Snippet;
@@ -21,19 +31,28 @@
 
   const scope = useRepoScope();
   const { api } = scope;
-  const viewport = fileListViewport(42);
+  const viewport = fileListViewport(fileRowHeight("match"));
+  viewport.view.onBoundary = by => { if (by > 0) more?.focus(); };
+  let field = $state<FileList>();
   let input = $state<HTMLInputElement>();
   let list = $state<HTMLDivElement>();
   let more = $state<HTMLButtonElement>();
   let query = $state("");
   let matchCase = $state(false);
-  let hits = $state.raw<(BrowseSearchHit & { key: string })[]>([]);
+  let hits = $state.raw<Match[]>([]);
+  let filter = $state.raw<FileFilterState>({ text: "" });
+  const matches = $derived(compileFileFilter(filter));
+  const shown = $derived(fileFilterActive(filter) ? hits.filter(matches) : hits);
+  const folders = new SvelteSet<string>();
+  const filteredFolders = new SvelteSet<string>();
+  const closed = $derived(fileFilterActive(filter) ? filteredFolders : folders);
+  const tree = $derived(listView.tree ? fileTree(shown, "content", closed, hit => hit.key) : null);
+  let anchor: { key: string; offset: number } | undefined;
   let next = $state.raw<BrowseSearchCursor | null>(null);
   let problem = $state<string | null>(null);
   let busy = $state(false);
   let requested = 0;
   let running = 0;
-  let retry = $state(0);
 
   export function focus() {
     input?.focus();
@@ -43,7 +62,9 @@
   $effect(() => {
     const at = rev, text = query, exact = matchCase;
     const active = scope.isActive();
-    retry;
+    anchor = undefined;
+    folders.clear();
+    filteredFolders.clear();
     ++requested;
     hits = [];
     next = null;
@@ -75,6 +96,7 @@
       const added = page.hits.map((hit) => ({ ...hit, key: JSON.stringify([hit.path, hit.line]) }));
       hits = after ? [...hits, ...added] : added;
       next = page.next;
+      return added;
     } catch (error) {
       if (current() && !stopped(error)) problem = String(error);
     } finally {
@@ -84,15 +106,60 @@
   }
 
   async function showMore(button: HTMLButtonElement) {
-    if (!next || busy) return;
-    const size = hits.length;
+    if (busy) return;
     const focused = document.activeElement === button;
-    await read(rev, query, matchCase, next);
+    const added = await read(rev, query, matchCase, next);
     await tick();
-    const active = document.activeElement;
-    if (focused && !next && hits.length > size && active === document.body) {
-      void focusResult(size, active);
+    if (!focused || !added || next || !list || document.activeElement !== document.body) return;
+    // Filtering or a closed folder can hide the entire continuation.
+    const keys = new Set(added.map(hit => hit.key));
+    const first = (tree ?? shown).find(entry => keys.has(entry.key));
+    if (first) focusFileRow(list, first.key, document.body);
+    else if (!focusHistoryFileEdge(list, viewport.view, document.body, -1)) void field?.focus();
+  }
+
+  function toggleFolder(key: string) {
+    if (!closed.delete(key)) closed.add(key);
+  }
+
+  function filterFiles(value: FileFilterState) {
+    if (!filter.text && value.text) {
+      const top = list?.scrollTop ?? 0;
+      const row = historyFileAt(viewport.view, top, true);
+      anchor = row && { key: row.key, offset: top - row.top };
     }
+    filter = value;
+    filteredFolders.clear();
+    if (value.text) viewport.view.scrollTo(0);
+  }
+
+  function revealSelection() {
+    const selected = picked;
+    const hit = selected && shown.find(hit => hit.path === selected.path && hit.line === selected.line);
+    if (!hit) return false;
+    if (listView.tree) openFileAncestors(closed, "content", hit.path);
+    void tick().then(() => revealHistoryFile(list, hit.key));
+    return true;
+  }
+
+  $effect(() => {
+    listView.tree;
+    untrack(revealSelection);
+  });
+
+  function restorePosition() {
+    const saved = anchor;
+    anchor = undefined;
+    if (list?.contains(document.activeElement) || revealSelection() || !saved) return;
+    const top = historyFileTop(viewport.view, saved.key);
+    if (top !== undefined) viewport.view.scrollTo(top + saved.offset);
+  }
+
+  function filterKey(event: KeyboardEvent) {
+    const by = fileFocusDirection(event);
+    if (!by || !list || !(event.target instanceof HTMLElement)) return;
+    event.preventDefault();
+    if (!focusHistoryFileEdge(list, viewport.view, event.target, by)) more?.focus();
   }
 
   const previewMatcher = $derived(browseLiteral(query, matchCase));
@@ -103,102 +170,89 @@
     const end = match.index + match[0].length;
     return { before: preview.slice(0, match.index), hit: match[0], after: preview.slice(end) };
   }
-
-  async function focusResult(index: number, from: Element | null) {
-    const hit = hits[index];
-    if (!hit) return;
-    const block = list?.querySelector<HTMLElement>(".history-file-rows");
-    revealHistoryFile(list, hit.key, block ? { block, index } : undefined);
-    await tick();
-    if (document.activeElement !== from || hits[index] !== hit) return;
-    list?.querySelector<HTMLButtonElement>(`[data-history-file-index="${index}"] button`)?.focus({ preventScroll: true });
-  }
-
-  function moveResult(event: KeyboardEvent) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const row = event.currentTarget as HTMLButtonElement;
-    const index = historyFilePosition(row)?.index;
-    if (index === undefined) return;
-    const nextIndex = index + (event.key === "ArrowDown" ? 1 : -1);
-    if (!hits[nextIndex] && (nextIndex !== hits.length || !more)) return;
-    event.preventDefault();
-    if (nextIndex === hits.length) more?.focus();
-    else void focusResult(nextIndex, row);
-  }
 </script>
 
-<div class="controls">
-  <div class="search-control">
-    <LucideIcon name="search" size={13} />
-    <input bind:this={input} bind:value={query} placeholder="Search in commit" aria-label="Search in commit"
-      spellcheck="false" autocomplete="off" onkeydown={(event) => {
-        if (event.key === "Escape" && query) {
-          event.stopPropagation();
-          query = "";
-        }
-      }} />
-    <button class="case" class:on={matchCase} aria-label="Match case" aria-pressed={matchCase}
-      title={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
-    {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the search"><LucideIcon name="x" size={13} /></button>{/if}
-  </div>
-  {@render modeControl()}
-</div>
-<p class="scope">Text files up to 8 MiB</p>
-<div class="list history-file-list" bind:this={list} use:viewport.attach use:registerHistoryFiles={viewport.view}
-  aria-label="Matches in {shortId(rev)}" aria-busy={busy}>
-  {#if hits.length}
-    <HistoryFileRows rows={hits} view={viewport.view}>
-    {#snippet row(hit)}
-    {@const selected = picked?.path === hit.path && picked.line === hit.line}
-    {@const preview = previewParts(hit.preview)}
-    <button type="button" class="result diff-list-row diff-list-file" data-result-path={hit.path} data-result-line={hit.line}
-      aria-current={selected ? "true" : undefined} title={`${hit.path} · Line ${hit.line}`}
-      onclick={() => onPick(hit, query, matchCase)} onkeydown={moveResult}>
-      <span class="where">
-        <HistoryIcon path={hit.path} />
-        <PathName path={hit.path} folders nameFirst strong />
-        <span class="number">Line {hit.line}</span>
-      </span>
+{#snippet result(hit: Match)}
+  {@const selected = picked?.path === hit.path && picked.line === hit.line}
+  {@const parts = previewParts(hit.preview)}
+  <FileListRow fileKey={hit.key} target={hit} {selected} class="result" strong
+    data-result-path={hit.path} data-result-line={hit.line} title={`${hit.path} · Line ${hit.line}`}
+    onclick={event => { event.currentTarget.focus({ preventScroll: true }); onPick(hit, query, matchCase); }}
+    onkeydown={event => activateFile(event, () => onPick(hit, query, matchCase), true)}>
+    {#snippet metadata()}<span class="number">Line {hit.line}</span>{/snippet}
+    {#snippet preview()}
       <code class="preview">
-        {#if preview.hit}
-          <span class="before"><bdi>{preview.before}</bdi></span><mark>{preview.hit}</mark><span>{preview.after}</span>
+        {#if parts.hit}
+          <span class="before"><bdi>{parts.before}</bdi></span><mark>{parts.hit}</mark><span>{parts.after}</span>
         {:else}
-          <span>{preview.before}</span>
+          <span>{parts.before}</span>
         {/if}
       </code>
-    </button>
     {/snippet}
-    </HistoryFileRows>
-  {/if}
-  {#if problem}
-    <p class="problem" role="alert">{problem}</p>
-    <button class="button small more" onclick={() => next ? read(rev, query, matchCase, next) : retry++}>Retry</button>
-  {:else if next}
-    <button class="button small more" bind:this={more} aria-disabled={busy} onclick={(event) => showMore(event.currentTarget)}
-      onkeydown={(event) => {
-        if (event.key !== "ArrowUp") return;
-        event.preventDefault();
-        void focusResult(hits.length - 1, event.currentTarget);
-      }}>
-      {busy ? "Searching…" : "Show More"}
-    </button>
-  {:else if busy}
-    <p class="hint" role="status">Searching in {shortId(rev)}…</p>
-  {:else if query.trim() && !hits.length}
-    <p class="hint" role="status">No matches in {shortId(rev)}.</p>
-  {/if}
+  </FileListRow>
+{/snippet}
+
+<div class="standalone-files expanded-capsule active" style:--cap-lane={lane(color ?? 0)}>
+  <FileList bind:this={field} variant="content" total={fileFilterCount(hits)} {filter} {color}
+    onFilter={filterFiles} onFilterCleared={restorePosition} onkeydown={filterKey}>
+    {#snippet header(controls)}
+      <div class="file-heading">
+        <div class="diff-list-row diff-list-group">
+          {@render modeControl()}
+          <span class="scope" title="Text files up to 8 MiB">Text files up to 8 MiB</span>
+        </div>
+        {@render controls()}
+      </div>
+      <div class="tools">
+        <div class="search-control">
+          <LucideIcon name="search" size={13} />
+          <input bind:this={input} bind:value={query} placeholder="Search in commit" aria-label="Search in commit"
+            spellcheck="false" autocomplete="off" onkeydown={(event) => {
+              if (event.key === "Escape" && query) {
+                event.stopPropagation();
+                query = "";
+              }
+            }} />
+          <button class="case" class:on={matchCase} aria-label="Match case" aria-pressed={matchCase}
+            title={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
+          {#if query}<button type="button" class="clear" onclick={() => { query = ""; input?.focus(); }} aria-label="Clear the search"><LucideIcon name="x" size={13} /></button>{/if}
+        </div>
+      </div>
+    {/snippet}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegates navigation from row buttons) -->
+    <div class="list" bind:this={list} use:viewport.attach use:registerHistoryFiles={viewport.view}
+      role="group" aria-label="Matches in {shortId(rev)}" aria-busy={busy}
+      onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
+      {#if tree}
+        <FileTree rows={tree} view={viewport.view} row={result} onToggle={toggleFolder} matches enterToggles />
+      {:else}
+        <HistoryFileRows rows={shown} view={viewport.view} row={result} />
+      {/if}
+      {#if problem}
+        <p class="problem" role="alert">{problem}</p>
+      {:else if !busy && query.trim() && !shown.length}
+        <p class="hint" role="status">{next ? "No files match the filter on the loaded pages."
+          : hits.length ? "No files match the filter." : `No matches in ${shortId(rev)}.`}</p>
+      {/if}
+      {#if next || problem}
+        <button class="button small more" bind:this={more} aria-disabled={busy} onclick={event => showMore(event.currentTarget)}
+          onkeydown={event => {
+            if (fileFocusDirection(event) !== -1 || !list) return;
+            event.preventDefault();
+            focusHistoryFileEdge(list, viewport.view, event.currentTarget, -1);
+          }}>
+          {busy ? "Searching…" : problem ? "Retry" : "Show More"}
+        </button>
+      {:else if busy}
+        <p class="hint" role="status">Searching in {shortId(rev)}…</p>
+      {/if}
+    </div>
+  </FileList>
 </div>
 
 <style>
-  .controls {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    margin: 4px 8px 6px;
-    flex-shrink: 0;
-    min-width: 0;
-  }
-  .search-control { flex: 1; }
+  .standalone-files { margin: 0 var(--space-1) var(--space-1); }
+  .scope { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .case {
     height: 22px;
     padding: 0 6px;
@@ -209,9 +263,6 @@
     font-weight: 600;
   }
   .case:hover, .case.on { background: var(--side-sel); color: var(--text); }
-  .list { overflow: auto; flex: 1; min-height: 0; padding: 0 var(--space-2) var(--space-2) 0; }
-  .result { height: 100%; display: block; padding: 5px 8px 5px 12px; }
-  .where { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .number {
     margin-left: auto;
     flex-shrink: 0;
@@ -221,7 +272,6 @@
   }
   .preview {
     display: flex;
-    margin: 3px 0 0 22px;
     color: var(--text2);
     font-size: var(--text-caption);
     font-weight: 400;
@@ -229,8 +279,7 @@
   .preview > * { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
   .before { direction: rtl; max-width: 32%; }
   mark { flex-shrink: 0; max-width: 100%; background: var(--found-bg); color: var(--text); }
-  .scope, .hint, .problem { margin: 8px 12px; font-size: var(--text-small); color: var(--text2); }
-  .scope { font-size: var(--text-caption); }
+  .hint, .problem { margin: 8px 12px; font-size: var(--text-small); color: var(--text2); }
   .problem { color: var(--red); }
   .more { margin: 6px 12px; }
 </style>

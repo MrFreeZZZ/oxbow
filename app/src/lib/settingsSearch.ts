@@ -36,10 +36,13 @@ export function highlightTerms(value: string, terms: string[], excerpt = false) 
 }
 
 const aliases: Record<string, string> = {
+  theme: "vs code color theme installed themes",
   "oxbow.theme.detectSystem": "code theme dark mode light mode system appearance color scheme",
   "oxbow.fetch.auto": "background fetch auto fetch",
   "oxbow.keyboard.shortcuts": "keybindings hotkeys",
-  "oxbow.background.source": "wallpaper",
+  "oxbow.background.source": "wallpaper abstract horizon oxbow dunes contours aurora prism",
+  "oxbow.background.sidebarTransparency": "sidebar glass blur translucency opacity wallpaper",
+  "oxbow.background.tagEcho": "wallpaper repository tab tag color",
   "oxbow.notifications.style": "toast",
   "oxbow.notifications.position": "toast",
   "oxbow.diff.wrap": "word wrap",

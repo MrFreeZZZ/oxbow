@@ -1,0 +1,9 @@
+{
+  "name": "duo", "publisher": "night", "displayName": "Duo", "version": "2.0.0", "license": "MIT",
+  "contributes": {
+    "themes": [
+      { "label": "Duo Soft", "uiTheme": "vs-dark", "path": "./themes/soft.json" },
+      { "label": "Duo", "uiTheme": "vs-dark", "path": "./themes/dark.json" }
+    ]
+  }
+}

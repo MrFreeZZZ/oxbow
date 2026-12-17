@@ -7,10 +7,11 @@
   import { changesUnknown, type BranchContext } from "./branches";
   import { useRepoScope } from "./repoScope";
   import { stashName, stashRequest } from "./stash";
+  import type { FileFilterState } from "./fileFilter";
   import { filterWords, stashMatches } from "./stashFilter";
-  import { fileMenuAnchor } from "./changesMenu";
-  import { detailQueue, initialStash, matchesFile, openStashTarget, reconcileStashes, stashKeys, togglePaths, toggleStash,
-    type StashFilesData, type StashRow, type StashTarget } from "./stashView";
+  import { fileMenuAnchor, folderEntries } from "./changesMenu";
+  import { detailQueue, filteredFiles, initialStash, openStashTarget, reconcileStashes, stashKeys, stashPosition, togglePaths, toggleStash,
+    type StashFilesData, type StashMenuTarget, type StashRow, type StashTarget } from "./stashView";
   import { stashActions, stashFileActions } from "./stashActions";
   import LucideIcon from "./LucideIcon.svelte";
   import StashDetails from "./StashDetails.svelte";
@@ -23,7 +24,7 @@
   const scope = useRepoScope();
   const { api } = scope;
   let {
-    history, ctx, colorOf, selected = $bindable(), jump, version, run, copy, panelWidth, onGrip,
+    history, ctx, colorOf, selected = $bindable(), jump, jumpIndex, version, run, copy, panelWidth, onGrip,
     onRecover, onHistory, panelActions, expanded, hidden, showDetails, showList,
   }: {
     history: History;
@@ -31,6 +32,7 @@
     colorOf: (name: string) => number;
     selected: string | null;
     jump: number;
+    jumpIndex?: number;
     version: number;
     run: (request: Request | Promise<Request>) => void;
     copy: (text: string) => void;
@@ -57,7 +59,7 @@
   let selection = $state.raw(initialStash(null));
   let comparing = $state(false);
   class CardState {
-    query = $state("");
+    query = $state.raw<FileFilterState>({ text: "" });
     checked = $state.raw<ReadonlySet<string>>(new Set());
   }
   const cards = new Map<string, CardState>();
@@ -66,7 +68,6 @@
   const predictions = new SvelteMap<string, StashCheck>();
   const failures = new SvelteMap<string, string>();
   const noConflicts: string[] = [];
-  const filesOf = (files: StashFilesData) => [...files.tracked, ...files.untracked];
   const byId = $derived(new Map(stashes.map((stash) => [stash.id, stash])));
   // Keep mutable dependencies in the row that reads them. Checking a file or typing
   // in its filter must not replace the list, invalidate layout or recount neighbours.
@@ -75,10 +76,15 @@
     const local = stash.branch && locals.has(stash.branch);
     const card = cards.get(key) ?? new CardState();
     cards.set(key, card);
+    const shown = $derived.by(() => {
+      const files = metadata.get(stash.id);
+      return files ? filteredFiles(files, card.query) : null;
+    });
     return {
       key, stash, color: local ? colorOf(stash.branch!) : 10, gone: !!stash.branch && !local,
       get files() { return metadata.get(stash.id) ?? null; },
       get error() { return failures.get(stash.id) ?? null; },
+      get shown() { return shown; },
       get query() { return card.query; },
       get checked() { return card.checked; },
       get conflicts() { return predictions.get(key)?.conflicts ?? noConflicts; },
@@ -90,6 +96,14 @@
     get paths() { return searchPaths.get(stash.id) ?? null; },
   }, words)) : rows);
   const current = $derived(rows.find((r) => r.key === selection.target?.id));
+  // Filtering hides the file behind the overview without replacing the user's target.
+  const visibleTarget = $derived.by(() => {
+    const target = selection.target;
+    if (!target?.path || !current?.shown) return target;
+    const { tracked, untracked } = current.shown;
+    const selected = (file: FileChange) => file.path === target.path;
+    return tracked.some(selected) || untracked.some(selected) ? target : { id: target.id, path: null };
+  });
   const active = $derived(current?.stash);
   const pending = $derived(rows.some((r) => !searchPaths.has(r.stash.id) && !r.error));
   const failed = $derived(rows.filter((r) => r.error));
@@ -101,6 +115,11 @@
 
   export function hasTarget() {
     return !!current && shown.includes(current);
+  }
+
+  // A jump can fall back to another stash if the requested one has disappeared.
+  export function compareStash(id: string) {
+    if (current?.stash.id === id) void open({ id: current.key, path: null }, false, true, true);
   }
   $effect(() => {
     if (expanded && !hasTarget() && words.length) showList();
@@ -130,7 +149,7 @@
     const entries = stashes;
     untrack(() => {
       const explicit = lastJump !== sequence || request !== lastSelection;
-      let at = explicit ? entries.findIndex((s) => s.id === request) : -1;
+      let at = explicit ? stashPosition(entries, request, jumpIndex) : -1;
       if (!explicit && previousRows.length === entries.length && selection.target && !ids.includes(selection.target.id)) {
         const old = previousRows.find((r) => r.key === selection.target?.id)?.stash;
         const next = old && entries[old.index];
@@ -247,18 +266,14 @@
     }
   }
 
-  function onFilter(key: string, value: string) {
+  function onFilter(key: string, value: FileFilterState) {
     const card = cards.get(key);
     if (card) card.query = value;
-    const path = selection.target?.path;
-    if (!path || current?.key !== key || !current.files) return;
-    const file = filesOf(current.files).find((f) => f.path === path);
-    if (file && !matchesFile(file, value)) void open({ id: key, path: null }, false, false);
   }
 
   async function showConflict(key: string, path: string) {
     if (expanded) showList();
-    onFilter(key, "");
+    onFilter(key, { text: "" });
     if (!selection.expanded.has(key)) selection = toggleStash(selection, key, false);
     await open({ id: key, path }, false);
     await tick();
@@ -275,10 +290,11 @@
     stashes.map((s) => [s.index, s.id, s.title])]);
   $effect(() => { if (menu && menu.context !== menuContext()) menu = null; });
 
-  function openMenu(e: MouseEvent, row: StashRow, file?: FileChange, displayPath?: string) {
+  function openMenu(e: MouseEvent, row: StashRow, target?: StashMenuTarget, displayPath?: string) {
     e.preventDefault();
     const at = fileMenuAnchor(e);
     const button = at.fromButton ? e.currentTarget as HTMLElement : null;
+    const blame = $state({ visible: false });
     const actions = {
       scope, ctx, row, run, copy, onHistory,
       compare: (path: string | null) => void open({ id: row.key, path }, false, true, true),
@@ -286,8 +302,10 @@
     };
     menu = {
       context: menuContext(), x: at.x, y: at.y, button, focus: button ?? document.activeElement as HTMLElement | null,
-      entries: file ? stashFileActions(actions, file) : stashActions(actions),
-      label: file ? file.path + " menu" : "Stash Actions", path: displayPath ?? file?.path ?? null,
+      entries: !target ? stashActions(actions) : "toggle" in target
+        ? [{ kind: "header", label: target.path }, ...folderEntries(scope, target.path, target.open, target.toggle)]
+        : stashFileActions(actions, target, blame),
+      label: target ? target.path + " menu" : "Stash Actions", path: displayPath ?? target?.path ?? null,
     };
   }
 
@@ -349,7 +367,7 @@
           {:else}<strong>No stashes match</strong><span>Nothing has “{filter.trim()}” in its message, branch or files.</span>{/if}
         </div>
       {/if}
-      <StashList bind:this={list} rows={shown} onNearby={(ids) => (nearby = ids)} picked={selection.picked} expanded={selection.expanded} target={selection.target} {here} {words} visible={!expanded}
+      <StashList bind:this={list} rows={shown} onNearby={(ids) => (nearby = ids)} picked={selection.picked} expanded={selection.expanded} target={visibleTarget} {here} {words} visible={!expanded}
         onToggle={(key, activate) => (selection = toggleStash(selection, key, activate))}
         onOpen={open} {onFilter} onMenu={openMenu} onRetry={(key) => { const row = rows.find((r) => r.key === key); if (row) failures.delete(row.stash.id); }}
         onCheck={(key, paths) => { const card = cards.get(key); if (card) card.checked = togglePaths(card.checked, paths); }} />
@@ -357,7 +375,7 @@
     {#if !hidden && current && hasTarget()}
       <section class="detail" class:expanded style:width={expanded ? "100%" : panelWidth + "px"} aria-label="Stash details">
         {#if !expanded}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the stash details"></button>{/if}
-        <StashDetails bind:this={details} row={current} path={selection.target?.path ?? null} {base} {here} {version} {comparing} {panelActions}
+        <StashDetails bind:this={details} row={current} path={visibleTarget?.path ?? null} {base} {here} {version} {comparing} {panelActions}
           onCloseCompare={() => (comparing = false)} check={predictions.get(current.key) ?? null} {checkError} retry={() => retryCheck++}
           onConflict={showConflict} onMenu={openMenu} menuPath={menu?.button ? menu.path : null} menuOpen={!!menu?.button && menu.path === null} />
       </section>

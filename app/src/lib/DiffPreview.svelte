@@ -7,7 +7,8 @@
   import { diffSyntaxTheme, prefs } from "./prefs.svelte";
   import { diffInkRow, trackDiffBands } from "./diffInk.svelte";
   import { syntaxClass } from "./syntaxPaint";
-  import { syntaxThemeKey } from "./diffSyntaxThemes";
+  import { syntaxGeneration } from "./syntaxSlot.svelte";
+  import { sameSyntaxLook, syntaxThemeKey } from "./diffSyntaxThemes";
   import { readSyntaxLines, type SyntaxLineRanges } from "./syntaxViewport";
   import { paintWithSyntax, wordRuns, type Piece } from "./syntax";
 
@@ -23,14 +24,18 @@
   const wordsOn = $derived(prefs.get("oxbow.diff.wordHighlight"));
   const tone = (line: Line) => line.kind === "add" ? "added" : line.kind === "del" ? "removed" : "context";
   const selectedTheme = $derived(syntaxThemeKey(diffSyntaxTheme()));
-  let syntax = $state<{ theme: string | undefined; ranges: SyntaxLineRanges }>();
+  let syntax = $state<{ generation: number; theme: string | undefined; ranges: SyntaxLineRanges }>();
   $effect(() => {
     const theme = selectedTheme;
     const request = new AbortController();
-    syntax = undefined;
+    const generation = syntaxGeneration();
+    let received = false;
     void readSyntaxLines("config.rs", [...previewAbove, lineText(deleted), ...previewBelow], request.signal, 2000, (_block, ranges) => {
-      syntax = { theme, ranges };
-    }, undefined, theme);
+      received = true;
+      syntax = { generation, theme, ranges };
+    }, undefined, theme).then(() => {
+      if (!received && !request.signal.aborted) syntax = undefined;
+    });
     return () => request.abort();
   });
 
@@ -68,7 +73,7 @@
       { text: line.after ?? "", changed: false },
     ] : null;
     const index = (line.old ?? line.new!) - first;
-    const ranges = (syntax && syntax.theme === selectedTheme ? syntax.ranges(index) : undefined) ?? diffPreviewRanges[index];
+    const ranges = (syntax && syntax.generation === syntaxGeneration() && sameSyntaxLook(syntax.theme, selectedTheme) ? syntax.ranges(index) : undefined) ?? diffPreviewRanges[index];
     return paintWithSyntax(lineText(line), words, ranges ?? EMPTY_RANGES, null, false);
   }
 </script>
@@ -91,7 +96,7 @@
           {#each [row.left, row.right] as line, s (s)}
             {#if line}
               <div class="line half {line.kind} {diffInkRow(tone(line))}" class:first={line.kind !== "ctx"} class:last={line.kind !== "ctx"}>
-                <span class="n">{(s === 0 ? line.old : line.new) ?? ""}</span>
+                <span class="n code-line-number">{(s === 0 ? line.old : line.new) ?? ""}</span>
                 {@render source(line)}
               </div>
             {:else}
@@ -107,8 +112,8 @@
       {#if line.kind === "fold"}
         <span class="fold">{line.before}</span>
       {:else}
-        <span class="n">{line.old ?? ""}</span>
-        <span class="n">{line.new ?? ""}</span>
+        <span class="n code-line-number">{line.old ?? ""}</span>
+        <span class="n code-line-number">{line.new ?? ""}</span>
         {@render source(line)}
       {/if}
     </div>
@@ -213,8 +218,6 @@
 
   .n {
     width: 30px;
-    text-align: right;
-    color: var(--line-no, var(--text2));
     flex-shrink: 0;
   }
 

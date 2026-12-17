@@ -47,6 +47,17 @@ export function themeHex(value: unknown): string | undefined {
   return hex.length === 9 && hex.endsWith("FF") ? hex.slice(0, 7) : hex;
 }
 
+const workbenchKeys = [...new Set(Object.values(workbenchColorKeys).flat())].sort();
+
+export function pickWorkbenchColors(colors: WorkbenchColors): WorkbenchColors {
+  const result: Record<string, string> = {};
+  for (const key of workbenchKeys) {
+    const color = themeHex(colors[key]);
+    if (color) result[key] = color;
+  }
+  return result;
+}
+
 type WorkbenchVariable = `--theme-${keyof typeof workbenchColorKeys | "menu-backdrop" | "menu-selection-fg" | "menu-text2" | "button-wash"}`;
 export type WorkbenchVariables = Partial<Record<WorkbenchVariable, string>>;
 const roleEntries = Object.entries(workbenchColorKeys);

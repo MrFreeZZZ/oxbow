@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Spinner from "./Spinner.svelte";
+  import LucideIcon from "./LucideIcon.svelte";
   // Sign in to GitHub: in the browser with a one-time code (GitHub's device flow, as
   // `gh auth login --web` does), or with a personal access token pasted here. Either way the
   // token goes to the computer's credential store and the requests show in the terminal block.
@@ -139,7 +141,7 @@
   <div class="sheet" use:modal role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={phase !== "ask"}>
     <div class="head">
       <span class="mark" aria-hidden="true">
-        <svg viewBox="0 0 16 16"><path d="M8 1.3a6.7 6.7 0 0 0-2.1 13.1c.3 0 .5-.2.5-.4v-1.3c-1.9.4-2.3-.9-2.3-.9-.3-.8-.7-1-.7-1-.6-.4 0-.4 0-.4.7 0 1 .7 1 .7.6 1 1.6.7 2 .5 0-.4.2-.7.4-.9-1.5-.2-3-.7-3-3.3 0-.7.2-1.3.7-1.8-.1-.2-.3-.9.1-1.8 0 0 .6-.2 1.8.7a6 6 0 0 1 3.3 0c1.3-.9 1.8-.7 1.8-.7.4.9.2 1.6.1 1.8.4.5.7 1.1.7 1.8 0 2.6-1.6 3.1-3 3.3.2.2.4.6.4 1.2V14c0 .2.2.5.5.4A6.7 6.7 0 0 0 8 1.3" /></svg>
+        <LucideIcon name="github" size={22} />
       </span>
       <span class="words">
         <span class="title" id={titleId}>Sign in to GitHub</span>
@@ -160,7 +162,7 @@
           <span class="label">Enter this code on github.com/login/device</span>
           <span class="code mono selectable" aria-label="One-time code">{code.userCode}</span>
           <button class="button" onclick={copyAndOpen}>{copied ? "Copied · opening GitHub…" : "Copy Code and Open GitHub"}</button>
-          <span class="waiting"><span class="spinner"></span>Waiting for you to approve Oxbow in the browser…</span>
+          <span class="waiting"><Spinner />Waiting for you to approve Oxbow in the browser…</span>
         </div>
       {:else}
         <p class="text">
@@ -253,11 +255,6 @@
     background: color-mix(in srgb, var(--lane-0) 16%, transparent);
     color: var(--lane-0);
   }
-  .mark svg {
-    width: 22px;
-    height: 22px;
-    fill: currentColor;
-  }
   .words {
     display: flex;
     flex-direction: column;
@@ -306,19 +303,6 @@
     gap: 8px;
     font-size: var(--text-caption);
     color: var(--text2);
-  }
-  .spinner {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    border: 1.5px solid color-mix(in srgb, var(--text2) 30%, transparent);
-    border-top-color: var(--text2);
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
   .group {
     display: flex;

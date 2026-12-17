@@ -12,6 +12,7 @@ import {
   DETAILS_HIDDEN_KEY,
   DETAILS_PANEL_MIN,
   DETAILS_WIDTH_KEY,
+  GRAPH_MIN,
   SIDEBAR_WIDTH_KEY,
   detailsChromeEqual,
   type DetailsChrome,
@@ -83,10 +84,10 @@ async function resizeFixture() {
       return result.promise;
     },
   };
-  const load = Function("$", "api", "settings", "listen", "applyDetailsChrome", "detailsChromeEqual", "resizeSplitter",
-    `${js}; return { detailsChrome, loadDetailsChrome, resizeDetailsChrome, resizeSidebar };`)(
+  const load = Function("$", "api", "settings", "listen", "applyDetailsChrome", "detailsChromeEqual", "resizeSplitter", "DETAILS_PANEL_MIN", "GRAPH_MIN",
+    `${js}; return { detailsChrome, loadDetailsChrome, resizeDetailsChrome, resizeSidebar, setSidebarWidth };`)(
     runtime, api, settings, async (event: string, handler: (event: { payload: unknown }) => void) => listeners.set(event, handler),
-    applyDetailsChrome, detailsChromeEqual, resizeSplitter,
+    applyDetailsChrome, detailsChromeEqual, resizeSplitter, DETAILS_PANEL_MIN, GRAPH_MIN,
   );
   await load.loadDetailsChrome();
   assert.equal(load.detailsChrome.panelWidth, 420);
@@ -108,23 +109,75 @@ async function resizeFixture() {
     payload: { values: { [DETAILS_WIDTH_KEY]: width, [SIDEBAR_WIDTH_KEY]: side, [CHANGES_EXPANDED_KEY]: true }, revision, problem: null },
   });
 
-  const changed = (width: number, revision: number) => listeners.get("settings-changed")!({
+  const changed = (width: number | null, revision: number) => listeners.get("settings-changed")!({
     payload: { key: DETAILS_WIDTH_KEY, value: width, revision },
   });
   const drag = (clientX: number) => {
     start({ button: 0, isPrimary: true, clientX: 100, currentTarget: target, pointerId: 1 });
     emit("pointermove", clientX);
   };
-  const dragSidebar = (delta: number) => {
+  const split = (windowWidth: number) => {
+    const sidebarWidth = load.detailsChrome.sidebarWidth;
+    const contentWidth = windowWidth - sidebarWidth;
+    const max = contentWidth - GRAPH_MIN;
+    return { sidebarWidth, contentWidth, panelWidth: Math.min(load.detailsChrome.panelWidth ?? max, max) };
+  };
+  const step = (delta: number, windowWidth: number) => {
+    const current = split(windowWidth);
+    load.setSidebarWidth(clampSidebarWidth(current.sidebarWidth + delta), current);
+  };
+  const dragSidebar = (delta: number, windowWidth?: number) => {
     const from = load.detailsChrome.sidebarWidth;
     load.resizeSidebar({ button: 0, isPrimary: true, clientX: from, currentTarget: target, pointerId: 1 },
-      (dx: number) => clampSidebarWidth(from + dx));
+      (dx: number) => clampSidebarWidth(from + dx), windowWidth ? split(windowWidth) : null);
     emit("pointermove", from + delta);
+    return (dx: number) => emit("pointermove", from + dx);
   };
-  return { chrome: load.detailsChrome as DetailsChrome, drag, dragSidebar, snapshot, changed, release: () => emit("pointerup"), writes };
+  return { chrome: load.detailsChrome as DetailsChrome, drag, dragSidebar, step, split, snapshot, changed, release: () => emit("pointerup"), writes };
 }
 
-test("a sidebar drag saves on release while the details panel keeps receiving its own width", async () => {
+test("the docked sidebar preserves the displayed proportions and saves both widths on release", async () => {
+  const panel = await resizeFixture();
+  const move = panel.dragSidebar(50, 1360);
+  assert.deepEqual(panel.split(1360), { sidebarWidth: 360, contentWidth: 1000, panelWidth: 400 });
+  move(-60);
+  assert.deepEqual(panel.split(1360), { sidebarWidth: 250, contentWidth: 1110, panelWidth: 444 });
+  assert.equal(panel.writes.length, 0);
+  panel.release();
+  assert.deepEqual(panel.writes.map(({ key, value }) => [key, value]), [[SIDEBAR_WIDTH_KEY, 250], [DETAILS_WIDTH_KEY, 444]]);
+  for (const [i, write] of panel.writes.entries()) write.result.resolve(i + 1);
+  await Promise.resolve();
+  panel.step(16, 1360);
+  assert.equal(panel.chrome.panelWidth, 438);
+  panel.step(16, 1360);
+  assert.equal(panel.chrome.panelWidth, 431, "round only the final width");
+});
+
+test("the sidebar restores the split after either pane reaches its minimum", async () => {
+  const panel = await resizeFixture();
+  for (const [start, minimum] of [[325, 320], [505, 420]]) {
+    panel.snapshot(start, start, 310);
+    panel.dragSidebar(90, 1180);
+    assert.equal(panel.chrome.panelWidth, minimum);
+    panel.release();
+    panel.dragSidebar(-90, 1180);
+    assert.equal(panel.chrome.panelWidth, start);
+    panel.release();
+    for (const write of panel.writes.splice(0)) write.result.resolve(start + 1);
+    await Promise.resolve();
+  }
+});
+
+test("a clamped or default panel scales from its visible width when the sidebar shrinks", async () => {
+  for (const width of [null, 1000]) {
+    const panel = await resizeFixture();
+    panel.changed(width, 1);
+    panel.dragSidebar(-90, 1180);
+    assert.equal(panel.chrome.panelWidth, 563);
+  }
+});
+
+test("an overlay sidebar drag saves on release while the details panel keeps receiving its own width", async () => {
   const panel = await resizeFixture();
   assert.equal(panel.chrome.sidebarWidth, 310);
   panel.dragSidebar(36);

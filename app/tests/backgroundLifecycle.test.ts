@@ -5,8 +5,18 @@ import { test } from "node:test";
 import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
-import { backgroundOpacity, backgroundType } from "../src/lib/background.ts";
+import { isAbstractBackground, renderAbstractSvgUrl, resolveBackgroundSource } from "../src/lib/abstractBackgrounds.ts";
+import {
+  backgroundOpacity,
+  backgroundType,
+  branchPhotoOpacity,
+  effectiveBackgroundOpacity,
+  sidebarGlassFill,
+  sidebarNarrowGlassFill,
+} from "../src/lib/background.ts";
 import { MAX_PIXELS, pictureSize, Urls, inTurn } from "../src/lib/pictures.ts";
+import { branchBackdrop } from "../src/lib/branchPalettes.ts";
+import { CODE_THEMES, lineNumberVariables, themeVariables } from "../src/lib/themes.ts";
 
 const source = fs.readFileSync(new URL("../src/lib/background.svelte.ts", import.meta.url), "utf8")
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
@@ -38,7 +48,8 @@ function fixture(render = true) {
   const events: { name: string; payload: any }[] = [];
   const emit = async (name: string, payload: any) => { events.push({ name, payload }); };
   const listen = async (name: string, callback: (event: { payload: any }) => void) => { handlers.set(name, callback); return () => { handlers.delete(name); }; };
-  const selection = runtime.state({ source: "none", image: "", pending: false });
+  const selection = runtime.state({ source: "none", image: "", pending: false, tagEcho: true });
+  const activeTheme = runtime.state(CODE_THEMES[0]);
   const reads: ReturnType<typeof deferred<Uint8Array>>[] = [];
   const decodes: { src: string; work: ReturnType<typeof deferred<void>> }[] = [];
   const live = new Set<string>();
@@ -69,43 +80,79 @@ function fixture(render = true) {
   const preview = runtime.state<number | null>(null);
   const windowPhoto = { opacity: 0 };
   const prefs = {
-    get: (key: string) => key.endsWith("intensity") ? 40 : runtime.get(selection)[key.endsWith("source") ? "source" : "image"],
+    get: (key: string) => {
+      if (key.endsWith("intensity")) return 40;
+      if (key.endsWith("tagEcho")) return runtime.get(selection).tagEcho;
+      return runtime.get(selection)[key.endsWith("source") ? "source" : "image"];
+    },
     pending: () => runtime.get(selection).pending,
   };
   const api = { backgroundImageVersion: async () => version, backgroundImage: () => { const read = deferred<Uint8Array>(); reads.push(read); return read.promise; } };
-  const module = Function("emit", "listen", "$", "api", "prefs", "backgroundType", "MAX_PIXELS", "pictureSize", "Urls", "inTurn", "Image", "window", "spring", "summer", "autumn", "winter",
-    "windowPhoto", "backgroundIntensity", "backgroundOpacity", "effectiveLook",
-    `${compiled}; return { background, followBackground, followBackgroundStatus, retryBackground };`)(
+  const module = Function(
+    "emit", "listen", "$", "api", "prefs", "backgroundType", "branchPhotoOpacity",
+    "MAX_PIXELS", "pictureSize", "Urls", "inTurn", "Image", "window",
+    "isAbstractBackground", "renderAbstractSvgUrl", "resolveBackgroundSource",
+    "windowPhoto", "backgroundIntensity", "effectiveLook", "effectiveCodeTheme",
+    `${compiled}; return { background, backgroundContext, setBackgroundContext, followBackground, followBackgroundStatus, retryBackground };`,
+  )(
     emit, listen, { ...runtime, effect_root: (fn: () => void) => { const stop = runtime.effect_root(fn); roots.push(stop); return stop; } },
-    api, prefs, backgroundType, MAX_PIXELS, pictureSize, OwnedUrls, inTurn, Image, window, "spring.webp", "summer.webp", "autumn.webp", "winter.webp",
-    windowPhoto, { get value() { return runtime.get(preview); } }, backgroundOpacity, () => "light",
+    api, prefs, backgroundType, branchPhotoOpacity, MAX_PIXELS, pictureSize, OwnedUrls, inTurn, Image, window,
+    isAbstractBackground, renderAbstractSvgUrl, resolveBackgroundSource,
+    windowPhoto, { get value() { return runtime.get(preview); } }, () => runtime.get(activeTheme).look, () => runtime.get(activeTheme),
   );
   if (render) module.followBackground();
   else roots.push(runtime.effect_root(() => module.followBackgroundStatus()));
   runtime.flush();
   return {
-    ...module, reads, decodes, live, window, events, handlers, windowPhoto, preview,
+    ...module, reads, decodes, live, window, events, handlers, windowPhoto, preview, activeTheme,
     version(value: string) { version = value; },
-    select(source: string, image = "", pending = false) { runtime.set(selection, { source, image, pending }); runtime.flush(); },
+    select(source: string, image = "", pending = false, tagEcho = true) {
+      runtime.set(selection, { source, image, pending, tagEcho });
+      runtime.flush();
+    },
+    setTheme(id: string) {
+      runtime.set(activeTheme, CODE_THEMES.find((t) => t.id === id) ?? CODE_THEMES[0]);
+      runtime.flush();
+    },
     stop() { roots.forEach((stop) => stop()); assert.equal(live.size, 0); },
   };
 }
 
-test("a custom read finishing after a preset switch cannot replace that preset", async () => {
+test("a custom read finishing after an abstract preset switch cannot replace that preset", async () => {
   const f = fixture();
   try {
     f.select("custom", "/old.png");
     await settle();
-    f.select("summer");
-    assert.equal(f.decodes[0].src, "summer.webp");
-    f.decodes[0].work.resolve();
+    f.select("oxbow");
     await settle();
+    assert.equal(f.background.kind, "abstract");
+    assert.ok(f.background.url.startsWith("data:image/svg+xml;charset=utf-8,"));
     f.reads[0].resolve(png);
     await settle();
-    assert.equal(f.background.url, "summer.webp");
+    assert.equal(f.background.kind, "abstract");
     assert.equal(f.background.problem, "");
-    assert.equal(f.decodes.length, 1);
+    assert.equal(f.decodes.length, 0);
     assert.equal(f.live.size, 0);
+  } finally { f.stop(); }
+});
+
+test("legacy seasonal presets resolve to Horizon and adapt to theme and repo context", async () => {
+  const f = fixture();
+  try {
+    f.select("summer");
+    await settle();
+    assert.equal(f.background.kind, "abstract");
+    const firstUrl = f.background.url;
+    assert.ok(firstUrl.startsWith("data:image/svg+xml;charset=utf-8,"));
+
+    f.setBackgroundContext("/Demo/acme-api", "#007bed");
+    await settle();
+    assert.notEqual(f.background.url, firstUrl);
+    const taggedUrl = f.background.url;
+
+    f.setTheme("tokyo/dark");
+    await settle();
+    assert.notEqual(f.background.url, taggedUrl);
   } finally { f.stop(); }
 });
 
@@ -132,14 +179,18 @@ test("a stale custom decode cannot replace the newer file and releases its URL",
   } finally { f.stop(); }
 });
 
-test("None stays off when an earlier decode fails", async () => {
+test("None stays off when an earlier custom decode fails", async () => {
   const f = fixture();
   try {
-    f.select("spring");
+    f.select("custom", "/broken.png");
+    await settle();
+    f.reads[0].resolve(png);
+    await settle();
     f.select("none");
     f.decodes[0].work.reject(new Error("Old decode failed"));
     await settle();
     assert.equal(f.background.url, "");
+    assert.equal(f.background.kind, "none");
     assert.equal(f.background.loading, false);
     assert.equal(f.background.problem, "");
   } finally { f.stop(); }
@@ -193,7 +244,6 @@ test("focus refresh retains the displayed image until its replacement decodes", 
   } finally { f.stop(); }
 });
 
-
 test("unchanged custom files do not reread or decode on focus; Retry still forces a read", async () => {
   const f = fixture();
   try {
@@ -217,35 +267,23 @@ test("unchanged custom files do not reread or decode on focus; Retry still force
   } finally { f.stop(); }
 });
 
-test("Settings uses the displayed photo and slider preview for palette contrast without decoding again", async () => {
-  const main = fixture();
+test("Settings derives branch contrast opacity immediately for abstract presets without decoding", async () => {
   const settings = fixture(false);
   try {
-    main.select("autumn");
-    settings.select("autumn");
+    settings.select("contours");
     await settle();
-    const report = settings.handlers.get("background-status")!;
-    const status = () => main.events.filter((event) => event.name === "background-status").at(-1)!;
-    report(status());
-    await settle();
-    assert.equal(settings.windowPhoto.opacity, 0);
-    main.decodes[0].work.resolve();
-    await settle();
-    report(status());
-    await settle();
-    assert.equal(settings.windowPhoto.opacity, backgroundOpacity(40, false));
+    assert.equal(settings.windowPhoto.opacity, branchPhotoOpacity("abstract", 40, false));
     runtime.set(settings.preview, 80);
     runtime.flush();
-    assert.equal(settings.windowPhoto.opacity, backgroundOpacity(80, false));
+    assert.equal(settings.windowPhoto.opacity, branchPhotoOpacity("abstract", 80, false));
     settings.select("none");
-    report(status());
     await settle();
     assert.equal(settings.windowPhoto.opacity, 0);
     assert.equal(settings.decodes.length, 0);
-  } finally { main.stop(); settings.stop(); }
+  } finally { settings.stop(); }
 });
 
-test("Settings observes decode errors, ignores stale selections, and forwards Retry without decoding", async () => {
+test("Settings observes custom decode errors, ignores stale selections, and forwards Retry without decoding", async () => {
   const f = fixture(false);
   try {
     f.select("custom", "/photo.png");
@@ -263,7 +301,7 @@ test("Settings observes decode errors, ignores stale selections, and forwards Re
   } finally { f.stop(); }
 });
 
-test("a failed decode is reported by the rendering window and releases its URL", async () => {
+test("a failed custom decode is reported by the rendering window and releases its URL", async () => {
   const f = fixture();
   try {
     f.select("custom", "/broken.png");
@@ -278,39 +316,79 @@ test("a failed decode is reported by the rendering window and releases its URL",
   } finally { f.stop(); }
 });
 
-test("an intensity drag only writes opacity, and clearing the URL removes the background image", () => {
+test("intensity updates opacity and diff numbers, and only abstract presets disable the filter", () => {
   const component = fs.readFileSync(new URL("../src/lib/WindowBackground.svelte", import.meta.url), "utf8");
   const script = component.slice(component.indexOf(">") + 1, component.indexOf("</script>"))
     .replace(/^\s*import .*;$/gm, "");
-  const js = compileModule(`function mount() {${script}}`, { filename: "windowBackground.svelte.js" }).js.code
+  const js = compileModule(
+    ts.transpile(`function mount() {${script}}`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
+    { filename: "windowBackground.svelte.js", generate: "client" },
+  ).js.code
     .replace(/^import \* as \$ from ['"]svelte\/internal\/client['"];?$/m, "");
   const intensity = runtime.state(25);
-  const url = runtime.state("spring.webp");
-  const background = { get url() { return runtime.get(url); }, position: "center" };
+  const transparency = runtime.state(70);
+  const url = runtime.state("data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E");
+  const kind = runtime.state<"none" | "abstract" | "custom">("abstract");
+  const background = {
+    get url() { return runtime.get(url); },
+    get kind() { return runtime.get(kind); },
+    position: "center",
+  };
   const windowPhoto = { opacity: 0 };
   const writes: string[] = [];
+  const writtenValues = new Map<string, string>();
   const dataset = new Proxy({}, {
     set(target, property, value) { writes.push(String(property)); return Reflect.set(target, property, value); },
     deleteProperty(target, property) { writes.push(String(property)); return Reflect.deleteProperty(target, property); },
   });
   const document = { documentElement: { dataset, style: {
-    setProperty(property: string) { writes.push(property); },
-    removeProperty(property: string) { writes.push(`remove:${property}`); },
+    setProperty(property: string, value: string) { writes.push(property); writtenValues.set(property, value); },
+    removeProperty(property: string) { writes.push(`remove:${property}`); writtenValues.delete(property); },
   } } };
   let destroy = () => {};
-  const mount = Function("$", "background", "backgroundIntensity", "backgroundOpacity", "document", "effectiveLook",
-    "followBackground", "onDestroy", "windowPhoto", `${js}; return mount;`)(
-    runtime, background, { get value() { return runtime.get(intensity); } }, backgroundOpacity, document,
-    () => "light", () => {}, (callback: () => void) => { destroy = callback; }, windowPhoto,
+  const mount = Function(
+    "$", "background", "backgroundIntensity", "sidebarTransparency",
+    "branchPhotoOpacity", "effectiveBackgroundOpacity", "sidebarGlassFill", "sidebarNarrowGlassFill",
+    "document", "effectiveLook", "followBackground", "onDestroy", "prefs", "windowPhoto",
+    "effectiveCodeTheme", "branchBackdrop", "lineNumberVariables", "themeVariables",
+    `${js}; return mount;`,
+  )(
+    runtime, background, { get value() { return runtime.get(intensity); } }, { get value() { return runtime.get(transparency); } },
+    branchPhotoOpacity, effectiveBackgroundOpacity, sidebarGlassFill, sidebarNarrowGlassFill,
+    document, () => "light", () => {}, (callback: () => void) => { destroy = callback; }, { get: () => 20 }, windowPhoto,
+    () => CODE_THEMES[0], branchBackdrop, lineNumberVariables, themeVariables,
   );
   const close = runtime.effect_root(mount);
   try {
     runtime.flush();
     assert.deepEqual(dataset, { background: "on" });
+    assert.ok(writes.includes("--window-background-filter"));
+    assert.equal(writtenValues.get("--sidebar-glass-fill"), "30%");
+    assert.equal(writtenValues.get("--sidebar-glass-narrow-fill"), "62%");
+    assert.equal(writtenValues.get("--sidebar-glass-backdrop"), "blur(24px) saturate(175%)");
     writes.length = 0;
     runtime.set(intensity, 50);
     runtime.flush();
-    assert.deepEqual(writes, ["--window-background-opacity"]);
+    assert.deepEqual(writes.filter(key => !key.startsWith("--photo-no-")), ["--window-background-opacity"]);
+    assert.ok(writes.includes("--photo-no-add-whole"));
+    const numbers = lineNumberVariables(CODE_THEMES[0], themeVariables(CODE_THEMES[0]), {
+      windowColor: "#ffffff", brightness: 1, opacity: effectiveBackgroundOpacity("abstract", 50, false),
+    });
+    for (const [name, value] of Object.entries(numbers)) assert.equal(writtenValues.get(name), value);
+    assert.equal(windowPhoto.opacity, branchPhotoOpacity("abstract", 50, false));
+
+    writes.length = 0;
+    runtime.set(transparency, 0);
+    runtime.flush();
+    assert.deepEqual(writes, ["--sidebar-glass-fill", "--sidebar-glass-narrow-fill", "--sidebar-glass-backdrop"]);
+    assert.equal(writtenValues.get("--sidebar-glass-fill"), "100%");
+    assert.equal(writtenValues.get("--sidebar-glass-narrow-fill"), "100%");
+    assert.equal(writtenValues.get("--sidebar-glass-backdrop"), "none");
+
+    writes.length = 0;
+    runtime.set(kind, "custom");
+    runtime.flush();
+    assert.ok(writes.includes("remove:--window-background-filter"));
     assert.equal(windowPhoto.opacity, backgroundOpacity(50, false));
 
     runtime.set(intensity, 0);

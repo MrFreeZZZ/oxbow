@@ -81,6 +81,7 @@ function main() {
       validatePublished(manifest, snapshot, repository, work, key);
       console.log("Reusing the previously published, verified Preview snapshot.");
     } else {
+      if (readFileSync("release-notes.txt", "utf8") !== manifest.notes) throw new Error("Release notes do not match latest.json");
       const title = info.channel === "preview" ? `Oxbow ${info.version} — Preview (${info.sha.slice(0, 7)})` : `Oxbow ${info.version}`;
       const flags = ["--repo", repository, "--title", title, "--notes-file", "release-notes.txt"];
       if (info.channel === "preview") flags.push("--prerelease", "--latest=false");
@@ -88,9 +89,12 @@ function main() {
         if (info.channel === "release") flags.push("--verify-tag");
         gh("release", "create", info.tag, "--draft", "--target", info.sha, ...flags);
       } else gh("release", "edit", info.tag, ...flags);
-      const assets = readdirSync("release-assets", { withFileTypes: true }).filter((e) => e.isFile() && e.name !== "latest.json").map((e) => join("release-assets", e.name));
+      // The updater reads the verified signatures from latest.json.
+      const assets = readdirSync("release-assets", { withFileTypes: true })
+        .filter((e) => e.isFile() && e.name !== "latest.json" && !e.name.endsWith(".sig"))
+        .map((e) => join("release-assets", e.name));
       gh("release", "upload", info.tag, ...assets, "--repo", repository, "--clobber");
-      // Upload the manifest last, after every package and its signature have arrived.
+      // Upload the manifest last, after every package has arrived.
       gh("release", "upload", info.tag, "release-assets/latest.json", "--repo", repository, "--clobber");
       if (info.channel === "release") {
         console.log("Release draft is ready. Publish it as Latest when reviewed.");

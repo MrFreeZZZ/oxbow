@@ -4,13 +4,21 @@ import "./app.css";
 import WordPopover from "./lib/WordPopover.svelte";
 import UpdateRestartGate from "./lib/UpdateRestartGate.svelte";
 import WindowBackground from "./lib/WindowBackground.svelte";
+import { applyFileListVariables } from "./lib/fileListSettings";
+import { followFileListMode } from "./lib/listView.svelte";
 import { followDisplay, followLook } from "./lib/prefs.svelte";
 
 const route = location.hash;
 const settings = settingsRoute(route) !== null;
 const auxiliary = settings || ["#about", "#console", "#command", "#commit-summary"].includes(route);
+// Fetch the repository window's scripts and styles while applying the saved appearance.
+const repositoryWindow = auxiliary ? null : import("./RepoWindow.svelte");
 followLook(settings || !auxiliary);
 followDisplay();
+if (!auxiliary || route === "#commit-summary") {
+  applyFileListVariables();
+  followFileListMode(auxiliary);
+}
 // Selected rows go grey while the window is in the background, as in macOS lists.
 const windowState = () => (document.documentElement.dataset.window = document.hasFocus() ? "active" : "inactive");
 addEventListener("focus", windowState);
@@ -24,9 +32,9 @@ else if (route === "#about") void import("./lib/AboutWindow.svelte").then((m) =>
 else if (route === "#console") void import("./lib/ConsoleWindow.svelte").then((m) => mount(m.default, { target }));
 else if (route === "#command") void import("./lib/UserCommandWindow.svelte").then((m) => mount(m.default, { target }));
 else if (route === "#commit-summary") void import("./lib/CommitSummaryWindow.svelte").then((m) => mount(m.default, { target }));
-else {
+else if (repositoryWindow) {
   mount(WindowBackground, { target: document.body });
-  void import("./RepoWindow.svelte").then((m) => mount(m.default, { target }));
+  void repositoryWindow.then((m) => mount(m.default, { target }));
 }
 // What a word of a git command means, over every window's sheets.
 if (auxiliary && route !== "#about") {

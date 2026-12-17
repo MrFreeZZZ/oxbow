@@ -26,6 +26,7 @@ mod session;
 mod settings;
 mod setup;
 mod tab_settings;
+mod themes;
 mod trusted;
 mod turns;
 mod updates;
@@ -40,7 +41,7 @@ mod build_identity;
 
 use tauri::{Emitter, Manager};
 
-use crate::preferences::{apply_settings, read_settings};
+use crate::preferences::{apply_settings, preview, read_settings};
 use crate::session::Session;
 
 type CommandResult<T> = Result<T, String>;
@@ -97,12 +98,14 @@ fn main() {
         .manage(overview::OverviewRuns::default())
         .manage(console_window::ConsoleRequests::default())
         .manage(menu::MenuState::default())
+        .manage(themes::openvsx::Registry::default())
         .manage(updates::UpdateChecks::default())
         .manage(accounts::Accounts::default())
         .manage(gitlab_accounts::GitLabTokens::default())
         .on_window_event(|window, event| {
             let session = window.state::<Session>();
             let label = window.label().to_owned();
+            preview::owner_event(window.app_handle(), &session, &label, event);
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. }
                     if updates::restarting(window.app_handle())
@@ -180,7 +183,7 @@ fn main() {
             menu::picked(app, event.id().as_ref(), focused);
             #[cfg(target_os = "macos")]
             if event.id() == "quit" {
-                windows::quit(app);
+                windows::quit(app.clone());
             }
         })
         .setup(|app| {
@@ -189,6 +192,7 @@ fn main() {
             // Before anything runs git: it must find git-lfs where Homebrew put it.
             oxbow_core::lfs::extend_path();
             let handle = app.handle();
+            themes::install::startup(handle);
             let settings = read_settings(handle);
             let session = handle.state::<Session>();
             session
@@ -329,8 +333,31 @@ fn main() {
             preferences::reset_settings_group,
             preferences::open_settings,
             preferences::warm_code_theme,
+            preview::theme_preview_state,
+            preview::begin_theme_preview,
+            preview::preview_theme,
+            preview::cancel_theme_preview,
+            preview::accept_theme,
+            themes::openvsx::search_theme_packages,
+            themes::openvsx::cancel_theme_search,
+            themes::openvsx::refresh_theme_package,
+            themes::openvsx::prepare_theme_package,
+            themes::openvsx::check_theme_update,
+            themes::discovery::discover_themes,
+            themes::discovery::prepare_theme_import,
+            themes::discovery::theme_import_payload,
+            preview::install_theme,
+            preview::plan_theme_change,
+            preview::apply_theme_change,
+            themes::theme_catalog,
+            themes::theme_payload,
             preferences::set_settings_key,
             menu::set_menu,
+            menu::recent_menu,
+            menu::clear_recent_menu,
+            about_window::open_about,
+            outside::open_release_notes,
+            windows::quit,
             git_config::git_settings,
             git_config::commit_template,
             git_config::repo_settings,
@@ -381,6 +408,7 @@ fn main() {
             preferences::monospace_fonts,
             actions::refresh_remote_tags,
             history::search,
+            history::compare_candidates,
             history::resolve_commit,
             preferences::settings_text,
             preferences::save_settings_text,

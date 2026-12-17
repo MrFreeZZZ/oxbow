@@ -8,10 +8,13 @@
 </script>
 
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
+  import Menu from "./Menu.svelte";
+  import { diffFileMenu } from "./changesMenu";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { cancelDiffEndAnchor, diffScroll } from "./diffScroll";
-  import FileFilter from "./FileFilter.svelte";
+  import FileListPane from "./FileListPane.svelte";
   // The Files tab of a pull request: what it changes since it split from its base, as GitHub
   // shows it, fetched here and read like any diff. Each file has a Viewed box, kept on GitHub:
   // a viewed file folds, and GitHub unticks it once it changes again. Lines near a change take
@@ -23,9 +26,8 @@
   import { stopped } from "./api";
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import type { Comparison, DiffLine, DiffPage, DraftComment, FileChange, FileDiff, Hunk, ReviewTips, Spot } from "./types";
-  import { shortId, splitPath, fileDeletionWidth } from "./format";
+  import { shortId, fileDeletionWidth } from "./format";
   import DiffView, { type LineNotes } from "./DiffView.svelte";
-  import FileBadge from "./FileBadge.svelte";
   import Avatar from "./Avatar.svelte";
   import CommentEditor from "./CommentEditor.svelte";
   import DraftNote from "./DraftNote.svelte";
@@ -74,7 +76,6 @@
   let diffs = $state.raw<FileDiff[]>([]);
   let next = $state<number | null>(null);
   let counts = $state.raw<FileChange[] | null>(null);
-  let filter = $state("");
   let picked = $state<string | null>(null);
   let diffView = $state<DiffView>();
   let scroller = $state<HTMLDivElement>();
@@ -174,7 +175,7 @@
       }
       shown = { snapshot: target, reviewBase: fromReview, comparison: same ? previous : c };
       editor.shown = c.targetId;
-      if (!fromReview) editor.files = c.files.length;
+      if (!fromReview) editor.reviewPaths = new Set(c.files.map(file => file.path));
       error = null;
       comparing = false;
     }).catch((err) => {
@@ -273,8 +274,18 @@
     const loaded = new Map(diffs.map((d) => [d.file.path, d.file]));
     return comparison.files.map((f) => loaded.get(f.path) ?? f);
   });
-  const shownFiles = $derived(filter.trim() ? files.filter((f) => f.path.toLowerCase().includes(filter.trim().toLowerCase())) : files);
-  const viewedCount = $derived(files.filter((f) => session.viewed.has(f.path)).length);
+
+  let menu = $state.raw<ReturnType<typeof diffFileMenu> | null>(null);
+  $effect(() => { if (!scope.isActive()) menu = null; });
+
+  function fileMenu(event: MouseEvent, path: string) {
+    const opened = diffFileMenu(scope, event, path, reveal);
+    const viewed = session.viewed.has(path);
+    const source = comparison;
+    opened.entries.push({ kind: "item", label: viewed ? "Mark as Unviewed" : "Mark as Viewed", icon: viewed ? "square-minus" : "square-check",
+      run: () => { if (source === comparison && viewed === session.viewed.has(path)) setViewed(path, !viewed); } });
+    menu = opened;
+  }
 
   /** Tick or untick a file's Viewed box, here at once and then on GitHub (GitLab's stay here). */
   function setViewed(path: string, on: boolean) {
@@ -289,12 +300,12 @@
     while (!diffs.some((d) => d.file.path === path) && next !== null) {
       const before = next;
       await loadMore();
-      if (!current?.()) return;
+      if (picked !== path || !current?.()) return;
       if (next === before) break;
     }
     diffView?.fold(path, false);
     requestAnimationFrame(() => {
-      if (!current?.()) return;
+      if (picked !== path || !current?.()) return;
       const section = scroller?.querySelector<HTMLElement>(`section[data-path="${CSS.escape(path)}"]`);
       if (!section) return;
       cancelDiffEndAnchor(scroller);
@@ -390,7 +401,10 @@
   /** Why the comment being written can't go into the review. */
   const addOff = (writing: Writing) => addProblem(session.draft, writing, pr.headSha, writing.commit !== shownHead || changed === null ? null : !changed.has(writing.spot.path));
 
-  const statusIcon: Record<string, string> = { added: "A", deleted: "D", modified: "M", renamed: "R", copied: "C" };
+  function viewedTitle(path: string) {
+    return session.viewed.has(path) ? "Viewed: click when it needs another look" : session.dismissed.has(path)
+      ? "Changed since you viewed it" : `Mark viewed: it folds, and ${session.lab ? "the tick stays on this computer" : "GitHub keeps the tick"}`;
+  }
 </script>
 
 {#snippet lineNotes(diff: FileDiff, line: DiffLine)}
@@ -429,56 +443,54 @@
   {/if}
 {/snippet}
 
-{#snippet viewedBox(path: string, label: boolean)}
+{#snippet fileActions(diff: FileDiff)}
+  {@const path = diff.file.path}
   {@const on = session.viewed.has(path)}
   <button
     class="viewed"
-    class:labelled={label}
     role="checkbox"
     aria-checked={on}
     aria-label="Viewed"
-    title={on ? "Viewed: click when it needs another look" : session.dismissed.has(path) ? "Changed since you viewed it" : `Mark viewed: it folds, and ${session.lab ? "the tick stays on this computer" : "GitHub keeps the tick"}`}
+    title={viewedTitle(path)}
     onclick={(e) => {
       e.stopPropagation();
       setViewed(path, !on);
     }}
   >
-    <span class="box" class:on><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
-    {#if label}<span>Viewed</span>{/if}
+    <CheckboxMark {on} />
+    <span>Viewed</span>
   </button>
 {/snippet}
 
-{#snippet fileActions(diff: FileDiff)}
-  {@render viewedBox(diff.file.path, true)}
-{/snippet}
-
 <div class="files-tab">
-  <div class="list">
-    <div class="filter"><FileFilter bind:value={filter} {color} /></div>
-    {#if files.length}
-      <div class="progress" title={session.lab ? "Files ticked Viewed, on this computer" : "Files ticked Viewed, here and on GitHub"}>
-        <span>Viewed {viewedCount} of {files.length}</span>
-        <span class="bar"><span style:width="{(viewedCount * 100) / files.length}%"></span></span>
-      </div>
-      {#if session.lab}<div class="kept">GitLab keeps no Viewed ticks: these stay on this computer.</div>{/if}
-    {/if}
-    <div class="rows" style:--file-deletion-width={fileDeletionWidth(files)}>
-      {#each shownFiles as file (file.path)}
-        {@const p = splitPath(file.path)}
-        <div class="file" class:on={picked === file.path} class:done={session.viewed.has(file.path)}>
-          {@render viewedBox(file.path, false)}
-          <button class="name" onclick={() => reveal(file.path)} title={file.path}>
-            <span class="letter {file.status}">{statusIcon[file.status] ?? "M"}</span>
-            <span class="path"><span class="dir">{p.dir}</span>{p.name}</span>
-            {#if session.dismissed.has(file.path)}<span class="changed" title="Changed since you viewed it">changed</span>{:else if reviewed && changed?.has(file.path)}<span class="changed" title="Changed since your review started">changed</span>{/if}
-          </button>
-          {#if talk.get(file.path)}
-            <span class="talk" title="Comments on it"><LucideIcon name="message-square" size={12} />{talk.get(file.path)}</span>
-          {/if}
-          <span class="counts"><FileBadge {file} /></span>
-        </div>
-      {/each}
-    </div>
+  <div class="list" style:--file-deletion-width={fileDeletionWidth(files)}>
+    <FileListPane variant="pull" title="Files changed" groups={[{ label: "Files", files }]} {color}
+      selected={picked} loading={!comparison && loading ? "Reading files…" : undefined}
+      change={file => file} onOpen={file => reveal(file.path)} onMenu={fileMenu}
+      check={({ path }) => ({
+        on: session.viewed.has(path), label: `Viewed ${path}`, title: viewedTitle(path),
+        toggle: () => setViewed(path, !session.viewed.has(path)),
+      })}>
+      {#snippet summary()}
+        {#if session.files}
+          <div class="progress" title={session.lab ? "Files ticked Viewed, on this computer" : "Files ticked Viewed, here and on GitHub"}>
+            <span>Viewed {session.viewedCount} of {session.files}</span>
+            <span class="bar"><span style:width="{(session.viewedCount * 100) / session.files}%"></span></span>
+          </div>
+          {#if session.lab}<div class="kept">GitLab keeps no Viewed ticks: these stay on this computer.</div>{/if}
+        {/if}
+      {/snippet}
+      {#snippet metadata(file)}
+        {#if session.dismissed.has(file.path)}
+          <span class="changed" title="Changed since you viewed it">changed</span>
+        {:else if reviewed && changed?.has(file.path)}
+          <span class="changed" title="Changed since your review started">changed</span>
+        {/if}
+        {#if talk.get(file.path)}
+          <span class="talk" title="Comments on it"><LucideIcon name="message-square" size={12} />{talk.get(file.path)}</span>
+        {/if}
+      {/snippet}
+    </FileListPane>
   </div>
   <div class="diff diff-paint-contained" bind:this={scroller} use:diffScroll={color}>
     {#if reviewed}
@@ -521,6 +533,10 @@
   </div>
 </div>
 
+{#if menu}
+  <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
+{/if}
+
 <style>
   .files-tab {
     flex-grow: 1;
@@ -540,16 +556,13 @@
     border-right: 1px solid var(--sep);
     min-height: 0;
   }
-  .filter {
-    min-width: 0;
-    flex-shrink: 0;
-  }
   .kept {
     margin: 0 6px 4px;
     color: var(--text2);
     font-size: var(--text-caption);
   }
   .progress {
+    white-space: nowrap;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -562,7 +575,8 @@
     color: var(--text2);
   }
   .bar {
-    width: 90px;
+    flex: 0 1 90px;
+    min-width: 0;
     height: 4px;
     border-radius: 2px;
     background: var(--field);
@@ -573,70 +587,13 @@
     height: 100%;
     background: var(--accent);
   }
-  .rows {
-    flex-grow: 1;
-    min-height: 0;
-    overflow-y: auto;
-  }
-  .file {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 30px;
-    padding: 0 8px 0 6px;
-    border-radius: var(--radius-m);
-  }
-  .file:hover {
-    background: var(--row-hover);
-  }
-  .file.on {
-    background: var(--side-sel);
-  }
-  .file.done .path {
-    color: var(--text2);
-  }
-  .name {
-    flex-grow: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 100%;
-    text-align: left;
-  }
-  .path {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .dir {
-    color: var(--text2);
-  }
-  .letter {
-    width: 16px;
-    height: 16px;
-    border-radius: var(--radius-xs);
-    font-size: 10px;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    color: var(--orange);
-    background: var(--orange-soft);
-  }
-  .letter.added {
-    color: var(--green);
-    background: var(--green-soft);
-  }
-  .letter.deleted {
-    color: var(--red);
-    background: var(--red-soft);
-  }
+  .list :global(.diff-list-row:has(.tick.on) .path-name) { color: var(--text2); }
   .changed {
     font-size: var(--text-caption);
     color: var(--orange);
+    max-width: 30%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     flex-shrink: 0;
   }
   .talk {
@@ -698,12 +655,6 @@
     padding: 0 10px;
     font-size: var(--text-small);
   }
-  .counts {
-    display: flex;
-    gap: 4px;
-    font-size: var(--text-small);
-    flex-shrink: 0;
-  }
   .viewed {
     display: inline-flex;
     align-items: center;
@@ -711,36 +662,7 @@
     flex-shrink: 0;
     font-size: var(--text-small);
     color: var(--text);
-  }
-  .viewed.labelled {
     padding: 0 6px;
-  }
-  .box {
-    width: 15px;
-    height: 15px;
-    border-radius: var(--radius-xs);
-    border: 1.3px solid var(--lead-in);
-    background: var(--win);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .box svg {
-    width: 11px;
-    height: 11px;
-    fill: none;
-    stroke: #fff;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    visibility: hidden;
-  }
-  .box.on {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  .box.on svg {
-    visibility: visible;
   }
   .diff {
     flex-grow: 1;

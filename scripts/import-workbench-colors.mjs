@@ -4,13 +4,12 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { packWorkbench, themeHex, workbenchColorKeys } from "../app/src/lib/workbenchTheme.ts";
+import { packWorkbench, pickWorkbenchColors } from "../app/src/lib/workbenchTheme.ts";
 
-const keys = [...new Set(Object.values(workbenchColorKeys).flat())].sort();
 const output = new URL("../app/src/lib/workbenchColors.json", import.meta.url);
 let ts;
 
-function inheritedColors(file, active = new Set()) {
+export function readWorkbenchSource(file, active = new Set()) {
   const path = realpathSync(file);
   if (active.has(path)) throw new Error(`Circular theme include: ${file}`);
   active.add(path);
@@ -18,16 +17,15 @@ function inheritedColors(file, active = new Set()) {
   const { config, error } = ts.parseConfigFileTextToJson(path, readFileSync(path, "utf8"));
   if (error) throw new Error(`${file}: ${ts.flattenDiagnosticMessageText(error.messageText, "\n")}`);
   if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Expected a theme object in ${file}`);
-  const parent = typeof config.include === "string" ? inheritedColors(resolve(dirname(path), config.include), active) : {};
-  return { ...parent, ...config.colors };
+  const parent = typeof config.include === "string" ? readWorkbenchSource(resolve(dirname(path), config.include), active) : null;
+  return {
+    colors: { ...parent?.colors, ...config.colors },
+    rules: (parent?.rules ?? []).concat(config.tokenColors ?? []),
+  };
 }
 
 export function readWorkbenchColors(file) {
-  const colors = inheritedColors(file);
-  return Object.fromEntries(keys.flatMap(key => {
-    const color = themeHex(colors[key]);
-    return color ? [[key, color]] : [];
-  }));
+  return pickWorkbenchColors(readWorkbenchSource(file).colors);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

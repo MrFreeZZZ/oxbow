@@ -8,7 +8,10 @@
 
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { followBackgroundStatus } from "./background.svelte";
-  import { backgroundIntensity, discardIntensity, saveIntensity } from "./backgroundIntensity.svelte";
+  import {
+    backgroundIntensity, discardIntensity, saveIntensity,
+    sidebarTransparency, discardSidebarTransparency, saveSidebarTransparency,
+  } from "./backgroundIntensity.svelte";
   import { listen } from "@tauri-apps/api/event";
   import { untrack, onDestroy } from "svelte";
   import { beforeUpdateRestart } from "./updateRestart.svelte";
@@ -30,6 +33,7 @@
   import { closeRepoFile, forgetRepoFiles, loadRepoFiles, repoFiles, repoFilesSection } from "./repoFileState.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import SettingGear from "./SettingGear.svelte";
+  import ThemePicker from "./ThemePicker.svelte";
   import SettingsRow from "./SettingsRow.svelte";
   import { confirmSettingReset } from "./settingsReset";
   import { groupResetKeys, prefKey, text, type Group, type PrefGroup, type Row, type Section } from "./settingsRows";
@@ -49,20 +53,26 @@
   // A close can arrive before the Intensity slider's final change event.
   let closingIntensity = false;
   const closing = getCurrentWindow().onCloseRequested(async (event) => {
-    if (!backgroundIntensity.saving) return;
+    if (!backgroundIntensity.saving && !sidebarTransparency.saving) return;
     event.preventDefault();
     if (closingIntensity) return;
     closingIntensity = true;
     try {
       let saved = true;
-      while (backgroundIntensity.saving) {
-        const intensity = await saveIntensity();
-        saved &&= intensity;
+      while (backgroundIntensity.saving || sidebarTransparency.saving) {
+        if (backgroundIntensity.saving) {
+          const ok = await saveIntensity();
+          saved &&= ok;
+        }
+        if (sidebarTransparency.saving) {
+          const ok = await saveSidebarTransparency();
+          saved &&= ok;
+        }
       }
       if (saved) await getCurrentWindow().destroy();
     } finally { closingIntensity = false; }
   });
-  const flushIntensity = () => { void saveIntensity(); };
+  const flushIntensity = () => { void saveIntensity(); void saveSidebarTransparency(); };
   disposeOnClose(closing);
   window.addEventListener("blur", flushIntensity);
   onDestroy(() => {
@@ -82,8 +92,9 @@
   disposeOnClose(listen("account-changed", () => load()));
   disposeOnClose(listen("trust-changed", () => load()));
 
+  let themePicker: ThemePicker;
   const sections: Section[] = [
-    generalSection, themeSection, diffSection, keysSection,
+    generalSection, themeSection(() => themePicker.open()), diffSection, keysSection,
     accountsSection, gitSection, branchesSection, safetySection,
     integrationsSection, commandsSection, repoSection, repoFilesSection,
   ];
@@ -229,6 +240,7 @@
     const resetKeys = groupResetKeys(setting);
     const beforeReset = () => {
       if (keys.includes("oxbow.background.intensity")) discardIntensity();
+      if (keys.includes("oxbow.background.sidebarTransparency")) discardSidebarTransparency();
     };
     if (resetWarning) return confirmSettingReset(resetKeys, label, resetWarning, beforeReset);
     return prefs.resetGroup(resetKeys, beforeReset);
@@ -239,23 +251,23 @@
     const setting = row.setting;
     if (setting?.kind === "pref" || setting?.kind === "prefGroup") {
       const keys = (): readonly PrefKey[] => setting.kind === "pref" ? [prefKey(setting.key)] : setting.keys;
-      if (setting.kind === "prefGroup" || !setting.resetWithGroup) {
-        const storedKeys = setting.kind === "prefGroup" ? groupResetKeys(setting) : keys();
-        entries.push({
-          kind: "item",
-          label: "Reset Setting",
-          icon: menuIcons.reset,
-          off: !storedKeys.some((key) => prefs.hasStored(key)),
-          run: () => setting.kind === "pref" ? prefs.reset(prefKey(setting.key)) : resetGroupSetting(setting, text(row.label)),
-        }, { kind: "sep" });
-      }
       const fallback = defaultLabel(row);
       if (fallback) entries.push({ kind: "note", label: "Default: " + fallback });
       entries.push(
         { kind: "item", label: "Copy Setting ID", icon: menuIcons.copy, run: () => copy(row.id, keys().join("\n")) },
-        { kind: "item", label: "Copy Setting as JSON", icon: menuIcons.copy, run: () => copy(row.id, keys().map((key) => `"${key}": ${JSON.stringify(prefs.get(key))}`).join(",\n")) },
+        { kind: "item", label: "Copy Setting as JSON", icon: "file-json", run: () => copy(row.id, keys().map((key) => `"${key}": ${JSON.stringify(prefs.get(key))}`).join(",\n")) },
         { kind: "item", label: "Edit in settings.json", icon: menuIcons.edit, run: openJson },
       );
+      if (setting.kind === "prefGroup" || !setting.resetWithGroup) {
+        const storedKeys = setting.kind === "prefGroup" ? groupResetKeys(setting) : keys();
+        entries.push({ kind: "sep" }, {
+          kind: "item",
+          label: "Reset Setting",
+          icon: "rotate-ccw",
+          off: !storedKeys.some((key) => prefs.hasStored(key)),
+          run: () => setting.kind === "pref" ? prefs.reset(prefKey(setting.key)) : resetGroupSetting(setting, text(row.label)),
+        });
+      }
     } else if (setting?.kind === "git") {
       const commands = setting.commands();
       entries.push(
@@ -279,7 +291,7 @@
   let jsonText = $state("");
   let jsonBaseline = $state<{ raw: string | null; text: string }>({ raw: null, text: "" });
   onDestroy(beforeUpdateRestart(() => {
-    if (backgroundIntensity.saving) return "Finish saving your settings before restarting to install the update.";
+    if (backgroundIntensity.saving || sidebarTransparency.saving) return "Finish saving your settings before restarting to install the update.";
     if (jsonText !== jsonBaseline.text || editing || Object.keys(repoFiles.drafts).length) return "Save or discard your edits in Settings before restarting to install the update.";
     return null;
   }));
@@ -384,6 +396,7 @@
         comment: "Oxbow does this itself; no git command runs",
         run: async () => {
           discardIntensity();
+          discardSidebarTransparency();
           await prefs.settleWrites();
           await api.restoreDefaultSettings();
           await reopen();
@@ -450,9 +463,7 @@
     </div>
     <div class="support">
       <button type="button" class="section" onclick={() => api.openOxbowGitHub().catch((err) => confirm.fail(err))}>
-        <svg viewBox="0 0 16 16" class="github" width="16" height="16" fill="currentColor" aria-hidden="true">
-          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49C4 14.09 3.48 13.23 3.32 12.78c-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
-        </svg>
+        <span class="github"><LucideIcon name="github" size={16} /></span>
         GitHub
       </button>
       <button type="button" class="section" onclick={() => api.reportOxbowBug().catch((err) => confirm.fail(err))}>
@@ -477,7 +488,7 @@
       </div>
       {#if fileOpen}
         <h1 data-tauri-drag-region>
-          <button class="crumb" onclick={closeRepoFile}>Repository Files</button> › <span class="path">{openFile?.path ?? ""}</span>
+          <button class="crumb" onclick={closeRepoFile}>Repository Files</button> <LucideIcon name="chevron-right" size={12} /> <span class="path">{openFile?.path ?? ""}</span>
         </h1>
         {#if openFile?.exists}
           <button class="folder" onclick={() => api.revealFile(openFile.path).catch((err) => confirm.fail(err))} title={revealLabel} aria-label={revealLabel}>
@@ -551,7 +562,7 @@
               {#if group.rows.length}
                 <div class="settings-panel">
                   {#each group.rows as row (row.id)}
-                    {#if searching || group.preview !== "background" || row.id === "oxbow.background.intensity"}
+                    {#if searching || group.preview !== "background" || row.id === "oxbow.background.intensity" || row.id === "oxbow.background.sidebarTransparency" || row.id === "oxbow.background.tagEcho"}
                       <SettingsRow
                         {row} {terms} {navigationRevision} bind:editing
                         changed={storedSetting(row.setting, stored) || row.changed?.()}
@@ -638,6 +649,7 @@
   <Menu x={menu.x} y={menu.y} label="Setting {text(menu.row.label)}" entries={menuEntries(menu.row)} onClose={closeMenu} />
 {/if}
 
+<ThemePicker bind:this={themePicker} />
 <ConfirmSheet repo={model.repo?.name ?? ""} branch={null} color={0} toastTop={60} />
 {#if model.signIn}
   <GitHubSignIn
@@ -706,7 +718,7 @@
     background: var(--hover-wash);
   }
 
-  .github { margin: 0 1px; flex: none; }
+  .github { display: flex; margin: 0 1px; flex: none; }
 
   .version {
     padding: var(--space-2) var(--space-4) 0;
@@ -839,7 +851,7 @@
     white-space: nowrap;
   }
 
-  .json-title h1 :global(svg) { vertical-align: -2px; }
+  h1 :global(svg) { vertical-align: -2px; }
 
   .json-folder {
     min-width: 0;

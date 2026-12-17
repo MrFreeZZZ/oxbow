@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { tick } from "svelte";
   import CommandWords from "./CommandWords.svelte";
@@ -86,7 +87,7 @@
           {#if count}{@render chevron(!!open)}{/if}{open || !count ? "Output" : count + (count === 1 ? " line of output" : " lines of output")}
         </button>
         {#if !helper && !index && count}
-          <label><input type="checkbox" checked={layout.wrap} onchange={flipWrap} /> Wrap Lines</label>
+          <label><CheckboxMark on={layout.wrap}><input type="checkbox" checked={layout.wrap} onchange={flipWrap} /></CheckboxMark> Wrap Lines</label>
         {/if}
       </div>
       {#if !count}<p class="mono">Waiting for output…</p>
@@ -150,7 +151,6 @@
   .fold:not(:disabled):hover { color: var(--accent-ink); }
   .label small, label { margin-left: auto; font-weight: 400; }
   label { gap: 5px; }
-  input { accent-color: var(--accent); margin: 0; }
   .cmd { margin: 5px 0; justify-content: space-between; }
   .mono { font: var(--term-size) / var(--term-line) var(--term-font); white-space: pre-wrap; min-width: 0; }
   .nowrap { overflow-x: auto; white-space: pre; }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BranchTrackingCounts from "./BranchTrackingCounts.svelte";
   import { objectIconNames } from "./icons";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
   // Go to Branch… (⌘T, as VS Code's Go to Symbol in Workspace): branches, tags, stashes,
@@ -162,6 +163,9 @@
             <span class="line">
               <span class="name">{@render marked(item.name, row.name)}</span>
               {#each item.notes as note, k (k)}<span class="state {note.tone ?? ''}">{note.text}</span>{/each}
+              {#if item.ref?.tracking && !item.ref.tracking.gone}
+                <BranchTrackingCounts ahead={item.ref.tracking.ahead} behind={item.ref.tracking.behind} />
+              {/if}
             </span>
             <span class="path">{@render marked(item.path, row.path)}{#if item.about}<span class="about">{" · "}{item.about}</span>{/if}</span>
           </span>

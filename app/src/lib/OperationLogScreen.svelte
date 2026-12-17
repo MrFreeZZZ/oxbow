@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { onDestroy, tick, untrack, type ComponentProps } from "svelte";
   import { lane } from "./format";
@@ -208,6 +209,10 @@
     return true;
   }
 
+  export function focusFileFilter() {
+    deepView?.focusFileFilter();
+  }
+
   export function focusRow() {
     if (isDeep) deepView?.focusRow();
     else if (isReflog) reflogView?.focusRow();
@@ -272,9 +277,11 @@
   }
 
   function actionsFor(entries: OpEntry[], entry: OpEntry, after: boolean): OperationActions {
+    const redo = !after && isRedo(entry);
     return {
       busy,
-      label: after ? "Restore to Here…" : isRedo(entry) ? "Redo…" : "Undo…",
+      label: after ? "Restore to Here…" : redo ? "Redo…" : "Undo…",
+      icon: after ? "history" : redo ? "rotate-cw" : "undo-2",
       reason: blocked(entry, after),
       write: () => write(entries, entry.id),
       compare: () => { oplog.open = false; props.onCompare(entry, after); },
@@ -292,12 +299,12 @@
 
   function menuItems(entries: OpEntry[], entry?: OpEntry): MenuEntry[] {
     if (isDeep) return [
-      { kind: "item", label: "Clear Filters", run: () => view.filterDeep({ text: "", size: "all" }) },
-      { kind: "item", label: "Collapse All", off: !view.deep.expanded, run: () => view.deep.expanded = null },
+      { kind: "item", label: "Clear Filters", icon: "list-x", run: () => view.filterDeep({ text: "", size: "all" }) },
+      { kind: "item", label: "Collapse All", icon: "chevrons-down-up", off: !view.deep.expanded, run: () => view.deep.expanded = null },
     ];
     if (isReflog) return [
       { kind: "item", label: "Refresh Git Reflog", icon: "rotate-cw", off: log.loading, run: () => oplog.loadReflog(view) },
-      { kind: "item", label: "Clear Filters", run: () => view.filter() },
+      { kind: "item", label: "Clear Filters", icon: "list-x", run: () => view.filter() },
     ];
     if (entry) {
       const target = stepTarget(entries, entry.id);
@@ -555,14 +562,14 @@
     {#if jump}
       <Menu anchor={jump} label="Jump to Latest" entries={[
         { kind: "note", label: "Filters hide the latest operation." },
-        { kind: "item", label: "Clear Filters and Jump to Latest", run: clearAndJump },
+        { kind: "item", label: "Clear Filters and Jump to Latest", icon: menuIcons.up, run: clearAndJump },
       ]} onClose={() => { jump?.focus(); jump = undefined; }} />
     {/if}
     {#if hidden}
       {@const point = hidden}
       <Menu anchor={point.anchor} label="Hidden Operation" entries={[
         { kind: "note", label: "Filters hide this operation." },
-        { kind: "item", label: "Clear Filters and Show Operation", run: () => { view.clearStepFilters(); void reveal(point.id); } },
+        { kind: "item", label: "Clear Filters and Show Operation", icon: menuIcons.history, run: () => { view.clearStepFilters(); void reveal(point.id); } },
       ]} onClose={() => { point.anchor.focus(); hidden = undefined; }} />
     {/if}
     {/if}
@@ -590,7 +597,7 @@
 {/snippet}
 
 {#snippet check(key: typeof optional[number][0] | "seconds", label: string)}
-  <label><input type="checkbox" checked={layout[key]} disabled={!writable} onchange={() => save({ [key]: !layout[key] })} />{label}</label>
+  <label><CheckboxMark on={layout[key]}><input type="checkbox" checked={layout[key]} disabled={!writable} onchange={() => save({ [key]: !layout[key] })} /></CheckboxMark>{label}</label>
 {/snippet}
 
 <style>
@@ -606,7 +613,7 @@
   .tabs > button.series:not(.toolbar-control) { padding-inline: var(--space-2); color: var(--accent-text); }
   .tabs .toolbar-control { margin-left: var(--space-2); }
   .screen:has(:global(.zoomed)) { contain: layout; }
-  .screen:has(:global(.zoomed)) > :global(*) { visibility: hidden; }
+  .screen:has(:global(.zoomed)) > :global(:not(.zoomed)) { visibility: hidden; }
   .detail-panel.zoomed {
     visibility: visible; position: fixed; inset: 0; z-index: 3; margin: 0; padding: var(--space-3);
     display: flex; flex-direction: column; overflow: auto;
@@ -643,7 +650,7 @@
   .options hr { border: 0; border-top: 1px solid var(--menu-border); width: 100%; margin: var(--space-2) 0; }
   .options label, .reset, .group { height: 24px; padding-inline: 3px; border-radius: var(--radius-s); }
   .options label:hover, .reset:hover, .group:hover { background: var(--row-hover); }
-  .options input { width: 16px; height: 16px; margin: 0 3px 0 0; accent-color: var(--accent); }
+  .options :global(.checkbox-mark) { margin-right: 3px; }
   .group { justify-content: space-between; padding-inline: 0; }
   .switch { position: relative; width: 30px; height: 17px; border-radius: var(--radius-pill); background: var(--switch-off); }
   .switch.on { background: var(--accent); }

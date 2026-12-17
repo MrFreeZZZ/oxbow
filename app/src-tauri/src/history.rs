@@ -99,6 +99,8 @@ pub(crate) async fn history(
     let (fresh, (mut history, cache)) = read(&window, at(&repo), title, move || {
         read_history(repo, refresh, &stop, |repo| {
             let history = repo.history_with(&options, &mut cache, known.as_deref())?;
+            check_cancel(&stop)?;
+            repo.remember_comparison_base(&history);
             Ok((history, cache))
         })
     })
@@ -1029,6 +1031,21 @@ pub(crate) async fn split_files(
     let repo = current(&session, &window)?;
     read(&window, at(&repo), "Read the commit to split", move || {
         repo.split_files(&commit)
+    })
+    .await
+}
+
+/// Search for either side of a comparison without cancelling the toolbar search.
+#[tauri::command]
+pub(crate) async fn compare_candidates(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    query: String,
+) -> CommandResult<Vec<oxbow_core::CompareCandidate>> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some("compareCandidates".into()));
+    read(&window, at(&repo), "Find a commit to compare", move || {
+        in_lane(&cancel, || repo.compare_candidates(&query))
     })
     .await
 }

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { buildConfig, macBundleVersion, macInfoPlist, verifyMacVersions, collect, identity, manifest, platforms, verifyArtifact, verifyBuildMetadata } from "./release.mjs";
+import { distributionPlan, selectArtifacts, mergePackages, buildConfig, macBundleVersion, macInfoPlist, verifyMacVersions, collect, identity, manifest, platforms, verifyArtifact, verifyBuildMetadata } from "./release.mjs";
 import { previewDecision, validatePublished } from "./publish-release.mjs";
 import { migration, nextVersion, publishedBase, resolveVersions } from "./versioning.mjs";
 
@@ -32,10 +32,14 @@ function fixture(t, channel = "preview") {
   const directory = join(root, "release-assets");
   mkdirSync(join(directory, "metadata"), { recursive: true });
   for (const platform of platforms[channel]) {
-    const filename = `${platform}.bin`;
+    const prefix = `Oxbow_${info.version}_${platform}`;
+    const mac = platform.startsWith("darwin-"), linux = platform.startsWith("linux-");
+    const filename = prefix + (mac ? ".app.tar.gz" : linux ? ".AppImage" : "-setup.exe");
+    const installers = mac ? [`${prefix}.zip`] : linux ? [`${prefix}.deb`] : [];
+    for (const installer of installers) writeFileSync(join(directory, installer), data);
     writeFileSync(join(directory, filename), data);
     writeFileSync(join(directory, `${filename}.sig`), signature(data));
-    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers: [], sha256: createHash("sha256").update(data).digest("hex") }));
+    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers, sha256: createHash("sha256").update(data).digest("hex"), zipSha256: mac ? createHash("sha256").update(data).digest("hex") : undefined }));
   }
   return { root, directory, info };
 }
@@ -65,6 +69,9 @@ test("build configurations bind full versions and the correct channel endpoint",
     const config = buildConfig(info);
     assert.equal(config.version, info.version);
     assert.equal(config.bundle.createUpdaterArtifacts, true);
+    assert.deepEqual(buildConfig(info, { localMac: true }), {
+      ...config, bundle: { createUpdaterArtifacts: false, macOS: { ...config.bundle.macOS, signingIdentity: "-" } },
+    });
     assert.deepEqual(config.plugins.updater.endpoints, [channel === "release"
       ? "https://github.com/MrFreeZZZ/oxbow/releases/latest/download/latest.json"
       : "https://github.com/MrFreeZZZ/oxbow/releases/download/preview/latest.json"]);
@@ -152,10 +159,8 @@ test("Preview cannot regress, treats numeric versions correctly and detects coll
 // A local gh stand-in exercises publication and retries without touching GitHub.
 function publisher(t, channel) {
   const f = fixture(t, channel);
-  manifest(f.directory, f.info, "MrFreeZZZ/oxbow", "notes", key);
   mkdirSync(join(f.root, "app/src-tauri"), { recursive: true });
   writeFileSync(join(f.root, "app/src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey: key } } }));
-  writeFileSync(join(f.root, "release-notes.txt"), "notes");
   const bin = join(f.root, "bin"); mkdirSync(bin);
   writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
 const fs=require('node:fs'),p=require('node:path'),root=process.env.FAKE_GH_DIR;
@@ -186,11 +191,16 @@ if(args[0]==='api'){
  }else if(args[1]==='download'){
   fs.mkdirSync(value('--dir'),{recursive:true});
   for(const file of fs.readdirSync(dir)){if(args.includes('--pattern')&&file!==value('--pattern'))continue;fs.copyFileSync(p.join(dir,file),p.join(value('--dir'),file));}
- }else fail();save();
+ }else fail();
+ if(args.includes('--notes-file'))state.releases[tag].body=fs.readFileSync(value('--notes-file'),'utf8');
+ save();
 }
 `);
   chmodSync(join(bin, "gh"), 0o755);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_DIR: f.root, CHANNEL: channel, RELEASE_VERSION: f.info.version, SOURCE_SHA: sha, RELEASE_TAG: f.info.tag, GITHUB_REPOSITORY: "MrFreeZZZ/oxbow" };
+  const notes = spawnSync(process.execPath, [join(import.meta.dirname, "release.mjs"), "notes"], { cwd: f.root, env, encoding: "utf8" });
+  assert.equal(notes.status, 0, notes.stderr);
+  manifest(f.directory, f.info, env.GITHUB_REPOSITORY, readFileSync(join(f.root, "release-notes.txt"), "utf8"), key);
   const script = resolve(dirname(new URL(import.meta.url).pathname), "publish-release.mjs");
   return { ...f, run: (extra = {}) => spawnSync(process.execPath, [script], { cwd: f.root, env: { ...env, ...extra }, encoding: "utf8" }), state: () => JSON.parse(readFileSync(join(f.root, "state.json"))) };
 }
@@ -203,6 +213,37 @@ test("Release stays a draft and uploads its manifest last", (t) => {
   assert.equal(state.releases[f.info.tag].prerelease, false);
   assert.equal(state.calls.filter((a) => a[1] === "upload").at(-1)[3], "release-assets/latest.json");
   assert.equal(state.releases.preview, undefined);
+  const release = state.releases[f.info.tag];
+  assert.equal(release.assets.length, 8);
+  assert.ok(release.assets.every(({ name }) => !name.endsWith(".sig")));
+  const remote = join(f.root, `remote-${f.info.tag}`);
+  const published = JSON.parse(readFileSync(join(remote, "latest.json")));
+  validatePublished(published, f.info, "MrFreeZZZ/oxbow", remote, key);
+  assert.equal(release.body, published.notes);
+  assert.ok(release.body.startsWith("## Oxbow 0.1.550\n\n### Download\n\n"));
+  const links = [...release.body.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)];
+  assert.equal(links.length, 5);
+  const base = `https://github.com/MrFreeZZZ/oxbow/releases/download/${f.info.tag}/`;
+  for (const [platform, label, suffix] of [
+    ["macOS (Apple Silicon)", "ZIP", "darwin-aarch64.zip"],
+    ["macOS (Intel)", "ZIP", "darwin-x86_64.zip"],
+    ["Linux x64", "AppImage", "linux-x86_64.AppImage"],
+    ["Linux x64 (Debian / Ubuntu)", "DEB", "linux-x86_64.deb"],
+    ["Windows x64", "Setup (EXE)", "windows-x86_64-setup.exe"],
+  ]) {
+    const name = `Oxbow_${f.info.version}_${suffix}`;
+    assert.ok(release.assets.some((asset) => asset.name === name));
+    assert.ok(release.body.includes(`| ${platform} | [${label}](${base}${name}) |`));
+  }
+});
+
+test("a draft cannot use different notes from the updater manifest", (t) => {
+  const f = publisher(t, "release");
+  writeFileSync(join(f.root, "release-notes.txt"), "Edited after generating latest.json");
+  const result = f.run();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Release notes do not match latest.json/);
+  assert.ok(f.state().calls.every((args) => args[0] === "api"));
 });
 
 test("the first Preview publishes when its tag does not exist yet", (t) => {
@@ -212,6 +253,11 @@ test("the first Preview publishes when its tag does not exist yet", (t) => {
   assert.ok(state.calls.some((a) => a[0] === "api" && a[1].endsWith(`/git/ref/tags/${f.info.tag}`)));
   assert.ok(state.calls.every((a) => a[0] !== "api" || !a[1].includes("/commits/")));
   assert.equal(state.releases[f.info.tag].draft, false);
+  assert.deepEqual(state.releases[f.info.tag].assets.map(({ name }) => name).sort(), [
+    "Oxbow_0.1.550_darwin-aarch64.app.tar.gz", "Oxbow_0.1.550_darwin-aarch64.zip", "latest.json",
+  ]);
+  assert.match(state.releases[f.info.tag].body, /Preview build for macOS Apple Silicon/);
+  assert.doesNotMatch(state.releases[f.info.tag].body, /### Download/);
   assert.equal(JSON.parse(readFileSync(join(f.root, "remote-preview/latest.json"))).commit, sha);
 });
 
@@ -407,6 +453,10 @@ console.log(values[key]);
   const result = run(["resolve"], { CHANNEL: "preview" });
   assert.equal(result.version, `${planned}-preview.1009`);
   assert.equal(run(["resolve"], { CHANNEL: "release", RELEASE_TAG: "v2026.8.1" }).version, "2026.8.1");
+  const pilot = run(["resolve"], { CHANNEL: "release", OXBOW_PILOT: "true", RELEASE_TAG: "" });
+  assert.equal(pilot.version, planned);
+  assert.equal(pilot.tag, "v" + planned);
+  assert.equal(invoke(["resolve"], { CHANNEL: "release", RELEASE_TAG: "" }).status, 1);
   assert.match(readFileSync(output, "utf8"), /base_release=2026.8.0\n/);
 });
 
@@ -476,4 +526,302 @@ test("macOS bundle versions order Preview, Release and hotfixes by series", () =
     "0.1.750", "2026.16.9", "2026.17.748", "2026.17.749",
     "2026.18.0", "2026.18.1", "2026.19.999", "2027.1.1000",
   ]);
+});
+
+const requestId = "12345-1-package";
+
+function transfer(t, platform = "darwin-aarch64", channel = "preview") {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "oxbow-transfer-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const version = channel === "preview" ? "2026.12.0-preview.1020" : "2026.12.0";
+  const info = identity(channel, version, sha, channel === "preview" ? `preview-${sha}` : `v${version}`);
+  const directory = join(root, "input");
+  mkdirSync(directory);
+  const tar = `Oxbow_${version}_${platform}.app.tar.gz`;
+  const zip = `Oxbow_${version}_${platform}.zip`;
+  const hashes = {};
+  for (const [file, bytes] of [[tar, data], [zip, Buffer.from("separate installer")]]) {
+    writeFileSync(join(directory, file), bytes);
+    hashes[file] = createHash("sha256").update(bytes).digest("hex");
+  }
+  const receipt = { requestId, ...info, platform, hashes };
+  const path = join(directory, "receipt.json");
+  writeFileSync(path, JSON.stringify(receipt));
+  return { root, directory, path, receipt, info, platform, tar, zip };
+}
+
+test("a Mac receipt binds the request, resolved identity, platform and both file names", async (t) => {
+  const { verifyTransfer } = await import("./macos-package.mjs");
+  const { path, receipt, directory, info, platform, zip } = transfer(t);
+  const verify = () => verifyTransfer(directory, info, platform, requestId);
+  verify();
+  for (const change of [
+    { requestId: "12345-2-package" }, { sha: "b".repeat(40) }, { version: "2026.12.0" },
+    { tag: "other" }, { channel: "release" }, { platform: "darwin-x86_64" },
+    { hashes: { ...receipt.hashes, "../escape": receipt.hashes[zip] } }, { extra: "unexpected" },
+  ]) {
+    writeFileSync(path, JSON.stringify({ ...receipt, ...change }));
+    assert.throws(verify, /receipt/i);
+  }
+  writeFileSync(path, JSON.stringify(receipt));
+  assert.throws(() => verifyTransfer(directory, info, platform, ""), /request/i);
+  assert.throws(() => verifyTransfer(directory, info, "darwin-x86_64", requestId), /platform/i);
+  const intel = transfer(t, "darwin-x86_64", "release");
+  verifyTransfer(intel.directory, intel.info, intel.platform, requestId);
+  assert.throws(() => verifyTransfer(intel.directory, intel.info, "linux-x86_64", requestId), /platform/i);
+});
+
+test("Mac transfer rejects unexpected entries, linked files, empty or oversized files and changed bytes", async (t) => {
+  const { verifyTransfer } = await import("./macos-package.mjs");
+  for (const change of [
+    (f) => unlinkSync(join(f.directory, f.zip)),
+    (f) => writeFileSync(join(f.directory, "other"), "extra"),
+    (f) => writeFileSync(join(f.directory, f.zip), "changed"),
+    (f) => writeFileSync(join(f.directory, f.tar), "changed"),
+    (f) => truncateSync(join(f.directory, f.tar), 0),
+    (f) => truncateSync(join(f.directory, f.zip), 256 * 1024 * 1024 + 1),
+    (f) => truncateSync(f.path, 65536),
+    (f) => linkSync(join(f.directory, f.zip), join(f.root, "link")),
+    (f) => { unlinkSync(f.path); mkdirSync(f.path); },
+    (f) => { symlinkSync(f.directory, join(f.root, "link"), "dir"); f.directory = join(f.root, "link") + "/"; },
+    (f) => { symlinkSync(f.root, join(f.root, "alias"), "dir"); f.directory = join(f.root, "alias/input"); },
+    (f) => {
+      const file = join(f.directory, f.tar);
+      copyFileSync(file, join(f.root, "other"));
+      unlinkSync(file);
+      symlinkSync("../other", file);
+    },
+  ]) {
+    const f = transfer(t);
+    change(f);
+    assert.throws(() => verifyTransfer(f.directory, f.info, f.platform, requestId), /transfer|receipt|file|directory/i);
+  }
+});
+
+test("Mac manifest rejects a swapped ZIP, removed installer or mismatched asset names", (t) => {
+  const { directory, info } = fixture(t);
+  const path = join(directory, "metadata", "darwin-aarch64.json");
+  const entry = JSON.parse(readFileSync(path));
+  const check = () => manifest(directory, info, "MrFreeZZZ/oxbow", "", key);
+  for (const change of [{ installers: [] }, { installers: ["other.zip"] }, { filename: "other.app.tar.gz" }, { zipSha256: undefined }]) {
+    writeFileSync(path, JSON.stringify({ ...entry, ...change }));
+    assert.throws(check, /Mac|ZIP/);
+  }
+  writeFileSync(path, JSON.stringify(entry));
+  writeFileSync(join(directory, entry.installers[0]), "replaced");
+  assert.throws(check, /ZIP/);
+});
+
+const macScript = join(import.meta.dirname, "macos-package.mjs");
+
+test("package commands launched through a symlink report errors instead of skipping execution", (t) => {
+  const { root } = transfer(t);
+  for (const name of ["release.mjs", "macos-package.mjs"]) {
+    const link = join(root, name);
+    symlinkSync(join(import.meta.dirname, name), link);
+    const result = spawnSync(process.execPath, [link, "unknown"], { cwd: root, env: { PATH: process.env.PATH } });
+    assert.equal(result.status, 1, name);
+  }
+});
+
+test("hosted Mac collection rejects an invalid signature before extracting the archive", (t) => {
+  const { root, directory, info, platform, tar } = transfer(t);
+  const mac = join(root, "macos");
+  mkdirSync(mac);
+  copyFileSync(join(directory, tar), join(mac, tar));
+  writeFileSync(join(mac, tar + ".sig"), signature(data, "2026.12.1"));
+  assert.throws(() => collect(root, join(root, "out"), platform, info, key), /Signature version/);
+});
+
+function macCommand(f, command, credentials = {}) {
+  const { info, platform, root, directory } = f;
+  const env = {
+    PATH: process.env.PATH, HOME: root, CHANNEL: info.channel, SOURCE_SHA: info.sha,
+    RELEASE_VERSION: info.version, RELEASE_TAG: info.tag, PLATFORM: platform, REQUEST_ID: requestId, ...credentials,
+  };
+  return spawnSync(process.execPath, [macScript, command, directory, join(root, "signed")], { cwd: root, env, encoding: "utf8" });
+}
+
+test("signing rechecks the verified files before accessing credentials or creating output", (t) => {
+  const f = transfer(t);
+  const check = macCommand(f, "verify");
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(macCommand(f, "pack", { TAURI_SIGNING_PRIVATE_KEY: "forbidden" }).stderr, /without updater credentials/);
+  assert.match(macCommand(f, "sign").stderr, /Missing updater credentials/);
+  writeFileSync(join(f.directory, f.tar), "changed after preflight");
+  const result = macCommand(f, "sign");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /receipt/);
+  assert.equal(existsSync(join(f.root, "signed")), false);
+});
+
+const tauri = join(import.meta.dirname, "../app/node_modules/@tauri-apps/cli/tauri.js");
+if (process.platform === "linux") {
+  test("Ubuntu signs verified Preview and Intel transfers with a disposable Tauri key", { skip: !existsSync(tauri) && "Run npm ci in app first" }, (t) => {
+    const preview = transfer(t);
+    const secret = join(preview.root, "test.key");
+    const password = "disposable-fixture";
+    const generated = spawnSync(process.execPath, [tauri, "signer", "generate", "--ci", "--password", password, "--write-keys", secret], {
+      cwd: preview.root, stdio: "ignore", env: { PATH: process.env.PATH, HOME: preview.root },
+    });
+    assert.equal(generated.status, 0);
+    const pubkey = readFileSync(`${secret}.pub`, "utf8").trim();
+    for (const f of [preview, transfer(t, "darwin-x86_64", "release")]) {
+      mkdirSync(join(f.root, "app/src-tauri"), { recursive: true });
+      writeFileSync(join(f.root, "app/src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey } } }));
+      const result = macCommand(f, "sign", {
+        TAURI_SIGNING_PRIVATE_KEY: readFileSync(secret, "utf8").trim(), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const output = join(f.root, "signed");
+      assert.deepEqual(readdirSync(output).sort(), [f.tar, f.zip, `${f.tar}.sig`, "metadata"].sort());
+      assert.deepEqual(readFileSync(join(output, f.tar)), data);
+      assert.deepEqual(readFileSync(join(output, f.zip)), readFileSync(join(f.directory, f.zip)));
+      const sig = readFileSync(join(output, `${f.tar}.sig`), "utf8").trim();
+      verifyArtifact(data, sig, pubkey, f.info.version);
+      assert.throws(() => verifyArtifact(data, sig, pubkey, "2026.12.1"), /version/);
+      const changed = Buffer.from(data);
+      changed[0] ^= 1;
+      assert.throws(() => verifyArtifact(changed, sig, pubkey, f.info.version), /verification failed/);
+      if (f === preview) {
+        const latest = manifest(output, f.info, "MrFreeZZZ/oxbow", "test", pubkey);
+        assert.equal(latest.platforms[f.platform].signature, sig);
+      }
+    }
+  });
+}
+
+if (process.platform === "darwin") {
+  test("Mac packing verifies a native bundle and supports the existing hosted collector", async (t) => {
+    const { verifyTransfer } = await import("./macos-package.mjs");
+    const platform = process.arch === "arm64" ? "darwin-aarch64" : "darwin-x86_64";
+    const f = transfer(t, platform, "release");
+    const git = (...args) => execFileSync("git", args, { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: f.root } }).trim();
+    git("init", "--quiet");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Fixture");
+    f.info.sha = git("rev-parse", "HEAD");
+    const app = join(f.root, "macos/Oxbow.app");
+    const binary = join(app, "Contents/MacOS/oxbow");
+    mkdirSync(dirname(binary), { recursive: true });
+    const plist = macInfoPlist(f.info.version).replace("</dict>", `
+      <key>CFBundleExecutable</key><string>oxbow</string>
+      <key>CFBundleIdentifier</key><string>app.oxbow.package-test</string>
+      <key>CFBundlePackageType</key><string>APPL</string></dict>`);
+    writeFileSync(join(app, "Contents/Info.plist"), plist);
+    // Standalone Mach-O fixture exercises lipo, codesign and --build-info without a GUI.
+    const metadata = { platform, version: f.info.version, commit: f.info.sha, channel: "release", buildChannel: "release" };
+    execFileSync("xcrun", ["clang", "-arch", process.arch === "arm64" ? "arm64" : "x86_64", "-x", "c", "-", "-o", binary], {
+      input: `#include <stdio.h>\nint main(void) { puts(${JSON.stringify(JSON.stringify(metadata))}); }\n`,
+    });
+    execFileSync("codesign", ["--force", "--sign", "-", app], { stdio: "pipe" });
+    f.directory = join(f.root, "package");
+    const pack = macCommand(f, "pack", { BUNDLE_DIR: f.root });
+    assert.equal(pack.status, 0, pack.stderr);
+    const { data: archive } = verifyTransfer(f.directory, f.info, platform, requestId);
+    const source = join(f.root, "macos", f.tar);
+    copyFileSync(join(f.directory, f.tar), source);
+    writeFileSync(source + ".sig", signature(archive, f.info.version));
+    const out = join(f.root, "hosted");
+    const entry = collect(f.root, out, platform, f.info, key);
+    assert.deepEqual(entry.installers, [f.zip]);
+    assert.equal(entry.zipSha256, createHash("sha256").update(readFileSync(join(out, f.zip))).digest("hex"));
+    assert.deepEqual(readFileSync(join(out, f.tar)), archive);
+  });
+}
+
+test("the selected executor owns both Mac targets and the other matrix never includes a Mac", () => {
+  for (const channel of ["preview", "release"]) for (const executor of ["hosted", "local"]) {
+    const { hosted, local, other } = distributionPlan(channel, executor);
+    const mac = platforms[channel].filter(name => name.startsWith("darwin-"));
+    const rest = platforms[channel].filter(name => !mac.includes(name));
+    assert.deepEqual(hosted.map(item => item.platform), executor === "hosted" ? mac : []);
+    assert.deepEqual(local.map(item => item.platform), executor === "local" ? mac : []);
+    assert.deepEqual(other.map(item => item.platform), rest);
+  }
+  assert.throws(() => distributionPlan("release", "unknown"));
+});
+
+test("only exact artifact IDs and platforms from one attempt can reach the manifest", () => {
+  for (const channel of ["preview", "release"]) for (const executor of ["hosted", "local"]) {
+    const items = platforms[channel].map((platform, i) => ({
+      id: 501 + i, name: "distribution-2-" + platform, expired: false, workflow_run: { id: 91 },
+    }));
+    const ids = Object.fromEntries(items.map((item, i) => [platforms[channel][i], String(item.id)]));
+    const select = (list = items, claims = ids) => selectArtifacts(channel, executor, 91, 2, list, claims);
+    const past = { ...items[0], name: "distribution-1-darwin-aarch64", id: 31 };
+    assert.deepEqual(select([...items, past, { name: "mac-transfer-2" }]), items.map(item => item.id));
+    assert.throws(() => select(items.slice(1)));
+    assert.throws(() => select([...items, { ...items[0], id: 800 }]));
+    for (const change of [{ id: 300 }, { expired: true }, { workflow_run: { id: 92 } }]) {
+      assert.throws(() => select([{ ...items[0], ...change }, ...items.slice(1)]));
+    }
+    assert.throws(() => select(items, { ...ids, "darwin-aarch64": "31" }));
+    assert.throws(() => select(items, { ...ids, "darwin-aarch64": undefined }));
+  }
+});
+
+test("a pilot requires a separate trusted updater key and an isolated bundle identifier", () => {
+  const info = identity("preview", "2026.12.0-preview.1021", sha, "preview-" + sha);
+  for (const localMac of [true, false]) {
+    const pilot = buildConfig(info, { localMac, pilot: true, pilotKey: key });
+    assert.equal(pilot.identifier, "app.oxbow.pilot");
+    assert.equal(pilot.plugins.updater.pubkey, key);
+    assert.equal(pilot.plugins.updater.requireSignedVersion, true);
+    assert.equal(pilot.bundle.createUpdaterArtifacts, !localMac);
+    assert.throws(() => buildConfig(info, { localMac, pilot: true }));
+    const production = JSON.parse(readFileSync("app/src-tauri/tauri.conf.json")).plugins.updater.pubkey;
+    assert.throws(() => buildConfig(info, { localMac, pilot: true, pilotKey: production }));
+    assert.equal(buildConfig(info, { localMac }).identifier, undefined);
+  }
+});
+
+test("downloaded artifacts are isolated before merging and unexpected files cannot overwrite assets", t => {
+  const { root, directory, info } = fixture(t, "release");
+  const download = join(root, "download");
+  for (const platform of platforms.release) {
+    const dest = join(download, "distribution-2-" + platform);
+    mkdirSync(join(dest, "metadata"), { recursive: true });
+    const file = platform + ".json";
+    const entry = JSON.parse(readFileSync(join(directory, "metadata", file)));
+    copyFileSync(join(directory, "metadata", file), join(dest, "metadata", file));
+    for (const name of [entry.filename, entry.filename + ".sig", ...entry.installers]) copyFileSync(join(directory, name), join(dest, name));
+  }
+  const assembled = join(root, "assembled");
+  mergePackages(download, assembled, info, 2);
+  manifest(assembled, info, "MrFreeZZZ/oxbow", "test", key);
+  writeFileSync(join(download, "distribution-2-linux-x86_64", "latest.json"), "unexpected");
+  assert.throws(() => mergePackages(download, join(root, "bad"), info, 2));
+});
+
+test("the pre-checkout guard enforces exact case for refs and controller modes", t => {
+  const workflow = readFileSync(".github/workflows/distribution.yml", "utf8");
+  const guard = workflow.match(/id: mode[\s\S]*?run: \|\n((?:          .*\n)+)/);
+  assert.ok(guard && guard.index < workflow.indexOf("actions/checkout@"));
+  const dir = mkdtempSync(join(tmpdir(), "oxbow-route-"));
+  const file = join(dir, "outputs");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  function invoke(extra) {
+    writeFileSync(file, "");
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", guard[1]], { env: {
+      GITHUB_OUTPUT: file, GITHUB_REF: "refs/heads/preview", GITHUB_EVENT_NAME: "workflow_dispatch",
+      CHANNEL: "preview", OXBOW_PILOT: "false", MODE: "preview", FORCE_HOSTED: "false", ...extra,
+    } });
+    return result.status === 0 ? readFileSync(file, "utf8").trim() : "rejected";
+  }
+  assert.equal(invoke({}), "enabled=true");
+  for (const change of [{ MODE: "ALL" }, { MODE: "other" }, { MODE: "" }, { FORCE_HOSTED: "true" }]) {
+    assert.equal(invoke(change), "enabled=false");
+  }
+  assert.equal(invoke({ GITHUB_REF: "refs/heads/Preview" }), "rejected");
+  const release = { CHANNEL: "release", GITHUB_REF: "refs/heads/main", MODE: "all" };
+  assert.equal(invoke(release), "rejected");
+  const pilot = { ...release, GITHUB_REF: "refs/heads/preview", OXBOW_PILOT: "true" };
+  assert.equal(invoke(pilot), "enabled=true");
+  assert.equal(invoke({ ...pilot, OXBOW_PILOT: "false", RELEASE_TAG: "v2026.12.0" }), "rejected");
+  assert.equal(invoke({ ...pilot, GITHUB_EVENT_NAME: "push" }), "rejected");
+  assert.equal(invoke({ ...pilot, GITHUB_REF: "refs/heads/Preview" }), "rejected");
+  assert.equal(invoke({ ...release, OXBOW_PILOT: "true" }), "enabled=true");
+  assert.equal(invoke({ ...release, RELEASE_TAG: "v2026.12.0", MODE: "preview" }), "enabled=false");
+  assert.equal(invoke({ ...release, RELEASE_TAG: "v2026.12.0", GITHUB_REF: "refs/heads/Main" }), "rejected");
+  assert.equal(invoke({ ...release, GITHUB_REF: "refs/tags/v2026.12.0", GITHUB_EVENT_NAME: "push", RELEASE_TAG: "v2026.12.0" }), "enabled=true");
 });

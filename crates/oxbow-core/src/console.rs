@@ -159,12 +159,20 @@ pub fn observe<T>(observer: impl Fn(&Entry) + 'static, work: impl FnOnce() -> T)
 /// folders at once: [`Helpers::help`] runs work on such a thread, and [`Helpers::join`], back
 /// on the entry's thread, puts what they ran in the entry, in the order they started.
 #[derive(Clone, Default)]
-pub(crate) struct Helpers(Arc<Mutex<Vec<(PathBuf, Ran)>>>, Option<Role>);
+pub(crate) struct Helpers {
+    commands: Arc<Mutex<Vec<(PathBuf, Ran)>>>,
+    role: Option<Role>,
+    unkept: bool,
+}
 
 impl Helpers {
     /// Helpers whose commands are for what this thread's are for now, e.g. an Undo snapshot.
     pub(crate) fn here() -> Self {
-        Helpers(Default::default(), ROLE.with(Cell::get))
+        Self {
+            commands: Default::default(),
+            role: ROLE.get(),
+            unkept: UNKEPT.get(),
+        }
     }
 
     /// Run `f` on this thread for the entry.
@@ -177,16 +185,17 @@ impl Helpers {
             }
         }
         let _back = Back(HELPING.with(|helping| helping.borrow_mut().replace(self.clone())));
-        match self.1 {
+        let run = || match self.role {
             Some(role) => with(role, f),
             None => f(),
-        }
+        };
+        if self.unkept { without_output(run) } else { run() }
     }
 
     /// Put what the helping threads ran in the entry open on this thread; without one, each is
     /// an entry of its own, as for any command run outside an entry.
     pub(crate) fn join(self) {
-        let mut all = std::mem::take(&mut *self.0.lock().expect("console helpers lock"));
+        let mut all = std::mem::take(&mut *self.commands.lock().expect("console helpers lock"));
         all.sort_by_key(|(_, ran)| ran.time);
         let left = OPEN.with(|open| match open.borrow_mut().as_mut() {
             Some(open) => {
@@ -479,7 +488,11 @@ impl Started {
     fn log(self, code: Option<i32>, stopped: bool, output: Output) {
         let mut ran = self.ran(code, stopped, output);
         if let Some(helpers) = HELPING.with(|helping| helping.borrow().clone()) {
-            helpers.0.lock().expect("console helpers lock").push((self.dir, ran));
+            helpers
+                .commands
+                .lock()
+                .expect("console helpers lock")
+                .push((self.dir, ran));
             return;
         }
         let unscoped = OPEN.with(|open| open.borrow().is_none());

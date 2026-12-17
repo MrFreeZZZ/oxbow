@@ -141,7 +141,7 @@ pub fn note(app: &AppHandle, path: &Path, found: &[TrustFinding]) {
 /// Settings.
 pub fn check(app: &AppHandle, repo: &Repo) -> crate::CommandResult<(Vec<TrustFinding>, bool)> {
     let workdir = repo.workdir();
-    let found = oxbow_core::trust::scan(workdir).map_err(|err| err.to_string())?;
+    let found = oxbow_core::trust::scan_repo(repo).map_err(|err| err.to_string())?;
     if found.is_empty() {
         return Ok((found, true));
     }

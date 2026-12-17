@@ -47,7 +47,7 @@ const LATER: u8 = u8::MAX;
 pub struct GraphCommit {
     /// Rows of the parents, in parent order. `None` for a parent that is not part of the
     /// loaded history (shallow clone or a history limit).
-    pub parents: Vec<Option<RowIndex>>,
+    pub parents: smallvec::SmallVec<[Option<RowIndex>; 2]>,
     /// Whether this commit is on the trunk's first-parent chain.
     pub trunk: bool,
     /// Name used to color a branch line that starts at this commit (a branch tip).
@@ -105,10 +105,13 @@ pub struct RowLayout {
     /// Color of the commit dot (0 = trunk, `1..=BRANCH_COLORS` = branch palette, `STASH_COLOR` = stash).
     pub color: u8,
     /// Colors of branches that fork from this commit, drawn as a ring around the dot.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fork_colors: Vec<u8>,
     /// For a merge commit, colors of the branches it brought in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub merge_colors: Vec<u8>,
     /// Lines from the center of this row to the center of the next row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<Segment>,
     /// Rightmost column that has a line or a dot in this row; the commit text starts after it.
     pub width: u16,
@@ -896,11 +899,11 @@ mod tests {
         // 0 a merge of 5000 parents outside the loaded history, then 300 branches whose parents
         // are all outside it too.
         let mut merge = commit(&[], true);
-        merge.parents = vec![None; 5000];
+        merge.parents = smallvec::smallvec![None; 5000];
         let mut commits = vec![merge];
         commits.extend((1..=300).map(|_| {
             let mut tip = commit(&[], false);
-            tip.parents = vec![None];
+            tip.parents = smallvec::smallvec![None];
             tip
         }));
         let rows = layout(&commits, None).rows;
@@ -913,7 +916,7 @@ mod tests {
     #[test]
     fn missing_parent_runs_to_the_bottom() {
         let mut c = commit(&[], true);
-        c.parents = vec![None];
+        c.parents = smallvec::smallvec![None];
         let rows = layout(&[c], None).rows;
         assert_eq!(rows[0].segments, vec![straight(0, 0)]);
     }
@@ -999,7 +1002,7 @@ mod tests {
 
     fn with_wip(commits: &[GraphCommit], head: RowIndex, color: Option<u8>) -> Vec<GraphCommit> {
         let mut out = vec![GraphCommit {
-            parents: vec![Some(head + 1)],
+            parents: smallvec::smallvec![Some(head + 1)],
             side: true,
             color,
             unpushed: true,

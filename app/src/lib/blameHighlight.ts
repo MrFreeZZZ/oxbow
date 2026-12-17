@@ -1,3 +1,5 @@
+import { syntaxPalette } from "./syntaxPalette.ts";
+import { sameSyntaxLook } from "./diffSyntaxThemes.ts";
 import { EMPTY_RANGES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRanges, syntaxStalled } from "./browseCodeSyntax.ts";
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
 import { plainSyntaxSlot } from "./diffSyntax.ts";
@@ -20,6 +22,7 @@ export function blameHighlight(
   const cached = new Set<number>();
   const retryAt = new Map<number, { block: number; generation?: number }>();
   const failed = new Set<number>();
+  const stale = new Set<number>();
   const resume = nextSyntaxRun();
   let text = "";
   let indexed = 0;
@@ -43,7 +46,7 @@ export function blameHighlight(
     return to === indexed ? text : text.slice(0, offsets[to]);
   }
 
-  const missing = (block: number) => wanted.has(block) && blocks[block].value === undefined && !failed.has(block);
+  const missing = (block: number) => wanted.has(block) && (blocks[block].value === undefined || stale.has(block)) && !failed.has(block);
   function nextBlock() {
     let first: number | undefined;
     for (const block of wanted.keys()) {
@@ -75,6 +78,7 @@ export function blameHighlight(
       if (signal.aborted) return;
       progress = block;
       if (block < first) return;
+      stale.delete(block);
       blocks[block].value = ranges;
       cached.add(block);
       if (ranges.length) colored(block);
@@ -83,11 +87,16 @@ export function blameHighlight(
       onGeneration: (next) => { generation = next; },
     });
     active = undefined;
-    if (!signal.aborted && blocks[first].value === undefined) {
+    if (!signal.aborted && missing(first)) {
       const previous = retryAt.get(first);
       // A time slice can stop while replaying the unseen prefix. Keep going while it advances.
-      if (done || syntaxStalled(previous, progress, generation)) failed.add(first);
-      else retryAt.set(first, { block: progress, generation });
+      if (done || syntaxStalled(previous, progress, generation)) {
+        failed.add(first);
+        if (stale.delete(first)) {
+          cached.delete(first);
+          blocks[first].value = undefined;
+        }
+      } else retryAt.set(first, { block: progress, generation });
     } else {
       retryAt.delete(first);
     }
@@ -101,8 +110,24 @@ export function blameHighlight(
       if (wanted.has(block)) continue;
       blocks[block].value = undefined;
       cached.delete(block);
+      stale.delete(block);
     }
   }
+
+  function invalidate(keep = false) {
+    active?.controller.abort();
+    stale.clear();
+    if (keep) {
+      for (const block of cached) stale.add(block);
+    } else {
+      for (const block of cached) blocks[block].value = undefined;
+      cached.clear();
+    }
+    retryAt.clear();
+    failed.clear();
+    schedule();
+  }
+  const unsubscribe = syntaxPalette.onReset(invalidate);
 
   return {
     ranges(line: number, length: number) {
@@ -117,13 +142,9 @@ export function blameHighlight(
     },
     setTheme(next: string) {
       if (disposed || next === theme) return;
+      const keep = sameSyntaxLook(theme, next);
       theme = next;
-      active?.controller.abort();
-      for (const block of cached) blocks[block].value = undefined;
-      cached.clear();
-      retryAt.clear();
-      failed.clear();
-      schedule();
+      invalidate(keep);
     },
     draw(from: number, length: number) {
       return () => {
@@ -154,6 +175,8 @@ export function blameHighlight(
       };
     },
     dispose() {
+      unsubscribe();
+      stale.clear();
       disposed = true;
       enabled = false;
       clearTimeout(timer);

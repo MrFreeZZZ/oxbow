@@ -75,11 +75,15 @@
           : `Fetch from ${history.remotes.length > 1 ? "all remotes" : remote.remote} · right-click, or the repository menu, for Activity`}
     >
       {#if activity.running}
-        {@const percent = activity.percent ?? 25}
-        <svg class="icon ring" class:spin={activity.percent === null} viewBox="0 0 16 16">
-          <circle cx="8" cy="8" r="5.5" class="ring-track" />
-          <circle cx="8" cy="8" r="5.5" class="ring-fill" pathLength="100" stroke-dasharray="{percent} {100 - percent}" />
-        </svg>
+        <span class="ring" class:spin={activity.percent === null} aria-hidden="true">
+          {#if activity.percent !== null}<LucideIcon name="circle" color="var(--sep)" />{/if}
+          {#if activity.percent !== 0}
+            {@const percent = activity.percent ?? 78}
+            <span class="ring-fill" style:stroke-dasharray="{percent} {100 - percent}">
+              <LucideIcon name="circle" color="var(--accent)" />
+            </span>
+          {/if}
+        </span>
       {:else}
         <LucideIcon name="refresh-cw" />
         {#if activity.problem}<span class="dot"></span>{/if}
@@ -146,24 +150,20 @@
     position: relative;
   }
   .ring {
+    display: grid;
     width: 18px;
     height: 18px;
     contain: layout paint;
     transform: rotate(-90deg);
   }
-  .ring circle {
-    fill: none;
-    stroke-width: 1.8;
-  }
-  .ring-track {
-    stroke: var(--sep);
+  .ring > :global(svg), .ring-fill {
+    grid-area: 1 / 1;
   }
   .ring-fill {
-    stroke: var(--accent);
-    stroke-linecap: round;
+    display: flex;
     transition: stroke-dasharray 0.2s;
   }
-  /* A rotating transform can change how WKWebView paints the diff behind the toolbar. */
+  /* Match the 78% arc of loader-circle without rotating a layer over the diff in WKWebView. */
   .ring.spin .ring-fill {
     animation: ring-spin 1.2s linear infinite;
   }

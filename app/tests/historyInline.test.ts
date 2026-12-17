@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, newNavigationTrail, recordPlace } from "../src/lib/backStack.ts";
-import { historyFileAt, historyFileIndex, historyFileTop, type HistoryFileRow, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
+import { fileListDefaults } from "../src/lib/fileListSettings.ts";
+import {
+  historyFileGeometry, historyFileAt, historyFileIndex, historyFileOffsets, historyFileTop,
+  registerHistoryFiles, revealHistoryFile, type HistoryFileRow, type HistoryFilesViewport,
+} from "../src/lib/historyFiles.ts";
 
 test("the index of a focused file is validated against the current rows", () => {
   const rows = [{ key: "folder" }, { key: "selected" }, { key: "next" }];
@@ -21,6 +25,32 @@ test("revealing an indexed file reads only that row and uses the viewport's row 
     lists: new Map([[block, { rows: () => rows, top: () => 40 }]]),
   };
   assert.equal(historyFileTop(view, "selected", { block, index: 1 }), 74);
+});
+
+test("mixed search rows use the same offsets for paging, anchors and keyboard reveal", () => {
+  const rows = ["dir", "a:1", "a:2", "sub", "b:2"].map(key => ({ key }));
+  const offsets = historyFileOffsets(rows, row => row.key.includes(":") ? 44 : 24);
+  assert.deepEqual(offsets, [0, 24, 68, 112, 136, 180]);
+  const node = { getBoundingClientRect: () => ({ top: 100 }), scrollTop: 0 } as HTMLDivElement;
+  const block = { getBoundingClientRect: () => ({ top: 110 }) } as HTMLElement;
+  const view: HistoryFilesViewport = {
+    node, top: 0, height: 100, layout: null, scrollPadding: 0,
+    scrollTo(top) { this.top = top; },
+    lists: new Map([[block, { rows: () => rows, top: () => 10, offsets: () => offsets }]]),
+  };
+  assert.equal(historyFileAt(view, 9), undefined);
+  assert.equal(historyFileAt(view, 77.5)?.key, "a:1");
+  assert.equal(historyFileAt(view, 78)?.key, "a:2");
+  assert.equal(historyFileAt(view, 189)?.key, "b:2");
+  assert.equal(historyFileAt(view, 190), undefined);
+  assert.equal(historyFileAt(view, 200, true)?.top, 146);
+  assert.equal(historyFileTop(view, "sub"), 122);
+  const registration = registerHistoryFiles(node, view);
+  revealHistoryFile(node, "b:2", { block, index: 4 });
+  assert.equal(view.top, 90);
+  revealHistoryFile(node, "a:1", { block, index: 1 });
+  assert.equal(view.top, 34);
+  registration.destroy();
 });
 
 test("paging across a heading can use the nearest cached file and its index", () => {
@@ -83,4 +113,12 @@ test("a History jump keeps the position before moving to another entry", () => {
   assert.deepEqual(nav.trail.places[0], {
     view: "history", commit: "a", file: { path: "f.ts" }, scroll: saved,
   });
+});
+
+test("History offsets the list past crossing lanes while keeping the guide on the commit", () => {
+  const lane = 20;
+  const settings = { ...fileListDefaults, inset: 31, guideX: 13, guideWidth: 6 };
+  assert.deepEqual(historyFileGeometry(lane, lane, lane, 6), { inset: 23, guideLeft: 16, guideWidth: 8 });
+  assert.deepEqual(historyFileGeometry(lane, 35, 65, 6, settings), { inset: 76, guideLeft: 34, guideWidth: 6 });
+  assert.deepEqual(historyFileGeometry(lane, 24, 24, 6), { inset: 27, guideLeft: 20, guideWidth: 8 });
 });

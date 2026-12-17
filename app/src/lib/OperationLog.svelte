@@ -1,8 +1,9 @@
 <script lang="ts">
   import OperationList from "./OperationList.svelte";
   import LucideIcon from "./LucideIcon.svelte";
-  import { save } from "@tauri-apps/plugin-dialog";
-  import { bytes } from "./unusual";
+  import DeepRecoveryView from "./DeepRecoveryView.svelte";
+  import type { OperationActions } from "./operationLogMenu";
+  import { fileListDefaults } from "./fileListSettings";
   import { untrack } from "svelte";
   import { useRepoScope } from "./repoScope";
   import { popoverEscape } from "./popoverEscape";
@@ -29,6 +30,7 @@
 
   let {
     repo,
+    copy,
     run,
     onCompare,
     onShow,
@@ -38,6 +40,7 @@
     version = 0,
   }: {
     repo: string;
+    copy: OperationActions["copy"];
     run: (request: Request) => void;
     /** Show the repository now beside how it was at a step, in History's details panel. */
     onCompare: (entry: OpEntry, after: boolean) => void;
@@ -84,44 +87,22 @@
     view.updateReflog({ source, kind, text, allMoves: all }, typing);
   }
 
-  let pageSize = $state(60);
-  let preview = $state<{ id: string; text: string | null; loading: boolean } | null>(null);
+  let recoveryFiles = $state<DeepRecoveryView>();
   $effect(() => {
     if (!oplog.open || view.tab !== "deep") return;
     const owner = view;
     return () => {
       oplog.stopScan(owner);
-      clearPreview();
-      pageSize = 60;
+      owner.filterDeep({ text: "", size: "all" });
     };
   });
 
-  function clearPreview() {
-    oplog.menuPreviewRead.cancel();
-    preview = null;
+  function escape() {
+    if (!recoveryFiles?.escape()) oplog.open = false;
   }
 
   const groups = { commits: "Commits", stashes: "Stashes", files: "Files" } as const;
   const categories = Object.keys(groups) as (keyof typeof groups)[];
-  function previewFile(id: string) {
-    if (preview?.id === id) return clearPreview();
-    preview = { id, text: null, loading: true };
-    void oplog.menuPreviewRead.run(
-      () => scope.api.lostFileText(id, true),
-      text => { preview = { id, text, loading: false }; },
-      err => { preview = null; scope.confirm.fail(err); },
-    );
-  }
-
-  async function saveFile(id: string) {
-    try {
-      const to = await save({ title: "Save recovered file", defaultPath: "recovered-" + id.slice(0, 7) });
-      if (to) {
-        await scope.api.saveLostFile(id, to);
-        scope.confirm.say("Saved recovered file.", "done");
-      }
-    } catch (err) { scope.confirm.fail(err); }
-  }
 
   function show(entry: ReflogEntry) {
     oplog.open = false;
@@ -187,10 +168,13 @@
   </div>
   {#if view.tab === "deep"}
     {@const result = oplog.recovery}
-    <p class="intro">Search local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
+    {#if result || view.deep.category !== "files"}
+      <p class="intro">Search local Git objects for work missing from the log. Scanning does not change your files or branches.</p>
+    {/if}
     <div class="filters">
       {#each categories as group}
-        <button class="button small" aria-pressed={group === view.deep.category} onclick={() => { view.deep.category = group; clearPreview(); pageSize = 60; }}>
+        <button class="button small" aria-pressed={group === view.deep.category}
+          onclick={() => { if (group !== view.deep.category) view.filterDeep({ text: "", size: "all" }, group); }}>
           {groups[group]}{result ? " · " + result[group].length : ""}
         </button>
       {/each}
@@ -198,36 +182,20 @@
       {#if oplog.scanning}
         <button class="button small" onclick={() => oplog.stopScan()}>Stop</button>
       {:else}
-        <button class="button small primary" onclick={() => { clearPreview(); pageSize = 60; void oplog.scan(view); }}>{result ? "Scan Again" : "Scan"}</button>
+        <button class="button small primary" onclick={() => void oplog.scan(view)}>{result ? "Scan Again" : "Scan"}</button>
       {/if}
     </div>
     {#if oplog.scanning}<div class="intro" role="status">{oplog.scanning}</div>{/if}
-    {#if oplog.scanError}<div class="intro" role="alert">{errorLine(oplog.scanError)}</div>{/if}
-    {#if result}
+    {#if view.deep.category === "files"}
+      <DeepRecoveryView bind:this={recoveryFiles} compact popover={true} {copy} {onShow} {onBranch} {onRestore} />
+    {:else if oplog.scanError}
+      <div class="intro" role="alert">{errorLine(oplog.scanError)}</div>
+    {:else if result}
       {#if !result[view.deep.category].length}
-          <div class="empty">No {groups[view.deep.category].toLowerCase()} found in this scan.</div>
-        {:else if view.deep.category === "files"}
-        <OperationList items={result.files.slice(0, pageSize)} keyOf={item => item.id}>
-          {#snippet children(file)}
-            <div class="row">
-              <span class="words"><span class="title mono" title={file.id}>{file.id.slice(0, 12)} · {bytes(file.size)}</span><span class="detail">Original name unknown</span></span>
-              <button class="button small" onclick={() => previewFile(file.id)}>{preview?.id === file.id ? "Close" : "Preview"}</button>
-              <button class="button small" onclick={() => saveFile(file.id)}>Save As…</button>
-            </div>
-            {#if preview?.id === file.id}
-              {#if preview.loading}<p class="intro">Reading…</p>
-              {:else if preview.text === null}<p class="intro">Binary, non-UTF-8 or too large to preview. Save As keeps the original bytes.</p>
-              {:else}
-                {@const text = preview.text}
-                <button class="link" onclick={() => navigator.clipboard.writeText(text).then(() => scope.confirm.say("Copied contents.", "done"), (err) => scope.confirm.fail(err))}>Copy Contents</button>
-                <pre class="blob">{text || "Empty file"}</pre>
-              {/if}
-            {/if}
-          {/snippet}
-        </OperationList>
-        {:else}
+        <div class="empty">No {groups[view.deep.category].toLowerCase()} found in this scan.</div>
+      {:else}
         {#key view.deep.category}
-          <OperationList items={result[view.deep.category].slice(0, pageSize)} keyOf={item => item.id}>
+          <OperationList items={result[view.deep.category].slice(0, view.deep.limit)} keyOf={item => item.id}>
             {#snippet children(entry)}
               <div class="row">
                 <span class="tile"><LucideIcon name={moveIcon(entry)} size={15} /></span>
@@ -248,8 +216,8 @@
       {/if}
       <div class="foot">
         <span>Only objects still stored locally can be recovered.</span>
-        {#if result[view.deep.category].length > pageSize}
-          <button class="link" onclick={() => pageSize += 60}>Load More</button>
+        {#if result[view.deep.category].length > view.deep.limit}
+          <button class="link" onclick={() => view.deep.limit += fileListDefaults.deepPageSize}>Load More</button>
         {/if}
       </div>
     {/if}
@@ -386,7 +354,7 @@
   {#if oplog.open}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="catcher" onclick={() => (oplog.open = false)}></div>
-    <div class="pop" role="dialog" use:popoverEscape={() => (oplog.open = false)} aria-label="Operation Log">
+    <div class="pop" role="dialog" use:popoverEscape={escape} aria-label="Operation Log">
       {@render body()}
     </div>
   {/if}
@@ -412,14 +380,23 @@
     max-width: calc(100vw - 32px);
     padding: 14px 8px 8px;
     border-radius: var(--radius-sheet);
-    background: var(--sheet);
-    -webkit-backdrop-filter: blur(30px) saturate(1.8);
-    backdrop-filter: blur(30px) saturate(1.8);
     border: 0.5px solid var(--glass-border);
     box-shadow: var(--shadow-pop);
     display: flex;
     flex-direction: column;
   }
+  /* Keep fixed menus and the expanded preview positioned against the window. */
+  .pop::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--sheet);
+    -webkit-backdrop-filter: blur(30px) saturate(1.8);
+    backdrop-filter: blur(30px) saturate(1.8);
+  }
+  .pop:has(:global(.standalone-files)) { overflow: auto; }
   .head {
     display: flex;
     align-items: baseline;
@@ -453,17 +430,6 @@
     white-space: nowrap;
   }
   .filters button[aria-pressed="true"] { background: var(--side-sel); }
-  .blob {
-    margin: 6px 10px;
-    padding: var(--space-3);
-    background: var(--field);
-    border-radius: var(--radius-m);
-    font: var(--text-small) var(--mono);
-    max-height: 220px;
-    flex-shrink: 0;
-    user-select: text;
-    overflow: auto;
-  }
   .filters {
     display: flex;
     flex-wrap: wrap;

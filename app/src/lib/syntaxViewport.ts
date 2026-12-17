@@ -1,3 +1,5 @@
+import { syntaxPalette } from "./syntaxPalette.ts";
+import { sameSyntaxLook } from "./diffSyntaxThemes.ts";
 import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxLanguage, syntaxRanges, syntaxStalled, type CodeRange, type SyntaxCheckpoint } from "./browseCodeSyntax.ts";
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
 
@@ -84,8 +86,9 @@ export function readSyntaxLines(
     if (end > MAX_CODE_BYTES) return Promise.resolve(false);
     offsets[i + 1] = end;
   }
+  const generation = syntaxPalette.generation;
   return read(path, lines.join("\n") + "\n", ({ block, ranges }) => {
-    if (signal.aborted) return false;
+    if (signal.aborted || generation !== syntaxPalette.generation) return false;
     if (!ranges.length || !Number.isInteger(block) || block < 0) return;
     const first = block * SYNTAX_BLOCK_LINES;
     const end = Math.min(first + SYNTAX_BLOCK_LINES, offsets.length - 1);
@@ -97,7 +100,7 @@ export function readSyntaxLines(
       starts[line - first] = token;
     }
     return accept(block, (line) => {
-      if (line < first || line >= end) return EMPTY_RANGES;
+      if (generation !== syntaxPalette.generation || line < first || line >= end) return EMPTY_RANGES;
       const start = offsets[line];
       const stop = offsets[line + 1] - 1;
       return start === stop ? EMPTY_RANGES : syntaxRanges(ranges, start, stop, starts[line - first]);
@@ -117,6 +120,7 @@ export function syntaxViewport(
   const drawn = new Map<number, number>();
   const progressByBlock = new Map<number, { block: number; generation?: number }>();
   const failed = new Set<number>();
+  const stale = new Set<number>();
   const limit = Math.ceil(source.lines / SYNTAX_BLOCK_LINES);
   let wanted = new Set<number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -124,13 +128,14 @@ export function syntaxViewport(
   let hasCheckpoint = false;
   let stopped = false;
 
-  const missing = (block: number) => wanted.has(block) && !cached.has(block) && !failed.has(block);
+  const missing = (block: number) => wanted.has(block) && (!cached.has(block) || stale.has(block)) && !failed.has(block);
   const settled = () => ![...wanted].some(missing);
   function prune() {
     for (const block of cached.keys()) {
       if (cached.size <= CACHED_BLOCKS) break;
       if (!wanted.has(block)) {
         cached.delete(block);
+        stale.delete(block);
         changed(block);
       }
     }
@@ -149,6 +154,13 @@ export function syntaxViewport(
     }, delay);
   }
 
+  function fail(block: number) {
+    stale.delete(block);
+    cached.delete(block);
+    failed.add(block);
+    changed(block);
+  }
+
   async function load() {
     const first = [...wanted].filter(missing).sort((a, b) => a - b)[0];
     if (first === undefined) {
@@ -160,10 +172,7 @@ export function syntaxViewport(
     const maxLine = Math.min(source.lines, (last + 1) * SYNTAX_BLOCK_LINES);
     const text = source.prefix(maxLine);
     if (!text || text.length > MAX_CODE_BYTES) {
-      for (let block = first; block <= last; block++) {
-        failed.add(block);
-        changed(block);
-      }
+      for (let block = first; block <= last; block++) fail(block);
       schedule();
       return;
     }
@@ -177,6 +186,7 @@ export function syntaxViewport(
       hasCheckpoint = true;
       progress = Math.max(progress, block);
       if (block < first || block > last) return;
+      stale.delete(block);
       cached.set(block, ranges);
       changed(block);
     }, {
@@ -187,8 +197,7 @@ export function syntaxViewport(
     if (!signal.aborted && missing(first)) {
       const previous = progressByBlock.get(first);
       if (done || syntaxStalled(previous, progress, generation)) {
-        failed.add(first);
-        changed(first);
+        fail(first);
       } else {
         progressByBlock.set(first, { block: progress, generation });
       }
@@ -216,24 +225,33 @@ export function syntaxViewport(
     schedule();
   }
 
+  function invalidate(keep = false) {
+    active?.request.abort();
+    clearTimeout(timer);
+    timer = undefined;
+    delay = 0;
+    inherit = undefined;
+    hasCheckpoint = false;
+    const affected = [...cached.keys(), ...failed];
+    stale.clear();
+    if (keep) {
+      for (const block of cached.keys()) stale.add(block);
+    } else cached.clear();
+    failed.clear();
+    progressByBlock.clear();
+    for (const block of affected) changed(block);
+    schedule();
+  }
+  const unsubscribe = syntaxPalette.onReset(invalidate);
+
   return {
     show,
     settled,
     setTheme(next: string) {
       if (stopped || next === theme) return;
+      const keep = sameSyntaxLook(theme, next);
       theme = next;
-      active?.request.abort();
-      clearTimeout(timer);
-      timer = undefined;
-      delay = 0;
-      inherit = undefined;
-      hasCheckpoint = false;
-      const affected = [...cached.keys(), ...failed];
-      cached.clear();
-      failed.clear();
-      progressByBlock.clear();
-      for (const block of affected) changed(block);
-      schedule();
+      invalidate(keep);
     },
     draw(blocks: readonly number[]) {
       if (stopped) return;
@@ -252,14 +270,17 @@ export function syntaxViewport(
     ranges: (block: number) => failed.has(block) ? EMPTY_BLOCK : cached.get(block),
     snapshot() {
       if (cached.size === 0) return;
+      const generation = syntaxPalette.generation;
       const blocks = new Map(cached);
-      return (block: number) => blocks.get(block);
+      return (block: number) => generation === syntaxPalette.generation ? blocks.get(block) : undefined;
     },
     checkpoint(through: number): SyntaxCheckpoint | undefined {
       if (hasCheckpoint) return { id: resume, through };
       if (inherit) return { id: inherit.id, through: Math.min(through, inherit.through) };
     },
     dispose() {
+      unsubscribe();
+      stale.clear();
       stopped = true;
       clearTimeout(timer);
       active?.request.abort();

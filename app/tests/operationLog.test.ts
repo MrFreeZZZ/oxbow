@@ -1,3 +1,4 @@
+import { fileListDefaults } from "../src/lib/fileListSettings.ts";
 import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,7 +9,7 @@ import { test } from "node:test";
 import type { OpEntry, ReflogEntry, SnapshotComparison } from "../src/lib/types.ts";
 import * as view from "../src/lib/operationLogView.ts";
 import { stepTarget } from "../src/lib/operationLogView.ts";
-import { stepDates } from "../src/lib/operationLogFilters.ts";
+import { reflogKey, stepDates } from "../src/lib/operationLogFilters.ts";
 import { shortId, splitPath } from "../src/lib/format.ts";
 
 const sha = "a".repeat(40);
@@ -147,8 +148,8 @@ const compiled = compileModule(ts.transpile(`${source}
       state: () => ({ recorded, failure }),
     };
   }
-  function mountDeep(oplog) {
-    const view = $derived(oplog.screen);
+  function mountDeep(oplog, popover = false) {
+    const view = $derived(popover ? oplog.menu : oplog.screen);
     const deep = $derived(view.deep);
     const files = $derived(deep.category === "files");
     const result = $derived(oplog.recovery);
@@ -160,13 +161,13 @@ const compiled = compileModule(ts.transpile(`${source}
     let version = $state(0);
     ${effects}
     ${menuWrites}
-    return { preview: value => preview = value, current: () => preview, refresh: () => version++, setTab, write: (...args) => write(...args) };
+    return { refresh: () => version++, setTab, write: (...args) => write(...args) };
   }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
   { filename: "oplog.svelte.js", generate: "client" }).js.code.replace(/^import .*;$/gm, "");
 const { OplogState, mountMenu, mountDeep, mountList, mountChanges, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
-  "ReadLane", "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "stepDates", "onDestroy",
+  "fileListDefaults", "ReadLane", "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "stepDates", "onDestroy",
   compiled + "; return { OplogState, mountMenu, mountDeep, mountList, mountChanges, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot };",
-)(ReadLane, runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", stepDates, (cleanup: () => void) => runtime.user_effect(() => cleanup));
+)(fileListDefaults, ReadLane, runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", stepDates, (cleanup: () => void) => runtime.user_effect(() => cleanup));
 
 function comparisonState(compareSnapshot: (id: string, after: boolean) => Promise<SnapshotComparison>) {
   const api = { compareSnapshot, stopReads: async () => {} };
@@ -612,6 +613,9 @@ test("Browse Saved Files keeps the captured side even if the row is still presen
   log.entries = entries.slice(1);
   const before = actions(log.entries, entries[1], false);
   const after = actions(log.entries, entries[2], true);
+  assert.equal(before.icon, "undo-2");
+  assert.equal(after.icon, "history");
+  assert.equal(actions(log.entries, { ...entries[1], kind: "undo", title: "Undo “Stage”" }, false).icon, "rotate-cw");
   log.entries = entries;
   before.saved();
   after.saved();
@@ -754,6 +758,46 @@ test("creating a branch from a snapshot pins its commit even if it matches HEAD"
   assert.equal(branch.action.switch, false);
 });
 
+test("the Reflog menu targets the clicked move even when multiple rows share a commit", async () => {
+  const code = reflogView.slice(reflogView.indexOf("  function show("), reflogView.lastIndexOf("  $effect.pre("));
+  const entries = ["HEAD@{0}", "HEAD@{2}"].map(selector => ({
+    id: sha, selector, source: "HEAD", remote: false, time: 1797200000,
+  }));
+  const rows = entries.map(entry => ({ key: reflogKey(entry), entry }));
+  const log = { selected: rows[0].key, expanded: rows[0].key, details: "overview", entries };
+  const calls: unknown[] = [];
+  const receive = (entry: unknown) => calls.push(entry);
+  const confirm = { request: false };
+  const { open, close } = Function("log", "rows", "reflogKey", "confirm", "copy", "onBranch", "onShow", "table", ts.transpile(`
+    const menuIcons = {}, oplog = {}, tick = () => Promise.resolve();
+    let menu;
+    ${code}
+    return {
+      open(entry) {
+        rowMenu(entry, { preventDefault() {}, clientX: 20, clientY: 10 });
+        return rowEntries(menu.entry);
+      },
+      close: closeMenu,
+    };
+  `, { target: ts.ScriptTarget.ES2022 }))(log, rows, reflogKey, confirm, receive, receive, receive, { focusRow: receive });
+  const items = open(entries[1]);
+  assert.deepEqual(items.map((item: { label?: string }) => item.label ?? "sep"),
+    ["Open Changes", "Show in History", "Copy SHA", "sep", "Create Branch…"]);
+  close();
+  items[0].run();
+  await Promise.resolve();
+  assert.equal(log.selected, rows[1].key);
+  assert.equal(log.expanded, rows[1].key);
+  assert.equal(log.details, "changes");
+  items[1].run();
+  items[2].run();
+  items[4].run();
+  confirm.request = true;
+  assert.ok(open(entries[1])[4].off);
+  items[4].run();
+  assert.deepEqual(calls, [rows[1].key, entries[1], sha, entries[1]]);
+});
+
 test("the row menu uses its own recovery commit and disables a missing commit", () => {
   const code = fs.readFileSync(new URL("../src/lib/operationLogMenu.ts", import.meta.url), "utf8")
     .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
@@ -762,7 +806,12 @@ test("the row menu uses its own recovery commit and disables a missing commit", 
   const actions = { show: (id: string) => calls.push(id), branch: (id: string) => calls.push(id), copy: (s: string) => calls.push(s) };
   const entry = { ...entries[2], headAfter: { ...head, commit: "f".repeat(40) }, before: { ...entries[2].before, worktree: "private" } };
   for (const after of [false, true]) {
-    const list = menu(entry, after, actions);
+    const label = after ? "Restore to Here…" : "Undo…";
+    const list = menu(entry, after, { ...actions, label });
+    const groups = ["Compare with Now", "Browse Saved Files", "Show in History", "sep",
+      "Copy SHA", "Copy Operation Details", "sep", "Create Branch from Commit…"];
+    assert.deepEqual(list.map((item: { label?: string }) => item.label ?? "sep"),
+      after ? [...groups, "sep", label] : [label, "sep", ...groups]);
     const trees = { ...entry.before, worktree: "" };
     const stash = menu({ ...entry, before: trees, after: trees }, after, actions);
     for (const label of ["Compare with Now", "Browse Saved Files"]) {
@@ -839,23 +888,23 @@ test("switching recovery categories drops pending previews even when reopening t
   log.screen.filterDeep({}, "files");
   t.after(runtime.effect_root(() => mountDeep(log)));
   runtime.flush();
-  assert.equal(log.filePreview, null);
+  assert.equal(log.screen.filePreview, null);
   log.screen.deep.expanded = sha;
   runtime.flush();
-  assert.equal(log.filePreview.loading, true);
+  assert.equal(log.screen.filePreview.loading, true);
   log.screen.filterDeep({}, "commits");
   runtime.flush();
-  assert.equal(log.filePreview, null);
+  assert.equal(log.screen.filePreview, null);
   log.screen.filterDeep({}, "files");
   log.screen.deep.expanded = sha;
   runtime.flush();
   reading.reject(new Error("stale"));
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(log.filePreview, { id: sha, text: "", loading: false });
+  assert.deepEqual(log.screen.filePreview, { id: sha, text: "", loading: false });
   log.screen.deep.expanded = other;
   runtime.flush();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(log.filePreview, { id: other, text: null, loading: false });
+  assert.deepEqual(log.screen.filePreview, { id: other, text: null, loading: false });
 });
 
 test("Save As exports the chosen recovery object from the original tab", async () => {
@@ -877,11 +926,11 @@ test("restoring a stash returns to Stashes only while the original scan is curre
   const action = app.slice(app.indexOf("  async function recoverStash("), app.indexOf("  async function branchAtMove("));
   const mount = Function("oplog", "run", "restoreStashRequest", ts.transpile(`
     let repo = {}, view = "oplog", stashSel = null, resolving = false;
-    let stashJump = 0;
+    let stashJump = 0, stashJumpIndex = 5;
     function showDetails() {}
     ${app.slice(app.indexOf("  function goToStash("), app.indexOf("  /** Fix a Mistake", app.indexOf("  function goToStash(")))}
     ${action}
-    return { recoverStash, current: () => [view, stashSel] };
+    return { recoverStash, current: () => [view, stashSel, stashJumpIndex] };
   `, { target: ts.ScriptTarget.ES2022 }));
   const entry = { id: sha, summary: "Recovered work" };
   for (const next of ["same", "running", "complete"]) {
@@ -900,7 +949,7 @@ test("restoring a stash returns to Stashes only while the original scan is curre
     }
     restored.resolve(true);
     await restoring;
-    assert.deepEqual(screen.current(), next === "same" ? ["stashes", sha] : ["oplog", null]);
+    assert.deepEqual(screen.current(), next === "same" ? ["stashes", sha, undefined] : ["oplog", null, 5]);
     if (next === "running") {
       assert.ok(log.scanning);
       scan.resolve({ commits: [], stashes: [entry], files: [] });
@@ -945,7 +994,7 @@ test("invalid dates stay local and forgetting a repository cancels an active ref
   assert.equal(log.screen.reflog.error, null);
 });
 
-test("closing the Undo popover discards the preview and stops a scan owned by it", async t => {
+test("closing the Undo popover resets its filters and stops a scan owned by it", async t => {
   const scan = Promise.withResolvers<unknown>();
   const stops: string[][] = [];
   const log = new OplogState({
@@ -954,14 +1003,15 @@ test("closing the Undo popover discards the preview and stops a scan owned by it
   });
   log.menu.tab = "deep";
   log.open = true;
-  let menu!: ReturnType<typeof mountMenu>;
-  t.after(runtime.effect_root(() => { menu = mountMenu(log); }));
+  t.after(runtime.effect_root(() => mountMenu(log)));
   runtime.flush();
   const pending = log.scan(log.menu);
-  menu.preview({ id: sha, loading: false, text: "large contents" });
+  log.menu.filterDeep({ text: "abc", size: "large" }, "files");
+  log.screen.filterDeep({ text: "other" }, "files");
   log.open = false;
   runtime.flush();
-  assert.equal(menu.current(), null);
+  assert.deepEqual(log.menu.deep.filters, { text: "", size: "all" });
+  assert.equal(log.screen.deep.filters.text, "other");
   assert.deepEqual(stops, [["deepRecovery"]]);
   scan.resolve({ files: [], stashes: [], commits: [] });
   await pending;
@@ -1047,26 +1097,31 @@ test("file previews replace a pending read without stopping the new file or the 
   const stops: string[][] = [];
   const log = new OplogState({
     stopReads: async (lanes: string[]) => { stops.push(lanes); },
-    lostFileText: (id: string) => id === "old" ? old.promise : next.promise,
+    lostFileText: (id: string, popover: boolean) => popover ? menu.promise : id === "old" ? old.promise : next.promise,
   });
   log.recovery = { commits: [], stashes: [], files: [{ id: "old" }, { id: "next" }] };
   log.screen.filterDeep({}, "files");
   log.screen.deep.expanded = "old";
   const leave = runtime.effect_root(() => mountDeep(log));
   runtime.flush();
-  void log.menuPreviewRead.run(() => menu.promise, () => {}, () => {});
+  log.menu.filterDeep({}, "files");
+  log.menu.deep.expanded = "old";
+  const closeMenu = runtime.effect_root(() => mountDeep(log, true));
+  runtime.flush();
   log.screen.deep.expanded = "next";
   runtime.flush();
   old.reject("stopped");
   await Promise.resolve();
   assert.deepEqual(stops, []);
-  assert.equal(log.filePreview.id, "next");
-  assert.equal(log.filePreview.loading, true);
-  log.menuPreviewRead.cancel();
+  assert.equal(log.screen.filePreview.id, "next");
+  assert.equal(log.screen.filePreview.loading, true);
+  assert.deepEqual(log.menu.filePreview, { id: "old", loading: true, text: null });
+  closeMenu();
+  assert.equal(log.menu.filePreview, null);
   menu.reject("stopped");
   next.resolve("contents");
   await Promise.resolve();
-  assert.deepEqual(log.filePreview, { id: "next", loading: false, text: "contents" });
+  assert.deepEqual(log.screen.filePreview, { id: "next", loading: false, text: "contents" });
   leave();
   await Promise.resolve();
   assert.deepEqual(stops, [["menuLostFileText"]]);

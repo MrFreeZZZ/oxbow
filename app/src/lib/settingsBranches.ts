@@ -76,21 +76,25 @@ function moved(list: BranchPrefix[], index: number, by: number): BranchPrefix[] 
 function prefixRows(): Row[] {
   const list = prefixes();
   const rows = list.map(
-    (p, i): Row => ({
-      id: `prefix:${p.prefix}`,
-      label: p.prefix,
-      mono: true,
-      sub: () => [p.words, p.from === "production" && prefs.get("oxbow.branch.prefixStart") ? "starts from the production branch" : ""].filter(Boolean).join(" · "),
-      control: { type: "button", label: "Edit…", run: () => confirm.run(prefixRequest(i, { ...p })) },
-      more: () => {
-        const entries: MenuEntry[] = [];
-        if (i > 0) entries.push({ kind: "item", label: "Move Up", icon: menuIcons.up, run: () => saved(moved(list, i, -1)) });
-        if (i < list.length - 1) entries.push({ kind: "item", label: "Move Down", icon: menuIcons.down, run: () => saved(moved(list, i, 1)) });
-        if (entries.length) entries.push({ kind: "sep" });
-        entries.push({ kind: "item", label: "Remove Prefix", icon: menuIcons.drop, danger: true, run: () => saved(list.filter((_, j) => j !== i)) });
-        return entries;
-      },
-    }),
+    (p, i): Row => {
+      const edit = () => confirm.run(prefixRequest(i, { ...p }));
+      return {
+        id: `prefix:${p.prefix}`,
+        label: p.prefix,
+        mono: true,
+        sub: () => [p.words, p.from === "production" && prefs.get("oxbow.branch.prefixStart") ? "starts from the production branch" : ""].filter(Boolean).join(" · "),
+        control: { type: "button", label: "Edit…", run: edit },
+        more: () => {
+          const entries: MenuEntry[] = [{ kind: "item", label: "Edit…", icon: menuIcons.edit, run: edit }];
+          if (list.length > 1) entries.push({ kind: "sep" });
+          if (i > 0) entries.push({ kind: "item", label: "Move Up", icon: menuIcons.up, run: () => saved(moved(list, i, -1)) });
+          if (i < list.length - 1) entries.push({ kind: "item", label: "Move Down", icon: menuIcons.down, run: () => saved(moved(list, i, 1)) });
+          entries.push({ kind: "sep" });
+          entries.push({ kind: "item", label: "Remove Prefix", icon: menuIcons.drop, danger: true, run: () => saved(list.filter((_, j) => j !== i)) });
+          return entries;
+        },
+      };
+    },
   );
   rows.push({
     id: "prefix:add",

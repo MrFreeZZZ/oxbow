@@ -28,11 +28,13 @@ const REPO_TAB_NUMBER_KEYS = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `Mod+${n}`);
 
 /** Every command a key can run. The comments name VS Code's command with the same key. */
 export const COMMANDS = {
+  mainMenu: { category: "View", title: "Main Menu", other: ["F10"] },
   // Show All Commands.
   palette: { category: "View", title: "Show All Commands", mac: ["Mod+Shift+P", "F1"], other: ["Mod+Shift+P", "F1"] },
   // Open Settings.
   userCommands: { category: "Custom", title: "Manage Commands…" },
   settings: { category: "Preferences", title: "Open Settings", mac: ["Mod+,"], other: ["Mod+,"] },
+  colorTheme: { category: "Preferences", title: "Color Theme", mac: ["Mod+K Mod+T"], other: ["Mod+K Mod+T"] },
   // Open Folder, Open Recent, Close Folder; Reload Window: ⌘R as in Safari, F5 elsewhere, where
   // VS Code's Ctrl+R opens recent folders.
   open: { category: "File", title: "Open Repository…", mac: ["Mod+O"], other: ["Mod+O"] },
@@ -159,7 +161,10 @@ export type ShortcutId = keyof typeof COMMANDS | `custom:${string}`;
 let userCommands: () => { id: string; name: string }[] = () => [];
 export function useUserCommands(read: typeof userCommands) { userCommands = read; }
 
-export const commandIds = (): ShortcutId[] => [...Object.keys(COMMANDS) as (keyof typeof COMMANDS)[], ...userCommands().map((c): ShortcutId => `custom:${c.id}`)];
+export function commandIds(onMac = mac): ShortcutId[] {
+  const builtIn = (Object.keys(COMMANDS) as ShortcutId[]).filter(id => !onMac || id !== "mainMenu");
+  return [...builtIn, ...userCommands().map((c): ShortcutId => `custom:${c.id}`)];
+}
 export const commandOf = (id: ShortcutId): Command => id.startsWith("custom:")
   ? { category: "Custom", title: userCommands().find((c) => `custom:${c.id}` === id)?.name ?? "Deleted command" }
   : COMMANDS[id as keyof typeof COMMANDS];
@@ -190,8 +195,8 @@ export function bindingsOf(id: ShortcutId, mine: Custom = custom(), onMac = mac)
   const own = Object.hasOwn(mine, id) ? mine[id] : undefined;
   if (Array.isArray(own)) return own.filter((c) => validCombo(c));
   const defaults = defaultsOf(id, onMac);
-  if (id === "openFileDiff" || id === "tickFile") {
-    // These defaults changed together. Keep any earlier assignment of either key.
+  if (id === "openFileDiff" || id === "tickFile" || id === "colorTheme" || id === "mainMenu") {
+    // These defaults were added or changed. Keep earlier assignments.
     return defaults.filter((combo) => !Object.entries(mine).some(([other, keys]) => {
       if (other === id || !isCommand(other) || !Array.isArray(keys) || !meet(id, other) || fixed(other)) return false;
       if (other.startsWith("custom:") && !userCommands().some((command) => other === `custom:${command.id}`)) return false;
@@ -307,7 +312,7 @@ export class Keymap {
     const mine = this.#mine();
     const commands = JSON.stringify(userCommands());
     if (this.#built?.from !== mine || this.#built?.commands !== commands) {
-      const strokes = commandIds()
+      const strokes = commandIds(this.onMac)
         .filter((id) => scopeOf(id) === "window")
         .flatMap((id) => bindingsOf(id, mine, this.onMac).map((c) => ({ id, strokes: strokesOf(c, this.onMac) })));
       this.#built = { from: mine, commands, strokes };
@@ -334,6 +339,17 @@ export class Keymap {
     return single ? { id: single.id } : null;
   }
 
+  /** macOS can send the second stroke through the menu bar instead of keydown. */
+  menuChord(id: ShortcutId, accelerator: string | null, now = Date.now()) {
+    const pending = this.#pending;
+    if (!pending || now - pending.at >= 3000 || !accelerator) return false;
+    const second = normal(accelerator.replace("CmdOrCtrl", "Mod"), this.onMac);
+    const match = this.#strokes.find(({ strokes }) => strokes[0] === pending.stroke && strokes[1] === second);
+    if (match?.id !== id) return false;
+    this.endChord();
+    return true;
+  }
+
   /** A key this map does not own, such as a fixed repository-tab number, drops a chord that was waiting. */
   endChord() {
     this.#pending = null;
@@ -358,6 +374,11 @@ const REPO_TAB_NUMBERS = Object.fromEntries(
   REPO_TAB_NUMBER_KEYS.map((combo) => [combo, "switches to a repository tab"]),
 );
 
+/** Windows and Linux menu hints for native editing and window commands. */
+export const systemKeys = {
+  undo: "Ctrl+Z", redo: "Ctrl+Y", cut: "Ctrl+X", copy: "Ctrl+C", paste: "Ctrl+V", selectAll: "Ctrl+A", close: "Alt+F4",
+} as const;
+
 /** Keys the system or the menus keep, which no command can have. */
 const RESERVED: { mac: Record<string, string>; other: Record<string, string> } = {
   mac: {
@@ -373,7 +394,7 @@ const RESERVED: { mac: Record<string, string>; other: Record<string, string> } =
     "Mod+X": "cuts",
     "Mod+A": "selects all",
   },
-  other: { ...REPO_TAB_NUMBERS, "Alt+F4": "closes the window", "Mod+C": "copies", "Mod+V": "pastes", "Mod+X": "cuts", "Mod+A": "selects all" },
+  other: { ...REPO_TAB_NUMBERS, [systemKeys.close]: "closes the window", "Mod+C": "copies", "Mod+V": "pastes", "Mod+X": "cuts", "Mod+A": "selects all" },
 };
 
 /** Why a combo can't be a command's key, or null when it can. */
@@ -403,7 +424,7 @@ function clash(a: string, b: string, onMac: boolean): boolean {
 
 /** The other commands a combo would take a key from, with the key each loses. */
 export function conflicts(id: ShortcutId, combo: string, mine: Custom = custom(), onMac = mac): { id: ShortcutId; combo: string }[] {
-  return commandIds().flatMap((other) =>
+  return commandIds(onMac).flatMap((other) =>
     other === id || !meet(id, other)
       ? []
       : bindingsOf(other, mine, onMac)
@@ -456,4 +477,18 @@ export function accelerator(combo: string | null): string | null {
     .split("+")
     .map((part, i, parts) => (i < parts.length - 1 && part === "Mod" ? "CmdOrCtrl" : part))
     .join("+");
+}
+
+/** Local to the focused picture. Modified keys still belong to the window. */
+export function imageZoomKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || isImeEscape(event) || event.metaKey || event.ctrlKey || event.altKey) return null;
+  switch (event.key) {
+    case "+":
+    case "=": return "in";
+    case "-": return "out";
+    case "0":
+    case "Escape": return "fit";
+    case "1": return "actual";
+    default: return null;
+  }
 }

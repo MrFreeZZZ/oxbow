@@ -11,6 +11,7 @@
 </script>
 
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   // Chips of what is picked, then a box that suggests more as it is typed: GitLab's people for
   // reviewers and the assignee, the project's labels. ↑ ↓ move in the list, Return picks, Escape
   // closes it.
@@ -100,7 +101,7 @@
         <span class="dot" style:background={c.color}></span>
       {/if}
       {c.label}
-      <button class="remove" aria-label="Remove {c.label}" onclick={() => onRemove(c.key)}>×</button>
+      <button class="remove" aria-label="Remove {c.label}" onclick={() => onRemove(c.key)}><LucideIcon name="x" size={13} /></button>
     </span>
   {/each}
   {#if !single || !chosen.length}
@@ -183,9 +184,8 @@
     flex-shrink: 0;
   }
   .remove {
+    display: flex;
     color: var(--text2);
-    font-size: var(--text-heading);
-    line-height: 1;
   }
   /* The box is as wide as its placeholder (an unseen copy of it sizes the grid), 110px at least. */
   .box {

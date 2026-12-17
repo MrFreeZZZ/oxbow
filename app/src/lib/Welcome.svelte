@@ -1,7 +1,10 @@
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
+  import BranchTrackingCounts from "./BranchTrackingCounts.svelte";
   import LucideIcon from "./LucideIcon.svelte";
+  import { openInFileManagerLabel } from "./openFile";
   import { useRepoScope } from "./repoScope";
-  import { onMount, onDestroy, untrack, type Snippet } from "svelte";
+  import { onDestroy, untrack, type Snippet } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { prefs } from "./prefs.svelte";
@@ -17,7 +20,8 @@
   const scope = useRepoScope();
   const { start, api } = scope;
 
-  let { onBack, onOpen, onOpenPath, onLocate, currentPath = null, loading, error: sessionError, gone, update }: {
+  let { onBack, onOpen, onOpenPath, onLocate, currentPath = null, ready = true, loading, error: sessionError, gone, update }: {
+    ready?: boolean;
     onBack?: () => void;
     loading: boolean;
     error: string | null;
@@ -39,7 +43,7 @@
     `${r.name} ${r.path}`.toLowerCase().includes(filter.trim().toLowerCase())));
   const selected = $derived(selectedOverview(shown, selectedPath, currentPath));
 
-  function refresh() {
+  export function refresh() {
     busy = true;
     error = null;
     void reader.refresh((next, problem) => {
@@ -72,9 +76,17 @@
   }
   const status = (row: OverviewRow) => overviewStatus(row.repository, row.summary);
   const checked = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  onMount(() => { void start.loadInfo(); });
+  // Home stays mounted behind repository tabs. Don't compete with startup for Git.
+  let started = $state(false);
   $effect(() => {
-    if (!gone) untrack(refresh);
+    if (!started && ready) {
+      started = true;
+      void start.loadInfo();
+    }
+  });
+  $effect(() => {
+    if (started && !gone) untrack(refresh);
+    else busy = false;
     return () => reader.stop();
   });
   onDestroy(() => reader.stop());
@@ -115,10 +127,14 @@
     event.preventDefault();
     selectedPath = row.repository.path;
     menu = { x: event.clientX, y: event.clientY, label: row.repository.name, entries: [
-      { kind: "item", label: row.repository.missing ? "Locate…" : "Open", icon: menuIcons.folder, run: () => activate(row) },
+      { kind: "item", label: row.repository.missing ? "Locate…" : "Open", icon: row.repository.missing ? "folder-search" : menuIcons.folder, run: () => activate(row) },
       { kind: "item", label: "Copy Path", icon: menuIcons.copy, run: () => { void navigator.clipboard.writeText(row.repository.path).catch(() => {}); } },
+      ...(row.repository.missing ? [] : [{
+        kind: "item" as const, label: openInFileManagerLabel(), icon: menuIcons.reveal,
+        run: () => api.openInFileManager(row.repository.path).catch((err) => { error = String(err); }),
+      }]),
       { kind: "sep" },
-      { kind: "item", label: "Remove from Recent", icon: menuIcons.drop, run: () => { void forget(row.repository.path); } },
+      { kind: "item", label: "Remove from Recent", icon: "list-x", run: () => { void forget(row.repository.path); } },
     ] };
   }
   async function saveIdentity() {
@@ -223,7 +239,7 @@
       aria-checked={!prefs.get("oxbow.startup.reopenRepository")}
       onclick={() => prefs.set("oxbow.startup.reopenRepository", !prefs.get("oxbow.startup.reopenRepository"))}
     >
-      <span class="box" class:on={!prefs.get("oxbow.startup.reopenRepository")}><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></span>
+      <CheckboxMark on={!prefs.get("oxbow.startup.reopenRepository")} />
       Show this window when Oxbow opens
     </button>
   </section>
@@ -264,7 +280,12 @@
             <span class="words"><span class="name">{r.name}</span><span class="where" title={r.path}>{tilde(r.path, home)} · {relativeTime(r.opened)}</span></span>
             <span class="side">
               {#if s}<span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} title={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>{/if}
-              <span class="status" class:warn={state.warn} title={state.text}>{#if state.warn}<LucideIcon name="triangle-alert" size={11} />{/if}{state.text}
+              <span class="status" class:warn={state.warn} title={state.text}>
+                {#if state.warn}<LucideIcon name="triangle-alert" size={11} />{/if}
+                {#each state.parts ?? [state.text] as part, index}
+                  {#if index}{" · "}{/if}
+                  {#if typeof part === "string"}{part}{:else}<BranchTrackingCounts {...part} separated />{/if}
+                {/each}
                 {#if r.missing}
                   <!-- svelte-ignore a11y_click_events_have_key_events -->
                   <span class="locate" role="button" tabindex="-1" onclick={(event) => { event.stopPropagation(); selectedPath = r.path; onLocate(r.path); }}>Locate…</span>
@@ -508,30 +529,6 @@
     margin-top: 12px;
     font-size: var(--text-small);
     color: var(--text2);
-  }
-  .box {
-    width: 14px;
-    height: 14px;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--text2);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: transparent;
-  }
-  .box.on {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
-  }
-  .box svg {
-    width: 10px;
-    height: 10px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .repos {
     position: relative;
@@ -822,7 +819,8 @@
   .head .title { white-space: nowrap; }
   .side { min-width: 0; }
   .status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: block; }
-  .status :global(svg) { vertical-align: -1px; margin-right: 4px; }
+  .status :global(.branch-counts) { color: inherit; font: inherit; vertical-align: -2px; }
+  .status > :global(svg) { vertical-align: -1px; margin-right: 4px; }
   .foot { text-align: center; padding: 0 8px; font-size: var(--text-caption); }
   aside { width: clamp(300px, 28vw, 380px); flex-shrink: 0; border-left: 0.5px solid var(--sep); background: var(--surface-main); overflow: auto; }
   .inspector { padding: 32px 28px; }

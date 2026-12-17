@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Spinner from "./Spinner.svelte";
   import { objectIconNames } from "./icons";
   import LucideIcon from "./LucideIcon.svelte";
   // The bar under the toolbar while searching: how many commits matched, filters for author,
@@ -153,7 +154,7 @@
   </span>
   {#if older && onLoadOlder}
     <button class="load" onclick={onLoadOlder} disabled={loading} title="Load the history down to the oldest match">
-      {#if loading}<span class="spinner" aria-hidden="true"></span>Loading…{:else}Load Them{/if}
+      {#if loading}<Spinner />Loading…{:else}Load Them{/if}
     </button>
   {:else if result?.more && !search.author && search.since === "any" && !search.branch}
     <span class="hint">narrow it with Author, Branches or Date</span>
@@ -295,19 +296,6 @@
   }
   .load:disabled {
     color: var(--text2);
-  }
-  .spinner {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    border: 1.5px solid color-mix(in srgb, var(--text2) 30%, transparent);
-    border-top-color: var(--text2);
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
   .error {
     color: var(--red);

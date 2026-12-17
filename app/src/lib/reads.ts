@@ -4,7 +4,30 @@
 // one: "0 changed", "no changes" or "not published" are things git said, not what is shown when
 // it said nothing. A part that failed after a good reading keeps that reading, marked stale.
 
-import type { FileChange, History, HistoryRow, ReadPart, RefInfo } from "./types";
+import type { FileChange, History, HistoryRow, ReadPart, RefInfo, WireHistory, WireRowLayout } from "./types";
+
+// The IPC payload omits empty fields. Restore them once before publishing the
+// immutable snapshot, sharing one frozen array instead of thousands of empty ones.
+const empty: never[] = [];
+Object.freeze(empty);
+
+function expandGraph(graph: WireRowLayout) {
+  graph.forkColors ??= empty;
+  graph.mergeColors ??= empty;
+  graph.segments ??= empty;
+}
+
+export function expandHistory(history: WireHistory): History {
+  for (const row of history.rows) {
+    row.labels ??= empty;
+    row.unpushed ??= false;
+    row.noBranch ??= false;
+    row.worktree ??= null;
+    expandGraph(row.graph);
+  }
+  if (history.focus) for (const graph of history.focus.graph) expandGraph(graph);
+  return history as History;
+}
 
 /** loading: being read again (Retry); ready: from the last read; stale: the last read failed,
  *  so this is an earlier one; failed: never read well, so not known at all. */

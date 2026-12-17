@@ -1,0 +1,1 @@
+{"name":"broken","contributes":{"themes":[{"path":"valid.json","uiTheme":"vs"},{"path":"bad.json","uiTheme":"vs-dark"}]}}

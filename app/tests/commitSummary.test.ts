@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { commitSummary, summaryText } from "../src/lib/commitSummary.ts";
+import { filterFileGroups } from "../src/lib/fileFilter.ts";
 import type { CommitDetail, FileChange } from "../src/lib/types.ts";
 
 const file = (path: string, status: FileChange["status"], oldPath: string | null = null): FileChange =>
@@ -31,16 +32,14 @@ const unnamed = commitSummary(detail, loaded, date, { color: 4, branch: null }, 
 assert.match(summaryText(unnamed, context), /\nCommit branch: Unknown\n/);
 assert.deepEqual(summary.groups, [
   { name: "Added", files: [
-    { path: "logo.png", origin: "", counts: null },
-    { path: "copy.ts", origin: "Copied from source.ts", counts: { additions: 0, deletions: 0 } },
+    { path: "logo.png", status: "added", oldPath: null, origin: "", counts: null },
+    { path: "copy.ts", status: "copied", oldPath: "source.ts", origin: "Copied from source.ts", counts: { additions: 0, deletions: 0 } },
   ] },
   { name: "Modified", files: [
-    { path: "src/new.ts", origin: "Renamed from src/old.ts", counts: { additions: 4, deletions: 2 } },
+    { path: "src/new.ts", status: "renamed", oldPath: "src/old.ts", origin: "Renamed from src/old.ts", counts: { additions: 4, deletions: 2 } },
   ] },
-  { name: "Deleted", files: [{ path: "gone.ts", origin: "", counts: { additions: 0, deletions: 0 } }] },
+  { name: "Deleted", files: [{ path: "gone.ts", status: "deleted", oldPath: null, origin: "", counts: { additions: 0, deletions: 0 } }] },
 ]);
-assert.match(summaryText(summary, context), /^Repository: repo\nPath: \/work\/repo\nBranches: 2 local · 1 remote\nCommit branch: master\nRemote · origin: https:\/\/github\.com\/o\/r\.git\nPush: git@github\.com:o\/r\.git\nPublication status unknown\n\nUpdate files\n\nCommit: 0{40}\nAuthor: A\. Author <author@example\.com>\nDate: .* \(\+0530\)/);
-assert.match(summaryText(summary, context), /Second paragraph\.\n\nAdded\nlogo\.png\ncopy\.ts {2}\(Copied from source\.ts\) {2}\+0 −0\n\nModified\nsrc\/new\.ts {2}\(Renamed from src\/old\.ts\) {2}\+4 −2\n\nDeleted\ngone\.ts {2}\+0 −0$/);
 assert.equal(commitSummary({ ...detail, counted: false }, loaded, date, trunk, "master").groups[2].files[0].counts, null);
 assert.equal(commitSummary(detail, new Map(), date, trunk, "master").groups[1].files[0].counts, null);
 const empty = { ...detail, body: "", files: [] };
@@ -49,3 +48,34 @@ assert.match(summaryText(commitSummary({ ...empty, shallowEnd: true }, loaded, d
 assert.match(summaryText(summary, { ...context, publication: "Confirmed by a recorded fetch", url: "https://github.com/o/r/commit/abc" }), /\nConfirmed by a recorded fetch\nCommit link: https:\/\/github\.com\/o\/r\/commit\/abc\n/);
 assert.match(summaryText(summary, { ...context, remotes: [] }), /\nNo remotes\nPublication status unknown\n/);
 assert.doesNotMatch(summaryText(summary, { ...context, publication: "Publication unverified · Found in local remote-tracking refs" }), /Commit link:/);
+
+const groups = summary.groups.map(({ name, files }) => ({ label: name, files }));
+assert.deepEqual(filterFileGroups(groups, { text: " OLD.ts " }), [groups[1]]);
+assert.deepEqual(filterFileGroups(groups, { text: "SOURCE" })[0].files, [groups[0].files[1]]);
+assert.equal(summaryText(summary, context), `Repository: repo
+Path: /work/repo
+Branches: 2 local · 1 remote
+Commit branch: master
+Remote · origin: https://github.com/o/r.git
+Push: git@github.com:o/r.git
+Publication status unknown
+
+Update files
+
+Commit: ${detail.id}
+Author: A. Author <author@example.com>
+Date: ${date}
+
+First paragraph.
+
+Second paragraph.
+
+Added
+logo.png
+copy.ts  (Copied from source.ts)  +0 −0
+
+Modified
+src/new.ts  (Renamed from src/old.ts)  +4 −2
+
+Deleted
+gone.ts  +0 −0`);

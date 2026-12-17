@@ -1,3 +1,4 @@
+import { fileTree } from "../src/lib/fileTree.ts";
 import { byDay, countsOf, dayOf, keyOf, restoreRequest, sinceWhat, whenSaved } from "../src/lib/localHistory.ts";
 import type { LocalVersion } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
@@ -64,4 +65,19 @@ assert.notEqual(keyOf(version({ at: 1 })), keyOf(version({ at: 2 })));
   // A file deleted since comes back.
   const back = restoreRequest(version({ gone: true }), "yesterday at 18:05");
   assert.ok(back.body.some((p) => typeof p === "string" && p.includes("back on disk")));
+}
+
+// A day's tree must distinguish repeated saves and simultaneous copies of the same blob.
+{
+  const newer = version({ at: noon, gone: true });
+  const older = version({ at: noon - hours(1), gone: true, id: "a".repeat(40) });
+  const copy = { ...newer, path: "src/copy.py", gone: false };
+  const [day] = byDay([newer, copy, older], noon);
+  const rows = fileTree(day.versions, day.day, undefined, keyOf, "source");
+  const leaves = rows.filter(row => row.kind === "file");
+  assert.equal(new Set(leaves.map(row => row.key)).size, 3);
+  assert.deepEqual(leaves.map(row => row.key), day.versions.map(keyOf));
+  const selected = leaves.find(row => row.key === keyOf(older))!.file;
+  assert.equal(selected.gone, true);
+  assert.deepEqual(restoreRequest(selected, "today").action, { kind: "restoreLocalVersion", path: "src/app.py", id: older.id });
 }

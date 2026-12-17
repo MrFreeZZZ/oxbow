@@ -10,18 +10,17 @@
   import { listView } from "./listView.svelte";
   import { stashName } from "./stash";
   import { stashSummary } from "./stashList";
-  import type { StashRow, StashTarget } from "./stashView";
+  import type { StashMenuTarget, StashRow, StashTarget } from "./stashView";
   import { keyFocus } from "./tabs";
-  import type { FileChange } from "./types";
 
   let { rows, onNearby, picked, expanded, target, words, here, visible = true, onToggle, onOpen, onFilter, onCheck, onMenu, onRetry }: {
     rows: StashRow[]; onNearby: (ids: string[]) => void; picked: string | null; expanded: ReadonlySet<string>; target: StashTarget | null;
     words: string[]; here: string; visible?: boolean;
     onToggle: (key: string, activate: boolean) => void;
     onOpen: (target: StashTarget, focusDiff: boolean) => void;
-    onFilter: (key: string, query: string) => void;
+    onFilter: (key: string, query: StashRow["query"]) => void;
     onCheck: (key: string, paths: string[]) => void;
-    onMenu: (event: MouseEvent, row: StashRow, file?: FileChange) => void;
+    onMenu: (event: MouseEvent, row: StashRow, target?: StashMenuTarget) => void;
     onRetry: (key: string) => void;
   } = $props();
 
@@ -307,7 +306,8 @@
     {@const filesId = `${listId}-stash-files-${index}`}
     {@const branch = s.branch ? (item.gone ? `${s.branch} was deleted` : `Stashed on ${s.branch}`) : "Stashed on a detached HEAD"}
     {@const time = relativeTime(s.time)}
-    <div data-stash={key} style:--stash-lane={lane(item.color)} style:--stash-selection={tint(item.color, "head")}
+    <div data-stash={key} class:expanded-capsule={open} class:active={open && picked === key}
+      style:--cap-lane={lane(item.color)} style:--stash-selection={tint(item.color, "head")}
       data-sha={s.id} use:observe>
       <div class="card-wrap" class:open class:picked={picked === key}>
         <button class="card" role="treeitem" data-id={key} aria-expanded={open} aria-selected={picked === key} aria-controls={open ? filesId : undefined}
@@ -357,13 +357,16 @@
   .stash-list { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; position: relative; padding: 0 8px 20px; }
   [data-stash] { display: flow-root; }
   .card-wrap { position: relative; background: color-mix(in srgb, var(--text) 3%, transparent); border-radius: var(--radius-m); margin-bottom: 7px; }
-  .card-wrap.open { margin-bottom: 0; }
+  .expanded-capsule { margin-bottom: 12px; }
   .card-wrap:hover { background: var(--hover-wash); }
-  .card-wrap.picked {
+  .card-wrap.picked:not(.open) {
     background: var(--stash-selection);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stash-lane) 46%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) 46%, transparent);
   }
-  .card-wrap.picked:hover { background: color-mix(in srgb, var(--stash-lane) 16%, transparent); }
+  .card-wrap.picked:not(.open):hover { background: color-mix(in srgb, var(--cap-lane) 16%, transparent); }
+  .card-wrap.open { margin-bottom: 0; border-radius: var(--fl-capsule-radius) var(--fl-capsule-radius) 0 0; background: transparent; }
+  .card-wrap.open.picked { background: color-mix(in srgb, var(--cap-lane) var(--history-cap-head-wash), transparent); }
+  .card-wrap.open:hover { background: var(--row-hover); }
   .card {
     display: flex;
     flex-direction: column;
@@ -376,7 +379,7 @@
   }
   .card:is(:focus-visible, :global(.key-focus)) {
     outline: none;
-    box-shadow: inset 0 0 0 1px var(--stash-lane);
+    box-shadow: inset 0 0 0 1px var(--cap-lane);
   }
   .line { display: flex; align-items: center; width: 100%; min-width: 0; white-space: nowrap; line-height: 16px; min-height: 16px; }
   .name { gap: 11px; }
@@ -392,7 +395,6 @@
   .pill { font-weight: 530; }
   .pill.gone { text-decoration: line-through; }
   .tag { box-shadow: inset 0 0 0 1px var(--sep); }
-  .open-changes { position: absolute; right: 6px; top: 6px; width: 24px; height: 24px; opacity: 0; }
-  .card-wrap:is(:hover, :has(.open-changes:focus)) .open-changes { opacity: 1; }
+  .open-changes { right: 6px; top: 6px; }
   .card-wrap:is(:hover, :has(.open-changes:focus)) .ref { margin-right: 25px; }
 </style>

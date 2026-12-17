@@ -50,9 +50,3 @@ export const objectIconNames: Record<ObjectKind, LucideName> = {
   worktrees: "folder-git-2",
   submodules: "box",
 };
-
-// 16×16 paths for the tag picker and its two-tone swatches.
-export const menuPaths = {
-  tag: "M2.5 2.5h5l6 6-5 5-6-6zM5.5 4.7a.8.8 0 1 0 0 1.6a.8.8 0 1 0 0-1.6",
-  good: "M3 8.5 6.5 12 13 4.5",
-};

@@ -193,15 +193,19 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-s);
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
     color: var(--text2);
   }
-  .legend-button:hover,
-  .legend-button.on {
+  .legend-button:hover {
     background: var(--field);
     color: var(--text);
+  }
+  .legend-button.on {
+    background: var(--side-sel);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent);
   }
   .catcher {
     position: fixed;

@@ -81,12 +81,14 @@ pub struct History {
     pub trunk: Option<String>,
     /// Full Git ref of the trunk, including its branch namespace.
     pub trunk_ref: Option<String>,
+    /// Remote branch used by Compare with Merge Base for the current checkout.
+    pub comparison_base: Option<String>,
     /// The protected branches' names and patterns: see [`crate::protect`].
     pub protected: Vec<String>,
     /// Row of the trunk's newest commit. Rows above it are newer commits on other branches.
     pub trunk_tip_row: Option<usize>,
     /// Gray dashed lines that fill empty columns above lines starting below the top.
-    pub lead_ins: Vec<LeadIn>,
+    pub lead_ins: Arc<Vec<LeadIn>>,
     /// While `HEAD` is detached, the branch checked out before, to go back to.
     pub previous_branch: Option<String>,
     /// A merge, rebase, cherry-pick or revert that stopped, waiting to be finished or aborted.
@@ -118,10 +120,10 @@ pub struct History {
     pub default_remote: Option<String>,
     /// Stash entries, newest first. Each one is also a row of the graph.
     pub stashes: Vec<StashInfo>,
-    pub rows: Vec<HistoryRow>,
+    pub rows: Arc<Vec<HistoryRow>>,
     /// Straight lines of the graph that run over two rows or more, ordered by their first row.
     /// They are left out of the rows' own segments: see [`History::segments_at`].
-    pub runs: Vec<Run>,
+    pub runs: Arc<Vec<Run>>,
     /// More commits exist beyond `rows`.
     pub truncated: bool,
     /// Commits loaded, stashes aside: what to ask for to load the same history again, which may
@@ -164,7 +166,7 @@ pub struct History {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unpushed_pending: bool,
     /// With [`HistoryOptions::focus`], the graph of the checked-out branch and its base alone.
-    pub focus: Option<Focus>,
+    pub focus: Option<Arc<Focus>>,
 }
 
 /// The history as "Current Branch Only" shows it: the commits of the checked-out branch, of its
@@ -216,13 +218,17 @@ pub struct HistoryRow {
     pub time: i64,
     pub parents: Vec<String>,
     /// Branches and tags pointing at this commit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<Label>,
     /// The commit is not on any remote-tracking branch yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unpushed: bool,
     /// Only a detached `HEAD` has the commit: no branch or tag keeps it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_branch: bool,
     pub graph: RowLayout,
     /// Set on the row of uncommitted changes, whose `id` is [`WORKTREE_ID`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeSummary>,
 }
 
@@ -310,10 +316,12 @@ pub struct Label {
     pub head: bool,
 }
 
+type Parents = smallvec::SmallVec<[ObjectId; 2]>;
+
 #[derive(Debug, Clone)]
 struct Node {
     id: ObjectId,
-    parents: Vec<ObjectId>,
+    parents: Parents,
     time: i64,
 }
 
@@ -353,21 +361,31 @@ struct Resumed<'repo> {
 struct Walk {
     waiting: BinaryHeap<(i64, ObjectId)>,
     known: HashSet<ObjectId>,
+    shallow: HashSet<ObjectId>,
+    commits: CommitReader,
+}
+
+struct CommitReader {
     /// git's commit-graph file, which has each commit's parents and time without reading it.
     graph: Option<gix::commitgraph::Graph>,
-    /// The commits of a shallow clone whose parents aren't there.
-    shallow: HashSet<ObjectId>,
     buf: Vec<u8>,
 }
 
-impl Walk {
+impl CommitReader {
+    fn new(repo: &gix::Repository) -> Self {
+        Self {
+            graph: repo.commit_graph_if_enabled().ok().flatten(),
+            buf: Vec::new(),
+        }
+    }
+
     /// The parents of `id` and when it was committed.
-    fn commit(&mut self, repo: &gix::Repository, id: &ObjectId) -> Result<(Vec<ObjectId>, i64)> {
+    fn commit(&mut self, repo: &gix::Repository, id: &ObjectId) -> Result<(Parents, i64)> {
         if let Some(graph) = &self.graph
             && let Some(commit) = graph.commit_by_id(id)
         {
             let time = commit.committer_timestamp() as i64;
-            let parents: std::result::Result<Vec<ObjectId>, _> = commit
+            let parents: std::result::Result<Parents, _> = commit
                 .iter_parents()
                 .map(|parent| parent.map(|at| graph.id_at(at).to_owned()))
                 .collect();
@@ -425,13 +443,10 @@ impl<'repo> Resumed<'repo> {
         }
         if self.walk.is_none() {
             let repo = self.repo;
-            let known: HashSet<ObjectId> = self
-                .walked
-                .pieces
-                .iter()
-                .flat_map(|p| p.iter().map(|n| n.id))
-                .chain(self.walked.next.iter().map(|&(_, id)| id))
-                .collect();
+            let loaded: usize = self.walked.pieces.iter().map(|p| p.len()).sum();
+            let mut known = HashSet::with_capacity(loaded + self.walked.next.len() + PAGE);
+            known.extend(self.walked.pieces.iter().flat_map(|p| p.iter().map(|n| n.id)));
+            known.extend(self.walked.next.iter().map(|&(_, id)| id));
             let shallow = repo
                 .shallow_commits()
                 .map_err(Error::git)?
@@ -440,14 +455,13 @@ impl<'repo> Resumed<'repo> {
             let mut walk = Walk {
                 waiting: BinaryHeap::new(),
                 known,
-                graph: repo.commit_graph_if_enabled().ok().flatten(),
+                commits: CommitReader::new(repo),
                 shallow,
-                buf: Vec::new(),
             };
             for &(time, id) in &self.walked.next {
                 // A tip's time is read as it is taken.
                 let time = if time == i64::MAX {
-                    walk.commit(repo, &id)?.1
+                    walk.commits.commit(repo, &id)?.1
                 } else {
                     time
                 };
@@ -461,12 +475,12 @@ impl<'repo> Resumed<'repo> {
             self.walked.ended = true;
             return Ok(None);
         };
-        let (parents, _) = walk.commit(repo, &id)?;
+        let (parents, _) = walk.commits.commit(repo, &id)?;
         // Past a shallow clone's boundary the parents aren't there to walk.
         if !walk.shallow.contains(&id) {
             for parent in &parents {
                 if walk.known.insert(*parent) {
-                    let (_, at) = walk.commit(repo, parent)?;
+                    let (_, at) = walk.commits.commit(repo, parent)?;
                     walk.waiting.push((at, *parent));
                 }
             }
@@ -508,6 +522,9 @@ pub struct HistoryCache {
 struct Asked {
     /// The upstreams of the local branches, by the refs and the settings.
     tracking: Option<(u64, Arc<HashMap<String, Tracking>>)>,
+    /// Like rewrite detection, also depends on the watch count: remote HEAD is symbolic
+    /// and can change without any of the direct refs moving.
+    comparison_base: Option<String>,
     /// git's list of the worktrees, by the refs and their records in `.git/worktrees`.
     worktrees: Option<(u64, Arc<Vec<Worktree>>)>,
     /// The uncommitted changes, by what the watch noticed, `HEAD` and what is staged.
@@ -516,6 +533,20 @@ struct Asked {
     /// looked for, by its upstream and what the watch noticed: the reflogs it reads move with
     /// the refs.
     rewrite: Option<(u64, Option<Tracking>)>,
+}
+
+/// The reads that can run while Git is scanning the working tree.
+struct HistoryMetadata {
+    head: HeadInfo,
+    tag_objects: std::collections::BTreeMap<String, ObjectId>,
+    refs: Vec<RefInfo>,
+    boundary: u64,
+    settings: Option<gix::config::File>,
+    tracking_key: u64,
+    worktrees_key: u64,
+    taken: usize,
+    tracked: Result<Arc<HashMap<String, Tracking>>>,
+    listed: Result<Arc<Vec<Worktree>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -639,16 +670,16 @@ fn same_files(a: &WorkingTree, b: &WorkingTree) -> bool {
 struct Rows {
     /// With the row of uncommitted changes on top when there are any, its counts and summary
     /// filled in afresh each time by [`fill_worktree_row`].
-    rows: Vec<HistoryRow>,
-    runs: Vec<Run>,
-    lead_ins: Vec<LeadIn>,
+    rows: Arc<Vec<HistoryRow>>,
+    runs: Arc<Vec<Run>>,
+    lead_ins: Arc<Vec<LeadIn>>,
     trunk: Option<String>,
     trunk_ref: Option<String>,
     trunk_tip_row: Option<usize>,
     truncated: bool,
     loaded: usize,
     unpushed_pending: bool,
-    focus: Option<Focus>,
+    focus: Option<Arc<Focus>>,
 }
 
 fn keyed(value: &impl std::hash::Hash) -> u64 {
@@ -807,23 +838,26 @@ impl Repo {
 
     /// Stands for what the upstreams and their ahead/behind counts are worked out from: `HEAD`,
     /// the refs, where the history stops, and the settings of branches and remotes.
-    fn state_print(&self, head: &HeadInfo, refs: &[RefInfo], boundary: u64) -> u64 {
-        let refs: Vec<_> = refs.iter().map(|r| (&r.name, r.kind as u8, &r.target)).collect();
-        keyed(&(
-            &head.branch,
-            &head.commit,
-            refs,
-            boundary,
-            self.settings_sections(head, &["branch", "remote"]),
-        ))
+    fn state_print(&self, head: &HeadInfo, refs: &[RefInfo], boundary: u64) -> (u64, Option<gix::config::File>) {
+        use std::hash::{Hash, Hasher};
+        let mut stamp = std::collections::hash_map::DefaultHasher::new();
+        (&head.branch, &head.commit, boundary, refs.len()).hash(&mut stamp);
+        for r in refs {
+            (&r.name, r.kind as u8, &r.target).hash(&mut stamp);
+        }
+        let settings = self.hash_settings(head, &["branch", "remote"], &mut stamp);
+        (stamp.finish(), settings)
     }
 
-    /// The requested settings as git takes them now: from the repository's files,
-    /// the files they include, the user's and the system's. Read from the files each time, not
-    /// from what was read when the repository was opened, so an upstream set in an included file
-    /// counts as soon as it is written. When they can't be read, the repository's files as they
-    /// are.
-    pub(crate) fn settings_sections(&self, head: &HeadInfo, sections: &[&str]) -> Vec<Vec<u8>> {
+    /// Hash the requested sections from disk, including includes and overrides.
+    /// Reuse the same configuration for Compare so external edits take effect on reload.
+    pub(crate) fn hash_settings(
+        &self,
+        head: &HeadInfo,
+        sections: &[&str],
+        stamp: &mut impl std::hash::Hasher,
+    ) -> Option<gix::config::File> {
+        use std::hash::Hash;
         let local = self.local();
         let files = [
             (local.common_dir().join("config"), gix::config::Source::Local),
@@ -861,18 +895,22 @@ impl Repo {
             all.append(gix::config::File::from_environment_overrides().ok()?).ok()?;
             Some(all)
         };
-        match read() {
-            Some(all) => all
-                .sections()
-                .filter(|s| {
-                    sections
-                        .iter()
-                        .any(|n| s.header().name().eq_ignore_ascii_case(n.as_bytes()))
-                })
-                .map(|s| s.to_bstring().into())
-                .collect(),
-            None => files.map(|(file, _)| std::fs::read(file).unwrap_or_default()).to_vec(),
+        let settings = read();
+        if let Some(all) = &settings {
+            for section in all.sections() {
+                if sections
+                    .iter()
+                    .any(|name| section.header().name().eq_ignore_ascii_case(name.as_bytes()))
+                {
+                    section.to_bstring().hash(stamp);
+                }
+            }
+        } else {
+            for (file, _) in files {
+                std::fs::read(file).unwrap_or_default().hash(stamp);
+            }
         }
+        settings
     }
 
     /// Load the commit history of all branches and tags with its graph layout.
@@ -922,21 +960,72 @@ impl Repo {
         history.map(|history| History { reads, ..history })
     }
 
-    fn read_history(&self, options: &HistoryOptions, cache: &mut HistoryCache, known: Option<&str>) -> Result<History> {
-        let repo = self.local();
+    fn history_metadata(&self, repo: &gix::Repository, asked: &Asked) -> Result<HistoryMetadata> {
         let head = self.head()?;
         let mut tag_objects = std::collections::BTreeMap::new();
-        let mut refs = self.read_refs(&repo, |name, object| {
+        let refs = self.read_refs(repo, |name, object| {
             tag_objects.insert(name.to_owned(), object);
         })?;
-        // A deeper fetch moves where the history stops without moving any ref.
         let boundary = self.shallow_stamp();
-        let state = self.state_print(&head, &refs, boundary);
-        // Only what the watch notices can have changed, and it counts what it noticed.
+        let (state, settings) = self.state_print(&head, &refs, boundary);
+        let (print, main) = self.worktrees_print(&head);
+        let key = keyed(&(state, print));
+        let tracking = asked.tracking.as_ref().filter(|(k, _)| *k == state);
+        let worktrees = asked.worktrees.as_ref().filter(|(k, _)| *k == key);
+        let taken = usize::from(tracking.is_some()) + usize::from(worktrees.is_some());
+        let track = || match tracking {
+            Some((_, data)) => Ok(data.clone()),
+            None => self.branch_tracking().map(Arc::new),
+        };
+        let list = || self.listed_worktrees().map(Arc::new);
+        let (tracked, listed) = match (worktrees, main) {
+            (Some((_, data)), _) => (track(), Ok(data.clone())),
+            (_, Some(tree)) => (track(), Ok(Arc::new(vec![tree]))),
+            _ if tracking.is_none() => crate::cli::parallel_reads(track, list),
+            _ => (track(), list()),
+        };
+        Ok(HistoryMetadata {
+            head,
+            tag_objects,
+            refs,
+            boundary,
+            settings,
+            tracking_key: state,
+            worktrees_key: key,
+            taken,
+            tracked,
+            listed,
+        })
+    }
+
+    fn read_history(&self, options: &HistoryOptions, cache: &mut HistoryCache, known: Option<&str>) -> Result<History> {
+        let repo = self.local();
         let quiet = options.quiet && options.seen.is_some();
+        let index = repo.index_path();
+        let metadata = || self.history_metadata(&repo, &cache.asked);
+        // A quiet refresh may reuse the previous status. Otherwise start Git before
+        // reading refs or hashing the index, and reject a scan across an index replacement.
+        let (metadata, status) = if !quiet || cache.asked.changes.is_none() {
+            crate::cli::parallel_reads(metadata, || {
+                let before = crate::watch::IndexMetadata::read(&index);
+                Some((before, self.working_files_passive()))
+            })
+        } else {
+            (metadata(), None)
+        };
+        let HistoryMetadata {
+            head,
+            tag_objects,
+            mut refs,
+            boundary,
+            settings,
+            tracking_key,
+            worktrees_key,
+            mut taken,
+            tracked,
+            listed,
+        } = metadata?;
         let mut asked = Asked::default();
-        // Answers taken again, of the four in `Asked`.
-        let mut taken = 0;
         // Each of these can fail on its own: the history still shows, and `problems` says what
         // isn't known, so that it doesn't look like none.
         let mut problems = Vec::new();
@@ -945,14 +1034,6 @@ impl Repo {
                 part,
                 error: err.to_string(),
             })
-        };
-        let tracking_key = state;
-        let tracked = match &cache.asked.tracking {
-            Some((key, upstreams)) if *key == tracking_key => {
-                taken += 1;
-                Ok(upstreams.clone())
-            }
-            _ => self.branch_tracking().map(Arc::new),
         };
         if let Ok(upstreams) = &tracked {
             asked.tracking = Some((tracking_key, upstreams.clone()));
@@ -967,7 +1048,7 @@ impl Repo {
         let targets = Self::read_fetch_targets(&repo, self.workdir(), None, true);
         let remotes: Vec<_> = targets.iter().map(|target| target.name().to_owned()).collect();
         let stashes = self.stashes()?;
-        let operation = self.operation().unwrap_or_else(|err| {
+        let operation = self.operation_with(&head, &refs).unwrap_or_else(|err| {
             note(ReadPart::Operation, err);
             None
         });
@@ -977,14 +1058,6 @@ impl Repo {
             None
         });
         // Only the lists: what is in each folder comes after the history, see `folders.rs`.
-        let worktrees_key = keyed(&(state, self.worktrees_print()));
-        let listed = match &cache.asked.worktrees {
-            Some((key, list)) if *key == worktrees_key => {
-                taken += 1;
-                Ok(list.clone())
-            }
-            _ => self.listed_worktrees().map(Arc::new),
-        };
         if let Ok(list) = &listed {
             asked.worktrees = Some((worktrees_key, list.clone()));
         }
@@ -1000,7 +1073,9 @@ impl Repo {
         });
         // Uncommitted changes get a row of their own on top. When `git status` fails the row
         // stays, saying the changes aren't known, rather than looking clean.
-        let staged = cache.index.read(&repo.index_path(), repo.object_hash());
+        let staged = cache.index.read(&index, repo.object_hash());
+        let status =
+            status.and_then(|(before, tree)| (before == crate::watch::IndexMetadata::read(&index)).then_some(tree));
         let changes_key = options
             .worktree_seen
             .or(options.seen)
@@ -1018,7 +1093,7 @@ impl Repo {
             (Some(cached.tree.clone()), cached.stamp.clone(), Some(cached.summary))
         } else {
             // Read fresh status if disk metadata changed before the watch saw it.
-            match self.working_files_passive() {
+            match status.unwrap_or_else(|| self.working_files_passive()) {
                 Ok(tree) => {
                     let stamp = self.files_stamp(&tree, staged);
                     let summary = WorktreeSummary::from(&tree);
@@ -1064,7 +1139,7 @@ impl Repo {
             Some((last, built)) if *last == key => built.clone(),
             last => {
                 let previous = last.as_ref().map(|(_, rows)| rows.clone());
-                let built = Arc::new(self.build_rows(
+                let mut built = self.build_rows(
                     &repo,
                     options,
                     &head,
@@ -1076,7 +1151,12 @@ impl Repo {
                     production.as_deref(),
                     previous.as_deref(),
                     (Arc::make_mut(&mut cache.walked), boundary),
-                )?);
+                )?;
+                if dirty {
+                    let row = &mut Arc::make_mut(&mut built.rows)[0];
+                    fill_worktree_row(row, worktree_summary, operation.as_ref(), head.branch.as_deref());
+                }
+                let built = Arc::new(built);
                 if let Some((last, rows)) = last
                     && known == Some(format!("{last:016x}").as_str())
                 {
@@ -1089,21 +1169,26 @@ impl Repo {
         let key_text = format!("{key:016x}");
         let same = known == Some(key_text.as_str());
         let mut pieces = Vec::new();
-        let mut rows: Vec<HistoryRow> = if same {
-            built
-                .rows
-                .iter()
-                .take_while(|r| r.worktree.is_some())
-                .cloned()
-                .collect()
+        let mut rows = if same {
+            Arc::new(
+                built
+                    .rows
+                    .iter()
+                    .take_while(|r| r.worktree.is_some())
+                    .cloned()
+                    .collect(),
+            )
         } else if let Some(before) = before {
             let (fresh, layout) = pieced(&before.rows, &built.rows);
             pieces = layout;
-            fresh
+            Arc::new(fresh)
         } else {
             built.rows.clone()
         };
-        if let Some(row) = rows.first_mut().filter(|r| r.worktree.is_some()) {
+        // Newly built rows already contain this read's summary. A cached layout
+        // still needs a fresh working row, normally the only row sent on refresh.
+        if rows_before == Some(key) && dirty {
+            let row = &mut Arc::make_mut(&mut rows)[0];
             fill_worktree_row(row, worktree_summary, operation.as_ref(), head.branch.as_deref());
         }
 
@@ -1116,8 +1201,13 @@ impl Repo {
                 .and_then(|r| r.tracking.clone())
         });
         let rewrite_key = options.seen.map(|seen| keyed(&(seen, tracking_key, &head.branch)));
-        let tracking = match (&cache.asked.rewrite, &head.branch, upstream) {
-            (Some((key, tracking)), _, _) if quiet && Some(*key) == rewrite_key => {
+        let cached = cache
+            .asked
+            .rewrite
+            .as_ref()
+            .filter(|(key, _)| quiet && Some(*key) == rewrite_key);
+        let tracking = match (cached, &head.branch, upstream) {
+            (Some((_, tracking)), _, _) => {
                 taken += 1;
                 tracking.clone()
             }
@@ -1135,19 +1225,26 @@ impl Repo {
             asked.rewrite = Some((key, tracking.clone()));
         }
         let unchanged = quiet && taken == 4 && rows_before == Some(key);
-        cache.asked = asked;
         let default_remote = targets
             .iter()
             .find(|target| target.name() == "origin")
             .or_else(|| targets.first());
         let (local_tags, tag_comparison) = self.compare_tags(&tag_objects, default_remote);
         let default_remote = default_remote.map(|target| target.name().to_owned());
+        let comparison_base = if cached.is_some() {
+            cache.asked.comparison_base.clone()
+        } else {
+            self.comparison_base(&head, &refs, default_remote.as_deref(), settings.as_ref())
+        };
+        asked.comparison_base = comparison_base.clone();
+        cache.asked = asked;
         Ok(History {
             head,
+            comparison_base,
             trunk: built.trunk.clone(),
             trunk_ref: built.trunk_ref.clone(),
             trunk_tip_row: built.trunk_tip_row,
-            lead_ins: if same { Vec::new() } else { built.lead_ins.clone() },
+            lead_ins: if same { Arc::default() } else { built.lead_ins.clone() },
             previous_branch,
             operation,
             bisect,
@@ -1165,7 +1262,7 @@ impl Repo {
             remotes,
             stashes,
             rows,
-            runs: if same { Vec::new() } else { built.runs.clone() },
+            runs: if same { Arc::default() } else { built.runs.clone() },
             truncated: built.truncated,
             loaded: built.loaded,
             shallow,
@@ -1271,7 +1368,7 @@ impl Repo {
             });
         }
         let nodes = topo_order(nodes);
-        let row_of: HashMap<ObjectId, usize> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+        let row_of = node_index(&nodes);
 
         // The trunk: first-parent chain of the main branch.
         let trunk_ref = pick_trunk(refs, production);
@@ -1369,15 +1466,23 @@ impl Repo {
                     .collect()
             })
             .unwrap_or_default();
-        let mut graph_input = Vec::with_capacity(nodes.len());
+        use gix::prelude::FindExt;
+        let mut buf = Vec::new();
+        let mut graph_input = Vec::with_capacity(nodes.len() + usize::from(dirty));
         let mut details = Vec::with_capacity(nodes.len());
         for (row, node) in nodes.iter().enumerate() {
             let id = node.id.to_string();
             let (summary, author_name, author_email, author_time) = match known.get(id.as_str()) {
                 Some(r) => (r.summary.clone(), r.author_name.clone(), r.author_email.clone(), r.time),
                 None => {
-                    let commit = repo.find_commit(node.id).map_err(Error::git)?;
-                    let message = commit.message_raw_sloppy();
+                    let commit = repo.objects.find_commit_iter(&node.id, &mut buf).map_err(Error::git)?;
+                    let author = commit.author().map_err(Error::git)?.trim();
+                    let name = author.name.to_str_lossy().into_owned();
+                    let email = author.email.to_str_lossy().into_owned();
+                    let time = author.time().map(|t| t.seconds).unwrap_or(node.time);
+                    // As with message_raw_sloppy, an unusual header after the author
+                    // must not prevent the rest of the history from loading.
+                    let message = buf.find(b"\n\n").map(|at| &buf[at + 2..]).unwrap_or_default();
                     let summary = message
                         .lines()
                         .next()
@@ -1385,13 +1490,7 @@ impl Repo {
                         .to_str_lossy()
                         .trim()
                         .to_owned();
-                    let author = commit.author().map_err(Error::git)?;
-                    (
-                        summary,
-                        author.name.to_str_lossy().into_owned(),
-                        author.email.to_str_lossy().into_owned(),
-                        author.time().map(|t| t.seconds).unwrap_or(node.time),
-                    )
+                    (summary, name, email, time)
                 }
             };
             let row_labels = labels.get(&node.id);
@@ -1422,9 +1521,9 @@ impl Repo {
             .as_deref()
             .and_then(|h| ObjectId::from_hex(h.as_bytes()).ok());
         let head_row = head_id.and_then(|id| row_of.get(&id).copied());
-        let lay = |input: Vec<GraphCommit>, head_row: Option<usize>| {
+        let lay = |input: &mut Vec<GraphCommit>, head_row: Option<usize>| {
             if !dirty {
-                return graph::layout(&input, head_row);
+                return graph::layout(input, head_row);
             }
             // One layout with the row of uncommitted changes on top: it takes the color of
             // HEAD's line as the layout finds it, or of the branch about to be born.
@@ -1432,20 +1531,23 @@ impl Repo {
                 Some(_) => None,
                 None => Some(head.branch.as_deref().map_or(graph::TRUNK_COLOR, graph::color_for_name)),
             };
-            let mut shifted = Vec::with_capacity(input.len() + 1);
-            shifted.push(GraphCommit {
-                parents: vec![head_row.map(|r| r + 1)],
-                side: true,
-                color,
-                unpushed: true,
-                worktree: true,
-                ..Default::default()
-            });
-            shifted.extend(input.into_iter().map(|mut c| {
-                c.parents = c.parents.into_iter().map(|p| p.map(|r| r + 1)).collect();
-                c
-            }));
-            graph::layout(&shifted, head_row.map(|r| r + 1))
+            for commit in input.iter_mut() {
+                for parent in commit.parents.iter_mut().flatten() {
+                    *parent += 1;
+                }
+            }
+            input.insert(
+                0,
+                GraphCommit {
+                    parents: smallvec::smallvec![head_row.map(|r| r + 1)],
+                    side: true,
+                    color,
+                    unpushed: true,
+                    worktree: true,
+                    ..Default::default()
+                },
+            );
+            graph::layout(input, head_row.map(|r| r + 1))
         };
         let focus = options.focus.then(|| {
             let upstream = head
@@ -1458,8 +1560,8 @@ impl Repo {
                 .and_then(|r| ObjectId::from_hex(r.target.as_bytes()).ok())
                 .and_then(|id| row_of.get(&id).copied());
             let shown = focus_rows(&nodes, &row_of, &on_trunk, &[head_row, upstream]);
-            let (input, head_at) = focus_input(&graph_input, &shown, head_row);
-            let laid = lay(input, head_at);
+            let (mut input, head_at) = focus_input(&graph_input, &shown, head_row);
+            let laid = lay(&mut input, head_at);
             let mut graph = laid.rows;
             let offset = usize::from(dirty);
             let rows: Vec<usize> = (0..offset).chain(shown.iter().map(|&r| r + offset)).collect();
@@ -1472,7 +1574,7 @@ impl Repo {
             }
         });
         let mut worktree_row = None;
-        let mut graph = lay(graph_input, head_row);
+        let mut graph = lay(&mut graph_input, head_row);
         if dirty {
             worktree_row = Some(HistoryRow {
                 id: WORKTREE_ID.to_owned(),
@@ -1501,6 +1603,7 @@ impl Repo {
             _ => r.name.clone(),
         });
         let lead_ins = graph.lead_ins;
+        let mut ids = graph_input.into_iter().skip(usize::from(dirty));
         let rows = nodes.iter().zip(details).zip(graph.rows).enumerate().map(
             |(row, ((node, (summary, author_name, author_email, time)), graph))| {
                 let mut labels = labels.remove(&node.id).unwrap_or_default();
@@ -1513,7 +1616,7 @@ impl Repo {
                     graph.branch = trunk_name.clone();
                 }
                 HistoryRow {
-                    id: node.id.to_string(),
+                    id: ids.next().expect("graph input for each commit").id,
                     summary,
                     author_name,
                     author_email,
@@ -1532,16 +1635,16 @@ impl Repo {
         let trunk_tip_row = trunk_tip_row.map(|r| r + usize::from(dirty));
 
         Ok(Rows {
-            rows,
-            runs,
-            lead_ins,
+            rows: Arc::new(rows),
+            runs: Arc::new(runs),
+            lead_ins: Arc::new(lead_ins),
             trunk: trunk_ref.map(|r| r.name.clone()),
             trunk_ref: trunk_ref.and_then(full_ref),
             trunk_tip_row,
             truncated,
             loaded,
             unpushed_pending,
-            focus,
+            focus: focus.map(Arc::new),
         })
     }
 }
@@ -1651,9 +1754,15 @@ impl Repo {
     }
 }
 
+fn node_index(nodes: &[Node]) -> HashMap<ObjectId, usize> {
+    let mut index = HashMap::with_capacity(nodes.len());
+    index.extend(nodes.iter().enumerate().map(|(i, n)| (n.id, i)));
+    index
+}
+
 /// Order commits children before parents; among commits that are ready, newest first.
 fn topo_order(nodes: Vec<Node>) -> Vec<Node> {
-    let index: HashMap<ObjectId, usize> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+    let index = node_index(&nodes);
     let mut children = vec![0usize; nodes.len()];
     for node in &nodes {
         for parent in &node.parents {
@@ -1769,40 +1878,44 @@ fn only_from(repo: &gix::Repository, local: &[ObjectId], hidden: &[ObjectId], li
     const SLOP: usize = 5;
     struct Seen {
         flags: u8,
-        parents: Vec<ObjectId>,
+        parents: Parents,
     }
     let mut seen: HashMap<ObjectId, Seen> = HashMap::new();
     let mut queue: BinaryHeap<(i64, ObjectId)> = BinaryHeap::new();
     // Marks `id` and queues it the first time it is met; a commit that turns out hidden after
     // it was walked passes that on to the ancestors walked through it.
-    let mark = |id: ObjectId, flag: u8, seen: &mut HashMap<ObjectId, Seen>, queue: &mut BinaryHeap<(i64, ObjectId)>| {
-        if let Some(known) = seen.get_mut(&id) {
-            let newly_hidden = flag == HIDDEN && known.flags & HIDDEN == 0;
-            known.flags |= flag;
-            if newly_hidden && known.flags & WALKED != 0 {
-                let mut stack = known.parents.clone();
-                while let Some(p) = stack.pop() {
-                    if let Some(parent) = seen.get_mut(&p)
-                        && parent.flags & HIDDEN == 0
-                    {
-                        parent.flags |= HIDDEN;
-                        if parent.flags & WALKED != 0 {
-                            stack.extend(parent.parents.iter().copied());
+    let mut commits = CommitReader::new(repo);
+    let shallow = repo.shallow_commits().ok()?;
+    let mut mark =
+        |id: ObjectId, flag: u8, seen: &mut HashMap<ObjectId, Seen>, queue: &mut BinaryHeap<(i64, ObjectId)>| {
+            if let Some(known) = seen.get_mut(&id) {
+                let newly_hidden = flag == HIDDEN && known.flags & HIDDEN == 0;
+                known.flags |= flag;
+                if newly_hidden && known.flags & WALKED != 0 {
+                    let mut stack = std::mem::take(&mut known.parents);
+                    while let Some(p) = stack.pop() {
+                        if let Some(parent) = seen.get_mut(&p)
+                            && parent.flags & HIDDEN == 0
+                        {
+                            parent.flags |= HIDDEN;
+                            if parent.flags & WALKED != 0 {
+                                stack.extend(std::mem::take(&mut parent.parents));
+                            }
                         }
                     }
                 }
+                return;
             }
-            return;
-        }
-        // Past a shallow clone's boundary the parent isn't there: as if there were none.
-        let Ok(commit) = repo.find_commit(id) else {
-            return;
+            // Past a shallow clone's boundary the parent isn't there: as if there were none.
+            let Ok((mut parents, time)) = commits.commit(repo, &id) else {
+                return;
+            };
+            if shallow.as_ref().is_some_and(|ids| ids.contains(&id)) {
+                parents.clear();
+            }
+            seen.insert(id, Seen { flags: flag, parents });
+            queue.push((time, id));
         };
-        let time = commit.time().map(|t| t.seconds).unwrap_or_default();
-        let parents = commit.parent_ids().map(|p| p.detach()).collect();
-        seen.insert(id, Seen { flags: flag, parents });
-        queue.push((time, id));
-    };
     for &id in hidden {
         mark(id, HIDDEN, &mut seen, &mut queue);
     }
@@ -1815,13 +1928,15 @@ fn only_from(repo: &gix::Repository, local: &[ObjectId], hidden: &[ObjectId], li
         let (flags, parents) = {
             let commit = seen.get_mut(&id).expect("queued commits are seen");
             commit.flags |= WALKED;
-            (commit.flags, commit.parents.clone())
+            (commit.flags, std::mem::take(&mut commit.parents))
         };
         let flag = if flags & HIDDEN != 0 { HIDDEN } else { LOCAL };
-        for parent in parents {
+        for &parent in &parents {
             mark(parent, flag, &mut seen, &mut queue);
         }
+        // Only a local commit can turn hidden later and need to propagate the flag.
         if flag == LOCAL {
+            seen.get_mut(&id).expect("walked commit").parents = parents;
             found.push(id);
             if found.len() > limit {
                 return None;

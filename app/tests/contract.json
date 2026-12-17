@@ -107,6 +107,7 @@
     "bisect",
     "changes",
     "changesStamp",
+    "comparisonBase",
     "defaultRemote",
     "fetchTargets",
     "fetched",
@@ -139,19 +140,6 @@
     "trunkTipRow",
     "unchanged",
     "worktrees"
-  ],
-  "HistoryRow": [
-    "authorEmail",
-    "authorName",
-    "graph",
-    "id",
-    "labels",
-    "noBranch",
-    "parents",
-    "summary",
-    "time",
-    "unpushed",
-    "worktree"
   ],
   "Hunk": [
     "check",
@@ -318,6 +306,23 @@
     "name",
     "repository",
     "script"
+  ],
+  "WireHistoryRow": [
+    "authorEmail",
+    "authorName",
+    "graph",
+    "id",
+    "parents",
+    "summary",
+    "time",
+    "unpushed",
+    "worktree"
+  ],
+  "WireRowLayout": [
+    "branch",
+    "color",
+    "column",
+    "width"
   ],
   "WorkingTree": [
     "conflicted",

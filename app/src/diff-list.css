@@ -1,8 +1,4 @@
 /* File and group rows in Changes and Commit share the same geometry and selection. */
-:root {
-  --diff-list-badge-size: 16px;
-}
-
 .diff-list-row {
   display: flex;
   align-items: center;
@@ -13,7 +9,7 @@
 
 .diff-list-group {
   flex-shrink: 0;
-  gap: 6px;
+  gap: var(--fl-gap);
   padding: 0 var(--space-2);
   font-size: var(--text-caption);
   font-weight: 600;
@@ -21,14 +17,9 @@
 }
 
 .diff-list-file {
-  gap: 8px;
-  padding: 0 var(--space-2) 0 22px;
-  padding-inline-start: calc(22px + var(--tree-pad, 0px));
+  padding: 0 var(--fl-right-inset) 0 calc(var(--history-file-indent) + var(--tree-pad, 0px));
+  border-radius: var(--fl-radius);
   text-align: left;
-}
-
-.diff-list-file.nested {
-  padding-left: 44px;
 }
 
 .diff-list-file:where(:hover) {
@@ -98,42 +89,22 @@
   color: var(--red);
 }
 
-/* Link an expanded card to its files in History and Stashes. */
-.history-file-guide {
-  --file-guide-inset: 5px;
-  --file-guide-shadow: light-dark(
-    color-mix(in srgb, var(--file-list-lane) 12%, transparent),
-    color-mix(in srgb, var(--file-list-lane) 28%, transparent)
-  );
-  padding-left: var(--file-list-inset);
-  padding-bottom: var(--file-list-gap);
-  font-weight: 400;
+/* Expanded commits and stashes share one surface for the header and its files. */
+.expanded-capsule {
+  border-radius: var(--fl-capsule-radius);
+  background: color-mix(in srgb, var(--cap-lane) var(--history-cap-fill), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) var(--history-cap-border), transparent);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
 }
-.history-file-guide::before,
-.history-file-guide::after {
-  content: "";
-  position: absolute;
-  inset-block: 0 var(--file-list-gap);
-  left: calc(var(--file-list-inset) + var(--file-guide-inset));
-  z-index: 1;
-  pointer-events: none;
-}
-.history-file-guide::before {
-  width: 24px;
-  border-bottom-left-radius: var(--radius-s);
-  background: linear-gradient(to right, var(--file-guide-shadow), transparent);
-}
-.history-file-guide::after {
-  width: 8px;
-  border: solid color-mix(in srgb, var(--file-list-lane) 46%, transparent);
-  border-width: 0 0 1px 1px;
-  border-bottom-left-radius: var(--radius-s);
+.expanded-capsule.active {
+  background: color-mix(in srgb, var(--cap-lane) var(--history-cap-active-fill), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) var(--history-cap-active-border), transparent);
 }
 
 /* History has one scroll container and uses compact rows. */
 .history-file-list {
   --search-height: var(--history-file-row-height);
-  --history-file-indent: 8px;
+  --history-file-indent: var(--fl-gap);
 }
 
 .history-file-list .diff-list-group {
@@ -141,13 +112,11 @@
 }
 
 .history-file-list .diff-list-file {
-  gap: 6px;
-  padding-inline-start: calc(var(--history-file-indent) + var(--tree-pad, 0px));
   font-weight: 400;
 }
 
 .file-tree .tree-folder-label {
-  column-gap: 5px;
+  column-gap: var(--fl-folder-gap);
 }
 
 .history-file-list .diff-list-row[aria-current="true"],
@@ -156,41 +125,94 @@
   box-shadow: none;
 }
 
-.inline-files .diff-list-file:is([aria-current="true"], .open, button[data-file-focus]:is(:focus-visible, .key-focus)),
-.inline-files .diff-list-file:has(> button[data-file-focus]:is(:focus-visible, .key-focus)) {
-  /* Match the branch label composited over the selected commit. */
-  --file-label-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-label), transparent);
-  --file-commit-tint: color-mix(in srgb, var(--file-list-lane) var(--tint-head), transparent);
-  background: linear-gradient(var(--file-label-tint), var(--file-label-tint)),
-    linear-gradient(var(--file-commit-tint), var(--file-commit-tint));
-  background-position: right;
-  background-repeat: no-repeat;
-  background-size: calc(100% - var(--file-guide-inset)) 100%;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
+.history-inline-files {
+  padding: 0 var(--fl-right-inset) calc(var(--file-list-gap) + var(--fl-gap)) var(--file-list-inset);
+  font-weight: 400;
 }
-
-.inline-files button.diff-list-file:is(:focus-visible, .key-focus, [aria-current="true"]:focus) {
+.history-inline-files .diff-list-file:where(:hover) {
+  background: var(--row-hover);
+}
+.history-inline-files .diff-list-row:is(
+  button[data-file-focus]:is(:focus-visible, .key-focus),
+  :has(> :is(button[data-file-focus], button.folder-name):is(:focus-visible, .key-focus))
+) {
+  background: color-mix(in srgb, var(--text) 6%, var(--win));
+}
+:root[data-theme="dark"] .history-inline-files .diff-list-row:is(
+  button[data-file-focus]:is(:focus-visible, .key-focus),
+  :has(> :is(button[data-file-focus], button.folder-name):is(:focus-visible, .key-focus))
+) {
+  background: color-mix(in srgb, var(--text) 10%, var(--graph-bg));
+}
+:root[data-theme="light"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .history-inline-files .diff-list-row:is(
+  button[data-file-focus]:is(:focus-visible, .key-focus),
+  :has(> :is(button[data-file-focus], button.folder-name):is(:focus-visible, .key-focus))
+) {
+  background: color-mix(in srgb, var(--win) 48%, transparent);
+}
+:root[data-theme="dark"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .history-inline-files .diff-list-row:is(
+  button[data-file-focus]:is(:focus-visible, .key-focus),
+  :has(> :is(button[data-file-focus], button.folder-name):is(:focus-visible, .key-focus))
+) {
+  background: color-mix(in srgb, var(--text) 10%, color-mix(in srgb, var(--window-base) 56%, transparent));
+}
+.history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
+  position: relative;
+  z-index: 1;
+  border-radius: var(--fl-radius);
+  background: color-mix(in srgb, var(--text) 10%, var(--win));
+  box-shadow:
+    0 2px 5px rgb(0 0 0 / 14%),
+    0 1px 1.5px rgb(0 0 0 / 10%),
+    inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 85%);
+}
+:root[data-theme="dark"] .history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
+  background: color-mix(in srgb, var(--text) 19%, var(--graph-bg));
+  box-shadow:
+    0 1px 2.5px rgb(0 0 0 / 36%),
+    inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 10%);
+}
+:root[data-theme="light"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
+  background: color-mix(in srgb, var(--win) 82%, transparent);
+}
+:root[data-theme="dark"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
+  background: color-mix(in srgb, var(--text) 19%, color-mix(in srgb, var(--window-base) 82%, transparent));
+}
+:root[data-contrast="more"] .history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
+  background: color-mix(in srgb, var(--text) 15%, var(--graph-bg));
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+.history-inline-files .diff-list-file {
+  position: relative;
+}
+.history-inline-files .diff-list-file > button.name.diff-list-row-control::after {
+  content: none;
+}
+.history-inline-files .diff-list-row.diff-list-file:is(button:is(:focus-visible, .key-focus), :has(> button.name:is(:focus-visible, .key-focus))),
+.history-inline-files .diff-list-row > button.folder-name:is(:focus-visible, .key-focus) {
   position: relative;
   outline: none;
 }
-
-.inline-files :is(button.diff-list-file, .diff-list-file > :is(button.name, button.folder-name)):is(:focus-visible, .key-focus, [aria-current="true"]:focus)::after {
+.history-inline-files .diff-list-row.diff-list-file:is(button:is(:focus-visible, .key-focus), :has(> button.name:is(:focus-visible, .key-focus)))::after,
+.history-inline-files .diff-list-row > button.folder-name:is(:focus-visible, .key-focus)::after {
   content: "";
   position: absolute;
-  inset: 0 0 0 var(--file-guide-inset);
-  border-radius: 0 var(--radius-m) var(--radius-m) 0;
-  box-shadow: inset 0 0 0 1px var(--file-list-lane);
+  inset: 0;
+  border-radius: var(--fl-radius);
   outline: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 36%, transparent);
   pointer-events: none;
 }
-
-/* Keep the mask on one row so a large virtualized list does not need a masked layer. */
-.inline-files :is(.list, .lists > .group:last-child) > :is(.history-file-rows, .file-tree):last-child [data-last-history-file] {
-  mask:
-    linear-gradient(#000 0 0) subtract,
-    radial-gradient(circle var(--radius-s) at top right, transparent calc(100% - .5px), #000 100%)
-      left bottom / calc(var(--file-guide-inset) + var(--radius-s)) var(--radius-s) no-repeat;
+:root[data-contrast="more"] .history-inline-files .diff-list-row.diff-list-file:is(button:is(:focus-visible, .key-focus), :has(> button.name:is(:focus-visible, .key-focus)))::after,
+:root[data-contrast="more"] .history-inline-files .diff-list-row > button.folder-name:is(:focus-visible, .key-focus)::after {
+  box-shadow: inset 0 0 0 2px var(--text);
+}
+:root[data-theme="light"] .history-inline-files .search-control {
+  background: color-mix(in srgb, var(--win) 78%, transparent);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
 }
 
 .history-file-list .diff-list-badge {
@@ -201,4 +223,114 @@
 
 .history-file-list .history-file-icon {
   position: relative;
+}
+
+.history .viewport, .file-list {
+  --fl-tick-step: calc(var(--history-file-row-height) / 4);
+  --fl-ticks: repeating-linear-gradient(to bottom, #000 0 1px, transparent 1px var(--fl-tick-step));
+}
+.file-list.rail > .history-file-list { position: relative; }
+.file-list.rail > .history-file-list::before,
+.file-list.rail .diff-list-file:is(.open, [aria-current="true"])::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 calc(var(--fl-guide-x) - var(--file-list-inset));
+  width: var(--fl-guide-width);
+  background: var(--cap-lane);
+  /* Tile one step so WebKit doesn't stretch a mask across thousands of rows. */
+  mask: var(--fl-ticks) 0 0 / 100% var(--fl-tick-step) repeat-y;
+  pointer-events: none;
+}
+.file-list.rail > .history-file-list::before { opacity: .3; }
+
+/* The graph already reserves the outer insets and draws its own rail. */
+.file-list.history-inline-files {
+  --diff-header-height: var(--history-file-row-height);
+  /* The folder icon is two pixels wider. Keep both names on the same indent grid. */
+  --fl-folder-gap: calc(var(--fl-gap) - 2px);
+  min-width: 0;
+  padding: 0 var(--fl-right-inset) var(--file-list-gap) var(--file-list-inset);
+  font-size: var(--fl-font);
+}
+.file-list:is([data-file-list="history"], [data-file-list="worktree"]) { padding: 0; }
+.file-list .tools {
+  display: flex;
+  align-items: center;
+  gap: var(--fl-gap);
+  padding: var(--fl-filter-padding-top) 0 var(--fl-filter-padding-bottom) var(--history-file-indent);
+}
+.file-list .tools > .search-control { flex: 1; }
+.show-file-filter.after-escape:focus { outline: none; }
+.file-list .diff-list-file,
+.file-list .diff-list-file > button.name,
+.file-list .file-mainline,
+.file-list .file-line-counts {
+  gap: var(--fl-gap);
+}
+.file-list .diff-list-file,
+.file-list .diff-list-file > button,
+.file-list .file-mainline { font-size: var(--fl-font); }
+.file-list .diff-list-file > button.name,
+.file-list button.diff-list-file {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  row-gap: 0;
+  min-width: 0;
+  text-align: left;
+}
+.file-list .diff-list-file > button.name { flex: 1; height: 100%; }
+.file-list .file-mainline {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--history-file-row-height);
+}
+.file-list .file-mainline .path-name { overflow: hidden; }
+.file-list .file-mainline .diff-list-badge { margin-inline-start: 0; }
+.file-list .diff-list-file:has(.file-preview),
+.file-list .history-file-list .tree-row:has(.file-preview),
+.file-list .tree-row.leaf > .diff-list-file:has(.file-preview) { height: var(--fl-match-height); }
+.file-list .file-preview {
+  height: var(--fl-preview-height);
+  padding-inline-start: calc(var(--fl-icon) + var(--fl-gap));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text2);
+  font-size: var(--text-caption);
+}
+
+/* A commit or comparison with its own scrolling list below a fixed heading. */
+.standalone-files, .standalone-files .file-list, .standalone-files .file-list > .history-file-list {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.standalone-files .file-list.rail > .history-file-list::before {
+  top: var(--history-file-row-height);
+}
+.standalone-files .file-heading {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin-inline-start: calc(-1 * var(--file-list-inset));
+  gap: var(--fl-gap);
+}
+.standalone-files .file-heading .diff-list-group {
+  flex: 1;
+  min-width: 0;
+  gap: var(--fl-gap);
+}
+.standalone-files .list {
+  min-height: 0;
+  overflow-y: auto;
+  margin-inline-start: calc(-1 * var(--file-list-inset));
+  padding-inline-start: var(--file-list-inset);
+}
+.standalone-files .file-heading .gtitle {
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }

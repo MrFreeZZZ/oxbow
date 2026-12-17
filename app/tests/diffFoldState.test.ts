@@ -127,44 +127,72 @@ test("diff headings always show All Changes, section headers, and FoldAll button
   }
 });
 
+test("resizing a unified diff skips intrinsic code widths and scopes container queries to context actions", () => {
+  const css = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8").split("<style>")[1];
+  assert.match(css, /\.line\s*\{[^}]*grid-template-columns: var\(--no\) var\(--no\) minmax\(0, 1fr\);/);
+  assert.match(css, /\.line\.picking\s*\{[^}]*grid-template-columns: 24px var\(--no\) var\(--no\) minmax\(0, 1fr\);/);
+  assert.doesNotMatch(css, /\bheader\s*\{[^}]*container-type:\s*inline-size/);
+  assert.match(css, /header:has\(\.context-action\)\s*\{\s*container-type:\s*inline-size;/);
+});
+
 test("compact file headers separate expanded files and highlight sticky bars", () => {
   const diffView = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
   const changesDiff = fs.readFileSync(new URL("../src/lib/ChangesDiff.svelte", import.meta.url), "utf8");
 
   assert.match(diffView, /\.file\.compact\s*\{\s*display:\s*flow-root;\s*\}/);
   assert.match(diffView, /\.file\.compact:first-of-type\s*\{\s*margin-top:\s*var\(--diff-first-file-top,\s*var\(--space-2\)\);\s*\}/);
-  assert.match(diffView, /\.file\.compact\s*>\s*header\s*\{\s*padding:\s*0 0 1px;\s*\}/);
-  assert.match(diffView, /\.file\.compact:not\(\.shut\)\s*>\s*header\s*\{\s*padding:\s*0 0 3px;\s*\}/);
+  assert.match(diffView, /\.file\.compact\s*>\s*header\s*\{\s*padding:\s*0 0 4px;\s*\}/);
   assert.match(diffView, /\.file\.compact\.next-file\s*\{\s*padding-bottom:\s*0;\s*\}/);
   assert.match(diffView, /\.file\.compact:not\(\.shut\):not\(\.next-file\)\s*\{\s*padding-bottom:\s*var\(--diff-last-file-bottom,\s*var\(--space-4\)\);\s*\}/);
   assert.match(diffView, /\.file\.compact\.next-file:not\(\.shut\)\s*\{\s*margin-bottom:\s*14px;\s*\}/);
-  assert.match(diffView, /\.file\.shut\s*>\s*header\s*\{\s*position:\s*static;\s*container-type:\s*normal;\s*\}/);
-  assert.match(diffView, /\.bar\.foldable\s*\{/);
+  assert.match(diffView, /\.file\.shut\s*>\s*header\s*\{[^}]*position:\s*relative;/,
+    "A collapsed header scrolls with the file list");
+  assert.match(diffView, /<header\s+class:background-sticky=\{!isShut\}/,
+    "Only expanded headers need a copy of the window background to cover scrolling code");
   assert.doesNotMatch(diffView, /:has\(\+ \.file\.compact\)/);
-  assert.match(diffView, /\.bar\s*\{[\s\S]*--diff-bar-fill[\s\S]*--diff-bar-border[\s\S]*box-shadow:\s*inset 3px 0 0 var\(--lane\);/);
-  assert.match(diffView, /\.file\.shut\s*>\s*header \.bar\s*\{[\s\S]*--diff-bar-shut-fill[\s\S]*--diff-bar-shut-border[\s\S]*--diff-bar-shut-stripe/);
+  assert.match(diffView, /\.bar\s*\{[\s\S]*--diff-bar-fill[\s\S]*border-radius:\s*9px;[\s\S]*inset 0 0 0 1px color-mix\(in srgb, var\(--lane\) var\(--diff-bar-border\), transparent\)/);
+  assert.doesNotMatch(diffView, /inset 3px 0 0/);
+  assert.doesNotMatch(diffView, /linear-gradient\(to right/);
+  assert.match(diffView, /\.file\.shut\s*>\s*header \.bar\s*\{[\s\S]*--diff-bar-shut-fill[\s\S]*--diff-bar-shut-border/);
+  assert.match(diffView, /\.file\.shut\s*>\s*header \.bar \.path\s*\{[\s\S]*--diff-bar-shut-text/);
+  assert.match(diffView, /\.file\.shut\s*>\s*header \.bar \.chevron\s*\{\s*opacity:\s*0\.72;\s*\}/);
   assert.doesNotMatch(diffView, /--bar-fg/);
-  assert.match(diffView, /\.file:global\(\[data-stuck\]\)\s*>\s*header \.bar\s*\{[\s\S]*--diff-bar-stuck-fill[\s\S]*var\(--diff-sticky-shadow\)/);
+  assert.match(diffView, /\.file:global\(\[data-stuck\]\)\s*>\s*header \.bar\s*\{[\s\S]*--diff-bar-stuck-fill[\s\S]*--diff-bar-stuck-border[\s\S]*var\(--diff-sticky-shadow\)/);
+  assert.match(diffView, /\.toggle\.on\s*\{[\s\S]*color-mix\(in srgb, var\(--text\) 2%, var\(--win\)\)/);
+  assert.match(diffView, /:global\(:root\[data-theme="dark"\]\)\s*\.toggle\.on\s*\{[\s\S]*color-mix\(in srgb, var\(--text\) 19%, var\(--win\)\)/);
+  assert.match(diffView, /:global\(:root\[data-contrast="more"\]\)\s*\.toggle\.on\s*\{[\s\S]*inset 0 0 0 1\.5px var\(--text\)/);
   assert.match(changesDiff, /\.hunk\s*\{[\s\S]*margin:\s*var\(--hunk-top,\s*var\(--space-2\)\)\s+0\s+var\(--space-1\);/);
 
   const appCss = fs.readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
   assert.match(appCss, /--tint-head:\s*10%;/);
   assert.match(appCss, /--tint-head-border:\s*28%;/);
-  assert.match(appCss, /--diff-bar-fill:\s*6%;/);
-  assert.match(appCss, /--diff-bar-border:\s*var\(--tint-head-border\);/);
-  assert.match(appCss, /--diff-bar-shut-fill:\s*4\.5%;/);
-  assert.match(appCss, /--diff-bar-shut-border:\s*14%;/);
-  assert.match(appCss, /--diff-bar-shut-stripe:\s*45%;/);
-  assert.match(appCss, /--diff-bar-stuck-fill:\s*12%;/);
+  assert.match(appCss, /--diff-bar-fill:\s*16%;/);
+  assert.match(appCss, /--diff-bar-border:\s*34%;/);
+  assert.match(appCss, /--diff-bar-shut-fill:\s*6%;/);
+  assert.match(appCss, /--diff-bar-shut-border:\s*17%;/);
+  assert.match(appCss, /--diff-bar-shut-text:\s*74%;/);
+  assert.match(appCss, /--diff-bar-stuck-fill:\s*20%;/);
+  assert.match(appCss, /--diff-bar-stuck-border:\s*40%;/);
+  assert.match(appCss, /--diff-bar-hover-wash:\s*8%;/);
+  assert.match(appCss, /--diff-bar-press-wash:\s*14%;/);
   assert.match(appCss, /data-theme="dark"[\s\S]*--tint-head:\s*11%;/);
   assert.match(appCss, /data-theme="dark"[\s\S]*--tint-head-border:\s*30%;/);
-  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-fill:\s*7%;/);
-  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-border:\s*var\(--tint-head-border\);/);
-  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-fill:\s*5\.5%;/);
-  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-border:\s*16%;/);
-  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-stripe:\s*45%;/);
-  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-stuck-fill:\s*13%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-fill:\s*18%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-border:\s*38%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-fill:\s*7%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-shut-border:\s*20%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-stuck-fill:\s*22%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-stuck-border:\s*44%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-hover-wash:\s*10%;/);
+  assert.match(appCss, /data-theme="dark"[\s\S]*--diff-bar-press-wash:\s*16%;/);
   assert.match(appCss, /data-contrast="more"[\s\S]*--tint-head-border:\s*42%;/);
+  assert.match(appCss, /data-contrast="more"[\s\S]*--diff-bar-fill:\s*22%;/);
+  assert.match(appCss, /data-contrast="more"[\s\S]*--diff-bar-border:\s*52%;/);
+  assert.match(appCss, /data-contrast="more"[\s\S]*--diff-bar-shut-fill:\s*11%;/);
+  assert.match(appCss, /data-contrast="more"[\s\S]*--diff-bar-shut-border:\s*34%;/);
+  assert.match(appCss, /data-contrast="more"[\s\S]*--diff-bar-shut-text:\s*86%;/);
+  assert.match(appCss, /data-contrast="more"[\s\S]*--diff-bar-stuck-fill:\s*26%;/);
+  assert.match(appCss, /data-contrast="more"[\s\S]*--diff-bar-stuck-border:\s*56%;/);
 
   const changesPanel = fs.readFileSync(new URL("../src/lib/ChangesPanel.svelte", import.meta.url), "utf8");
   assert.match(changesPanel, /--diff-first-file-top:\s*6px;/);

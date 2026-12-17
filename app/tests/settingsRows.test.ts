@@ -1,4 +1,5 @@
 import { groupResetKeys, opts, stepPopup, text, withCurrent } from "../src/lib/settingsRows.ts";
+import { filterGroup, searchTerms } from "../src/lib/settingsSearch.ts";
 import assert from "node:assert/strict";
 
 const values = (options: { value: unknown }[]) => options.map((o) => o.value);
@@ -35,3 +36,7 @@ assert.deepEqual(arrow("Enter", 1), [undefined, false]);
 assert.deepEqual(groupResetKeys({ kind: "prefGroup", keys: ["oxbow.theme"],
   retiredKeys: ["oxbow.theme.textContrast", "oxbow.theme.variant"], resetWarning: "Reset the code theme?" }),
 ["oxbow.theme", "oxbow.theme.textContrast", "oxbow.theme.variant"]);
+
+const colorRow = { id: "theme", label: "Theme" };
+const appearance = { title: "Theme", rows: [colorRow, { id: "detect", label: "Detect system color mode" }] };
+assert.deepEqual(filterGroup("Appearance", appearance, searchTerms("VS Code theme"))?.rows, [colorRow]);

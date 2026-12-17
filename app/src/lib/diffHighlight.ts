@@ -1,8 +1,8 @@
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
-import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxStalled } from "./browseCodeSyntax.ts";
-import { sameSyntaxLook, syntaxThemeKey } from "./diffSyntaxThemes.ts";
+import { nextSyntaxRun, samePartial, SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxStalled } from "./browseCodeSyntax.ts";
+import { isExternalSyntaxKey, sameSyntaxLook, syntaxThemeKey } from "./diffSyntaxThemes.ts";
 import {
-  blobSyntaxKey, codeAt, codePath, codeRun, codeSource, decodeCode, matchesCodeRun, plainSyntaxSlot, type SyntaxSlot,
+  appendDiffRanges, blobSyntaxKey, codeAt, codePath, codeRun, codeSource, decodeCode, diffPartial, matchesCodeRun, plainSyntaxSlot, type SyntaxSlot,
   EMPTY_RANGES, MAX_CODE_BYTES, packDiffRanges, patchCodeRuns, type CodeLimits, type CodeRanges, type CodeRun, type CodeSide,
 } from "./diffSyntax.ts";
 import type { FileDiff, Source } from "./types.ts";
@@ -15,6 +15,7 @@ const INPUT_IDLE_MS = 150;
 const RETAINED_INPUT_BYTES = 256 * 1024;
 const RETAINED_INPUT_IDLE_MS = 10_000;
 const SCROLL_INTERVAL_MS = 24;
+const BACKGROUND_IDLE_MS = 100;
 const SOURCE_READS = 2;
 // Space for two maximum-sized UTF-16 inputs, including reservations for reads in flight.
 const TRANSIENT_INPUT_BYTES = 2 * SOURCE_READS * MAX_CODE_BYTES;
@@ -24,7 +25,6 @@ type Key = string | symbol;
 type CachedSide = {
   runs: SyntaxSlot<CodeRun[]>;
   bytes: number;
-  tokenBytes: number;
   input?: { parts: Parts; bytes: number; timer: ReturnType<typeof setTimeout> };
   unavailable?: boolean;
 };
@@ -39,7 +39,7 @@ type Demand = { limits: Map<CodeLimits, () => boolean>; sorted?: Ranges };
 type View = { sides: Record<CodeSide, Side>; demand: [Demand, Demand] };
 type Watched = { diff: FileDiff; split: boolean; near: boolean };
 type Wanted = { side: CodeSide; path: string; ranges: LineRange[]; state: Side };
-type Job = { shown: Watched; desired: Wanted[]; visible: boolean; controller: AbortController; window?: { side: CodeSide; lines: LineRange } };
+type Job = { shown: Watched; desired: Wanted[]; visible: boolean; controller: AbortController; reading?: Wanted; window?: { side: CodeSide; lines: LineRange } };
 type BudgetBlock = { visible: boolean } & (
   { reason: "side"; ranges: LineRange[] }
   | { reason: "sides"; pinned: ReadonlySet<Key> }
@@ -50,6 +50,7 @@ type InputPart = { parts: Promise<Parts>; bytes: number; reading: boolean; users
 type Input = { parts: Partial<Record<CodeSide, InputPart>>; timer?: ReturnType<typeof setTimeout> };
 type Options = {
   readSyntax?: typeof codeSyntaxWorker.read;
+  mac?: boolean;
   cacheBytes?: number;
   delayMs?: number;
   retainedInputIdleMs?: number;
@@ -65,12 +66,13 @@ const sameRanges = (before: readonly LineRange[], after: readonly LineRange[]) =
 /** Owns the cached sides of a repository tab. Only mounted or immutable sources have cache keys. */
 export function createDiffHighlight(
   readSource: (source: Source, maxBytes: number) => Promise<Uint8Array>,
-  { readSyntax = codeSyntaxWorker.read, cacheBytes = CACHE_BYTES, delayMs = 0, retainedInputIdleMs = RETAINED_INPUT_IDLE_MS, slot = plainSyntaxSlot }: Options = {},
+  { readSyntax = codeSyntaxWorker.read, mac = false, cacheBytes = CACHE_BYTES, delayMs = 0, retainedInputIdleMs = RETAINED_INPUT_IDLE_MS, slot = plainSyntaxSlot }: Options = {},
 ) {
   const cache = new Map<Key, CachedSide>();
   const watched = new Map<object, Watched>();
-  const budgetBlocked = new Map<Key, BudgetBlock>();
+  const budgetBlocked = new Map<Key, BudgetBlock[]>();
   const viewport = new Map<Demand, Ranges>();
+  const mounting = new Set<Demand>();
   let protectedKeys: [Set<Key>?, Set<Key>?] = [];
   let visibleRanges: Map<Key, LineRange[]> | undefined;
   const views = new WeakMap<FileDiff, View>();
@@ -80,7 +82,9 @@ export function createDiffHighlight(
   const activeTheme = slot<string>();
   let active: Job | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let frame: number | undefined;
   let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+  let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
   let reads = 0;
   let transientBytes = 0;
   const capacityWaiters = new Set<() => void>();
@@ -111,7 +115,6 @@ export function createDiffHighlight(
     total -= saved.bytes;
     saved.runs.value = undefined;
     saved.bytes = 0;
-    saved.tokenBytes = 0;
   }
 
   function releaseInput(saved: CachedSide, expired = false) {
@@ -126,8 +129,8 @@ export function createDiffHighlight(
 
   function freeBudget(kind: "bytes" | "sides", side?: CachedSide) {
     let freed = false;
-    for (const [key, block] of budgetBlocked) {
-      if (block.reason !== kind && !(block.reason === "side" && side && cache.get(key) === side)) continue;
+    for (const [key, blocks] of budgetBlocked) {
+      if (!blocks.some(block => block.reason === kind || (block.reason === "side" && side && cache.get(key) === side))) continue;
       budgetBlocked.delete(key);
       freed = true;
     }
@@ -158,6 +161,14 @@ export function createDiffHighlight(
     cache.set(side.key, saved);
   }
 
+  function blockBudget(key: Key, block: BudgetBlock) {
+    // The same blob can be mounted in several windows. Keep each refusal while that demand is live.
+    const others = (budgetBlocked.get(key) ?? []).filter(previous =>
+      previous.visible === block.visible && previous.reason !== "sides" && block.reason !== "sides"
+      && !sameRanges(previous.ranges, block.ranges) && isKeyWatched(key, previous.ranges, previous.visible));
+    budgetBlocked.set(key, [...others, block]);
+  }
+
   function reserve({ state: side, ranges }: Wanted, saved: CachedSide, bytes: number, visible: boolean) {
     if (cache.get(side.key) !== saved) return false;
     const before = total;
@@ -167,7 +178,7 @@ export function createDiffHighlight(
       discardStaleBlocks(saved, ranges.concat(onScreen.get(side.key) ?? []), saved.bytes + bytes - cacheBytes / 2);
       if (saved.bytes + bytes > cacheBytes / 2) {
         if (total < before) freeBudget("bytes");
-        budgetBlocked.set(side.key, { reason: "side", ranges, visible });
+        blockBudget(side.key, { reason: "side", ranges, visible });
         return false;
       }
     }
@@ -185,12 +196,12 @@ export function createDiffHighlight(
           if (total + bytes <= cacheBytes) break;
           if (key === side.key) continue;
           const freed = discardStaleBlocks(donor, onScreen.get(key) ?? [], total + bytes - cacheBytes);
-          if (freed && budgetBlocked.get(key)?.reason === "side") budgetBlocked.delete(key);
+          if (freed && budgetBlocked.get(key)?.some(block => block.reason === "side")) budgetBlocked.delete(key);
         }
       }
       if (total + bytes > cacheBytes || cache.size > CACHE_SIDES) {
         if (total < before) freeBudget("bytes");
-        budgetBlocked.set(side.key, cache.size > CACHE_SIDES
+        blockBudget(side.key, cache.size > CACHE_SIDES
           ? { reason: "sides", pinned, visible }
           : { reason: "bytes", pinned, visible, ranges, onScreen: visible ? onScreen : undefined });
         return false;
@@ -202,7 +213,18 @@ export function createDiffHighlight(
     return true;
   }
 
+  function cancelFrame() {
+    if (frame === undefined) return;
+    cancelAnimationFrame(frame);
+    frame = undefined;
+    clearTimeout(timer);
+    timer = undefined;
+  }
+
   function cancel(keepInput = false) {
+    mounting.clear();
+    cancelFrame();
+    clearTimeout(backgroundTimer);
     const diff = active?.shown.diff;
     active?.controller.abort();
     active = undefined;
@@ -236,26 +258,35 @@ export function createDiffHighlight(
     return false;
   }
 
-  function isKeyWatched(key: Key) {
-    for (const { diff } of watched.values()) {
-      const { left, right } = viewOf(diff).sides;
-      if (left.key === key || right.key === key) return true;
+  function isKeyWatched(key: Key, ranges?: LineRange[], visible = false) {
+    for (const { diff, split, near } of watched.values()) {
+      const view = viewOf(diff);
+      for (const side of sides) {
+        if (view.sides[side].key !== key) continue;
+        if (!ranges || (near && sameRanges(ranges, rangesOf(view.demand[Number(split)], visible)[side]))) return true;
+      }
     }
     return false;
   }
 
   function wake() {
+    cancelFrame();
+    clearTimeout(backgroundTimer);
     if (active && (!enabled || !isWatched(active.shown.diff, true, active.shown.split))) cancel();
+    // A worker can reply before the next scroll tick. Stop accepting its hidden rows now.
+    else if (mac && active?.visible && !stillVisible(active)) cancel(true);
     for (const diff of inputs.keys()) if (!isWatched(diff, true)) clearInput(diff);
     if (enabled && timer === undefined && scrollTimer === undefined) {
       timer = setTimeout(() => {
         timer = undefined;
-        start();
+        start(false, mounting.size > 0);
+        mounting.clear();
       }, delayMs);
     }
   }
 
-  function pick(visible: boolean, exclude?: FileDiff) {
+  function pick(visible: boolean, exclude?: FileDiff, checkMount = false) {
+    let restored: FileDiff | undefined;
     for (const shown of watched.values()) {
       const { diff, split, near } = shown;
       if (!near || diff === exclude) continue;
@@ -267,21 +298,41 @@ export function createDiffHighlight(
         return syntaxLanguage(path) && needed(view.sides[side], ranges[side], visible)
           ? [{ side, path, ranges: ranges[side], state: view.sides[side] }] : [];
       });
-      if (desired.length) return { shown, desired, visible };
+      if (desired.length) return { shown, desired, visible, afterRestore: !!restored && restored !== diff };
+      if (checkMount && mounting.has(demand) && sides.some(side =>
+        ranges[side].length && view.sides[side].cache.value?.runs.value?.length)) restored = diff;
     }
   }
 
-  function start() {
+  function start(background = false, checkMount = false) {
     if (!enabled || scrollTimer !== undefined) return;
     if (active && stillVisible(active)) return;
-    const visible = pick(true);
+    const visible = pick(true, undefined, checkMount);
     if (active) {
-      if (!visible) return;
+      if (!visible && (!mac || !active.visible)) return;
       cancel(true);
     }
     const candidate = visible ?? pick(false);
     if (!candidate) {
       if (prefetching) clearInput(prefetching);
+      return;
+    }
+    // Let quick returns remount cached rows before offscreen files add tokens to render.
+    if (mac && !visible && !background) {
+      clearTimeout(backgroundTimer);
+      backgroundTimer = setTimeout(() => start(true), BACKGROUND_IDLE_MS);
+      return;
+    }
+    // Let WebKit present restored colors before starting a different visible file.
+    // Recheck demand on the frame, or on the scroll interval if frames stop.
+    if (visible?.afterRestore && typeof requestAnimationFrame === "function" && !document.hidden) {
+      const resume = () => {
+        cancelFrame();
+        invalidateViewport();
+        start();
+      };
+      timer = setTimeout(resume, SCROLL_INTERVAL_MS);
+      frame = requestAnimationFrame(resume);
       return;
     }
     const job = { ...candidate, controller: new AbortController() };
@@ -294,43 +345,45 @@ export function createDiffHighlight(
       if (active !== job) return;
       active = undefined;
       expireInput(diff);
-      start();
+      start(!job.visible);
     });
   }
 
-  function stillVisible({ shown: { diff, split }, window, desired }: Job) {
+  function stillVisible({ shown: { diff, split }, window, reading }: Job) {
     const demand = viewOf(diff).demand[Number(split)];
     const ranges = rangesOf(demand, true);
     if (window) return ranges[window.side].some((range) => intersects(range, window.lines));
-    return desired.some(({ side, ranges: wanted }) =>
-      ranges[side].some((range) => wanted.some((pending) => intersects(range, pending))));
+    if (!reading) return false;
+    // A cached prefix can still be on screen while the hidden tail waits for source bytes.
+    const runs = cache.get(reading.state.key)?.runs.value;
+    return ranges[reading.side].some(([from, to]) => reading.ranges.some(([start, end]) => {
+      if (end < from || start > to) return false;
+      return !runs || runs.some(run => nextBlocks(run, [[Math.max(start, from), Math.min(end, to)]]));
+    }));
   }
 
-  function readyForTheme(run: CodeRun, block: number) {
+  function readyForTheme(run: CodeRun, block: number, maxLine: number) {
     const value = run.blocks[block].value;
-    return value !== undefined && value.theme === activeTheme.value;
+    return value !== undefined && value.theme === activeTheme.value
+      && (value.stalled || (!value.stale && (value.throughLine === undefined || value.throughLine >= maxLine)));
   }
 
   function nextBlocks(run: CodeRun, ranges: readonly LineRange[]) {
-    let first = -1;
-    let limit = -1;
+    let window: { first: number; last: number; maxLine: number } | undefined;
     for (const [from, to] of ranges) {
-      if (to < run.start || from >= run.start + run.hashes.length) continue;
-      const start = Math.max(0, blockOf(from - run.start));
-      const end = Math.min(run.blocks.length - 1, blockOf(to - run.start));
-      if (first === -1) {
-        let missing = start;
-        while (missing <= end && readyForTheme(run, missing)) missing++;
-        if (missing > end) continue;
-        first = missing;
-      } else if (start > limit + 1) break;
-      limit = Math.min(first + READ_BLOCKS - 1, Math.max(limit, end));
-      if (limit === first + READ_BLOCKS - 1) break;
+      const end = Math.min(run.hashes.length, to - run.start + 1);
+      for (let block = Math.max(0, blockOf(from - run.start)); block * SYNTAX_BLOCK_LINES < end; block++) {
+        if (window && (block > window.last + 1 || block >= window.first + READ_BLOCKS)) return window;
+        const maxLine = Math.min(end, (block + 1) * SYNTAX_BLOCK_LINES);
+        if (readyForTheme(run, block, maxLine)) continue;
+        if (!window) window = { first: block, last: block, maxLine };
+        else {
+          window.last = block;
+          window.maxLine = maxLine;
+        }
+      }
     }
-    if (first === -1) return;
-    let last = first;
-    while (last < limit && !readyForTheme(run, last + 1)) last++;
-    return { first, last };
+    return window;
   }
 
   function demandRanges({ limits }: Demand, visible = false) {
@@ -364,8 +417,8 @@ export function createDiffHighlight(
     visibleRanges = undefined;
   }
 
-  function budgetStillBlocked(blocked: BudgetBlock, ranges: readonly LineRange[], visible: boolean) {
-    if (blocked.visible !== visible) return blocked.visible;
+  function budgetStillBlocked(key: Key, blocked: BudgetBlock, ranges: readonly LineRange[], visible: boolean) {
+    if (blocked.visible !== visible) return blocked.visible && (blocked.reason === "sides" || isKeyWatched(key, blocked.ranges, true));
     if (blocked.reason === "side") return sameRanges(blocked.ranges, ranges);
 
     const pinned = demandedKeys(visible);
@@ -382,14 +435,14 @@ export function createDiffHighlight(
 
   function needed(state: Side, ranges: readonly LineRange[], visible: boolean) {
     const saved = cache.get(state.key);
+    // A different mounted view can finish the same immutable side after this one attached.
+    if (saved && state.cache.value !== saved) state.cache.value = saved;
+    if (state.unavailable && saved?.input) state.unavailable = false;
     if (!ranges.length || state.unavailable || saved?.unavailable) return;
-    const blocked = budgetBlocked.get(state.key);
-    if (blocked) {
-      if (budgetStillBlocked(blocked, ranges, visible)) return;
-      budgetBlocked.delete(state.key);
-    }
     const runs = saved?.runs.value;
-    return !runs || runs.some((run) => nextBlocks(run, ranges));
+    if (runs && !runs.some((run) => nextBlocks(run, ranges))) return;
+    if (budgetBlocked.get(state.key)?.some(block => budgetStillBlocked(state.key, block, ranges, visible))) return;
+    return true;
   }
 
   function demandedKeys(visible: boolean) {
@@ -428,7 +481,7 @@ export function createDiffHighlight(
     let freed = 0;
     runs: for (const run of saved.runs.value ?? []) for (const [index, slot] of run.blocks.entries()) {
       const block = slot.value;
-      if (!block?.ranges.byteLength || block.theme === theme) continue;
+      if (!block || (!block.stale && (!block.ranges.byteLength || block.theme === theme))) continue;
       const start = run.start + index * SYNTAX_BLOCK_LINES;
       if (keep.some((range) => intersects(range, [start, start + SYNTAX_BLOCK_LINES - 1]))) continue;
       slot.value = undefined;
@@ -436,7 +489,6 @@ export function createDiffHighlight(
       if (freed >= needed) break runs;
     }
     saved.bytes -= freed;
-    saved.tokenBytes -= freed;
     total -= freed;
     return freed;
   }
@@ -525,12 +577,25 @@ export function createDiffHighlight(
     }
   }
 
+  function needsInput({ shown: { diff }, visible }: Job, { side, state, ranges }: Wanted) {
+    if (codeSource(diff, side)?.kind !== "worktree") return needed(state, ranges, visible);
+    // Rereading resets all worktree blocks. A background refusal cannot veto a visible
+    // replay, and finishing one visible slice doesn't end demand for the other slices.
+    for (const shown of watched.values()) {
+      if (shown.diff !== diff || !shown.near) continue;
+      const demand = viewOf(diff).demand[Number(shown.split)];
+      if (needed(state, rangesOf(demand, true)[side], true) || needed(state, rangesOf(demand, false)[side], false)) return true;
+    }
+    return false;
+  }
+
   async function load(job: Job) {
     const { shown: { diff }, controller: { signal }, desired } = job;
     // Both current sides have first use of the two read slots.
     for (const wanted of desired) prepare(diff, wanted);
     for (const wanted of desired) {
-      if (signal.aborted) return;
+      if (signal.aborted || (!job.visible && pick(true))) return;
+      job.reading = wanted;
       let entry = prepare(diff, wanted);
       while (!entry && !signal.aborted) {
         if (prefetching && prefetching !== diff) clearInput(prefetching);
@@ -547,8 +612,7 @@ export function createDiffHighlight(
         job.window = undefined;
         entry.users--;
         const input = inputs.get(diff);
-        if (input?.parts[wanted.side] === entry && entry.bytes > RETAINED_INPUT_BYTES
-          && !needed(wanted.state, wanted.ranges, job.visible)) {
+        if (input?.parts[wanted.side] === entry && entry.bytes > RETAINED_INPUT_BYTES && !needsInput(job, wanted)) {
           delete input.parts[wanted.side];
           retirePart(entry);
         }
@@ -563,14 +627,30 @@ export function createDiffHighlight(
     const theme = activeTheme.value;
     const plain = { ...PLAIN_BLOCK, theme };
     let saved = cache.get(state.key);
+    if (saved && !parts.length) {
+      // Stop retries in this view. A reopened or separate view may still extend the shared prefix.
+      state.unavailable = true;
+      return;
+    }
     const worktree = codeSource(diff, side)?.kind === "worktree";
     const previous = worktree ? saved?.runs.value?.[0] : undefined;
-    if (previous && checkedWorktree.get(parts) !== previous && !matchesCodeRun(previous, parts[0]?.text ?? "")) {
-      drop(state.key);
-      saved = undefined;
+    if (saved && previous && checkedWorktree.get(parts) !== previous) {
+      if (matchesCodeRun(previous, parts[0].text)) {
+        // Even equal line hashes can hide a changed comment opener. Replay from scratch,
+        // keeping visible colors only until their replacement arrives.
+        previous.id = nextSyntaxRun();
+        previous.retry = undefined;
+        for (const block of previous.blocks) {
+          if (block.value) block.value = { ...block.value, stale: true, stalled: false };
+        }
+        if (discardStaleBlocks(saved, visibleRangesByKey().get(state.key) ?? [], Infinity)) freeBudget("bytes", saved);
+      } else {
+        drop(state.key);
+        saved = undefined;
+      }
     }
     if (!saved) {
-      saved = { runs: slot(), bytes: 0, tokenBytes: 0 };
+      saved = { runs: slot(), bytes: 0 };
       cache.set(state.key, saved);
       if (!reserve(wanted, saved, 0, visible)) {
         drop(state.key);
@@ -604,44 +684,70 @@ export function createDiffHighlight(
       if (!window || !parts[j]) continue;
       const remaining = deadline - performance.now();
       if (remaining <= 0 || signal.aborted) break;
-      const { first, last } = window;
-      const maxLine = Math.min(run.hashes.length, (last + 1) * SYNTAX_BLOCK_LINES);
+      const { first, last, maxLine } = window;
+      const throughLine = maxLine < Math.min(run.hashes.length, (last + 1) * SYNTAX_BLOCK_LINES) ? maxLine : undefined;
       const current = saved;
+      let refused = false;
       const replaceBlock = (block: number, value: NonNullable<typeof run.blocks[number]["value"]>) => {
         const bytes = value.ranges.byteLength - (run.blocks[block].value?.ranges.byteLength ?? 0);
         if (!reserve(wanted, current, bytes, visible)) {
+          refused = true;
           current.unavailable = !budgetBlocked.has(state.key);
           return false;
         }
-        current.tokenBytes += bytes;
         run.blocks[block].value = value;
         return true;
       };
       let progress = -1;
       let generation: number | undefined;
-      job.window = { side, lines: [run.start + first * SYNTAX_BLOCK_LINES, run.start + maxLine - 1] };
+      const previous = run.retry?.first === first ? run.retry : undefined;
+      let budgetMs = Math.min(remaining, previous?.budgetMs ?? remaining);
+      let started: number | undefined;
+      const prefix = run.blocks[first].value;
+      const partial = diffPartial(run, first, theme);
+      job.window = { side, lines: [run.start + (partial?.throughLine ?? first * SYNTAX_BLOCK_LINES), run.start + maxLine - 1] };
       prefetch(job);
-      const done = await readSyntax(path, parts[j].text, ({ block, ranges }) => {
+      const done = await readSyntax(path, parts[j].text, ({ block, ranges, appendFrom }) => {
         if (signal.aborted) return false;
+        if (block >= first && block <= last && !readyForTheme(run, block, maxLine)) {
+          if (appendFrom && (block !== first || prefix !== run.blocks[first].value
+            || !samePartial(diffPartial(run, first, theme), appendFrom))) return false;
+          const value = appendFrom
+            ? appendDiffRanges(prefix!, ranges, appendFrom.offset, run.offsets[Math.min(maxLine, (block + 1) * SYNTAX_BLOCK_LINES)] - 1)
+            : packDiffRanges(ranges);
+          if (!value || !replaceBlock(block, { ...value, theme, throughLine: block === last ? throughLine : undefined })) return false;
+        }
         progress = Math.max(progress, block);
-        if (block < first || block > last || readyForTheme(run, block)) return;
-        if (!replaceBlock(block, { ...packDiffRanges(ranges), theme })) return false;
       }, {
-        signal, budgetMs: remaining, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
-        theme, skipBrackets: run.start > 1, onGeneration: (next) => { generation = next; },
+        signal, diff: { run, mac }, partial, budgetMs, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
+        theme, skipBrackets: run.start > 1, onGeneration: (next, allowance) => {
+          // A fallback starts with a reduced budget after its queue wait. A checkpoint replay keeps the clock.
+          if (allowance !== undefined) budgetMs = allowance;
+          if (started === undefined || allowance !== undefined) started = performance.now();
+          generation = next;
+        },
       });
       job.window = undefined;
-      if (signal.aborted || current.unavailable || budgetBlocked.has(state.key)) break;
-      const previous = run.retry;
+      if (signal.aborted || refused) break;
+      // Queue time is outside the worker's budget. A deep prefix can span multiple slices.
+      const left = started === undefined ? budgetMs : budgetMs - (performance.now() - started);
       if (done) {
-        for (let block = first; block <= last; block++) if (!readyForTheme(run, block)) replaceBlock(block, plain);
+        for (let block = first; block <= last; block++) {
+          if (readyForTheme(run, block, maxLine)) continue;
+          const existing = run.blocks[block].value;
+          if (existing && existing.theme === theme) replaceBlock(block, { ...existing, stalled: true });
+          else replaceBlock(block, block === last ? { ...plain, throughLine } : plain);
+        }
         run.retry = undefined;
-      } else if (previous?.first === first && syntaxStalled(previous, progress, generation)) {
+      } else if (syntaxStalled(previous, progress, generation) || (left <= 0 && progress < 0)) {
         const fallback = run.blocks[first].value;
-        replaceBlock(first, { ...(fallback && sameSyntaxLook(fallback.theme, theme) ? fallback : plain), theme, stalled: true });
+        // Never relabel a previous external revision as the newly selected one.
+        const keep = fallback && (fallback.theme === theme || (fallback.throughLine === undefined
+          && !isExternalSyntaxKey(fallback.theme) && !isExternalSyntaxKey(theme) && sameSyntaxLook(fallback.theme, theme)));
+        replaceBlock(first, { ...(keep ? fallback : plain), theme, stalled: true });
         run.retry = undefined;
       } else {
-        run.retry = { first, block: progress, generation };
+        run.retry = { first: Math.max(first, progress + 1), block: progress, generation, budgetMs: left > 0 ? left : undefined };
       }
     }
   }
@@ -663,12 +769,13 @@ export function createDiffHighlight(
     }
     for (const [key, saved] of cache) {
       const ranges = visible.get(key);
-      if (!ranges || !saved.tokenBytes) {
+      if (!ranges) {
         drop(key);
         continue;
       }
       releaseInput(saved);
       saved.unavailable = false;
+      let retained = false;
       let freed = 0;
       for (const run of saved.runs.value ?? []) {
         run.retry = undefined;
@@ -679,19 +786,33 @@ export function createDiffHighlight(
         }
         for (const [index, block] of run.blocks.entries()) {
           const value = block.value;
-          if (!value || (keep[index] && !value.stalled)) continue;
+          if (!value) continue;
+          if (keep[index] && (!value.stalled || value.throughLine !== undefined)) {
+            if (value.stalled) block.value = { ...value, stalled: false };
+            // A confirmed blob prefix can consist entirely of blank lines.
+            retained ||= value.ranges.length > 0 || (typeof key === "string" && value.theme === activeTheme.value);
+            continue;
+          }
           freed += value.ranges.byteLength;
           block.value = undefined;
         }
       }
-      saved.tokenBytes -= freed;
       saved.bytes -= freed;
       total -= freed;
-      if (!saved.tokenBytes) drop(key);
+      if (!retained) drop(key);
     }
   }
 
   return {
+    resetPalette() {
+      cancel(true);
+      budgetBlocked.clear();
+      for (const key of cache.keys()) drop(key);
+      for (const { diff } of watched.values()) {
+        for (const side of Object.values(viewOf(diff).sides)) side.unavailable = false;
+      }
+      wake();
+    },
     theme(value: string) {
       const key = syntaxThemeKey(value);
       if (activeTheme.value === key) return;
@@ -727,6 +848,9 @@ export function createDiffHighlight(
     },
     scrolled() {
       if (!enabled || scrollTimer !== undefined) return;
+      mounting.clear();
+      cancelFrame();
+      clearTimeout(backgroundTimer);
       clearTimeout(timer);
       timer = undefined;
       scrollTimer = setTimeout(() => {
@@ -777,6 +901,7 @@ export function createDiffHighlight(
       const view = viewOf(diff);
       const demand = view.demand[Number(split)];
       if (!demand.limits.has(limits)) {
+        if (mac && !demand.limits.size && scrollTimer === undefined) mounting.add(demand);
         demand.limits.set(limits, visible);
         demand.sorted = undefined;
         invalidateViewport();
@@ -787,6 +912,7 @@ export function createDiffHighlight(
       wake();
       return () => {
         if (demand.limits.delete(limits)) {
+          if (!demand.limits.size) mounting.delete(demand);
           demand.sorted = undefined;
           invalidateViewport();
           wake();

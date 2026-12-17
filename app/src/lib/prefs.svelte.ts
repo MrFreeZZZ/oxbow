@@ -7,6 +7,7 @@ import { commandsProblem, type UserCommand } from "./userCommands";
 import { listen } from "@tauri-apps/api/event";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { ABSTRACT_PRESETS, isLegacyBackgroundSource, type BackgroundSource } from "./abstractBackgrounds";
 import { api } from "./api";
 import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchBackdrop, branchPaletteById, branchVariables } from "./branchPalettes";
 import { BRANCH_PREFIXES, prefixesProblem, type BranchPrefix } from "./branchPrefixes";
@@ -16,21 +17,25 @@ import {
 } from "./repositoryTabTags";
 import { isNewer, SaveQueue } from "./settingSaves";
 import { isCommand, useCustom, useUserCommands, validCombo, type Custom } from "./shortcuts";
-import { codeThemeSetting, defaultCodeTheme, resolveCodeTheme, sortedCodeThemes, themeVariables } from "./themes";
+import { codeThemeSetting, defaultCodeTheme, resolveCodeTheme, themeVariables } from "./themes";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, type NotificationPosition, type NotificationStyle } from "./notifications";
-import { LOOK_KEYS, readLookCache, writeLookCache, type LookKey } from "./lookCache";
+import { themeStore } from "./themeStore.svelte";
+import { LOOK_KEYS, THEME_SLOTS, readLookCache, writeLookCache, type CachedTheme, type LookKey } from "./lookCache";
 import type { AllSettings } from "./types";
 
 export const defaults = {
   "oxbow.commands": [] as UserCommand[],
   "oxbow.notifications.position": "bottomCenter" as NotificationPosition,
   "oxbow.notifications.style": "softGraphite" as NotificationStyle,
-  "oxbow.background.source": "none" as "none" | "spring" | "summer" | "autumn" | "winter" | "custom",
+  "oxbow.background.source": "none" as BackgroundSource,
   "oxbow.background.image": "",
   "oxbow.background.intensity": 20,
+  "oxbow.background.sidebarTransparency": 70,
+  "oxbow.background.tagEcho": true,
   "oxbow.history.rowStyle": "twoLines" as "twoLines" | "compact",
   "oxbow.startup.reopenRepository": true,
   "oxbow.windows.repositoryTabs": true,
+  "oxbow.windows.tabShortcutHints": "compact" as "compact" | "hold",
   "oxbow.windows.showOpenInEditor": false,
   "oxbow.sidebar.workspaceCollapsed": false,
   "oxbow.sidebar.branchesCollapsed": false,
@@ -165,9 +170,11 @@ type Rule = { oneOf?: readonly string[]; min?: number; max?: number; whole?: boo
 export const rules: Partial<Record<PrefKey, Rule>> = {
   "oxbow.notifications.position": { oneOf: NOTIFICATION_POSITIONS.map((item) => item.value) },
   "oxbow.notifications.style": { oneOf: NOTIFICATION_STYLES.map((item) => item.value) },
-  "oxbow.background.source": { oneOf: ["none", "spring", "summer", "autumn", "winter", "custom"] },
+  "oxbow.background.source": { oneOf: ["none", ...ABSTRACT_PRESETS.map((preset) => preset.id), "custom"] },
   "oxbow.background.intensity": { min: 0, max: 100, whole: true },
+  "oxbow.background.sidebarTransparency": { min: 0, max: 100, whole: true },
   "oxbow.history.rowStyle": { oneOf: ["twoLines", "compact"] },
+  "oxbow.windows.tabShortcutHints": { oneOf: ["compact", "hold"] },
   "oxbow.updates.channel": { oneOf: ["auto", "release", "preview"] },
   "oxbow.confirm.scope": { oneOf: ["all", "risky"] },
   "oxbow.undo.keepDays": { min: 1, max: 3650, whole: true },
@@ -231,6 +238,7 @@ export function problemOf(key: string, value: unknown): string | null {
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);
   if (key === "oxbow.tips.seen" && (value as unknown[]).some((id) => typeof id !== "string")) return "Expected a list of tip names";
+  if (key === "oxbow.background.source" && isLegacyBackgroundSource(value)) return null;
   const rule = rules[key as PrefKey];
   if (!rule) return null;
   if (rule.oneOf && !rule.oneOf.includes(value as string)) return `Expected one of ${quoted(rule.oneOf)}`;
@@ -311,7 +319,9 @@ class Prefs {
 
   constructor() {
     void Promise.allSettled([
-      listen<{ key: string; value: unknown; revision: number }>("settings-changed", ({ payload: { key, value, revision } }) => {
+      listen<{ key: string; value: unknown; revision: number; themeGeneration?: number }>("settings-changed", ({ payload }) => {
+        const { key, value, revision, themeGeneration } = payload;
+        if (themeGeneration) themeStore.requireGeneration(themeGeneration);
         this.#take(revision, { [key]: value });
       }),
       listen<{ keys: string[]; revision: number }>("settings-group-reset", ({ payload: { keys, revision } }) => {
@@ -325,6 +335,7 @@ class Prefs {
   async reload(): Promise<void> {
     try {
       const all = await api.allSettings();
+      if (themeStore.catalogError || themeStore.loadError) void themeStore.refresh();
       // A newer change already confirmed the file was readable.
       if (all.problem && Object.values(this.#revisions).some((revision) => revision > all.revision)) return this.reload();
       this.#applySnapshot(all);
@@ -335,6 +346,7 @@ class Prefs {
   }
 
   #applySnapshot(all: AllSettings) {
+    if (all.themeGeneration) themeStore.requireGeneration(all.themeGeneration);
     if (all.revision < this.#loadedAt) return;
     for (const [key, slot] of this.#slots) {
       if ((this.#revisions[key] ?? -1) <= all.revision && !Object.hasOwn(all.values, key)) {
@@ -621,26 +633,37 @@ const lookPreferences = Object.fromEntries(LOOK_KEYS.map((key) => [key, lookPref
 const lookPref = <K extends LookKey>(key: K) => lookPreferences[key]();
 const systemAppearance = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 let systemDark = $state(systemAppearance?.matches ?? false);
-const systemLook = () => systemDark ? "dark" : "light";
+// AppKit can report the temporary frame through matchMedia. The preview owner
+// and every other window keep the OS slot verified by the backend until it ends.
+const systemLook = () => themeStore.previewSlot === "oxbow.theme.dark" ? "dark"
+  : themeStore.previewSlot === "oxbow.theme.light" ? "light"
+  : systemDark ? "dark" : "light";
 const selectedThemeKey = $derived(codeThemeSetting(lookPref("oxbow.theme.detectSystem"), systemLook()));
 export function activeCodeThemeSetting() {
   const key = selectedThemeKey;
-  if (key === "oxbow.theme.manual" || !systemAppearance) return key;
+  if (themeStore.previewSlot || key === "oxbow.theme.manual" || !systemAppearance) return key;
   return codeThemeSetting(true, systemAppearance.matches ? "dark" : "light");
 }
 
-const resolvedCodeTheme = $derived.by(() => {
+const themeChoice = $derived.by(() => {
   const key = selectedThemeKey;
   const id = lookPref(key);
   // A removed manual theme falls back to its own light or dark appearance.
   const manualLook = id.endsWith("/light") ? "light" : "dark";
   const fallback = key === "oxbow.theme.manual" ? manualLook : systemLook();
+  return { id, fallback } as const;
+});
+
+const resolvedCodeTheme = $derived.by(() => {
+  if (themeStore.preview) return themeStore.preview.theme;
+  const { id, fallback } = themeChoice;
+  if (id.startsWith("user/") && themeStore.active) return themeStore.active.theme;
   return resolveCodeTheme(id, fallback);
 });
 
 export const effectiveLook = () => resolvedCodeTheme.look;
 export const effectiveCodeTheme = () => resolvedCodeTheme;
-export const diffSyntaxTheme = () => resolvedCodeTheme.id;
+export const diffSyntaxTheme = () => themeStore.active?.key ?? resolvedCodeTheme.id;
 
 function codeThemeSettingForEdit() {
   if (prefs.pending("oxbow.theme.detectSystem")) return;
@@ -657,8 +680,9 @@ export function selectCodeTheme(id: string) {
 export function stepCodeTheme(direction: -1 | 1) {
   const key = codeThemeSettingForEdit();
   if (!key) return;
-  const themes = sortedCodeThemes();
-  const next = themes[themes.indexOf(resolvedCodeTheme) + direction];
+  const themes = themeStore.entries();
+  const id = themeStore.resolve(lookPref(key), themeChoice.fallback).id;
+  const next = themes[themes.findIndex(theme => theme.id === id) + direction];
   if (next) void prefs.set(key, next.id);
 }
 
@@ -694,7 +718,18 @@ export const windowPhoto = $state({ opacity: 0, hidden: false });
 /** Keep the page's appearance in step with settings, including the frame before settings.json loads. */
 export function followLook(graph = false) {
   const root = document.documentElement;
-  if (!prefs.loaded) cachedLook = readLookCache((key, value) => value !== null && problemOf(key, value) === null);
+  const cached: CachedTheme[] = [];
+  if (!prefs.loaded) cachedLook = readLookCache((key, value) => value !== null && problemOf(key, value) === null, undefined, cached);
+  function select() {
+    const { id, fallback } = themeChoice;
+    if (id.startsWith("user/")) {
+      void themeStore.generation;
+      void themeStore.ready;
+      void themeStore.catalogError;
+    }
+    untrack(() => void themeStore.select(id, fallback, cached.find(item => item.theme.id === id)));
+  }
+  select();
   systemAppearance?.addEventListener("change", (event) => (systemDark = event.matches));
 
   function setStyle(name: string, value: string) {
@@ -760,6 +795,7 @@ export function followLook(graph = false) {
   for (const render of apply) render();
   if (graph) applyBranch(branchInput);
   $effect.root(() => {
+    $effect(select);
     for (const render of apply) $effect(render);
     if (graph) $effect(() => {
       const input = branchInput;
@@ -776,7 +812,18 @@ export function followLook(graph = false) {
       if (!prefs.loaded) return;
       cachedLook = null;
       if (prefs.unreadable) return;
-      writeLookCache((key) => prefs.committedLook(key));
+      const ids = THEME_SLOTS.map(key => prefs.committedLook(key) as string).filter(id => id.startsWith("user/"));
+      if (!ids.length) return writeLookCache(key => prefs.committedLook(key));
+      const generation = themeStore.generation;
+      if (!themeStore.ready) return;
+      const snapshot = new Map(LOOK_KEYS.map(key => [key, prefs.committedLook(key)]));
+      let current = true;
+      void themeStore.cachedThemes(ids).then(themes => {
+        if (current && generation === themeStore.generation && themeStore.ready) {
+          writeLookCache(key => snapshot.get(key), undefined, themes);
+        }
+      });
+      return () => { current = false; };
     });
   });
 }

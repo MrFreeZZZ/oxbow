@@ -47,8 +47,8 @@ async function openLog(page) {
 }
 
 async function selectTab(page, path) {
-  (await page.until(() => page.all(".tab-button").find(button => button.title === path), path)).click();
-  await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.title === path), "active " + path);
+  (await page.until(() => page.all(".tab-button").find(button => button.dataset.tabPath === path), path)).click();
+  await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.dataset.tabPath === path), "active " + path);
 }
 
 async function acrossTabs(ctx) {
@@ -118,7 +118,7 @@ async function acrossTabs(ctx) {
     await window.__TAURI_INTERNALS__.invoke("plugin:event|emit_to", {
       target: { kind: "AnyLabel", label: "main" }, event: "menu-open", payload: other,
     });
-    await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.title === other), "second repository");
+    await page.until(() => page.all(".tab-button[aria-current=true]").some(button => button.dataset.tabPath === other), "second repository");
   }, initial.head, rebased.head, other);
   assert.equal(log(), originalLog);
   assert.deepEqual(state(first), rebased);
@@ -143,6 +143,8 @@ async function acrossTabs(ctx) {
     await page.until(() => rows().length === 3, "three Stage rows");
     rows()[1].click();
     await page.click("Browse Saved Files");
+    (await page.until(() => page.all('[data-file-list="saved"] [aria-label="File list view"]')[0])).click();
+    await page.click("View as Tree");
     const pick = async path => (await page.until(() => page.all('[aria-label="Saved files"] [data-path="' + path + '"]')[0], path)).click();
     await pick("src");
     await pick("src/f1.txt");
@@ -244,6 +246,12 @@ async function recovery(ctx) {
     invalid: Buffer.from([255, 254, 64]),
     large: Buffer.alloc(8 * 1024 * 1024 + 1, 65),
   };
+  const extras = Array.from({ length: 61 }, (_, i) => {
+    const file = "blob-" + i;
+    write(ctx.dir, file, i ? "Additional lost file " + i : "Late file\n");
+    return path.join(ctx.dir, file);
+  });
+  const [late] = git(dir, "hash-object", "-w", ...extras).split("\n");
   const ids = {};
   for (const [name, bytes] of Object.entries(blobs)) {
     write(ctx.dir, name, bytes);
@@ -292,7 +300,7 @@ async function recovery(ctx) {
     await page.click("Scan Again");
     await page.until(() => page.all('[role=status]', "Scan complete").length, "completed scan");
   }, lost, total);
-  await app.js(async (page, orphan, large) => {
+  await app.js(async (page, orphan, empty, late) => {
     const screen = page.all('section[aria-label="Operation Log"]')[0];
     for (const category of ["Commits", "Stashes", "Files"]) {
       page.all('.categories [role=tab]', category)[0].click();
@@ -304,19 +312,103 @@ async function recovery(ctx) {
         await page.until(() => page.all(".summary", orphan).length, "full orphan ID");
       }
     }
+    const list = screen.querySelector('[data-file-list="deep"]');
+    if (!list || list.querySelectorAll('input[aria-label="Filter files"]').length !== 1 || page.all(".log-search input").length)
+      throw Error("Expected just one file filter");
+    // The empty object sorts last by size, beyond the first page.
+    if (!page.button("Show More")) throw Error("Missing second page of recovered files");
+    const query = async text => {
+      const field = list.querySelector("input");
+      field.focus();
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await page.paint();
+    };
+    const selected = () => list.querySelector("[aria-current=true]");
+    await query(empty);
+    await page.click("Details for " + empty);
+    await page.until(() => page.all(".file-panel", "Empty file").length, "last object preview");
+    await query("missing");
+    await page.until(() => !selected() && !page.all(".file-panel").length, "hidden preview");
+    await query("");
+    await page.until(() => {
+      if (selected()?.title !== empty || !page.all(".file-panel", "Empty file").length) return false;
+      const row = selected().getBoundingClientRect(), box = list.querySelector(".list").getBoundingClientRect();
+      return row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+    }, "last object and preview after clearing the filter", 3000);
+    selected().click();
+    await query("missing");
+    await query("");
+    await page.until(() => selected()?.title === empty && !page.all(".file-panel").length, "explicitly closed preview");
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as Tree");
+    await query(late);
+    await page.click("Details for " + late);
+    await page.until(() => page.all(".file-panel", "Late file").length, "second object preview");
+    await page.click("Clear the filter");
+    await page.until(() => selected()?.title === late && page.all(".file-panel .cm-line", "Late file").some(line => {
+      const box = line.closest(".reader").getBoundingClientRect(), text = line.getBoundingClientRect();
+      return text.height > 0 && text.top >= box.top - 1 && text.bottom <= box.bottom + 1;
+    }), "visible text under a long tree");
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as List");
+    page.all('.categories [role=tab]', "Stashes")[0].click();
+    await page.paint();
+    page.all('.categories [role=tab]', "Files")[0].click();
+    await page.paint();
+  }, orphan, ids.empty, late);
+  await app.js(async (page, large) => {
+    const list = document.querySelector('[data-file-list="deep"]');
+    if (list.querySelector("[aria-current=true]") || page.all(".file-panel").length) throw Error("Stale selection on category change");
+    const height = list.querySelector(".list").scrollHeight;
+    await page.click("Show More");
+    await page.until(() => !page.button("Show More") && list.querySelector(".list").scrollHeight > height, "second page of blobs");
     await page.click("Size: All sizes");
     await page.click("Over 8 MiB");
-    await page.until(() => page.all('[aria-label="Files"] .toggle').length === 1 && page.button("Details for " + large), "only large blob");
+    await page.until(() => page.all('[data-file-list="deep"] [data-key]').length === 1 && page.button("Details for " + large), "only large blob");
+    const input = list.querySelector("input");
+    input.value = large.toUpperCase();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as Tree");
+    await page.until(() => list.querySelector(".folder-name")?.title === large.slice(0, 2), "object prefix");
+    const row = page.button("Details for " + large);
+    if (!page.words(list).includes("Grouped by object ID prefix") || row.title !== large || !page.words(row).includes("Unknown"))
+      throw Error("Missing file metadata");
+    const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    input.focus();
+    key("ArrowDown");
+    await page.until(() => document.activeElement === list.querySelector(".folder-name"), "prefix focus");
+    key("ArrowRight");
+    await page.until(() => document.activeElement === row, "blob focus");
+    key(" ");
+    await page.until(() => page.all(".file-panel", "too large").length, "preview from keyboard");
+    key("ContextMenu");
+    const menu = await page.until(() => page.all('[role=menu]', "Copy Object ID")[0], "blob menu");
+    if (!page.words(menu).includes("Save As") || /Path|File History|Reveal/.test(page.words(menu))) throw Error("Unexpected object menu");
+    key("Escape");
+    await page.until(() => !menu.isConnected, "closed blob menu");
+  }, ids.large);
+  await app.js(async (page, large) => {
+    const list = document.querySelector('[data-file-list="deep"]');
+    const input = list.querySelector("input");
+    const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as List");
+    await page.until(() => !list.querySelector(".folder-name") && list.querySelector("[aria-current=true]")?.title === large, "selected object in List");
+    input.focus();
+    key("Escape");
+    await page.until(() => !input.value && page.button("Details for " + large), "clear object ID");
     await page.click("Size: Over 8 MiB");
     await page.click("All sizes");
-    const search = page.all('input[aria-label="Search by object ID"]')[0];
+    const search = page.all('[data-file-list="deep"] input')[0];
     search.value = "no-such-object";
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await page.until(() => page.all(".screen", "No matching files").length, "empty search");
-  }, orphan, ids.large);
+  }, ids.large);
   for (const [name, id] of Object.entries(ids)) {
     await app.js(async (page, name, id) => {
-      const search = page.all('input[aria-label="Search by object ID"]')[0];
+      const search = page.all('[data-file-list="deep"] input')[0];
       search.value = id.toUpperCase();
       search.dispatchEvent(new Event("input", { bubbles: true }));
       (await page.until(() => page.button("Details for " + id), "file " + name)).click();
@@ -334,10 +426,51 @@ async function recovery(ctx) {
     }, name, id);
     await checkExport(app, path.join(ctx.dir, name + ".out"), blobs[name]);
   }
+  // The toolbar and screen share scan results and List/Tree, but own their searches and previews.
+  await app.js(async (page, id) => {
+    page.all('[aria-label="Undo"] [aria-haspopup="dialog"]')[0].click();
+    const menu = await page.until(() => document.querySelector('[role=dialog][aria-label="Operation Log"]'), "Undo popover");
+    page.all('[role=dialog] [role=tab]', "Deep Recovery")[0].click();
+    (await page.until(() => page.all('[role=dialog] .filters button', "Files")[0], "recovery files")).click();
+    const list = await page.until(() => menu.querySelector('[data-file-list="deep"]'), "Undo file list");
+    const field = list.querySelector('[aria-label="Filter files"]');
+    if (field.value) throw Error("Undo inherited the screen search");
+    list.querySelector('[aria-label="Size: All sizes"]').click();
+    await page.click("Under 1 MiB");
+    field.focus();
+    field.value = id.toUpperCase();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as Tree");
+    await page.until(() => list.querySelector(".folder-name")?.title === id.slice(0, 2), "Undo prefix");
+    list.querySelector('[data-key="' + id + '"]').click();
+    await page.until(() => page.all('[role=dialog] .file-panel', "Recovered text").length, "Undo file preview");
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as List");
+    await page.until(() => list.querySelector("[aria-current=true]")?.title === id, "Undo selection");
+  }, ids.text);
+  await checkExport(app, path.join(ctx.dir, "undo.out"), blobs.text);
+  await app.js(async (page, large) => {
+    const menu = document.querySelector('[role=dialog][aria-label="Operation Log"]');
+    const field = menu.querySelector('[aria-label="Filter files"]');
+    field.focus();
+    const escape = () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    escape();
+    await page.until(() => !field.value && menu.querySelector(".file-panel") && menu.querySelector('[aria-label="Size: Under 1 MiB"]'), "clear only Undo search");
+    escape();
+    await page.until(() => !menu.querySelector(".file-panel") && menu.isConnected, "close Undo preview");
+    escape();
+    await page.until(() => !menu.isConnected, "close Undo");
+    const screen = document.querySelector('section[aria-label="Operation Log"]');
+    if (screen.querySelector('[aria-label="Filter files"]').value !== large.toUpperCase() ||
+        !page.words(screen.querySelector(".file-panel")).includes("too large")) throw Error("Screen preview changed with Undo");
+  }, ids.large);
   assert.deepEqual(state(dir), before);
   await app.js(async page => {
     page.all('.categories [role=tab]', "Stashes")[0].click();
     (await page.until(() => page.all('[aria-label="Stashes"] .toggle', "Deleted draft")[0], "lost stash")).click();
+    if (page.all('[data-file-list="deep"]').length || !page.all('input[aria-label="Search SHA or description"]').length)
+      throw Error("Stash table search was not restored");
     await page.click("Restore Stash…");
     await page.answer("Restore Stash");
     await page.until(() => !page.all('section[aria-label="Operation Log"]').length, "back to Stashes");
@@ -476,6 +609,20 @@ async function viewAndRestore(ctx) {
   await app.js(async page => {
     page.all(".detail-panel .tabs button", "Changes")[0].click();
     await page.until(() => page.all('[aria-label="Operation changes"] .diff-scroll', "saved first").length, "recorded Reset");
+    const list = () => document.querySelector('.detail-panel [data-file-list="changes"]');
+    list().querySelector('[aria-label="Show file filter"]').click();
+    const filter = await page.until(() => list().querySelector("input"), "working files filter");
+    filter.value = "missing";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await page.until(() => page.words(list()).includes("No files match") && page.all(".detail-panel .diff-scroll", "saved first").length,
+      "filter keeps the selected diff");
+    await page.click("Staging area");
+    await page.until(() => list() && !list().querySelector("input"), "new source starts unfiltered");
+    // Let Svelte start the HEAD read, then switch back before IPC can reply.
+    page.button("HEAD").click();
+    await Promise.resolve();
+    if (list() || !page.all('.detail-panel .summary [aria-checked=true]', "HEAD").length)
+      throw Error("Expected a pending HEAD comparison");
     await page.click("Staging area");
     await page.until(() => page.all('.detail-panel .summary [aria-checked=true]', "Staging area").length &&
       page.all('.detail-panel .diff-scroll', "saved first").length, "Reset index");
@@ -501,6 +648,8 @@ async function viewAndRestore(ctx) {
   await app.js(async page => {
     await page.until(() => page.all(".detail-panel .diff-scroll", "external update").length, "external edit in diff");
     await page.click("Browse Saved Files");
+    (await page.until(() => page.all('[data-file-list="saved"] [aria-label="File list view"]')[0])).click();
+    await page.click("View as Tree");
     for (const file of ["src", "src/f1.txt"]) {
       (await page.until(() => page.all('[aria-label="Saved files"] [data-path="' + file + '"]')[0], file)).click();
     }
@@ -531,7 +680,154 @@ async function viewAndRestore(ctx) {
   assert.equal(log(), newLog);
 }
 
+// Sent to the WebView for each way of opening a commit outside the graph.
+export async function standaloneFiles(page, variant, path, small) {
+  const panel = await page.until(() => document.querySelector(`.standalone-files [data-file-list="${variant}"]`), variant + " file list");
+  const field = () => panel.querySelector('input[aria-label="Filter files"]');
+  const file = () => panel.querySelector(`button.file[title="${path}"]`);
+  const press = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const mode = async name => {
+    panel.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as " + name);
+  };
+  const filter = text => {
+    field().focus();
+    field().value = text;
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const all = await page.until(() => panel.querySelector('[data-file-focus=""]:enabled'), "All Changes");
+  if (small) {
+    if (field()) throw new Error("Small list filter open by default");
+    panel.querySelector('[aria-label="Show file filter"]').click();
+    await page.until(() => field() && field() === document.activeElement, "file filter focus");
+  }
+  filter(path.toUpperCase());
+  await page.until(() => file() && panel.querySelectorAll("button.file").length === 1, "one matching file");
+  const key = file().dataset.fileFocus;
+  await page.until(() => file()?.querySelector(".file-line-counts .add") && all.querySelector(".file-line-counts"), "line counts");
+  if (file().querySelector(".file-line-counts .del") || !all.querySelector(".file-line-counts .del")) {
+    throw new Error("Zero deletions should only appear in the total");
+  }
+  all.focus();
+  press("ArrowDown");
+  await page.until(() => file() === document.activeElement && all.ariaCurrent === "true", "focus without activation");
+  press(" ");
+  await page.until(() => file()?.ariaCurrent === "true", "Space selects the match");
+  await mode("Tree");
+  await page.until(() => panel.querySelector(".folder-name") && file()?.ariaCurrent === "true", "selected file in Tree");
+  if (field().value !== path.toUpperCase() || file().dataset.fileFocus !== key) throw new Error("Tree changed the query or file key");
+  file().focus();
+  press("ArrowLeft");
+  await page.until(() => document.activeElement.matches(".folder-name"), "parent folder");
+  press("Enter");
+  await page.until(() => !file(), "folder collapsed");
+  await mode("List");
+  await page.until(() => !panel.querySelector(".folder-name") && file()?.ariaCurrent === "true", "back in List");
+  filter("no-such-file");
+  await page.until(() => !file() && page.words(panel).includes("No files match"), "empty result");
+  if (all.ariaCurrent) throw new Error("Filtering opened All Changes");
+  press("Escape");
+  await page.until(() => field()?.value === "" && file()?.ariaCurrent === "true", "Escape restores selected file");
+  if (small) {
+    press("Escape");
+    await page.until(() => !field(), "small list trigger restored");
+  }
+}
+
 export const operationLogScenarios = openChanged => [
+  {
+    name: "Operation Log opens the filtered Unicode path in recorded and current comparisons",
+    async run(ctx) {
+      const dir = fixture(path.join(ctx.dir, "log-file-lists"));
+      const target = "src/документы/写真-длинное-имя-документа-для-узких-окон-🌊.txt";
+      const paths = [target, "a/one", "a/two", "b/three", "b/four"];
+      for (const file of paths) write(dir, file, "recorded\n");
+      const app = await ctx.start(dir);
+      for (const kind of ["stage", "unstage"]) await record(app, dir, { kind, paths });
+      for (const file of paths) write(dir, file, "current\n");
+      const before = state(dir);
+      await app.js(openLog);
+      await app.js(async page => {
+        (await page.until(() => page.all('[aria-label="Operations"] .toggle')[1], "the Stage step")).click();
+        (await page.until(() => page.all(".detail-panel .tabs button", "Changes")[0], "recorded files")).click();
+      });
+      for (const variant of ["changes", "now"]) {
+        await app.js(async (page, variant, path) => {
+          if (variant === "now") await page.click("Compare with Now");
+          const list = await page.until(() => document.querySelector(`[data-file-list="${variant}"]`), variant);
+          const input = await page.until(() => list.querySelector('input[aria-label="Filter files"]'), "five files");
+          const leaf = () => list.querySelector(`button[title="${path}"]`);
+          const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+          const mode = async name => {
+            list.querySelector('[aria-label="File list view"]').click();
+            await page.click("View as " + name);
+          };
+          await mode("List");
+          input.focus();
+          input.value = " ДОКУМЕНТЫ/写真 ";
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          await page.until(() => leaf() && list.querySelectorAll(".diff-list-file").length === 1, "one full path");
+          list.querySelector(".diff-list-group").focus();
+          key("ArrowDown");
+          await page.until(() => document.activeElement === leaf(), "focus on the Unicode file");
+          key("Enter");
+          const diff = () => list.closest(".body").querySelector(`.diff [data-path="${path}"]`);
+          const text = variant === "changes" ? "recorded" : "current";
+          await page.until(() => leaf()?.ariaCurrent === "true" && diff() && page.words(diff()).includes(text), text);
+          await mode("Tree");
+          await page.until(() => leaf()?.closest(".tree-row") && leaf().ariaCurrent === "true", "selected file in Tree");
+          const folders = [...list.querySelectorAll(".folder-name")].map(folder => folder.title);
+          if (input.value !== " ДОКУМЕНТЫ/写真 " || folders.join("|") !== "src|src/документы")
+            throw Error("Tree changed the query or included unrelated folders");
+          input.focus();
+          key("Escape");
+          await page.until(() => !input.value && list.querySelectorAll(".diff-list-file button.name").length === 5 &&
+            leaf()?.ariaCurrent === "true" && diff(), "clearing keeps the exact diff");
+        }, variant, target);
+      }
+      assert.deepEqual(state(dir), before);
+    },
+  },
+  {
+    name: "snapshot comparison selects a later page and filters a rename by its old path",
+    async run(ctx) {
+      const dir = fixture(path.join(ctx.dir, "snapshot-files"));
+      const app = await ctx.start(dir);
+      write(dir, "src/f2.txt", "ready to stage\n");
+      await record(app, dir, { kind: "stage", paths: ["src/f2.txt"] });
+      git(dir, "mv", "src/f1.txt", "renamed.txt");
+      for (let i = 0; i < 6; i++) write(dir, `bulk/f${i}.txt`, `page ${i}\n`.repeat(1000));
+      write(dir, "z/last.txt", "last file on disk\n");
+      const original = state(dir);
+      await app.js(async page => {
+        (await page.until(() => document.querySelector('[aria-label$="operation log" i][aria-haspopup="dialog"]'), "Undo menu")).click();
+        (await page.until(() => document.querySelector('button[aria-label^="Compare before"]'), "compare the latest step")).click();
+        const list = await page.until(() => document.querySelector('[data-file-list="snapshot"]'), "snapshot list");
+        const pane = list.closest(".body");
+        const last = () => list.querySelector('button[title="z/last.txt"]');
+        const diff = () => pane.querySelector('.diff [data-path="z/last.txt"]');
+        const input = list.querySelector('input[aria-label="Filter files"]');
+        if (!input) throw Error("The filter depends on the number of files before paging");
+        await page.until(() => pane.querySelector(".diff button.more") && !diff(), "a paged summary");
+        last().click();
+        await page.until(() => diff() && page.words(diff()).includes("last file on disk"), "selected file beyond the first page");
+        input.value = " SRC/F1 ";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        const rename = () => list.querySelector('[title="src/f1.txt → renamed.txt"]');
+        await page.until(() => rename() && !last() && diff(), "old name without replacing the diff");
+        list.querySelector('[aria-label="File list view"]').click();
+        await page.click("View as Tree");
+        await page.until(() => list.querySelector(".file-tree") && rename() && !last(), "mode retains the filter");
+        input.focus();
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => last()?.ariaCurrent === "true" && diff(), "restored selection in Tree");
+        list.querySelector(".diff-list-group").click();
+        (await page.until(() => pane.querySelector(".diff button.more"), "back to first page")).click();
+        await page.until(diff, "the next page in All Changes");
+      });
+      assert.deepEqual(state(dir), original);
+    },
+  },
   { name: "Operation Log separates committed changes from later edits", run: recordedChanges },
   {
     name: "Compare with Now closes after Restore and Undo",
@@ -558,6 +854,8 @@ export const operationLogScenarios = openChanged => [
         if (!page.all(".detail-panel .summary", "Working files unchanged").length) throw Error("Stage must identify the index only");
         await page.click("Compare with Now");
         await page.until(() => changes() && page.words(changes()).includes("Index differs"), "staging-only comparison");
+        if (!changes().querySelector('[data-file-list="now"] [aria-label="File list view"]'))
+          throw Error("Empty comparison lost the list menu");
         changes().querySelector("button.primary").click();
         await page.answer("Cancel");
         await page.until(() => changes() && page.words(changes()).includes("Index differs"), "Changes still open after Cancel");
@@ -568,7 +866,7 @@ export const operationLogScenarios = openChanged => [
         stage.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 400, clientY: 260 }));
         (await page.until(() => page.all('[role="menuitem"]', "Browse Saved Files")[0], "the Stage menu")).click();
         await page.until(() => stage.ariaExpanded === "true" && stage.closest('[role="listitem"]')
-          .querySelector('[aria-label="Saved files"] [data-path="src"]'), "saved files of the Stage row");
+          .querySelector('[aria-label="Saved files"] [data-path="src"], [aria-label="Saved files"] [data-path="src/f1.txt"]'), "saved files of the Stage row");
         await page.click("Overview");
       });
       const compare = (index, label, answer) => app.js(async (page, index, label, answer) => {
@@ -615,7 +913,9 @@ export const operationLogScenarios = openChanged => [
           [...row.querySelectorAll(".tabs button")].find(button => page.words(button) === "Compare with Now"), "Compare for Undo")).click();
         (await page.until(() => page.all(panel + ' button[title="b/2"]')[0], "the second file")).click();
         await page.until(() => shown("b/2"));
-        page.all(panel + ' button[title="b"]')[0].click();
+        page.all(panel + ' [aria-label="File list view"]')[0].click();
+        await page.click("View as Tree");
+        (await page.until(() => page.all(panel + ' button[title="b"]')[0], "the containing folder")).click();
         await page.paint();
         const scroller = () => page.all(panel + " .diff-scroll")[0];
         scroller().scrollTop = 500;
@@ -627,6 +927,16 @@ export const operationLogScenarios = openChanged => [
         await page.until(() => shown("b/2") && scroller().scrollTop === 500, "original file and scroll offset");
         await page.click("Previous File");
         await page.until(() => shown("a/1"), "the file before the collapsed folder");
+
+        await page.click("Expand changes");
+        page.all(panel + ' [aria-label="Show file filter"]')[0].click();
+        const field = await page.until(() => page.all(panel + ' input[aria-label="Filter files"]')[0], "comparison filter");
+        field.value = "b/2";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        const match = () => page.all(panel + ' button[title="b/2"]')[0];
+        await page.until(match, "the only match in the collapsed folder");
+        await page.click("Exit expanded view");
+        if (!match() || !shown("a/1")) throw Error("Zoom restored unfiltered folders over the active query");
       });
     },
   },
@@ -668,6 +978,67 @@ export const operationLogScenarios = openChanged => [
     },
   },
   {
+    name: "Compare Series keeps a virtual commit file selection through filtering",
+    async run(ctx) {
+      const dir = fixture(path.join(ctx.dir, "series-files"));
+      git(dir, "switch", "-c", "topic", "main~1");
+      for (let i = 0; i < 200; i++) write(dir, `src/f${String(i).padStart(3, "0")}.txt`, "new file\n");
+      git(dir, "add", "src");
+      git(dir, "commit", "-qm", "Many files");
+      write(dir, "src/f001.txt", "a later version\n");
+      git(dir, "commit", "-qam", "Later change");
+      const app = await ctx.start(dir);
+      await record(app, dir, { kind: "merge", branch: "refs/heads/main", method: "rebase", message: null });
+      await app.js(openLog);
+      await app.js(async page => {
+        (await page.until(() => page.all('[aria-label="Operations"] .toggle', "Rebase")[0], "Rebase")).click();
+        await page.click("Compare Series");
+        (await page.until(() => page.all(".series .pair", "Many files")[0], "rebased commit")).click();
+      });
+      await app.js(standaloneFiles, "series", "src/f190.txt", false);
+      await app.js(async page => {
+        const panel = document.querySelector(".series .standalone-files");
+        const list = panel.querySelector(".list");
+        const field = panel.querySelector("input");
+        const filter = text => {
+          field.value = text;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const selected = path => {
+          const rect = panel.querySelector(`button[aria-current=true][title="${path}"]`)?.getBoundingClientRect();
+          return rect && rect.top >= list.getBoundingClientRect().top - 1 && rect.bottom <= list.getBoundingClientRect().bottom + 1;
+        };
+        await page.until(() => selected("src/f190.txt") && list.scrollTop > 0, "return to virtual row");
+        if (list.querySelectorAll("button.file").length >= 200) throw new Error("All rows mounted");
+        filter("f001");
+        (await page.until(() => panel.querySelector('button[title="src/f001.txt"]'), "new match")).click();
+        panel.querySelector('[aria-label="Clear the filter"]').click();
+        await page.paint();
+        await page.paint();
+        await page.until(() => selected("src/f001.txt"), "later manual selection wins");
+        panel.querySelector('[data-file-focus=""]').click();
+        await page.paint();
+        const rowHeight = list.querySelector("button.file").offsetHeight;
+        list.scrollTop = 100 * rowHeight + 10;
+        await page.until(() => panel.querySelector('button[title="src/f100.txt"]'), "virtual list scrolled independently");
+        const top = list.scrollTop;
+        const offset = () => panel.querySelector('button[title="src/f100.txt"]')?.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        const before = offset();
+        filter("nothing");
+        await page.until(() => !panel.querySelector("button.file"), "hidden match");
+        panel.querySelector('[aria-label="File list view"]').click();
+        await page.click("View as Tree");
+        panel.querySelector('[aria-label="Clear the filter"]').click();
+        await page.until(() => list.scrollTop > top && Math.abs(offset() - before) < 1, "All Changes restores the same file below the new folder");
+        filter("nothing");
+        await page.until(() => !panel.querySelector("button.file"), "hidden again");
+        page.all(".series .pair", "Later change")[0].click();
+        await page.until(() => document.querySelector('.series .standalone-files button[title="src/f001.txt"]') &&
+          !document.querySelector(".series .standalone-files input"), "same path in another SHA starts unfiltered");
+      });
+    },
+  },
+  {
     name: "reflog keeps files available with current branch only",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/reflog-files`, 3);
@@ -684,11 +1055,7 @@ export const operationLogScenarios = openChanged => [
         const collapse = () => page.button("Collapse All File Lists");
         (await page.until(row, "commit on the side branch")).click();
         await page.until(() => row()?.ariaExpanded === "true" && !collapse()?.disabled, "the side commit file list");
-        const graph = document.querySelector('[aria-label="Commits"]');
-        const key = page.all('.history [role="treeitem"]')[0] === row() ? "ArrowDown" : "ArrowUp";
-        graph.dispatchEvent(new KeyboardEvent("keydown", {
-          key, bubbles: true, cancelable: true,
-        }));
+        page.all('.history [role="treeitem"]', "Commit 3")[0].querySelector('[aria-label="Open Changes"]').click();
         await page.until(() => row()?.ariaExpanded === "true" && row()?.ariaSelected === "false", "main selected without opening another file list");
         focus().click();
         await page.until(() => !row() && collapse()?.disabled, "no visible file lists with the filter on");
@@ -703,17 +1070,25 @@ export const operationLogScenarios = openChanged => [
         await page.click("Lost only");
         (await page.until(() => page.all('[aria-label="Git Reflog"] .toggle', "Side-only commit")[0], "side move")).click();
         (await page.until(() => page.all('[aria-label="Git Reflog"] .tabs button', "Changes")[0], "the move's Changes tab")).click();
-        await page.until(() => document.querySelector('[aria-label="Git Reflog"] .standalone-files button[title="src/side.txt"]'), "the move's own diff");
+      });
+      await app.js(standaloneFiles, "reflog", "src/side.txt", true);
+      await app.js(async page => {
         await page.click("Overview");
         await page.click("Show in History");
         await page.until(() => page.all("aside.panel h1", "Side-only commit").length, "the side commit in the details");
+      });
+      await app.js(standaloneFiles, "commit", "src/side.txt", true);
+      await app.js(async page => {
+        const row = () => page.all('.history [role="treeitem"]', "Side-only commit")[0];
+        const focus = () => document.querySelector(".history .focus-toggle");
         if (focus()?.getAttribute("aria-pressed") !== "true" || row()) throw new Error("Opening the reflog commit changed the branch filter");
-        const file = await page.until(() => document.querySelector('aside.panel .standalone-files button[title="src/side.txt"]'), "the selected commit's compact file list");
-        file.click();
         const fileDiff = () => page.all("aside.panel .diff .diff-count", "File 2 of 2")[0];
         await page.until(fileDiff, "the selected file's diff");
         focus().click();
         await page.until(() => row() && fileDiff() && !document.querySelector("aside.panel .standalone-files"), "the graph contains the commit and retains the selected file");
+        if (row().ariaExpanded !== "true") row().click();
+        await page.until(() => document.querySelector('[aria-label="Files in Side-only commit"] button[title="src/side.txt"][aria-current=true]') &&
+          fileDiff(), "the graph highlights the same file");
       });
     },
   },
@@ -755,15 +1130,46 @@ export const savedFilesScenario = ({ conflictFiles, openConflict, eventually }) 
         const viewer = '[aria-label="Operations"] section[aria-label="Saved files"]';
         const pick = async (path) => (await page.until(() => page.all(viewer + ` [data-path="${path}"]`)[0], path)).click();
         await page.click("Browse Saved Files");
+        const mode = async name => {
+          (await page.until(() => page.all(viewer + ' [aria-label="File list view"]')[0])).click();
+          await page.click("View as " + name);
+        };
+        await mode("List");
         await pick("a.txt");
         await page.until(() => page.all(viewer + " .cm-content", "<<<<<<<").length, "the file before Resolve");
         await page.click("Overview");
         await page.click("Saved Files");
-        await pick("src");
-        await pick("src/копия 1.txt");
+        const filter = await page.until(() => page.all(viewer + ' [data-file-list="saved"] input[aria-label="Filter files"]')[0], "saved filter");
+        filter.focus();
+        filter.value = "SRC копия";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        const leaf = () => document.querySelector(viewer + ' [data-path="src/копия 1.txt"]');
+        const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        await page.until(() => leaf() && !leaf().closest(".tree-row") &&
+          page.all(viewer + ' [data-path]').length === 1, "flat saved path");
+        key("ArrowDown");
+        await page.until(() => document.activeElement === leaf(), "focus in Saved Files");
+        key("Enter");
         await page.until(() => page.all(viewer + ' .cm-content[aria-readonly="true"]', "from the snapshot").length, "saved text");
         if (!page.button("Save As…") || page.button("File History")) throw new Error("Wrong snapshot actions");
-        await pick("src/data.bin");
+        await mode("Tree");
+        await page.until(() => leaf()?.closest(".tree-row") && leaf().ariaCurrent === "true", "saved file selection in Tree");
+        if (filter.value !== "SRC копия" || page.all(viewer + ' [data-path="src/data.bin"]').length)
+          throw Error("Filtered Tree lost the saved query");
+        leaf().focus();
+        key("ContextMenu");
+        const menu = await page.until(() => page.all('[role="menu"]', "Save As…")[0], "saved file actions");
+        if (/History|Compare|Take This Version|Restore/.test(page.words(menu))) throw Error("Unexpected saved file actions");
+        key("Escape");
+        await page.until(() => !menu.isConnected, "close menu");
+        filter.focus();
+        key("Escape");
+        await page.until(() => !filter.value && leaf()?.ariaCurrent === "true", "saved path restored");
+      });
+      await checkExport(app, path.join(ctx.dir, "saved-copy.txt"), Buffer.from("from the snapshot\n"));
+      await app.js(async page => {
+        const viewer = '[aria-label="Operations"] section[aria-label="Saved files"]';
+        (await page.until(() => page.all(viewer + ' [data-path="src/data.bin"]')[0], "binary file")).click();
         await page.until(() => page.all(viewer + " .card", "A binary file").length, "binary preview");
       });
       assert.equal(git(dir, "ls-files", "-u"), stages);

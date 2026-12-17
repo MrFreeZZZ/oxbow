@@ -32,10 +32,10 @@
     | { kind: "details"; label: string; path: string; color: number; branches: string; remotes: { label: string; lines: string[] }[] }
     | { kind: "sep" };
 
-  type Swatch = { label: string; checked: boolean; run: () => void } & ({ color: string } | { icon: string });
+  type Swatch = { label: string; checked: boolean; run: () => void } & ({ color: string } | { clear: true });
 
   /** An item of a submenu, with an optional second line and a grey hint on the right. */
-  export type SubEntry = { id?: string; label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
+  export type SubEntry = { id?: string; icon?: LucideName; separatorBefore?: boolean; label: string; detail?: string; hint?: string; danger?: boolean; off?: boolean; run: () => void };
 
   export const menuIcons = {
     checkout: "arrow-right-to-line",
@@ -57,7 +57,8 @@
     tag: "tag",
     compare: "git-compare-arrows",
     fetch: "refresh-cw",
-    pop: "archive-restore",
+    applyStash: "archive-restore",
+    pop: "arrow-up-from-line",
     stage: "square-check",
     unstage: "square-minus",
     ignore: "eye-off",
@@ -86,7 +87,6 @@
 <script lang="ts">
   import { tooltip } from "./tooltip";
   import LucideIcon from "./LucideIcon.svelte";
-  import { menuPaths } from "./icons";
   import Menu from "./Menu.svelte";
   import { anchoredMenuPosition, nextMenuIndex } from "./menuNavigation";
   import { useRepoScope } from "./repoScope";
@@ -99,8 +99,9 @@
   const focusable = `${menuButton}, .swatches, input`;
   const navigationItems = new WeakMap<HTMLElement, HTMLElement[]>();
 
-  let { x = 0, y = 0, label, entries, onClose, belowAnchor = false, anchor, anchored = false, alignRight = false, onBack, box = $bindable() }: {
+  let { x = 0, y = 0, label, entries, onClose, belowAnchor = false, anchor, anchored = false, alignRight = false, preferLeft = false, onBack, box = $bindable() }: {
     x?: number; y?: number; label: string; entries: MenuEntry[]; onClose: () => void; belowAnchor?: boolean; alignRight?: boolean;
+    preferLeft?: boolean;
     anchor?: HTMLElement; anchored?: boolean; onBack?: () => void; box?: HTMLDivElement;
   } = $props();
 
@@ -185,7 +186,8 @@
       const { width, height } = popup.getBoundingClientRect();
       const right = menuLeft + menuRect.width - 4;
       const maxLeft = window.innerWidth - width - 8;
-      subLeft = right <= maxLeft ? right : Math.max(8, menuLeft + 4 - width);
+      const besideLeft = menuLeft + 4 - width;
+      subLeft = right <= maxLeft && !(preferLeft && besideLeft >= 8) ? right : Math.max(8, besideLeft);
       const itemTop = menuTop + item.getBoundingClientRect().top - menuRect.top;
       subTop = Math.max(8, Math.min(itemTop - 5, window.innerHeight - height - 8));
     };
@@ -248,7 +250,7 @@
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const targetMenu = subEntry?.kind === "sub" && subEntry.entries && subBox?.contains(focused) ? subBox : box;
     if (!targetMenu?.contains(focused)) return;
-    if (anchored && event.key === "Tab") {
+    if (anchored && (event.key === "Tab" || event.code === "Tab")) {
       onClose();
       return;
     }
@@ -315,7 +317,7 @@
     }}
   ></div>
 {/if}
-<div class="menu" class:keyed class:submenu={onBack} class:anchored role="menu" aria-label={label} bind:this={box}
+<div class="menu" class:keyed class:submenu={onBack} class:anchored={anchored && !onBack} role="menu" aria-label={label} bind:this={box}
   style:left={onBack ? `${x}px` : undefined} style:top={onBack ? `${y}px` : undefined}
   style:max-height={belowAnchor ? `calc(100vh - ${y + 8}px)` : undefined} onscroll={() => (sub = null)}>
   {#each entries as entry, i (entry.kind === "sub" ? entry.id ?? i : i)}
@@ -332,19 +334,16 @@
       <div class="swatches" role="group" aria-label={entry.label}>
         {#each entry.choices as choice}
           <button type="button" role="menuitemradio" aria-checked={choice.checked} aria-label={choice.label}
-            title={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"icon" in choice}
+            title={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"clear" in choice}
             style:--swatch={"color" in choice ? choice.color : undefined}
             onmouseenter={() => (sub = null)} onclick={() => entry.keepOpen ? choice.run() : choose(choice.run)}>
-            {#if "icon" in choice}
-              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-                <path class="clear-tag" d={choice.icon} />
-                <path class="slash-gap" d="M2 2l12 12" />
-                <path d="M2 2l12 12" />
-              </svg>
+            {#if "clear" in choice}
+              <LucideIcon name="tag" size={18} />
+              <LucideIcon name="slash" size={18} color="var(--menu-bg)" />
+              <LucideIcon name="slash" size={18} />
             {:else if choice.checked}
-              <svg class="icon swatch-check" viewBox="0 0 16 16" aria-hidden="true">
-                <path d={menuPaths.good} /><path d={menuPaths.good} />
-              </svg>
+              <LucideIcon name="check" size={17} color="black" />
+              <LucideIcon name="check" size={17} color="white" />
             {/if}
           </button>
         {/each}
@@ -418,12 +417,14 @@
 {#if sub && subEntry?.kind === "sub"}
   {#if subEntry.menu}
     {#key sub.key}
-      <Menu x={subLeft} y={subTop} label={subEntry.label} entries={subEntry.menu()} {onClose} onBack={closeSub} bind:box={subBox} />
+      <Menu x={subLeft} y={subTop} label={subEntry.label} entries={subEntry.menu()} {anchored} {preferLeft} {onClose} onBack={closeSub} bind:box={subBox} />
     {/key}
   {:else}
     <div class="menu submenu plain" role="menu" aria-label={subEntry.label} bind:this={subBox} style:left="{subLeft}px" style:top="{subTop}px">
       {#each subEntry.entries as entry (entry.id ?? entry.label)}
+        {#if entry.separatorBefore}<div class="sep"></div>{/if}
         <button role="menuitem" class:danger={entry.danger} class:two={entry.detail} class:off={entry.off} aria-disabled={entry.off} onclick={() => !entry.off && choose(entry.run)}>
+          {#if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} /></span>{/if}
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
@@ -534,6 +535,7 @@
   }
   .swatch:focus-visible { outline-color: var(--accent); outline-width: 2px; }
   .swatch.clear {
+    color: var(--icon);
     width: 24px;
     height: 24px;
     margin-right: var(--space-2);
@@ -550,11 +552,10 @@
   }
   .swatch.clear:hover, .swatch.clear[aria-checked="true"] { background: var(--hover-wash); }
   .swatch.clear[aria-checked="true"] { box-shadow: inset 0 0 0 1px var(--icon); }
-  .clear .icon { width: 18px; height: 18px; }
-  .clear-tag { transform: translateX(16px) scaleX(-1); }
-  .slash-gap { stroke: var(--menu-bg); stroke-width: 4px; }
-  .swatch-check path:first-child { stroke: black; stroke-width: 4px; }
-  .swatch-check path:last-child { stroke: white; stroke-width: 2px; }
+  .swatch :global(svg) { grid-area: 1 / 1; }
+  .swatch.clear :global(svg:nth-child(2)) { stroke-width: 4.8; }
+  .swatch:not(.clear) :global(svg:first-child) { stroke-width: 5.5; }
+  .swatch:not(.clear) :global(svg:last-child) { stroke-width: 2.7; }
   .note {
     padding: 1px 10px 4px 34px;
     font-size: var(--text-caption);
@@ -652,9 +653,6 @@
     min-width: 0;
     max-width: min(380px, calc(100vw - 16px));
   }
-  .plain button {
-    gap: 28px;
-  }
   .plain button.two {
     height: auto;
     min-height: 38px;
@@ -671,6 +669,7 @@
     color: var(--menu-text2);
   }
   .plain .hint {
+    margin-left: 19px;
     flex-grow: 0;
     min-width: 0;
     overflow: hidden;
@@ -680,7 +679,7 @@
     color: var(--menu-text2);
   }
   /* A long hint, such as a path, gives way; the label stays whole. */
-  .plain button > span:first-child:not(.lines) {
+  .plain button > span:not(.lines, .hint) {
     flex-shrink: 0;
   }
   .row {

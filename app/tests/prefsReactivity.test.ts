@@ -6,6 +6,7 @@ import ts from "typescript";
 import { compileModule } from "svelte/compiler";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import * as runtime from "svelte/internal/client";
+import { ABSTRACT_PRESETS, isLegacyBackgroundSource } from "../src/lib/abstractBackgrounds.ts";
 import { check } from "../src/lib/jsonCheck.ts";
 import { BRANCH_PALETTES, DEFAULT_BRANCH_PALETTE, branchBackdrop, branchPaletteById, branchVariables } from "../src/lib/branchPalettes.ts";
 import { BRANCH_PREFIXES } from "../src/lib/branchPrefixes.ts";
@@ -13,10 +14,12 @@ import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES } from "../src/lib/notifica
 import { isNewer, SaveQueue } from "../src/lib/settingSaves.ts";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, tabTagLabelProblem, tabTagSettingProblem, type TabTagStyle } from "../src/lib/repositoryTabTags.ts";
 import { codeThemeSetting, defaultCodeTheme, resolveCodeTheme, sortedCodeThemes, themeVariables } from "../src/lib/themes.ts";
-import { LOOK_KEYS } from "../src/lib/lookCache.ts";
+import { createThemeCatalog, renderKey, type ThemeCatalog, type ThemePayload, type ThemeEntry } from "../src/lib/themeCatalog.ts";
+import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
+import { LOOK_KEYS, THEME_SLOTS, type CachedTheme } from "../src/lib/lookCache.ts";
 import type { AllSettings } from "../src/lib/types.ts";
 
-const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] as const;
+const backgroundKeys = ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity", "oxbow.background.sidebarTransparency", "oxbow.background.tagEcho"] as const;
 const source = fs.readFileSync(new URL("../src/lib/prefs.svelte.ts", import.meta.url), "utf8");
 const defaults = Function("DEFAULT_BRANCH_PALETTE", "BRANCH_PREFIXES", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "defaultCodeTheme",
   ts.transpile(source.slice(source.indexOf("export const defaults"), source.indexOf("export type PrefKey")).replace("export const", "const")) + "return defaults;",
@@ -81,14 +84,36 @@ const api = {
     return { key, value: entries, revision: ++revision };
   },
 };
-const prefsClass = (validate: (key: string, value: unknown) => string | null) => Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer", "SvelteMap", "problemOf", "isDefault", "REPOSITORY_TAB_TAGS", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "tabTagEntryProblem", "sortedCodeThemes", `${compiled}; return Prefs;`)(
+const storeSource = fs.readFileSync(new URL("../src/lib/themeStore.svelte.ts", import.meta.url), "utf8");
+const storeModule = storeSource.slice(storeSource.indexOf("export class ThemeStore"), storeSource.indexOf("export const themeStore"));
+const storeJS = compileModule(ts.transpile(storeModule.replace("export class", "class"),
+  { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }), { filename: "store.svelte.js", generate: "client" }).js.code
+  .replace(/^import .*$/gm, "");
+let snapshot: ThemeCatalog = { generation: 0, installed: [] };
+let readCatalog = async () => snapshot;
+let readPayload = async (_id: string, _revision: string): Promise<ThemePayload | null> => { throw Error("Unexpected payload"); };
+const subscriptions: ((event: { payload: number }) => void)[] = [];
+const installedKeys: string[] = [];
+const worker = createSyntaxWorker();
+const ThemeStore = Function("$", "api", "listen", "createThemeCatalog", "renderKey", "codeSyntaxWorker", "resolveCodeTheme", "sortedCodeThemes",
+  storeJS + ";return ThemeStore;")(runtime, {
+    themeCatalog: () => readCatalog(), themePayload: (id: string, revision: string) => readPayload(id, revision),
+  }, async (_name: string, receive: typeof subscriptions[number]) => { subscriptions.push(receive); }, createThemeCatalog, renderKey, {
+    setTheme(value: Parameters<typeof worker.setTheme>[0]) {
+      worker.setTheme(value);
+      installedKeys.push(typeof value === "string" ? value : value.key);
+    },
+  }, resolveCodeTheme, sortedCodeThemes);
+const themeStore = new ThemeStore();
+await themeStore.start();
+const prefsClass = (validate: (key: string, value: unknown) => string | null) => Function("$", "api", "listen", "defaults", "SaveQueue", "isNewer", "SvelteMap", "problemOf", "isDefault", "REPOSITORY_TAB_TAGS", "TAB_TAG_ASSIGNMENT_KEY", "TAB_TAG_COLOR_KEY", "TAB_TAG_STYLE_KEY", "tabTagEntryProblem", "themeStore", `${compiled}; return Prefs;`)(
   runtime, api, (name: string, callback: (event: { payload: SettingsEvent }) => void) => {
     listeners.set(name, [...listeners.get(name) ?? [], callback]);
     return Promise.resolve(() => {});
   }, defaults,
   SaveQueue, isNewer, SvelteMap, validate,
   isDefault,
-  REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, sortedCodeThemes,
+  REPOSITORY_TAB_TAGS, TAB_TAG_ASSIGNMENT_KEY, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagEntryProblem, themeStore,
 );
 const Prefs = prefsClass((key, value) => typeof defaults[key] === typeof value ? null : "Wrong type");
 const prefs = new Prefs();
@@ -113,6 +138,14 @@ await prefs.reset(branchesCollapsed);
 await prefs.reset(tagsCollapsed);
 assert.equal(Object.hasOwn(stored, branchesCollapsed), false);
 assert.equal(Object.hasOwn(stored, tagsCollapsed), false);
+
+const hintsKey = "oxbow.windows.tabShortcutHints";
+assert.equal(defaults[hintsKey], "compact");
+assert.equal(await prefs.set(hintsKey, "hold"), true);
+await reopenedWindow.reload();
+assert.equal(reopenedWindow.get(hintsKey), "hold");
+assert.equal(await prefs.reset(hintsKey), true);
+assert.equal(prefs.get(hintsKey), "compact");
 
 const editorButtonKey = "oxbow.windows.showOpenInEditor";
 assert.equal(defaults[editorButtonKey], false, "the editor button is opt-in");
@@ -473,6 +506,8 @@ const rulesSlice = source
   .replaceAll("export ", "");
 const { problemOf: realProblemOf, knownSetting } = Function(
   "defaults",
+  "ABSTRACT_PRESETS",
+  "isLegacyBackgroundSource",
   "NOTIFICATION_POSITIONS",
   "NOTIFICATION_STYLES",
   "BRANCH_PALETTES",
@@ -487,6 +522,8 @@ const { problemOf: realProblemOf, knownSetting } = Function(
   ts.transpile(rulesSlice, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }) + "\nreturn { problemOf, knownSetting };",
 )(
   defaults,
+  ABSTRACT_PRESETS,
+  isLegacyBackgroundSource,
   NOTIFICATION_POSITIONS,
   NOTIFICATION_STYLES,
   BRANCH_PALETTES,
@@ -500,8 +537,18 @@ const { problemOf: realProblemOf, knownSetting } = Function(
   () => null,
 ) as { problemOf: (key: string, value: unknown) => string | null; knownSetting: (key: string) => boolean };
 
+assert.equal(realProblemOf(hintsKey, "hold"), null);
+assert.equal(realProblemOf(hintsKey, "compact"), null);
+assert.match(realProblemOf(hintsKey, "always") ?? "", /Expected one of/);
+
 assert.equal(Object.hasOwn(defaults, "oxbow.diff.panes"), false);
 assert.equal(realProblemOf("oxbow.diff.panes", { fileListHidden: true, diffHidden: true }), null);
+
+assert.equal(realProblemOf("oxbow.background.source", "horizon"), null);
+assert.equal(realProblemOf("oxbow.background.source", "spring"), null, "legacy seasonal background IDs remain valid");
+assert.match(realProblemOf("oxbow.background.source", "neon-clouds") ?? "", /Expected one of/);
+assert.equal(realProblemOf("oxbow.background.sidebarTransparency", 70), null);
+assert.match(realProblemOf("oxbow.background.sidebarTransparency", 101) ?? "", /Expected a number from 0 to 100/);
 
 assert.equal(realProblemOf("oxbow.notifications.position", "topCenter"), null);
 assert.match(realProblemOf("oxbow.notifications.position", "middle") ?? "", /Expected one of/);
@@ -713,17 +760,19 @@ const root = { dataset: {} as Record<string, string>, style: {
 } };
 const frames = new Map<number, () => void>();
 let nextFrame = 0;
-const view = Function("$", "prefs", "defaults", "document", "matchMedia", "resolveCodeTheme", "codeThemeSetting", "sortedCodeThemes", "themeVariables", "branchBackdrop",
+const createView = Function("$", "prefs", "defaults", "document", "matchMedia", "resolveCodeTheme", "codeThemeSetting", "sortedCodeThemes", "themeVariables", "branchBackdrop",
   "branchPaletteById", "branchVariables", "fontStack", "LOOK_KEYS", "readLookCache", "writeLookCache", "problemOf", "untrack", "SvelteSet",
-  "requestAnimationFrame", "cancelAnimationFrame",
-  `${compiledLook}; return { effectiveLook, effectiveCodeTheme, followLook, windowPhoto, watchCodeTheme, activeCodeThemeSetting, stepCodeTheme };`)(
-  runtime, lookWindow, defaults, { documentElement: root }, () => systemMatch,
+  "requestAnimationFrame", "cancelAnimationFrame", "themeStore", "THEME_SLOTS",
+  `${compiledLook}; return { effectiveLook, effectiveCodeTheme, followLook, windowPhoto, watchCodeTheme, activeCodeThemeSetting, stepCodeTheme, diffSyntaxTheme };`);
+const mountView = (prefs: typeof lookWindow, store: typeof themeStore, media: typeof systemMatch, cache: CachedTheme[] = []) => createView(
+  runtime, prefs, defaults, { documentElement: root }, () => media,
   resolveCodeTheme, codeThemeSetting, sortedCodeThemes, (...args: Parameters<typeof themeVariables>) => { paletteCalculations++; return themeVariables(...args); },
   branchBackdrop, branchPaletteById, (...args: Parameters<typeof branchVariables>) => { branchCalculations++; return branchVariables(...args); },
   (value: string) => value, LOOK_KEYS,
-  () => ({ ...stored }), () => { cacheWrites++; }, realProblemOf, runtime.untrack, SvelteSet,
-  (callback: () => void) => { frames.set(++nextFrame, callback); return nextFrame; }, (id: number) => frames.delete(id),
+  (_validate: unknown, _storage: unknown, themes: CachedTheme[]) => { themes.push(...cache); return { ...stored }; }, () => { cacheWrites++; }, realProblemOf, runtime.untrack, SvelteSet,
+  (callback: () => void) => { frames.set(++nextFrame, callback); return nextFrame; }, (id: number) => frames.delete(id), store, THEME_SLOTS,
 );
+const view = mountView(lookWindow, themeStore, systemMatch);
 assert.equal(view.effectiveLook(), "dark", "System can resolve before followLook initializes the page");
 view.followLook(true);
 assert.equal(root.dataset.theme, "dark");
@@ -956,4 +1005,209 @@ test("operation log layout validates partial settings", async () => {
   } finally { fail = false; }
   assert.equal(await store.reset(key), true);
   assert.equal(Object.hasOwn(stored, key), false);
+});
+
+test("later_snapshot_wins across two windows, including an event during subscription", async () => {
+  const entry: ThemeEntry = {
+    id: "user/p1/soft/light", packageId: "p1", variantId: "soft", look: "light", revision: "r1",
+    source: "file", name: "Soft", highContrast: false,
+  };
+  const first = Promise.withResolvers<ThemeCatalog>();
+  readCatalog = () => first.promise;
+  const second = new ThemeStore();
+  const started = second.start();
+  await drain();
+  const known = (id: string) => second.resolve(id, "light").id === id;
+  const text = JSON.stringify({ [themeKey]: entry.id, [darkKey]: "absent" });
+  const warnings = () => check(text, knownSetting, realProblemOf, second.ready ? known : undefined).problems;
+  assert.deepEqual(warnings(), []);
+  const announce = async (generation: number, installed: ThemeEntry[]) => {
+    snapshot = { generation, installed };
+    readCatalog = async () => snapshot;
+    for (const receive of subscriptions) receive({ payload: generation });
+    await drain();
+    runtime.flush();
+  };
+  const pending = Promise.withResolvers<ThemePayload>();
+  const payload = (bg: string) => ({ colors: { "editor.background": bg }, syntax: { settings: [], brackets: [] } });
+  readPayload = () => pending.promise;
+  changeSystem({ matches: true });
+  const replace = (themeGeneration: number) => {
+    stored = { [darkKey]: entry.id, [lightKey]: "ayu/light" };
+    emit("settings-replaced", { values: stored, revision: ++revision, problem: null, themeGeneration });
+    runtime.flush();
+  };
+  const before = view.diffSyntaxTheme();
+  replace(2);
+  assert.equal(view.diffSyntaxTheme(), before);
+  await announce(2, [entry]);
+  first.resolve({ generation: 1, installed: [] });
+  await started;
+  assert.equal(second.generation, 2);
+  assert.equal(themeStore.generation, 2);
+  assert.deepEqual(warnings().map(problem => [problem.level, text.slice(problem.from, problem.to)]), [["warn", '"absent"']]);
+  changeSystem({ matches: false });
+  runtime.flush();
+  pending.resolve(payload("#FFEEDD"));
+  await drain();
+  runtime.flush();
+  assert.equal(view.diffSyntaxTheme(), "ayu/light", "late external colors must not replace the new OS slot");
+  const observed: string[] = [];
+  const stop = view.watchCodeTheme(() => true, view.diffSyntaxTheme(), (key: string) => {
+    assert.equal(installedKeys.at(-1), key, "worker prepared before observers run");
+    observed.push(key);
+  });
+  changeSystem({ matches: true });
+  runtime.flush();
+  await drain();
+  runtime.flush();
+  assert.equal(view.activeCodeThemeSetting(), darkKey);
+  assert.equal(view.effectiveLook(), "light");
+  assert.equal(styles.get("--code-bg"), "#FFEEDD");
+  assert.deepEqual(observed, [renderKey(entry)]);
+  await second.select(entry.id, "dark");
+  assert.equal(second.active.key, renderKey(entry));
+  const [cached] = await second.cachedThemes([entry.id]);
+  const startup = new ThemeStore();
+  await startup.select(entry.id, "dark", cached);
+  assert.equal(startup.active.theme.palette.bg, "#FFEEDD");
+  assert.equal(startup.active.key, defaultCodeTheme("light"), "cached colors never publish an unprepared worker key");
+
+  const next = { ...entry, revision: "r2" };
+  readPayload = async () => payload("#DDEEFF");
+  await announce(3, [next]);
+  await startup.refresh();
+  const loading = startup.select(entry.id, "dark", cached);
+  assert.notEqual(startup.active.theme.palette.bg, "#FFEEDD", "a different revision retires the startup palette");
+  await loading;
+  assert.equal(startup.active.key, renderKey(next));
+  await second.select(entry.id, "dark");
+  assert.equal(second.active.theme.palette.bg, "#DDEEFF");
+  assert.equal(view.diffSyntaxTheme(), renderKey(next));
+  assert.equal(styles.get("--code-bg"), "#DDEEFF");
+  readPayload = async () => ({
+    ...payload("#CCFFEE"),
+    syntax: { brackets: [], settings: Array.from({ length: 512 }, (_, i) =>
+      ({ scope: "keyword", settings: { foreground: "#" + i.toString(16).padStart(6, "0") } })) },
+  });
+  await announce(4, [{ ...entry, revision: "bad" }]);
+  assert.match(themeStore.loadError, /511/);
+  assert.equal(styles.get("--code-bg"), "#DDEEFF");
+  assert.equal(view.diffSyntaxTheme(), renderKey(next));
+  readPayload = async () => null;
+  await announce(5, [{ ...entry, revision: "r3" }]);
+  assert.equal(view.diffSyntaxTheme(), defaultCodeTheme("dark"));
+  assert.match(themeStore.loadError, /missing/);
+  assert.equal(stored[darkKey], entry.id);
+  readPayload = async () => payload("#ABCDEF");
+  await lookWindow.reload();
+  await drain();
+  runtime.flush();
+  assert.equal(view.diffSyntaxTheme(), renderKey({ ...entry, revision: "r3" }));
+  assert.equal(styles.get("--code-bg"), "#ABCDEF");
+  await announce(6, []);
+  assert.equal(view.diffSyntaxTheme(), defaultCodeTheme("dark"));
+  assert.equal(lookWindow.get(darkKey), entry.id);
+  assert.equal(stored[darkKey], entry.id);
+  assert.equal(await lookWindow.resetGroup(themeGroup), true);
+  assert.equal(lookWindow.get(darkKey), defaultCodeTheme("dark"));
+  stop();
+});
+
+test("two windows retire cached colors on catalog failure and recover together", async () => {
+  const entry: ThemeEntry = {
+    id: "user/p1/soft/light", packageId: "p1", variantId: "soft", look: "light", revision: "r1",
+    source: "file", name: "Soft", highContrast: false,
+  };
+  snapshot = { generation: 7, installed: [entry] };
+  readCatalog = async () => snapshot;
+  readPayload = async () => ({ colors: { "editor.background": "#FFEEDD" }, syntax: { settings: [], brackets: [] } });
+  const seed = new ThemeStore();
+  await seed.refresh();
+  const cached = await seed.cachedThemes([entry.id]);
+  stored = { [darkKey]: entry.id, [lightKey]: "ayu/light" };
+  const windows = [new ThemeStore(), new ThemeStore()].map(store => {
+    const page = mountView(new PalettePrefs(), store, { matches: true, addEventListener() {} }, cached);
+    page.followLook();
+    return { store, page };
+  });
+  runtime.flush();
+  for (const { page } of windows) assert.equal(page.effectiveCodeTheme().palette.bg, "#FFEEDD");
+  readCatalog = async () => { throw Error("Invalid index"); };
+  await Promise.all(windows.map(({ store }) => store.refresh()));
+  runtime.flush();
+  for (const { page } of windows) {
+    assert.equal(page.effectiveCodeTheme().id, defaultCodeTheme("dark"));
+    assert.equal(page.diffSyntaxTheme(), defaultCodeTheme("dark"));
+  }
+  readCatalog = async () => snapshot;
+  await Promise.all(windows.map(({ store }) => store.refresh()));
+  await drain();
+  runtime.flush();
+  for (const { page } of windows) {
+    assert.equal(page.effectiveCodeTheme().palette.bg, "#FFEEDD");
+    assert.equal(page.diffSyntaxTheme(), renderKey(entry));
+  }
+});
+
+test("a broken theme in another OS slot gives existing and new windows the same fallback", async () => {
+  const entry: ThemeEntry = {
+    id: "user/p2/pale/dark", packageId: "p2", variantId: "pale", look: "dark", revision: "r1",
+    source: "file", name: "Pale", highContrast: false,
+  };
+  stored = { [darkKey]: "ayu/dark", [lightKey]: entry.id };
+  snapshot = { generation: 8, installed: [entry] };
+  readCatalog = async () => snapshot;
+  readPayload = async () => { throw Error("Invalid theme"); };
+  const existing = new ThemeStore();
+  const fresh = new ThemeStore();
+  await Promise.all([existing.refresh(), fresh.refresh()]);
+  let switchMode!: typeof systemChanged;
+  const media = { matches: true, addEventListener: (_: string, callback: typeof systemChanged) => { switchMode = callback; } };
+  const oldPage = mountView(new PalettePrefs(), existing, media);
+  oldPage.followLook();
+  runtime.flush();
+  assert.equal(oldPage.diffSyntaxTheme(), "ayu/dark");
+  media.matches = false;
+  switchMode(media);
+  const newPage = mountView(new PalettePrefs(), fresh, { matches: false, addEventListener() {} });
+  newPage.followLook();
+  await drain();
+  runtime.flush();
+  for (const page of [oldPage, newPage]) {
+    assert.equal(page.effectiveCodeTheme().id, defaultCodeTheme("light"));
+    assert.equal(page.diffSyntaxTheme(), defaultCodeTheme("light"));
+  }
+  readPayload = async () => ({ colors: { "editor.background": "#ABCDEF" }, syntax: { settings: [], brackets: [] } });
+  await Promise.all([existing.refresh(), fresh.refresh()]);
+  await drain();
+  runtime.flush();
+  for (const page of [oldPage, newPage]) {
+    assert.equal(page.effectiveCodeTheme().palette.bg, "#ABCDEF");
+    assert.equal(page.diffSyntaxTheme(), renderKey(entry));
+  }
+});
+
+test("a package change retires an open preview of the old revision, even if the ID survives", async () => {
+  const store = new ThemeStore();
+  const entry: ThemeEntry = {
+    id: "user/p3/soft/light", packageId: "p3", variantId: "soft", look: "light", revision: "a1",
+    source: "file", name: "Soft", highContrast: false,
+  };
+  const revised = { ...entry, revision: "a2" };
+  readCatalog = async () => ({ generation: 1, installed: [entry] });
+  readPayload = async (_, revision) => ({
+    colors: { "editor.background": revision === "a1" ? "#CCDDEE" : "#BBAACC" }, syntax: { settings: [], brackets: [] },
+  });
+  await store.refresh();
+  await store.select(entry.id, "dark");
+  const old = await store.preparePreview(entry, new AbortController().signal);
+  store.showPreview(old);
+  readCatalog = async () => ({ generation: 2, installed: [revised] });
+  await store.refresh();
+  await store.select(entry.id, "dark");
+  store.showPreview(old);
+  assert.equal(store.active.key, renderKey(revised));
+  assert.equal(store.active.theme.palette.bg, "#BBAACC");
+  assert.equal(installedKeys.at(-1), renderKey(revised));
 });

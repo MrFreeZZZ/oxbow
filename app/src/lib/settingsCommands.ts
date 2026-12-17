@@ -59,21 +59,25 @@ function moved(list: UserCommand[], index: number, by: number): UserCommand[] {
 function commandRows(): Row[] {
   const list = commands();
   return [
-    ...list.map((c, i): Row => ({
-      id: `command:${c.id}`,
-      label: c.name,
-      excerpt: true,
-      sub: [c.script.replace(/\s+/g, " "), c.repository || "All repositories"].join(" · "),
-      control: { type: "button", label: "Edit…", run: () => openCommand({ ...c }, false) },
-      more: () => {
-        const entries: MenuEntry[] = [];
-        if (i > 0) entries.push({ kind: "item", label: "Move Up", icon: menuIcons.up, run: () => saved(moved(commands(), i, -1)) });
-        if (i < list.length - 1) entries.push({ kind: "item", label: "Move Down", icon: menuIcons.down, run: () => saved(moved(commands(), i, 1)) });
-        if (entries.length) entries.push({ kind: "sep" });
-        entries.push({ kind: "item", label: "Remove Command", icon: menuIcons.drop, danger: true, run: () => saved(commands().filter((item) => item.id !== c.id)) });
-        return entries;
-      },
-    })),
+    ...list.map((c, i): Row => {
+      const edit = () => openCommand({ ...c }, false);
+      return {
+        id: `command:${c.id}`,
+        label: c.name,
+        excerpt: true,
+        sub: [c.script.replace(/\s+/g, " "), c.repository || "All repositories"].join(" · "),
+        control: { type: "button", label: "Edit…", run: edit },
+        more: () => {
+          const entries: MenuEntry[] = [{ kind: "item", label: "Edit…", icon: menuIcons.edit, run: edit }];
+          if (list.length > 1) entries.push({ kind: "sep" });
+          if (i > 0) entries.push({ kind: "item", label: "Move Up", icon: menuIcons.up, run: () => saved(moved(commands(), i, -1)) });
+          if (i < list.length - 1) entries.push({ kind: "item", label: "Move Down", icon: menuIcons.down, run: () => saved(moved(commands(), i, 1)) });
+          entries.push({ kind: "sep" });
+          entries.push({ kind: "item", label: "Remove Command", icon: menuIcons.drop, danger: true, run: () => saved(commands().filter((item) => item.id !== c.id)) });
+          return entries;
+        },
+      };
+    }),
     {
       id: "command:add",
       label: list.length ? "Add a command" : "No commands",

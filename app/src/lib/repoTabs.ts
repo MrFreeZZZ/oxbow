@@ -97,6 +97,8 @@ export function removeSavedWorktree(path: string, storage?: Pick<Storage, "getIt
 export function repoTabActions(tab: ShownTab, count: number, actions: {
   copyPath(path: string): void;
   openInFileManager(tab: ShownTab): void;
+  openInEditor?: (id: RepoSessionId) => void;
+  openInTerminal(id: RepoSessionId): void;
   close(id: RepoSessionId): void;
   closeOthers(id: RepoSessionId): void;
   saveTag(path: string, id: RepositoryTabTagId | null): void;
@@ -104,6 +106,10 @@ export function repoTabActions(tab: ShownTab, count: number, actions: {
   return {
     copy: { label: "Copy Repository Path", run: () => actions.copyPath(tab.repo.path) },
     openInFileManager: { label: openInFileManagerLabel(platform), run: () => actions.openInFileManager(tab) },
+    editor: isPending(tab) || !actions.openInEditor ? null : {
+      label: "Open Repository in Editor", run: () => actions.openInEditor?.(tab.id),
+    },
+    terminal: isPending(tab) ? null : { label: "Open in Terminal", run: () => actions.openInTerminal(tab.id) },
     tag: (id: RepositoryTabTagId | null) => actions.saveTag(tab.repo.canonicalPath, id),
     close: { label: "Close Tab", run: () => actions.close(tab.id) },
     others: { label: "Close Other Tabs", off: count < 2, run: () => actions.closeOthers(tab.id) },

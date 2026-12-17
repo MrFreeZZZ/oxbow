@@ -3,6 +3,7 @@
 
 import { api as windowApi } from "./api";
 import type { Icon, Request } from "./confirm.svelte";
+import { fileListDefaults } from "./fileListSettings";
 import { relativeTime } from "./format";
 import { actionIconNames } from "./icons";
 import type { LucideName } from "./LucideIcon.svelte";
@@ -38,11 +39,12 @@ class LogView {
     date: "Any date" as StepDate,
     filters: { text: "", kind: "", branch: "", risky: false, failed: false },
   });
+  filePreview = $state.raw<{ id: string; loading: boolean; text: string | null; error?: string } | null>(null);
   deep = $state({
     ...rowState(),
     category: "commits" as "commits" | "stashes" | "files",
     filters: { text: "", size: "all" as SizeBand },
-    limit: 60,
+    limit: fileListDefaults.deepPageSize,
   });
   reflog = $state({
     ...rowState(),
@@ -59,7 +61,7 @@ class LogView {
   }
 
   filterDeep(filters: Partial<typeof this.deep.filters>, category = this.deep.category) {
-    this.deep = { ...rowState(), category, filters: { ...this.deep.filters, ...filters }, limit: 60 };
+    this.deep = { ...rowState(), category, filters: { ...this.deep.filters, ...filters }, limit: fileListDefaults.deepPageSize };
   }
 
   filter(source = "", kind = "", text = "", allMoves = false, date: StepDate = "Any date") {
@@ -80,7 +82,7 @@ class LogView {
 export class OplogState {
   constructor(private readonly api: typeof windowApi = windowApi) {}
 
-  entries = $state<OpEntry[]>([]);
+  entries = $state.raw<OpEntry[]>([]);
   readonly newestFileSnapshot = $derived(this.entries.findIndex(entry => !!entry.before.worktree));
 
   restoreReason(entry: OpEntry, later: number) {
@@ -109,27 +111,33 @@ export class OplogState {
   scanError = $state("");
   scanCompleted = $state<number | null>(null);
   scanStopped = $state(false);
-  filePreview = $state.raw<{ id: string; loading: boolean; text: string | null; error?: string } | null>(null);
   #scan: { owner: LogView } | null = null;
 
   readonly snapshotRead = new ReadLane(() => this.api.stopReads(["compareSnapshot"]));
   readonly changesRead = new ReadLane(() => this.api.stopReads(["operationChanges"]));
-  readonly menuPreviewRead = new ReadLane(() => this.api.stopReads(["menuLostFileText"]));
+  #menuPreviewRead = new ReadLane(() => this.api.stopReads(["menuLostFileText"]));
   #previewRead = new ReadLane(() => this.api.stopReads(["lostFileText"]));
 
-  clearFilePreview() {
-    this.#previewRead.cancel();
-    this.filePreview = null;
+  clearFilePreview(view: LogView) {
+    (view === this.menu ? this.#menuPreviewRead : this.#previewRead).cancel(view);
+    view.filePreview = null;
   }
 
-  previewFile(id: string) {
+  previewFile(id: string, view: LogView) {
+    const menu = view === this.menu;
     const mine = { id, loading: true, text: null };
-    this.filePreview = mine;
-    return this.#previewRead.run(
-      () => this.api.lostFileText(id),
-      text => { this.filePreview = { id, loading: false, text }; },
-      error => { this.filePreview = { ...mine, loading: false, error: String(error) }; },
+    view.filePreview = mine;
+    return (menu ? this.#menuPreviewRead : this.#previewRead).run(
+      () => this.api.lostFileText(id, menu),
+      text => { view.filePreview = { id, loading: false, text }; },
+      error => { view.filePreview = { ...mine, loading: false, error: String(error) }; },
+      view,
     );
+  }
+
+  #clearPreviews() {
+    this.clearFilePreview(this.screen);
+    this.clearFilePreview(this.menu);
   }
 
   async scan(owner: LogView) {
@@ -140,8 +148,9 @@ export class OplogState {
     this.scanError = "";
     this.scanStopped = false;
     this.scanCompleted = null;
-    this.clearFilePreview();
+    this.#clearPreviews();
     this.screen.filterDeep({});
+    this.menu.filterDeep({});
     this.recovery = null;
     try {
       const result = await this.api.recoveryScan((stage) => {
@@ -187,7 +196,9 @@ export class OplogState {
     try {
       const entries = await this.api.operationLog();
       if (mine === this.#asked) {
-        this.entries = entries;
+        // A reused array must still invalidate the guard against restoring
+        // a stash-only step across a newer snapshot of the files.
+        this.entries = entries === this.entries ? entries.slice() : entries;
         this.entriesError = null;
       }
     } catch (err) {
@@ -290,7 +301,7 @@ export class OplogState {
     this.stopScan();
     this.recovery = null;
     this.scanCompleted = null;
-    this.clearFilePreview();
+    this.#clearPreviews();
     if (!this.lost) this.reflog = [];
     for (const view of [this.screen, this.menu]) {
       view.asked++;
@@ -307,7 +318,7 @@ export class OplogState {
     this.scanError = "";
     this.scanStopped = false;
     this.scanCompleted = null;
-    this.clearFilePreview();
+    this.#clearPreviews();
     this.screen.asked++;
     this.menu.asked++;
     this.#reading = null;

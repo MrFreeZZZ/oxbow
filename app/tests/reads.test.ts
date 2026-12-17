@@ -1,4 +1,4 @@
-import { confirmedClean, errorLine, loadingStates, reloadNews, retried, settle, stillFailing, troubled, withRows } from "../src/lib/reads.ts";
+import { expandHistory, confirmedClean, errorLine, loadingStates, reloadNews, retried, settle, stillFailing, troubled, withRows } from "../src/lib/reads.ts";
 import type { History, ReadProblem, RefInfo, Tracking, Worktree } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 
@@ -18,6 +18,27 @@ function history(problems: ReadProblem[], over: Partial<History> = {}): History 
     problems,
     ...over,
   } as History;
+}
+
+// Compact first pages and Current Branch Only share the same graph defaults.
+{
+  const graph = { column: 0, color: 2, width: 1, branch: null };
+  const row = { id: "c", summary: "first", authorName: "A", authorEmail: "a@b", time: 1, parents: [], graph };
+  const expanded = expandHistory({
+    ...history([]),
+    rows: [row, { ...row, id: "d", graph: { ...graph, forkColors: [3] }, unpushed: true }],
+    focus: { rows: [0], graph: [{ ...graph }], runs: [], leadIns: [] },
+  });
+  const first = expanded.rows[0];
+  assert.deepEqual(first.labels, []);
+  assert.equal(first.unpushed, false);
+  assert.equal(first.noBranch, false);
+  assert.equal(first.worktree, null);
+  assert.deepEqual(first.graph.mergeColors, []);
+  assert.deepEqual(first.graph.segments, []);
+  assert.deepEqual(expanded.focus?.graph[0].forkColors, []);
+  assert.deepEqual(expanded.rows[1].graph.forkColors, [3]);
+  assert.equal(expanded.rows[1].unpushed, true);
 }
 
 const failed = (part: ReadProblem["part"]): ReadProblem => ({ part, error: "`git worktree list` failed: fatal: unable to read\nmore" });

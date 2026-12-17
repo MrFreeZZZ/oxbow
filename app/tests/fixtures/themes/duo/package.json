@@ -1,0 +1,14 @@
+{
+  "name": "duo",
+  "displayName": "%title%",
+  "publisher": "sample",
+  "version": "1.2.3",
+  "license": "MIT",
+  "main": "./never.js",
+  "contributes": {
+    "themes": [
+      { "label": "Midnight", "id": "original", "uiTheme": "vs-dark", "path": "./themes/dark.json" },
+      { "label": "%soft%", "uiTheme": "vs-dark", "path": "./themes/./夜.json" }
+    ]
+  }
+}

@@ -44,7 +44,7 @@ pub(crate) async fn open_window(
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(22.0, 22.0));
+        .traffic_light_position(tauri::LogicalPosition::new(16.0, 25.0));
     let reserved = || {
         session
             .repositories
@@ -162,8 +162,11 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 /// Quit: each repository window closes as its close button closes it, so the Conflicts screen
 /// saves its draft first, and the app ends once they are gone. A window that couldn't save asks
 /// first, and stays open on Cancel.
-#[cfg(target_os = "macos")]
-pub(crate) fn quit(app: &AppHandle) {
+#[tauri::command]
+pub(crate) fn quit(app: AppHandle) {
+    if crate::updates::restarting(&app) {
+        return;
+    }
     let repo_window = |label: &str| {
         label != "settings" && label != "console" && !crate::user_command_window::is_command_window(label)
     };
@@ -176,7 +179,6 @@ pub(crate) fn quit(app: &AppHandle) {
     if already {
         return;
     }
-    let app = app.clone();
     std::thread::spawn(move || {
         while QUITTING.load(Ordering::SeqCst) && app.webview_windows().keys().any(|label| repo_window(label)) {
             std::thread::sleep(std::time::Duration::from_millis(20));

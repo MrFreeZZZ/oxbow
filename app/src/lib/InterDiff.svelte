@@ -11,13 +11,13 @@
   import { observeNear, scrollerOf } from "./Lazy.svelte";
   import { splitPath } from "./format";
   import { diffSyntaxTheme, prefs } from "./prefs.svelte";
-  import { syntaxThemeKey } from "./diffSyntaxThemes";
+  import { sameSyntaxLook, syntaxThemeKey } from "./diffSyntaxThemes";
   import { diffInkRow, trackDiffBands, wholeDiffTone } from "./diffInk.svelte";
   import { syntaxClass } from "./syntaxPaint";
   import { wholeChangeLines } from "./diffRows";
   import { useRepoScope } from "./repoScope";
   import { paintWithSyntax, wordRuns, type Piece } from "./syntax";
-  import { reactiveSlot } from "./syntaxSlot.svelte";
+  import { reactiveSlot, syntaxGeneration } from "./syntaxSlot.svelte";
   import type { InterLine, InterSection } from "./types";
 
   const scope = useRepoScope();
@@ -80,22 +80,28 @@
     active = { card, request };
     const theme = untrack(() => selectedTheme);
     const coloring = seriesHighlight(card.section.lines, card.paths, reactiveSlot, { theme });
-    card.syntax.value = { theme, ranges: coloring.ranges };
+    const replacement = { theme, ranges: coloring.ranges };
+    // On a same-look switch, leave the last complete card visible until this read settles.
+    if (!untrack(() => card.syntax!.value)) card.syntax.value = replacement;
     void coloring.load(request.signal).finally(() => {
+      if (!request.signal.aborted) card.syntax!.value = replacement;
       active = undefined;
       startNext();
     });
   }
 
   let coloringTheme = untrack(() => selectedTheme);
+  let generation = untrack(syntaxGeneration);
   $effect(() => {
-    if (selectedTheme === coloringTheme) return;
+    const reset = generation !== syntaxGeneration();
+    if (!reset && selectedTheme === coloringTheme) return;
+    generation = syntaxGeneration();
     coloringTheme = selectedTheme;
     untrack(() => {
       active?.request.abort();
       pending.clear();
       for (const card of nearby) {
-        card.syntax!.value = undefined;
+        if (reset || !sameSyntaxLook(card.syntax!.value?.theme, coloringTheme)) card.syntax!.value = undefined;
         pending.add(card);
       }
       startNext();
@@ -135,10 +141,10 @@
   {@const tone = line?.inner === "added" || line?.inner === "removed"
     ? wholeDiffTone(line.inner, wordHighlight && (card.whole?.[side].has(line) ?? false)) : line?.outer !== "both" ? "series" : "context"}
   {@const code = !!line && !prose && line.inner !== "hunk" && line.inner !== "text"}
-  <div class="half {line ? `k-${line.inner}` : 'empty'} {code ? diffInkRow(tone) : ''}" class:differs={line && line.outer !== "both"} class:prose>
+  <div class="half {line ? `k-${line.inner}` : 'empty diff-empty-side'} {code ? diffInkRow(tone) : ''}" class:differs={line && line.outer !== "both"} class:prose>
     {#if line}
       {@const syntax = card.syntax?.value}
-      {@const ranges = syntax && syntax.theme === selectedTheme && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
+      {@const ranges = syntax && sameSyntaxLook(syntax.theme, selectedTheme) && card[side] && line.text && (line.inner === "context" || line.inner === "added" || line.inner === "removed")
         ? syntax.ranges(line, side) : EMPTY_RANGES}
       <span class="text" class:diff-ink={code}>{#if words}{#each wordRuns(paintWithSyntax(line.text, words, ranges, null, false)) as run, i (i)}{#if run.word}<span class:diff-fragment={code} class:word={!code}>{@render ink(run.parts, prose)}</span>{:else}{@render ink(run.parts, prose)}{/if}{/each}{:else if ranges.length}{@render ink(paintWithSyntax(line.text, null, ranges, null, false), prose)}{:else}{line.text || " "}{/if}</span>
     {/if}
@@ -300,10 +306,6 @@
   .half.k-hunk,
   .half.k-text:not(.prose) {
     color: var(--text2);
-  }
-  /* No line on this side: soft hatching, as in Side by Side. */
-  .half.empty {
-    background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--text2) 10%, transparent) 6px 7px);
   }
   /* A line only one version has: a Steel bar at its edge, its own words in a soft capsule. */
   .half.differs {

@@ -64,6 +64,19 @@ function pageHelpers() {
       el.click();
       await page.paint();
     },
+    async openSmallFileFilter(list) {
+      const field = () => list.querySelector('input[aria-label="Filter files"]');
+      const trigger = list.querySelector('[aria-label="Show file filter"]');
+      if (field() || !visible(trigger) || list.querySelector(".tools:empty"))
+        throw Error("Expected a magnifier without a filter row in " + list.dataset.fileList);
+      trigger.click();
+      return page.until(() => field() && field() === document.activeElement && field(), "focused file filter");
+    },
+    /** Open the History comparison submenu and find a command, including its SHA or branch hint. */
+    async comparisonItem(label) {
+      await page.click("Compare with…");
+      return page.until(() => page.all('[role="menu"][aria-label="Compare with…"] [role="menuitem"]', label)[0], label);
+    },
     /** Replace only the OS save dialog. Tauri uses fetch or WebKit IPC with production CSP. */
     async saveAs(label, to) {
       const cmd = "plugin:dialog|save";

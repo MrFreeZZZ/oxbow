@@ -40,6 +40,8 @@ pub(crate) struct Session {
     pub(crate) snapshots: AtomicU64,
     /// Revision and last look shared with the windows.
     pub(crate) settings: Mutex<crate::preferences::SettingsVersion>,
+    pub(crate) imports: Mutex<crate::themes::discovery::Imports>,
+    pub(crate) themes: Mutex<crate::themes::ThemeCatalog>,
     /// Changes running in each repository, one at a time.
     pub(crate) turns: Arc<turns::Turns>,
     /// The Stop of each run going now.
@@ -425,8 +427,13 @@ impl Slot {
             history.snapshot = index.snapshot;
             history.changes = Some(index.changes.clone());
             history.changes_stamp = index.stamp.clone();
-            if let Some(worktree) = history.rows.first_mut().and_then(|row| row.worktree.as_mut()) {
-                *worktree = index.summary;
+            if history
+                .rows
+                .first()
+                .and_then(|row| row.worktree)
+                .is_some_and(|summary| summary != index.summary)
+            {
+                Arc::make_mut(&mut history.rows)[0].worktree = Some(index.summary);
             }
             history
                 .problems

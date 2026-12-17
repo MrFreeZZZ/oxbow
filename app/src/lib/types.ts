@@ -25,16 +25,22 @@ export interface Segment {
   thick: boolean;
 }
 
-export interface RowLayout {
+export interface WireRowLayout {
   column: number;
   color: number;
-  forkColors: number[];
-  mergeColors: number[];
-  segments: Segment[];
+  forkColors?: number[];
+  mergeColors?: number[];
+  segments?: Segment[];
   width: number;
   branch: string | null;
   /** Lines to parents Current Branch Only leaves out: they stop half a row down. */
   cuts?: Segment[];
+}
+
+export interface RowLayout extends WireRowLayout {
+  forkColors: number[];
+  mergeColors: number[];
+  segments: Segment[];
 }
 
 export interface Label {
@@ -44,21 +50,34 @@ export interface Label {
   head: boolean;
 }
 
-export interface HistoryRow {
+export interface WireHistoryRow {
   id: string;
   summary: string;
   authorName: string;
   authorEmail: string;
   time: number;
   parents: string[];
+  labels?: Label[];
+  unpushed?: boolean;
+  /** Only a detached HEAD has the commit: no branch or tag keeps it. */
+  noBranch?: boolean;
+  graph: WireRowLayout;
+  /** Set on the row of uncommitted changes, whose id is WORKTREE_ID. */
+  worktree?: WorktreeSummary | null;
+}
+
+export interface HistoryRow extends WireHistoryRow {
   labels: Label[];
   unpushed: boolean;
-  /** Only a detached HEAD has the commit: no branch or tag keeps it. */
   noBranch: boolean;
   graph: RowLayout;
-  /** Set on the row of uncommitted changes, whose id is WORKTREE_ID. */
   worktree: WorktreeSummary | null;
 }
+
+export type WireHistory = Omit<History, "rows" | "focus"> & {
+  rows: WireHistoryRow[];
+  focus: (Omit<Focus, "graph"> & { graph: WireRowLayout[] }) | null;
+};
 
 export const WORKTREE_ID = "worktree";
 
@@ -146,6 +165,8 @@ export interface History {
   head: HeadInfo;
   trunk: string | null;
   trunkRef: string | null;
+  /** Remote-tracking ref used by Compare with Merge Base for the current checkout. */
+  comparisonBase: string | null;
   /** The protected branches' names and patterns (`*` for any characters): see protect.ts. */
   protected: string[];
   trunkTipRow: number | null;
@@ -439,7 +460,7 @@ export interface CompareCommit {
 }
 
 export interface CompareFile extends FileChange {
-  /** The newest commit of the compared side that touched the file. */
+  /** Newest commit touching the file on Compare, or on Base when onlyBase is true. */
   last: string | null;
   /** Tip to Tip only: the difference comes from the base side's newer commits alone. */
   onlyBase: boolean;
@@ -1355,6 +1376,7 @@ export interface DeviceCode {
 
 /** Oxbow's own settings, from settings.json. */
 export interface AllSettings {
+  themeGeneration?: number;
   /** The number of the last change in them, as `settings-changed` sends it. */
   revision: number;
   /** Every setting that differs from its default. */

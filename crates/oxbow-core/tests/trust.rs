@@ -154,3 +154,53 @@ fn restricted_submodule_status_runs_no_helpers() {
     assert!(!marker.exists(), "superproject status ran its submodule clean filter");
     trust::lift(fx.path());
 }
+
+#[test]
+fn an_unrelated_restriction_does_not_trigger_a_worktree_query() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    trust::restrict(a.path(), &[]).unwrap();
+    oxbow_core::console::observe(
+        |entry| assert!(entry.commands.is_empty(), "{entry:?}"),
+        || trust::lift(b.path()),
+    );
+    assert!(trust::is_restricted(a.path()));
+    trust::lift(a.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_worktrees_read_shared_and_custom_hooks_without_rev_parse() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fx = Fixture::new();
+    fx.commit("a", "base", "base");
+    let linked = fx.path().parent().unwrap().join("linked");
+    fx.git(&["worktree", "add", "-q", "-b", "linked", linked.to_str().unwrap()]);
+    let repo = Repo::open(&linked).unwrap();
+    for folder in [fx.path().join(".git/hooks"), linked.join("custom")] {
+        if folder.ends_with("custom") {
+            fx.git(&["config", "core.hooksPath", "custom"]);
+        }
+        std::fs::create_dir_all(&folder).unwrap();
+        let hook = folder.join("pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let found = oxbow_core::console::observe(
+            |entry| assert!(entry.commands.iter().all(|c| !c.display.contains("rev-parse"))),
+            || trust::scan_repo(&repo).unwrap(),
+        );
+        assert!(
+            found.iter().any(|f| f.key == "hooks/pre-commit"
+                && f.value.ends_with(if folder.ends_with("custom") {
+                    "custom/pre-commit"
+                } else {
+                    "hooks/pre-commit"
+                })),
+            "{found:?}"
+        );
+    }
+    trust::restrict(fx.path(), &[]).unwrap();
+    assert!(trust::is_restricted(&linked));
+    trust::lift(&linked);
+    assert!(!trust::is_restricted(fx.path()));
+}

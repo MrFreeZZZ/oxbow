@@ -194,3 +194,44 @@ fn a_file_search_finds_stars_question_marks_and_backslashes_as_they_are() {
     assert_eq!(files("k\\s"), ["back\\slash.txt"]);
     assert_eq!(files("*"), ["a*b.txt"]);
 }
+
+#[test]
+fn compare_finds_commits_across_branches_by_message_author_and_sha() {
+    let mut fx = Fixture::new();
+    let root = fx.commit("a", "1", "First");
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    let topic = fx.commit("a", "2", "Set balance interval\n\nUse local time.");
+    fx.git(&["switch", "-q", "main"]);
+    let tip = fx.commit("a", "3", "Other");
+    let repo = Repo::open(fx.path()).unwrap();
+    for query in [
+        "INTERVAL alexANDer balance",
+        "local @EXAMPLE.com",
+        &topic[0..7].to_uppercase(),
+        &topic,
+    ] {
+        let found = repo.compare_candidates(query).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, topic);
+        assert_eq!(found[0].summary, "Set balance interval");
+        assert_eq!(found[0].author_email, "alexander@example.com");
+        assert!(found[0].time > 0);
+    }
+    let found = repo.compare_candidates("alexander").unwrap();
+    assert_eq!(found.iter().map(|c| &c.id).collect::<Vec<_>>(), [&tip, &topic, &root]);
+    assert!(repo.compare_candidates("  ").unwrap().is_empty());
+}
+
+#[test]
+fn comparison_keeps_direct_sha_lookup_outside_branch_history_and_prioritizes_it_over_text() {
+    let mut fx = Fixture::new();
+    let tree = fx.git(&["write-tree"]);
+    let detached = fx.git(&["commit-tree", &tree, "-m", "Unreferenced"]);
+    let prefix = &detached[..8];
+    let tip = fx.commit("a", "1", &format!("Mention {prefix}"));
+    let repo = Repo::open(fx.path()).unwrap();
+    let found = repo.compare_candidates(prefix).unwrap();
+    assert_eq!(found.iter().map(|c| &c.id).collect::<Vec<_>>(), [&detached, &tip]);
+    assert_eq!(found[0].summary, "Unreferenced");
+    assert_eq!(repo.compare_candidates(&detached).unwrap()[0].id, detached);
+}

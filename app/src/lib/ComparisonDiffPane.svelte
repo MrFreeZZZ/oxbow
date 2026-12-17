@@ -1,32 +1,34 @@
 <script lang="ts">
+  import Menu from "./Menu.svelte";
+  import { diffFileMenu, openMenuWithKey } from "./changesMenu";
   import FileLineCounts from "./FileLineCounts.svelte";
-  import { untrack, type Snippet } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { diffScroll } from "./diffScroll";
   import { lane, plate, tint, fileDeletionWidth } from "./format";
-  import { filesWidth, resizeFiles } from "./listView.svelte";
+  import { filesWidth, listView, resizeFiles } from "./listView.svelte";
   import { activateFile, focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
   import { fileListViewport } from "./fileListViewport.svelte";
-  import { fileTree } from "./fileTree";
+  import { fileTree, openFileAncestors } from "./fileTree";
   import FileTree from "./FileTree.svelte";
-  import HistoryIcon from "./HistoryIcon.svelte";
-  import { historyFileKey, HISTORY_FILE_ROW, registerHistoryFiles, revealHistoryFile } from "./historyFiles";
+  import { compileFileFilter, fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { historyFileAt, historyFileKey, historyFileTop, registerHistoryFiles, revealHistoryFile } from "./historyFiles";
   import { fileTabs, tabStepper } from "./tabs";
   import { useRepoScope } from "./repoScope";
   import type { FileChange } from "./types";
   import DiffTools from "./DiffTools.svelte";
-  import FileBadge from "./FileBadge.svelte";
-  import FileFilter from "./FileFilter.svelte";
+  import FileList from "./FileList.svelte";
+  import FileListRow from "./FileListRow.svelte";
   import FoldAll from "./FoldAll.svelte";
   import HistoryFileRows from "./HistoryFileRows.svelte";
-  import PathName from "./PathName.svelte";
 
   let {
     files, color, path, shownPath, onOpen, whole, onToggleWhole, onFold, totals,
-    counted, metadata, children, embedded = false,
+    counted, metadata, children, variant, embedded,
   }: {
     files: FileChange[];
-    embedded?: boolean;
+    variant: "working" | "snapshot" | "changes" | "now";
+    embedded: boolean;
     color: number;
     path: string | null;
     shownPath: string | null;
@@ -40,43 +42,84 @@
     children: Snippet;
   } = $props();
 
-  const { fileSteppers } = useRepoScope();
-  const rowHeight = untrack(() => embedded ? HISTORY_FILE_ROW : 34);
-  const viewport = fileListViewport(rowHeight);
-  const statusIcon: Record<string, string> = { added: "A", deleted: "D", modified: "M", renamed: "R", copied: "C" };
-  const tone: Record<string, string> = { added: "green", deleted: "red" };
+  const scope = useRepoScope();
+  const { fileSteppers } = scope;
+  let menu = $state.raw<ReturnType<typeof diffFileMenu> | null>(null);
+  $effect(() => { if (!scope.isActive()) menu = null; });
+
+  const viewport = fileListViewport();
   let width = $state(0);
-  let filter = $state("");
+  let filter = $state.raw<FileFilterState>({ text: "" });
   let list = $state<HTMLDivElement>();
   let scroller = $state<HTMLDivElement>();
 
   const stacked = $derived(width > 0 && width < 600);
-  const needle = $derived(filter.trim().toLowerCase());
-  const shown = $derived(needle ? files.filter((file) => file.path.toLowerCase().includes(needle) || file.oldPath?.toLowerCase().includes(needle)) : files);
-  const rows = $derived(shown.map((file) => ({ key: file.path, file })));
-  const closed = new SvelteSet<string>();
-  const allRows = $derived(embedded ? fileTree(shown, "snapshot") : []);
-  const tree = $derived(closed.size ? fileTree(shown, "snapshot", closed) : allRows);
-  const paths = $derived(embedded ? allRows.flatMap(row => row.kind === "file" ? [row.file.path] : []) : shown.map(file => file.path));
-  const fileIndex = $derived(shown.findIndex((file) => file.path === shownPath));
+  const filtering = $derived(fileFilterActive(filter));
+  const matches = $derived(compileFileFilter(filter));
+  const shown = $derived(filtering ? files.filter(matches) : files);
+  const folders = new SvelteSet<string>();
+  const filteredFolders = new SvelteSet<string>();
+  const closed = $derived(filtering ? filteredFolders : folders);
+  const rows = $derived(listView.tree ? [] : shown.map(file => ({ key: fileKey(file.path), file })));
+  // Previous/Next also visits files inside collapsed folders.
+  const allRows = $derived(listView.tree ? fileTree(shown, variant) : []);
+  const tree = $derived(closed.size ? fileTree(shown, variant, closed) : allRows);
+  const paths = $derived(listView.tree ? allRows.flatMap(row => row.kind === "file" ? [row.file.path] : []) : shown.map(file => file.path));
+  const fileIndex = $derived(shownPath === null ? -1 : paths.indexOf(shownPath));
 
   function fileKey(path: string) {
-    return embedded ? historyFileKey("snapshot", path) : path;
+    return historyFileKey(variant, path);
   }
 
   function toggleFolder(key: string) {
     if (!closed.delete(key)) closed.add(key);
   }
 
+  let anchor: { key: string; offset: number } | undefined;
+  function filterFiles(next: FileFilterState) {
+    if (!filter.text && next.text && path === null) {
+      const top = viewport.view.node?.scrollTop ?? 0;
+      const hit = historyFileAt(viewport.view, top);
+      anchor = hit && { key: hit.key, offset: top - hit.top };
+    }
+    filter = next;
+    filteredFolders.clear();
+    if (next.text) viewport.view.scrollTo(0);
+  }
+
+  function revealSelection() {
+    if (path === null || !paths.includes(path)) return;
+    if (listView.tree) openFileAncestors(closed, variant, path);
+    const key = fileKey(path);
+    void tick().then(() => revealHistoryFile(list, key));
+  }
+
+  function restorePosition() {
+    if (anchor && path === null) {
+      const top = historyFileTop(viewport.view, anchor.key);
+      if (top !== undefined) viewport.view.scrollTo(top + anchor.offset);
+    } else revealSelection();
+    anchor = undefined;
+  }
+
+  $effect(() => {
+    listView.tree;
+    untrack(revealSelection);
+  });
+
   // The chosen file may not have a mounted tree row. Restore its offset only after its diff arrives.
   let returning = $state.raw<{ path: string | null; top: number }>();
   export function savePosition() {
     const saved = { path, top: path === shownPath ? scroller?.scrollTop ?? 0 : 0 };
-    const folders = [...closed];
+    const query = filter;
+    const collapsed = [...closed];
     return () => {
       if (!scroller?.isConnected) return;
-      closed.clear();
-      for (const key of folders) closed.add(key);
+      // The user may have filtered the tree while the viewer was expanded.
+      if (filter === query) {
+        closed.clear();
+        for (const key of collapsed) closed.add(key);
+      }
       returning = saved;
       onOpen(saved.path);
     };
@@ -97,10 +140,6 @@
     return () => cancelAnimationFrame(frame);
   });
 
-  $effect(() => {
-    if (!embedded && path !== null && !paths.includes(path)) onOpen(null);
-  });
-
   function rowClick(event: MouseEvent, next: string | null) {
     // WebKit on macOS does not focus clicked buttons.
     (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
@@ -118,7 +157,7 @@
     if (!root) return;
     const frame = requestAnimationFrame(() => {
       const focused = document.activeElement as HTMLElement | null;
-      if (focused && root.contains(focused) && focused.closest("[data-file-row]") && focused.dataset.fileFocus !== (selected ?? "")) return;
+      if (focused && root.contains(focused) && focused.dataset.fileFocus !== undefined && focused.dataset.fileFocus !== (selected ?? "")) return;
       if (selected === null) viewport.view.scrollTo(0);
       else revealHistoryFile(root, selected);
     });
@@ -134,69 +173,65 @@
   export function stepFile(by: 1 | -1, wrap: boolean) {
     const focused = document.activeElement;
     return fileTabs(paths, path, (next) => {
-      if (next && closed.size) {
-        for (const row of allRows) {
-          if (row.kind === "folder" && next.startsWith(row.path + "/")) closed.delete(row.key);
-        }
-      }
+      if (next && listView.tree) openFileAncestors(closed, variant, next);
       onOpen(next);
-      if (focused instanceof HTMLElement && focused.closest("[data-file-row]") && list?.contains(focused)) {
+      if (focused instanceof HTMLElement && focused.dataset.fileFocus !== undefined && list?.contains(focused)) {
         focusFileRow(list, next === null ? "" : fileKey(next), focused);
       }
     })(by, wrap);
   }
 </script>
 
-<div class="body" class:embedded class:stacked bind:clientWidth={width}>
-  <div class="files" aria-label="Changed files" data-comparison-files data-steps
-    use:tabStepper={{ step: stepFile, canStep: paths.length > 0, available: fileSteppers }} style:width={stacked ? undefined : `${filesWidth(width)}px`}>
-    {#if !embedded}<div class="filter"><FileFilter bind:value={filter} {color} /></div>{/if}
+{#snippet fileRow(file: FileChange)}
+  <FileListRow fileKey={fileKey(file.path)} target={file} change={file} counts={!counted || counted(file)}
+    selected={path === file.path} onclick={event => rowClick(event, file.path)}
+    onkeydown={event => openMenuWithKey(event) || activateFile(event, () => onOpen(file.path), true)}
+    oncontextmenu={event => (menu = diffFileMenu(scope, event, file.path, onOpen))}>
+    {#snippet actions()}
+      {#if metadata}<span class="metadata">{@render metadata(file.path)}</span>{/if}
+    {/snippet}
+  </FileListRow>
+{/snippet}
+
+<div class="body" class:stacked bind:clientWidth={width}>
+  <div class="files" style:width={stacked ? undefined : `${filesWidth(width)}px`}>
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
-    <div class="list" bind:this={list} use:viewport.attach use:registerHistoryFiles={viewport.view}
-      onkeydown={(event) => moveHistoryFileFocus(event, viewport.view)} style:--diff-header-height={`${rowHeight}px`}
-      style:--file-deletion-width={fileDeletionWidth(files, totals?.del)} style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
-      <button class="diff-list-row diff-list-group diff-list-row-control" data-file-focus="" data-file-row aria-current={path === null ? "true" : undefined} onclick={(event) => rowClick(event, null)} onkeydown={(event) => activateFile(event, () => onOpen(null))}>
-        {#if embedded}
-          <strong title="Show all changes">Files</strong>
-        {:else}
-        <span class="group-title" style:color={plate(color)}>All Changes</span>
-        <span>{needle ? `${shown.length} of ${files.length}` : files.length.toLocaleString()}</span>
-        <span class="grow"></span>
-        {#if totals}
-          <FileLineCounts add={totals.add} del={totals.del} />
-        {:else if files.length}
-          <span title="Counting the changed lines">Counting…</span>
-        {/if}
-        {/if}
-      </button>
-      {#if embedded}
-        <FileTree rows={tree} view={viewport.view} onToggle={toggleFolder}>
-          {#snippet row(file)}
-            <button class="diff-list-row diff-list-file diff-list-row-control" data-file-focus={fileKey(file.path)}
-              aria-current={path === file.path ? "true" : undefined} onclick={event => rowClick(event, file.path)}
-              onkeydown={event => activateFile(event, () => onOpen(file.path))}
-              title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
-              <HistoryIcon path={file.path} />
-              <PathName path={file.path} folders={false} />
-              {#if !counted || counted(file)}<FileBadge {file} />{/if}
+    <div class="standalone-files expanded-capsule active" aria-label="Changed files" data-comparison-files data-steps
+      bind:this={list} use:registerHistoryFiles={viewport.view} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}
+      use:tabStepper={{ step: stepFile, canStep: paths.length > 0, available: fileSteppers }}
+      style:--cap-lane={lane(color)} style:--file-deletion-width={fileDeletionWidth(files, totals?.del)}
+      style:--selection-fill={tint(color)} style:--selection-border={`color-mix(in srgb, ${lane(color)} 40%, transparent)`}>
+      <FileList {variant} total={files.length} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
+        {#snippet header(controls)}
+          <div class="file-heading">
+            <button class="diff-list-row diff-list-group diff-list-row-control" data-file-focus="" title="Show all changes"
+              disabled={!files.length} aria-current={path === null ? "true" : undefined}
+              onclick={event => rowClick(event, null)} onkeydown={event => activateFile(event, () => onOpen(null), true)}>
+              <span class="gtitle" style:color={plate(color)}>{embedded ? "Files" : "All Changes"}</span>
+              <span>{filtering ? `${shown.length} of ${files.length}` : files.length.toLocaleString()}</span>
+              {#if totals}
+                <FileLineCounts add={totals.add} del={totals.del} />
+              {:else if files.length}
+                <span title="Counting the changed lines">Counting…</span>
+              {/if}
             </button>
-          {/snippet}
-        </FileTree>
-      {:else}
-      <HistoryFileRows {rows} view={viewport.view}>
-        {#snippet row({ file })}
-        <div class="diff-list-row diff-list-file file" class:open={path === file.path} data-file-row>
-          <button class="diff-list-row-control name" data-file-focus={file.path} aria-current={path === file.path ? "true" : undefined} onclick={(event) => rowClick(event, file.path)} onkeydown={(event) => activateFile(event, () => onOpen(file.path))} title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
-            <span class="diff-list-badge {tone[file.status] ?? "orange"}">{statusIcon[file.status] ?? "M"}</span>
-            <PathName path={file.path} />
-          </button>
-          {#if metadata}<span class="metadata">{@render metadata(file.path)}</span>{/if}
-          {#if !counted || counted(file)}<FileBadge {file} />{/if}
-        </div>
+            {@render controls()}
+          </div>
         {/snippet}
-      </HistoryFileRows>
-      {/if}
-      {#if needle && !shown.length}<p class="empty">No files match the filter.</p>{/if}
+        <div class="list" use:viewport.attach>
+          {#if !files.length}
+            <p class="empty" role="status">No changed files.</p>
+          {:else if !shown.length}
+            <p class="empty" role="status">No files match the filter.</p>
+          {:else if listView.tree}
+            <FileTree rows={tree} view={viewport.view} row={fileRow} onToggle={toggleFolder} enterToggles />
+          {:else}
+            <HistoryFileRows {rows} view={viewport.view}>
+              {#snippet row(entry)}{@render fileRow(entry.file)}{/snippet}
+            </HistoryFileRows>
+          {/if}
+        </div>
+      </FileList>
     </div>
   </div>
   {#if !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(width) - 4}px`} onpointerdown={(event) => resizeFiles(event, width)} aria-label="Resize the files"></button>{/if}
@@ -217,19 +252,18 @@
   </div>
 </div>
 
+{#if menu}
+  <Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />
+{/if}
+
 <style>
   .body { position: relative; display: flex; flex: 1; min-height: 0; }
-  .embedded strong { color: var(--text); font-size: var(--text-body); font-weight: 600; }
-  .embedded .diff-list-file { overflow: hidden; }
   .body.stacked { flex-direction: column; }
   .files { flex-shrink: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--sep); }
   .stacked .files { max-height: 50%; border-right: 0; border-bottom: 1px solid var(--sep); }
-  .filter { display: flex; align-items: center; min-height: 46px; padding: var(--space-2) var(--space-3); flex-shrink: 0; }
-  .list { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-2); }
-  .group-title { font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
-  .file { position: relative; }
-  .name { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 100%; }
-  .name::before { content: ""; position: absolute; inset: 0; }
+  .standalone-files { margin: var(--space-1) var(--space-2); }
+  .file-heading .gtitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .file-heading span:not(.gtitle) { white-space: nowrap; }
   .metadata { position: relative; display: flex; max-width: 35%; flex-shrink: 0; }
   .metadata:empty { display: none; }
   .diff { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }

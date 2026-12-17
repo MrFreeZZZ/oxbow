@@ -1,4 +1,4 @@
-import { menuBar, menuKey, type MenuCommand } from "../src/lib/appMenu.ts";
+import { menuBar, menuKey, toolbarMenus, type MenuCommand } from "../src/lib/appMenu.ts";
 import { bindingsOf, commandOf, defaultsOf, type ShortcutId } from "../src/lib/shortcuts.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -77,4 +77,41 @@ function entries(items: MenuCommand[]): MenuCommand[] {
   const text = JSON.stringify(atStart, null, 1) + "\n";
   if (process.env.OXBOW_WRITE_MENU) writeFileSync(file, text);
   assert.equal(readFileSync(file, "utf8"), text, "menu.json differs from appMenu.ts: run OXBOW_WRITE_MENU=1 npm test");
+}
+
+// The toolbar keeps the Mac tree, even when a leaf has a chord rather than an accelerator.
+{
+  const picked: ShortcutId[] = [];
+  const bar = menuBar(new Map([["publish", undefined], ["splitCommit", undefined], ["closeRepo", "Close Repository Tab"]]),
+    title, id => defaultsOf(id, false));
+  const menus = toolbarMenus(bar, {
+    fileManager: "Open in Explorer", recent: () => [{ kind: "note", label: "atlas" }],
+    edit: [{ kind: "note", label: "Undo" }], window: [{ kind: "note", label: "Minimize" }],
+    shortcut: id => defaultsOf(id, false)[0]?.replace("Mod", "Ctrl") ?? "",
+    run: id => picked.push(id),
+  });
+  const children = (list: typeof menus, label: string) => {
+    const group = list.find(entry => entry.kind === "sub" && entry.label === label);
+    assert.ok(group?.kind === "sub" && group.menu);
+    return group.menu();
+  };
+  const leaf = (list: typeof menus, label: string) => {
+    const item = list.find(entry => entry.kind === "item" && entry.label === label);
+    assert.ok(item?.kind === "item", label);
+    return item;
+  };
+  assert.deepEqual(menus.map(e => e.kind === "sub" && e.label), bar.map(m => m.title));
+  const file = children(menus, "File");
+  assert.equal(leaf(file, "Close Repository Tab").keys, "Ctrl+K F");
+  assert.deepEqual(children(file, "Open Recent"), [{ kind: "note", label: "atlas" }]);
+  assert.deepEqual(children(menus, "Edit")[0], { kind: "note", label: "Undo" });
+  assert.deepEqual(children(menus, "Window")[0], { kind: "note", label: "Minimize" });
+  const repository = children(menus, "Repository");
+  assert.equal(leaf(repository, "Open in Explorer").off, true);
+  assert.equal(repository.some(e => e.kind === "item" && e.label === "Push"), false);
+  leaf(repository, "Publish Branch…").run();
+  const split = leaf(children(repository, "History Editing"), "Split Commit…");
+  assert.equal(split.off, false);
+  split.run();
+  assert.deepEqual(picked, ["publish", "splitCommit"]);
 }

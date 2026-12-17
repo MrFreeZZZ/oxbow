@@ -5,8 +5,10 @@
   import { foldGutter, foldedRanges, foldKeymap, indentUnit, unfoldEffect } from "@codemirror/language";
   import { EditorState, StateField, Transaction } from "@codemirror/state";
   import { Decoration, EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
+  import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { codeEditorSyntax, codeEditorTheme } from "./codeEditorTheme";
+  import { themeStore } from "./themeStore.svelte";
   import { check, lineOf } from "./jsonCheck";
   import { keys } from "./keys";
   import { knownSetting, prefs, problemOf } from "./prefs.svelte";
@@ -18,32 +20,39 @@
   let error = $state<string | null>(null);
   let saving = $state(false);
   let host: HTMLDivElement;
+  let foldMarker: HTMLSpanElement;
+  let unfoldMarker: HTMLSpanElement;
   let view: EditorView | undefined;
   let synced = "";
   let caret = $state(0);
-  let checked = $state.raw(check(untrack(() => text), knownSetting, problemOf));
+  function validate(text: string) {
+    return check(text, knownSetting, problemOf, themeStore.ready ? id => themeStore.resolve(id, "dark").id === id : undefined);
+  }
+  let checked = $state.raw(untrack(() => validate(text)));
   const dirty = $derived(text !== baseline.text);
   const errors = $derived(checked.problems.filter((p) => p.level === "error"));
   const described = $derived(checked.problems.find((p) => p.from <= caret && caret <= p.to) ?? errors[0] ?? checked.problems[0] ?? null);
 
   function analyze(state: EditorState) {
     const text = state.doc.toString();
-    const result = check(text, knownSetting, problemOf);
+    const result = validate(text);
     const marks = result.problems.filter(({ from, to }) => from < to)
       .map(({ from, to, level }) => Decoration.mark({ class: level }).range(from, to));
-    return { text, result, marks: Decoration.set(marks, true) };
+    return { text, result, generation: themeStore.generation, ready: themeStore.ready, marks: Decoration.set(marks, true) };
   }
 
   const analysis = StateField.define({
     create: analyze,
-    update: (current, tr) => tr.docChanged ? analyze(tr.state) : current,
+    update: (current, tr) => tr.docChanged || current.generation !== themeStore.generation || current.ready !== themeStore.ready
+      ? analyze(tr.state) : current,
     provide: (field) => EditorView.decorations.from(field, (current) => current.marks),
   });
 
   const theme = EditorView.theme({
     ".cm-foldGutter .cm-gutterElement": { padding: "0 3px", cursor: "pointer" },
     ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "transparent" },
-    "&.cm-focused .cm-activeLine, &.cm-focused .cm-activeLineGutter": { backgroundColor: "var(--hover-wash)", color: "var(--text)" },
+    "&.cm-focused .cm-activeLine, &.cm-focused .cm-activeLineGutter": { backgroundColor: "var(--hover-wash)" },
+    "&.cm-focused .cm-activeLine": { color: "var(--text)" },
     ".cm-foldPlaceholder": { backgroundColor: "var(--field)", border: "none", color: "var(--text2)" },
     ".error, .warn": { textDecoration: "underline wavy", textDecorationThickness: "1px", textUnderlineOffset: "3px", textDecorationSkipInk: "none" },
     ".error": { textDecorationColor: "var(--danger)" },
@@ -66,7 +75,7 @@
       extensions: [
         json(),
         lineNumbers(),
-        foldGutter({ openText: "▾", closedText: "▸" }),
+        foldGutter({ markerDOM: open => (open ? foldMarker : unfoldMarker).cloneNode(true) as HTMLSpanElement }),
         highlightActiveLine(),
         highlightActiveLineGutter(),
         drawSelection(),
@@ -94,9 +103,9 @@
         }),
         EditorView.updateListener.of((update) => {
           caret = update.state.selection.main.head;
-          if (!update.docChanged) return;
           const analyzed = update.state.field(analysis);
           checked = analyzed.result;
+          if (!update.docChanged) return;
           text = synced = analyzed.text;
           error = null;
         }),
@@ -108,6 +117,15 @@
     });
     view = editor;
     return () => { editor.destroy(); view = undefined; };
+  });
+
+  $effect(() => {
+    const generation = themeStore.generation;
+    const ready = themeStore.ready;
+    untrack(() => {
+      const current = view?.state.field(analysis);
+      if (current && (current.generation !== generation || current.ready !== ready)) view?.dispatch({});
+    });
   });
 
   $effect(() => {
@@ -160,6 +178,10 @@
     Only values that differ from the defaults are listed. Git’s own settings (identity, pull, default branch, signing) stay in ~/.gitconfig, where Settings writes them with
     <code>git config</code>.
   </p>
+  <div hidden>
+    <span class="marker" bind:this={foldMarker} title="Fold line"><LucideIcon name="chevron-down" size={13} /></span>
+    <span class="marker" bind:this={unfoldMarker} title="Unfold line"><LucideIcon name="chevron-right" size={13} /></span>
+  </div>
   <div class="code selectable" bind:this={host}></div>
   <div class="json-bar">
     {#if error}
@@ -202,6 +224,8 @@
     font-family: var(--mono);
     font-size: var(--text-caption);
   }
+
+  .marker { display: inline-flex; vertical-align: middle; }
 
   .code {
     flex: 1 1 0;

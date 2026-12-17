@@ -440,7 +440,7 @@ fn straight_lines_come_as_runs() {
             .iter()
             .any(|run| run.column == 0 && run.thick && run.last > run.first)
     );
-    for row in &history.rows {
+    for row in history.rows.iter() {
         assert!(row.graph.segments.iter().all(|s| s.from != s.to));
     }
     // Every row but the root still has its lines.
@@ -528,19 +528,19 @@ fn a_reload_with_nothing_moved_reuses_the_rows() {
     assert!(!moved.same);
     assert_eq!(moved.rows[0].summary, "Third");
     let moved_rows = assemble(&dirty_rows, &moved);
-    assert_eq!(moved_rows, repo.history(&options).unwrap().rows);
+    assert_eq!(moved_rows, repo.history(&options).unwrap().rows.as_slice());
     assert_eq!(moved_rows.len(), 3);
 }
 
 /// The rows of `answer`, put together from `known`, the rows of the key it was asked with.
 fn assemble(known: &[HistoryRow], answer: &History) -> Vec<HistoryRow> {
     if answer.same {
-        let mut rows = answer.rows.clone();
+        let mut rows = answer.rows.to_vec();
         rows.extend(known.iter().filter(|r| r.worktree.is_none()).cloned());
         return rows;
     }
     if answer.pieces.is_empty() {
-        return answer.rows.clone();
+        return answer.rows.to_vec();
     }
     let mut fresh = answer.rows.iter();
     let mut rows = Vec::new();
@@ -583,7 +583,7 @@ fn loading_more_commits_sends_only_the_new_rows() {
     let rows = assemble(&first.rows, &more);
     assert_eq!(
         rows,
-        repo.history(&page(10)).unwrap().rows,
+        repo.history(&page(10)).unwrap().rows.as_slice(),
         "the same as loaded at once"
     );
     assert!(
@@ -598,7 +598,7 @@ fn loading_more_commits_sends_only_the_new_rows() {
     fx.commit("b.txt", "1\n", "On top");
     let after = repo.history_with(&page(10), &mut cache, Some(&more.key)).unwrap();
     let next = assemble(&rows, &after);
-    assert_eq!(next, repo.history(&page(10)).unwrap().rows);
+    assert_eq!(next, repo.history(&page(10)).unwrap().rows.as_slice());
     assert_eq!(next[0].summary, "On top");
     assert!(after.rows.len() < next.len());
 }
@@ -1059,7 +1059,7 @@ fn a_quiet_refresh_with_nothing_changed_runs_no_git() {
     let asked = |h: &History, what: &str| h.reads.iter().any(|r| r.contains(what));
 
     let first = read(&mut cache, 1, false, None);
-    assert!(asked(&first, "status") && asked(&first, "for-each-ref") && asked(&first, "worktree list"));
+    assert!(asked(&first, "status") && asked(&first, "for-each-ref") && !asked(&first, "worktree list"));
     assert!(!first.unchanged);
 
     // The window came back to the front; the watch noticed nothing.
@@ -1091,7 +1091,7 @@ fn a_quiet_refresh_with_nothing_changed_runs_no_git() {
     // A new branch moves no file: the changes are taken again, the upstreams asked for.
     fx.git(&["branch", "other"]);
     let branched = read(&mut cache, 2, true, Some(&staged.key));
-    assert!(!asked(&branched, "status") && asked(&branched, "for-each-ref") && asked(&branched, "worktree list"));
+    assert!(!asked(&branched, "status") && asked(&branched, "for-each-ref") && !asked(&branched, "worktree list"));
     assert!(!branched.unchanged);
     assert!(read(&mut cache, 2, true, Some(&branched.key)).unchanged);
 

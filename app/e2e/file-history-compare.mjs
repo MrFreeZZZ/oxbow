@@ -87,6 +87,20 @@ export async function exerciseFileHistoryCompare(page, ids) {
   await close();
   await menu(ids.edit, "Compare with Working Copy");
   await page.until(() => page.all('[aria-label="Compare with Working Copy"]', "working copy is separate").length, "the current file on disk");
+  const working = document.querySelector('[aria-label="Compare with Working Copy"] [data-file-list="working"]');
+  const current = working?.querySelector('button[title="src/server.txt"]');
+  if (!current || current.offsetHeight !== 24 || working.querySelector("input")) throw Error("Expected one compact file");
+  current.click();
+  working.querySelector('[aria-label="Show file filter"]').click();
+  const field = await page.until(() => working.querySelector("input") === document.activeElement && document.activeElement, "file filter focus");
+  field.value = "missing";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await page.until(() => !working.querySelector(".diff-list-file") && page.words(working).includes("No files match"), "empty filter");
+  if (working.querySelector("[aria-current=true]")) throw Error("Filtering switched to All Changes");
+  key("Escape");
+  await page.until(() => working.querySelector('button[title="src/server.txt"][aria-current=true]'), "selected file on clear");
+  key("Escape");
+  await page.until(() => !working.querySelector("input"), "small filter closes");
   key("Escape");
 
   await open("bulk.txt", ids.bulkStart);

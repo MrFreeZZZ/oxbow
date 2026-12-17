@@ -30,7 +30,9 @@ export type Control =
   | { type: "range"; min: number; max: number; step: number; get: () => number; set: (value: number) => void; commit?: () => void; suffix?: string }
   | { type: "value"; text: Text }
   | { type: "seg" | "popup"; options: () => Option[]; get: () => Value; set: (value: Value) => void }
-  | { type: "menu"; value: () => string; entries: () => MenuEntry[]; step: (direction: -1 | 1) => void }
+  | ({ type: "menu"; value: () => string; step: (direction: -1 | 1) => void } & (
+    { entries: () => MenuEntry[]; dialog?: never } | { dialog: () => void; entries?: never }
+  ))
   | { type: "switch"; get: () => boolean; set: (on: boolean) => void }
   /** A value with Edit, which turns it into a text box. */
   | { type: "edit"; get: () => string; shown?: () => string; placeholder?: string; save: (value: string) => void }

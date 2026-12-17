@@ -12,7 +12,7 @@ export const NEWEST_SAVED = "local";
 export const MAX_LISTED_ALL = 2000;
 
 /** A version's key in a list that also holds commits. */
-export const keyOf = (v: LocalVersion) => `local:${v.id}:${v.at}`;
+export const keyOf = (v: LocalVersion) => `local:${v.id}:${v.at}:${v.path}`;
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 

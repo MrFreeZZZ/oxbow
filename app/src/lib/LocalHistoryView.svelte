@@ -1,12 +1,23 @@
 <script lang="ts">
+  import { openMenuWithKey } from "./changesMenu";
   import { useRepoScope } from "./repoScope";
-  import FileFilter from "./FileFilter.svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import { activateFile, fileFocusDirection, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
+  import { compileFileFilter, fileFilterCount, type FileFilterState } from "./fileFilter";
+  import FileList from "./FileList.svelte";
+  import FileListRow from "./FileListRow.svelte";
+  import { fileListViewport } from "./fileListViewport.svelte";
+  import FileTree from "./FileTree.svelte";
+  import { fileTree, openFileAncestors } from "./fileTree";
+  import HistoryFileRows from "./HistoryFileRows.svelte";
+  import { registerHistoryFiles, revealHistoryFile } from "./historyFiles";
+  import { listView } from "./listView.svelte";
   // Local History: every version of a file saved in the working copy lately, of every file,
   // newest first under the day it was saved, so even a file deleted since, or never added to git,
   // can be found and restored. A version shows what it changed, as in File History.
 
-  import { untrack } from "svelte";
-  import { splitPath } from "./format";
+  import { tick, untrack } from "svelte";
+  import { lane } from "./format";
   import { prefs } from "./prefs.svelte";
   import { byDay, keyOf, MAX_LISTED_ALL } from "./localHistory";
   import { localVersionEntries as localVersionEntriesInRepo } from "./localHistoryMenu";
@@ -28,41 +39,84 @@
     version?: number;
   } = $props();
 
-  let versions = $state<LocalVersion[] | null>(null);
+  let versions = $state.raw<LocalVersion[] | null>(null);
   let error = $state<string | null>(null);
   /** Versions saved that couldn't be written yet, and why. */
   let problem = $state<LocalHistoryProblem | null>(null);
   let picked = $state<string | null>(null);
   let comparing = $state(false);
-  let filter = $state("");
+  let filter = $state.raw<FileFilterState>({ text: "" });
   let menu = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
   let list = $state<HTMLDivElement>();
 
   $effect(() => {
     version;
+    let stale = false;
     untrack(() =>
       api.localHistoryAll().then(
         (all) => {
+          if (stale) return;
           versions = all;
           error = null;
-          if (!picked || !all.some((v) => keyOf(v) === picked)) picked = all[0] ? keyOf(all[0]) : null;
+          if (!picked && all.length) choose(all[0]);
         },
-        (err) => (error = String(err)),
+        (err) => { if (!stale) error = String(err); },
       ),
     );
     untrack(() =>
       api.localHistoryProblem().then(
-        (p) => (problem = p),
-        () => (problem = null),
+        (p) => { if (!stale) problem = p; },
+        () => { if (!stale) problem = null; },
       ),
     );
+    return () => { stale = true; };
   });
 
-  const shown = $derived.by(() => {
-    const words = filter.trim().toLowerCase();
-    return (versions ?? []).filter((v) => !words || v.path.toLowerCase().includes(words));
+  const folders = new SvelteSet<string>();
+  const filteredFolders = new SvelteSet<string>();
+  const closed = $derived(filter.text ? filteredFolders : folders);
+  const matches = $derived(compileFileFilter(filter));
+  const shown = $derived((versions ?? []).filter(matches));
+  const days = $derived(byDay(shown).map(({ day, versions }) => ({
+    day, versions,
+    tree: listView.tree ? fileTree(versions, day, closed, keyOf, "source") : null,
+    rows: listView.tree ? [] : versions.map(file => ({ key: keyOf(file), file })),
+  })));
+  const viewport = fileListViewport(undefined, () => days);
+
+  function toggle(key: string) {
+    if (!closed.delete(key)) closed.add(key);
+  }
+
+  function filterFiles(next: FileFilterState) {
+    filteredFolders.clear();
+    filter = next;
+    if (next.text) viewport.view.scrollTo(0);
+  }
+
+  function filterKey(event: KeyboardEvent) {
+    const by = fileFocusDirection(event);
+    if (!by || !list || !(event.target instanceof HTMLElement)) return;
+    event.preventDefault();
+    focusHistoryFileEdge(list, viewport.view, event.target, by);
+  }
+
+  function reveal() {
+    const current = pick;
+    if (!current) return;
+    const group = days.find(day => day.versions.includes(current));
+    if (group && listView.tree) openFileAncestors(closed, group.day, current.path);
+    void tick().then(() => {
+      if (current === pick) revealHistoryFile(list, keyOf(current));
+    });
+  }
+
+  $effect(() => {
+    listView.tree;
+    picked;
+    untrack(reveal);
   });
-  const days = $derived(byDay(shown));
+
   const pick = $derived(shown.find((v) => keyOf(v) === picked) ?? null);
   const off = $derived(prefs.get("oxbow.localHistory.keepDays") === 0);
 
@@ -78,27 +132,24 @@
     menu = { x: event.clientX, y: event.clientY, entries };
   }
 
-  /** ↑ and ↓ move through the versions shown. A click focuses its row itself: WebKit on macOS
-   *  doesn't focus a button it clicks. */
-  function keys(event: KeyboardEvent) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const at = shown.findIndex((v) => keyOf(v) === picked);
-    const next = shown[Math.max(0, Math.min(shown.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)))];
-    if (!next) return;
-    event.preventDefault();
-    choose(next);
-    requestAnimationFrame(() => list?.querySelector<HTMLElement>(".row.on")?.focus());
-  }
-
   const time = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 </script>
 
+{#snippet leaf(v: LocalVersion)}
+  <FileListRow fileKey={keyOf(v)} selected={keyOf(v) === picked} target={v} class={v.kept ? undefined : "dim"}
+    aria-label="{time(v.at)} {v.path}{v.gone ? ', deleted' : ''}"
+    onclick={event => { event.currentTarget.focus({ preventScroll: true }); choose(v); }}
+    oncontextmenu={event => rowMenu(event, v)}
+    onkeydown={event => { if (!openMenuWithKey(event)) activateFile(event, () => choose(v), true); }}>
+    {#snippet metadata()}
+      {#if v.gone}<span class="tag">deleted</span>{/if}
+      <span class="time">{time(v.at)}</span>
+    {/snippet}
+  </FileListRow>
+{/snippet}
+
 <div class="screen">
   <section class="side" aria-label="Saved versions">
-    <div class="top">
-      <span>{versions ? `${versions.length}${versions.length >= MAX_LISTED_ALL ? "+" : ""} saved ${versions.length === 1 ? "version" : "versions"}` : "Saved versions"}</span>
-      <span class="days">{off ? "Off in Settings" : `Kept ${prefs.get("oxbow.localHistory.keepDays")} days`}</span>
-    </div>
     {#if problem && problem.waiting === 0}
       <p class="problem" role="status">Saves since {time(problem.since)} aren’t kept. {problem.error}. Local History tries again with the next save.</p>
     {:else if problem}
@@ -107,31 +158,45 @@
         {problem.waiting === 1 ? "isn’t" : "aren’t"} kept yet. {problem.error}. Local History tries again with the next save and every minute.
       </p>
     {/if}
-    <div class="filter"><FileFilter bind:value={filter} {color} /></div>
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="list" bind:this={list} onkeydown={keys}>
-      {#if error}
-        <p class="hint error" role="alert">{error}</p>
-      {:else if versions && !versions.length}
-        <p class="hint">
-          {off
-            ? "Local History is off: turn it on in Settings › Safety & Recovery › Local History to keep each version of a file you save."
-            : "No file was saved here yet. Each time an editor saves a file of this repository while Oxbow has it open, the version is kept here for a few days."}
-        </p>
-      {:else if versions && !shown.length}
-        <p class="hint">No saved file matches “{filter}”.</p>
-      {/if}
-      {#each days as day (day.day)}
-        <div class="day background-sticky">{day.day}</div>
-        {#each day.versions as v (keyOf(v))}
-          {@const name = splitPath(v.path)}
-          <button class="row" class:on={keyOf(v) === picked} class:dim={!v.kept} onclick={(e) => (choose(v), (e.currentTarget as HTMLElement).focus())} oncontextmenu={(e) => rowMenu(e, v)} title={v.path} aria-label="{time(v.at)} {v.path}{v.gone ? ', deleted' : ''}">
-            <span class="time">{time(v.at)}</span>
-            <span class="name"><b>{name.name}</b>{#if name.dir}<span class="dir">{name.dir.slice(0, -1)}</span>{/if}</span>
-            {#if v.gone}<span class="tag">deleted</span>{/if}
-          </button>
-        {/each}
-      {/each}
+    <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(color)}>
+      <FileList variant="local" total={fileFilterCount(versions ?? [])} {filter} {color} onFilter={filterFiles} onFilterCleared={reveal} onkeydown={filterKey}>
+        {#snippet header(controls)}
+          <div class="file-heading">
+            <div class="diff-list-row diff-list-group">
+              <span class="ellipsis">{versions ? `${versions.length}${versions.length >= MAX_LISTED_ALL ? "+" : ""} saved ${versions.length === 1 ? "version" : "versions"}` : "Saved versions"}</span>
+              <span class="days">{off ? "Off in Settings" : `Kept ${prefs.get("oxbow.localHistory.keepDays")} days`}</span>
+            </div>
+            {@render controls()}
+          </div>
+        {/snippet}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated row keys) -->
+        <div class="list" role="group" aria-label="Versions by day" bind:this={list} use:viewport.attach
+          use:registerHistoryFiles={viewport.view} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
+          {#if error}
+            <p class="hint error" role="alert">{error}</p>
+          {:else if !versions}
+            <p class="hint" role="status">Reading saved versions…</p>
+          {:else if !versions.length}
+            <p class="hint">
+              {off
+                ? "Local History is off: turn it on in Settings › Safety & Recovery › Local History to keep each version of a file you save."
+                : "No file was saved here yet. Each time an editor saves a file of this repository while Oxbow has it open, the version is kept here for a few days."}
+            </p>
+          {:else if !shown.length}
+            <p class="hint">No saved file matches “{filter.text}”.</p>
+          {/if}
+          {#each days as { day, tree, rows } (day)}
+            <div class="day background-sticky">{day}</div>
+            {#if tree}
+              <FileTree rows={tree} view={viewport.view} row={leaf} unit="saved version" onToggle={toggle} enterToggles />
+            {:else}
+              <HistoryFileRows {rows} view={viewport.view}>
+                {#snippet row(entry)}{@render leaf(entry.file)}{/snippet}
+              </HistoryFileRows>
+            {/if}
+          {/each}
+        </div>
+      </FileList>
     </div>
     <p class="hint">Every version saved by any editor while Oxbow has the repository open. Right-click one to restore it.</p>
   </section>
@@ -164,94 +229,23 @@
     border-right: 1px solid var(--sep);
     background: var(--surface-graph);
   }
-  .top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 12px 14px 6px;
-    font-size: var(--text-caption);
-    font-weight: 600;
-    color: var(--text2);
-  }
-  .days {
-    font-weight: 400;
-  }
-  .filter {
-    margin: 4px 12px 6px;
-    flex-shrink: 0;
-    min-width: 0;
-  }
-  .list {
-    flex-grow: 1;
-    overflow-y: auto;
-    padding: 0 8px 8px;
-  }
+  .standalone-files { margin: 8px 6px 0; }
+  .days { margin-inline-start: auto; font-size: var(--text-caption); color: var(--text2); }
+  .list { scroll-padding-top: var(--history-file-row-height); }
   .day {
     z-index: 1;
     position: sticky;
     top: 0;
-    padding: 8px 8px 4px;
+    padding-inline: var(--history-file-indent);
+    line-height: var(--history-file-row-height);
     font-size: var(--text-caption);
     font-weight: 600;
     color: var(--text2);
-    background: var(--surface-graph);
+    background: color-mix(in srgb, var(--cap-lane) var(--history-cap-active-fill), var(--surface-graph));
   }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-    min-height: 46px;
-    padding: 4px 8px;
-    border-radius: var(--radius-m);
-    text-align: left;
-    font-size: var(--text-small);
-  }
-  .row:hover:not(.on) {
-    background: var(--row-hover);
-  }
-  .row.on {
-    background: var(--accent-quiet);
-  }
-  .row.dim {
-    color: var(--text2);
-  }
-  .time {
-    flex-shrink: 0;
-    min-width: 42px;
-    white-space: nowrap;
-    font-family: var(--mono);
-    font-size: var(--text-small);
-    color: var(--text2);
-  }
-  .name {
-    flex-grow: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .name b {
-    font-weight: 500;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .dir {
-    color: var(--text2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .tag {
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border-radius: var(--radius-pill);
-    background: var(--field);
-    font-size: var(--text-caption);
-    color: var(--text2);
-  }
+  .list :global(.dim), .time, .tag { color: var(--text2); }
+  .time, .tag { flex: none; font-size: var(--text-caption); }
+  .time { font-family: var(--mono); white-space: nowrap; }
   .hint {
     margin: 0;
     padding: 10px 14px 12px;

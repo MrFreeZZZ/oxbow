@@ -524,13 +524,13 @@ test("diff rail tracks downstream files without rereading their marks after a lo
   assert.equal(secondButton.classList.contains("visible"), false);
 });
 
-test("paint containment, static folded headers and preview layer remain in place", () => {
+test("paint containment, sticky expanded headers and preview layer remain in place", () => {
   const css = fs.readFileSync(new URL("../src/diff-scroll.css", import.meta.url), "utf8");
   assert.match(css, /\.diff-paint-contained\s*\{[^}]*contain:\s*paint;/);
   const layer = Number(css.match(/\.diff-preview\s*\{[^}]*z-index:\s*(\d+);/)?.[1]);
   assert.ok(layer > 3 && layer < 19);
   const view = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8");
-  assert.match(view, /\.file\.shut\s*>\s*header\s*\{[^}]*position:\s*static;/);
+  assert.match(view, /^\s*header\s*\{[^}]*position:\s*sticky;/m);
 });
 
 test("Graph and Diff scroll-to-top buttons are quiet Steel icon-only circles, subdued at rest", () => {

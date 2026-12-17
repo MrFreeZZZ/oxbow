@@ -82,6 +82,9 @@ test("Welcome keeps stash and operation information without calling local refs s
   const { overviewStatus } = await import("../src/lib/overview.ts");
   const repository = { name: "same", path: "/repo", opened: 0, missing: false };
   const summary: RepoOverview = { color: 0, stashes: 2, operation: null, branch: "main", commit: "abc", upstream: "origin/main", ahead: 0, behind: 0, changed: 0, conflicts: 0, fetchedAt: null, filtersDisabled: false };
+  const tracking = overviewStatus(repository, { ...summary, ahead: 3, behind: 12, changed: 1 });
+  assert.deepEqual(tracking.parts, [{ ahead: 3, behind: 12 }, "1 changed", "2 stashes"]);
+  assert.equal(tracking.text, "3 ahead · 12 behind · 1 changed · 2 stashes");
   assert.equal(overviewStatus(repository, summary).text, "2 stashes");
   assert.equal(overviewStatus(repository, { ...summary, stashes: 0 }).text, "Up to date with local refs");
   const conflict = overviewStatus(repository, { ...summary, operation: "Merge paused", conflicts: 1 });

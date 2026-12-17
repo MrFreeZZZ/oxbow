@@ -1,0 +1,8 @@
+{
+  "type": "light",
+  "include": "../base.json",
+  "colors": { "editor.background": "#fff", "diffEditor.insertedLineBackground": "#0f04" },
+  "tokenColors": [
+    { "scope": ["keyword", "storage"], "settings": { "fontStyle": "", "foreground": "#1234ab" } }
+  ]
+}

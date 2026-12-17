@@ -1,5 +1,6 @@
 // Code palettes follow the window's appearance. See app/code-theme-sources.json for sources.
 
+import type { ThemeCatalog, ThemeEntry } from "./themeCatalog.ts";
 import type { MenuEntry } from "./Menu.svelte";
 import defaultCodeThemeId from "../../code-theme-default.json" with { type: "json" };
 import diffThemeOverrides from "./diffThemeOverrides.json" with { type: "json" };
@@ -19,23 +20,18 @@ export interface Palette {
   com: string;
   add: string;
   del: string;
-  /** Diff colors of their own, used as they are instead of tints of `add` and `del`. */
-  diff?: DiffColors;
 }
 
-/** Changed lines and words, line numbers, the empty side of Side by Side, and the hidden
- *  lines bar. */
-export interface DiffColors {
-  addLine: string;
-  addWord: string;
-  delLine: string;
-  delWord: string;
-  ln: string;
-  filler: string;
-  hunk: string;
-}
+export type Look = "light" | "dark";
 
-type Look = "light" | "dark";
+export type DiffLayers = {
+  addLine?: string;
+  delLine?: string;
+  addWord?: string;
+  delWord?: string;
+  lineNumber?: string;
+  foreground?: string;
+};
 
 export interface CodeTheme {
   id: string;
@@ -43,6 +39,7 @@ export interface CodeTheme {
   name: string;
   palette: Palette;
   workbench?: WorkbenchColors;
+  diffLayers?: DiffLayers;
 }
 
 export const defaultCodeTheme = (look: Look) => `${defaultCodeThemeId}/${look}`;
@@ -61,21 +58,10 @@ const p = (bg: string, fg: string, kw: string, str: string, type: string, fn: st
 // By default kw, str, type, fn, num and com read the last foreground for the exact upstream
 // scopes keyword, string, entity.name.type, entity.name.function, constant.numeric and comment.
 // Take add/del as a pair from gitDecoration added/deleted foregrounds, editorGutter added/deleted
-// backgrounds or markup.inserted/deleted foregrounds, in that order. Oxbow tints their RGB here.
+// backgrounds or markup.inserted/deleted foregrounds, preferring the .diff scopes to generic markup.
 export const CODE_THEMES: readonly CodeTheme[] = /* @__PURE__ */ (() => [
-  codeTheme(defaultCodeThemeId, "light", "Light 2026", p("#FFFFFF", "#202020", "#0550AE", "#0A3069", "#267F99", "#8250DF", "#098658", "#6E7781", "#587C0C", "#AD0707")),
-  codeTheme(defaultCodeThemeId, "dark", "Dark 2026", p("#121314", "#BBBEBF", "#569CD6", "#A5D6FF", "#4EC9B0", "#D2A8FF", "#B5CEA8", "#8B949E", "#72C892", "#F28772")),
-  // Estuary: Light was picked by eye from screenshots of a diff tool we like; Dark is the
-  // Oceanic Next palette by Dmitri Voronianski (MIT, credited in THIRD-PARTY-NOTICES.txt).
-  // One color for functions, called or declared.
-  codeTheme("estuary", "light", "Estuary Light", {
-    ...p("#FCFDFD", "#3A3A3A", "#894D89", "#579150", "#2B577E", "#2C5E5E", "#BB6D02", "#717171", "#4E9F45", "#C25450"),
-    diff: { addLine: "#CDF2C9", addWord: "#A8E2A1", delLine: "#F2C9C9", delWord: "#E6A6A6", ln: "#A2A2A2", filler: "#F3F5F5", hunk: "#E7EFF7" },
-  }),
-  codeTheme("estuary", "dark", "Estuary Dark", {
-    ...p("#343D46", "#D8DEE9", "#C594C5", "#99C794", "#EC5F67", "#6699CC", "#F99157", "#A7ADBA", "#5FB3B3", "#EC5F67"),
-    diff: { addLine: "#406B71", addWord: "#4F777C", delLine: "#65464E", delWord: "#866E74", ln: "#868E98", filler: "#3B454F", hunk: "#4C5966" },
-  }),
+  codeTheme(defaultCodeThemeId, "light", "Light 2026", p("#FFFFFF", "#202020", "#CF222E", "#0A3069", "#267F99", "#8250DF", "#098658", "#6E7781", "#587C0C", "#AD0707")),
+  codeTheme(defaultCodeThemeId, "dark", "Dark 2026", p("#121314", "#BBBEBF", "#FF7B72", "#A5D6FF", "#4EC9B0", "#D2A8FF", "#B5CEA8", "#8B949E", "#73C991", "#F48771")),
   codeTheme("github", "light", "GitHub Light Default", p("#FFFFFF", "#1F2328", "#CF222E", "#0A3069", "#953800", "#6639BA", "#0550AE", "#59636E", "#1A7F37", "#D1242F")),
   codeTheme("github", "dark", "GitHub Dark Default", p("#0D1117", "#F0F6FC", "#FF7B72", "#A5D6FF", "#FFA657", "#D2A8FF", "#79C0FF", "#9198A1", "#3FB950", "#F85149")),
   // Material Theme 34.4.0 colors adapted for Oxbow (Apache-2.0, see THIRD-PARTY-NOTICES.txt).
@@ -102,10 +88,28 @@ const LOOKS = ["light", "dark"] as const;
 let themeNameCollator: Intl.Collator | undefined;
 export const compareThemeNames = (a: string, b: string) => (themeNameCollator ??= new Intl.Collator("en")).compare(a, b);
 
+export const builtinEntries: readonly ThemeEntry[] = CODE_THEMES.map(({ id, name, look }) => ({
+  id, name, look, packageId: id.split("/")[0], variantId: look, revision: "builtin", highContrast: false, source: "builtin",
+}));
+
 let menuThemes: readonly CodeTheme[] | undefined;
-export function sortedCodeThemes(): readonly CodeTheme[] {
-  return menuThemes ??= LOOKS.flatMap((look) => CODE_THEMES.filter((theme) => theme.look === look)
+let catalogMenu: { snapshot: ThemeCatalog; generation: number; entries: readonly ThemeEntry[] } | undefined;
+
+export function sortedCodeThemes(): readonly CodeTheme[];
+export function sortedCodeThemes(snapshot: ThemeCatalog): readonly ThemeEntry[];
+export function sortedCodeThemes(snapshot?: ThemeCatalog): readonly (CodeTheme | ThemeEntry)[] {
+  // The current menu steps through built-in palette objects by reference.
+  if (!snapshot) return menuThemes ??= LOOKS.flatMap((look) => CODE_THEMES.filter((theme) => theme.look === look)
     .sort((a, b) => compareThemeNames(a.name, b.name)));
+
+  if (catalogMenu?.snapshot === snapshot && catalogMenu.generation === snapshot.generation) return catalogMenu.entries;
+  const group = (entry: ThemeEntry) => entry.highContrast ? 2 : entry.look === "light" ? 0 : 1;
+  const entries = [...builtinEntries, ...snapshot.installed].sort((a, b) =>
+    group(a) - group(b) ||
+    Number(b.id === defaultCodeTheme(b.look)) - Number(a.id === defaultCodeTheme(a.look)) ||
+    compareThemeNames(a.name, b.name) || compareThemeNames(a.id, b.id));
+  catalogMenu = { snapshot, generation: snapshot.generation, entries };
+  return entries;
 }
 
 export function resolveCodeTheme(id: string, fallbackLook: Look): CodeTheme {
@@ -116,10 +120,13 @@ export function codeThemeSetting(detectSystem: boolean, systemLook: Look) {
   return detectSystem ? `oxbow.theme.${systemLook}` as const : "oxbow.theme.manual";
 }
 
-export function codeThemeEntries(current: CodeTheme, select: (id: string) => void, prewarm?: (id: string) => void): MenuEntry[] {
+export function codeThemeEntries(
+  current: CodeTheme, select: (id: string) => void, prewarm?: (id: string) => void,
+  themes: readonly (ThemeEntry | CodeTheme)[] = sortedCodeThemes(),
+): MenuEntry[] {
   const entries: MenuEntry[] = [];
   let look: Look | undefined;
-  for (const theme of sortedCodeThemes()) {
+  for (const theme of themes) {
     if (look !== theme.look) {
       look = theme.look;
       entries.push({ kind: "header", label: look === "light" ? "Light themes" : "Dark themes" });
@@ -155,14 +162,18 @@ export function blendHex(base: string, tint: string, alpha: number): string {
 
 type PaletteVariables = Readonly<Record<string, string>>;
 const paletteVariables = new WeakMap<CodeTheme, PaletteVariables>();
-const diffSources: Readonly<Record<string, Partial<Pick<DiffColors, "addLine" | "delLine" | "addWord" | "delWord">> & { lineNumber?: string; foreground?: string }>> = diffThemeOverrides;
+const diffSources: Readonly<Record<string, DiffLayers>> = diffThemeOverrides;
+
+// VS Code rounds its RGBA model to three decimals, then emits CSS with two.
+function diffAlpha(color: string) {
+  const opacity = Number((parseInt(color.slice(7), 16) / 255).toFixed(3));
+  return +opacity.toFixed(2);
+}
 
 function vscodeDiffLayer(value: string): string {
   if (value.length !== 9) return value;
-  const [red, green, blue, alpha] = [1, 3, 5, 7].map(at => Number.parseInt(value.slice(at, at + 2), 16));
-  // VS Code rounds its RGBA model to three decimals, then emits CSS with two.
-  const opacity = Number((alpha / 255).toFixed(3));
-  return `rgba(${red}, ${green}, ${blue}, ${+opacity.toFixed(2)})`;
+  const [red, green, blue] = [1, 3, 5].map(at => Number.parseInt(value.slice(at, at + 2), 16));
+  return `rgba(${red}, ${green}, ${blue}, ${diffAlpha(value)})`;
 }
 
 const shellSurfaces = {
@@ -171,7 +182,7 @@ const shellSurfaces = {
 };
 
 // Structural surfaces stay opaque so tabs and toolbars can join the window beneath them.
-function opaqueOver(color: string | undefined, base: string): string {
+export function opaqueOver(color: string | undefined, base: string): string {
   if (!color) return base;
   return color.length === 9 ? blendHex(base, color.slice(0, 7), parseInt(color.slice(7), 16) / 255).toUpperCase() : color;
 }
@@ -290,6 +301,92 @@ function resolveWorkbench(theme: CodeTheme): WorkbenchVariables {
   return ui;
 }
 
+function diffColors(theme: CodeTheme) {
+  const layers = theme.diffLayers ?? diffSources[theme.id];
+  return {
+    addLine: layers?.addLine ?? "#9BB95533",
+    delLine: layers?.delLine ?? "#FF000033",
+    addWord: layers?.addWord ?? (theme.look === "dark" ? "#9CCC2C33" : "#9CCC2C40"),
+    delWord: layers?.delWord ?? "#FF000033",
+    lineNumber: layers?.lineNumber ?? diffSources[defaultCodeTheme(theme.look)]?.lineNumber ?? theme.palette.com,
+    foreground: layers?.foreground ?? theme.palette.fg,
+  };
+}
+
+const LINE_NUMBER_CONTRAST = 4.5;
+
+// A single ink must work across the row, including both ends of a varying backdrop.
+function numberInk(original: string, low: string, high = low) {
+  const min = luminance(low), max = luminance(high);
+  const onLow = luminance(opaqueOver(original, low)), onHigh = luminance(opaqueOver(original, high));
+  if (contrast(onLow, min) >= LINE_NUMBER_CONTRAST && contrast(onHigh, max) >= LINE_NUMBER_CONTRAST && (onLow > min) === (onHigh > max)) return original;
+
+  const lighten = contrast(1, max) >= contrast(0, min);
+  const background = lighten ? high : low;
+  const surface = lighten ? max : min;
+  const end = lighten ? "#ffffff" : "#000000";
+  const start = opaqueOver(original, background);
+  // If neither extreme can reach the target across the entire image, use the stronger one.
+  let left = 0, right = 100;
+  while (left + 1 < right) {
+    const mid = (left + right) >> 1;
+    const value = luminance(blendHex(start, end, mid / 100));
+    if ((lighten ? value > surface : value < surface) && contrast(value, surface) >= LINE_NUMBER_CONTRAST) right = mid;
+    else left = mid;
+  }
+  return blendHex(start, end, right / 100);
+}
+
+type CodeBackdrop = { windowColor: string; opacity: number; brightness: number };
+
+/** Shared by every code gutter. Resolve once per surface, never per visible line. */
+export function lineNumberVariables(theme: CodeTheme, ui: WorkbenchVariables, backdrop?: CodeBackdrop) {
+  const { addLine, delLine, addWord, delWord, lineNumber } = diffColors(theme);
+  const dark = theme.look === "dark";
+  const bg = theme.palette.bg;
+  const win = ui["--theme-window"] ?? bg;
+  const text = ui["--theme-text"] || (dark ? "#f2f2f7" : "#1d1d1f");
+  // Match --surface-code over the neutral window and bound the image with black and white.
+  const base = (edge: string) => backdrop
+    ? blendHex(blendHex(backdrop.windowColor, edge, backdrop.opacity), bg, .6) : bg;
+  const low = base("#000000");
+  const high = base(blendHex("#000000", "#ffffff", backdrop?.brightness ?? 1));
+  const paint = (base: string, layer: string) => layer.length === 9
+    ? blendHex(base, layer.slice(0, 7), diffAlpha(layer)) : layer;
+  const number = (...layers: string[]) => numberInk(lineNumber, layers.reduce(paint, low), layers.reduce(paint, high));
+  // Blame sits over the window image. Conflict panes have an opaque --win below --surface-code.
+  const pane = backdrop ? blendHex(win, bg, .6) : bg;
+  const soft = dark ? .19 : .10, bar = dark ? .15 : .16;
+  // Bound every branch palette, including detached HEAD, without a style read on each row.
+  const tinted = (from: string, to: string, alpha: number) =>
+    numberInk(lineNumber, blendHex(from, "#000000", alpha), blendHex(to, "#ffffff", alpha));
+  const selected = (surface: string) => ui["--theme-list-selection"]
+    ? opaqueOver(ui["--theme-list-selection"], surface)
+    : blendHex(surface, dark ? "#ffffff" : "#000000", dark ? .1 : .07);
+  const prefix = backdrop ? "--photo-no-" : "--line-number-";
+  const numbers: Record<string, string> = {
+    [backdrop ? "--photo-no-context" : "--line-number"]: number(),
+    [prefix + "add"]: number(addLine),
+    [prefix + "del"]: number(delLine),
+    [prefix + "add-whole"]: number(addLine, addWord),
+    [prefix + "del-whole"]: number(delLine, delWord),
+    // Open review threads replace the diff layers with --accent-quiet.
+    [prefix + "lit"]: number(dark ? "#94B2CC29" : "#4A668024"),
+    [prefix + "blame"]: tinted(low, high, soft),
+    [prefix + "picked"]: numberInk(text, selected(blendHex(low, "#000000", soft)), selected(blendHex(high, "#ffffff", soft))),
+    [prefix + "pane"]: numberInk(lineNumber, pane),
+    [prefix + "side"]: tinted(pane, pane, soft),
+    [prefix + "result"]: tinted(pane, pane, bar),
+  };
+  if (!backdrop) {
+    numbers["--line-number-active"] = numberInk(text, blendHex(bg, dark ? "#ffffff" : "#000000", dark ? .08 : .065));
+    numbers["--line-number-window"] = numberInk(lineNumber, win);
+    numbers["--line-number-mark"] = numberInk(lineNumber, blendHex(win, dark ? "#ebebf5" : "#3c3c43", dark ? .14 : .10));
+    numbers["--line-number-terminal"] = numberInk(lineNumber, opaqueOver(ui["--theme-terminal-bg"] || (dark ? "#141416" : "#f7f6f2"), win));
+  }
+  return numbers;
+}
+
 export function themeVariables(theme: CodeTheme): PaletteVariables {
   const cached = paletteVariables.get(theme);
   if (cached) return cached;
@@ -298,15 +395,14 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
   const dark = look === "dark";
   const packed = workbenchById[theme.id];
   const ui = !theme.workbench && Array.isArray(packed) ? unpackWorkbench(packed) : resolveWorkbench(theme);
-  const diff = palette.diff;
   const lineAlpha = dark ? 0.17 : 0.13;
   const wordAlpha = dark ? 0.38 : 0.30;
-  const addLine = diff?.addLine ?? blendHex(palette.bg, palette.add, lineAlpha);
-  const delLine = diff?.delLine ?? blendHex(palette.bg, palette.del, lineAlpha);
-  const layers = diffSources[theme.id];
+  const addLine = blendHex(palette.bg, palette.add, lineAlpha);
+  const delLine = blendHex(palette.bg, palette.del, lineAlpha);
+  const layers = diffColors(theme);
   const vars = {
     ...ui,
-    "--theme-fg": layers?.foreground ?? palette.fg,
+    "--theme-fg": layers.foreground,
     "--theme-kw": palette.kw,
     "--theme-str": palette.str,
     "--theme-type": palette.type,
@@ -315,18 +411,18 @@ export function themeVariables(theme: CodeTheme): PaletteVariables {
     "--palette-com": palette.com,
     "--code-bg": palette.bg,
     "--palette-dim": palette.com,
-    ...(diff ? { "--code-filler": diff.filler } : {}),
     "--add": addLine,
     "--del": delLine,
-    "--add-word": diff?.addWord ?? blendHex(addLine, palette.add, wordAlpha),
-    "--del-word": diff?.delWord ?? blendHex(delLine, palette.del, wordAlpha),
+    "--add-word": blendHex(addLine, palette.add, wordAlpha),
+    "--del-word": blendHex(delLine, palette.del, wordAlpha),
     // VS Code draws the word layer over the line layer. Keep each alpha until rendering.
-    "--diff-add": vscodeDiffLayer(layers?.addLine ?? "#9BB95533"),
-    "--diff-del": vscodeDiffLayer(layers?.delLine ?? "#FF000033"),
-    "--diff-add-word": vscodeDiffLayer(layers?.addWord ?? (dark ? "#9CCC2C33" : "#9CCC2C40")),
-    "--diff-del-word": vscodeDiffLayer(layers?.delWord ?? "#FF000033"),
-    "--diff-number": layers?.lineNumber ?? diff?.ln ?? palette.com,
-    "--fold-bg": diff?.hunk ?? blendHex(palette.bg, palette.fg, 0.08),
+    "--diff-add": vscodeDiffLayer(layers.addLine),
+    "--diff-del": vscodeDiffLayer(layers.delLine),
+    "--diff-add-word": vscodeDiffLayer(layers.addWord),
+    "--diff-del-word": vscodeDiffLayer(layers.delWord),
+    "--diff-number": layers.lineNumber,
+    ...lineNumberVariables(theme, ui),
+    "--fold-bg": blendHex(palette.bg, palette.fg, 0.08),
   };
   paletteVariables.set(theme, vars);
   return vars;

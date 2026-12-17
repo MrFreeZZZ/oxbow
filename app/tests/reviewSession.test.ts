@@ -271,3 +271,26 @@ for (const forge of ["github", "gitlab"] as const) {
   assert.equal(reads, 2);
   assert.equal((saved as ReviewDraft | null)?.body, "typed while the read failed");
 }
+
+// Ignore obsolete paths in progress. GitLab keeps Viewed locally, GitHub uses its own call.
+for (const forge of ["github", "gitlab"] as const) {
+  const s = session(forge);
+  const local: unknown[] = [];
+  Object.assign(s.api, { gitlabSetViewed: async (...args: unknown[]) => { local.push(args); } });
+  s.editor.reviewPaths = new Set(["visible", "hidden"]);
+  s.viewing.resolve({ viewed: ["hidden", "removed"], dismissed: ["visible"], pending: null });
+  await turn();
+  assert.equal(s.editor.viewedCount, 1);
+  s.editor.setViewed("visible", true, assert.fail);
+  await turn();
+  if (forge === "github") {
+    assert.deepEqual(s.sent[0].call, { kind: "viewed", id: "pr-7", path: "visible", viewed: true });
+    s.sent[0].answer.resolve(null);
+    assert.deepEqual(local, []);
+  } else {
+    assert.deepEqual(local, [[7, "visible", true, s.address]]);
+    assert.deepEqual(s.sent, []);
+  }
+  assert.equal(s.editor.dismissed.has("visible"), false);
+  assert.equal(s.editor.viewedCount, 2);
+}

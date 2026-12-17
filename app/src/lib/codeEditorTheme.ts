@@ -1,3 +1,5 @@
+import { syntaxPalette } from "./syntaxPalette";
+import { sameSyntaxLook } from "./diffSyntaxThemes";
 import { StateEffect, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { untrack } from "svelte";
@@ -13,7 +15,7 @@ export const codeEditorTheme = EditorView.theme({
   ".cm-scroller": { overflow: "auto", fontFamily: "var(--code-font)", lineHeight: "var(--code-line)" },
   ".cm-content": { padding: "10px 0", caretColor: "var(--code-fg, var(--code))" },
   ".cm-line": { padding: "0 12px 0 8px" },
-  ".cm-gutters": { backgroundColor: "var(--code-bg, var(--win))", border: "none", color: "var(--diff-number)" },
+  ".cm-gutters": { backgroundColor: "var(--code-bg, var(--win))", border: "none", color: "var(--text2)" },
   ".cm-lineNumbers .cm-gutterElement": { minWidth: "32px", padding: "0 4px 0 8px" },
   ".cm-cursor": { borderLeftColor: "var(--code-fg, var(--code))" },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, & > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection": {
@@ -24,6 +26,7 @@ export const codeEditorTheme = EditorView.theme({
 const marks = syntaxRoles.map((role) => Decoration.mark({ class: syntaxClass({ role }) }));
 const MAX_THEMED_MARKS = 256;
 const themedMarks = new Map<number, Decoration>();
+syntaxPalette.onReset(() => themedMarks.clear());
 function syntaxMark(style: number) {
   if (style < marks.length) return marks[style];
   const cached = themedMarks.get(style);
@@ -48,13 +51,19 @@ export function codeEditorSyntax(path: string, syntaxText?: SyntaxText, isActive
     frame: number | undefined;
     theme = untrack(() => isActive() ? diffSyntaxTheme() : undefined);
     stopWatchingTheme: () => void;
+    stopWatchingPalette: () => void;
 
     constructor(view: EditorView) {
       this.read(view);
       this.show(view);
-      this.stopWatchingTheme = untrack(() => watchCodeTheme(isActive, this.theme, (theme) => {
-        this.theme = theme;
+      this.stopWatchingPalette = syntaxPalette.onReset(() => {
         this.decorations = Decoration.none;
+        // A hidden editor can still have marks in its DOM until the next dispatch.
+        view.dispatch({ effects: resetSyntax.of(null) });
+      });
+      this.stopWatchingTheme = untrack(() => watchCodeTheme(isActive, this.theme, (theme) => {
+        if (!sameSyntaxLook(this.theme, theme)) this.decorations = Decoration.none;
+        this.theme = theme;
         this.read(view);
         if (!theme) return;
         this.show(view);
@@ -147,6 +156,7 @@ export function codeEditorSyntax(path: string, syntaxText?: SyntaxText, isActive
 
     destroy() {
       this.stopWatchingTheme();
+      this.stopWatchingPalette();
       if (this.frame !== undefined) cancelAnimationFrame(this.frame);
       this.reader?.dispose();
       this.decorations = Decoration.none;

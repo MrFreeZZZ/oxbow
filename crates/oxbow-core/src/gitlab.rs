@@ -123,7 +123,7 @@ impl Repo {
     /// branch (the one checked out may be older than it), or when it is in `signed_in`; then
     /// its pages are where the sign-in says.
     pub fn gitlab_projects(&self, signed_in: &[Server]) -> Vec<GitLabProject> {
-        let Ok(remotes) = self.remotes_info() else {
+        let Ok(remotes) = self.forge_remotes() else {
             return Vec::new();
         };
         let unnamed = |url: &str| {

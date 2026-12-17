@@ -75,6 +75,13 @@ test("Custom Commands validates, saves and reorders commands through Settings ro
   assert.match(added.id, /^[\w-]+$/);
 
   const edit = await open(1);
+  const row = rows()[1];
+  const editAction = row.more!()[0];
+  assert.ok(editAction.kind === "item" && row.control?.type === "button");
+  assert.equal(editAction.label, "Edit…");
+  assert.equal(editAction.run, row.control.run);
+  assert.deepEqual(row.more!().map(item => item.kind === "item" ? item.label : item.kind),
+    ["Edit…", "sep", "Move Up", "sep", "Remove Command"]);
   assert.equal(shellReads, 1);
   const menu = (index: number, label: string) => rows()[index].more?.().find((item) => item.kind === "item" && item.label === label);
   const move = menu(1, "Move Up");
@@ -86,6 +93,38 @@ test("Custom Commands validates, saves and reorders commands through Settings ro
   await remove.run();
   await assert.rejects(edit.local!.run(), /command was removed/);
   assert.deepEqual(list, [existing]);
+});
+
+test("remote menus distinguish fetch and push addresses and reuse the Edit dialog", () => {
+  const source = fs.readFileSync(new URL("../src/lib/settingsGit.ts", import.meta.url), "utf8");
+  const code = source.slice(source.indexOf("function remoteRow("), source.indexOf("export const repoSection:"));
+  const copied: string[] = [];
+  const rowFor = Function("copy", "menuIcons", ts.transpile(code) + ";return remoteRow;")(
+    (_: string, value: string) => copied.push(value), { up: "arrow-up", down: "arrow-down" });
+  for (const pushUrl of ["", "fetch", "push"]) {
+    const row = rowFor({ name: "origin", fetchUrl: "fetch", pushUrl });
+    const items = row.more();
+    assert.equal(items[0].run, row.control.run);
+    assert.deepEqual(items.map((item: { label?: string }) => item.label ?? "sep"),
+      ["Edit…", ...(pushUrl === "push" ? ["Copy Fetch URL", "Copy Push URL"] : ["Copy Address"]), "sep", "Remove origin…"]);
+    for (const copy of items.slice(1, -2)) copy.run();
+  }
+  assert.deepEqual(copied, ["fetch", "fetch", "fetch", "push"]);
+});
+
+test("fixed shortcuts only copy their ID and editable commands offer copying before removal", () => {
+  const copied: string[] = [];
+  const keyRow = Function("$state", "commandOf", "copy", "menuIcons", "bindingsOf", "changedKeys", "defaultsOf", "keys",
+    moduleOf("settingsKeys.svelte") + ";return keyRow;",
+  )((value: unknown) => value, commandOf, (_: string, value: string) => copied.push(value), {},
+    () => ["A"], () => true, () => ["B"], (value: string) => value);
+  const labels = (items: { label?: string }[]) => items.map(item => item.label).filter(Boolean);
+  const fixed = keyRow("repoTabNumber").more();
+  assert.deepEqual(labels(fixed), ["Copy Command ID"]);
+  fixed[0].run();
+  assert.deepEqual(copied, ["repoTabNumber"]);
+  assert.deepEqual(labels(keyRow("push").more()),
+    ["Change A…", "Add Another Key…", "Copy Command ID", "Remove A", "Reset to Default (B)"]);
 });
 
 test("keyboard aliases find commands across categories and in saved overrides", () => {
@@ -144,7 +183,14 @@ test("an open settings gear menu copies the current theme slot", () => {
   const values = { "oxbow.theme.light": "ayu/light", "oxbow.theme.dark": "github/dark" };
   const makeEntries = Function("prefs", "copy", "menuIcons", "openJson", "defaultLabel",
     helpers + ts.transpile(source) + "; return menuEntries;",
-  )({ get: (key: keyof typeof values) => values[key] }, (_: string, value: string) => copied.push(value), {}, () => {}, () => "Light 2026");
+  )({ get: (key: keyof typeof values) => values[key], hasStored: (key: string) => key in values },
+    (_: string, value: string) => copied.push(value), {}, () => {}, () => "Light 2026");
+  const group = (keys: string[]) => makeEntries({ setting: { kind: "prefGroup", keys } });
+  const grouped = group(Object.keys(values));
+  assert.deepEqual(grouped.map((item: { label?: string }) => item.label ?? "sep"),
+    ["Default: Light 2026", "Copy Setting ID", "Copy Setting as JSON", "Edit in settings.json", "sep", "Reset Setting"]);
+  assert.equal(grouped.at(-1).off, false);
+  assert.equal(group(["oxbow.commands"]).at(-1).off, true);
   const entries = makeEntries({
     id: "theme",
     label: "Theme",

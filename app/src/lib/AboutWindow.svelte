@@ -1,4 +1,5 @@
 <script lang="ts">
+  import LucideIcon from "./LucideIcon.svelte";
   import { onMount } from "svelte";
   import { api } from "./api";
   import type { UpdateInfo } from "./types";
@@ -23,7 +24,7 @@
       {/if}
       <p class="built">Built {info.built}{info.buildChannel === "preview" ? ` (${info.commit})` : ""}</p>
     {/if}
-    <button class="button text" onclick={openGitHub}>View on GitHub ↗</button>
+    <button class="button text" onclick={openGitHub}>View on GitHub <LucideIcon name="arrow-up-right" size={14} /></button>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </main>
 </div>
@@ -37,6 +38,6 @@
   p { margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
   .version { font-size: 16px; }
   .base, .built { font-size: 14px; color: var(--text2); }
-  .button { margin-top: var(--space-2); color: var(--accent-text); }
+  .button { gap: 4px; margin-top: var(--space-2); color: var(--accent-text); }
   .error { color: var(--danger); font-size: var(--text-small); margin-top: var(--space-3); }
 </style>

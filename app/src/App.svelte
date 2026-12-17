@@ -31,15 +31,15 @@
   import { newWorktreeRequest as newWorktreeRequestInRepo } from "./lib/worktrees";
   import StashesView from "./lib/StashesView.svelte";
   import { ancestors, cherryPickRequest } from "./lib/commits";
-  import { patchRange } from "./lib/historyAncestry";
   import { lockedCommit } from "./lib/protect";
   import type { Operation } from "./lib/types";
+  import MainMenu from "./lib/MainMenu.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./lib/Menu.svelte";
   import { fetchRequest as fetchRequestInRepo, pullRequest as pullRequestInRepo, pushRequest as pushRequestInRepo, syncBlock, unshallowRequest as unshallowRequestInRepo, type RemoteContext, type SyncFix } from "./lib/remote";
   import SyncButtons from "./lib/SyncButtons.svelte";
   import Welcome from "./lib/Welcome.svelte";
-  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar, setSidebarWidth } from "./lib/detailsChrome.svelte";
-  import { clampSidebarWidth, DETAILS_PANEL_MIN, SIDEBAR_MAX } from "./lib/detailsChrome";
+  import { detailsChrome, noteDetailsChromeEdit, resizeDetailsChrome, resizeSidebar, setPanelWidth, setSidebarWidth } from "./lib/detailsChrome.svelte";
+  import { clampSidebarWidth, DETAILS_PANEL_MIN, GRAPH_MIN, SIDEBAR_MAX } from "./lib/detailsChrome";
   import { useRepoScope } from "./lib/repoScope";
   import { repoTabDigit } from "./lib/repoTabNumbers";
   import { autoFetchScheduled, repoWorkOnFocus } from "./lib/tabWork";
@@ -93,15 +93,17 @@
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import FindField from "./lib/FindField.svelte";
   import type BrowseScreen from "./lib/BrowseView.svelte";
+  import type CompareScreen from "./lib/CompareView.svelte";
   import type { BrowseLocation } from "./lib/browseTree";
   import QuickOpen from "./lib/QuickOpen.svelte";
+  import ThemePicker from "./lib/ThemePicker.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import ObjectPicker from "./lib/ObjectPicker.svelte";
   import { namedLike, notInHistory, objectsOf, type ObjectAction, type ObjectItem, type ObjectKind } from "./lib/objects";
   import { commandsFor, commandId, type UserCommand } from "./lib/userCommands";
   import type { PaletteItem } from "./lib/palette";
   import { Keymap, accelerator, bindingsOf, combo, commandOf, isImeEscape, pressed, type ShortcutId } from "./lib/shortcuts";
-  import { menuBar, type Available } from "./lib/appMenu";
+  import { menuBar, menuKey, type Available } from "./lib/appMenu";
   import { stepChange } from "./lib/diffRows";
   import { conflictSteps, KEPT_CONFLICTS } from "./lib/conflicts";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -154,7 +156,6 @@
   const SubmodulePanel = new Lazy(() => import("./lib/SubmodulePanel.svelte"));
   const SnapshotPanel = new Lazy(() => import("./lib/SnapshotPanel.svelte"));
   const LostCommitPanel = new Lazy(() => import("./lib/LostCommitPanel.svelte"));
-  const PairPanel = new Lazy(() => import("./lib/PairPanel.svelte"));
 
   // The window's repository and its history: repoSession.svelte.ts, historyLoad.svelte.ts.
   const session = new RepoSession(scope, {
@@ -162,7 +163,6 @@
       // The commit panel must not ask the new repository about the old one's commits.
       selected = null;
       commitOnClean = false;
-      second = null;
       submoduleSel = null;
       search.clear();
       forgetPlaces();
@@ -196,7 +196,6 @@
     },
     closed() {
       selected = null;
-      second = null;
       search.clear();
       forgetPlaces();
       view = "history";
@@ -206,6 +205,7 @@
   const loader = session.loader;
   const repo = $derived(session.repo);
   const history = $derived(loader.history);
+  export function tabHead() { return history?.head; }
   $effect(() => {
     const targets = history?.fetchTargets;
     if (targets) untrack(() => activity.reconcileFetchPauses(targets));
@@ -311,6 +311,7 @@
   let changesPanel = $state<ChangesPanel>();
   let list = $state<HistoryList>();
   const openFiles = new SvelteSet<string>();
+  const filterTriggers = new SvelteMap<string, Snippet>();
   const commitFiles = new SvelteMap<string, Snippet<[HistoryFilesViewport]>>();
   let worktreeFiles = $state<Snippet<[HistoryFilesViewport]>>();
   let historyFile = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
@@ -342,7 +343,7 @@
   function activateHistoryFile(id: string) {
     graphPick = null;
     showDetails();
-    if (selected !== id || pair || pickedSubmodule || oplog.compare || oplog.lost) select(id, false);
+    if (selected !== id || pickedSubmodule || oplog.compare || oplog.lost) select(id, false);
   }
 
   let searchField = $state<SearchField>();
@@ -350,6 +351,7 @@
   let operationSearch = $state<HTMLInputElement>();
   let findField = $state<FindField>();
   let browseView = $state<BrowseScreen>();
+  let compareScreen = $state<CompareScreen>();
   let stashesView = $state<StashesView>();
   /** The Conflicts screen is open in place of History. */
   let resolving = $state(false);
@@ -407,10 +409,11 @@
       act(...args);
     };
   }
-  /** The «…» menu of a narrow window, open under its button. */
+  let mainMenu = $state<MainMenu>();
+  let welcome = $state<Welcome>();
+  /** The «…» menu of a narrow Mac window, open under its button. */
   let moreMenu = $state<{ x: number; y: number } | null>(null);
   /** The details panel can take any width that leaves the graph 360 px. */
-  const GRAPH_MIN = 360;
   const PANEL_MIN = DETAILS_PANEL_MIN;
   const panelMaxWidth = `max(${PANEL_MIN}px, calc(100% - ${GRAPH_MIN}px))`;
   const SIDEBAR = 280;
@@ -421,7 +424,7 @@
 
   function startSidebarResize(event: PointerEvent) {
     const start = sidebarWidth;
-    resizeSidebar(event, (delta) => clampSidebarWidth(Math.min(start + delta, sidebarLimit)));
+    resizeSidebar(event, (delta) => clampSidebarWidth(Math.min(start + delta, sidebarLimit)), dockedSplit);
   }
 
   const updateInMore = $derived(narrow && !tabStrip ? updates.actionLabel : null);
@@ -429,18 +432,21 @@
   /** New Branch, Console and Settings, which a narrow window's toolbar has no room for. */
   function moreEntries(): MenuEntry[] {
     const entries: MenuEntry[] = [];
-    if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: "settings", run: openUpdates });
-    if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: menuIcons.newBranch, run: newBranch });
+    const icon = (name: LucideName) => mac ? name : undefined;
+    if (updateInMore) entries.push({ kind: "item", label: `${updateInMore}…`, detail: updates.notice.title, icon: icon("settings"), run: openUpdates });
+    if ((view !== "file" && view !== "browse") || showConflicts) entries.push({ kind: "item", label: history?.head.branch ? "New Branch…" : "Create a Branch at HEAD…", icon: icon(menuIcons.newBranch), run: newBranch });
     if ((compactHistoryToolbar || logToolbar) && history?.head.branch && history.head.commit && !history.remotes.length) {
-      entries.push({ kind: "item", label: "Publish to GitHub…", icon: menuIcons.push, run: publishToGitHub });
-      if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: menuIcons.push, run: publishToGitLab });
+      entries.push({ kind: "item", label: "Publish to GitHub…", icon: icon(menuIcons.push), run: publishToGitHub });
+      if (labSignedIn) entries.push({ kind: "item", label: "Publish to GitLab…", icon: icon(menuIcons.push), run: publishToGitLab });
     }
-    entries.push({ kind: "item", label: "Custom Commands…", icon: menuIcons.terminal, run: manageCommands });
+    const custom: MenuEntry[] = [{ kind: "item", label: mac ? "Custom Commands…" : "Manage Commands…", icon: icon(menuIcons.terminal), run: manageCommands }];
     for (const command of commandsFor(prefs.get("oxbow.commands"), repo?.path ?? "")) {
-      entries.push({ kind: "item", label: command.name, icon: menuIcons.terminal, run: () => void runCustom(command) });
+      custom.push({ kind: "item", label: command.name, icon: icon(menuIcons.terminal), run: () => void runCustom(command) });
     }
-    entries.push({ kind: "item", label: "Console", icon: menuIcons.terminal, keys: shortcut("console") || undefined, run: () => api.openConsole() });
-    entries.push({ kind: "item", label: "Settings…", icon: "settings", keys: shortcut("settings") || undefined, run: () => api.openSettings() });
+    if (mac) entries.push(...custom);
+    else entries.push({ kind: "sub", label: "Custom Commands", menu: () => custom });
+    entries.push({ kind: "item", label: "Console", icon: icon(menuIcons.terminal), keys: shortcut("console") || undefined, run: () => api.openConsole() });
+    entries.push({ kind: "item", label: "Settings…", icon: icon("settings"), keys: shortcut("settings") || undefined, run: () => api.openSettings() });
     return entries;
   }
   /** The diff uses the whole width when the graph is out. Both History views share that choice. */
@@ -493,10 +499,13 @@
   const shownPanelWidth = $derived.by(() =>
     detailsChrome.panelWidth === null ? panelMax : Math.min(Math.max(detailsChrome.panelWidth + panelBonus, PANEL_MIN), panelMax),
   );
+  const dockedSplit = $derived(narrow || sideHidden ? null : { sidebarWidth, contentWidth, panelWidth: shownPanelWidth });
   /** The screen next to the sidebar. */
   let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
-  const compactHistoryToolbar = $derived(narrow && !tabStrip && view === "history" && !showConflicts);
+  // Without tabs the repository picker shares this row with the extra menu button.
+  const compactHistoryToolbar = $derived(!tabStrip && (narrow || (!mac && contentWidth < 1000)) && view === "history" && !showConflicts);
+  const recoveryFiles = $derived(oplog.screen.tab === "deep" && oplog.screen.deep.category === "files");
   const logToolbar = $derived(view === "oplog" && !showConflicts);
   const showBranchPicker = $derived(!logToolbar && ((view !== "file" && view !== "browse") || showConflicts));
   /** The branch whose stack Edit Stack shows; the checked-out one when null. */
@@ -588,6 +597,8 @@
   const navigation = $state(newNavigationTrail());
   const trail = $derived(navigation.trail);
   let returnToHistory: HistoryPosition | null = null;
+  // Reopening a project can mount this tab in the background before the first render.
+  let moveRequest = 0;
   let wasActive = true;
   let refreshOnReturn = 0;
   $effect.pre(() => {
@@ -719,7 +730,6 @@
         view = "history";
         graphPick = null;
         commitOnClean = false;
-        second = null;
         submoduleSel = null;
         oplog.compare = null;
         oplog.lost = null;
@@ -798,21 +808,56 @@
   }
 
   /** What Compare shows: `target` against `base`. */
-  let comparing = $state<{ base: string; target: string; mode: CompareMode }>({ base: "", target: "", mode: "split" });
+  let comparing = $state<{ base: string; target: string; mode: CompareMode }>({ base: "", target: "", mode: "tips" });
 
-  function openCompare(base: string, target: string, mode: CompareMode = comparing.mode) {
+  let compareLayout = $state<"both" | "diff" | "list">("both");
+  function toggleComparePane(pane: "details" | "expand") {
+    const hide = pane === "details" ? "list" : "diff";
+    compareLayout = compareLayout === "both" ? hide : "both";
+  }
+
+  function openCompare(base: string, target: string, mode: CompareMode = "tips") {
+    submoduleSel = null;
+    oplog.compare = null;
+    oplog.lost = null;
+    compareLayout = "both";
     comparing = { base, target, mode };
     view = "compare";
     resolving = false;
   }
+
+  function escapeCompare() {
+    if (compareScreen?.escape()) return;
+    // Swap and ref changes add places to Back. Keep the graph pick separate from the open diff.
+    returnToHistory = navigation.scroll;
+    historyRestore = historyFile?.id === selected ? historyFile : null;
+    view = "history";
+    void tick().then(() => {
+      if (scope.isActive() && view === "history" && windowCommandsFree()) list?.focus();
+    });
+  }
+
   /** The stash picked on the Stashes screen. */
   let stashSel = $state<string | null>(null);
   let stashJump = $state(0);
-  function goToStash(id: string | null) {
+  let stashJumpIndex = $state<number>();
+  function goToStash(id: string | null, index?: number) {
+    stashJumpIndex = index;
     stashSel = id;
     stashJump++;
     showDetails();
   }
+  async function openStash(id: string, compare = false, index?: number) {
+    if (!history?.stashes.some((stash) => stash.id === id && (index === undefined || index === stash.index))) return;
+    resolving = false;
+    view = "stashes";
+    goToStash(id, index);
+    if (compare) {
+      await tick();
+      if (scope.isActive() && view === "stashes" && stashSel === id) stashesView?.compareStash(id);
+    }
+  }
+
   /** Fix a Mistake's list, open, with what it planned from. */
   let fixing = $state<FixContext | null>(null);
   /** Split Commit's sheet, open on a commit, with the file it was opened on picked. */
@@ -849,7 +894,6 @@
     });
   }
   const rowsById = $derived(loader.rowsById);
-  const historyRows = $derived(history?.rows);
   $effect(() => {
     if (!history) return;
     for (const id of openFiles) {
@@ -862,19 +906,11 @@
   /** The commits Current Branch Only shows; null while it is off. */
   const focusIds = $derived(focusOnly && history?.focus ? new Set(history.focus.rows.map((i) => history!.rows[i].id)) : null);
   const selectedRow = $derived(selected ? (rowsById.get(selected) ?? null) : null);
-  /** A second commit compared with the selected one in the details panel. */
-  let second = $state<string | null>(null);
   /** The path of the submodule picked in the sidebar, shown in place of the commit's details. */
   let submoduleSel = $state<string | null>(null);
   const pickedSubmodule = $derived(submoduleSel ? (history?.submodules.find((s) => s.path === submoduleSel) ?? null) : null);
-  const pair = $derived.by(() => {
-    const other = second ? rowsById.get(second) : undefined;
-    if (!historyRows || !selectedRow || selectedRow.worktree || !other || other.worktree || other.id === selectedRow.id) return null;
-    // Rows are newest first, so the later one in the list is the older commit.
-    return historyRows.indexOf(other) > historyRows.indexOf(selectedRow) ? { older: other, newer: selectedRow } : { older: selectedRow, newer: other };
-  });
   /** The details panel shows the working copy. */
-  const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair);
+  const onChanges = $derived(view === "history" && !showConflicts && (!!selectedRow?.worktree || selected === WORKTREE_ID && commitOnClean) && !pickedSubmodule && !oplog.compare && !oplog.lost);
   /** Only panels without their own toolbar need a separate bar. */
   const panelLabel = $derived(
     pickedSubmodule
@@ -883,24 +919,11 @@
         ? "Compared with a step"
         : oplog.lost
           ? "Lost commit"
-          : pair
-            ? "Two commits"
-            : selectedRow || onChanges
-              ? null
-              : "Details",
+          : selectedRow || onChanges
+            ? null
+            : "Details",
   );
 
-  /** Compare with the selected commit in the details panel. */
-  function pickSecond(id: string) {
-    if (!selectedRow || selectedRow.worktree) return select(id);
-    graphPick = null;
-    second = id === selected ? null : id;
-    if (!second) return;
-    submoduleSel = null;
-    oplog.compare = null;
-    oplog.lost = null;
-    showDetails();
-  }
   const headRow = $derived(history?.head.commit ? (rowsById.get(history.head.commit) ?? null) : null);
   /** The commit picked last, which History in the sidebar goes back to from Changes. */
   let lastCommit: string | null = null;
@@ -950,7 +973,7 @@
   $effect(() => {
     if (outsideMatchId) openFiles.add(outsideMatchId);
   });
-  const activeCommit = $derived(selectedRow && !selectedRow.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost && !pair ? selectedRow : null);
+  const activeCommit = $derived(selectedRow && !selectedRow.worktree && !pickedSubmodule && !oplog.compare && !oplog.lost ? selectedRow : null);
   const commitPanels = $derived.by(() => {
     const panels = [...openFiles].flatMap((id) => {
       const row = rowsById.get(id);
@@ -964,7 +987,7 @@
    *  before, which the panel says, so it isn't taken for a match. */
   const offSearch = $derived(
     searching && !!search.result && !outsideMatch && !search.busy && !search.error && !!selectedRow && !selectedRow.worktree && !hitMap.has(selectedRow.id) &&
-      !pickedSubmodule && !oplog.compare && !oplog.lost && !pair,
+      !pickedSubmodule && !oplog.compare && !oplog.lost,
   );
   // Cheap to compare, so a reload that changed nothing doesn't search again.
   const historyKey = $derived(history ? `${history.rows.length}:${history.rows[0]?.id}:${history.head.commit}:${history.refs.map((r) => r.target).join()}` : "");
@@ -1162,6 +1185,7 @@
 
   /** Your own keys come with Settings › Keyboard Shortcuts, through prefs. */
   const keymap = new Keymap();
+  let themePicker: ThemePicker;
   /** The toast saying a chord waits for its second key. */
   let chordNote: string | null = null;
   // The app menu's Settings… answers to the key Open Settings has now.
@@ -1173,14 +1197,8 @@
   let menuShown = "";
   let menuRevision = 0;
   const menuAvailability = $derived.by((): Available => new Map(paletteCommands().map((c) => [c.id, c.title])));
-  /** The menu bar shows the commands of the window in front (appMenu.ts). */
-  function showMenu() {
-    if (!mac) return;
-    const revision = ++menuRevision;
-    if (!scope.isActive()) {
-      menuShown = "";
-      return;
-    }
+  /** Track file lists as they mount. The native menu reads the final tab order after tick. */
+  function menuForScreen() {
     const available = new Map(menuAvailability);
     available.set("palette", undefined);
     if (available.has("find")) {
@@ -1192,8 +1210,7 @@
     // Reading the set's iterator tracks lists that mount after their asynchronous file load.
     if (view === "stashes") stashesView?.navigationFiles();
     const hasFileSteppers = !scope.fileSteppers.values().next().done;
-    void tick().then(() => {
-      if (revision !== menuRevision || !scope.isActive() || !document.hasFocus()) return;
+    return () => {
       if (available.has("find")) {
         const files = navigationFiles(inline);
         if (files && stepperOf(files)) {
@@ -1206,7 +1223,22 @@
           available.set("previousTab", undefined);
         }
       }
-      const menus = menuBar(available, (id) => commandOf(id).title, (id) => bindingsOf(id, keys));
+      return menuBar(available, (id) => commandOf(id).title, (id) => bindingsOf(id, keys));
+    };
+  }
+
+  /** The menu bar shows the commands of the window in front (appMenu.ts). */
+  function showMenu() {
+    if (!mac) return;
+    const revision = ++menuRevision;
+    if (!scope.isActive()) {
+      menuShown = "";
+      return;
+    }
+    const build = menuForScreen();
+    void tick().then(() => {
+      if (revision !== menuRevision || !scope.isActive() || !document.hasFocus()) return;
+      const menus = build();
       const text = JSON.stringify(menus);
       if (text === menuShown) return;
       menuShown = text;
@@ -1219,7 +1251,40 @@
   export function fromMenu(id: ShortcutId) {
     if (!scope.isActive()) return;
     const event = { target: document.activeElement, altKey: false } as unknown as KeyboardEvent;
+    if (keymap.menuChord("colorTheme", menuKey(bindingsOf(id)))) {
+      if (chordNote && confirm.toast?.text === chordNote) confirm.dismiss();
+      chordNote = null;
+      id = "colorTheme";
+    }
     shortcutKey(id, event);
+  }
+
+  function windowShortcut(event: KeyboardEvent): boolean {
+    const hit = keymap.match(event);
+    // The chord's note goes once its second key came.
+    if (hit && chordNote && confirm.toast?.text === chordNote) confirm.dismiss();
+    if (hit) chordNote = null;
+    if (hit && "chord" in hit) {
+      // As VS Code says it in its status bar.
+      event.preventDefault();
+      chordNote = `(${keys(hit.chord)}) was pressed. Waiting for the second key of the chord…`;
+      confirm.say(chordNote);
+    } else if (hit && "missed" in hit) {
+      event.preventDefault();
+      confirm.say(`The key combination (${keys(hit.missed).replace(" ", ", ")}) is not a command.`);
+    } else if (hit && "id" in hit && shortcutKey(hit.id, event)) {
+      event.preventDefault();
+    } else return false;
+    return true;
+  }
+
+  function openThemePicker() {
+    if (themePicker.visible()) return void themePicker.open();
+    closePickers();
+    // Let the previous picker's modal restore its opener before capturing it again.
+    void tick().then(() => requestAnimationFrame(() => {
+      if (scope.isActive() && windowCommandsFree()) void themePicker?.open();
+    }));
   }
 
   /** A repository's name to head the History: "oxbow" as "Oxbow". A name with capitals of its
@@ -1426,6 +1491,7 @@
     if (searchTarget === "file") findField?.focus();
     else if (searchTarget === "browse") browseView?.focusFind();
     else if (searchTarget === "oplog") {
+      if (recoveryFiles) return operationScreen?.focusFileFilter();
       operationSearch?.focus();
       operationSearch?.select();
     }
@@ -1474,6 +1540,7 @@
     const add = (id: ShortcutId, run: () => void, title?: string, keys: ShortcutId = id) => out.push({ id, category: commandOf(id).category, title: title ?? commandOf(id).title, run, keys });
     add("userCommands", manageCommands);
     add("settings", () => api.openSettings());
+    add("colorTheme", openThemePicker);
     add("console", () => api.openConsole());
     add("open", chooseRepo);
     add("openRecent", () => void openRecent());
@@ -1529,6 +1596,10 @@
     add("stashes", () => ((view = "stashes"), (resolving = false)));
     add("oplog", () => ((view = "oplog"), (resolving = false)));
     add("localHistory", () => ((view = "local"), (resolving = false)));
+    if (view === "compare" && !showConflicts) {
+      add("details", () => toggleComparePane("details"), compareLayout === "list" ? "Show Diff" : "Hide Diff");
+      add("expand", () => toggleComparePane("expand"), compareLayout === "diff" ? "Show List" : "Hide List");
+    }
     if ((view === "history" || (view === "stashes" && stashesView?.hasTarget())) && !showConflicts) {
       add("details", toggleDetails, diffLabel);
       add("expand", toggleExpanded, graphLabel);
@@ -1577,7 +1648,7 @@
       add("splitCommit", () => openSplit(row));
     }
     const saving = selectedPatchTarget;
-    if (saving) add("savePatches", () => void run(savePatchesRequest(saving)), saving.count === 1 && !saving.since ? "Save as Patch…" : undefined);
+    if (saving) add("savePatches", () => void run(savePatchesRequest(saving)), "Save as Patch…");
     if (!busy) add("applyPatches", () => void applyPatches());
     if (operation?.conflicted) add("resolve", () => (resolving = true));
     const applyAll = showConflicts ? conflictSteps.applyAll : null;
@@ -1603,6 +1674,10 @@
     const free = windowCommandsFree();
     const inRepo = !!history && free && !overviewShown;
     switch (id) {
+      case "mainMenu":
+        if (!free || !mainMenu || picker || nav.quickOpen) return false;
+        if (!event.repeat) mainMenu.toggle();
+        return true;
       case "repositories":
         if (!free || loading) return false;
         showRepositories();
@@ -1616,6 +1691,10 @@
         return true;
       case "console":
         api.openConsole();
+        return true;
+      case "colorTheme":
+        if (!free && !themePicker.visible()) return false;
+        openThemePicker();
         return true;
       case "palette":
         if (!free) return false;
@@ -1727,6 +1806,10 @@
         return true;
       case "details":
       case "expand":
+        if (view === "compare" && !showConflicts) {
+          toggleComparePane(id);
+          return true;
+        }
         if ((view !== "history" && !(view === "stashes" && stashesView?.hasTarget())) || showConflicts) return false;
         if (id === "details") toggleDetails();
         else toggleExpanded();
@@ -1864,24 +1947,7 @@
   /** Why no fix can run now: something git is in the middle of comes first. */
   const fixBusy = $derived(operation ? `Finish or abort the ${describe(operation).noun.toLowerCase()} in progress first.` : history?.bisect ? "Finish the bisect first." : null);
 
-  const pairPatchTarget = $derived.by((): PatchTarget | null => {
-    if (!pair) return null;
-    const { older, newer } = pair;
-    const range = patchRange(rowsById, older, newer);
-    if (!range) return null;
-    return {
-      to: newer.id,
-      ...range,
-      name: newer.labels.find((l) => l.kind === "local")?.name ?? newer.summary,
-      what: ["The commits from ", { code: older.id.slice(0, 7) }, " ", { quote: older.summary }, " to ", { code: newer.id.slice(0, 7) }, " ", { quote: newer.summary }],
-    };
-  });
-
-  /** Use the picked range for either of its endpoints, and a single patch everywhere else. */
   function patchTarget(row: HistoryRow): PatchTarget {
-    if (pair && (row.id === pair.older.id || row.id === pair.newer.id) && pairPatchTarget) {
-      return pairPatchTarget;
-    }
     return { to: row.id, since: null, count: 1, name: row.summary, what: ["Commit ", { code: row.id.slice(0, 7) }, " ", { quote: row.summary }] };
   }
   const selectedPatchTarget = $derived(
@@ -1896,17 +1962,14 @@
     if (paths && branchCtx === ctx) await run(applyPatchesRequest(ctx, paths));
   }
 
-  /** The right-click menu of a commit in the graph (commitMenu.ts). */
-  function commitMenu(row: HistoryRow): MenuEntry[] {
-    const pickedRow = graphSelection ? rowsById.get(graphSelection) ?? selectedRow : selectedRow;
-    const entries = commitMenuOf(row, { history, ctx: branchCtx, selectedRow: pickedRow, headStack, run, copyText, copyMessage, openStack, openSplit, openFixes, openCompare, openBrowse: (rev, label) => nav.openBrowse(rev, label), patchTarget, applyPatches, openPull });
-    const viewing: MenuEntry[] = [{ kind: "item", label: "Open Changes", icon: "file-diff", run: () => showHistoryChanges(row.id) }];
-    if (!row.worktree && selectedRow && !selectedRow.worktree && row.id !== selected) {
-      viewing.push({ kind: "item", label: "Compare with Open Commit", icon: menuIcons.compare, run: () => pickSecond(row.id) });
-    }
-    if (entries.length) entries.splice(entries[0].kind === "header" ? 1 : 0, 0, ...viewing, { kind: "sep" });
-    else entries.push(...viewing);
-    return entries;
+  /** Use the graph's highlighted row even when another commit is open in the diff. */
+  function commitMenu(row: HistoryRow, picked: HistoryRow | null): MenuEntry[] {
+    return commitMenuOf(row, {
+      history, ctx: branchCtx, selectedRow: picked, rowsById, headStack, run, copyText, copyMessage,
+      openStack, openSplit, openFixes, openCompare, openChanges: showHistoryChanges, openStash, newChangelist,
+      chooseBase: () => list?.chooseBase(row, base => openCompare(base, row.id)),
+      openBrowse: (rev, label) => nav.openBrowse(rev, label), patchTarget, applyPatches, openPull,
+    });
   }
 
   /** G, B or S while bisecting: the answer for the commit under test. */
@@ -1995,8 +2058,24 @@
     await run(request);
   }
 
+  function fetchRemote(remote: string) {
+    if (!scope.isActive() || !remoteCtx?.remotes.includes(remote)) return;
+    const opened = repo;
+    const request = fetchRequest({ ...remoteCtx, remote, remotes: [remote] });
+    void confirm.run({ ...request, background: () => {
+      if (repo === opened && remoteCtx?.remotes.includes(remote)) void backgroundFetch(false, remote);
+    } });
+  }
+
   /** `mode` picks merge or rebase for this one pull, over Settings › Git. */
-  async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number) {
+  async function sync(kind: "fetch" | "pull" | "push", mode?: "merge" | "rebase", queuedId?: number, expectedBranch?: string) {
+    // A branch menu must not follow HEAD across a checkout or queue work for a different tab.
+    const stillCurrent = () => expectedBranch === undefined || (scope.isActive() && remoteCtx?.branch === expectedBranch && !!remoteCtx.tracking && !remoteCtx.tracking.gone);
+    if (!stillCurrent()) return;
+    if (expectedBranch && (activity.hasFetch || activity.queued.length)) {
+      activity.open = true;
+      return;
+    }
     // While a fetch runs, Fetch shows its progress, and Pull or Push waits for it in line.
     if (kind === "fetch" && (activity.running || activity.problem)) {
       activity.open = !activity.open;
@@ -2017,7 +2096,7 @@
     const opened = repo;
     await (kind === "fetch" ? refreshQuietly() : loader.refreshForSync(kind === "pull"));
     if (queuedId !== undefined && !activity.queuedReady(queuedId)) return;
-    if (!opened || repo !== opened || !remoteCtx) {
+    if (!opened || repo !== opened || !remoteCtx || !stillCurrent()) {
       if (queuedId !== undefined) activity.unqueue(queuedId);
       return;
     }
@@ -2055,7 +2134,7 @@
         return;
       }
     }
-    if (repo !== opened || !remoteCtx) return;
+    if (repo !== opened || !remoteCtx || !stillCurrent()) return;
     const request = kind === "pull" ? pullRequest(remoteCtx, setup) : pushRequest(remoteCtx, unpushedSubs);
     const opBefore = history?.operation ?? null;
     let started = false;
@@ -2090,7 +2169,8 @@
     const result = await activity.fetch(target?.remote ?? null, auto, expectedTarget);
     if (typeof result !== "boolean") return result.retryAfterMs;
     if (!result || repo !== opened) return;
-    await api.refreshRemoteTags(auto).catch(() => false);
+    // The tag comparison contacts the default remote, which may be a different server.
+    if (!only || only === history?.defaultRemote) await api.refreshRemoteTags(auto).catch(() => false);
     if (repo !== opened) return;
     await refreshQuietly();
     if (target && repo === opened) confirm.say(activity.recent[0]?.sub === "Nothing new" ? `Fetched ${target.label}. Nothing new.` : `Fetched ${target.label}.`, "done");
@@ -2186,7 +2266,6 @@
       historyRestore = reveal ? { id, selection: id === WORKTREE_ID ? { overview: true } : null } : null;
     }
     selected = id;
-    second = null;
     submoduleSel = null;
     oplog.compare = null;
     oplog.lost = null;
@@ -2199,20 +2278,18 @@
 
   /** A commit from git's reflog: selected in History when it is there, otherwise shown on its
    *  own in the details panel. */
-  let moveRequest = 0;
   async function showMove(entry: ReflogEntry) {
     const request = ++moveRequest;
     const ticket = session.tickets.take();
     const previous = selected, lost = oplog.lost;
     const leap = view === "history" && !showConflicts;
-    second = null;
     oplog.compare = null;
     view = "history";
     resolving = false;
     showDetails();
     const found = await ensureLoaded(entry.id);
     if (!alive || !scope.isActive() || !session.tickets.current(ticket) || request !== moveRequest ||
-      view !== "history" || showConflicts || selected !== previous || oplog.lost !== lost || oplog.compare || second) return;
+      view !== "history" || showConflicts || selected !== previous || oplog.lost !== lost || oplog.compare) return;
     if (found) {
       oplog.lost = null;
       if (leap && entry.id !== selected) navigation.jumping = list?.position() ?? navigation.scroll;
@@ -2225,7 +2302,6 @@
 
   /** The repository now beside how it was at a step of the Operation Log, in History's details. */
   function compareStep(entry: OpEntry, after: boolean) {
-    second = null;
     oplog.lost = null;
     oplog.compare = { entry, after };
     view = "history";
@@ -2300,7 +2376,6 @@
     if (id !== selected) historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
     if (!clean && openFileList) openFiles.add(id);
     selected = id;
-    second = null;
     submoduleSel = null;
     oplog.compare = null;
     oplog.lost = null;
@@ -2327,7 +2402,6 @@
   function showSubmodule(path: string) {
     showDetails();
     submoduleSel = path;
-    second = null;
     oplog.compare = null;
     oplog.lost = null;
     if (view !== "history" || showConflicts) {
@@ -2366,7 +2440,8 @@
     if (isTab) {
       if (event.defaultPrevented) return;
       const inline = content?.querySelector(".inline-files.active");
-      const inlineEntry = inline?.querySelector<HTMLElement>('input[aria-label="Filter files"]') ??
+      const trigger = inline && list?.filterButton(inline.id);
+      const inlineEntry = trigger ?? inline?.querySelector<HTMLElement>('input[aria-label="Filter files"]') ??
         inline?.querySelector<HTMLElement>("button.folder-name, button.diff-list-file");
       const fromGraph = target.matches('.history [role="tree"][aria-label="Commits"], .history .open-changes');
       if (!event.shiftKey && fromGraph && inlineEntry) {
@@ -2411,7 +2486,11 @@
     // From the width it shows, which a narrow window may have cut down from the one saved.
     const startWidth = shownPanelWidth;
     // Saved without the hidden sidebar's room, so the graph keeps its width when the sidebar comes back.
-    resizeDetailsChrome(event, (delta) => Math.max(Math.min(Math.max(startWidth - delta, PANEL_MIN), panelMax) - panelBonus, PANEL_MIN));
+    resizeDetailsChrome(event, (delta) => resizedPanel(startWidth - delta));
+  }
+
+  function resizedPanel(width: number) {
+    return Math.max(Math.min(Math.max(width, PANEL_MIN), panelMax) - panelBonus, PANEL_MIN);
   }
 
   $effect(() => {
@@ -2468,21 +2547,8 @@
     if (confirm.request && isImeEscape(event)) return;
     // Menu handles Escape on the same window; its listener may run after this one.
     if (event.key === "Escape" && document.querySelector('[role="menu"]:not([inert] *)')) return;
-    const hit = keymap.match(event);
-    // The chord's note goes once its second key came.
-    if (hit && chordNote && confirm.toast?.text === chordNote) confirm.dismiss();
-    if (hit) chordNote = null;
-    if (hit && "chord" in hit) {
-      // As VS Code says it in its status bar.
-      event.preventDefault();
-      chordNote = `(${keys(hit.chord)}) was pressed. Waiting for the second key of the chord…`;
-      confirm.say(chordNote);
-    } else if (hit && "missed" in hit) {
-      event.preventDefault();
-      confirm.say(`The key combination (${keys(hit.missed).replace(" ", ", ")}) is not a command.`);
-    } else if (hit && "id" in hit && shortcutKey(hit.id, event)) {
-      event.preventDefault();
-    } else if (overviewShown) {
+    if (windowShortcut(event)) return;
+    if (overviewShown) {
       if (event.key === "Escape" && !event.defaultPrevented && !confirm.request && !start.sheet && !picker && !document.querySelector('[role="menu"]:not([inert] *)')) {
         event.preventDefault();
         overviewShown = false;
@@ -2493,6 +2559,12 @@
       bisectKey(bisectPressed(event)!);
     } else if (event.key === "Escape" && sideShown && !confirm.request && !event.defaultPrevented) {
       sideShown = false;
+    } else if (view === "compare" && !showConflicts && event.key === "Escape" && !event.defaultPrevented
+      && !event.repeat && !isImeEscape(event) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+      && (!typing(event) || (event.target as HTMLElement).closest(".compare"))
+      && !picker && !nav.quickOpen && windowCommandsFree()) {
+      event.preventDefault();
+      escapeCompare();
     } else if (logToolbar && event.key === "Escape" && !event.defaultPrevented && !isImeEscape(event)
       && !picker && !nav.quickOpen && windowCommandsFree() && operationScreen?.escape(event, operationSearch)) {
       event.preventDefault();
@@ -2501,8 +2573,6 @@
     } else if (event.key === "Escape" && (oplog.compare || oplog.lost) && view === "history" && !confirm.request && !event.defaultPrevented) {
       oplog.compare = null;
       oplog.lost = null;
-    } else if (event.key === "Escape" && second && view === "history" && !confirm.request && !event.defaultPrevented) {
-      second = null;
     } else if (event.key === "Escape" && expanded && view === "history" && !confirm.request && !event.defaultPrevented) {
       toggleExpanded();
     }
@@ -2513,6 +2583,18 @@
   <button class="button small primary update-cta" title={updates.notice.title}
     aria-label={`${updates.actionLabel}: ${updates.notice.title}. Open Updates settings`}
     onclick={openUpdates}>{updates.actionLabel}</button>
+{/snippet}
+
+{#snippet settingsButton()}
+  <button class="toolbar-control" onclick={() => api.openSettings()} aria-label="Settings" title={withKeys("Settings", combo("settings"))}>
+    <LucideIcon name="settings" />
+  </button>
+{/snippet}
+
+{#snippet mainMenuButton(compact: boolean)}
+  <MainMenu bind:this={mainMenu} parts={() => menuForScreen()()} run={fromMenu} recent={recentFromMenu}
+    cleared={() => welcome?.refresh()} extra={compact ? moreEntries : undefined}
+    update={compact && updateInMore ? updates.notice.title : undefined} />
 {/snippet}
 
 {#snippet panelActions()}
@@ -2529,16 +2611,25 @@
 {/snippet}
 
 {#if overviewShown || !repo || !history}
-  {#if tabStrip}
+  {#if tabStrip || !mac}
     <div class="welcome-host" class:mac>
-      <div class="repo-tabs">
-        {@render tabStrip(
-          undefined,
-          (pick) => { if (windowCommandsFree()) void openRecent(pick); },
-          (path) => copyText(path, "Copied the repository path."),
-          updates.actionLabel ? updateButton : undefined,
-        )}
-      </div>
+      {#if tabStrip}
+        <div class="repo-tabs">
+          {@render tabStrip(
+            undefined,
+            (pick) => { if (windowCommandsFree()) void openRecent(pick); },
+            (path) => copyText(path, "Copied the repository path."),
+            updates.actionLabel ? updateButton : undefined,
+          )}
+        </div>
+      {/if}
+      {#if !mac}
+        <div class="home-actions" data-tauri-drag-region>
+          {#if !tabStrip && updates.actionLabel}{@render updateButton()}{/if}
+          {@render settingsButton()}
+          {@render mainMenuButton(false)}
+        </div>
+      {/if}
       <div class="welcome-body">
         {@render welcomeScreen()}
       </div>
@@ -2547,9 +2638,9 @@
     {@render welcomeScreen()}
   {/if}
   {#snippet welcomeScreen()}
-    <Welcome currentPath={repo?.path ?? null} onBack={repo && history ? () => (overviewShown = false) : undefined}
+    <Welcome bind:this={welcome} ready={launched && scope.isActive()} currentPath={repo?.path ?? null} onBack={repo && history ? () => (overviewShown = false) : undefined}
       loading={loading || openingPath} error={session.gone ? null : (error ?? settingsNote?.text ?? null)} onOpen={chooseRepo} onOpenPath={load}
-      update={!tabStrip && updates.actionLabel ? updateButton : undefined}
+      update={mac && !tabStrip && updates.actionLabel ? updateButton : undefined}
       onLocate={(path) => { void session.findFolder(path, load, () => { if (!openPath) overviewShown = false; }); }} gone={session.gone ? goneAside : undefined} />
   {/snippet}
   {#snippet goneAside()}
@@ -2571,17 +2662,16 @@
   <div class="window" bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
     style:--sidebar-width={`${sidebarWidth}px`}>
     <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} title={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
-      <LucideIcon name="panel-left" />
+      <LucideIcon name="panel-left" size={16} />
     </button>
     {#if !showConflicts}
-      <!-- Back and Forward, as in Safari and Finder: a right-click lists the places that way. They
-         stay beside the sidebar button, out or not. -->
+      <!-- Right-click Back or Forward to list places in that direction. -->
       <div class="joined steps" role="group" aria-label="Back and Forward">
         <button class="toolbar-control" onclick={goBack} oncontextmenu={(event) => showPlaces(event, false)} disabled={!stepBack} aria-label={stepBack ? `Back to ${stepBack}` : "Back"} title={withKeys(stepBack ? `Back to ${stepBack}` : "Back", combo("back"))}>
-          <LucideIcon name="chevron-left" />
+          <LucideIcon name="chevron-left" size={16} />
         </button>
         <button class="toolbar-control" onclick={goForward} oncontextmenu={(event) => showPlaces(event, true)} disabled={!stepForward} aria-label={stepForward ? `Forward to ${stepForward}` : "Forward"} title={withKeys(stepForward ? `Forward to ${stepForward}` : "Forward", combo("forward"))}>
-          <LucideIcon name="chevron-right" />
+          <LucideIcon name="chevron-right" size={16} />
         </button>
       </div>
     {/if}
@@ -2613,7 +2703,10 @@
         if (v === "history" && selected) requestAnimationFrame(() => list?.reveal(selected!));
       }}
       onChanges={aside(showChanges)}
-      onPickStash={aside(goToStash)}
+      onPickStash={aside(openStash)}
+      {editorButtonOff} {pullBlock} {pushBlock}
+      onSync={(branch, kind) => sync(kind, undefined, undefined, branch)}
+      onFetchRemote={fetchRemote}
       onCompare={aside(openCompare)}
       onEditStack={aside(openStack)}
       onPullRequest={aside(openPull)}
@@ -2628,7 +2721,8 @@
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
           event.preventDefault();
           event.stopPropagation();
-          setSidebarWidth(clampSidebarWidth(Math.min(sidebarWidth + (event.key === "ArrowLeft" ? -16 : 16), sidebarLimit)));
+          const next = sidebarWidth + (event.key === "ArrowLeft" ? -16 : 16);
+          setSidebarWidth(clampSidebarWidth(Math.min(next, sidebarLimit)), dockedSplit);
         }}
         onpointerdown={startSidebarResize} aria-label="Resize sidebar"></button>
     {/if}
@@ -2703,11 +2797,11 @@
           {/if}
         </div>
         <div class="center" bind:this={toolbarCenterEl} data-tauri-drag-region>
-          {#if logToolbar}
+          {#if logToolbar && !recoveryFiles}
             {@const reflog = oplog.screen.tab === "reflog"}
             {@const deep = oplog.screen.tab === "deep"}
             {@const filters = oplog.screen[oplog.screen.tab].filters}
-            {@const placeholder = deep ? (oplog.screen.deep.category === "files" ? "Search by object ID" : "Search SHA or description")
+            {@const placeholder = deep ? "Search SHA or description"
               : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"}
             <div class="search-control log-search">
               <LucideIcon name="search" size={13} />
@@ -2739,7 +2833,7 @@
           {#if showStatusLine}
             <StatusLine
               {history}
-              compact={narrow || (!tabStrip && !!updates.actionLabel)}
+              compact={narrow || compactHistoryToolbar || (!tabStrip && !!updates.actionLabel)}
               showFileCount={!compactHistoryToolbar}
               {changesPhase}
               counts={worktreeCounts?.reading === history.snapshot ? worktreeCounts.counts : null}
@@ -2804,6 +2898,7 @@
           <!-- Undo and Fix a Mistake: the two ways back, side by side. -->
           <div class="joined" role="group" aria-label="Undo">
             <OperationLog
+              copy={copyText}
               {version}
               repo={repo.name}
               run={(request) => void run(request)}
@@ -2817,7 +2912,7 @@
             </button>
           </div>
           <span class="divider"></span>
-          {#if narrow}
+          {#if narrow && mac}
             <button
               class="toolbar-control"
               class:update-available={!!updateInMore}
@@ -2833,7 +2928,7 @@
             >
               <LucideIcon name="ellipsis" />
             </button>
-          {:else}
+          {:else if !narrow}
             <div class="joined" role="group" aria-label="Console and commands">
               <button class="toolbar-control" onclick={() => api.openConsole()} aria-label="Console" title={withKeys("Console", combo("console"))}>
                 <LucideIcon name="square-terminal" />
@@ -2843,11 +2938,19 @@
               </button>
             </div>
             <span class="divider"></span>
-            <button class="toolbar-control" onclick={() => api.openSettings()} aria-label="Settings" title={withKeys("Settings", combo("settings"))}>
-              <LucideIcon name="settings" />
-            </button>
+            {#if mac}
+              {@render settingsButton()}
+            {:else}
+              {#if !tabStrip && updates.actionLabel}{@render updateButton()}{/if}
+              <div class="joined">
+                {@render settingsButton()}
+                {@render mainMenuButton(false)}
+              </div>
+            {/if}
+          {:else}
+            {@render mainMenuButton(true)}
           {/if}
-          {#if !tabStrip && !narrow && updates.actionLabel}{@render updateButton()}{/if}
+          {#if mac && !tabStrip && !narrow && updates.actionLabel}{@render updateButton()}{/if}
         </div>
       </header>
       {#if error && updateInMore}<div class="toolbar-error" role="alert">{error}</div>{/if}
@@ -2930,14 +3033,18 @@
       {:else if view === "compare"}
         {#key repo.path}
           <CompareView.component
+            bind:this={compareScreen}
             {history}
             base={comparing.base}
             target={comparing.target}
             mode={comparing.mode}
+            bind:layout={compareLayout}
+            onResize={(delta) => setPanelWidth(resizedPanel(shownPanelWidth - delta))}
             {version}
             {colorOf}
             lookup={(id) => rowsById.get(id)}
-            childrenOf={(id) => childrenOf.get(id) ?? []}
+            canSplit={(id) => !operation && headStack.has(id) && rowsById.get(id)?.parents.length === 1}
+            onSplit={(row, path) => openSplit(row, path)}
             onChange={(next) => (comparing = next)}
             copy={(text) => copyText(text, "Copied the command.")}
             panelWidth={shownPanelWidth}
@@ -2997,7 +3104,7 @@
         {/key}
       {:else if view === "stashes" && branchCtx}
         {#key repo.path}
-          <StashesView jump={stashJump} {panelActions} {expanded} hidden={detailsChrome.detailsHidden} {showDetails}
+          <StashesView jump={stashJump} jumpIndex={stashJumpIndex} {panelActions} {expanded} hidden={detailsChrome.detailsHidden} {showDetails}
             showList={() => setChangesExpanded(false)} onHistory={(id) => { setChangesExpanded(false); pick(id, notInHistory(id)); }}
             onRecover={recoverDeletedStash} bind:this={stashesView} {history} ctx={branchCtx} {colorOf} bind:selected={stashSel} {version} {run} copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)} panelWidth={shownPanelWidth} onGrip={startResize} />
         {/key}
@@ -3016,7 +3123,7 @@
           <div class="graph-header" style:--graph-left={`${GRAPH_FIRST_LANE_X}px`}>
             <div class="graph-top">
               {#if cleanWorktree}
-                <div class="history-clean" style:color={lane(headColor)} style:visibility={showCleanWorktree ? undefined : "hidden"}
+                <div class="history-clean" style:visibility={showCleanWorktree ? undefined : "hidden"}
                   aria-busy={changesPhase === "loading"}>
                   <LucideIcon name="check" size={13} />
                   <span>No uncommitted changes</span>
@@ -3066,8 +3173,8 @@
               onSelect={select}
               onToggle={toggleHistoryFiles}
               onOpenChanges={showHistoryChanges}
-              onSecond={pickSecond}
               expandedIds={openFiles}
+              {filterTriggers}
               files={showInlineFiles ? inlineFiles : undefined}
               onScroll={(position) => { if (scope.isActive()) navigation.scroll = position; }}
               menuFor={commitMenu}
@@ -3075,7 +3182,6 @@
               copyLink={(url) => copyText(url, "Copied the commit link.")}
               {found}
               {outsideMatch}
-              second={pair ? second : null}
               {paging}
               onMore={() => loadOlder()}
               onUnshallow={history.defaultRemote ? () => run(unshallowRequest(history!.defaultRemote!)) : null}
@@ -3146,16 +3252,6 @@
                   onClose={() => (oplog.lost = null)}
                 />
               {/each}
-            {:else if pair}
-              <PairPanel.component
-                older={pair.older}
-                newer={pair.newer}
-                {version}
-                copy={(text) => copyText(text, "Copied the command.")}
-                onSelect={select}
-                onClear={() => (second = null)}
-                onOpenCompare={(from, to) => openCompare(from, to, "tips")}
-              />
             {/if}
             {#if onChanges || openFiles.has(WORKTREE_ID)}
               <ChangesPanel
@@ -3192,6 +3288,10 @@
                 inHistory={showInlineFiles && (!focusIds || focusIds.has(row.id) || outsideMatchId === row.id)}
                 showDetails={activeCommit?.id === row.id}
                 onActivate={() => activateHistoryFile(row.id)}
+                bind:filterTrigger={() => filterTriggers.get(row.id), (trigger) => {
+                  if (trigger) filterTriggers.set(row.id, trigger);
+                  else filterTriggers.delete(row.id);
+                }}
                 bind:filesInHistory={() => commitFiles.get(row.id), (files) => {
                   if (files) commitFiles.set(row.id, files);
                   else commitFiles.delete(row.id);
@@ -3257,19 +3357,20 @@
       onClose={() => (fixing = null)}
     />
   {/if}
-  <ConfirmSheet
-    repo={repo.name}
-    branch={history.head.branch ?? operation?.branch ?? null}
-    color={headColor}
-    toastTop={tabStrip ? 92 : mac ? 48 : 52}
-    toastInsetLeft={!narrow && !sideHidden ? sidebarWidth : 0}
-    toastHeader={toolbarEl ?? null}
-    toastAnchor={toolbarCenterEl ?? null}
-  />
 {/if}
+<ConfirmSheet
+  repo={repo?.name ?? ""}
+  branch={history?.head.branch ?? operation?.branch ?? null}
+  color={headColor}
+  toastTop={tabStrip ? 92 : mac ? 48 : 52}
+  toastInsetLeft={repo && history && !overviewShown && !narrow && !sideHidden ? sidebarWidth : 0}
+  toastHeader={toolbarEl ?? null}
+  toastAnchor={toolbarCenterEl ?? null}
+/>
 {#if session.trustAsk}
   <TrustSheet name={session.trustAsk.name} findings={session.trustAsk.findings} opening={session.trustAsk.opening} home={start.info?.home ?? ""} onAnswer={session.trustAsk.answer} />
 {/if}
+<ThemePicker bind:this={themePicker} {windowShortcut} />
 {#if picker?.kind === "commands"}
   <CommandPalette
     items={paletteCommands()}
@@ -3318,7 +3419,7 @@
   }
   .window,
   .welcome-host {
-    --repo-tabs-height: 40px;
+    --repo-tabs-height: 46px;
   }
   .window.mac,
   .window.with-repo-tabs {
@@ -3333,6 +3434,12 @@
     display: flex;
     flex-direction: column;
   }
+  /* Only the window chrome needs this width. Keep each drag frame out of the
+     inherited styles of the diff, graph and branch list. */
+  .main > :global(*),
+  .window > :global(nav > *) {
+    --sidebar-width: initial;
+  }
   /* Keep the window controls centered on their row while the sidebar moves. */
   .window :is(.side-toggle, .steps) {
     position: absolute;
@@ -3345,13 +3452,21 @@
     padding: 0;
   }
   .window.mac .side-toggle {
-    left: 96px;
+    left: 90px;
+  }
+  .side-toggle :global(svg) {
+    transform: scaleY(0.875);
   }
   .window .steps {
     left: 56px;
+    gap: 5px;
   }
   .window.mac .steps {
-    left: 138px;
+    left: 132px;
+  }
+  .window:not(.narrow, .side-hidden) .steps {
+    /* Two 32px buttons, a 5px gap and 6px before the sidebar divider. */
+    left: calc(var(--sidebar-width) - 75px);
   }
   .sidebar-grip {
     left: calc(var(--sidebar-width) - 4px);
@@ -3360,6 +3475,7 @@
     z-index: 23;
   }
   .window.sliding > :global(nav),
+  .window.sliding .steps,
   .window.sliding .main,
   .window.sliding header {
     transition:
@@ -3390,6 +3506,11 @@
     background: linear-gradient(var(--side), var(--side)), var(--win);
     transition: transform 0.22s ease;
   }
+  :global(:root[data-background="on"]:not([data-transparency="reduce"], [data-contrast="more"])) .window.narrow > :global(nav) {
+    background: color-mix(in srgb, var(--theme-sidebar, var(--side-base)) var(--sidebar-glass-narrow-fill, 62%), transparent);
+    -webkit-backdrop-filter: var(--sidebar-glass-backdrop, blur(24px) saturate(175%));
+    backdrop-filter: var(--sidebar-glass-backdrop, blur(24px) saturate(175%));
+  }
   .window.narrow:not(.side-shown) > :global(nav),
   .window.side-hidden > :global(nav) {
     transform: translateX(-100%);
@@ -3409,6 +3530,7 @@
     .window.sliding :global(aside.panel),
     .window.sliding .repo-tabs,
     .window.sliding .repo-tabs > :global(.strip),
+    .window.sliding .steps,
     .window.sliding .main,
     .window.sliding header {
       transition: none;
@@ -3447,6 +3569,16 @@
     flex-direction: column;
     min-height: 0;
   }
+  .home-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    height: 44px;
+    padding: 0 var(--space-3);
+    background: var(--surface-toolbar);
+    border-bottom: 1px solid var(--sep);
+  }
   .welcome-body {
     flex: 1;
     min-height: 0;
@@ -3471,7 +3603,7 @@
     display: none;
   }
   .window .repo-tabs {
-    --repo-tabs-leading: var(--space-2);
+    --repo-tabs-leading: var(--space-4);
     position: relative;
   }
   .window:not(.narrow, .side-hidden) .repo-tabs {
@@ -3621,9 +3753,17 @@
   header.tight .trail :global(.toolbar-control) {
     padding-inline: 7px;
   }
+  .window:not(.mac) header.history-search .lead,
+  .window:not(.mac) header.history-search .joined.branch,
   .window header.tight.history-search .lead,
   .window header.tight.history-search .joined.branch {
     min-width: min-content;
+  }
+  .window:not(.mac) header.history-search:not(.tight) .branch :global(.picker) {
+    /* Keep a short branch name visible beside Main Menu. Let search give up space first. */
+    min-width: 90px;
+    contain: inline-size;
+    flex: 1 1 0;
   }
   .window header.tight.history-search .branch :global(.picker) {
     /* Reserve the icon and chevron without letting the branch name set the minimum. */
@@ -3707,22 +3847,27 @@
   .graph-header {
     --graph-status-icon: 13px;
     --graph-status-gap: 5px;
+    container: graph-header / inline-size;
     display: flex;
     flex-direction: column;
     gap: 2px;
     flex-shrink: 0;
-    padding: 3px 10px 3px var(--graph-left);
+    padding: 0 8px 0 var(--graph-left);
+    border-bottom: 1px solid var(--sep);
     color: var(--text2);
     font-size: var(--text-caption);
     font-weight: 600;
     line-height: 1.35;
     overflow-wrap: anywhere;
   }
+  .graph-header:has(> .graph-context, > .graph-note) {
+    padding-bottom: 4px;
+  }
   .graph-top {
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    min-height: 22px;
+    height: 32px;
   }
   .graph-actions {
     display: flex;
@@ -3737,7 +3882,16 @@
     gap: var(--graph-status-gap);
     min-width: 0;
     font-size: var(--text-small);
+    font-weight: 500;
+    color: var(--text2);
     line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .history-clean :global(.icon) {
+    color: var(--green);
+    flex-shrink: 0;
   }
   .graph-context,
   .graph-note {
@@ -3771,17 +3925,19 @@
   .focus-toggle {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
-    min-width: 0;
-    min-height: 22px;
-    padding: 2px 9px 2px 7px;
-    border-radius: var(--radius-s);
+    min-width: 24px;
+    height: 24px;
+    padding: 0 9px 0 7px;
+    border-radius: 6px;
     font-size: var(--text-caption);
     font-weight: 600;
     color: var(--text2);
-    line-height: 1.2;
-    text-align: left;
-    white-space: normal;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background var(--ease), color var(--ease), box-shadow var(--ease);
   }
   .focus-toggle:hover {
     background: var(--field);
@@ -3790,6 +3946,16 @@
   .focus-toggle.on {
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+  }
+  @container graph-header (width < 360px) {
+    .focus-toggle {
+      padding: 0;
+      width: 24px;
+    }
+    .focus-toggle span {
+      display: none;
+    }
   }
   .panel.details-hidden { display: none; }
 
@@ -3828,8 +3994,10 @@
   }
   /* The details panel's bar, level with the graph's. */
   .panel-bar {
+    height: 33px;
     padding: 0 8px 0 16px;
     gap: 2px;
+    border-bottom: 1px solid var(--sep);
   }
   .graph-tools,
   .history-view-actions {
@@ -3837,6 +4005,11 @@
     align-items: center;
     flex-shrink: 0;
     gap: 2px;
+  }
+  .graph-tools :global(.bar-button) {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
   }
   /* The width limit follows the actual content width while the sidebar slides. */
   .panel {

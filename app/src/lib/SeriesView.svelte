@@ -238,7 +238,7 @@
             {#snippet banner()}{@render head(pair!)}{/snippet}
             <div class="holder">
               {#key commit.id}
-                <CommitPanel row={seriesRow(commit, color)} childIds={[]} {lookup} trunk={lookup(commit.id) ? trunk : null} onSelect={() => {}} {banner} />
+                <CommitPanel variant="series" row={seriesRow(commit, color)} childIds={[]} {lookup} trunk={lookup(commit.id) ? trunk : null} onSelect={() => {}} {banner} />
               {/key}
             </div>
           {:else}

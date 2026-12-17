@@ -482,13 +482,13 @@
     const entries: MenuEntry[] = [];
     const may = p.settings.canPush || mine;
     if (p.state === "open" && may) {
-      entries.push(p.draft ? item("Ready for Review…", menuIcons.edit, () => act(readyRequest(p))) : item("Mark as Draft…", menuIcons.edit, () => act(draftRequest(p))));
-      entries.push(item(lab ? "Change Target Branch…" : "Change Base Branch…", menuIcons.merge, () => act(targetRequest(ctx, p, targets))));
-      if (lab ? p.gitlab?.behind !== 0 : p.mergeableState === "behind") entries.push(item(lab ? `Rebase onto ${p.base}…` : "Update Branch…", lab ? menuIcons.rebase : menuIcons.merge, () => act(updateBranchRequest(ctx, p))));
+      entries.push(p.draft ? item("Ready for Review…", "circle-check", () => act(readyRequest(p))) : item("Mark as Draft…", menuIcons.edit, () => act(draftRequest(p))));
+      entries.push(item(lab ? "Change Target Branch…" : "Change Base Branch…", "git-branch", () => act(targetRequest(ctx, p, targets))));
+      if (lab ? p.gitlab?.behind !== 0 : p.mergeableState === "behind") entries.push(item(lab ? `Rebase onto ${p.base}…` : "Update Branch…", lab ? menuIcons.rebase : menuIcons.fetch, () => act(updateBranchRequest(ctx, p))));
     }
     if (p.state !== "merged" && may) {
       if (entries.length) entries.push({ kind: "sep" });
-      entries.push(p.state === "open" ? item(`Close ${lab ? "Merge" : "Pull"} Request…`, menuIcons.drop, () => act(closeRequest(p, false)), true) : item("Reopen…", menuIcons.undo, () => act(closeRequest(p, true))));
+      entries.push(p.state === "open" ? item(`Close ${lab ? "Merge" : "Pull"} Request…`, "circle-x", () => act(closeRequest(p, false)), true) : item("Reopen…", menuIcons.undo, () => act(closeRequest(p, true))));
     }
     menu = { x: box.left, y: box.bottom + 4, entries };
   }
@@ -862,7 +862,7 @@
         {#if error}<span class="load-error">{error}</span>{/if}
         {#if rewrite || worktreeLabel || (tab === "files" && review)}<span class="grow"></span>{/if}
         {#if tab === "files" && review}
-          <span class="viewed-count">{review.viewed.size} of {review.files} viewed</span>
+          <span class="viewed-count">{review.viewedCount} of {review.files} viewed</span>
           {#if reviewable}
             <span class="finish">
               {@render finishButton(review)}
@@ -954,10 +954,10 @@
                       {/if}
                     </div>
                     {#if e.hunk.length}
-                      <div class="code">
+                      <div class="code numbered-window">
                         <div class="code-head"><span class="muted">{file.dir}</span><b>{file.name}</b></div>
                         {#each e.hunk as line, j (j)}
-                          <div class="code-line" class:mark={line.mark}><span class="ln">{line.number ?? ""}</span><span class="src">{line.text}</span></div>
+                          <div class="code-line" class:mark={line.mark}><span class="ln code-line-number">{line.number ?? ""}</span><span class="src">{line.text}</span></div>
                         {/each}
                       </div>
                     {/if}
@@ -1107,7 +1107,7 @@
         <span class="next-title">{what ? "Finish it" : "Review it"}</span>
         <span class="next-text"
           >{what ? `${what} ${review.count === 1 ? "isn’t" : "aren’t"} sent yet.` : `${pr.author.login} asked you to review it.`}
-          {review.viewed.size} of {review.files} files viewed.</span
+          {review.viewedCount} of {review.files} files viewed.</span
         >
         <div class="buttons">
           <span class="finish">
@@ -1691,10 +1691,7 @@
   }
   .ln {
     width: 34px;
-    text-align: right;
     padding-right: 12px;
-    color: var(--text2);
-    opacity: 0.7;
     flex-shrink: 0;
   }
   .src {

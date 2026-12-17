@@ -55,7 +55,7 @@ impl Repo {
     /// The GitHub repository this one pushes to: the default remote's, or the first remote on
     /// github.com.
     pub fn github_repo(&self) -> Option<GitHubRepo> {
-        let remotes = self.remotes_info().ok()?;
+        let remotes = self.forge_remotes().ok()?;
         let on_github = |r: &crate::RemoteInfo| {
             parse_github_url(&r.push_url)
                 .or_else(|| parse_github_url(&r.fetch_url))

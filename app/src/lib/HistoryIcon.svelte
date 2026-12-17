@@ -21,8 +21,14 @@
 </span>
 
 <style>
-  .history-icon { display: block; flex: none; width: 15px; height: 15px; }
-  .history-folder-icon { width: 17px; height: 17px; }
+  .history-icon {
+    --icon-size: var(--fl-icon);
+    display: block;
+    flex: none;
+    width: var(--icon-size);
+    height: var(--icon-size);
+  }
+  .history-folder-icon { --icon-size: calc(var(--fl-icon) + 2px); }
   img { display: block; width: 100%; height: 100%; }
   img.light, :global(:root[data-theme="light"]) img.dark { display: none; }
   :global(:root[data-theme="light"]) img.light { display: block; }

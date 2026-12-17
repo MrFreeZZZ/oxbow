@@ -1,0 +1,55 @@
+/* One gutter style. Plain code uses the solid editor surface. Only the container or
+   row knows about its fill. Keep column widths and padding with the layout. */
+.code-line-number,
+.cm-editor .cm-lineNumbers .cm-gutterElement,
+.numbered-output .line::before {
+  color: var(--line-number-ink, var(--line-number));
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+button.code-line-number:hover {
+  text-decoration: underline;
+}
+
+/* CodeMirror gutters are opaque even inside a tinted conflict pane. */
+.cm-editor .cm-lineNumbers {
+  --line-number-ink: var(--line-number);
+}
+.cm-editor.cm-focused .cm-lineNumbers .cm-activeLineGutter {
+  --line-number-ink: var(--line-number-active);
+}
+
+.diff-row-added { --line-number-ink: var(--line-number-add); }
+.diff-row-removed { --line-number-ink: var(--line-number-del); }
+.diff-row-added-whole { --line-number-ink: var(--line-number-add-whole); }
+.diff-row-removed-whole { --line-number-ink: var(--line-number-del-whole); }
+.diff-row.lit { --line-number-ink: var(--line-number-lit); }
+
+.numbered-blame .block.on { --line-number-ink: var(--line-number-blame); }
+.numbered-blame .code-line-number.picked { --line-number-ink: var(--line-number-picked); }
+.numbered-pane { --line-number-ink: var(--line-number-pane); }
+.numbered-pane .line.inblock { --line-number-ink: var(--line-number-side); }
+.numbered-pane .line.picked { --line-number-ink: var(--line-number-result); }
+.numbered-window { --line-number-ink: var(--line-number-window); }
+.numbered-window .mark { --line-number-ink: var(--line-number-mark); }
+.numbered-output { --line-number-ink: var(--line-number-terminal); }
+
+/* Only code painted on --surface-code follows the window image. */
+:root[data-background="on"]:not([data-transparency="reduce"], [data-contrast="more"]) .numbered-code:not(.solid) {
+  --line-number-ink: var(--photo-no-context);
+  --line-number-add: var(--photo-no-add);
+  --line-number-del: var(--photo-no-del);
+  --line-number-add-whole: var(--photo-no-add-whole);
+  --line-number-del-whole: var(--photo-no-del-whole);
+  --line-number-lit: var(--photo-no-lit);
+  --line-number-blame: var(--photo-no-blame);
+  --line-number-picked: var(--photo-no-picked);
+}
+:root[data-background="on"]:not([data-transparency="reduce"], [data-contrast="more"]) .numbered-pane {
+  --line-number-ink: var(--photo-no-pane);
+  --line-number-side: var(--photo-no-side);
+  --line-number-result: var(--photo-no-result);
+}

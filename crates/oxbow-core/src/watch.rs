@@ -312,7 +312,7 @@ struct CachedIndex {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct IndexMetadata {
+pub(crate) struct IndexMetadata {
     len: u64,
     modified: SystemTime,
     #[cfg(unix)]
@@ -322,7 +322,7 @@ struct IndexMetadata {
 }
 
 impl IndexMetadata {
-    fn read(path: &Path) -> Option<Self> {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
         let metadata = std::fs::metadata(path).ok()?;
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;

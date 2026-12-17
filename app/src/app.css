@@ -1,6 +1,7 @@
 @import "./search-controls.css";
 @import "./diff-scroll.css";
 @import "./diff-list.css";
+@import "./line-numbers.css";
 
 /* Oxbow theme tokens, taken from the approved History design. */
 
@@ -111,14 +112,23 @@
   /* Header branch badges, the current chain block and selected rows share this branch tint. */
   --tint-head: 10%;
   --tint-head-border: 28%;
-  /* Diff file headers stay subtle until they stick above the code. */
-  --diff-bar-fill: 6%;
-  --diff-bar-border: var(--tint-head-border);
-  --diff-bar-shut-fill: 4.5%;
-  --diff-bar-shut-border: 14%;
-  --diff-bar-shut-stripe: 45%;
-  --diff-bar-stuck-fill: 12%;
+  /* Diff file headers mirror the soft rounded project capsules in the tab strip. */
+  --diff-bar-fill: 16%;
+  --diff-bar-border: 34%;
+  --diff-bar-shut-fill: 6%;
+  --diff-bar-shut-border: 17%;
+  --diff-bar-shut-text: 74%;
+  --diff-bar-stuck-fill: 20%;
+  --diff-bar-stuck-border: 40%;
+  --diff-bar-hover-wash: 8%;
+  --diff-bar-press-wash: 14%;
   --diff-sticky-shadow: 0 3px 10px rgba(0, 0, 0, 0.08);
+  /* Expanded commit capsules in History and floating selected file pill tokens. */
+  --history-cap-fill: 5%;
+  --history-cap-border: 18%;
+  --history-cap-active-fill: 10%;
+  --history-cap-active-border: 36%;
+  --history-cap-head-wash: 2.5%;
 
   --dim: rgba(0, 0, 0, 0.16);
   --sheet-base: #fcfcfd;
@@ -304,13 +314,20 @@
   --tint-bar: 15%;
   --tint-head: 11%;
   --tint-head-border: 30%;
-  --diff-bar-fill: 7%;
-  --diff-bar-border: var(--tint-head-border);
-  --diff-bar-shut-fill: 5.5%;
-  --diff-bar-shut-border: 16%;
-  --diff-bar-shut-stripe: 45%;
-  --diff-bar-stuck-fill: 13%;
+  --diff-bar-fill: 18%;
+  --diff-bar-border: 38%;
+  --diff-bar-shut-fill: 7%;
+  --diff-bar-shut-border: 20%;
+  --diff-bar-stuck-fill: 22%;
+  --diff-bar-stuck-border: 44%;
+  --diff-bar-hover-wash: 10%;
+  --diff-bar-press-wash: 16%;
   --diff-sticky-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  --history-cap-fill: 5%;
+  --history-cap-border: 18%;
+  --history-cap-active-fill: 11%;
+  --history-cap-active-border: 38%;
+  --history-cap-head-wash: 2.5%;
 
   --dim: rgba(0, 0, 0, 0.35);
   --sheet-base: #2c2c30;
@@ -675,6 +692,19 @@ button.top.key-focus {
   background: var(--field);
   color: var(--text);
 }
+.bar-button.open-changes {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  color: var(--text);
+  opacity: 0;
+  pointer-events: none;
+}
+:hover > .bar-button.open-changes,
+.bar-button.open-changes:focus {
+  opacity: 1;
+  pointer-events: auto;
+}
 .bar-button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -894,11 +924,9 @@ button.top.key-focus {
 
 .diff-row {
   --line-ink: var(--code-fg);
-  --line-no: var(--diff-number);
 }
 .diff-row.faded {
   --line-ink: color-mix(in srgb, var(--code-fg) 70%, transparent);
-  --line-no: color-mix(in srgb, var(--diff-number) 70%, transparent);
 }
 .diff-row.faded .syntax-token {
   color: color-mix(in srgb, var(--syntax-color) 70%, transparent);
@@ -920,6 +948,19 @@ button.top.key-focus {
 .diff-font-decoration-1 { text-decoration-line: underline; }
 .diff-font-decoration-2 { text-decoration-line: line-through; }
 .diff-font-decoration-3 { text-decoration-line: underline line-through; }
+
+/* A tile one line high keeps diagonals aligned across rows and avoids a
+   full-width repeating gradient on every empty side in WebKit. */
+.diff-empty-side {
+  --empty-side: color-mix(in srgb, var(--text2) 10%, transparent);
+  background: linear-gradient(-45deg,
+    var(--empty-side) 4%, transparent 4% 25%,
+    var(--empty-side) 25% 29%, transparent 29% 50%,
+    var(--empty-side) 50% 54%, transparent 54% 75%,
+    var(--empty-side) 75% 79%, transparent 79%
+  ) 0 0 / var(--code-line) var(--code-line);
+  background-size: 1lh 1lh;
+}
 
 .diff-fragment-probe {
   position: fixed;
@@ -992,7 +1033,15 @@ button.top.key-focus {
   --top-border: color-mix(in srgb, var(--accent) 56%, transparent);
   --top-opacity: 1;
   --tint-head-border: 42%;
-  --diff-bar-shut-border: 30%;
+  --diff-bar-fill: 22%;
+  --diff-bar-border: 52%;
+  --diff-bar-shut-fill: 11%;
+  --diff-bar-shut-border: 34%;
+  --diff-bar-shut-text: 86%;
+  --diff-bar-stuck-fill: 26%;
+  --diff-bar-stuck-border: 56%;
+  --history-cap-border: 34%;
+  --history-cap-active-border: 52%;
   --update-bg: linear-gradient(
     115deg,
     #0e5fa8 0%,
@@ -1120,6 +1169,7 @@ button.top.key-focus {
 }
 
 .action-tooltip {
+  white-space: pre-line;
   position: fixed;
   z-index: 10000;
   max-width: min(300px, calc(100vw - 16px));

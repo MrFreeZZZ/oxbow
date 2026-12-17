@@ -12,7 +12,27 @@ on:
       tag:
         default: ''
         type: string
+      force_hosted:
+        type: boolean
+        default: false
+      pilot:
+        type: boolean
+        default: false
+    outputs:
+      verified_id:
+        value: ${{ jobs.assemble.outputs.verified_id }}
+      attempt:
+        value: ${{ jobs.assemble.outputs.attempt }}
+      sha:
+        value: ${{ jobs.resolve.outputs.sha }}
+      version:
+        value: ${{ jobs.resolve.outputs.version }}
+      tag:
+        value: ${{ jobs.resolve.outputs.tag }}
     secrets:
+      # Supplied only by the protected mac-controller environment.
+      MAC_APP_PRIVATE_KEY:
+        required: true
       TAURI_SIGNING_PRIVATE_KEY:
         required: true
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
@@ -20,6 +40,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+env:
+  OXBOW_PILOT: ${{ inputs.pilot }}
+  OXBOW_PILOT_PUBLIC_KEY: ${{ vars.OXBOW_PILOT_PUBLIC_KEY }}
 
 jobs:
   resolve:
@@ -36,16 +61,52 @@ jobs:
       tag: ${{ steps.identity.outputs.tag }}
       epoch: ${{ steps.identity.outputs.epoch }}
       matrix: ${{ steps.identity.outputs.matrix }}
+      darwin: ${{ steps.identity.outputs.darwin }}
+      other: ${{ steps.identity.outputs.other }}
+      enabled: ${{ steps.mode.outputs.enabled }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - name: Require the exact trusted ref before checkout and credentialed jobs
+        id: mode
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          MODE: ${{ vars.OXBOW_LOCAL_MAC }}
+          FORCE_HOSTED: ${{ inputs.force_hosted }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$OXBOW_PILOT" == true ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || exit 1
+          fi
+          case "$CHANNEL:$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            preview:push:refs/heads/preview|preview:workflow_dispatch:refs/heads/preview) ;;
+            release:push:refs/tags/v*)
+              [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]] || exit 1 ;;
+            release:workflow_dispatch:refs/heads/main) ;;
+            release:workflow_dispatch:refs/heads/preview)
+              [[ "$OXBOW_PILOT" == true ]] || exit 1 ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$CHANNEL" == release && "$OXBOW_PILOT" != true ]]; then
+            [[ "$RELEASE_TAG" =~ ^v[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || exit 1
+          fi
+          enabled=false
+          if [[ "$FORCE_HOSTED" != true && ( "$MODE" == all || ( "$MODE" == preview && "$CHANNEL" == preview ) ) ]]; then
+            enabled=true
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.revision }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require release commits to belong to main
+      - name: Require release commits to belong to the trusted branch
         if: inputs.channel == 'release'
-        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
-      - uses: actions/setup-node@v7.2.0
+        run: |
+          branch=main
+          if [[ "$OXBOW_PILOT" == true && "$GITHUB_REF" == refs/heads/preview ]]; then
+            branch=preview
+          fi
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$branch"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
       - name: Resolve and validate distribution identity
@@ -58,10 +119,12 @@ jobs:
 
   checks:
     name: Checks
+    env:
+      OXBOW_PILOT: "false"
     needs: resolve
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
@@ -71,7 +134,7 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
           cache: npm
@@ -91,19 +154,64 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: scripts/check.sh all
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-audit
       - run: cargo audit
       - run: npm audit --audit-level=moderate
         working-directory: app
 
+  test-route:
+    name: Select Mac for tests
+    needs: resolve
+    if: needs.resolve.outputs.enabled == 'true'
+    environment: mac-controller
+    runs-on: ubuntu-22.04
+    timeout-minutes: 80
+    outputs:
+      executor: ${{ steps.route.outputs.executor }}
+    env:
+      PHASE: tests
+    steps:
+      - &controller-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &controller-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          package-manager-cache: false
+      - &controller-prepare
+        id: request
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          RESOLVED: ${{ toJSON(needs.resolve.outputs) }}
+        run: node scripts/macos-runner.mjs prepare
+      - &controller-run
+        name: Authorize Mac ${{ env.PHASE }} ${{ steps.request.outputs.digest }}
+        id: route
+        env:
+          MAC_APP_ID: ${{ vars.MAC_APP_ID }}
+          MAC_INSTALLATION_ID: ${{ vars.MAC_INSTALLATION_ID }}
+          MAC_APP_PRIVATE_KEY: ${{ secrets.MAC_APP_PRIVATE_KEY }}
+          OXBOW_LOCAL_MAC: ${{ vars.OXBOW_LOCAL_MAC }}
+          FORCE_HOSTED: ${{ inputs.force_hosted }}
+          MAC_RESOLVE: ${{ steps.request.outputs.resolve }}
+          MAC_DIGEST: ${{ steps.request.outputs.digest }}
+        run: exec node scripts/macos-runner.mjs run
+
   macos-tests:
     name: Tests (macOS)
-    needs: resolve
+    needs: [resolve, test-route]
+    if: >-
+      ${{ !cancelled() && needs.resolve.result == 'success' &&
+      ((needs.resolve.outputs.enabled == 'false' && needs.test-route.result == 'skipped') ||
+      (needs.test-route.result == 'success' && needs.test-route.outputs.executor == 'hosted')) }}
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
@@ -114,7 +222,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: tests
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
           cache: npm
@@ -127,17 +235,64 @@ jobs:
         working-directory: app
       - run: cargo test -p oxbow-core -p oxbow-app
 
+  gate:
+    name: Require checks and selected macOS tests
+    needs: [resolve, checks, test-route, macos-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Require exactly one successful test route
+        env:
+          VALID: >-
+            ${{ needs.resolve.result == 'success' && needs.checks.result == 'success' &&
+            ((needs.resolve.outputs.enabled == 'false' && needs.test-route.result == 'skipped' && needs.macos-tests.result == 'success') ||
+            (needs.test-route.result == 'success' && ((needs.test-route.outputs.executor == 'local' && needs.macos-tests.result == 'skipped') ||
+            (needs.test-route.outputs.executor == 'hosted' && needs.macos-tests.result == 'success')))) }}
+        run: test "$VALID" = true
+
+  package-route:
+    name: Select Mac for package
+    needs: [resolve, gate]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.resolve.outputs.enabled == 'true' }}
+    environment: mac-controller
+    runs-on: ubuntu-22.04
+    timeout-minutes: 145
+    outputs:
+      executor: ${{ steps.route.outputs.executor }}
+      transfer: ${{ steps.transfer.outputs.artifact-id }}
+    env:
+      PHASE: package
+    steps:
+      - *controller-checkout
+      - *controller-node
+      - *controller-prepare
+      - *controller-run
+      - name: Transfer validated unsigned Mac packages
+        if: steps.route.outputs.executor == 'local'
+        id: transfer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-transfer-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/macos-${{ github.run_id }}-${{ github.run_attempt }}-package/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   build:
     name: ${{ matrix.name }}
-    needs: [resolve, checks, macos-tests]
+    needs: [resolve, gate]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && inputs.channel == 'release' }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.resolve.outputs.other) }}
     runs-on: ${{ matrix.os }}
+    outputs:
+      linux-x86_64: ${{ matrix.platform == 'linux-x86_64' && steps.upload.outputs.artifact-id || '' }}
+      windows-x86_64: ${{ matrix.platform == 'windows-x86_64' && steps.upload.outputs.artifact-id || '' }}
     defaults:
       run:
         shell: bash
-    env:
+    env: &build-env
       CHANNEL: ${{ inputs.channel }}
       RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
       RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
@@ -150,8 +305,8 @@ jobs:
       OXBOW_COMMITS_SINCE_RELEASE: ${{ needs.resolve.outputs.commits_since_release }}
       PLATFORM: ${{ matrix.platform }}
       BUNDLE_DIR: target/${{ matrix.target }}/release/bundle
-    steps:
-      - uses: actions/checkout@v7.0.1
+    steps: &hosted-build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
@@ -163,7 +318,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: distribution-${{ matrix.target }}
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
           cache: npm
@@ -195,41 +350,108 @@ jobs:
         run: |
           node scripts/release.mjs verify-build
           node scripts/release.mjs collect
-      - uses: actions/upload-artifact@v7.0.2
+      - &upload-package
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: distribution-${{ matrix.platform }}
+          name: distribution-${{ github.run_attempt }}-${{ matrix.platform }}
           path: release-assets/
           if-no-files-found: error
 
-  publish:
-    name: Publish distribution packages
-    needs: [resolve, build]
+  macos-build:
+    name: ${{ matrix.name }}
+    needs: [resolve, gate, package-route]
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' &&
+      ((needs.resolve.outputs.enabled == 'false' && needs.package-route.result == 'skipped') ||
+      (needs.package-route.result == 'success' && needs.package-route.outputs.executor == 'hosted')) }}
+    strategy: &darwin
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.darwin) }}
+    runs-on: ${{ matrix.os }}
+    outputs: &mac-outputs
+      darwin-aarch64: ${{ matrix.platform == 'darwin-aarch64' && steps.upload.outputs.artifact-id || '' }}
+      darwin-x86_64: ${{ matrix.platform == 'darwin-x86_64' && steps.upload.outputs.artifact-id || '' }}
+    env: *build-env
+    steps: *hosted-build
+
+  macos-sign:
+    name: Sign ${{ matrix.name }} on Ubuntu
+    needs: [resolve, gate, package-route]
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' && needs.package-route.result == 'success' &&
+      needs.package-route.outputs.executor == 'local' && needs.package-route.outputs.transfer != '' }}
+    strategy: *darwin
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
+    outputs: *mac-outputs
+    env: *build-env
+    steps:
+      - *controller-checkout
+      - *controller-node
+      - run: npm ci --ignore-scripts
+        working-directory: app
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          digest-mismatch: error
+          artifact-ids: ${{ needs.package-route.outputs.transfer }}
+          path: unsigned
+      - name: Verify the transfer without signing credentials
+        env:
+          REQUEST_ID: ${{ github.run_id }}-${{ github.run_attempt }}-package
+        run: node scripts/macos-package.mjs verify "unsigned/$PLATFORM"
+      - name: Sign only the verified bytes
+        env:
+          REQUEST_ID: ${{ github.run_id }}-${{ github.run_attempt }}-package
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/macos-package.mjs sign "unsigned/$PLATFORM" release-assets
+      - *upload-package
+
+  assemble:
+    name: Verify the complete distribution
+    needs: [resolve, gate, package-route, build, macos-build, macos-sign]
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' &&
+      ((needs.resolve.outputs.enabled == 'false' && needs.package-route.result == 'skipped') ||
+      (needs.package-route.result == 'success' && (needs.package-route.outputs.executor == 'local' ||
+      needs.package-route.outputs.executor == 'hosted'))) }}
+    runs-on: ubuntu-22.04
+    outputs:
+      verified_id: ${{ steps.bundle.outputs.artifact-id }}
+      attempt: ${{ steps.select.outputs.attempt }}
     env:
       CHANNEL: ${{ inputs.channel }}
       RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
       RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 26.15.0
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          pattern: distribution-*
-          path: release-assets
-          merge-multiple: true
-      - name: Generate release notes and a verified update manifest
+      - *controller-checkout
+      - *controller-node
+      - name: Match successful jobs to immutable artifacts of this attempt
+        id: select
+        env:
+          BUILD_JOBS: ${{ toJSON(needs) }}
+          MAC_EXECUTOR: ${{ needs.package-route.outputs.executor || 'hosted' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          node scripts/release.mjs select-artifacts
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          digest-mismatch: error
+          artifact-ids: ${{ steps.select.outputs.ids }}
+          path: downloads
+      - name: Verify packages and generate the update manifest
+        run: |
+          node scripts/release.mjs merge-packages
           node scripts/release.mjs notes
           node scripts/release.mjs manifest
-      - name: Upload draft release or publish the Preview snapshot and index
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/publish-release.mjs
+      - id: bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.pilot && 'pilot' || 'verified' }}-${{ github.run_attempt }}
+          path: |
+            release-assets/
+            release-notes.txt
+          compression-level: 0
+          if-no-files-found: error

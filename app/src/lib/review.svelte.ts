@@ -33,7 +33,15 @@ export class ReviewSession {
   /** The Finish Review popover is open. */
   finishing = $state(false);
   /** Files the pull request changes, as the Files tab counts them. */
-  files = $state(0);
+  reviewPaths = $state.raw<Set<string> | null>(null);
+  get files() { return this.reviewPaths?.size ?? this.pr.changedFiles; }
+  get viewedCount() {
+    const paths = this.reviewPaths;
+    if (!paths) return this.viewed.size;
+    let count = 0;
+    for (const path of this.viewed) if (paths.has(path)) count++;
+    return count;
+  }
   /** The head commit whose files the Files tab shows; it can be behind `pr` while newer ones
    *  load. A review begins on it, never on a head nobody saw. */
   shown = $state<string | null>(null);
@@ -52,7 +60,6 @@ export class ReviewSession {
     this.lab = forge === "gitlab";
     this.words = wordsOf(forge);
     this.pr = pr;
-    this.files = pr.changedFiles;
     this.#run = run;
     this.#changed = changed;
     this.saves = new ReviewSaves(scope.api, target, pr.number, draft => { this.draft = draft; }, err => this.scope.confirm.fail(err));

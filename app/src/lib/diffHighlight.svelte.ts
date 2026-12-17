@@ -1,3 +1,5 @@
+import { mac } from "./keys";
+import { syntaxPalette } from "./syntaxPalette";
 import { getContext, onMount, setContext, untrack } from "svelte";
 import { createDiffHighlight } from "./diffHighlight";
 import { reactiveSlot } from "./syntaxSlot.svelte";
@@ -19,7 +21,7 @@ export function diffHighlight(scope: RepoScope) {
 }
 
 function createRepoDiffHighlight(scope: RepoScope) {
-  const syntax = createDiffHighlight(scope.api.sourceBytes, { slot: reactiveSlot });
+  const syntax = createDiffHighlight(scope.api.sourceBytes, { mac, slot: reactiveSlot });
   const scrollers = new Map<Element, { users: number; stop: () => void }>();
   let repo = scope.nav.repo;
 
@@ -52,8 +54,10 @@ function createRepoDiffHighlight(scope: RepoScope) {
   });
 
   onMount(() => {
+    const stop = syntaxPalette.onReset(() => untrack(syntax.resetPalette));
     scope.filesChanged.add(syntax.refresh);
     return () => {
+      stop();
       scope.filesChanged.delete(syntax.refresh);
       syntax.active(false);
       syntax.reset();
@@ -63,8 +67,10 @@ function createRepoDiffHighlight(scope: RepoScope) {
   return {
     needBlock(diff: FileDiff, split: boolean, limits: CodeLimits, node: HTMLElement) {
       const root = scrollerOf(node);
-      let visible = nearNow(node, root, 0);
-      const release = syntax.need(diff, split, limits, () => visible);
+      // Avoid forcing layout while cached rows mount. Until the first observation,
+      // measure only when the highlighter needs to fill its viewport cache.
+      let visible: boolean | undefined;
+      const release = syntax.need(diff, split, limits, () => visible ?? nearNow(node, root, 0));
       const stop = observeNear(node, root, (near) => {
         if (near === visible) return;
         visible = near;

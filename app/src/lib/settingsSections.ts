@@ -1,30 +1,29 @@
 // The Settings window's sections for Oxbow's own settings, which save at once to settings.json
 // and reach the main window through prefs: General, Appearance, Diff & Text and External Tools.
 
-import { api } from "./api";
-import { backgroundIntensity, previewIntensity, saveIntensity } from "./backgroundIntensity.svelte";
+import { ABSTRACT_PRESETS, isAbstractBackground, resolveBackgroundSource } from "./abstractBackgrounds";
+import {
+  backgroundIntensity, previewIntensity, saveIntensity,
+  sidebarTransparency, previewSidebarTransparency, saveSidebarTransparency,
+} from "./backgroundIntensity.svelte";
 import { BRANCH_PALETTES, branchPaletteById } from "./branchPalettes";
 import { confirm, type Request } from "./confirm.svelte";
-import { shortcut } from "./keys";
+import { mac, shortcut } from "./keys";
 import { NOTIFICATION_POSITIONS, NOTIFICATION_STYLES, notificationPreviewText, type NotificationPosition, type NotificationStyle } from "./notifications";
-import { activeCodeThemeSetting, effectiveCodeTheme, prefs, selectCodeTheme, stepCodeTheme } from "./prefs.svelte";
+import { activeCodeThemeSetting, prefs, selectCodeTheme } from "./prefs.svelte";
 import { REPOSITORY_TAB_TAGS, TAB_TAG_COLOR_KEY, TAB_TAG_STYLE_KEY, tabTagLabelProblem, type RepositoryTabTagId, type TabTagStyle } from "./repositoryTabTags";
 import { model, prefRow } from "./settingsModel.svelte";
 import { REPOSITORY_TAB_TAGS_GROUP, UNDO_HISTORY_GROUP } from "./settingsNavigation";
 import { opts, type Group, type Option, type Section } from "./settingsRows";
-import { codeThemeEntries, compareThemeNames } from "./themes";
+import { themeStore } from "./themeStore.svelte";
+import { adjacentTheme, pickerThemes, themeFallback } from "./themePicker";
+import { compareThemeNames } from "./themes";
 import { tips, TIP_COUNT } from "./tips.svelte";
 import type { OpenApp } from "./types";
 import { channelDescription, installedVersion, updateChannels } from "./updates";
 import { updates } from "./updates.svelte";
 
 const confirmOff = () => !prefs.get("oxbow.confirm.enabled");
-let themeWarmup: ReturnType<typeof setTimeout>;
-
-function warmCodeTheme(theme: string) {
-  clearTimeout(themeWarmup);
-  themeWarmup = setTimeout(() => { void api.warmCodeTheme(theme).catch(() => {}); }, 100);
-}
 
 export function previewNotification() {
   confirm.say(
@@ -78,6 +77,13 @@ export const generalSection: Section = {
       rows: [
         prefRow("oxbow.windows.repositoryTabs", "Show repository tabs", "switch", {
           off: () => prefs.pending("oxbow.windows.repositoryTabs"),
+        }),
+        prefRow("oxbow.windows.tabShortcutHints", "Tab shortcut hints", "seg", {
+          options: () => [
+            { value: "compact", label: "Compact" },
+            { value: "hold", label: mac ? "Hold ⌘" : "Hold Ctrl" },
+          ],
+          off: () => !prefs.get("oxbow.windows.repositoryTabs"),
         }),
         prefRow("oxbow.windows.showOpenInEditor", "Show Open in Editor button", "switch"),
       ],
@@ -176,7 +182,12 @@ const branchPaletteOptions = BRANCH_PALETTES
   .map((palette) => ({ value: palette.id, label: palette.name }))
   .sort((a, b) => compareThemeNames(a.label, b.label));
 
-export const themeSection: Section = {
+function savedTheme(slot: ReturnType<typeof activeCodeThemeSetting>) {
+  const id = prefs.get(slot);
+  return themeStore.resolve(id, themeFallback(slot, id));
+}
+
+export const themeSection = (openThemePicker: () => void): Section => ({
   id: "theme",
   label: "Appearance",
   groups: () => {
@@ -204,12 +215,13 @@ export const themeSection: Section = {
             off: () => prefs.pending("oxbow.theme.detectSystem"),
             control: {
               type: "menu",
-              value: () => effectiveCodeTheme().name,
-              entries: () => codeThemeEntries(effectiveCodeTheme(), (theme) => {
-                clearTimeout(themeWarmup);
-                selectCodeTheme(theme);
-              }, warmCodeTheme),
-              step: stepCodeTheme,
+              dialog: openThemePicker,
+              value: () => savedTheme(activeCodeThemeSetting()).name,
+              step: direction => {
+                const slot = activeCodeThemeSetting();
+                const next = adjacentTheme(pickerThemes(themeStore.entries(), slot), savedTheme(slot).id, direction);
+                if (next) selectCodeTheme(next.id);
+              },
             },
           },
         ],
@@ -297,19 +309,21 @@ export const themeSection: Section = {
       },
       {
         title: "Background",
-        setting: { kind: "prefGroup", keys: ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity"] },
+        setting: { kind: "prefGroup", keys: ["oxbow.background.source", "oxbow.background.image", "oxbow.background.intensity", "oxbow.background.sidebarTransparency", "oxbow.background.tagEcho"] },
         preview: "background",
         rows: [
           prefRow("oxbow.background.source", "Background", "popup", {
             setting: { kind: "pref", key: "oxbow.background.source", resetWithGroup: true },
-            options: () => [
-              { value: "none", label: "None" },
-              { value: "spring", label: "Spring" },
-              { value: "summer", label: "Summer" },
-              { value: "autumn", label: "Autumn" },
-              { value: "winter", label: "Winter" },
-              { value: "custom", label: "Custom image" },
-            ],
+            control: {
+              type: "popup",
+              options: () => [
+                { value: "none", label: "None" },
+                ...ABSTRACT_PRESETS.map((preset) => ({ value: preset.id, label: preset.name })),
+                { value: "custom", label: "Custom image" },
+              ],
+              get: () => resolveBackgroundSource(prefs.get("oxbow.background.source")),
+              set: (value) => prefs.set("oxbow.background.source", value as never),
+            },
           }),
           {
             id: "oxbow.background.image",
@@ -321,14 +335,27 @@ export const themeSection: Section = {
             id: "oxbow.background.intensity",
             label: "Intensity",
             setting: { kind: "pref", key: "oxbow.background.intensity", resetWithGroup: true },
-            off: () => prefs.get("oxbow.background.source") === "none",
+            off: () => resolveBackgroundSource(prefs.get("oxbow.background.source")) === "none",
             control: { type: "range", min: 0, max: 100, step: 1, suffix: "%", get: () => backgroundIntensity.value ?? prefs.get("oxbow.background.intensity"), set: previewIntensity, commit: () => { void saveIntensity(); } },
           },
+          {
+            id: "oxbow.background.sidebarTransparency",
+            label: "Sidebar transparency",
+            sub: "Controls how much of the background shows through the frosted-glass sidebar.",
+            setting: { kind: "pref", key: "oxbow.background.sidebarTransparency", resetWithGroup: true },
+            off: () => resolveBackgroundSource(prefs.get("oxbow.background.source")) === "none",
+            control: { type: "range", min: 0, max: 100, step: 1, suffix: "%", get: () => sidebarTransparency.value ?? prefs.get("oxbow.background.sidebarTransparency"), set: previewSidebarTransparency, commit: () => { void saveSidebarTransparency(); } },
+          },
+          prefRow("oxbow.background.tagEcho", "Echo repository & tab tag", "switch", {
+            setting: { kind: "pref", key: "oxbow.background.tagEcho", resetWithGroup: true },
+            sub: "Subtly adapts the composition per repository and harmonizes with its tab or project tag color.",
+            off: () => !isAbstractBackground(resolveBackgroundSource(prefs.get("oxbow.background.source"))),
+          }),
         ],
       },
     ];
   },
-};
+});
 
 export const diffSection: Section = {
   id: "diff",

@@ -10,12 +10,24 @@ use std::sync::{Arc, Mutex, Weak};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{GitCommand, literal};
-use crate::commit::FileChange;
+use crate::commit::{FileChange, FileStatus};
 use crate::error::{Error, Result};
 use crate::repo::Repo;
 
-fn is_commit_hex(name: &str) -> bool {
+mod base;
+
+pub(crate) fn is_commit_hex(name: &str) -> bool {
     (4..=64).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+// A reversed rename starts at the name recorded by git log --name-only on Base.
+// For copies the original is a different file and must not supply the commit.
+fn base_path(file: &FileChange) -> &str {
+    if file.status == FileStatus::Renamed {
+        file.old_path.as_deref().unwrap_or(&file.path)
+    } else {
+        &file.path
+    }
 }
 
 /// At most this many commits of each side are listed.
@@ -47,7 +59,7 @@ pub struct CompareCommit {
 pub struct CompareFile {
     #[serde(flatten)]
     pub file: FileChange,
-    /// The newest commit of the compared side that touched the file.
+    /// The newest commit that touched the file on the compared side, or on Base for only_base.
     pub last: Option<String>,
     /// Tip to Tip only: the difference comes from the base side's newer commits alone.
     pub only_base: bool,
@@ -222,10 +234,10 @@ impl Repo {
         let touched_ahead = self.touched(&base_id, &target_id, &paths)?;
         let touched_behind = match mode {
             CompareMode::Tips => {
-                let left: Vec<&str> = paths
+                let left: Vec<&str> = changes
                     .iter()
-                    .copied()
-                    .filter(|p| !touched_ahead.contains_key(*p))
+                    .filter(|file| !touched_ahead.contains_key(&file.path))
+                    .map(base_path)
                     .collect();
                 self.touched(&target_id, &base_id, &left)?
             }
@@ -234,8 +246,9 @@ impl Repo {
         let files = changes
             .into_iter()
             .map(|file| {
-                let last = touched_ahead.get(&file.path).cloned();
-                let only_base = last.is_none() && touched_behind.contains_key(&file.path);
+                let ahead = touched_ahead.get(&file.path);
+                let last = ahead.or_else(|| touched_behind.get(base_path(&file))).cloned();
+                let only_base = ahead.is_none() && last.is_some();
                 CompareFile { file, last, only_base }
             })
             .collect();

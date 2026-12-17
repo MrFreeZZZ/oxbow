@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import { GRAPH_FIRST_LANE_X, maxPassingColumn } from "../src/lib/graph.ts";
+import type { History } from "../src/lib/types.ts";
+
+const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
+
+function makeHistory(rows: { column: number; segments?: { from: number; to: number }[] }[], runs: { first: number; last: number; column: number }[] = []): History {
+  return {
+    rows: rows.map((row, index) => ({
+      id: `c${index}`,
+      summary: `Commit ${index}`,
+      author: { name: "A", email: "a@example.com" },
+      time: index,
+      parents: [],
+      labels: [],
+      graph: {
+        column: row.column,
+        color: row.column,
+        segments: (row.segments ?? []).map((s) => ({ from: s.from, to: s.to, color: s.from })),
+      },
+    })),
+    runs: runs.map((r) => ({ ...r, color: r.column })),
+    leadIns: [],
+    lanes: 4,
+    head: { branch: "main", detached: false },
+    trunk: "main",
+    loaded: rows.length,
+    truncated: false,
+    submodules: [],
+  } as unknown as History;
+}
+
+test("GRAPH_FIRST_LANE_X stays 20 and maxPassingColumn follows lanes alongside an expanded commit", () => {
+  assert.equal(GRAPH_FIRST_LANE_X, 20);
+  const history = makeHistory(
+    [
+      { column: 0, segments: [{ from: 0, to: 0 }] },
+      { column: 1, segments: [{ from: 1, to: 1 }, { from: 3, to: 1 }] },
+      { column: 2, segments: [{ from: 2, to: 2 }] },
+    ],
+    [
+      { first: 0, last: 2, column: 2 },
+    ],
+  );
+  // Row 0 sits at column 0 while run column 2 passes beside it.
+  assert.equal(maxPassingColumn(history, 0, 0), 2);
+  // Row 1 sits at column 1 while own segment exits from column 3.
+  assert.equal(maxPassingColumn(history, 1, 1), 3);
+  // Row 2 sits at column 2 with no further lanes to the right.
+  assert.equal(maxPassingColumn(history, 2, 2), 2);
+});
+
+test("the commit mask covers vertical lines even when the path group's bounding box has zero width", () => {
+  const historyList = read("../src/lib/HistoryList.svelte");
+  assert.match(historyList, /<mask id=\{maskId\} maskUnits="userSpaceOnUse"/);
+  assert.match(historyList, /<g mask=\{`url\(#\$\{maskId\}\)`\}>/);
+});
+
+test("FileLineCounts trims zeros only when requested and styles additions/deletions by class", () => {
+  const counts = read("../src/lib/FileLineCounts.svelte");
+  assert.match(counts, /let \{ add, del, trimZero = false \}/);
+  assert.match(counts, /\{#if !trimZero \|\| add > 0\}<span class="add">\+\{add\}<\/span>\{\/if\}/);
+  assert.match(counts, /\{#if \(!trimZero \|\| add > 0\) && \(!trimZero \|\| del > 0\)\}\{" "\}\{\/if\}/);
+  assert.match(counts, /\{#if !trimZero \|\| del > 0\}<span class="del">−\{del\}<\/span>\{\/if\}/);
+  assert.match(counts, /\.file-line-counts > \.add\b/);
+  assert.match(counts, /\.file-line-counts > \.del\b/);
+
+  const badge = read("../src/lib/FileBadge.svelte");
+  assert.match(badge, /trimZero = false/);
+  assert.match(badge, /<FileLineCounts add=\{file\.additions\} del=\{file\.deletions\} \{trimZero\} \/>/);
+
+  const commitPanel = read("../src/lib/CommitPanel.svelte");
+  assert.equal(commitPanel.includes("<FileBadge "), false, "standalone commit rows must also trim zero counts");
+  assert.match(commitPanel, /<FileLineCounts add=\{totals.add\} del=\{totals.del\} \/>/);
+  assert.match(read("../src/lib/FileListRow.svelte"), /trimZero=\{fileListDefaults.trimZero\}/);
+  for (const screen of ["StashFiles", "CompareFiles", "CommitPanel", "ComparisonDiffPane"]) {
+    assert.match(read("../src/lib/" + screen + ".svelte"), /<FileListRow [^>]*\bchange=/);
+  }
+
+  // Working-copy rows also opt into trimming. The overview keeps both totals.
+  const changesRow = read("../src/lib/ChangesFileRow.svelte");
+  assert.match(changesRow, /trimZero=\{fileListDefaults.trimZero\}/);
+  assert.doesNotMatch(read("../src/lib/ChangesPanel.svelte"), /trimZero/);
+});
+
+test("Light: Mirror floating pill and history capsule tokens stay unified across tabs and inline files", () => {
+  const css = read("../src/app.css");
+  for (const [token, expectedCount] of [
+    ["--history-cap-fill", 2],
+    ["--history-cap-border", 3],
+    ["--history-cap-active-fill", 2],
+    ["--history-cap-active-border", 3],
+    ["--history-cap-head-wash", 2],
+  ] as const) {
+    const count = css.split(token).length - 1;
+    assert.ok(count >= expectedCount, `expected >= ${expectedCount} definitions for ${token}, got ${count}`);
+  }
+
+  const tabs = read("../src/lib/RepoTabStrip.svelte");
+  const diffList = read("../src/diff-list.css");
+  const mirrorFill = "color-mix(in srgb, var(--text) 10%, var(--win))";
+  assert.ok(tabs.includes(mirrorFill), "RepoTabStrip active light tab must use Light: Mirror fill");
+  assert.ok(diffList.includes(mirrorFill), "History inline selected light file must use Light: Mirror fill");
+  const stashList = read("../src/lib/StashList.svelte");
+  assert.ok(stashList.includes("class:expanded-capsule={open}"));
+  assert.ok(read("../src/lib/StashFiles.svelte").includes('<FileList variant="stash"'));
+  assert.ok(read("../src/lib/FileList.svelte").includes('class="file-list history-inline-files"'));
+  assert.doesNotMatch(diffList, /\.history-file-guide/);
+
+  const inlineSection = diffList.slice(diffList.indexOf(".history-inline-files {"));
+  assert.doesNotMatch(inlineSection, /\[aria-current="true"\]:focus/, "Clicking an inline file must not add an extra focus ring");
+  assert.doesNotMatch(inlineSection, /outline:\s*2px solid var\(--accent\)/, "Keyboard focus uses a subtle 1px neutral inset rim");
+  assert.ok(inlineSection.includes("inset 0 0 0 1px color-mix(in srgb, var(--text) 36%, transparent)"));
+  assert.match(inlineSection, /\.history-inline-files \.diff-list-file > button\.name\.diff-list-row-control::after\s*\{\s*content:\s*none;\s*\}/);
+
+  const historyList = read("../src/lib/HistoryList.svelte");
+  assert.match(historyList, /return GRAPH_FIRST_LANE_X - PAD_LEFT \+ LANE \* lanes \+ 15;/);
+});

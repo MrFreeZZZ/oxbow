@@ -2,9 +2,10 @@
 // so History still runs against Git and the real App and RepoWindow handle the delayed response.
 export async function exerciseRepositoryTabQueue(page, paths) {
   const { a, b, c, d, missing, extra } = paths;
-  const tab = (folder) => page.all(".repo-tab-view.active [data-tab-id]").find(el => el.title === folder);
+  const tab = (folder) => page.all(".repo-tab-view.active [data-tab-id]").find(el => el.dataset.tabPath === folder);
   const label = (folder) => folder.split("/").at(-1);
   const selected = (folder) => tab(folder)?.getAttribute("aria-current") === "true";
+  const homeSelected = () => document.querySelector('.repo-tab-view.active [data-tab-id="home"][aria-current="true"]');
   const opening = (folder) => tab(folder)?.getAttribute("aria-busy") === "true";
   const panel = (folder) => document.querySelector(".repo-tab-view.active[role=region]")?.getAttribute("aria-label") === label(folder);
   const welcome = () => page.all(".repo-tab-view.active .welcome-body").length > 0;
@@ -122,9 +123,9 @@ export async function exerciseRepositoryTabQueue(page, paths) {
     const dRead = hold(d);
     await page.click("Repository menu");
     await page.click("Oxbow Home");
-    await page.until(() => selected("Oxbow Home") && welcome(), "Home visible");
+    await page.until(() => homeSelected() && welcome(), "Home visible");
     key(true);
-    await page.until(() => dRead.started && opening(d) && selected("Oxbow Home") && welcome(), "D loading while Home is current");
+    await page.until(() => dRead.started && opening(d) && homeSelected() && welcome(), "D loading while Home is current");
     key();
     await shown(b);
     dRead.release();
@@ -142,10 +143,13 @@ export async function exerciseRepositoryTabQueue(page, paths) {
 
     refuseClose = false;
     await page.click(`Close ${label(c)} tab`);
-    await page.until(() => !tab(c) && openStarts.includes(missing), "missing neighbor tried after close");
+    // The fallback panel is visible while the missing neighbor is still opening.
+    // A close during that read shares the request instead of starting another retry.
+    await page.until(() => !tab(c) && openStarts.includes(missing) && !opening(missing), "missing neighbor tried after close");
     await shown(d);
     await page.click(`Close ${label(d)} tab`);
-    await page.until(() => !tab(d) && openStarts.filter(folder => folder === missing).length === 2, "the neighbor retried after closing D");
+    await page.until(() => !tab(d) && openStarts.filter(folder => folder === missing).length === 2 && !opening(missing),
+      "the neighbor retried after closing D");
     await shown(b);
     await page.click(`Close ${label(b)} tab`);
     await page.until(() => !tab(b) && welcome() && !selected(missing) &&

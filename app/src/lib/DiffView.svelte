@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+  import CheckboxMark from "./CheckboxMark.svelte";
   import { useRepoScope } from "./repoScope";
   import type { Snippet } from "svelte";
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
@@ -334,6 +335,7 @@
     find = null,
     matchCase = true,
     commit = null,
+    onFileHistory,
     history = true,
     stashContext,
     picker = null,
@@ -379,6 +381,8 @@
     matchCase?: boolean;
     /** The commit shown, so File History starts on it. */
     commit?: string | null;
+    /** Comparisons can open a different path and commit for each file. */
+    onFileHistory?: (file: FileDiff["file"]) => void;
     /** Offer File History; not on File History itself. */
     history?: boolean;
     stashContext?: "tracked" | "untracked" | "comparison";
@@ -1207,7 +1211,7 @@
     aria-label="{on ? 'Unselect' : 'Select'} line {line.newLine ?? line.oldLine}"
     title="Pick this line; Shift-click picks a range"
     onclick={(e) => picker!.toggle(hunk, i, e.shiftKey)}
-  ><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg></button>
+  ><CheckboxMark {on} /></button>
 {/snippet}
 
 {#snippet plus(diff: FileDiff, hunk: Hunk, line: DiffLine, i: number)}
@@ -1231,9 +1235,9 @@
   {@const no = line.newLine}
   {@const destination = editorLine(diff, line)}
   {#if no !== null && destination !== null && openLabel}
-    <button class="no opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${openLabel} at line ${destination}`}>{no}</button>
+    <button class="no code-line-number opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${openLabel} at line ${destination}`}>{no}</button>
   {:else}
-    <span class="no">{no ?? ""}</span>
+    <span class="no code-line-number">{no ?? ""}</span>
   {/if}
 {/snippet}
 
@@ -1247,7 +1251,7 @@
   {@const faded = picked.size > 0 && !!line && line.kind !== "context" && !on}
   {@const lit = !!line && !!notes?.lit(diff, line)}
   <div
-    class="half {line ? `${line.kind} ${diffInkRow(tone)}` : 'empty'}"
+    class="half {line ? `${line.kind} ${diffInkRow(tone)}` : 'empty diff-empty-side'}"
     data-side={side}
     class:picking
     class:faded
@@ -1260,7 +1264,7 @@
     {#if picking}
       {#if line && at !== null && line.kind !== "context"}{@render pickBox(hunk, line, at, on)}{:else}<span></span>{/if}
     {/if}
-    {#if side === "right" && line}{@render newNo(diff, line, openLabel)}{:else}<span class="no">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
+    {#if side === "right" && line}{@render newNo(diff, line, openLabel)}{:else}<span class="no code-line-number">{line ? ((side === "left" ? line.oldLine : line.newLine) ?? "") : ""}</span>{/if}
     {#if line}
       {@const { text, counted } = splitFindLine(line, side)}
       {@const words = !wordHighlight ? null : side === "left" ? rows[r].leftWords : rows[r].rightWords}
@@ -1328,7 +1332,7 @@
             {#if picking}
               {#if line.kind !== "context"}{@render pickBox(hunk, line, i, on)}{:else}<span></span>{/if}
             {/if}
-            <span class="no">{line.oldLine ?? ""}</span>
+            <span class="no code-line-number">{line.oldLine ?? ""}</span>
             {@render newNo(diff, line, openLabel)}
             {@render code(rangesFor, diff, line, tone, line.kind === "removed" ? "left" : "right", true, line.text)}
           </div>
@@ -1462,12 +1466,12 @@
   {@const cut = shownCut?.diff === diff ? shownCut : null}
   {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext)}
   <section class="file" class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
-    <header class="background-sticky">
+    <!-- Only pinned headers cover code. A fixed background on each scrolling bar jitters in WebKit. -->
+    <header class:background-sticky={!isShut}>
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="bar"
-        class:foldable
         style:--lane={lane(color)}
         style:--name={plate(color)}
         oncontextmenu={onFileMenu ? (e) => onFileMenu(e, diff) : undefined}
@@ -1500,7 +1504,9 @@
           {/if}
         {/if}
         {#if openable && history && (!stashContext || diff.file.status !== "added") && diff.file.status !== "untracked" && !diff.file.submodule}
-          <button class="toggle" onclick={() => nav.openFile(stashContext ? diff.file.oldPath ?? diff.file.path : diff.file.path, commit)} aria-label="File history" title="File History and Blame">
+          <button class="toggle" onclick={() => onFileHistory ? onFileHistory(diff.file)
+            : nav.openFile(stashContext ? diff.file.oldPath ?? diff.file.path : diff.file.path, commit)}
+            aria-label="File history" title="File History and Blame">
             <LucideIcon name="history" size={16} />
           </button>
         {/if}
@@ -1646,7 +1652,7 @@
       {@const near = reactiveSlot<boolean>()}
       {@const focused = reactiveSlot(false)}
       {@const onNear = (value: boolean) => { near.value = value; }}
-      <div class="code mono selectable" class:solid use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
+      <div class="code mono selectable numbered-code" class:solid use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
         onfocusin={() => { focused.value = true; }}
         onfocusout={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.value = false;
@@ -1734,7 +1740,14 @@
     align-self: stretch;
     margin-left: calc(-1 * var(--file-toggle-overlap));
     padding-left: var(--space-1);
-    border-radius: var(--radius-m);
+    border-radius: 9px 0 0 9px;
+  }
+  .file-toggle:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  :global(:root[data-contrast="more"]) .file-toggle:focus-visible {
+    box-shadow: inset 0 0 0 3px var(--accent);
   }
   .file-name,
   .file-toggle,
@@ -1751,7 +1764,7 @@
   }
   .file-actions {
     flex-shrink: 0;
-    gap: var(--space-2);
+    gap: 2px;
   }
   .file-actions:empty {
     display: none;
@@ -1761,10 +1774,16 @@
     height: 14px;
     flex-shrink: 0;
     color: var(--name);
-    transition: transform 0.15s ease;
+    transition: transform 0.15s ease, opacity 120ms ease;
   }
   .chevron.shut {
     transform: rotate(-90deg);
+  }
+  .file.shut > header .bar .chevron {
+    opacity: 0.72;
+  }
+  .file.shut > header .bar:has(> .file-toggle:is(:hover, :focus-visible)) .chevron {
+    opacity: 1;
   }
   .why {
     overflow: hidden;
@@ -1780,17 +1799,15 @@
     z-index: 1;
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
+  }
+  header:has(.context-action) {
     container-type: inline-size;
   }
   .file.shut > header {
-    position: static;
-    container-type: normal;
+    position: relative;
   }
   .file.compact > header {
-    padding: 0 0 1px;
-  }
-  .file.compact:not(.shut) > header {
-    padding: 0 0 3px;
+    padding: 0 0 4px;
   }
   .file.compact > header + .banner {
     margin-top: 0;
@@ -1808,10 +1825,9 @@
     margin-bottom: 0;
   }
   .bar {
-    --file-bar-inset: 14px;
+    --file-bar-inset: 11px;
     --file-toggle-overlap: 6px;
     --file-chevron-width: 14px;
-    --file-status-offset: var(--file-bar-inset);
     --file-bar-wash: transparent;
     display: flex;
     align-items: center;
@@ -1819,35 +1835,28 @@
     height: 30px;
     padding: 0 var(--space-1) 0 var(--file-bar-inset);
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-fill), transparent);
-    background-image:
-      linear-gradient(var(--file-bar-wash), var(--file-bar-wash)),
-      linear-gradient(to right, light-dark(
-        color-mix(in srgb, var(--lane) 38%, transparent),
-        color-mix(in srgb, var(--lane) 65%, transparent)
-      ), transparent calc(var(--file-status-offset) + var(--diff-list-badge-size) + var(--space-1)));
-    border: 1px solid color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
-    border-radius: var(--radius-m);
-    box-shadow: inset 3px 0 0 var(--lane);
-    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+    background-image: linear-gradient(var(--file-bar-wash), var(--file-bar-wash));
+    border: 0;
+    border-radius: 9px;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lane) var(--diff-bar-border), transparent);
+    transition: background-color 120ms ease, box-shadow 120ms ease;
     font-size: var(--text-small);
-  }
-  .bar.foldable {
-    --file-status-offset: calc(var(--file-bar-inset) - var(--file-toggle-overlap) + 2 * var(--space-1) + var(--file-chevron-width));
   }
   .file.shut > header .bar {
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-fill), transparent);
-    border-color: color-mix(in srgb, var(--lane) var(--diff-bar-shut-border), transparent);
-    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--lane) var(--diff-bar-shut-stripe), transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lane) var(--diff-bar-shut-border), transparent);
   }
   .file:global([data-stuck]) > header .bar {
     background-color: color-mix(in srgb, var(--lane) var(--diff-bar-stuck-fill), transparent);
-    box-shadow: inset 3px 0 0 var(--lane), var(--diff-sticky-shadow);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--lane) var(--diff-bar-stuck-border), transparent),
+      var(--diff-sticky-shadow);
   }
   .bar:has(> .file-toggle:hover) {
-    --file-bar-wash: var(--hover-wash);
+    --file-bar-wash: color-mix(in srgb, var(--lane) var(--diff-bar-hover-wash), transparent);
   }
   .bar:has(> .file-toggle:active) {
-    --file-bar-wash: var(--press-wash);
+    --file-bar-wash: color-mix(in srgb, var(--lane) var(--diff-bar-press-wash), transparent);
   }
   .bar .diff-list-badge {
     background: transparent;
@@ -1856,10 +1865,16 @@
     min-width: 0;
     display: flex;
     font-weight: 400;
-    color: var(--name);
+    color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .file.shut > header .bar .path {
+    color: color-mix(in srgb, var(--text) var(--diff-bar-shut-text), transparent);
+  }
+  .file.shut > header .bar:has(> .file-toggle:is(:hover, :focus-visible)) .path {
+    color: var(--text);
   }
   .path.bold {
     font-weight: 600;
@@ -1893,9 +1908,9 @@
     color: var(--red);
   }
   .toggle {
-    width: 26px;
-    height: 26px;
-    border-radius: var(--radius-m);
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-s);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1906,8 +1921,24 @@
     cursor: default;
   }
   .toggle.on {
-    background: var(--win);
+    background: color-mix(in srgb, var(--text) 2%, var(--win));
     color: var(--text);
+    box-shadow:
+      0 1px 2.5px rgb(0 0 0 / 11%),
+      inset 0 0 0 1px color-mix(in srgb, var(--text) 19%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 85%);
+  }
+  :global(:root[data-theme="dark"]) .toggle.on {
+    background: color-mix(in srgb, var(--text) 19%, var(--win));
+    color: var(--text);
+    box-shadow:
+      0 1px 2.5px rgb(0 0 0 / 36%),
+      inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 10%);
+  }
+  :global(:root[data-contrast="more"]) .toggle.on {
+    background: color-mix(in srgb, var(--text) 15%, var(--win));
+    box-shadow: inset 0 0 0 1.5px var(--text);
   }
   @container (max-width: 350px) {
     .bar:has(.context-action) .path {
@@ -1989,20 +2020,17 @@
     /* Keep rows inside the scroller backing store when unrelated transform animations run. */
     isolation: isolate;
   }
-  /* The number columns fit the longest line number at the code's size. */
-  .code {
-    --empty-side: color-mix(in srgb, var(--text2) 10%, transparent);
-  }
   .code.solid {
     background: var(--code-bg, var(--win));
   }
+  /* The number columns fit the longest line number at the code's size. */
   .line {
     --no: calc(var(--digits, 3) * 1ch + 18px);
     display: grid;
-    grid-template-columns: var(--no) var(--no) 1fr;
+    grid-template-columns: var(--no) var(--no) minmax(0, 1fr);
   }
   .line.picking {
-    grid-template-columns: 24px var(--no) var(--no) 1fr;
+    grid-template-columns: 24px var(--no) var(--no) minmax(0, 1fr);
   }
   .line.faded > :not(.pick, .no, .text),
   .half.faded > :not(.pick, .no, .text) {
@@ -2031,10 +2059,6 @@
   .half.removed,
   .line.removed {
     background: var(--whole-diff-layer, none) var(--diff-del, var(--del));
-  }
-  /* No line on this side: soft hatching, as VS Code marks it, so the eye keeps the rows level. */
-  .half.empty {
-    background: repeating-linear-gradient(-45deg, transparent 0 6px, var(--empty-side) 6px 7px) var(--code-filler, transparent);
   }
   /* Comments: a + on the line under the pointer, the lines one is written on lit in Steel. */
   .line[data-line],
@@ -2086,38 +2110,10 @@
     width: 14px;
     height: 14px;
     border-radius: var(--radius-xs);
-    border: 1.2px solid var(--text2);
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-  }
-  .pick svg {
-    width: 11px;
-    height: 11px;
-    fill: none;
-    stroke: transparent;
-    stroke-width: 2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .pick.on {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  .pick.on svg {
-    stroke: #fff;
   }
   .no {
-    color: var(--line-no, var(--text2));
-    text-align: right;
     padding-right: 10px;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  .no.opens:hover {
-    color: var(--accent-text);
-    text-decoration: underline;
   }
   /* Wrapped, a long line breaks between words, and inside a word only one longer than the line. */
   .text {
