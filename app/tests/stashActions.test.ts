@@ -39,7 +39,7 @@ function menus(busy: boolean, paths: string[]) {
     ctx: { history: { head: { branch: "preview" }, operation: busy ? { kind: "merge" } : null } },
     row: {
       stash: { index: 1, id: "saved", title: "Work", base: "base", branch: null },
-      files: { tracked: [tracked], untracked: [added] }, checked: new Set(paths), query: "new.txt",
+      files: { tracked: [tracked], untracked: [added] }, checked: new Set(paths), query: { text: "new.txt" },
     },
     run: (request: Request) => requests.push(request),
     copy: (text: string) => copied.push(text),

@@ -6,12 +6,13 @@
   import { showFileFilter, type FileFilterState } from "./fileFilter";
   import { fileListDefaults, fileListStyle, fileListVariants, type FileListVariant } from "./fileListSettings";
 
-  let { variant, total, filter, onFilter, color, onkeydown, header, tools, children, collapsed = false,
+  let { variant, total, filter, onFilter, onFilterCleared, color, onkeydown, header, tools, children, collapsed = false,
     sharedMode = false, trigger = $bindable(), externalTrigger = false }: {
     variant: FileListVariant;
     total: number;
     filter: FileFilterState;
     onFilter: (state: FileFilterState) => void;
+    onFilterCleared?: () => void;
     color?: number;
     onkeydown?: (event: KeyboardEvent) => void;
     header?: Snippet<[Snippet]>;
@@ -29,7 +30,18 @@
   const policy = $derived(fileListVariants[variant].filter);
   const visible = $derived(showFileFilter(policy, total, filter, opened));
 
-  // History owns the commit heading outside the virtualized block.
+  // WebKit scrolls the focused input into view after painting its cleared value.
+  // Restore a virtual row afterwards, unless the query or the owner changed again.
+  let hadQuery = false;
+  $effect(() => {
+    const restore = hadQuery && !filter.text && onFilterCleared;
+    hadQuery = !!filter.text;
+    if (!restore) return;
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(restore); });
+    return () => cancelAnimationFrame(frame);
+  });
+
+  // History and Compare own their card headings outside the virtualized block.
   $effect(() => {
     if (!externalTrigger) return;
     trigger = visible ? undefined : reveal;
@@ -70,7 +82,7 @@
   {#if !sharedMode}<FileListMode />{/if}
 {/snippet}
 
-<div class="file-list history-inline-files" class:rail={fileListDefaults.rail && !sharedMode && !collapsed} style={fileListStyle} data-file-list={variant}>
+<div class="file-list history-inline-files" class:rail={fileListDefaults.rail && variant !== "history" && variant !== "worktree" && !collapsed} style={fileListStyle} data-file-list={variant}>
   <div class="history-file-list">
     {#if header}{@render header(controls)}{/if}
     {#if !collapsed && (visible || tools || !header && (!sharedMode || !externalTrigger))}

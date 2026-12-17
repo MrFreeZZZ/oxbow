@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { originalStashFile, stashDiffGroups, initialStash, toggleStash, openStashTarget, reconcileStashes, stashKeys, stashPosition, stashFiles, matchesFile, togglePaths, stashStatus, selectedLabel, detailQueue } from "../src/lib/stashView.ts";
+import { originalStashFile, stashDiffGroups, initialStash, toggleStash, openStashTarget, reconcileStashes, stashKeys, stashPosition, stashFiles, filteredFiles, selectablePaths, togglePaths, stashStatus, selectedLabel, detailQueue } from "../src/lib/stashView.ts";
 import type { FileChange } from "../src/lib/types.ts";
 
 const tracked: FileChange = { path: "same.ts", oldPath: "Old.ts", status: "modified", binary: false, additions: 6, deletions: 4 };
@@ -36,8 +36,18 @@ test("the third parent contributes once and file filters match the old path", ()
   assert.deepEqual([...f.tracked,...f.untracked].reduce(([a,d],x)=>[a+x.additions,d+x.deletions],[0,0]),[15,4]);
   assert.deepEqual(stashFiles([added],[added]).tracked,[]);
   assert.deepEqual(stashFiles([tracked],[]).tracked,[tracked]);
-  assert.ok(matchesFile(tracked," old.TS "));
-  assert.ok(!matchesFile(added,"old"));
+  assert.deepEqual(filteredFiles(f, { text: " old.TS " }), { tracked: [tracked], untracked: [] });
+  assert.equal(filteredFiles(f, { text: " " }), f);
+});
+
+test("checking matches keeps hidden paths and excludes a matching submodule", () => {
+  const module = { ...tracked, path: "new/module", submodule: { moved: true, changed: false } };
+  const data = stashFiles([tracked, module, added], [added]);
+  const shown = filteredFiles(data, { text: "NEW" });
+  const eligible = selectablePaths([...shown.tracked, ...shown.untracked]);
+  const checked = togglePaths(new Set([tracked.path]), eligible);
+  assert.deepEqual([...checked], [tracked.path, added.path]);
+  assert.deepEqual([...togglePaths(checked, eligible)], [tracked.path]);
 });
 
 test("a filtered checkbox preserves other picks; menu labels handle singular and empty sets", () => {

@@ -74,8 +74,9 @@ test("FileLineCounts trims zeros only when requested and styles additions/deleti
   const commitPanel = read("../src/lib/CommitPanel.svelte");
   assert.match(commitPanel, /<FileBadge \{file\} \/>/);
   assert.match(read("../src/lib/FileListRow.svelte"), /trimZero=\{fileListDefaults.trimZero\}/);
-  const stashFiles = read("../src/lib/StashFiles.svelte");
-  assert.match(stashFiles, /<FileBadge [^>]*\btrimZero \/>/);
+  for (const screen of ["StashFiles", "CompareFiles"]) {
+    assert.match(read("../src/lib/" + screen + ".svelte"), /<FileListRow [^>]*\bchange=/);
+  }
 
   // Only working-copy rows opt into trimming. The overview keeps both totals.
   const changesRow = read("../src/lib/ChangesFileRow.svelte");
@@ -103,7 +104,8 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
   assert.ok(diffList.includes(mirrorFill), "History inline selected light file must use Light: Mirror fill");
   const stashList = read("../src/lib/StashList.svelte");
   assert.ok(stashList.includes("class:expanded-capsule={open}"));
-  assert.ok(stashList.includes('class="history-inline-files"'));
+  assert.ok(read("../src/lib/StashFiles.svelte").includes('<FileList variant="stash"'));
+  assert.ok(read("../src/lib/FileList.svelte").includes('class="file-list history-inline-files"'));
   assert.doesNotMatch(diffList, /\.history-file-guide/);
 
   const inlineSection = diffList.slice(diffList.indexOf(".history-inline-files {"));

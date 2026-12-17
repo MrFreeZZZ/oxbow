@@ -2,14 +2,15 @@
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { stopped } from "./api";
-  import type { History, StashCheck, StashInfo } from "./types";
+  import type { FileChange, History, StashCheck, StashInfo } from "./types";
   import type { Request } from "./confirm.svelte";
   import { changesUnknown, type BranchContext } from "./branches";
   import { useRepoScope } from "./repoScope";
   import { stashName, stashRequest } from "./stash";
+  import type { FileFilterState } from "./fileFilter";
   import { filterWords, stashMatches } from "./stashFilter";
   import { fileMenuAnchor, folderEntries } from "./changesMenu";
-  import { detailQueue, initialStash, matchesFile, openStashTarget, reconcileStashes, stashKeys, stashPosition, togglePaths, toggleStash,
+  import { detailQueue, filteredFiles, initialStash, openStashTarget, reconcileStashes, stashKeys, stashPosition, togglePaths, toggleStash,
     type StashFilesData, type StashMenuTarget, type StashRow, type StashTarget } from "./stashView";
   import { stashActions, stashFileActions } from "./stashActions";
   import LucideIcon from "./LucideIcon.svelte";
@@ -58,7 +59,7 @@
   let selection = $state.raw(initialStash(null));
   let comparing = $state(false);
   class CardState {
-    query = $state("");
+    query = $state.raw<FileFilterState>({ text: "" });
     checked = $state.raw<ReadonlySet<string>>(new Set());
   }
   const cards = new Map<string, CardState>();
@@ -67,7 +68,6 @@
   const predictions = new SvelteMap<string, StashCheck>();
   const failures = new SvelteMap<string, string>();
   const noConflicts: string[] = [];
-  const filesOf = (files: StashFilesData) => [...files.tracked, ...files.untracked];
   const byId = $derived(new Map(stashes.map((stash) => [stash.id, stash])));
   // Keep mutable dependencies in the row that reads them. Checking a file or typing
   // in its filter must not replace the list, invalidate layout or recount neighbours.
@@ -76,10 +76,15 @@
     const local = stash.branch && locals.has(stash.branch);
     const card = cards.get(key) ?? new CardState();
     cards.set(key, card);
+    const shown = $derived.by(() => {
+      const files = metadata.get(stash.id);
+      return files ? filteredFiles(files, card.query) : null;
+    });
     return {
       key, stash, color: local ? colorOf(stash.branch!) : 10, gone: !!stash.branch && !local,
       get files() { return metadata.get(stash.id) ?? null; },
       get error() { return failures.get(stash.id) ?? null; },
+      get shown() { return shown; },
       get query() { return card.query; },
       get checked() { return card.checked; },
       get conflicts() { return predictions.get(key)?.conflicts ?? noConflicts; },
@@ -91,6 +96,14 @@
     get paths() { return searchPaths.get(stash.id) ?? null; },
   }, words)) : rows);
   const current = $derived(rows.find((r) => r.key === selection.target?.id));
+  // Filtering hides the file behind the overview without replacing the user's target.
+  const visibleTarget = $derived.by(() => {
+    const target = selection.target;
+    if (!target?.path || !current?.shown) return target;
+    const { tracked, untracked } = current.shown;
+    const selected = (file: FileChange) => file.path === target.path;
+    return tracked.some(selected) || untracked.some(selected) ? target : { id: target.id, path: null };
+  });
   const active = $derived(current?.stash);
   const pending = $derived(rows.some((r) => !searchPaths.has(r.stash.id) && !r.error));
   const failed = $derived(rows.filter((r) => r.error));
@@ -253,18 +266,14 @@
     }
   }
 
-  function onFilter(key: string, value: string) {
+  function onFilter(key: string, value: FileFilterState) {
     const card = cards.get(key);
     if (card) card.query = value;
-    const path = selection.target?.path;
-    if (!path || current?.key !== key || !current.files) return;
-    const file = filesOf(current.files).find((f) => f.path === path);
-    if (file && !matchesFile(file, value)) void open({ id: key, path: null }, false, false);
   }
 
   async function showConflict(key: string, path: string) {
     if (expanded) showList();
-    onFilter(key, "");
+    onFilter(key, { text: "" });
     if (!selection.expanded.has(key)) selection = toggleStash(selection, key, false);
     await open({ id: key, path }, false);
     await tick();
@@ -358,7 +367,7 @@
           {:else}<strong>No stashes match</strong><span>Nothing has “{filter.trim()}” in its message, branch or files.</span>{/if}
         </div>
       {/if}
-      <StashList bind:this={list} rows={shown} onNearby={(ids) => (nearby = ids)} picked={selection.picked} expanded={selection.expanded} target={selection.target} {here} {words} visible={!expanded}
+      <StashList bind:this={list} rows={shown} onNearby={(ids) => (nearby = ids)} picked={selection.picked} expanded={selection.expanded} target={visibleTarget} {here} {words} visible={!expanded}
         onToggle={(key, activate) => (selection = toggleStash(selection, key, activate))}
         onOpen={open} {onFilter} onMenu={openMenu} onRetry={(key) => { const row = rows.find((r) => r.key === key); if (row) failures.delete(row.stash.id); }}
         onCheck={(key, paths) => { const card = cards.get(key); if (card) card.checked = togglePaths(card.checked, paths); }} />
@@ -366,7 +375,7 @@
     {#if !hidden && current && hasTarget()}
       <section class="detail" class:expanded style:width={expanded ? "100%" : panelWidth + "px"} aria-label="Stash details">
         {#if !expanded}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the stash details"></button>{/if}
-        <StashDetails bind:this={details} row={current} path={selection.target?.path ?? null} {base} {here} {version} {comparing} {panelActions}
+        <StashDetails bind:this={details} row={current} path={visibleTarget?.path ?? null} {base} {here} {version} {comparing} {panelActions}
           onCloseCompare={() => (comparing = false)} check={predictions.get(current.key) ?? null} {checkError} retry={() => retryCheck++}
           onConflict={showConflict} onMenu={openMenu} menuPath={menu?.button ? menu.path : null} menuOpen={!!menu?.button && menu.path === null} />
       </section>

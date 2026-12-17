@@ -1,9 +1,10 @@
+import { compileFileFilter, type FileFilterState } from "./fileFilter.ts";
 import type { CompareCommit, CompareFile, Comparison, FileChange, FileDiff, FileStatus } from "./types";
 
 export type CompareSelection = { id: string; path: string | null };
 export const summarySelection: CompareSelection = { id: "", path: null };
 
-export const showCompareFilter = (count: number) => count >= 5;
+export const showCommitSearch = (count: number) => count >= 5;
 
 // The comparison runs Base → Compare. A rename undone in this direction
 // belongs to the path on Base, even if several renames were combined.
@@ -25,9 +26,8 @@ export function compareGroups(c: Comparison, search: string) {
 const order: FileStatus[] = ["modified", "added", "deleted", "renamed", "copied", "untracked", "conflicted"];
 
 // Keep Git's order within each section. Page offsets always refer to the unfiltered Git list.
-export function compareFiles(files: FileChange[], query: string) {
-  const needle = query.trim().toLowerCase();
-  const visible = files.filter(f => !needle || f.path.toLowerCase().includes(needle) || f.oldPath?.toLowerCase().includes(needle));
+export function compareFiles(files: readonly FileChange[], query: FileFilterState) {
+  const visible = files.filter(compileFileFilter(query));
   return visible.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
 }
 

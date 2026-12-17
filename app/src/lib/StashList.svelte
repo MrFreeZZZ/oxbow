@@ -5,6 +5,7 @@
   import StashFiles from "./StashFiles.svelte";
   import { openMenuWithKey } from "./changesMenu";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
+  import { fileListStyle } from "./fileListSettings";
   import { fileDeletionWidth, lane, plate, relativeTime, shortId, tint } from "./format";
   import { historyFileAt, historyFileTop, type HistoryFilesViewport } from "./historyFiles";
   import { listView } from "./listView.svelte";
@@ -18,7 +19,7 @@
     words: string[]; here: string; visible?: boolean;
     onToggle: (key: string, activate: boolean) => void;
     onOpen: (target: StashTarget, focusDiff: boolean) => void;
-    onFilter: (key: string, query: string) => void;
+    onFilter: (key: string, query: StashRow["query"]) => void;
     onCheck: (key: string, paths: string[]) => void;
     onMenu: (event: MouseEvent, row: StashRow, target?: StashMenuTarget) => void;
     onRetry: (key: string) => void;
@@ -295,7 +296,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (handles paging from focused cards and file rows) -->
-<div class="stash-list" role="tree" tabindex="-1" aria-label="Stashes, newest first" bind:this={viewport}
+<div class="stash-list" style={fileListStyle} role="tree" tabindex="-1" aria-label="Stashes, newest first" bind:this={viewport}
   bind:clientHeight={height} bind:clientWidth={width} onscroll={() => schedule(false)} onkeydown={navigation}>
   {#each rows as item, index (item.key)}
     {@const s = item.stash}
@@ -346,10 +347,8 @@
         </button>
       </div>
       {#if open}
-        <div class="history-inline-files">
-          <StashFiles {filesId} {item} {target} {visible} {here} view={viewFor(key)} bind:this={files[key]}
-            {onOpen} {onFilter} {onCheck} {onMenu} {onRetry} {focusCard} />
-        </div>
+        <StashFiles {filesId} {item} {target} {visible} {here} view={viewFor(key)} bind:this={files[key]}
+          {onOpen} {onFilter} {onCheck} {onMenu} {onRetry} {focusCard} />
       {/if}
     </div>
   {/each}
@@ -360,17 +359,13 @@
   [data-stash] { display: flow-root; }
   .card-wrap { position: relative; background: color-mix(in srgb, var(--text) 3%, transparent); border-radius: var(--radius-m); margin-bottom: 7px; }
   .expanded-capsule { margin-bottom: 12px; }
-  .history-inline-files {
-    --file-list-inset: 23px;
-    --file-list-gap: 0px;
-  }
   .card-wrap:hover { background: var(--hover-wash); }
   .card-wrap.picked:not(.open) {
     background: var(--stash-selection);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane) 46%, transparent);
   }
   .card-wrap.picked:not(.open):hover { background: color-mix(in srgb, var(--cap-lane) 16%, transparent); }
-  .card-wrap.open { margin-bottom: 0; border-radius: 9px 9px 0 0; background: transparent; }
+  .card-wrap.open { margin-bottom: 0; border-radius: var(--fl-capsule-radius) var(--fl-capsule-radius) 0 0; background: transparent; }
   .card-wrap.open.picked { background: color-mix(in srgb, var(--cap-lane) var(--history-cap-head-wash), transparent); }
   .card-wrap.open:hover { background: var(--row-hover); }
   .card {

@@ -37,6 +37,18 @@ export const stashScenarios = [
         input(page.all(".stash-files input")[0], "f1");
         await page.paint();
         if (!page.all(".stashes-screen .diff-toolbar", "File 1 of 1").length) throw Error("file count ignores the filter");
+        const field = page.all(".stash-files input")[0];
+        field.focus();
+        input(field, "keep");
+        await page.until(() => !page.all(".stash-files [aria-current=true]").length &&
+          page.all(".stashes-screen .diff-toolbar .diff-section-heading").length, "hidden file shows the stash overview");
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => document.activeElement === field && page.all('.stash-files button[title="src/f1.txt"][aria-current=true]').length &&
+          page.all(".stashes-screen .diff-toolbar", "File 1 of 2").length, "clear restores the stash file");
+        input(field, "keep");
+        (await page.until(() => page.all('.stash-files button[title="data/keep.txt"]')[0])).click();
+        input(field, "");
+        await page.until(() => page.all('.stash-files button[title="data/keep.txt"][aria-current=true]').length, "explicit stash file wins");
         await page.click("Hide Stash List");
         if (page.all(".stash-list").length) throw Error("list still visible");
         await page.click("Show Stash List");
@@ -413,16 +425,18 @@ export const stashScenarios = [
         check(checked(file(older)) === "true" && checked(file(latest)) === "false" && current(file(latest)), "selection leaked across stashes");
         check(ticks(file(latest)) && !ticks(file(older)), "checking a file moved the highlighted ticks");
         const filter = files(older).querySelector("input");
-        const selectAll = filter.closest(".pickrow").querySelector('[role=checkbox]');
+        const selectAll = filter.closest(".tools").querySelector('[role=checkbox]');
         check(selectAll.getAttribute("aria-checked") === "mixed", "missing mixed selection");
         filter.value = "notes";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.paint();
+        check(!file(older) && !files(latest).querySelector("input").value, "per-stash filter leaked");
         selectAll.click();
         await page.paint();
         check(selectAll.getAttribute("aria-checked") === "true" && current(file(latest)), "filtered selection changed the other stash");
         await key("Escape");
         check(filter.value === "" && selectAll.getAttribute("aria-checked") === "true", "filter clearing lost checks");
+        check(checked(file(older)) === "true", "a hidden pick was lost");
         const notes = files(older).querySelector('button[title="src/notes.txt"]');
         const untracked = files(older).querySelector('button[title="Untracked"]');
         untracked.parentElement.querySelector('[role=checkbox]').click();
@@ -805,6 +819,20 @@ export const stashScenarios = [
         await key("End");
         await page.until(() => at("src/f1600.txt"), "last of 1600 files");
         if (list.querySelectorAll("[data-history-file-key]").length > 120) throw new Error("Too many files mounted");
+        await key(" ");
+        const block = last.closest("[data-stash]");
+        const field = block.querySelector("input");
+        field.focus();
+        field.value = "f0001";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => !block.querySelector(".file[aria-current=true]") && last.matches("[aria-current=true]"), "stash overview");
+        await key("Escape");
+        await page.paint();
+        const restored = await page.until(() => block.querySelector('button[title="src/f1600.txt"][aria-current=true]'), "last stash file restored");
+        await page.paint();
+        if (!restored.isConnected || document.activeElement !== field || list.querySelectorAll("[data-history-file-key]").length > 120)
+          throw Error("Clearing the stash filter lost focus or disabled virtualization");
+        restored.focus();
         await key("PageUp");
         if (at("src/f1600.txt") || !document.activeElement.matches("[data-file-focus]")) throw new Error("PageUp missed the files");
         await key("Home");

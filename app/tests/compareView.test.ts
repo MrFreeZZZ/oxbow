@@ -8,14 +8,22 @@ const file = (path: string, status: FileChange["status"], oldPath: string | null
 
 test("Compare keeps Git offsets, groups visible paths and can find a rename by its earlier path", () => {
   const files = [file("new", "added"), file("edit", "modified"), file("renamed", "renamed", "old"), file("edit2", "modified")];
-  const visible = compareFiles(files, "");
+  const visible = compareFiles(files, { text: "" });
   assert.equal(files[0].path, "new");
   assert.deepEqual(visible.map(f => f.path), ["edit", "edit2", "new", "renamed"]);
   const diff: FileDiff = { file: files[3], hunks: [], tooLarge: false, limited: false, old: null, new: null };
   const sections = compareSections(visible, new Map([["edit2", diff]]));
   assert.deepEqual(sections[0], { status: "modified", paths: ["edit", "edit2"], diffs: [diff], next: "edit" });
-  assert.deepEqual(compareFiles(files, " OLD "), [files[2]]);
-  assert.deepEqual(lineTotals(compareFiles(files, "edit")), { add: 4, del: 2 });
+  assert.deepEqual(compareFiles(files, { text: " OLD " }), [files[2]]);
+  assert.deepEqual(lineTotals(compareFiles(files, { text: "edit" })), { add: 4, del: 2 });
+});
+
+test("summary and commit filters keep separate matches and stable offsets within a status", () => {
+  const files = Object.freeze([file("src/z", "added"), file("src/x", "modified"), file("src/a", "added")]);
+  const summary = compareFiles(files, { text: " SRC " });
+  const commit = compareFiles(files, { text: "src/a" });
+  assert.deepEqual(summary.map(f => files.indexOf(f)), [1, 0, 2]);
+  assert.deepEqual(commit.map(f => files.indexOf(f)), [2]);
 });
 
 test("A reversed rename opens the last Base path in History and the file menu", () => {

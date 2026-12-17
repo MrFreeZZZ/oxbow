@@ -12,7 +12,7 @@
   import Menu from "./Menu.svelte";
   import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
-  import { comparisonCounts, filteredFiles, mergeStashPages, originalStashFile, stashDiffGroups, stashFiles, stashStatus, type StashRow } from "./stashView";
+  import { comparisonCounts, mergeStashPages, originalStashFile, stashDiffGroups, stashFiles, stashStatus, type StashRow } from "./stashView";
   import { stashSummary } from "./stashList";
   import { tooltip } from "./tooltip";
   import type { Comparison, DiffPage, FileChange, FileDiff, StashCheck } from "./types";
@@ -95,9 +95,8 @@
   });
   const totals = $derived(stashSummary(files, []));
   const visible = $derived.by(() => {
-    if (!path || !metadata) return [];
-    const filtered = filteredFiles(metadata, row.query);
-    return filtered.tracked.concat(filtered.untracked);
+    if (!path || !row.shown) return [];
+    return row.shown.tracked.concat(row.shown.untracked);
   });
   const position = $derived(visible.findIndex((file) => file.path === path));
   const groups = $derived(files && page ? stashDiffGroups(files, tail ? page.diffs.concat(tail.diffs) : page.diffs).filter((g) => !path || g.diffs.length) : []);

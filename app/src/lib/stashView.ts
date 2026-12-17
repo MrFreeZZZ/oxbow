@@ -1,3 +1,4 @@
+import { compileFileFilter, fileFilterActive, type FileFilterState } from "./fileFilter.ts";
 import type { FileChange, StashCheck, StashInfo } from "./types";
 
 export interface StashFilesData {
@@ -12,7 +13,8 @@ export interface StashRow {
   gone: boolean;
   files: StashFilesData | null;
   error: string | null;
-  query: string;
+  query: FileFilterState;
+  shown: StashFilesData | null;
   checked: ReadonlySet<string>;
   conflicts: readonly string[];
 }
@@ -82,18 +84,9 @@ export function stashFiles(all: readonly FileChange[], untracked: readonly FileC
   return { tracked, untracked: extra };
 }
 
-export function matchesFile(file: FileChange, query: string) {
-  return matchesNeedle(file, query.trim().toLowerCase());
-}
-
-function matchesNeedle(file: FileChange, needle: string) {
-  return !needle || file.path.toLowerCase().includes(needle) || !!file.oldPath?.toLowerCase().includes(needle);
-}
-
-export function filteredFiles(files: StashFilesData, query: string) {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return files;
-  const matches = (file: FileChange) => matchesNeedle(file, needle);
+export function filteredFiles(files: StashFilesData, query: FileFilterState) {
+  if (!fileFilterActive(query)) return files;
+  const matches = compileFileFilter(query);
   return { tracked: files.tracked.filter(matches), untracked: files.untracked.filter(matches) };
 }
 

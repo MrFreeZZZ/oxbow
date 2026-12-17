@@ -255,7 +255,8 @@
   inset: 0 auto 0 calc(var(--fl-guide-x) - var(--file-list-inset));
   width: var(--fl-guide-width);
   background: var(--cap-lane);
-  mask: var(--fl-ticks);
+  /* Tile one step so WebKit doesn't stretch a mask across thousands of rows. */
+  mask: var(--fl-ticks) 0 0 / 100% var(--fl-tick-step) repeat-y;
   pointer-events: none;
 }
 .file-list.rail > .history-file-list::before { opacity: .3; }

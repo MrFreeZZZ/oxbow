@@ -2305,7 +2305,9 @@ export const SCENARIOS = [
     async run(ctx) {
       const r = repo(`${ctx.dir}/compare-commit-files`, 3);
       git(r, "switch", "-c", "base", "HEAD~1");
-      git(r, "commit", "--allow-empty", "-m", "Comparison base");
+      write(r, "src/base.ts", "export const base = true;\n");
+      git(r, "add", "src/base.ts");
+      git(r, "commit", "-m", "Comparison base");
       git(r, "switch", "main");
       write(r, "src/router.ts", "export const retryLimit = 3;\n");
       write(r, "src/settings.ts", "export const timeoutMs = 1800;\n");
@@ -2368,6 +2370,22 @@ export const SCENARIOS = [
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => files.querySelector('button[title="src/settings.ts"][aria-current="true"]') &&
           !files.querySelector('button[title="src/router.ts"]'), "file filter retains the selected file");
+        filter.focus();
+        filter.value = "router";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => !files.querySelector("[aria-current=true]") && diff.querySelector('[data-path="src/router.ts"]'),
+          "filtered commit overview");
+        filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => document.activeElement === filter && files.querySelector('button[title="src/settings.ts"][aria-current=true]') &&
+          diff.querySelector('[data-path="src/settings.ts"]'), "clear restores the selected commit file");
+        filter.value = "router";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        (await page.until(() => files.querySelector('button[title="src/router.ts"]'))).click();
+        filter.value = "";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => files.querySelector('button[title="src/router.ts"][aria-current=true]'), "explicit target wins");
+        filter.value = "settings";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
         const summary = document.querySelector('.compare [data-compare-row=""]');
         summary.click();
         summary.focus();
@@ -2380,6 +2398,21 @@ export const SCENARIOS = [
         await page.until(() => !aggregate.value && filter.value === "settings", "Escape clears just the active file filter");
         escape();
         await page.until(() => filter.isConnected && !filter.value, "Escape clears the other open file filter before leaving Compare");
+        if (!summary.matches("[aria-current=true]") || files.querySelector("[aria-current=true]")) throw Error("Old commit took over the summary");
+        for (const [label, path] of [["Comparison base", "src/base.ts"], ["Common ancestor", "src/f2.txt"]]) {
+          const card = page.all(".compare [data-compare-row]", label)[0];
+          card.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+          const container = card.closest(".cap");
+          const show = await page.until(() => container.querySelector('[aria-label="Show file filter"]'), label);
+          show.click();
+          const field = await page.until(() => container.querySelector("input") === document.activeElement && document.activeElement, "small list focus");
+          field.value = "missing";
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+          await page.until(() => page.words(container).includes("No matching files"), "no matches in " + label);
+          field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          await page.until(() => container.querySelector('button[title="' + path + '"]') && !field.value, path);
+          if (filter.value || aggregate.value) throw Error("A small list changed another filter");
+        }
       });
     },
   },
@@ -2461,7 +2494,7 @@ export const SCENARIOS = [
     },
   },
   {
-    name: "compare clears hidden filters when a branch moves",
+    name: "compare keeps the file filter accessible when a branch moves",
     async run(ctx) {
       const r = repo(`${ctx.dir}/compare-filters`, 6);
       git(r, "branch", "feature", "HEAD~5");
@@ -2481,9 +2514,15 @@ export const SCENARIOS = [
       });
       git(r, "branch", "-f", "feature", "HEAD~1");
       await app.keys("F5");
-      await app.js(page => page.until(() => !page.all(".compare input").length &&
-        page.all(".compare .commit", "Commit 6").length && page.all('.compare button[title="src/f6.txt"]').length &&
-        page.all('.compare section.file[data-path="src/f6.txt"]').length, "the remaining commit, file and diff are visible"));
+      await app.js(async page => {
+        const input = await page.until(() => !page.all('.compare input[aria-label="Filter commits"]').length &&
+          page.all(".compare .commit", "Commit 6").length && page.all(".compare .none", "No matching files").length &&
+          page.all('.compare input[aria-label="Filter files"]')[0], "only the file filter remains");
+        if (input.value !== "f2.txt") throw Error("Lost file filter");
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => page.all('.compare button[title="src/f6.txt"]').length &&
+          page.all('.compare section.file[data-path="src/f6.txt"]').length, "the remaining file and diff are visible");
+      });
     },
   },
   {
@@ -2517,6 +2556,54 @@ export const SCENARIOS = [
       await app.js((page) => page.until(() =>
         document.activeElement?.matches(".compare [data-compare-row]") &&
         page.words(document.activeElement).includes("Commit 3"), "ArrowDown focuses the remaining commit"));
+    },
+  },
+  {
+    name: "compare virtual rows",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/compare-virtual`, 1);
+      for (let i = 1; i <= 1600; i++) write(dir, `src/f${String(i).padStart(4, "0")}.txt`, "change " + i + "\n");
+      git(dir, "add", "src");
+      git(dir, "commit", "-qm", "Large comparison");
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        const commit = name => page.all("[aria-label=Commits] [role=treeitem]", name)[0];
+        (await page.until(() => commit("Commit 1"))).click();
+        commit("Large comparison").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        (await page.comparisonItem("Selected Commit")).click();
+        await page.until(() => document.activeElement.matches('.compare [data-compare-row=""]'), "File changes");
+      });
+      await app.keys("Ctrl+PageUp");
+      await app.js(async page => {
+        const list = document.querySelector('.compare [aria-label="Comparison"]');
+        const last = () => list.querySelector('button[title="src/f1600.txt"]');
+        const mounted = () => list.querySelectorAll("[data-history-file-key]").length;
+        await page.until(() => last()?.matches('[aria-current=true]') && document.activeElement === last(), "last file focused");
+        if (mounted() > 120) throw Error("Too many Compare rows mounted");
+        list.scrollTop = 0;
+        await page.paint();
+        if (document.activeElement !== last() || mounted() > 120) throw Error("Lost pinned Compare row");
+        await page.click("File list view");
+        await page.click("View as Tree");
+        await page.until(() => last()?.closest(".tree-row") && last().matches("[aria-current=true]"), "last leaf");
+        const field = list.querySelector("input");
+        field.focus();
+        field.value = "f0001";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => !last() && list.querySelector('button[title="src/f0001.txt"]'), "hidden selected file");
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.paint();
+        await page.paint();
+        await page.until(() => last() && document.activeElement === field && mounted() <= 120, "clear reveals the old position without stealing focus");
+        await page.until(() => last()?.matches("[aria-current=true]") &&
+          document.querySelector('.compare section.file[data-path="src/f1600.txt"]'), "last selection restored");
+        await page.paint();
+        if (!last() || last().getBoundingClientRect().bottom > list.getBoundingClientRect().bottom + 1)
+          throw Error("Compare scrolled back to the filter");
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !document.querySelector(".compare") && document.activeElement.matches('.history [role="tree"]'),
+          "Escape returns to History");
+      });
     },
   },
   {
