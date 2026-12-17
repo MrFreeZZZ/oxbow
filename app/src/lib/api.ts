@@ -3,6 +3,7 @@ import type { CandidatePackage, ImportKind, ImportSummary, ThemeListing, ThemeCh
 import type { ThemeEntry, ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { expandHistory } from "./reads.ts";
 import type { MenuPart } from "./appMenu";
 import type { SettingsTarget } from "./settingsNavigation";
 import type { RepositoryTabTagId, TabTagStyle } from "./repositoryTabTags";
@@ -49,7 +50,7 @@ import type {
   DeletionCheck,
   FileAt,
   FileDiff,
-  History,
+  WireHistory,
   MergePreview,
   PatchPreview,
   Plan,
@@ -251,7 +252,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
    *  refresh for no action of the window's own: what the watch saw no change in isn't asked of
    *  git again, and `History.unchanged` says when nothing changed. */
   history: (limit: number, until: string | null = null, known: string | null = null, focus = false, quiet = false, knownSnapshot?: number) =>
-    invoke<History>("history", { limit, until, known, focus, quiet, knownSnapshot, lane: "history" }),
+    invoke<WireHistory>("history", { limit, until, known, focus, quiet, knownSnapshot, lane: "history" }).then(expandHistory),
   /** What the folders of the worktrees and submodules the last history listed have, each passed
    *  to `onState` as soon as it is read. One read before `since` (ms) is read again even when
    *  it shows no change. A newer call stops this one. */

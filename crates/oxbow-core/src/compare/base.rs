@@ -23,12 +23,24 @@ impl Repo {
         head: &HeadInfo,
         refs: &[RefInfo],
         default_remote: Option<&str>,
+        settings: Option<&gix::config::File>,
     ) -> Option<String> {
         let branch = head.branch.as_deref()?;
         if head.commit.is_none() || !refs.iter().any(|r| r.kind == RefKind::Remote) {
             return None;
         }
-        if let Some(saved) = self.config_value(&config_key(branch))
+        let saved = match settings {
+            Some(config)
+                if config.sections_by_name("includeIf").is_none()
+                    && !self.git_dir().join("config.worktree").exists() =>
+            {
+                config
+                    .string_by("branch", branch, "vscode-merge-base")
+                    .map(|value| value.to_string().trim().to_owned())
+            }
+            _ => self.config_value(&config_key(branch)),
+        };
+        if let Some(saved) = saved
             && let Some(base) = remote_ref(refs, &saved)
         {
             return Some(base);
@@ -48,8 +60,25 @@ impl Repo {
             }
         }
         let symbolic = format!("{REMOTE}{}/HEAD", default_remote?);
-        let target = self.run(&GitCommand::new(["symbolic-ref", "-q", &symbolic])).ok()?;
-        remote_ref(refs, target.stdout.trim().strip_prefix(REMOTE)?)
+        if self.uses_reftable() {
+            let target = self.run(&GitCommand::new(["symbolic-ref", "-q", &symbolic])).ok()?;
+            return remote_ref(refs, target.stdout.trim().strip_prefix(REMOTE)?);
+        }
+        let repo = self.local();
+        let mut reference = repo.try_find_reference(symbolic.as_str()).ok()??;
+        for _ in 0..5 {
+            match reference.target() {
+                gix::refs::TargetRef::Object(_) => return None,
+                gix::refs::TargetRef::Symbolic(target) => {
+                    let name = target.as_bstr().to_string();
+                    if let Some(base) = name.strip_prefix(REMOTE).and_then(|name| remote_ref(refs, name)) {
+                        return Some(base);
+                    }
+                    reference = reference.follow()?.ok()?;
+                }
+            }
+        }
+        None
     }
 
     fn branch_source(&self, branch: &str) -> Option<String> {
@@ -96,18 +125,22 @@ impl Repo {
             return;
         };
         let Some(short) = base.strip_prefix(REMOTE) else { return };
-        let key = config_key(branch);
         if history.unchanged
             || history.problems.iter().any(|p| p.part == ReadPart::Tracking)
             || crate::trust::is_restricted(self.workdir())
         {
             return;
         }
-        let saved = self.local().config_snapshot().string(key.as_str());
+        let saved = self
+            .local()
+            .config_snapshot()
+            .plumbing()
+            .string_by("branch", branch.as_str(), "vscode-merge-base");
         let before = saved.as_ref().map(|value| value.as_slice());
         if before == Some(short.as_bytes()) || before == Some(base.as_bytes()) {
             return;
         }
+        let key = config_key(branch);
         // A concurrent edit can name a remote branch absent from the earlier ref list.
         if self.head().is_ok_and(|head| head == history.head)
             && self.config_value(&key).as_deref().map(str::as_bytes) == before

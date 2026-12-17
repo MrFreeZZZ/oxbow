@@ -47,7 +47,8 @@ function withWorkingChanges(history: History, { snapshot, changes, changesStamp 
 }
 
 export class HistoryLoader {
-  history = $state<History | null>(null);
+  // Snapshots are replaced as a whole. Avoid creating reactive proxies for thousands of rows.
+  history = $state.raw<History | null>(null);
   /** How well each part of `history` besides the commits was read: see reads.ts. */
   reads = $state<ReadStates | null>(null);
   #worktreePhase = $state<WorktreePhase>("loading");
@@ -163,14 +164,12 @@ export class HistoryLoader {
     return this.scope.api.history(this.#limit);
   }
 
-  /** The repository opened with `next`: shown, and Undo and LFS read for it. */
+  /** The repository opened with `next`: publish the first page before background reads. */
   opened(next: History) {
     this.#all = false;
     this.#take(next, null, this.#worktreeRevision);
     this.version++;
     this.#indexSinceOplog = false;
-    this.scope.oplog.load();
-    this.scope.lfs.load();
   }
 
   /** No repository: nothing to show. */

@@ -82,7 +82,7 @@ class LogView {
 export class OplogState {
   constructor(private readonly api: typeof windowApi = windowApi) {}
 
-  entries = $state<OpEntry[]>([]);
+  entries = $state.raw<OpEntry[]>([]);
   readonly newestFileSnapshot = $derived(this.entries.findIndex(entry => !!entry.before.worktree));
 
   restoreReason(entry: OpEntry, later: number) {
@@ -196,7 +196,9 @@ export class OplogState {
     try {
       const entries = await this.api.operationLog();
       if (mine === this.#asked) {
-        this.entries = entries;
+        // A reused array must still invalidate the guard against restoring
+        // a stash-only step across a newer snapshot of the files.
+        this.entries = entries === this.entries ? entries.slice() : entries;
         this.entriesError = null;
       }
     } catch (err) {

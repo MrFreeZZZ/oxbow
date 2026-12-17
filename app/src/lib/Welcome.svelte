@@ -2,7 +2,7 @@
   import LucideIcon from "./LucideIcon.svelte";
   import { openInFileManagerLabel } from "./openFile";
   import { useRepoScope } from "./repoScope";
-  import { onMount, onDestroy, untrack, type Snippet } from "svelte";
+  import { onDestroy, untrack, type Snippet } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { prefs } from "./prefs.svelte";
@@ -18,7 +18,8 @@
   const scope = useRepoScope();
   const { start, api } = scope;
 
-  let { onBack, onOpen, onOpenPath, onLocate, currentPath = null, loading, error: sessionError, gone, update }: {
+  let { onBack, onOpen, onOpenPath, onLocate, currentPath = null, ready = true, loading, error: sessionError, gone, update }: {
+    ready?: boolean;
     onBack?: () => void;
     loading: boolean;
     error: string | null;
@@ -73,9 +74,17 @@
   }
   const status = (row: OverviewRow) => overviewStatus(row.repository, row.summary);
   const checked = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  onMount(() => { void start.loadInfo(); });
+  // Home stays mounted behind repository tabs. Don't compete with startup for Git.
+  let started = $state(false);
   $effect(() => {
-    if (!gone) untrack(refresh);
+    if (!started && ready) {
+      started = true;
+      void start.loadInfo();
+    }
+  });
+  $effect(() => {
+    if (started && !gone) untrack(refresh);
+    else busy = false;
     return () => reader.stop();
   });
   onDestroy(() => reader.stop());

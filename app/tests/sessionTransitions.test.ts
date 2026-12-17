@@ -32,11 +32,70 @@ function session() {
     async first() { throw new Error("history failed"); }
   }
   const noop = { forget() {}, reset() {} };
-  const scope = { api, oplog: noop, lfs: noop, activity: noop, nav: {}, github: { load() {} } };
-  const C = controller("repoSession.svelte.ts", { $state: (v: unknown) => v, Tickets, HistoryLoader }, "RepoSession");
+  const reads: string[] = [];
+  const frames = new Map<number, () => void>();
+  let id = 0;
+  const timers = new Map<number, () => void>();
+  const scope = {
+    api, activity: noop, nav: {}, confirm: { cancel() {}, dismiss() {} }, search: { clear() {} },
+    oplog: { ...noop, loadOnOpen: () => reads.push("oplog") },
+    lfs: { ...noop, load: () => reads.push("lfs") },
+    github: { clear() {}, load: (path: string) => reads.push(path) },
+  };
+  const C = controller("repoSession.svelte.ts", {
+    $state: (v: unknown) => v, Tickets, HistoryLoader,
+    requestAnimationFrame: (fn: () => void) => { frames.set(++id, fn); return id; },
+    cancelAnimationFrame: (n: number) => frames.delete(n),
+    setTimeout: (fn: () => void) => { timers.set(++id, fn); return id; },
+    clearTimeout: (n: number) => timers.delete(n),
+  }, "RepoSession");
+  function paint() {
+    const current = [...frames.values()];
+    frames.clear();
+    current.forEach(fn => fn());
+  }
   const state = new C(scope, { leaving() {}, closed() {}, opened() {} });
   state.repo = { path: "A" };
-  return { state, api, backend: () => backend };
+  const pending = () => [frames.size, timers.size];
+  const expire = () => { for (const fn of timers.values()) fn(); };
+  return { state, api, backend: () => backend, paint, reads, expire, pending };
+}
+{
+  const { state, reads, paint, expire } = session();
+  state.attach({ path: "B" }, { rows: [] });
+  paint();
+  assert.deepEqual(reads, []);
+  paint();
+  expire();
+  assert.deepEqual(reads, ["B", "oplog", "lfs"]);
+}
+{
+  const { state, reads, paint, expire, pending } = session();
+  state.attach({ path: "B" }, { rows: [] });
+  await state.close();
+  assert.deepEqual(pending(), [0, 0]);
+  paint();
+  paint();
+  assert.deepEqual(reads, []);
+  state.attach({ path: "C" }, { rows: [] });
+  expire();
+  paint();
+  paint();
+  assert.deepEqual(reads, ["C", "oplog", "lfs"]);
+}
+{
+  const { state, reads, paint, expire, pending } = session();
+  state.attach({ path: "A" }, { rows: [] });
+  paint();
+  state.attach({ path: "B" }, { rows: [] });
+  assert.deepEqual(pending(), [1, 1]);
+  paint();
+  assert.deepEqual(reads, []);
+  state.dispose();
+  assert.deepEqual(pending(), [0, 0]);
+  expire();
+  paint();
+  assert.deepEqual(reads, []);
 }
 {
   const { state, backend } = session();

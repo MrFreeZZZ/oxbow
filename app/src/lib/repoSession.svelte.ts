@@ -55,12 +55,19 @@ export class RepoSession {
     return this.phase === "loading";
   }
 
+  #cancelDeferred?: () => void;
+
+  #switchRepo() {
+    this.#cancelDeferred?.();
+    return this.tickets.switch();
+  }
+
   /** Open the repository at `path`, in place of the one open. */
   load(path: string): Promise<void> {
     // Opening a repository switches the one the backend answers for: answers to anything asked
     // before are dropped from here on.
     this.trustAsk?.answer(null);
-    const mine = this.tickets.switch();
+    const mine = this.#switchRepo();
     this.#opening = this.#opening.then(() => this.#loadNow(path, mine));
     return this.#opening;
   }
@@ -103,19 +110,40 @@ export class RepoSession {
   }
 
   attach(summary: RepoSummary, history: History) {
+    this.#cancelDeferred?.();
     this.gone = null;
     this.goneNote = null;
     this.repo = summary;
     this.scope.nav.repo = summary.path;
-    this.scope.github.load(summary.path);
+    this.scope.github.clear();
     this.loader.opened(history);
     this.#hooks.opened(history);
     this.phase = "ready";
+
+    // Let History paint before starting forge, Undo and LFS reads. Hidden windows
+    // can suspend animation frames, so also start them on a bounded timeout.
+    const mine = this.tickets.take();
+    const cancel = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      this.#cancelDeferred = undefined;
+    };
+    const load = () => {
+      if (this.#cancelDeferred !== cancel) return;
+      cancel();
+      if (!this.tickets.current(mine) || this.repo?.path !== summary.path) return;
+      void this.scope.github.load(summary.path);
+      this.scope.oplog.loadOnOpen();
+      void this.scope.lfs.load();
+    };
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(load); });
+    const timer = setTimeout(load, 500);
+    this.#cancelDeferred = cancel;
   }
 
   dispose() {
     this.trustAsk?.answer(null);
-    this.tickets.switch();
+    this.#switchRepo();
     this.scope.confirm.cancel();
     this.scope.confirm.dismiss();
     this.scope.search.clear();
@@ -170,7 +198,7 @@ export class RepoSession {
     }
     const again = this.gone?.path === found.path;
     if (this.repo && this.scope.id !== null) {
-      this.tickets.switch();
+      this.#switchRepo();
       this.scope.nav.repo = "";
       this.repo = null;
       this.loader.stopPaging();
@@ -237,7 +265,7 @@ export class RepoSession {
   /** Back to the Welcome window; the repository stays in Recent Repositories. */
   close() {
     this.trustAsk?.answer(null);
-    this.tickets.switch();
+    this.#switchRepo();
     const stopping = this.scope.activity.reset();
     this.#opening = this.#opening.then(() => stopping).then(() => this.scope.api.closeRepo()).catch((err) => { this.error = String(err); });
     this.loader.stopPaging();

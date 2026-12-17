@@ -51,6 +51,18 @@ fn comparison_base_uses_the_first_checkout_and_caches_the_parents_upstream_only_
 }
 
 #[test]
+fn comparison_base_preserves_the_exact_branch_subsection() {
+    let mut fx = with_remote();
+    fx.git(&["switch", "-qc", "Fix/UI.v2"]);
+    fx.git(&["config", "branch.Fix/UI.v2.vscode-merge-base", "origin/stable"]);
+    fx.git(&["config", "branch.fix/ui.v2.vscode-merge-base", "origin/team/payments"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let history = repo.history(&Default::default()).unwrap();
+    assert_eq!(history.comparison_base.as_deref(), Some("refs/remotes/origin/stable"));
+    assert!(!history.reads.iter().any(|cmd| cmd.contains("vscode-merge-base")));
+}
+
+#[test]
 fn comparison_base_survives_expired_logs_and_never_writes_in_restricted_mode() {
     let mut fx = with_remote();
     fx.git(&["switch", "-qc", "topic"]);

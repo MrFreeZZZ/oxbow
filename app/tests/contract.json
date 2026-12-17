@@ -141,19 +141,6 @@
     "unchanged",
     "worktrees"
   ],
-  "HistoryRow": [
-    "authorEmail",
-    "authorName",
-    "graph",
-    "id",
-    "labels",
-    "noBranch",
-    "parents",
-    "summary",
-    "time",
-    "unpushed",
-    "worktree"
-  ],
   "Hunk": [
     "check",
     "header",
@@ -319,6 +306,23 @@
     "name",
     "repository",
     "script"
+  ],
+  "WireHistoryRow": [
+    "authorEmail",
+    "authorName",
+    "graph",
+    "id",
+    "parents",
+    "summary",
+    "time",
+    "unpushed",
+    "worktree"
+  ],
+  "WireRowLayout": [
+    "branch",
+    "color",
+    "column",
+    "width"
   ],
   "WorkingTree": [
     "conflicted",

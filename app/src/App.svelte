@@ -2638,7 +2638,7 @@
     {@render welcomeScreen()}
   {/if}
   {#snippet welcomeScreen()}
-    <Welcome bind:this={welcome} currentPath={repo?.path ?? null} onBack={repo && history ? () => (overviewShown = false) : undefined}
+    <Welcome bind:this={welcome} ready={launched && scope.isActive()} currentPath={repo?.path ?? null} onBack={repo && history ? () => (overviewShown = false) : undefined}
       loading={loading || openingPath} error={session.gone ? null : (error ?? settingsNote?.text ?? null)} onOpen={chooseRepo} onOpenPath={load}
       update={mac && !tabStrip && updates.actionLabel ? updateButton : undefined}
       onLocate={(path) => { void session.findFolder(path, load, () => { if (!openPath) overviewShown = false; }); }} gone={session.gone ? goneAside : undefined} />

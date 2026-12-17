@@ -134,7 +134,7 @@
   // glide from their old columns to the new ones instead of jumping.
   const MOVE_MS = 220;
   /** Layout and row of each commit and the lead-ins before the change, while it animates. */
-  let from = $state<{ history: History; rows: Map<string, { graph: RowLayout; index: number }>; leadIns: Map<string, number> } | null>(null);
+  let from = $state.raw<{ history: History; rows: Map<string, { graph: RowLayout; index: number }>; leadIns: Map<string, number> } | null>(null);
   let progress = $state(1);
   let frame = 0;
   let shown: History | null = null;
@@ -208,7 +208,11 @@
   const inRange = $derived(bisectRange(history.bisect));
   const PILL: Record<BisectPill, string> = { good: "good", bad: "bad", skipped: "skipped", testing: "HEAD · testing", found: "first bad commit", possible: "maybe first bad" };
   const faded = (row: HistoryRow) => (!!found && !only && !found.hits.has(row.id)) || (!!inRange && !row.worktree && !inRange.has(row.id));
-  const indexOf = $derived(new Map(rows.map((row, i) => [row.id, i])));
+  const indexOf = $derived.by(() => {
+    const index = new Map<string, number>();
+    for (let i = 0; i < rows.length; i++) index.set(rows[i].id, i);
+    return index;
+  });
   const pickedCommit = $derived(comparison?.row.id ?? (graphSelection && indexOf.has(graphSelection) ? graphSelection : selected));
   /** The selected commit's parents, each with what it is called: "parent", or for a merge
    *  "parent 1" (the line it continues) and "parent 2" (the branch it brought in). */

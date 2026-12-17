@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{GitCommand, literal};
 use crate::error::{Error, Result};
 use crate::remote::{CommitBrief, parse_briefs};
-use crate::repo::{RefKind, Repo, branch_label};
+use crate::repo::{HeadInfo, RefInfo, RefKind, Repo, branch_label};
 
 /// The label and source commit of a squash merge; `SQUASH_MSG` does not reliably name either.
 const SQUASH_SOURCE: &str = "OXBOW_SQUASH_SOURCE";
@@ -290,6 +290,10 @@ impl Repo {
 
     /// The merge, rebase, cherry-pick or revert in progress, if any.
     pub fn operation(&self) -> Result<Option<Operation>> {
+        self.operation_with(&self.head()?, &self.refs().unwrap_or_default())
+    }
+
+    pub(crate) fn operation_with(&self, head: &HeadInfo, refs: &[RefInfo]) -> Result<Option<Operation>> {
         let dir = self.git_dir();
         let read = |name: &str| {
             std::fs::read_to_string(dir.join(name))
@@ -298,8 +302,6 @@ impl Repo {
                 .filter(|s| !s.is_empty())
         };
         let exists = |name: &str| dir.join(name).exists();
-        let head = self.head()?;
-        let refs = self.refs().unwrap_or_default();
         // A branch or tag at the commit says more than its sha.
         let name_of = |sha: &str| {
             [RefKind::Local, RefKind::Remote, RefKind::Tag]

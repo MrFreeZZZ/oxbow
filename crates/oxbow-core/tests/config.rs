@@ -4,6 +4,22 @@ use oxbow_core::{Repo, console, trust};
 use support::Fixture;
 
 #[test]
+fn forge_discovery_reads_current_addresses_without_git() {
+    let mut fx = Fixture::new();
+    fx.git(&["config", "remote.origin.url", "https://github.com/team/first.git"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    fx.git(&["config", "remote.origin.pushurl", "https://github.com/team/new.git"]);
+    fx.git(&["config", "remote.other.url", "https://gitlab.com/team/second.git"]);
+    console::observe(
+        |entry| assert!(entry.commands.is_empty(), "{entry:?}"),
+        || {
+            assert_eq!(repo.github_repo().unwrap().name, "new");
+            assert_eq!(repo.gitlab_projects(&[]).len(), 1);
+        },
+    );
+}
+
+#[test]
 fn clone_match_uses_the_first_address_after_a_worktree_url_reset() {
     let mut fx = Fixture::new();
     fx.commit("file", "one\n", "First commit");

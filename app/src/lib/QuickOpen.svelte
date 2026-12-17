@@ -42,8 +42,8 @@
 
   type Item = { path: string; hits: number[]; from: "recent" | "commit" | "all" };
 
-  let files = $state<string[] | null>(null);
-  let changed = $state<string[]>([]);
+  let files = $state.raw<string[] | null>(null);
+  let changed = $state.raw<string[]>([]);
   let error = $state<string | null>(null);
   // svelte-ignore state_referenced_locally
   let filter = $state.raw<FileFilterState>({ text: initial });

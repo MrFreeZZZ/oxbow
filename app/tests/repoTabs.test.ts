@@ -865,7 +865,7 @@ test("a late session is closed when its source closes during the first History r
 test("A → B → A leaves History, diff, fetch, Stop, and notices with their original session", async (t) => {
   const a = apiForSession(1);
   const b = apiForSession(2);
-  const delayed = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<History>();
   const calls: [string, unknown][] = [];
   Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: {
     transformCallback: () => 0,
@@ -890,7 +890,7 @@ test("A → B → A leaves History, diff, fetch, Stop, and notices with their or
   tabs.receive(notice);
   await tabs.receive({ session: 1, event: "repo-activate-request", payload: null });
   await b.stopFetch(1);
-  delayed.resolve();
+  delayed.resolve({ ...history, rows: [], focus: null });
   await pending;
   await api.openRepo("/legacy");
   assert.equal(state.active, 1);

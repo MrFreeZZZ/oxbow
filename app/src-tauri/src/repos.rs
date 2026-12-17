@@ -147,9 +147,14 @@ async fn open(
         let (dir, found) = (workdir.clone(), found.clone());
         blocking(move || oxbow_core::trust::restrict(&dir, &found)).await?;
     } else if matches!(answer, Some(TrustAnswer::Trust)) {
-        save_trust(app, &workdir, &found)?;
+        save_trust(app.clone(), workdir.clone(), found.clone()).await?;
     } else {
-        oxbow_core::trust::lift(&workdir);
+        let dir = workdir.clone();
+        blocking(move || {
+            oxbow_core::trust::lift(&dir);
+            Ok(())
+        })
+        .await?;
     }
     let summary = RepoSummary {
         name: repo.name(),
@@ -354,14 +359,18 @@ pub(crate) async fn trust_repo(app: AppHandle, path: String) -> CommandResult<()
         let dir = dir.clone();
         blocking(move || oxbow_core::trust::scan(&dir)).await?
     };
-    save_trust(&app, &dir, &found)
+    save_trust(app, dir, found).await
 }
 
-fn save_trust(app: &AppHandle, dir: &Path, found: &[oxbow_core::TrustFinding]) -> CommandResult<()> {
-    trusted::add(app, dir, found).map_err(|err| format!("Couldn’t save repository trust. {err}"))?;
-    oxbow_core::trust::lift(dir);
-    let _ = app.emit("trust-changed", dir.to_string_lossy());
-    Ok(())
+async fn save_trust(app: AppHandle, dir: PathBuf, found: Vec<oxbow_core::TrustFinding>) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        trusted::add(&app, &dir, &found).map_err(|err| format!("Couldn’t save repository trust. {err}"))?;
+        oxbow_core::trust::lift(&dir);
+        let _ = app.emit("trust-changed", dir.to_string_lossy());
+        Ok(())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// Watch this particular opening of the repository. A slow watch cannot attach after a close

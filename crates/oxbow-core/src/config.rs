@@ -357,19 +357,21 @@ pub fn set_global_config(key: &str, value: Option<&str>) -> Result<()> {
 /// `remote.<name>.url` and `.pushurl` entries from `git config --null --get-regexp`, in
 /// the order the config lists them. A remote without a push address pushes to its URL.
 fn parse_remotes(out: &str) -> Vec<RemoteInfo> {
-    let mut remotes: Vec<RemoteInfo> = Vec::new();
-    for entry in out.split('\0').filter(|entry| !entry.is_empty()) {
+    let entries = out.split('\0').filter_map(|entry| {
         let (key, url) = entry.split_once('\n').unwrap_or((entry, ""));
-        let Some(rest) = key.strip_prefix("remote.") else {
-            continue;
-        };
+        let rest = key.strip_prefix("remote.")?;
         let (name, push) = match rest.strip_suffix(".pushurl") {
             Some(name) => (name, true),
-            None => match rest.strip_suffix(".url") {
-                Some(name) => (name, false),
-                None => continue,
-            },
+            None => (rest.strip_suffix(".url")?, false),
         };
+        Some((name, push, url))
+    });
+    collect_remotes(entries)
+}
+
+fn collect_remotes<'a>(entries: impl IntoIterator<Item = (&'a str, bool, &'a str)>) -> Vec<RemoteInfo> {
+    let mut remotes: Vec<RemoteInfo> = Vec::new();
+    for (name, push, url) in entries {
         let index = match remotes.iter().position(|r| r.name == name) {
             Some(index) => index,
             None => {
@@ -528,6 +530,37 @@ impl Repo {
     /// A boolean the way git reads it, `None` when it is not set.
     pub(crate) fn config_bool(&self, key: &str) -> Option<bool> {
         self.config_value(key).map(|value| git_bool(&value))
+    }
+
+    /// Re-read addresses for forge discovery even when a terminal edited the config.
+    /// Keep Git's interpretation of conditional includes and worktree overrides.
+    pub(crate) fn forge_remotes(&self) -> Result<Vec<RemoteInfo>> {
+        let repo = Repo::open(self.workdir())?.local();
+        let config = repo.config_snapshot();
+        let file = config.plumbing();
+        if file.sections_by_name("includeIf").is_some() || repo.git_dir().join("config.worktree").exists() {
+            return self.remotes_info();
+        }
+        let mut entries = Vec::new();
+        for section in file.sections_by_name("remote").into_iter().flatten() {
+            let Some(name) = section.header().subsection_name() else {
+                continue;
+            };
+            let Ok(name) = name.to_str() else {
+                return self.remotes_info();
+            };
+            for (key, push) in [("url", false), ("pushurl", true)] {
+                for value in section.values(key) {
+                    if value.to_str().is_err() {
+                        return self.remotes_info();
+                    }
+                    entries.push((name, push, value));
+                }
+            }
+        }
+        Ok(collect_remotes(entries.iter().map(|(name, push, value)| {
+            (*name, *push, value.to_str().unwrap_or_default())
+        })))
     }
 
     /// The remotes and where they point, as written in the config: `git remote -v` would show

@@ -448,7 +448,7 @@ impl Repo {
     /// The newest available step, for rechecking a confirmation after waiting for a turn.
     pub fn operation_log_tip(&self) -> Result<Option<String>> {
         let oldest = oldest_step_time();
-        let log = read_log(&self.oplog_file()?, oldest)?;
+        let log = read_log(&self.oplog_file(), oldest)?;
         if log.entries.is_empty() {
             return Ok(None);
         }
@@ -463,7 +463,7 @@ impl Repo {
 
     /// Steps of the log, newest first, without the ones older than Settings allows.
     pub fn operation_log(&self) -> Result<Vec<OpEntry>> {
-        let file = self.oplog_file()?;
+        let file = self.oplog_file();
         let oldest = oldest_step_time();
         let log = read_log(&file, oldest)?;
         if log.entries.is_empty() {
@@ -703,7 +703,7 @@ impl Repo {
             expires: 0,
             rewrites,
         };
-        let file = self.oplog_file()?;
+        let file = self.oplog_file();
         if let Some(dir) = file.parent() {
             make_folder(dir)?;
         }
@@ -737,7 +737,7 @@ impl Repo {
     // and the full restore plan are checked before any commands run.
     fn log_position(&self, id: &str) -> Result<(Arc<Log>, usize)> {
         let oldest = oldest_step_time();
-        let log = read_log(&self.oplog_file()?, oldest)?;
+        let log = read_log(&self.oplog_file(), oldest)?;
         let &at = log.by_id.get(id).ok_or_else(missing_step)?;
         if log.entries[at].time < oldest {
             return Err(missing_step());
@@ -988,7 +988,7 @@ impl Repo {
 
     fn restore_point_with(&self, local: &gix::Repository, id: &str, after: bool) -> Result<RestorePoint> {
         let oldest = oldest_step_time();
-        let log = read_log(&self.oplog_file()?, oldest)?;
+        let log = read_log(&self.oplog_file(), oldest)?;
         let at = log.position(local, id, oldest)?;
         let entry = &log.entries[at];
         let (head, trees) = if after {
@@ -1029,7 +1029,7 @@ impl Repo {
     pub fn operation_changes(&self, id: &str, source: OperationSource) -> Result<crate::Comparison> {
         crate::cli::check_stop()?;
         let oldest = oldest_step_time();
-        let log = read_log(&self.oplog_file()?, oldest)?;
+        let log = read_log(&self.oplog_file(), oldest)?;
         let local = self.snapshot_objects()?;
         let step = &log.entries[log.position(&local, id, oldest)?];
         let (from, to) = match source {
@@ -1189,7 +1189,7 @@ impl Repo {
 
     /// Forget every step. Their objects go with git's next clean-up.
     pub(crate) fn clear_operation_log(&self) -> Result<()> {
-        let file = self.oplog_file()?;
+        let file = self.oplog_file();
         if file.exists() {
             let _writer = log_writer(&file).map_err(io)?;
             std::fs::remove_file(&file).map_err(io)?;
@@ -1907,8 +1907,8 @@ impl Repo {
         Ok(path)
     }
 
-    fn oplog_file(&self) -> Result<PathBuf> {
-        self.git_path("oxbow/oplog.jsonl")
+    fn oplog_file(&self) -> PathBuf {
+        self.git_dir().join("oxbow/oplog.jsonl")
     }
 
     /// git expires reflog entries like the log's after 30 days; a longer setting needs a

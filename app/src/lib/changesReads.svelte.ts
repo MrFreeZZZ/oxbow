@@ -36,7 +36,7 @@ function sameAsk(a: Ask, b: Ask) {
 }
 
 export class ChangesReads {
-  tree = $state<WorkingTree | null>(null);
+  tree = $state.raw<WorkingTree | null>(null);
   /** The changelists, read with the files; null until read, or when they can't be. */
   lists = $state<Changelists | null>(null);
   error = $state<string | null>(null);

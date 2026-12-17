@@ -36,6 +36,15 @@ fn shown(repo: &Repo, action: &Action) -> Vec<String> {
 }
 
 #[test]
+fn history_reports_the_same_single_worktree_as_git() {
+    let fx = repo_with_branch();
+    let repo = Repo::open(fx.path()).unwrap();
+    let history = repo.history(&HistoryOptions::default()).unwrap();
+    assert_eq!(history.worktrees, repo.worktree_list().unwrap());
+    assert!(!history.reads.iter().any(|cmd| cmd.contains("worktree list")));
+}
+
+#[test]
 fn copying_ignored_files_uses_the_new_branch_and_preserves_existing_files() {
     let mut fx = repo_with_branch();
     fx.write(

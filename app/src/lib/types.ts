@@ -25,16 +25,22 @@ export interface Segment {
   thick: boolean;
 }
 
-export interface RowLayout {
+export interface WireRowLayout {
   column: number;
   color: number;
-  forkColors: number[];
-  mergeColors: number[];
-  segments: Segment[];
+  forkColors?: number[];
+  mergeColors?: number[];
+  segments?: Segment[];
   width: number;
   branch: string | null;
   /** Lines to parents Current Branch Only leaves out: they stop half a row down. */
   cuts?: Segment[];
+}
+
+export interface RowLayout extends WireRowLayout {
+  forkColors: number[];
+  mergeColors: number[];
+  segments: Segment[];
 }
 
 export interface Label {
@@ -44,21 +50,34 @@ export interface Label {
   head: boolean;
 }
 
-export interface HistoryRow {
+export interface WireHistoryRow {
   id: string;
   summary: string;
   authorName: string;
   authorEmail: string;
   time: number;
   parents: string[];
+  labels?: Label[];
+  unpushed?: boolean;
+  /** Only a detached HEAD has the commit: no branch or tag keeps it. */
+  noBranch?: boolean;
+  graph: WireRowLayout;
+  /** Set on the row of uncommitted changes, whose id is WORKTREE_ID. */
+  worktree?: WorktreeSummary | null;
+}
+
+export interface HistoryRow extends WireHistoryRow {
   labels: Label[];
   unpushed: boolean;
-  /** Only a detached HEAD has the commit: no branch or tag keeps it. */
   noBranch: boolean;
   graph: RowLayout;
-  /** Set on the row of uncommitted changes, whose id is WORKTREE_ID. */
   worktree: WorktreeSummary | null;
 }
+
+export type WireHistory = Omit<History, "rows" | "focus"> & {
+  rows: WireHistoryRow[];
+  focus: (Omit<Focus, "graph"> & { graph: WireRowLayout[] }) | null;
+};
 
 export const WORKTREE_ID = "worktree";
 

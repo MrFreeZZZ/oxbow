@@ -489,18 +489,64 @@ pub(crate) fn check_stop() -> Result<()> {
 /// Run `f` and list the commands it ran on this thread, as typed in a shell: what a read such
 /// as Reload shows it did.
 pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
-    let outer = RAN.with(|ran| ran.borrow_mut().replace(Vec::new()));
+    struct Restore<'a> {
+        outer: Option<Vec<String>>,
+        mine: &'a mut Vec<String>,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            *self.mine = RAN.replace(self.outer.take()).unwrap_or_default();
+            // An enclosing recording sees these commands even if the read panicked.
+            record_commands(self.mine);
+        }
+    }
+    let mut mine = Vec::new();
+    let guard = Restore {
+        outer: RAN.replace(Some(Vec::new())),
+        mine: &mut mine,
+    };
     let value = f();
-    let mine = RAN
-        .with(|ran| std::mem::replace(&mut *ran.borrow_mut(), outer))
-        .unwrap_or_default();
-    // A recording around this one sees these commands too.
+    drop(guard);
+    (value, mine)
+}
+
+fn record_commands(commands: &[String]) {
     RAN.with(|ran| {
         if let Some(outer) = ran.borrow_mut().as_mut() {
-            outer.extend(mine.iter().cloned());
+            outer.extend_from_slice(commands);
         }
     });
-    (value, mine)
+}
+
+/// Two independent reads share Stop and a Console entry. Keep the command list
+/// in a stable order even when the helper finishes first.
+pub(crate) fn parallel_reads<A, B: Send>(here: impl FnOnce() -> A, other: impl FnOnce() -> B + Send) -> (A, B) {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    let helpers = console::Helpers::here();
+    let stop = current_stop();
+    let (a, worker) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            helpers.help(|| {
+                recording(|| {
+                    catch_unwind(AssertUnwindSafe(|| match &stop {
+                        Some(stop) => stoppable(stop, other),
+                        None => other(),
+                    }))
+                })
+            })
+        });
+        (catch_unwind(AssertUnwindSafe(here)), worker.join())
+    });
+    helpers.join();
+    let b = worker.and_then(|(result, commands)| {
+        record_commands(&commands);
+        result
+    });
+    // Finish both recordings before resuming the original panic on this thread.
+    (
+        a.unwrap_or_else(|e| resume_unwind(e)),
+        b.unwrap_or_else(|e| resume_unwind(e)),
+    )
 }
 
 /// Commands whose input and output are managed by Oxbow need no Windows console.
@@ -1409,6 +1455,71 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        }
+    }
+
+    #[test]
+    fn parallel_reads_share_cancellation_and_record_both_commands_once() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let barrier = std::sync::Barrier::new(2);
+        let read = |name| {
+            let _command = command_in(Path::new("."), &GitCommand::new([name]));
+            barrier.wait();
+            check_stop()
+        };
+        let ((left, right), commands) = recording(|| {
+            stoppable(&cancel, || {
+                parallel_reads(
+                    || {
+                        cancel.store(true, Ordering::Relaxed);
+                        read("for-each-ref")
+                    },
+                    || read("status"),
+                )
+            })
+        });
+        assert!(matches!(left, Err(Error::Cancelled)));
+        assert!(matches!(right, Err(Error::Cancelled)));
+        assert_eq!(commands, ["git for-each-ref", "git status"]);
+        assert!(current_stop().is_none());
+    }
+
+    #[test]
+    fn panicking_reads_restore_recordings_and_keep_private_helper_commands() {
+        use std::panic::{catch_unwind, panic_any};
+        let dir = private_temp_folder("oxbow-parallel-").unwrap();
+        for worker_panics in [false, true] {
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let output = seen.clone();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let here = || {
+                if !worker_panics {
+                    panic_any(17u32)
+                }
+            };
+            let other = || {
+                let result = run_in(dir.path(), &GitCommand::new(["--version"]), None).unwrap();
+                assert!(!result.stdout.is_empty());
+                if worker_panics {
+                    panic_any(23u32)
+                }
+            };
+            let read = || stoppable(&cancel, || recording(|| parallel_reads(here, other)));
+            let (panic, commands) = console::observe(
+                move |entry| output.borrow_mut().extend(entry.commands.clone()),
+                || console::without_output(|| recording(|| catch_unwind(read))),
+            );
+            assert_eq!(
+                panic.unwrap_err().downcast_ref::<u32>(),
+                Some(if worker_panics { &23 } else { &17 })
+            );
+            assert_eq!(commands, ["git --version"]);
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].output.len(), 1);
+            assert!(seen[0].output[0].text.contains("lines not kept"));
+            assert!(RAN.with(|ran| ran.borrow().is_none()));
+            assert!(current_stop().is_none());
         }
     }
 

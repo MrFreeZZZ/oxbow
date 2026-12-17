@@ -478,13 +478,12 @@
     eventsReady = api.repoEvents((notice) => { void manager.receive(notice)?.catch(report); });
     void Promise.all([eventsReady, ...stops]).then(async () => {
       const previous = finishing;
-      const enabled = await api.repoTabsEnabled();
+      const [enabled, { path, restoreTabs, explicit }] = await Promise.all([api.repoTabsEnabled(), api.initialRepo()]);
       if (!alive) return;
       if (previous === finishing) {
         tabsEnabled = enabled;
         await manager.setMode(enabled, [], main && !enabled ? readTabLayout() : null);
       }
-      const { path, restoreTabs, explicit } = await api.initialRepo();
       if (!alive) return;
       void refreshProjects().catch(report);
       const layout = restoreTabs ? readTabLayout() : null;

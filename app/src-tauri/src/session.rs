@@ -427,8 +427,13 @@ impl Slot {
             history.snapshot = index.snapshot;
             history.changes = Some(index.changes.clone());
             history.changes_stamp = index.stamp.clone();
-            if let Some(worktree) = history.rows.first_mut().and_then(|row| row.worktree.as_mut()) {
-                *worktree = index.summary;
+            if history
+                .rows
+                .first()
+                .and_then(|row| row.worktree)
+                .is_some_and(|summary| summary != index.summary)
+            {
+                Arc::make_mut(&mut history.rows)[0].worktree = Some(index.summary);
             }
             history
                 .problems
