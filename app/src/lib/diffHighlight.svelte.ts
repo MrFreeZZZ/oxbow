@@ -67,8 +67,10 @@ function createRepoDiffHighlight(scope: RepoScope) {
   return {
     needBlock(diff: FileDiff, split: boolean, limits: CodeLimits, node: HTMLElement) {
       const root = scrollerOf(node);
-      let visible = nearNow(node, root, 0);
-      const release = syntax.need(diff, split, limits, () => visible);
+      // Avoid forcing layout while cached rows mount. Until the first observation,
+      // measure only when the highlighter needs to fill its viewport cache.
+      let visible: boolean | undefined;
+      const release = syntax.need(diff, split, limits, () => visible ?? nearNow(node, root, 0));
       const stop = observeNear(node, root, (near) => {
         if (near === visible) return;
         visible = near;

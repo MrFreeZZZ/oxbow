@@ -72,6 +72,7 @@ export function createDiffHighlight(
   const watched = new Map<object, Watched>();
   const budgetBlocked = new Map<Key, BudgetBlock[]>();
   const viewport = new Map<Demand, Ranges>();
+  const mounting = new Set<Demand>();
   let protectedKeys: [Set<Key>?, Set<Key>?] = [];
   let visibleRanges: Map<Key, LineRange[]> | undefined;
   const views = new WeakMap<FileDiff, View>();
@@ -81,6 +82,7 @@ export function createDiffHighlight(
   const activeTheme = slot<string>();
   let active: Job | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let frame: number | undefined;
   let scrollTimer: ReturnType<typeof setTimeout> | undefined;
   let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
   let reads = 0;
@@ -211,7 +213,17 @@ export function createDiffHighlight(
     return true;
   }
 
+  function cancelFrame() {
+    if (frame === undefined) return;
+    cancelAnimationFrame(frame);
+    frame = undefined;
+    clearTimeout(timer);
+    timer = undefined;
+  }
+
   function cancel(keepInput = false) {
+    mounting.clear();
+    cancelFrame();
     clearTimeout(backgroundTimer);
     const diff = active?.shown.diff;
     active?.controller.abort();
@@ -258,6 +270,7 @@ export function createDiffHighlight(
   }
 
   function wake() {
+    cancelFrame();
     clearTimeout(backgroundTimer);
     if (active && (!enabled || !isWatched(active.shown.diff, true, active.shown.split))) cancel();
     // A worker can reply before the next scroll tick. Stop accepting its hidden rows now.
@@ -266,12 +279,14 @@ export function createDiffHighlight(
     if (enabled && timer === undefined && scrollTimer === undefined) {
       timer = setTimeout(() => {
         timer = undefined;
-        start();
+        start(false, mounting.size > 0);
+        mounting.clear();
       }, delayMs);
     }
   }
 
-  function pick(visible: boolean, exclude?: FileDiff) {
+  function pick(visible: boolean, exclude?: FileDiff, checkMount = false) {
+    let restored: FileDiff | undefined;
     for (const shown of watched.values()) {
       const { diff, split, near } = shown;
       if (!near || diff === exclude) continue;
@@ -283,14 +298,16 @@ export function createDiffHighlight(
         return syntaxLanguage(path) && needed(view.sides[side], ranges[side], visible)
           ? [{ side, path, ranges: ranges[side], state: view.sides[side] }] : [];
       });
-      if (desired.length) return { shown, desired, visible };
+      if (desired.length) return { shown, desired, visible, afterRestore: !!restored && restored !== diff };
+      if (checkMount && mounting.has(demand) && sides.some(side =>
+        ranges[side].length && view.sides[side].cache.value?.runs.value?.length)) restored = diff;
     }
   }
 
-  function start(background = false) {
+  function start(background = false, checkMount = false) {
     if (!enabled || scrollTimer !== undefined) return;
     if (active && stillVisible(active)) return;
-    const visible = pick(true);
+    const visible = pick(true, undefined, checkMount);
     if (active) {
       if (!visible && (!mac || !active.visible)) return;
       cancel(true);
@@ -304,6 +321,18 @@ export function createDiffHighlight(
     if (mac && !visible && !background) {
       clearTimeout(backgroundTimer);
       backgroundTimer = setTimeout(() => start(true), BACKGROUND_IDLE_MS);
+      return;
+    }
+    // Let WebKit present restored colors before starting a different visible file.
+    // Recheck demand on the frame, or on the scroll interval if frames stop.
+    if (visible?.afterRestore && typeof requestAnimationFrame === "function" && !document.hidden) {
+      const resume = () => {
+        cancelFrame();
+        invalidateViewport();
+        start();
+      };
+      timer = setTimeout(resume, SCROLL_INTERVAL_MS);
+      frame = requestAnimationFrame(resume);
       return;
     }
     const job = { ...candidate, controller: new AbortController() };
@@ -819,6 +848,8 @@ export function createDiffHighlight(
     },
     scrolled() {
       if (!enabled || scrollTimer !== undefined) return;
+      mounting.clear();
+      cancelFrame();
       clearTimeout(backgroundTimer);
       clearTimeout(timer);
       timer = undefined;
@@ -870,6 +901,7 @@ export function createDiffHighlight(
       const view = viewOf(diff);
       const demand = view.demand[Number(split)];
       if (!demand.limits.has(limits)) {
+        if (mac && !demand.limits.size && scrollTimer === undefined) mounting.add(demand);
         demand.limits.set(limits, visible);
         demand.sorted = undefined;
         invalidateViewport();
@@ -880,6 +912,7 @@ export function createDiffHighlight(
       wake();
       return () => {
         if (demand.limits.delete(limits)) {
+          if (!demand.limits.size) mounting.delete(demand);
           demand.sorted = undefined;
           invalidateViewport();
           wake();

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import ts from "typescript";
 import { createSyntaxWorker, type codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { chooseDiffEngine } from "../src/lib/diffSyntaxEngine.ts";
 import { createDiffHighlight } from "../src/lib/diffHighlight.ts";
@@ -576,6 +578,130 @@ test("viewport blocks and files are highlighted before mounted overscan", async 
     await until(() => calls.length === 3);
     assert.deepEqual(calls, [["visible.ts", 2], ["above.ts", 0], ["visible.ts", 0]]);
   } finally { syntax.active(false); }
+});
+
+test("mounting syntax blocks needs no layout, and scrolling before observation rechecks priority", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reads: string[] = [];
+  const syntax = createDiffHighlight(async source => {
+    assert.ok(source.kind === "blob");
+    reads.push(source.id);
+    return encode("let");
+  }, { mac: true, readSyntax: readTokens });
+  // Exercise the Svelte binding with the real viewport cache and controlled geometry.
+  const source = readFileSync(new URL("../src/lib/diffHighlight.svelte.ts", import.meta.url), "utf8");
+  const method = source.slice(source.indexOf("    needBlock("), source.indexOf("    rangesFor:"));
+  const measured: string[] = [];
+  const observers = new Map<string, (visible: boolean) => void>();
+  let visible = "";
+  const needBlock = Function("syntax", "scrollerOf", "observeNear", "nearNow",
+    ts.transpile(`const binding = { ${method} }; return binding.needBlock;`))(
+    syntax, () => null,
+    (id: string, _root: null, notify: (visible: boolean) => void) => {
+      observers.set(id, notify);
+      return () => observers.delete(id);
+    },
+    (id: string) => { measured.push(id); return visible === id; },
+  );
+  syntax.active(true);
+  try {
+    const release = ["first", "second"].map(id => {
+      const diff = diffOf(null, blob(id), id + ".mjs");
+      syntax.attach(diff, { diff, split: true, near: true });
+      return needBlock(diff, true, { right: [1, 1] }, id);
+    });
+    assert.deepEqual(measured, []);
+    observers.get("first")!(false);
+    t.mock.timers.tick(0);
+    assert.deepEqual(measured, ["second"]);
+    assert.deepEqual(reads, []);
+    visible = "second";
+    syntax.scrolled();
+    t.mock.timers.tick(40);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(reads, ["second"]);
+    observers.get("second")!(false);
+    observers.get("first")!(true);
+    t.mock.timers.tick(0);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(reads, ["second", "first"]);
+    assert.deepEqual(measured, ["second", "second"]);
+    release.forEach(stop => stop());
+    assert.equal(observers.size, 0);
+  } finally { syntax.active(false); }
+});
+
+test("only a restored macOS Diff yields a frame to show cached colors before a visible miss", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = { hidden: false };
+  const frames = new Map<number, () => void>();
+  let next = 0;
+  for (const [key, value] of Object.entries({
+    document: page,
+    requestAnimationFrame: (run: () => void) => { frames.set(++next, run); return next; },
+    cancelAnimationFrame: (id: number) => frames.delete(id),
+  })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => { if (previous) Object.defineProperty(globalThis, key, previous); else Reflect.deleteProperty(globalThis, key); });
+  }
+  const tick = async (ms = 0) => {
+    t.mock.timers.tick(ms);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  for (const mode of ["frame", "layout", "replace", "cancel", "scroll", "timeout", "hidden", "other platform"]) {
+    const reads: string[] = [];
+    const syntax = createDiffHighlight(async source => {
+      assert.ok(source.kind === "blob");
+      reads.push(source.id);
+      return encode("let");
+    }, { mac: mode !== "other platform", readSyntax: readTokens });
+    const mount = (id: string, visible = () => true) => {
+      const diff = diffOf(null, blob(id), id + ".mjs");
+      syntax.attach(diff, { diff, split: true, near: true });
+      const release = syntax.need(diff, true, { right: [1, 1] }, visible);
+      return {
+        colored: () => syntax.rangesFor(diff)(line, "right", "let").length,
+        close() { release(); syntax.attach(diff); },
+      };
+    };
+    syntax.active(true);
+    try {
+      page.hidden = mode === "hidden";
+      const original = mount("cached");
+      const cold = mount("cold");
+      await tick();
+      assert.equal(cold.colored(), 1, "no delay between two cold files");
+      original.close();
+      cold.close();
+      const restored = mount("cached");
+      let moved = false;
+      const neighbour = mount("neighbour", () => !moved);
+      if (mode === "layout") mount("replacement", () => moved);
+      assert.equal(restored.colored(), 1);
+      await tick();
+      if (page.hidden || mode === "other platform") {
+        assert.equal(neighbour.colored(), 1);
+        assert.equal(frames.size, 0);
+        continue;
+      }
+      assert.deepEqual(reads, ["cached", "cold"]);
+      assert.equal(frames.size, 1);
+      // Geometry can change before the first intersection notification, without a scroll.
+      if (mode === "layout") moved = true;
+      if (mode === "frame" || moved) frames.get(next)!();
+      if (mode === "replace") { neighbour.close(); mount("replacement"); }
+      if (mode === "cancel") syntax.active(false);
+      if (mode === "scroll") syntax.scrolled();
+      const replaced = mode === "replace" || moved;
+      await tick(mode === "frame" || replaced ? 0 : 24);
+      assert.equal(frames.size, 0);
+      assert.equal(neighbour.colored(), Number(!replaced && mode !== "cancel"), mode);
+      await tick(50);
+      const expected = mode === "cancel" ? [] : [replaced ? "replacement" : "neighbour"];
+      assert.deepEqual(reads, ["cached", "cold", ...expected], mode);
+    } finally { syntax.active(false); }
+  }
 });
 
 test("quick Diff returns reuse visible colors before an offscreen neighbour can add tokens", async t => {
