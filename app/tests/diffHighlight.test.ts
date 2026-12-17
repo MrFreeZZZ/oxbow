@@ -1149,6 +1149,37 @@ test("returning to a tab reuses visible syntax without source reads or engine se
   }
 });
 
+test("returning to a tab reuses an empty blob prefix and still highlights newly revealed lines", async () => {
+  const text = "\n".repeat(30) + "const a = 1;";
+  const diff = diffOf(null, blob("empty-prefix"), "foo.ts");
+  let reads = 0;
+  const jobs: number[] = [];
+  const syntax = createDiffHighlight(async () => { reads++; return encode(text); }, {
+    async readSyntax(_path, _text, accept, { maxLine }) {
+      jobs.push(maxLine!);
+      const ranges = maxLine === 31 ? Uint32Array.of(30, 35, 0) : new Uint32Array();
+      return accept({ id: 1, block: 0, ranges }) !== false;
+    },
+  });
+  syntax.active(true);
+  try {
+    syntax.attach(diff, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [1, 30] });
+    await until(() => jobs.length === 1);
+    syntax.active(false);
+    syntax.active(true);
+    await frame();
+    assert.deepEqual({ reads, jobs }, { reads: 1, jobs: [30] });
+
+    syntax.need(diff, false, { right: [31, 31] });
+    const ranges = syntax.rangesFor(diff);
+    const revealed = () => ranges({ ...line, newLine: 31 }, "right", "const a = 1;");
+    await until(() => revealed().length === 1);
+    assert.deepEqual(revealed(), [{ from: 0, to: 5, role: "kw" }]);
+    assert.deepEqual({ reads, jobs }, { reads: 2, jobs: [30, 31] });
+  } finally { syntax.active(false); }
+});
+
 test("both 8 MiB sides pass only the requested line to the worker", async () => {
   const size = 8 * 1024 * 1024;
   const row = "let" + " ".repeat(124) + "\n";

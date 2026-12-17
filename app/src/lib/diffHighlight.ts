@@ -24,7 +24,6 @@ type Key = string | symbol;
 type CachedSide = {
   runs: SyntaxSlot<CodeRun[]>;
   bytes: number;
-  tokenBytes: number;
   input?: { parts: Parts; bytes: number; timer: ReturnType<typeof setTimeout> };
   unavailable?: boolean;
 };
@@ -112,7 +111,6 @@ export function createDiffHighlight(
     total -= saved.bytes;
     saved.runs.value = undefined;
     saved.bytes = 0;
-    saved.tokenBytes = 0;
   }
 
   function releaseInput(saved: CachedSide, expired = false) {
@@ -449,7 +447,6 @@ export function createDiffHighlight(
       if (freed >= needed) break runs;
     }
     saved.bytes -= freed;
-    saved.tokenBytes -= freed;
     total -= freed;
     return freed;
   }
@@ -584,7 +581,7 @@ export function createDiffHighlight(
       saved = undefined;
     }
     if (!saved) {
-      saved = { runs: slot(), bytes: 0, tokenBytes: 0 };
+      saved = { runs: slot(), bytes: 0 };
       cache.set(state.key, saved);
       if (!reserve(wanted, saved, 0, visible)) {
         drop(state.key);
@@ -630,7 +627,6 @@ export function createDiffHighlight(
           current.unavailable = !budgetBlocked.has(state.key);
           return false;
         }
-        current.tokenBytes += bytes;
         run.blocks[block].value = value;
         return true;
       };
@@ -700,12 +696,13 @@ export function createDiffHighlight(
     }
     for (const [key, saved] of cache) {
       const ranges = visible.get(key);
-      if (!ranges || !saved.tokenBytes) {
+      if (!ranges) {
         drop(key);
         continue;
       }
       releaseInput(saved);
       saved.unavailable = false;
+      let retained = false;
       let freed = 0;
       for (const run of saved.runs.value ?? []) {
         run.retry = undefined;
@@ -716,19 +713,20 @@ export function createDiffHighlight(
         }
         for (const [index, block] of run.blocks.entries()) {
           const value = block.value;
-          if (!value || (keep[index] && !value.stalled)) continue;
-          if (keep[index] && value.throughLine !== undefined) {
-            block.value = { ...value, stalled: false };
+          if (!value) continue;
+          if (keep[index] && (!value.stalled || value.throughLine !== undefined)) {
+            if (value.stalled) block.value = { ...value, stalled: false };
+            // A confirmed blob prefix can consist entirely of blank lines.
+            retained ||= value.ranges.length > 0 || (typeof key === "string" && value.theme === activeTheme.value);
             continue;
           }
           freed += value.ranges.byteLength;
           block.value = undefined;
         }
       }
-      saved.tokenBytes -= freed;
       saved.bytes -= freed;
       total -= freed;
-      if (!saved.tokenBytes) drop(key);
+      if (!retained) drop(key);
     }
   }
 
