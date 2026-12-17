@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
+import { createSyntaxWorker, type codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
+import { chooseDiffEngine } from "../src/lib/diffSyntaxEngine.ts";
 import { createDiffHighlight } from "../src/lib/diffHighlight.ts";
 import type { DiffLine, FileDiff, Source } from "../src/lib/types.ts";
-import { SYNTAX_BLOCK_LINES } from "../src/lib/browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, type SyntaxMessage, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeRun } from "../src/lib/diffSyntax.ts";
 
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -886,10 +887,30 @@ test("eviction uses the last visible access and drops disconnected patch sides",
   }
 });
 
-test("returning to a tab reuses the visible syntax without reading its source again", async () => {
+test("Diff reserves Oniguruma for cold heavy grammars on macOS", () => {
+  for (const language of ["javascript", "typescript", "svelte"]) {
+    assert.equal(chooseDiffEngine(language, true, false, true), "oniguruma");
+    assert.equal(chooseDiffEngine(language, true, true, true), "javascript");
+    assert.equal(chooseDiffEngine(language, false, false, true), "javascript");
+    assert.equal(chooseDiffEngine(language, true, false, false), "javascript");
+  }
+  for (const language of ["rust", "json", "tsx", "jsx"]) {
+    assert.equal(chooseDiffEngine(language, true, false, true), "javascript");
+  }
+});
+
+test("returning to a tab reuses visible syntax without source reads or engine selection", async () => {
   let reads = 0;
+  const runs = new Set<object>();
+  let requests = 0;
   const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, {
-    readSyntax: readTokens, delayMs: 0,
+    mac: true,
+    readSyntax(...args) {
+      requests++;
+      const diff = args[3].diff;
+      if (diff?.mac) runs.add(diff.run);
+      return readTokens(...args);
+    },
   });
   const node = {};
   const other = diffOf(null, blob("scrolled-away"), "other.ts");
@@ -918,6 +939,8 @@ test("returning to a tab reuses the visible syntax without reading its source ag
     assert.deepEqual(ranges(visible), before);
     await frame();
     assert.equal(reads, 2);
+    assert.equal(requests, 2);
+    assert.equal(runs.size, 2);
 
     syntax.reset();
     assert.deepEqual(ranges(visible), []);
@@ -1077,6 +1100,59 @@ test("two stalled attempts settle to plain text, and reactivating schedules fres
     assert.equal(attempts, 3);
     assert.equal(reads, 2);
     assert.deepEqual(ranges(line, "right", "let"), [{ from: 0, to: 3, role: "kw" }]);
+  } finally { syntax.active(false); }
+});
+
+test("a JS retry charges failed WASM construction but excludes the JS queue wait", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const jobs: number[] = [];
+  let js: LocalWorker;
+  class LocalWorker {
+    onmessage: ((event: { data: SyntaxMessage }) => void) | null = null;
+    constructor(_url: URL, options: WorkerOptions) {
+      if (options.name === "oniguruma") {
+        now += 450;
+        throw Error("WASM unavailable");
+      }
+      js = this;
+    }
+    postMessage(data: SyntaxWorkerInput) { if ("path" in data) jobs.push(data.id); }
+    terminate() {}
+  }
+  Object.assign(globalThis, { Worker: LocalWorker });
+  t.after(() => { Reflect.deleteProperty(globalThis, "Worker"); });
+  const reply = (data: SyntaxMessage) => js.onmessage!({ data });
+  const worker = createSyntaxWorker();
+  const other = worker.read("other.rs", "let", () => {}, { signal: new AbortController().signal });
+  const budgets: (number | undefined)[] = [];
+  const syntax = createDiffHighlight(async () => encode("let"), {
+    mac: true,
+    readSyntax(...args) {
+      budgets.push(args[3].budgetMs);
+      return worker.read(...args);
+    },
+  });
+  const diff = diffOf(null, blob("after"));
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  syntax.active(true);
+  try {
+    syntax.attach({}, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [1, 1] });
+    t.mock.timers.tick(0);
+    await flush();
+    assert.equal(now, 450);
+    assert.equal(jobs.length, 1);
+    now += 500;
+    reply({ id: jobs[0], done: true, tokenized: true });
+    assert.ok(await other);
+    now += 250;
+    reply({ id: jobs[1], incomplete: true, line: 1 });
+    await flush();
+    assert.deepEqual(budgets, [2000, 1300]);
+    reply({ id: jobs[2], done: true, tokenized: true });
+    await flush();
   } finally { syntax.active(false); }
 });
 

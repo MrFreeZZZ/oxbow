@@ -1,3 +1,4 @@
+import { mac } from "./keys";
 import { syntaxPalette } from "./syntaxPalette";
 import { getContext, onMount, setContext, untrack } from "svelte";
 import { createDiffHighlight } from "./diffHighlight";
@@ -20,7 +21,7 @@ export function diffHighlight(scope: RepoScope) {
 }
 
 function createRepoDiffHighlight(scope: RepoScope) {
-  const syntax = createDiffHighlight(scope.api.sourceBytes, { slot: reactiveSlot });
+  const syntax = createDiffHighlight(scope.api.sourceBytes, { mac, slot: reactiveSlot });
   const scrollers = new Map<Element, { users: number; stop: () => void }>();
   let repo = scope.nav.repo;
 

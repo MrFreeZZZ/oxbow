@@ -1,4 +1,5 @@
 import { syntaxLanguage, syntaxResumeKey, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
+import { chooseDiffEngine, type SyntaxEngine } from "./diffSyntaxEngine.ts";
 import { syntaxPalette } from "./syntaxPalette.ts";
 import { isExternalSyntaxKey, isImportedSyntaxTheme, syntaxThemeKey, type ExternalSyntaxTheme } from "./diffSyntaxThemes.ts";
 
@@ -6,13 +7,16 @@ const WATCHDOG_MS = 3_000;
 const WORKER_IDLE_MS = 180_000;
 const MAX_LANGUAGES = 8;
 
-type ReadOptions = { signal: AbortSignal; budgetMs?: number; maxLine?: number; endOffset?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; onGeneration?: (generation: number) => void };
-type ActiveRead = { id: number; stop: () => void; finish: (done: boolean) => void; accept: (block: SyntaxBlock) => void; restart: () => void };
+type ReadOptions = { signal: AbortSignal; diff?: { run: object; mac: boolean }; budgetMs?: number; maxLine?: number; endOffset?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; onGeneration?: (generation: number, budgetMs?: number) => void };
+type ReadArgs = [path: string, text: string, onBlock: (block: SyntaxBlock) => boolean | void, options: ReadOptions];
+type ActiveRead = { id: number; language: string; stop: () => void; finish: (done: boolean, failed?: boolean) => void; accept: (block: SyntaxBlock) => void; restart: () => void };
 
-export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPalette) {
+type Selection = { key?: string; external?: ExternalSyntaxTheme };
+
+function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: number, palette: typeof syntaxPalette) {
   let worker: Worker | undefined;
-  let selected: string | undefined;
-  let external: ExternalSyntaxTheme | undefined;
+  let available = true;
+  const ready = new Set<string>();
   let sentTheme: string | undefined;
   let sentColors = 0;
   let unsubscribe: (() => void) | undefined;
@@ -48,6 +52,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
     generation++;
     checkpoints.clear();
     languages.clear();
+    ready.clear();
   }
 
   function cancelReads() {
@@ -64,10 +69,10 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
 
   function workerOf() {
     if (!worker) {
-      worker = new Worker(new URL("./browseCode.worker.ts", import.meta.url), { type: "module" });
+      worker = new Worker(new URL("./browseCode.worker.ts", import.meta.url), { type: "module", name: engine });
       worker.onmessage = receive;
-      worker.onerror = failed;
-      worker.onmessageerror = failed;
+      const instance = worker;
+      worker.onerror = worker.onmessageerror = () => { if (worker === instance) failed(); };
       unsubscribe = palette.onReset(resetPalette);
     }
     const colors = palette.colors;
@@ -75,6 +80,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
       worker.postMessage(sentColors ? { ink: colors.slice(sentColors), start: sentColors } : { ink: colors });
       sentColors = colors.length;
     }
+    const { external } = selection;
     if (external && sentTheme !== external.key) {
       worker.postMessage({ activeTheme: external } satisfies SyntaxWorkerInput);
       sentTheme = external.key;
@@ -83,10 +89,11 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
   }
 
   function failed() {
+    if (engine === "oniguruma") available = false;
     clearWatchdog();
     disposeWorker();
     cancellation = undefined;
-    if (active) active.finish(false);
+    if (active) active.finish(false, true);
     else next();
   }
 
@@ -105,8 +112,10 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
     if ("failed" in data) failed();
     else if ("restart" in data) active.restart();
     else if ("incomplete" in data) active.finish(false);
-    else if ("done" in data) active.finish(true);
-    else {
+    else if ("done" in data) {
+      if (data.tokenized) ready.add(active.language);
+      active.finish(true);
+    } else {
       clearWatchdog();
       watchProgress();
       active.accept(data);
@@ -126,16 +135,9 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
   }
 
   return {
-    /** Call this before publishing the render key to theme observers. */
-    setTheme(value: string | ExternalSyntaxTheme) {
-      const key = typeof value === "string" ? value : value.key;
-      if (key === selected) return;
-      if (isExternalSyntaxKey(key) !== (typeof value !== "string")) throw new Error("Missing syntax theme data");
-      external = typeof value === "string" ? undefined : palette.prepare(value);
-      if (!external) palette.release();
-      selected = key;
-      cancelReads();
-    },
+    cancelReads,
+    get available() { return available; },
+    isReady: (language: string) => ready.has(language),
     warmupTheme(value: string | ExternalSyntaxTheme) {
       try {
         const theme = typeof value === "string" ? syntaxThemeKey(value)
@@ -147,25 +149,31 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
         if (!active && cancellation === undefined) disposeWorker();
       }
     },
-    read(path: string, text: string, onBlock: (block: SyntaxBlock) => boolean | void, options: ReadOptions) {
-      const { signal, budgetMs, maxLine, endOffset = text.length, fromBlock, resume, inherit, theme = selected, skipBrackets, onGeneration } = options;
-      if (selected && theme && syntaxThemeKey(theme) !== syntaxThemeKey(selected)) return Promise.resolve(false);
+    read([path, text, onBlock, options]: ReadArgs, fallback?: (budgetMs?: number) => Promise<boolean>) {
+      const { signal, budgetMs, maxLine, endOffset = text.length, fromBlock, resume, inherit, theme = selection.key, skipBrackets, onGeneration } = options;
+      if (selection.key && theme && syntaxThemeKey(theme) !== syntaxThemeKey(selection.key)) return Promise.resolve(false);
       const end = Math.min(endOffset, text.length);
       const language = syntaxLanguage(path);
       if (signal.aborted || end <= 0 || !language) return Promise.resolve(false);
       return new Promise<boolean>((resolve) => {
         let deadline: ReturnType<typeof setTimeout> | undefined;
-        const finish = (done: boolean) => {
+        let started: number | undefined;
+        const finish = (done: boolean, failed = false) => {
           clearTimeout(deadline);
           signal.removeEventListener("abort", stop);
           if (active?.finish === finish) {
             active = undefined;
             if (cancellation === undefined) clearWatchdog();
           }
-          resolve(done);
+          if (failed && fallback && !signal.aborted) {
+            // Queue time is free. The replay pays for everything from worker creation onward.
+            const spent = started === undefined ? 0 : performance.now() - started;
+            resolve(budgetMs === undefined ? fallback() : spent < budgetMs && fallback(budgetMs - spent));
+          } else resolve(done);
           next();
         };
         const stop = () => {
+          fallback = undefined;
           if (active?.finish === finish) {
             try {
               clearWatchdog();
@@ -182,6 +190,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
           finish(false);
         };
         const start = () => {
+          if (!available) return finish(false, true);
           const id = ++requestId;
           const key = resume === undefined ? undefined : syntaxResumeKey(resume, path, syntaxThemeKey(theme), skipBrackets);
           let boundaries = (key && checkpoints.get(key)) || [];
@@ -192,7 +201,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
             if (checkpoints.size > 16) checkpoints.delete(checkpoints.keys().next().value!);
           };
           active = {
-            id, finish, stop,
+            id, language, finish, stop,
             accept: (block) => {
               if (key && block.checkpoints) {
                 boundaries = block.checkpoints;
@@ -206,11 +215,17 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
               generation++;
               clearWatchdog();
               watchProgress();
-              try { send(); } catch { failed(); }
+              try {
+                reportGeneration();
+                send();
+              } catch { failed(); }
             },
           };
+          function reportGeneration(budget?: number) {
+            // Distinguish a replay on JS from a stalled retry in the WASM worker.
+            onGeneration?.(engine === "oniguruma" ? -1 - generation : generation, budget);
+          }
           function send(checkpoint?: SyntaxBoundary) {
-            onGeneration?.(generation);
             worker!.postMessage({
               id, path, text: text.slice(checkpoint?.offset ?? 0, end), maxLine, fromBlock,
               resume, inherit, checkpoint, ...(theme && { theme, skipBrackets }),
@@ -223,10 +238,12 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
             }
             clearTimeout(idle);
             idle = undefined;
+            if (fallback) started = performance.now();
+            reportGeneration(budgetMs);
+            if (budgetMs !== undefined) deadline = setTimeout(stop, budgetMs);
             workerOf();
             languages.add(language);
             if (boundaries.length) retainBoundaries();
-            if (budgetMs !== undefined) deadline = setTimeout(stop, budgetMs);
             watchProgress();
             let checkpoint: SyntaxBoundary | undefined;
             for (const boundary of boundaries) {
@@ -242,6 +259,43 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
         queue.set(start, stop);
         next();
       });
+    },
+  };
+}
+
+export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPalette) {
+  const selection: Selection = {};
+  const js = createClient("javascript", selection, watchdogMs, palette);
+  const wasm = createClient("oniguruma", selection, watchdogMs, palette);
+  const engines = new WeakMap<object, SyntaxEngine>();
+
+  return {
+    /** Call this before publishing the render key to theme observers. */
+    setTheme(value: string | ExternalSyntaxTheme) {
+      const key = typeof value === "string" ? value : value.key;
+      if (key === selection.key) return;
+      if (isExternalSyntaxKey(key) !== (typeof value !== "string")) throw new Error("Missing syntax theme data");
+      selection.external = typeof value === "string" ? undefined : palette.prepare(value);
+      if (!selection.external) palette.release();
+      selection.key = key;
+      js.cancelReads();
+      wasm.cancelReads();
+    },
+    warmupTheme: js.warmupTheme,
+    read(...args: ReadArgs) {
+      const [path, text, accept, options] = args;
+      const { diff, signal } = options;
+      if (!diff || !wasm.available || signal.aborted) return js.read(args);
+      let engine = engines.get(diff.run);
+      if (!engine) {
+        const language = syntaxLanguage(path);
+        if (!language) return Promise.resolve(false);
+        engine = chooseDiffEngine(language, diff.mac, js.isReady(language), wasm.available);
+        engines.set(diff.run, engine);
+      }
+      if (engine === "javascript") return js.read(args);
+
+      return wasm.read(args, budgetMs => js.read([path, text, accept, { ...options, budgetMs }]));
     },
   };
 }

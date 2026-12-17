@@ -14,7 +14,7 @@ export type SyntaxWorkerInput = SyntaxRequest | { ink: readonly string[]; start?
 /** Absolute from, to and role index for each colored run in the block. */
 export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array; checkpoints?: SyntaxBoundary[] };
 
-export type SyntaxMessage = SyntaxBlock | { id: number; done: true }
+export type SyntaxMessage = SyntaxBlock | { id: number; done: true; tokenized?: boolean }
   | { id: number; incomplete: true; line: number } | { id: number; failed: true } | { id: number; restart: true };
 type SyntaxProgress = { block: number; generation?: number };
 

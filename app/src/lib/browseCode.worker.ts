@@ -56,8 +56,16 @@ const scopes = [
   "comment",
 ];
 const colors = new Map(syntaxRoles.map((_, index) => [`#00000${index + 1}`, index]));
+async function oniguruma() {
+  const [{ createOnigurumaEngine }, { default: load }] = await Promise.all([
+    import("@shikijs/engine-oniguruma"),
+    import("@shikijs/engine-oniguruma/wasm-inlined"),
+  ]);
+  return createOnigurumaEngine(load);
+}
+
 const highlighter = createShikiPrimitiveAsync({
-  engine: createJavaScriptRegexEngine(),
+  engine: self.name === "oniguruma" ? oniguruma() : createJavaScriptRegexEngine(),
   langs: [],
   themes: [{
     name: theme,
@@ -69,6 +77,8 @@ const highlighter = createShikiPrimitiveAsync({
 });
 
 const roleCodes = highlighter.then((shiki) => Int32Array.from(shiki.setTheme(theme).colorMap, (color) => colors.get(color) ?? -1));
+// A failed WASM import is reported by drain when it awaits the highlighter.
+void roleCodes.catch(() => {});
 const inkCodes = new Map<string, number>();
 type ThemeColors = { name: string; styles: Int32Array; plain?: number; bracketColors: number[] };
 const themeColors = new Map<string | undefined, ThemeColors>();
@@ -243,11 +253,9 @@ async function drain() {
           finishWarmup = undefined;
         }
         if (job.id !== latest) continue;
-        const interrupted = await highlight(job, language, themeKey, prepared);
-        if (interrupted) {
-          if (job.id === latest) self.postMessage(interrupted);
-          continue;
-        }
+        const result = await highlight(job, language, themeKey, prepared);
+        if (result && job.id === latest) self.postMessage(result);
+        continue;
       } catch {
         // A fresh worker can retry even if this worker's module map cached an import failure.
         if (job.id === latest) self.postMessage({ id: job.id, failed: true } satisfies SyntaxMessage);
@@ -305,6 +313,7 @@ async function highlight(
   let line = position?.line ?? 0;
   let reported = performance.now();
   let checkpointsChanged = saved.length > 0;
+  let tokenized = false;
   for (let block = position?.block ?? 0; offset < endOffset && line < maxLine && id === latest; block++) {
     const ranges: number[] = [];
     const emit = block >= fromBlock;
@@ -325,6 +334,7 @@ async function highlight(
           result = grammar.tokenizeLine2(source, state, 200);
           if (result.stoppedEarly) return { id, incomplete: true, line: line + 1 };
         }
+        tokenized = true;
         const { tokens, ruleStack } = result;
         state = ruleStack;
         if (emit || brackets) {
@@ -373,4 +383,5 @@ async function highlight(
     }
     if (offset < endOffset && line < maxLine) await yieldTurn();
   }
+  return { id, done: true, tokenized };
 }

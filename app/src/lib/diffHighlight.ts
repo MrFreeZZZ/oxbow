@@ -50,6 +50,7 @@ type InputPart = { parts: Promise<Parts>; bytes: number; reading: boolean; users
 type Input = { parts: Partial<Record<CodeSide, InputPart>>; timer?: ReturnType<typeof setTimeout> };
 type Options = {
   readSyntax?: typeof codeSyntaxWorker.read;
+  mac?: boolean;
   cacheBytes?: number;
   delayMs?: number;
   retainedInputIdleMs?: number;
@@ -65,7 +66,7 @@ const sameRanges = (before: readonly LineRange[], after: readonly LineRange[]) =
 /** Owns the cached sides of a repository tab. Only mounted or immutable sources have cache keys. */
 export function createDiffHighlight(
   readSource: (source: Source, maxBytes: number) => Promise<Uint8Array>,
-  { readSyntax = codeSyntaxWorker.read, cacheBytes = CACHE_BYTES, delayMs = 0, retainedInputIdleMs = RETAINED_INPUT_IDLE_MS, slot = plainSyntaxSlot }: Options = {},
+  { readSyntax = codeSyntaxWorker.read, mac = false, cacheBytes = CACHE_BYTES, delayMs = 0, retainedInputIdleMs = RETAINED_INPUT_IDLE_MS, slot = plainSyntaxSlot }: Options = {},
 ) {
   const cache = new Map<Key, CachedSide>();
   const watched = new Map<object, Watched>();
@@ -620,7 +621,7 @@ export function createDiffHighlight(
       let progress = -1;
       let generation: number | undefined;
       const previous = run.retry?.first === first ? run.retry : undefined;
-      const budgetMs = Math.min(remaining, previous?.budgetMs ?? remaining);
+      let budgetMs = Math.min(remaining, previous?.budgetMs ?? remaining);
       let started: number | undefined;
       job.window = { side, lines: [run.start + first * SYNTAX_BLOCK_LINES, run.start + maxLine - 1] };
       prefetch(job);
@@ -631,9 +632,11 @@ export function createDiffHighlight(
         }
         progress = Math.max(progress, block);
       }, {
-        signal, budgetMs, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
-        theme, skipBrackets: run.start > 1, onGeneration: (next) => {
-          started ??= performance.now();
+        signal, diff: { run, mac }, budgetMs, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
+        theme, skipBrackets: run.start > 1, onGeneration: (next, allowance) => {
+          // A fallback starts with a reduced budget after its queue wait. A checkpoint replay keeps the clock.
+          if (allowance !== undefined) budgetMs = allowance;
+          if (started === undefined || allowance !== undefined) started = performance.now();
           generation = next;
         },
       });

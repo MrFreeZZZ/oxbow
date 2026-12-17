@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { registerHooks } from "node:module";
 import { BrowseMatches, browseText, scanBrowseMatches } from "../src/lib/browseTree.ts";
 import { SYNTAX_BLOCK_LINES, saveSyntaxBoundary, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
@@ -406,9 +406,16 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     await afterIdle.complete;
     assert.deepEqual(afterIdle.received.map(({ ranges }) => [...ranges]), [[first.length + 1, first.length + 1 + lastLine.length, comment]]);
     assert.equal(turns, beforeIdle + 1);
-    const plainBlock = start(11, "example.ts", " ".repeat(2000));
+    const plainBlock = start(82, "example.ts", " ".repeat(2000));
     await plainBlock.complete;
     assert.deepEqual([...plainBlock.received[0].ranges], []);
+    const blanks = start(81, "example.ts", "\n\n");
+    await blanks.complete;
+    for (const id of [82, 81, 1]) {
+      const result = terminal.find(message => message.id === id);
+      assert.ok(result && "done" in result);
+      assert.equal(result.tokenized, id === 1);
+    }
     for (const [id, path] of [[12, "empty.ts"], [13, "unknown.data"]] as const) {
       const empty = start(id, path, "");
       await empty.complete;
@@ -440,11 +447,13 @@ test("external palettes survive revisions, eviction, worker restart and generati
     onerror: (() => void) | null = null;
     sent: SyntaxWorkerInput[] = [];
     scope = {
+      name: "",
       onmessage: (_event: { data: SyntaxWorkerInput }) => {},
       postMessage: (data: SyntaxMessage) => queueMicrotask(() => this.onmessage?.({ data })),
     };
     ready: Promise<unknown>;
-    constructor() {
+    constructor(_url: URL, options: WorkerOptions) {
+      this.scope.name = options.name ?? "";
       workers.push(this);
       Object.assign(globalThis, { self: this.scope });
       this.ready = import(new URL("../src/lib/browseCode.worker.ts?preview=" + workers.length, import.meta.url).href);
@@ -452,13 +461,16 @@ test("external palettes survive revisions, eviction, worker restart and generati
     postMessage(input: SyntaxWorkerInput) {
       const data = structuredClone(input);
       this.sent.push(data);
-      void this.ready.then(() => this.scope.onmessage({ data }));
+      void this.ready.then(() => {
+        Object.assign(globalThis, { self: this.scope });
+        this.scope.onmessage({ data });
+      });
     }
     terminate() {}
   }
   Object.assign(globalThis, { Worker: LocalWorker });
   t.after(() => {
-    workers.at(-1)?.onerror?.();
+    for (const worker of workers) worker.onerror?.();
     Reflect.deleteProperty(globalThis, "self");
     Reflect.deleteProperty(globalThis, "Worker");
   });
@@ -476,10 +488,10 @@ test("external palettes survive revisions, eviction, worker restart and generati
   const next = theme("r2", "#A1B2C3", "#123abc");
   const other = theme("r1", "#1234AB", "#987654", "other");
   const text = "() // hello";
-  async function check(value: typeof first, comment: string, bracket: string) {
+  async function check(value: typeof first, comment: string, bracket: string, run?: object) {
     client.setTheme(value);
     const blocks: SyntaxBlock[] = [];
-    assert.equal(await client.read("file.ts", text, block => { blocks.push(block); }, { signal, theme: value.key }), true);
+    assert.equal(await client.read("file.ts", text, block => { blocks.push(block); }, { signal, theme: value.key, diff: run && { run, mac: true } }), true);
     const spans = syntaxRanges(blocks[0].ranges, 0, text.length);
     const ink = (style: number) => palette.colors[(style >> 4) - 1];
     const token = spans.find(range => range.to === text.length)!.style!;
@@ -539,6 +551,23 @@ test("external palettes survive revisions, eviction, worker restart and generati
   await check(first, "#1234AB", "#ABC123");
   await tail(first.key);
   assert.equal(lastCheckpoint(), undefined);
+
+  workers.at(-1)!.onerror!();
+  const run = {};
+  const wasm = await check(first, "#1234AB", "#ABC123", run);
+  assert.equal(workers.at(-1)!.scope.name, "oniguruma");
+  assert.equal(await check(first, "#1234AB", "#ABC123"), wasm);
+  assert.notEqual(workers.at(-1)!.scope.name, "oniguruma");
+  const js = await check(next, "#A1B2C3", "#123ABC");
+  assert.equal(await check(next, "#A1B2C3", "#123ABC", run), js);
+  assert.equal(workers.length, 5);
+  for (let n = 0; palette.generation === 1; n++) {
+    palette.register(["#41" + n.toString(16).padStart(4, "0")]);
+  }
+  assert.ok(workers.slice(-2).every(worker => !worker.onmessage), "both clients discarded the previous palette");
+  const recycled = await check(next, "#A1B2C3", "#123ABC", {});
+  assert.equal(workers.at(-1)!.scope.name, "oniguruma", "the old JS readiness was discarded too");
+  assert.equal(await check(next, "#A1B2C3", "#123ABC"), recycled);
 });
 
 test("the worker client stays warm while idle and recovers after a timeout", async (t) => {
@@ -743,4 +772,153 @@ test("the worker client stays warm while idle and recovers after a timeout", asy
   assert.notEqual(fresh, retryWorker);
   fresh.onmessage!({ data: { id: fresh.sent.at(-1)!.id, done: true } });
   assert.equal(await afterIdle, true);
+});
+
+function fakeEngines(t: TestContext, create?: (name?: string) => void) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const workers: FakeWorker[] = [];
+  class FakeWorker {
+    onmessage: ((event: { data: SyntaxMessage }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    sent: SyntaxRequest[] = [];
+    stopped = false;
+    name?: string;
+    constructor(_url: URL, options: WorkerOptions) { create?.(options.name); this.name = options.name; workers.push(this); }
+    postMessage(data: SyntaxWorkerInput) { if ("id" in data) this.sent.push(data); }
+    terminate() { this.stopped = true; }
+    done(tokenized = true) { this.onmessage!({ data: { id: this.sent.at(-1)!.id, done: true, tokenized } }); }
+  }
+  t.after(() => { Reflect.deleteProperty(globalThis, "Worker"); });
+  Object.assign(globalThis, { Worker: FakeWorker });
+  return workers;
+}
+
+test("Diff pins an engine per run and falls back once within the remaining budget", async (t) => {
+  const workers = fakeEngines(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const syntax = createSyntaxWorker();
+  const signal = new AbortController().signal;
+  const blocks: number[] = [];
+  const generations: number[] = [];
+  const diff = (run: object, path = "a.ts", fromBlock = 0) =>
+    syntax.read(path, "let\nlet", block => { blocks.push(block.block); }, {
+      signal, budgetMs: 2000, diff: { mac: true, run }, resume: 42, fromBlock,
+      onGeneration: generation => { generations.push(generation); },
+    });
+  const ordinary = syntax.read("a.ts", "let", () => {}, { signal });
+  const js = workers[0];
+  assert.notEqual(js.name, "oniguruma");
+  const run = {};
+  const initial = diff(run);
+  assert.equal(workers.length, 2, "a request in flight has not warmed JS yet");
+  const wasm = workers[1];
+  assert.equal(wasm.name, "oniguruma");
+  const checkpoint = { block: 1, offset: 4 };
+  wasm.onmessage!({ data: { id: wasm.sent[0].id, block: 0, ranges: Uint32Array.of(0, 3, 0), checkpoints: [checkpoint] } });
+  wasm.done();
+  js.done();
+  assert.ok(await initial);
+  assert.ok(await ordinary);
+  const warm = diff({});
+  js.done();
+  assert.ok(await warm);
+  const continuation = diff(run, "a.ts", 1);
+  assert.equal(workers.length, 2);
+  const delta = wasm.sent.at(-1)!;
+  assert.ok("path" in delta);
+  assert.equal(delta.text, "let");
+  assert.deepEqual(delta.checkpoint, checkpoint);
+  const late = wasm.onmessage!;
+  const id = wasm.sent.at(-1)!.id;
+  now += 450;
+  late({ data: { id, failed: true } });
+  await Promise.resolve();
+  assert.ok(wasm.stopped);
+  const replay = js.sent.at(-1)!;
+  assert.ok("path" in replay);
+  assert.equal(replay.text, "let\nlet");
+  assert.equal(replay.fromBlock, 1);
+  assert.equal(replay.checkpoint, undefined);
+  assert.notEqual(generations.at(-1), generations.at(-2));
+  late({ data: { id, block: 1, ranges: Uint32Array.of(4, 7, 0) } });
+  assert.deepEqual(blocks, [0]);
+  t.mock.timers.tick(1549);
+  assert.equal(js.sent.at(-1), replay);
+  t.mock.timers.tick(1);
+  assert.ok("cancel" in js.sent.at(-1)!);
+  js.done();
+  assert.equal(await continuation, false);
+  const cold = diff({}, "a.svelte");
+  assert.equal(workers.length, 2);
+  js.done();
+  assert.ok(await cold);
+  t.mock.timers.tick(180_000);
+  assert.ok(js.stopped);
+});
+
+test("failed WASM construction is not retried until the next session", async (t) => {
+  let attempts = 0;
+  const workers = fakeEngines(t, name => {
+    if (name === "oniguruma" && ++attempts === 1) throw Error("worker unavailable");
+  });
+  const signal = new AbortController().signal;
+  const request = (client: ReturnType<typeof createSyntaxWorker>, path: string) =>
+    client.read(path, "let", () => {}, { signal, diff: { mac: true, run: {} } });
+  const client = createSyntaxWorker();
+  for (const path of ["a.ts", "a.js", "a.svelte"]) {
+    const read = request(client, path);
+    assert.equal(workers.length, 1);
+    assert.notEqual(workers[0].name, "oniguruma");
+    workers[0].done();
+    assert.ok(await read);
+  }
+  assert.equal(attempts, 1);
+  const retry = request(createSyntaxWorker(), "a.ts");
+  assert.equal(workers[1].name, "oniguruma");
+  workers[1].done();
+  assert.ok(await retry);
+});
+
+test("cancelled and skipped reads leave JS cold, and a ninth language resets readiness", async t => {
+  const workers = fakeEngines(t);
+  const syntax = createSyntaxWorker();
+  const signal = new AbortController().signal;
+  const read = (path: string, text = "let") => syntax.read(path, text, () => {}, { signal });
+  const diff = (path: string) => syntax.read(path, "let", () => {}, { signal, diff: { mac: true, run: {} } });
+  const skipped = read("a.ts", "\n");
+  const js = workers[0];
+  js.done(false);
+  assert.ok(await skipped);
+  const first = diff("a.ts");
+  const wasm = workers[1];
+  assert.equal(wasm.name, "oniguruma");
+  wasm.done();
+  assert.ok(await first);
+  const abort = new AbortController();
+  const pending = syntax.read("a.js", "let", () => {}, { signal: abort.signal });
+  const old = js.sent.at(-1)!.id;
+  abort.abort();
+  js.onmessage!({ data: { id: old, done: true, tokenized: true } });
+  js.done();
+  assert.equal(await pending, false);
+  const cancelled = diff("a.js");
+  const queued = diff("a.svelte");
+  syntax.setTheme("github/dark");
+  wasm.done();
+  assert.deepEqual(await Promise.all([cancelled, queued]), [false, false]);
+  assert.equal(js.sent.at(-1)!.id, old + 1, "no JS fallback after cancellation");
+  for (const path of ["a.ts", "a.rs", "a.css", "a.sh", "a.py", "a.go", "a.c", "a.java"]) {
+    const task = read(path);
+    workers.at(js.stopped ? -1 : 0)!.done();
+    assert.ok(await task);
+  }
+  assert.ok(js.stopped);
+  assert.equal(workers.length, 3);
+  assert.ok(!wasm.stopped);
+  const cold = diff("a.ts");
+  wasm.done();
+  assert.ok(await cold);
+  t.mock.timers.tick(180_000);
+  assert.ok(workers.every(worker => worker.stopped));
 });
