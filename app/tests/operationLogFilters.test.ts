@@ -170,7 +170,7 @@ const iconCode = compile(lib("LucideIcon.svelte"), { generate: "server" }).js.co
 const LucideIcon = Function("$", "lucideArrowUp", iconCode)(server, lucideArrowUp);
 
 // Render the real source switch and controls, including accessible names and titles.
-function renderLog(oplog: InstanceType<typeof OplogState>) {
+function renderLog(oplog: InstanceType<typeof OplogState>, popover = false) {
   const bindings: Record<string, unknown> = {
     ...settings, ...history, showFileFilter, listView: { tree: false }, SvelteSet: Set,
     fileListViewport: () => ({ view: { top: 0, height: 480 } }),
@@ -178,13 +178,13 @@ function renderLog(oplog: InstanceType<typeof OplogState>) {
     SnapshotComparisonState: class {}, onDestroy() {}, untrack: (read: () => unknown) => read(),
     LucideIcon, menuIcons: {}, bytes: String,
   };
-  for (const name of ["FileFilter", "FileListMode", "FileList", "FileListRow", "HistoryFileRows", "OperationLogFilters", "OperationTable", "DeepRecoveryView", "OperationLogScreen"]) {
+  for (const name of ["FileFilter", "FileListMode", "FileList", "FileListRow", "HistoryFileRows", "OperationLogFilters", "OperationTable", "DeepRecoveryView", popover ? "OperationLog" : "OperationLogScreen"]) {
     const source = lib(name + ".svelte");
     const code = compile(source, { generate: "server" }).js.code
       .replace(/^import [^;]*;$/gm, "").replace("export default function", "return function");
     bindings[name] = Function("$", ...Object.keys(bindings), code)(server, ...Object.values(bindings));
   }
-  return () => render(bindings.OperationLogScreen as Parameters<typeof render>[0]).body;
+  return () => render(bindings[popover ? "OperationLog" : "OperationLogScreen"] as Parameters<typeof render>[0]).body;
 }
 
 test("deep recovery never offers reflog filters", () => {
@@ -201,6 +201,26 @@ test("deep recovery never offers reflog filters", () => {
     assert.equal(html.includes('data-file-list="deep"'), category === "files");
     assert.equal((html.match(/aria-label="Filter files"/g) ?? []).length, Number(category === "files"));
   }
+});
+
+test("Undo renders the shared recovery list with its own search, size and view controls", () => {
+  const log = new OplogState();
+  log.open = true;
+  log.menu.tab = "deep";
+  log.menu.filterDeep({ size: "medium" }, "files");
+  log.screen.filterDeep({ text: "unrelated" }, "files");
+  log.recovery = { commits: [], stashes: [], files: [{ id: sha, size: 1048576 }] };
+  const undo = renderLog(log, true);
+  const html = undo();
+  assert.match(html, /data-file-list="deep"/);
+  assert.match(html, /aria-label="Size: 1–8 MiB"/);
+  assert.match(html, /aria-label="File list view"/);
+  assert.equal(html.match(/aria-label="Filter files"/g)?.length, 1);
+  assert.ok(html.includes('title="' + sha + '"'));
+  log.menu.filterDeep({ text: "no match" });
+  assert.match(undo(), /No matching files/);
+  log.menu.filterDeep({}, "commits");
+  assert.doesNotMatch(undo(), /data-file-list="deep"|Filter files|Size: 1–8 MiB/);
 });
 
 test("object ID and size filter precede the visible page", () => {
@@ -235,12 +255,12 @@ test("late preview cannot replace the next scan", async () => {
   log.screen.tab = "deep";
   log.screen.deep.category = "files";
   await log.scan(log.screen);
-  const reading = log.previewFile(sha);
-  assert.equal(log.filePreview.loading, true);
+  const reading = log.previewFile(sha, log.screen);
+  assert.equal(log.screen.filePreview.loading, true);
   await log.scan(log.screen);
   old.resolve("stale");
   await reading;
-  assert.equal(log.filePreview, null);
+  assert.equal(log.screen.filePreview, null);
 });
 
 test("Stop cancels only deepRecovery and ignores late progress and completion", async () => {

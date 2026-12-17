@@ -2898,6 +2898,7 @@
           <!-- Undo and Fix a Mistake: the two ways back, side by side. -->
           <div class="joined" role="group" aria-label="Undo">
             <OperationLog
+              copy={copyText}
               {version}
               repo={repo.name}
               run={(request) => void run(request)}

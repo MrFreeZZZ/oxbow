@@ -39,6 +39,7 @@ class LogView {
     date: "Any date" as StepDate,
     filters: { text: "", kind: "", branch: "", risky: false, failed: false },
   });
+  filePreview = $state.raw<{ id: string; loading: boolean; text: string | null; error?: string } | null>(null);
   deep = $state({
     ...rowState(),
     category: "commits" as "commits" | "stashes" | "files",
@@ -110,27 +111,33 @@ export class OplogState {
   scanError = $state("");
   scanCompleted = $state<number | null>(null);
   scanStopped = $state(false);
-  filePreview = $state.raw<{ id: string; loading: boolean; text: string | null; error?: string } | null>(null);
   #scan: { owner: LogView } | null = null;
 
   readonly snapshotRead = new ReadLane(() => this.api.stopReads(["compareSnapshot"]));
   readonly changesRead = new ReadLane(() => this.api.stopReads(["operationChanges"]));
-  readonly menuPreviewRead = new ReadLane(() => this.api.stopReads(["menuLostFileText"]));
+  #menuPreviewRead = new ReadLane(() => this.api.stopReads(["menuLostFileText"]));
   #previewRead = new ReadLane(() => this.api.stopReads(["lostFileText"]));
 
-  clearFilePreview() {
-    this.#previewRead.cancel();
-    this.filePreview = null;
+  clearFilePreview(view: LogView) {
+    (view === this.menu ? this.#menuPreviewRead : this.#previewRead).cancel(view);
+    view.filePreview = null;
   }
 
-  previewFile(id: string) {
+  previewFile(id: string, view: LogView) {
+    const menu = view === this.menu;
     const mine = { id, loading: true, text: null };
-    this.filePreview = mine;
-    return this.#previewRead.run(
-      () => this.api.lostFileText(id),
-      text => { this.filePreview = { id, loading: false, text }; },
-      error => { this.filePreview = { ...mine, loading: false, error: String(error) }; },
+    view.filePreview = mine;
+    return (menu ? this.#menuPreviewRead : this.#previewRead).run(
+      () => this.api.lostFileText(id, menu),
+      text => { view.filePreview = { id, loading: false, text }; },
+      error => { view.filePreview = { ...mine, loading: false, error: String(error) }; },
+      view,
     );
+  }
+
+  #clearPreviews() {
+    this.clearFilePreview(this.screen);
+    this.clearFilePreview(this.menu);
   }
 
   async scan(owner: LogView) {
@@ -141,8 +148,9 @@ export class OplogState {
     this.scanError = "";
     this.scanStopped = false;
     this.scanCompleted = null;
-    this.clearFilePreview();
+    this.#clearPreviews();
     this.screen.filterDeep({});
+    this.menu.filterDeep({});
     this.recovery = null;
     try {
       const result = await this.api.recoveryScan((stage) => {
@@ -291,7 +299,7 @@ export class OplogState {
     this.stopScan();
     this.recovery = null;
     this.scanCompleted = null;
-    this.clearFilePreview();
+    this.#clearPreviews();
     if (!this.lost) this.reflog = [];
     for (const view of [this.screen, this.menu]) {
       view.asked++;
@@ -308,7 +316,7 @@ export class OplogState {
     this.scanError = "";
     this.scanStopped = false;
     this.scanCompleted = null;
-    this.clearFilePreview();
+    this.#clearPreviews();
     this.screen.asked++;
     this.menu.asked++;
     this.#reading = null;

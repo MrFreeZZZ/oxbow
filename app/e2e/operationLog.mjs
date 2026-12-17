@@ -426,6 +426,45 @@ async function recovery(ctx) {
     }, name, id);
     await checkExport(app, path.join(ctx.dir, name + ".out"), blobs[name]);
   }
+  // The toolbar and screen share scan results and List/Tree, but own their searches and previews.
+  await app.js(async (page, id) => {
+    page.all('[aria-label="Undo"] [aria-haspopup="dialog"]')[0].click();
+    const menu = await page.until(() => document.querySelector('[role=dialog][aria-label="Operation Log"]'), "Undo popover");
+    page.all('[role=dialog] [role=tab]', "Deep Recovery")[0].click();
+    (await page.until(() => page.all('[role=dialog] .filters button', "Files")[0], "recovery files")).click();
+    const list = await page.until(() => menu.querySelector('[data-file-list="deep"]'), "Undo file list");
+    const field = list.querySelector('[aria-label="Filter files"]');
+    if (field.value) throw Error("Undo inherited the screen search");
+    list.querySelector('[aria-label="Size: All sizes"]').click();
+    await page.click("Under 1 MiB");
+    field.focus();
+    field.value = id.toUpperCase();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as Tree");
+    await page.until(() => list.querySelector(".folder-name")?.title === id.slice(0, 2), "Undo prefix");
+    list.querySelector('[data-key="' + id + '"]').click();
+    await page.until(() => page.all('[role=dialog] .file-panel', "Recovered text").length, "Undo file preview");
+    list.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as List");
+    await page.until(() => list.querySelector("[aria-current=true]")?.title === id, "Undo selection");
+  }, ids.text);
+  await checkExport(app, path.join(ctx.dir, "undo.out"), blobs.text);
+  await app.js(async (page, large) => {
+    const menu = document.querySelector('[role=dialog][aria-label="Operation Log"]');
+    const field = menu.querySelector('[aria-label="Filter files"]');
+    field.focus();
+    const escape = () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    escape();
+    await page.until(() => !field.value && menu.querySelector(".file-panel") && menu.querySelector('[aria-label="Size: Under 1 MiB"]'), "clear only Undo search");
+    escape();
+    await page.until(() => !menu.querySelector(".file-panel") && menu.isConnected, "close Undo preview");
+    escape();
+    await page.until(() => !menu.isConnected, "close Undo");
+    const screen = document.querySelector('section[aria-label="Operation Log"]');
+    if (screen.querySelector('[aria-label="Filter files"]').value !== large.toUpperCase() ||
+        !page.words(screen.querySelector(".file-panel")).includes("too large")) throw Error("Screen preview changed with Undo");
+  }, ids.large);
   assert.deepEqual(state(dir), before);
   await app.js(async page => {
     page.all('.categories [role=tab]', "Stashes")[0].click();

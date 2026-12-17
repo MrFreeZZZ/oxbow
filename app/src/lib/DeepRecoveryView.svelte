@@ -25,18 +25,19 @@
   import type { ReflogEntry } from "./types";
   import { bytes } from "./unusual";
 
-  let { compact, copy, onShow, onBranch, onRestore, viewButtons, toolsHeight = $bindable(0) }: {
+  let { compact, popover = false, copy, onShow, onBranch, onRestore, viewButtons, toolsHeight = $bindable(0) }: {
     compact: boolean;
+    popover?: boolean;
     copy: OperationActions["copy"];
     onShow: (entry: ReflogEntry) => void;
     onBranch: (entry: ReflogEntry) => void;
     onRestore: (entry: ReflogEntry) => void;
-    viewButtons: Snippet;
-    toolsHeight: number;
+    viewButtons?: Snippet;
+    toolsHeight?: number;
   } = $props();
 
   const { oplog, api, confirm } = useRepoScope();
-  const view = $derived(oplog.screen);
+  const view = $derived(popover ? oplog.menu : oplog.screen);
   const deep = $derived(view.deep);
   const result = $derived(oplog.recovery);
   const groups = { commits: "Commits", stashes: "Stashes", files: "Files" };
@@ -133,18 +134,21 @@
   let menu = $state.raw<{ anchor?: HTMLElement; x?: number; y?: number; label: string; entries: MenuEntry[] }>();
   let wrap = $state(true);
   let zoomed = $state(false);
-  const preview = $derived(oplog.filePreview);
+  const preview = $derived(view.filePreview);
 
   $effect(() => {
+    // The Undo popover owns its scan across category switches.
+    if (popover) return;
     const owner = view;
     return () => oplog.stopScan(owner);
   });
 
   $effect.pre(() => {
+    const owner = view;
     const id = deep.expanded;
     zoomed = false;
-    if (id && files) void oplog.previewFile(id);
-    return () => oplog.clearFilePreview();
+    if (id && files) void oplog.previewFile(id, owner);
+    return () => oplog.clearFilePreview(owner);
   });
 
   $effect.pre(() => {
@@ -259,31 +263,36 @@
   </FileListRow>
 {/snippet}
 
-<div class="categories" bind:offsetHeight={toolsHeight} bind:clientWidth={width}>
-  <div role="tablist" aria-label="Recovered objects">
-    {#each categories as group}
-      <button role="tab" aria-selected={category === group}
-        onclick={() => { if (group !== category) view.filterDeep({ text: "" }, group); }}>
-        <LucideIcon name={icons[group]} size={16} />
-        {groups[group]}
-        {#if result}<span class="badge">{result[group].length.toLocaleString("en-US")}</span>{/if}
-      </button>
-    {/each}
+{#snippet sizePicker()}
+  <button class="toolbar-control toolbar-picker" aria-label="Size: {sizes[deep.filters.size]}" aria-haspopup="menu"
+    aria-expanded={menu?.label === "Size"} onclick={event => sizeMenu(event.currentTarget)}>
+    {sizes[deep.filters.size]} <LucideIcon name="chevron-down" size={16} />
+  </button>
+{/snippet}
+
+{#if !popover}
+  <div class="categories" bind:offsetHeight={toolsHeight} bind:clientWidth={width}>
+    <div role="tablist" aria-label="Recovered objects">
+      {#each categories as group}
+        <button role="tab" aria-selected={category === group}
+          onclick={() => { if (group !== category) view.filterDeep({ text: "" }, group); }}>
+          <LucideIcon name={icons[group]} size={16} />
+          {groups[group]}
+          {#if result}<span class="badge">{result[group].length.toLocaleString("en-US")}</span>{/if}
+        </button>
+      {/each}
+    </div>
+    <div class="controls">
+      {#if files}{@render sizePicker()}{/if}
+      {@render viewButtons?.()}
+    </div>
   </div>
-  <div class="controls">
-    {#if files}
-      <button class="toolbar-control toolbar-picker" aria-label="Size: {sizes[deep.filters.size]}" aria-haspopup="menu"
-        aria-expanded={menu?.label === "Size"} onclick={event => sizeMenu(event.currentTarget)}>
-        {sizes[deep.filters.size]} <LucideIcon name="chevron-down" size={16} />
-      </button>
-    {/if}
-    {@render viewButtons()}
-  </div>
-</div>
+{/if}
 
 {#if files}
-  <div class="standalone-files expanded-capsule active">
-    <FileList bind:this={list} variant="deep" {total} filter={deep.filters} onFilter={filterFiles} onFilterCleared={restore} onkeydown={filterKey}>
+  <div class="standalone-files expanded-capsule active" class:popover>
+    <FileList bind:this={list} variant="deep" {total} filter={deep.filters} onFilter={filterFiles} onFilterCleared={restore} onkeydown={filterKey}
+      tools={popover ? sizePicker : undefined}>
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
       <div class="list" role="group" aria-label="Files" bind:this={root} use:viewport.attach
         use:registerHistoryFiles={viewport.view} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
@@ -307,7 +316,7 @@
   {#if expanded}
     {@const entry = expanded}
     {@const text = preview?.id === entry.id ? preview.text : null}
-    <div class="file-panel" class:zoomed>
+    <div class="file-panel" class:zoomed class:popover>
       <div class="heading">
         <strong>File Preview</strong>
         {#if text !== null}
@@ -335,7 +344,7 @@
         </div>
       {/if}
       <div class="buttons">
-        <span><LucideIcon name="info" size={16} /> Git did not keep the original file name.</span>
+        {#if !popover}<span><LucideIcon name="info" size={16} /> Git did not keep the original file name.</span>{/if}
         {#if text !== null}<button class="button" onclick={() => copy(text, "Copied contents.")}>Copy Contents</button>{/if}
         <button class="button primary" onclick={() => saveFile(entry.id)}>Save As…</button>
       </div>
@@ -388,7 +397,7 @@
   {/if}
 {/snippet}
 
-<footer>
+<footer class:popover>
   {#if result}
     <span role="status">{count}{count === total ? "" : " of " + total} {total === 1 ? category === "stashes" ? "stash" : category.slice(0, -1) : category}</span>
     {#if deep.limit < count}
@@ -407,7 +416,7 @@
 
 <style>
   .standalone-files { --cap-lane: var(--accent); margin-inline: var(--space-3); }
-  .standalone-files .toolbar-control { width: var(--history-file-row-height); height: var(--history-file-row-height); padding: 0; justify-content: center; }
+  .standalone-files .toolbar-control:not(.toolbar-picker) { width: var(--history-file-row-height); height: var(--history-file-row-height); padding: 0; justify-content: center; }
   .unknown, .size { font-size: var(--text-small); color: var(--text2); white-space: nowrap; }
   .unknown { flex: 1; }
   .file-panel:not(.zoomed) { flex: none; max-height: 40vh; margin-block: var(--space-2); overflow: auto; }
@@ -421,7 +430,7 @@
   [role=tab][aria-selected=true] { box-shadow: inset 0 -2px var(--accent); font-weight: 600; }
   .badge { background: var(--field); border-radius: var(--radius-pill); padding: 1px var(--space-2); font-size: var(--text-small); }
   .controls { margin-left: auto; min-height: 38px; }
-  .controls .toolbar-picker { color: var(--text); }
+  .toolbar-picker { color: var(--text); }
   .mono, .truncate { overflow: hidden; text-overflow: ellipsis; }
   .summary, .file-panel { display: flex; flex-direction: column; padding: var(--space-2) var(--space-3); margin-inline: var(--space-2);
     border-radius: var(--radius-m); border: 1px solid var(--sep); background: var(--panel); gap: var(--space-2); overflow-wrap: anywhere; }
@@ -439,6 +448,15 @@
   .link { color: var(--accent-text); }
   footer { margin-top: auto; padding: var(--space-2) var(--space-4); min-height: 42px; border-top: 1px solid var(--sep); font-size: var(--text-small); }
   footer span:last-child { margin-left: auto; }
+  .standalone-files.popover {
+    min-height: calc(2 * var(--history-file-row-height) + var(--fl-filter-padding-top) + var(--fl-filter-padding-bottom));
+    max-height: min(320px, 45vh);
+  }
+  .popover .toolbar-picker { height: var(--history-file-row-height); font-size: var(--text-small); }
+  .file-panel.popover:not(.zoomed) { min-height: 110px; }
+  .popover:not(.zoomed) .reader { height: 120px; }
+  .popover .buttons { justify-content: end; }
+  footer.popover { margin-top: var(--space-2); padding-block: var(--space-2) 0; min-height: 24px; }
   @media (max-width: 900px) {
     [role=tab] { padding-inline: var(--space-2); }
     .categories { padding-inline: var(--space-2); }
