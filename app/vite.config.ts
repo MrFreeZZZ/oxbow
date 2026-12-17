@@ -1,6 +1,7 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { materialIconSources } from "./src/lib/historyIcons";
+import { diffWasmForBuild } from "./src/lib/diffSyntaxEngine.ts";
+import { materialIconSources } from "./src/lib/historyIcons.ts";
 
 const iconAssetsId = "virtual:history-icon-assets";
 
@@ -16,7 +17,14 @@ function omitShikiGlsl(): Plugin {
 }
 
 // Tauri expects a fixed port and fails if it is taken.
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  // Tauri provides the target platform for cross builds. Vite builds on its own use the host.
+  define: {
+    "import.meta.env.VITE_DIFF_WASM": JSON.stringify(diffWasmForBuild(
+      process.env.TAURI_ENV_PLATFORM ?? process.platform,
+      loadEnv(mode, process.cwd(), "VITE_DIFF_WASM").VITE_DIFF_WASM,
+    )),
+  },
   plugins: [svelte(), omitShikiGlsl(), {
     name: "history-icon-assets",
     resolveId(id) {
@@ -37,4 +45,4 @@ export default defineConfig({
   worker: { format: "es", plugins: () => [omitShikiGlsl()] },
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
   build: { target: "safari16", outDir: "dist", emptyOutDir: true },
-});
+}));

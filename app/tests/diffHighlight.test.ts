@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import ts from "typescript";
 import { createSyntaxWorker, type codeSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
-import { chooseDiffEngine } from "../src/lib/diffSyntaxEngine.ts";
+import { chooseDiffEngine, diffWasmForBuild } from "../src/lib/diffSyntaxEngine.ts";
 import { createDiffHighlight } from "../src/lib/diffHighlight.ts";
 import type { DiffLine, FileDiff, Source } from "../src/lib/types.ts";
 import { SYNTAX_BLOCK_LINES, type SyntaxMessage, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
@@ -1467,20 +1467,30 @@ test("eviction uses the last visible access and drops disconnected patch sides",
   }
 });
 
+test("only macOS builds default to Rust TextMate and can switch back to Oniguruma", () => {
+  assert.equal(diffWasmForBuild("darwin"), "rust");
+  assert.equal(diffWasmForBuild("darwin", "rust"), "rust");
+  assert.equal(diffWasmForBuild("darwin", "oniguruma"), "oniguruma");
+  for (const target of ["linux", "windows", "win32"]) {
+    assert.equal(diffWasmForBuild(target), "oniguruma");
+    assert.equal(diffWasmForBuild(target, "rust"), "oniguruma");
+  }
+});
+
 test("Diff reserves the selected WASM engine for cold heavy grammars on macOS", () => {
   for (const language of ["javascript", "typescript", "svelte"]) {
-    assert.equal(chooseDiffEngine(language, true, false, true), "oniguruma");
-    assert.equal(chooseDiffEngine(language, true, false, true, "rust"), "rust");
-    assert.equal(chooseDiffEngine(language, true, true, true, "rust"), "javascript");
-    assert.equal(chooseDiffEngine(language, false, false, true, "rust"), "javascript");
-    assert.equal(chooseDiffEngine(language, true, false, false, "rust"), "javascript");
+    assert.equal(chooseDiffEngine(language, true, false, true), "rust");
+    assert.equal(chooseDiffEngine(language, true, false, true, "oniguruma"), "oniguruma");
+    assert.equal(chooseDiffEngine(language, true, true, true, "oniguruma"), "javascript");
+    assert.equal(chooseDiffEngine(language, false, false, true, "oniguruma"), "javascript");
+    assert.equal(chooseDiffEngine(language, true, false, false, "oniguruma"), "javascript");
     assert.equal(chooseDiffEngine(language, true, true, true), "javascript");
     assert.equal(chooseDiffEngine(language, false, false, true), "javascript");
     assert.equal(chooseDiffEngine(language, true, false, false), "javascript");
   }
   for (const language of ["rust", "json", "tsx", "jsx"]) {
     assert.equal(chooseDiffEngine(language, true, false, true), "javascript");
-    assert.equal(chooseDiffEngine(language, true, false, true, "rust"), "javascript");
+    assert.equal(chooseDiffEngine(language, true, false, true, "oniguruma"), "javascript");
   }
 });
 
