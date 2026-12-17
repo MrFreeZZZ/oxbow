@@ -8,7 +8,7 @@ import test from "node:test";
 import { decide, prepare, runPhase, github, execute } from "./macos-runner.mjs";
 
 const sha = "a".repeat(40);
-const policy = "333d4de8324e2d923b4fe556e3749a50b3479517";
+const policy = "e97ef371543b58823d038784afef16a1b3fa2d1a";
 const repository = { id: 1501045709, full_name: "MrFreeZZZ/oxbow-build" };
 const runner = { id: 2, name: "oxbow-mac", busy: false, status: "online",
   labels: ["self-hosted", "macOS", "ARM64", "oxbow-mac"].map(name => ({ name })) };
@@ -421,4 +421,23 @@ test("a later page failure cannot hide an observed cancelled attempt behind fall
   };
   assert.equal((await runPhase(f.env, f)).action, "fail");
   assert.ok(!f.calls.some(c => c.path.endsWith("/cancel")));
+});
+
+test("only a manual Release pilot may use the exact preview SHA", async () => {
+  const pilot_key = Buffer.from("untrusted comment: fixture\n" + Buffer.concat([Buffer.from("Ed"), Buffer.alloc(40)]).toString("base64") + "\n").toString("base64");
+  const base = context("tests", "release");
+  const ref = "refs/heads/preview";
+  const manual = { ...base, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: ref,
+    GITHUB_WORKFLOW_REF: base.GITHUB_WORKFLOW_REF.replace(base.GITHUB_REF, ref) };
+  const resolve = JSON.stringify({ ...JSON.parse(base.MAC_RESOLVE), pilot_key });
+  const env = { ...manual, OXBOW_PILOT: "true", OXBOW_PILOT_PUBLIC_KEY: pilot_key, MAC_RESOLVE: resolve, MAC_DIGEST: hash(resolve) };
+  for (const invalid of [manual, { ...env, GITHUB_SHA: policy }, { ...env, GITHUB_EVENT_NAME: "push" },
+    { ...env, OXBOW_PILOT_PUBLIC_KEY: "" }]) {
+    const f = fixture(invalid);
+    await assert.rejects(runPhase(f.env, f));
+    assert.equal(f.calls.length, 0);
+  }
+  const f = fixture(env);
+  f.finish();
+  assert.equal((await runPhase(env, f)).action, "accept");
 });

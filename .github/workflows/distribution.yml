@@ -81,6 +81,8 @@ jobs:
             release:push:refs/tags/v*)
               [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]] || exit 1 ;;
             release:workflow_dispatch:refs/heads/main) ;;
+            release:workflow_dispatch:refs/heads/preview)
+              [[ "$OXBOW_PILOT" == true ]] || exit 1 ;;
             *) exit 1 ;;
           esac
           if [[ "$CHANNEL" == release && "$OXBOW_PILOT" != true ]]; then
@@ -96,9 +98,14 @@ jobs:
           ref: ${{ inputs.revision }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require release commits to belong to main
+      - name: Require release commits to belong to the trusted branch
         if: inputs.channel == 'release'
-        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+        run: |
+          branch=main
+          if [[ "$OXBOW_PILOT" == true && "$GITHUB_REF" == refs/heads/preview ]]; then
+            branch=preview
+          fi
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$branch"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0

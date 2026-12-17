@@ -13,7 +13,7 @@ const source = "MrFreeZZZ/oxbow";
 const build = "MrFreeZZZ/oxbow-build";
 const buildId = 1501045709;
 const workflow = 458331536;
-const policy = "333d4de8324e2d923b4fe556e3749a50b3479517";
+const policy = "e97ef371543b58823d038784afef16a1b3fa2d1a";
 const runnerId = 2;
 const grace = 120000;
 const poll = 15000;
@@ -46,11 +46,12 @@ function request(env) {
   check(env.RUNNER_OS === "Linux" && env.RUNNER_ENVIRONMENT === "github-hosted" &&
     env.GITHUB_REPOSITORY === source && env.GITHUB_REPOSITORY_ID === "1405592001" &&
     env.GITHUB_WORKFLOW_REF === source + "/.github/workflows/" + channel + ".yml@" + ref);
-  if (env.OXBOW_PILOT === "true") check(event === "workflow_dispatch" && spec.pilot_key === publicKey());
+  if (env.OXBOW_PILOT === "true") check(event === "workflow_dispatch" && spec.pilot_key === publicKey(env));
   else check(!Object.hasOwn(spec, "pilot_key"));
   check(event === "workflow_dispatch" || event === "push");
   const manual = event === "workflow_dispatch" && channel === "release";
-  check(ref === (channel === "preview" ? "refs/heads/preview" : manual ? "refs/heads/main" : "refs/tags/" + tag));
+  const fromPreview = channel === "preview" || (spec.pilot_key && ref === "refs/heads/preview");
+  check(ref === (fromPreview ? "refs/heads/preview" : manual ? "refs/heads/main" : "refs/tags/" + tag));
   check((manual && !spec.pilot_key) || env.GITHUB_SHA === sha);
   const id = [env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, phase].join("-");
   check(/^[1-9]\d*-[1-9]\d*-(tests|package)$/.test(id));

@@ -144,8 +144,8 @@ function updaterKey(pilot, pilotKey) {
   return pilotKey;
 }
 
-export function publicKey() {
-  return updaterKey(process.env.OXBOW_PILOT === "true", process.env.OXBOW_PILOT_PUBLIC_KEY);
+export function publicKey(env = process.env) {
+  return updaterKey(env.OXBOW_PILOT === "true", env.OXBOW_PILOT_PUBLIC_KEY);
 }
 
 function one(directory, suffix) {

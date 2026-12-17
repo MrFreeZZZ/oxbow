@@ -815,6 +815,11 @@ test("the pre-checkout guard enforces exact case for refs and controller modes",
   assert.equal(invoke({ GITHUB_REF: "refs/heads/Preview" }), "rejected");
   const release = { CHANNEL: "release", GITHUB_REF: "refs/heads/main", MODE: "all" };
   assert.equal(invoke(release), "rejected");
+  const pilot = { ...release, GITHUB_REF: "refs/heads/preview", OXBOW_PILOT: "true" };
+  assert.equal(invoke(pilot), "enabled=true");
+  assert.equal(invoke({ ...pilot, OXBOW_PILOT: "false", RELEASE_TAG: "v2026.12.0" }), "rejected");
+  assert.equal(invoke({ ...pilot, GITHUB_EVENT_NAME: "push" }), "rejected");
+  assert.equal(invoke({ ...pilot, GITHUB_REF: "refs/heads/Preview" }), "rejected");
   assert.equal(invoke({ ...release, OXBOW_PILOT: "true" }), "enabled=true");
   assert.equal(invoke({ ...release, RELEASE_TAG: "v2026.12.0", MODE: "preview" }), "enabled=false");
   assert.equal(invoke({ ...release, RELEASE_TAG: "v2026.12.0", GITHUB_REF: "refs/heads/Main" }), "rejected");

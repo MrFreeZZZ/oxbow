@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       tag:
-        description: Existing production tag (required unless pilot builds main)
+        description: Existing production tag (required unless piloting main or preview)
         required: false
         type: string
 
@@ -43,7 +43,7 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   pilot:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.pilot
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && inputs.pilot
     permissions:
       contents: read
       actions: read
