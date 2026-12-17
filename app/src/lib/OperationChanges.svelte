@@ -144,9 +144,9 @@
   {:else}
     <p role="status">Comparing with your files…</p>
   {/if}
-  {#if diff && count}
+  {#if diff}
     <div class="comparison">
-      <CompareChanges bind:this={viewer} embedded comparison={diff} base={live ? "then" : "before"} target={live ? "now" : "after"}
+      <CompareChanges bind:this={viewer} variant={live ? "now" : "changes"} comparison={diff} base={live ? "then" : "before"} target={live ? "now" : "after"}
         {color} copy={actions.copy} onPickCommit={() => {}} />
     </div>
   {/if}

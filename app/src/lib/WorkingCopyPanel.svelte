@@ -41,21 +41,31 @@
   let error = $state<string | null>(null);
   let copied = $state(false);
 
+  // Keep the preview while refreshing the same target, never across files or commits.
+  const owner = $derived(JSON.stringify([commit, file.path]));
+  $effect.pre(() => {
+    owner;
+    result = null;
+    error = null;
+  });
+
   $effect(() => {
+    let current = true;
     const id = commit;
     const path = file.path;
     version;
     error = null;
     api.compareWithWorkingCopy(id, path).then(
       (r) => {
-        if (commit === id && file.path === path) result = r;
+        if (current) result = r;
       },
       (err) => {
-        if (commit !== id || file.path !== path) return;
+        if (!current) return;
         result = null;
         error = String(err);
       },
     );
+    return () => { current = false; };
   });
 
   const name = $derived(splitPath(file.path).name);
@@ -124,7 +134,7 @@
   <p class="error" role="alert">{error}</p>
 {:else if result}
   <div class="changes">
-    <CompareChanges {fullWidthOneSided} comparison={result} base={sha} target="now" {color} onPickCommit={() => {}} {header} />
+    <CompareChanges variant="working" {fullWidthOneSided} comparison={result} base={sha} target="now" {color} onPickCommit={() => {}} {header} />
   </div>
 {:else}
   {@render header()}

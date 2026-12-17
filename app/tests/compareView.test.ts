@@ -54,3 +54,34 @@ test("A behind-only comparison keeps commits even without a net diff and filters
   }
   assert.deepEqual(compareGroups(c, "unknown"), []);
 });
+
+test("late working copy replies cannot read a closed panel's file or replace a newer read", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src/lib/WorkingCopyPanel.svelte", import.meta.url), "utf8");
+  const effect = source.slice(source.indexOf("  $effect(() =>"), source.indexOf("  const name ="));
+  // CommitPanel passes file as a getter over comparing.file and clears comparing on close.
+  let comparing: { file: { path: string } } | null = { file: { path: "src/a" } };
+  const mount = Function("api", "file", `
+    let result = null, error = null, version = 0, read;
+    const commit = "abc", $effect = fn => read = fn;
+    ${effect}
+    return { read, state: () => ({ result, error }) };
+  `);
+  const reads = [Promise.withResolvers<string>(), Promise.withResolvers<string>(), Promise.withResolvers<string>()];
+  let next = 0;
+  const panel = mount({ compareWithWorkingCopy: () => reads[next++].promise }, { get path() { return comparing!.file.path; } });
+  panel.read()?.();
+  const dispose = panel.read();
+  reads[1].resolve("new");
+  await Promise.resolve();
+  reads[0].resolve("stale");
+  await Promise.resolve();
+  assert.deepEqual(panel.state(), { result: "new", error: null });
+  dispose?.();
+  const close = panel.read();
+  comparing = null;
+  close?.();
+  reads[2].reject("closed");
+  await Promise.resolve();
+  assert.deepEqual(panel.state(), { result: "new", error: null });
+});

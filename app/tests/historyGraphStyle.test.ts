@@ -75,7 +75,7 @@ test("FileLineCounts trims zeros only when requested and styles additions/deleti
   assert.equal(commitPanel.includes("<FileBadge "), false, "standalone commit rows must also trim zero counts");
   assert.match(commitPanel, /<FileLineCounts add=\{totals.add\} del=\{totals.del\} \/>/);
   assert.match(read("../src/lib/FileListRow.svelte"), /trimZero=\{fileListDefaults.trimZero\}/);
-  for (const screen of ["StashFiles", "CompareFiles", "CommitPanel"]) {
+  for (const screen of ["StashFiles", "CompareFiles", "CommitPanel", "ComparisonDiffPane"]) {
     assert.match(read("../src/lib/" + screen + ".svelte"), /<FileListRow [^>]*\bchange=/);
   }
 

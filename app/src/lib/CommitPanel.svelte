@@ -1010,37 +1010,6 @@
     max-height: 40%;
     margin: var(--space-1) var(--space-2);
   }
-  .standalone-files, .standalone-files :global(.file-list), .standalone-files :global(.file-list > .history-file-list) {
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .standalone-files :global(.file-list.rail > .history-file-list)::before {
-    top: var(--history-file-row-height);
-  }
-  .file-heading {
-    display: flex;
-    align-items: center;
-    flex: none;
-    margin-inline-start: calc(-1 * var(--file-list-inset));
-    gap: var(--fl-gap);
-  }
-  .file-heading .diff-list-group {
-    flex: 1;
-    min-width: 0;
-    gap: var(--fl-gap);
-  }
-  .standalone-files .list {
-    min-height: 0;
-    overflow-y: auto;
-    margin-inline-start: calc(-1 * var(--file-list-inset));
-    padding-inline-start: var(--file-list-inset);
-  }
-  .file-heading .gtitle {
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-  }
   .n {
     font-weight: 400;
   }

@@ -476,6 +476,20 @@ async function viewAndRestore(ctx) {
   await app.js(async page => {
     page.all(".detail-panel .tabs button", "Changes")[0].click();
     await page.until(() => page.all('[aria-label="Operation changes"] .diff-scroll', "saved first").length, "recorded Reset");
+    const list = () => document.querySelector('.detail-panel [data-file-list="changes"]');
+    list().querySelector('[aria-label="Show file filter"]').click();
+    const filter = await page.until(() => list().querySelector("input"), "working files filter");
+    filter.value = "missing";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await page.until(() => page.words(list()).includes("No files match") && page.all(".detail-panel .diff-scroll", "saved first").length,
+      "filter keeps the selected diff");
+    await page.click("Staging area");
+    await page.until(() => list() && !list().querySelector("input"), "new source starts unfiltered");
+    // Let Svelte start the HEAD read, then switch back before IPC can reply.
+    page.button("HEAD").click();
+    await Promise.resolve();
+    if (list() || !page.all('.detail-panel .summary [aria-checked=true]', "HEAD").length)
+      throw Error("Expected a pending HEAD comparison");
     await page.click("Staging area");
     await page.until(() => page.all('.detail-panel .summary [aria-checked=true]', "Staging area").length &&
       page.all('.detail-panel .diff-scroll', "saved first").length, "Reset index");
@@ -586,6 +600,46 @@ export async function standaloneFiles(page, variant, path, small) {
 }
 
 export const operationLogScenarios = openChanged => [
+  {
+    name: "snapshot comparison selects a later page and filters a rename by its old path",
+    async run(ctx) {
+      const dir = fixture(path.join(ctx.dir, "snapshot-files"));
+      const app = await ctx.start(dir);
+      write(dir, "src/f2.txt", "ready to stage\n");
+      await record(app, dir, { kind: "stage", paths: ["src/f2.txt"] });
+      git(dir, "mv", "src/f1.txt", "renamed.txt");
+      for (let i = 0; i < 6; i++) write(dir, `bulk/f${i}.txt`, `page ${i}\n`.repeat(1000));
+      write(dir, "z/last.txt", "last file on disk\n");
+      const original = state(dir);
+      await app.js(async page => {
+        (await page.until(() => document.querySelector('[aria-label$="operation log" i][aria-haspopup="dialog"]'), "Undo menu")).click();
+        (await page.until(() => document.querySelector('button[aria-label^="Compare before"]'), "compare the latest step")).click();
+        const list = await page.until(() => document.querySelector('[data-file-list="snapshot"]'), "snapshot list");
+        const pane = list.closest(".body");
+        const last = () => list.querySelector('button[title="z/last.txt"]');
+        const diff = () => pane.querySelector('.diff [data-path="z/last.txt"]');
+        const input = list.querySelector('input[aria-label="Filter files"]');
+        if (!input) throw Error("The filter depends on the number of files before paging");
+        await page.until(() => pane.querySelector(".diff button.more") && !diff(), "a paged summary");
+        last().click();
+        await page.until(() => diff() && page.words(diff()).includes("last file on disk"), "selected file beyond the first page");
+        input.value = " SRC/F1 ";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        const rename = () => list.querySelector('[title="src/f1.txt → renamed.txt"]');
+        await page.until(() => rename() && !last() && diff(), "old name without replacing the diff");
+        list.querySelector('[aria-label="File list view"]').click();
+        await page.click("View as Tree");
+        await page.until(() => list.querySelector(".file-tree") && rename() && !last(), "mode retains the filter");
+        input.focus();
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => last()?.ariaCurrent === "true" && diff(), "restored selection in Tree");
+        list.querySelector(".diff-list-group").click();
+        (await page.until(() => pane.querySelector(".diff button.more"), "back to first page")).click();
+        await page.until(diff, "the next page in All Changes");
+      });
+      assert.deepEqual(state(dir), original);
+    },
+  },
   { name: "Operation Log separates committed changes from later edits", run: recordedChanges },
   {
     name: "Compare with Now closes after Restore and Undo",
@@ -612,6 +666,8 @@ export const operationLogScenarios = openChanged => [
         if (!page.all(".detail-panel .summary", "Working files unchanged").length) throw Error("Stage must identify the index only");
         await page.click("Compare with Now");
         await page.until(() => changes() && page.words(changes()).includes("Index differs"), "staging-only comparison");
+        if (!changes().querySelector('[data-file-list="now"] [aria-label="File list view"]'))
+          throw Error("Empty comparison lost the list menu");
         changes().querySelector("button.primary").click();
         await page.answer("Cancel");
         await page.until(() => changes() && page.words(changes()).includes("Index differs"), "Changes still open after Cancel");
@@ -669,7 +725,9 @@ export const operationLogScenarios = openChanged => [
           [...row.querySelectorAll(".tabs button")].find(button => page.words(button) === "Compare with Now"), "Compare for Undo")).click();
         (await page.until(() => page.all(panel + ' button[title="b/2"]')[0], "the second file")).click();
         await page.until(() => shown("b/2"));
-        page.all(panel + ' button[title="b"]')[0].click();
+        page.all(panel + ' [aria-label="File list view"]')[0].click();
+        await page.click("View as Tree");
+        (await page.until(() => page.all(panel + ' button[title="b"]')[0], "the containing folder")).click();
         await page.paint();
         const scroller = () => page.all(panel + " .diff-scroll")[0];
         scroller().scrollTop = 500;
@@ -681,6 +739,16 @@ export const operationLogScenarios = openChanged => [
         await page.until(() => shown("b/2") && scroller().scrollTop === 500, "original file and scroll offset");
         await page.click("Previous File");
         await page.until(() => shown("a/1"), "the file before the collapsed folder");
+
+        await page.click("Expand changes");
+        page.all(panel + ' [aria-label="Show file filter"]')[0].click();
+        const field = await page.until(() => page.all(panel + ' input[aria-label="Filter files"]')[0], "comparison filter");
+        field.value = "b/2";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        const match = () => page.all(panel + ' button[title="b/2"]')[0];
+        await page.until(match, "the only match in the collapsed folder");
+        await page.click("Exit expanded view");
+        if (!match() || !shown("a/1")) throw Error("Zoom restored unfiltered folders over the active query");
       });
     },
   },

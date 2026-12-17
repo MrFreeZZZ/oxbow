@@ -865,6 +865,9 @@ export const SCENARIOS = [
         (await page.until(() => row("Commit 2"), "commit history")).click();
         const commitFile = await page.until(() => file("Commit 2", "src/f2.txt"), "file of the selected commit");
         commitFile.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        const failures = [];
+        const failed = event => failures.push(String(event.reason));
+        window.addEventListener("unhandledrejection", failed);
         await page.click("Compare with Working Copy");
         const comparison = () => page.all("aside.panel .count", "Compare with Working Copy")[0];
         await page.until(comparison, "working copy comparison");
@@ -887,6 +890,8 @@ export const SCENARIOS = [
         key(fromLast, "Enter");
         await page.until(() => document.activeElement?.matches("aside.panel .diff > .scroll") &&
           page.all("aside.panel .diff-toolbar .caption", "Amend keeps these changes in the commit")[0], "Enter focuses the Amend diff");
+        window.removeEventListener("unhandledrejection", failed);
+        if (failures.length) throw Error(failures.join("\n"));
       });
       assert.match(git(dir, "diff", "--cached"), /working copy edit/);
     },
@@ -1126,6 +1131,9 @@ export const SCENARIOS = [
         await page.until(() => base.isConnected && !document.querySelector('[role="menu"]'), "Escape closes only the context menu");
         (await fileMenu()).click();
         await page.until(() => page.button("Close the comparison"), "working copy panel");
+        const empty = await page.until(() => document.querySelector('.compare [data-file-list="working"]'), "unchanged working copy");
+        if (!empty.querySelector('[aria-label="File list view"]') || !empty.querySelector('[aria-label="Show file filter"]') ||
+            empty.querySelector(".diff-list-file") || !page.words(empty).includes("No changed files")) throw Error(page.words(empty));
         await fileMenu();
         escape();
         await page.paint();

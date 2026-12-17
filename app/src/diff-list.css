@@ -319,3 +319,36 @@
   color: var(--text2);
   font-size: var(--text-caption);
 }
+
+/* A commit or comparison with its own scrolling list below a fixed heading. */
+.standalone-files, .standalone-files .file-list, .standalone-files .file-list > .history-file-list {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.standalone-files .file-list.rail > .history-file-list::before {
+  top: var(--history-file-row-height);
+}
+.standalone-files .file-heading {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin-inline-start: calc(-1 * var(--file-list-inset));
+  gap: var(--fl-gap);
+}
+.standalone-files .file-heading .diff-list-group {
+  flex: 1;
+  min-width: 0;
+  gap: var(--fl-gap);
+}
+.standalone-files .list {
+  min-height: 0;
+  overflow-y: auto;
+  margin-inline-start: calc(-1 * var(--file-list-inset));
+  padding-inline-start: var(--file-list-inset);
+}
+.standalone-files .file-heading .gtitle {
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
