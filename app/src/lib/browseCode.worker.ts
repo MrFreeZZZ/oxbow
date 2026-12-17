@@ -64,8 +64,9 @@ async function oniguruma() {
   return createOnigurumaEngine(load);
 }
 
+const engine = self.name === "oniguruma" ? "oniguruma" : "javascript";
 const highlighter = createShikiPrimitiveAsync({
-  engine: self.name === "oniguruma" ? oniguruma() : createJavaScriptRegexEngine(),
+  engine: engine === "oniguruma" ? oniguruma() : createJavaScriptRegexEngine(),
   langs: [],
   themes: [{
     name: theme,
@@ -373,7 +374,7 @@ async function highlight(
     }
     const now = performance.now();
     if (emit || now - reported >= 40) {
-      const result: SyntaxBlock = { id, block, ranges: new Uint32Array(ranges) };
+      const result: SyntaxBlock = { id, block, ranges: new Uint32Array(ranges), engine };
       if (checkpointsChanged) {
         result.checkpoints = saved.map(({ block, offset }) => ({ block, offset }));
         checkpointsChanged = false;

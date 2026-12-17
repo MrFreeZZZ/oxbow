@@ -15,7 +15,7 @@ export function observe(result, expected, sample, elapsed, error) {
   return true;
 }
 
-export function installSyntax({ repo, other, path, sides, baseline, ink }, observe) {
+export function installSyntax({ repo, other, path, sides, ink, returnDelayMs, blobPaths }, observe) {
   const now = () => performance.now();
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const active = () => document.querySelector('.repo-tab-view.active');
@@ -24,7 +24,7 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
   const open = title => [...active().querySelectorAll('.history [role=treeitem]')]
     .find(el => el.textContent.includes(title))?.querySelector('.open-changes');
   const target = () => open('Show file filters');
-  const file = name => find('aside .file[data-path="' + name + '"]');
+  const file = name => find('aside:not(.details-hidden) .file[data-path="' + name + '"]');
   const code = () => tab(repo)?.ariaCurrent === 'true' && file(path)?.querySelector('.code:not(.nowrap)');
   async function wait(read, label) {
     const start = now();
@@ -35,15 +35,37 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
     }
   }
 
-  // Track only the two immutable blobs, including jobs that use a prefix of either source.
+  // Keep the diagnostic observer alive across setup, the click and the first exact frame.
+  const events = blobPaths && [];
+  const trace = (kind, path, details) => events.push({ at: now(), kind, path, ...details });
+  const mutations = { childList: true, subtree: true, attributes: true, characterData: true };
+  if (events) {
+    new MutationObserver(records => {
+      const paths = new Set();
+      for (const { target, addedNodes, removedNodes } of records) {
+        const owner = (target.nodeType === 3 ? target.parentElement : target)?.closest('.file[data-path]');
+        if (owner) paths.add(owner.dataset.path);
+        else for (const node of [...addedNodes, ...removedNodes]) {
+          if (node.matches?.('.file[data-path]')) paths.add(node.dataset.path);
+          for (const file of node.querySelectorAll?.('.file[data-path]') ?? []) paths.add(file.dataset.path);
+        }
+      }
+      trace('dom', undefined, { paths: [...paths], mutations: records.length });
+    }).observe(document.body, mutations);
+  }
   const reads = [], jobs = [], workers = new Set();
+  let pressure;
   const port = window.webkit.messageHandlers.ipc;
   const send = port.postMessage.bind(port);
   port.postMessage = data => {
     if (typeof data === 'string' && data.includes('source_bytes')) {
       const { cmd, payload } = JSON.parse(data);
-      const side = sides.find(s => s.blob === payload?.source?.id);
-      if (cmd === 'source_bytes' && side) reads.push(side.name);
+      if (cmd === 'source_bytes') {
+        const source = payload.source;
+        const side = sides.find(s => s.blob === source.id);
+        if (side) reads.push(side.name);
+        if (events) trace('read', source.path ?? blobPaths[source.id], { blob: source.id, side: side?.name });
+      }
     }
     return send(data);
   };
@@ -55,23 +77,50 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
       window.syntaxURL = String(url);
       workers.add(this);
       const generation = ++created;
+      if (events) trace('create', undefined, { generation, name: options.name });
       const terminate = this.terminate.bind(this);
-      this.terminate = () => { workers.delete(this); terminate(); };
+      this.terminate = () => {
+        if (events) trace('terminate', undefined, { generation });
+        workers.delete(this);
+        terminate();
+      };
       const post = this.postMessage.bind(this);
-      const running = new Map();
+      // A cancellation has a new id. Attribute it to the active job before its acknowledgement.
+      let current;
       this.postMessage = (data, ...args) => {
-        if (data.path === path) {
-          const side = sides.find(s => s.text.startsWith(data.text, data.checkpoint?.offset ?? 0));
-          const job = { side: side?.name, theme: data.theme, generation, start: now(), maxLine: data.maxLine };
-          running.set(data.id, job);
-          jobs.push(job);
+        if (data.cancel) {
+          if (events) trace('cancel', current?.path, { generation, id: current?.id, cancelId: data.id });
+          current = undefined;
+        } else if (data.path) {
+          current = { id: data.id, path: data.path };
+          if (data.path === path) {
+            const side = sides.find(s => s.text.startsWith(data.text, data.checkpoint?.offset ?? 0));
+            const job = { side: side?.name, theme: data.theme, generation, start: now(), maxLine: data.maxLine };
+            current.job = job;
+            current.side = side;
+            jobs.push(job);
+          }
+          if (events) trace('job', data.path, { generation, id: data.id, side: current.side?.name, maxLine: data.maxLine });
         }
         post(data, ...args);
       };
       this.addEventListener('message', ({ data }) => {
-        const job = running.get(data.id);
-        if (job && data.ranges) job.workerMs = now() - job.start;
-        if (data.done || data.failed) running.delete(data.id);
+        if (current?.id !== data.id) return;
+        const { job, side, path } = current;
+        if (events) trace(data.ranges ? 'block' : data.done ? 'done' : 'error', path, {
+          generation, id: data.id, side: side?.name, engine: data.engine, block: data.block,
+        });
+        if (data.ranges) {
+          if (pressure && data.ranges.length && path.startsWith('fill-')) pressure.add(path);
+          if (!job) return;
+          job.workerMs = now() - job.start;
+          job.engine = data.engine;
+          job.incomplete = data.block !== 0 || data.ranges.length !== side?.prefix?.length ||
+            !data.ranges.every((value, i) => value === side.prefix[i]);
+        } else {
+          if (job && !data.done) job.incomplete = true;
+          current = undefined;
+        }
       });
     }
   };
@@ -128,10 +177,15 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
     }
     if (scenario === 'reopen') {
       toggle().click();
-      await wait(() => toggle()?.ariaExpanded === 'false', 'Hide Diff');
+      await wait(() => toggle()?.ariaExpanded === 'false' && !code(), 'Hide Diff');
       return toggle();
     }
+    if (scenario === 'switch-small') {
+      open('Small switch').click();
+      await wait(() => file('small.mjs')?.querySelector('.syntax-token'), 'small change');
+    }
     if (scenario === 'switch' || scenario === 'evicted') {
+      pressure = new Set();
       open('Cache pressure').click();
       const count = scenario === 'switch' ? 1 : 25;
       for (let i = 0; i < count; i++) {
@@ -156,9 +210,14 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
 
   window.measureDiffSyntax = async function measureDiffSyntax(scenario, expected) {
     const button = await prepare(scenario);
+    if (scenario !== 'cold' && returnDelayMs) await sleep(returnDelayMs);
+    if (code()) throw Error('previous diff still visible');
     const startReads = reads.length, startJobs = jobs.length;
     const result = { scenario, missingFrames: 0, incorrectFrames: 0, created };
-    const before = window.previous;
+    if (pressure) {
+      result.pressureFiles = pressure.size;
+      pressure = undefined;
+    }
     await new Promise(resolve => {
       let start, frame, sample, correct;
       const elapsed = () => now() - start;
@@ -173,7 +232,6 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
         observer.disconnect();
         result.correct = !!correct && !error;
         result.tokens = sample?.tokens;
-        if (sample) window.previous = sample;
         resolve();
       }
       function check() {
@@ -184,20 +242,26 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
       function paint() {
         if (document.hidden) return finish('hidden');
         if (sample && !correct) result.incorrectFrames++;
-        if (sample && before && scenario !== 'evicted' && !observe({}, before, sample, 0)) result.missingFrames++;
-        if (correct || (baseline && result.both !== undefined)) {
+        if (result.text !== undefined && (!sample?.left.length || !sample?.right.length)) result.missingFrames++;
+        if (correct) {
           result.frame = elapsed();
           return finish();
         }
         frame = requestAnimationFrame(paint);
       }
-      observer.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+      observer.observe(document.body, mutations);
       document.addEventListener('visibilitychange', hidden);
-      start = now();
+      result.start = start = now();
       button.click();
       check();
       frame = requestAnimationFrame(paint);
     });
+    result.createdWorkers = created - result.created;
+    if (events) {
+      result.events = events.splice(0);
+      result.tokensByPath = Object.fromEntries([...active().querySelectorAll('aside:not(.details-hidden) .file[data-path]')]
+        .map(el => [el.dataset.path, el.querySelectorAll('.syntax-token').length]));
+    }
     result.jobs = jobs.slice(startJobs);
     for (const { name } of sides) result[name] = {
       reads: reads.slice(startReads).filter(s => s === name).length,
@@ -219,7 +283,7 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
       return new Promise((resolve, reject) => {
         const ranges = [], start = now();
         worker.onmessage = ({ data }) => {
-          if (data.ranges) ranges.push(...data.ranges);
+          if (data.ranges && data.engine === 'javascript') ranges.push(...data.ranges);
           else if (data.done) resolve({ ms: now() - start, ranges });
           else reject(Error('incomplete worker result: ' + path));
         };
@@ -234,4 +298,22 @@ export function installSyntax({ repo, other, path, sides, baseline, ink }, obser
     }
     throw Error('cannot certify full pass: ' + path);
   };
+}
+
+export function validateSample(row, { theme, expectEngine }) {
+  if (row.error) return;
+  const sides = [row.left, row.right];
+  // The fast 25-file switch can race cache pressure. Keep proven misses out of the hit series.
+  if (row.scenario === 'switch' && row.pressureFiles >= 24 && sides.every(s => s.reads && s.jobs)) {
+    row.scenario = 'switch-evicted';
+  }
+  const miss = ['cold', 'evicted', 'switch-evicted'].includes(row.scenario);
+  if (row.jobs.length !== (miss ? 2 : 0) || row.jobs.some(j => !j.side || j.theme !== theme ||
+    !Number.isFinite(j.workerMs) || !j.engine || j.maxLine !== 30 || j.incomplete !== false)) row.error = 'invalid job';
+  else if (row.scenario === 'cold' && expectEngine && row.jobs.some(j => j.engine !== expectEngine))
+    row.error = 'expected engine ' + expectEngine;
+  else if (sides.some(s => s.reads !== Number(miss) || s.jobs !== Number(miss))) row.error = 'unexpected cache state';
+  else if (!miss && row.createdWorkers) row.error = 'new worker on cache hit';
+  else if (!row.correct || !Number.isFinite(row.exact) || (!miss && (row.missingFrames || row.incorrectFrames)))
+    row.error = 'incorrect colors';
 }

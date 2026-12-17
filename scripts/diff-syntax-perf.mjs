@@ -9,14 +9,20 @@ import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { launch, stats } from './commit-perf.mjs';
-import { installSyntax, observe } from '../app/e2e/diffSyntaxPerf.mjs';
+import { installSyntax, observe, validateSample } from '../app/e2e/diffSyntaxPerf.mjs';
 import { mcpTestIdentifier, requireMcpServer } from './tauri-mcp.mjs';
 
 const { values } = parseArgs({ options: {
+  diagnostic: { type: 'boolean', default: false }, 'expect-engine': { type: 'string' },
+  'return-delay-ms': { type: 'string', default: '0' },
   profile: { type: 'string', default: 'debug' }, scenarios: { type: 'string' },
   binary: { type: 'string' }, rounds: { type: 'string', default: '20' }, reference: { type: 'string' },
 } });
-const all = ['cold', 'reopen', 'switch', 'tab', 'evicted', 'expired', 'worker-reset'];
+const expectEngine = values['expect-engine'];
+const returnDelayMs = Number(values['return-delay-ms']);
+assert(expectEngine === undefined || ['javascript', 'oniguruma', 'rust'].includes(expectEngine));
+assert(Number.isSafeInteger(returnDelayMs) && returnDelayMs >= 0);
+const all = ['cold', 'reopen', 'switch', 'switch-small', 'tab', 'evicted', 'expired', 'worker-reset'];
 const scenarios = values.scenarios?.split(',') ?? all;
 assert(scenarios[0] === 'cold' && scenarios.every(s => all.includes(s)), 'Start with cold, then choose from ' + all);
 assert(['debug', 'release'].includes(values.profile));
@@ -51,6 +57,9 @@ function fixture() {
   }
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'Cache pressure');
+  writeFileSync(join(repo, 'small.mjs'), 'export const small = true;\n');
+  git(repo, 'add', 'small.mjs');
+  git(repo, 'commit', '-qm', 'Small switch');
   writeFileSync(join(repo, 'probe.mjs'), 'export const probe = true;\n');
   git(repo, 'add', 'probe.mjs');
   git(repo, 'commit', '-qm', 'Worker probe');
@@ -67,11 +76,20 @@ const sides = revisions.map((rev, index) => {
   for (const line of lines) offsets.push(offsets.at(-1) + line.length + 1);
   return { name: index ? 'right' : 'left', blob, text, lines, offsets };
 });
+const blobPaths = values.diagnostic ? {} : undefined;
+if (blobPaths) {
+  for (const change of git(repo, 'diff', '--raw', '--no-abbrev', revisions[0], 'HEAD').split('\n')) {
+    const [meta, file] = change.split('\t');
+    const [, , before, after] = meta.split(' ');
+    blobPaths[before] = blobPaths[after] = file;
+  }
+}
 const baseline = !values.reference;
 const ink = JSON.parse(readFileSync('app/src/lib/diffSyntaxColors.json'));
 const manifest = {
   checkoutSha: git('.', 'rev-parse', 'HEAD'), build: JSON.parse(execFileSync(binary, ['--build-info'], { env })),
   revisions, binary, binaryHash: createHash('sha256').update(readFileSync(binary)).digest('hex'),
+  diagnostic: values.diagnostic, expectEngine, returnDelayMs,
   profile: values.profile, scenarios, arch: process.arch, settings, baseline, rounds, reference: values.reference,
 };
 save('manifest.json', manifest);
@@ -106,7 +124,7 @@ async function setup(js) {
   if (manifest.size) assert.deepEqual(size, manifest.size);
   manifest.size = size;
   save('manifest.json', manifest);
-  await js('((' + installSyntax + ')(' + JSON.stringify({ repo, other, path, sides, baseline, ink }) + ',' + observe + '),true)');
+  await js('((' + installSyntax + ')(' + JSON.stringify({ repo, other, path, sides, ink, returnDelayMs, blobPaths }) + ',' + observe + '),true)');
 }
 
 const reference = {};
@@ -132,11 +150,15 @@ assert.equal(total, 195518);
 // Pinned to the full successful JS pass on 87164f1, including UTF-16 offsets and styles.
 const digest = createHash('sha256').update(JSON.stringify(Object.values(reference).map(x => x.ranges))).digest('hex');
 assert.equal(digest, 'bc332b293aab128bc7f91d100c770e9a677bd666e6153ff8a64234e3ee972475');
-for (const { name, blob, offsets } of sides) {
+for (const side of sides) {
+  const { name, blob, offsets } = side;
   const { ranges } = oracle[blob];
+  side.prefix = [];
   expected[name] = [];
   for (let i = 0; i < ranges.length; i += 3) {
-    if (ranges[i] >= offsets[18] && ranges[i] < offsets[30]) expected[name].push(ranges.slice(i, i + 3));
+    if (ranges[i] >= offsets[30]) break;
+    side.prefix.push(...ranges.slice(i, i + 3));
+    if (ranges[i] >= offsets[18]) expected[name].push(ranges.slice(i, i + 3));
   }
 }
 
@@ -156,18 +178,11 @@ await launch(dir, binary, repo, false, async js => {
       const args = JSON.stringify([scenario === 'expired' ? 'reopen' : scenario, expected]);
       const sample = await call(js, 'measureDiffSyntax(...' + args + ')').catch(e => ({ error: e.message }));
       const row = { ...sample, round, retry, scenario };
-      const miss = scenario === 'cold' || scenario === 'evicted';
-      if (!row.error) {
-        if (row.jobs.some(j => !j.side || j.theme !== theme || !Number.isFinite(j.workerMs))) row.error = 'invalid job';
-        if (['left', 'right'].some(side => (row[side].reads > 0) !== miss || (row[side].jobs > 0) !== miss))
-          row.error = 'unexpected cache state';
-        if (!baseline && (!row.correct || (!miss && (row.missingFrames || row.incorrectFrames))))
-          row.error = 'incorrect colors';
-      }
+      validateSample(row, { theme, expectEngine });
       appendFileSync(join(dir, 'samples.jsonl'), JSON.stringify(row) + '\n');
-      console.log(round, scenario, row.text, row.both, row.exact, row.tokens, row.error ?? '');
+      console.log(round, row.scenario, row.text, row.both, row.exact, row.tokens, row.error ?? '');
       if (/^(Error: )?hidden$/.test(row.error) && retry < 3) break;
-      assert(!row.error, JSON.stringify(row));
+      assert(!row.error, JSON.stringify({ ...row, events: undefined }));
       attempt.push(row);
     }
     if (attempt.length !== scenarios.length) {

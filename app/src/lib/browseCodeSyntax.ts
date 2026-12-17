@@ -12,7 +12,10 @@ export type SyntaxRequest = SyntaxJob | { id: number; cancel: true };
 export type SyntaxWorkerInput = SyntaxRequest | { ink: readonly string[]; start?: number }
   | { activeTheme: ExternalSyntaxTheme } | { warmupTheme: string | ExternalSyntaxTheme };
 /** Absolute from, to and role index for each colored run in the block. */
-export type SyntaxBlock = { id: number; block: number; ranges: Uint32Array; checkpoints?: SyntaxBoundary[] };
+export type SyntaxBlock = {
+  id: number; block: number; ranges: Uint32Array; checkpoints?: SyntaxBoundary[];
+  engine?: "javascript" | "oniguruma" | "rust";
+};
 
 export type SyntaxMessage = SyntaxBlock | { id: number; done: true; tokenized?: boolean }
   | { id: number; incomplete: true; line: number } | { id: number; failed: true } | { id: number; restart: true };
