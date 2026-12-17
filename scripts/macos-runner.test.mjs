@@ -8,7 +8,7 @@ import test from "node:test";
 import { decide, prepare, runPhase, github, execute } from "./macos-runner.mjs";
 
 const sha = "a".repeat(40);
-const policy = "e97ef371543b58823d038784afef16a1b3fa2d1a";
+const policy = "b2147b046901f1407dadb348f8029557d3c3304b";
 const repository = { id: 1501045709, full_name: "MrFreeZZZ/oxbow-build" };
 const runner = { id: 2, name: "oxbow-mac", busy: false, status: "online",
   labels: ["self-hosted", "macOS", "ARM64", "oxbow-mac"].map(name => ({ name })) };
