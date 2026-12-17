@@ -5,6 +5,8 @@ import { BrowseMatches, browseText, scanBrowseMatches } from "../src/lib/browseT
 import { SYNTAX_BLOCK_LINES, saveSyntaxBoundary, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
 import { createSyntaxPalette } from "../src/lib/syntaxPalette.ts";
+import { createDiffHighlight } from "../src/lib/diffHighlight.ts";
+import type { DiffLine, FileDiff } from "../src/lib/types.ts";
 import { createSyntaxWorker } from "../src/lib/codeSyntaxWorker.ts";
 import { diffPreviewRanges, previewAbove, previewBelow, previewChange } from "../src/lib/diffPreviewSample.ts";
 import { themeInk } from "../src/lib/syntaxPaint.ts";
@@ -461,7 +463,7 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
   }
 });
 
-test("external palettes survive revisions, eviction, worker restart and generation reset", { timeout: 10000 }, async (t) => {
+function localWorkers(t: TestContext) {
   // Run the real worker module with a fresh global and module instance after each restart.
   const workers: LocalWorker[] = [];
   class LocalWorker {
@@ -478,7 +480,7 @@ test("external palettes survive revisions, eviction, worker restart and generati
       this.scope.name = options.name ?? "";
       workers.push(this);
       Object.assign(globalThis, { self: this.scope });
-      this.ready = import(new URL("../src/lib/browseCode.worker.ts?preview=" + workers.length, import.meta.url).href);
+      this.ready = import(new URL("../src/lib/browseCode.worker.ts?preview=" + t.name + workers.length, import.meta.url).href);
     }
     postMessage(input: SyntaxWorkerInput) {
       const data = structuredClone(input);
@@ -496,6 +498,46 @@ test("external palettes survive revisions, eviction, worker restart and generati
     Reflect.deleteProperty(globalThis, "self");
     Reflect.deleteProperty(globalThis, "Worker");
   });
+  return workers;
+}
+
+test("evicted Diff sides use the live JS grammar for fresh runs and reproduce the original ranges", async t => {
+  const workers = localWorkers(t);
+  const client = createSyntaxWorker();
+  const text = "const a = [1];";
+  const line: DiffLine = { kind: "added", oldLine: null, newLine: 1, text, words: null };
+  const path = "example.mjs";
+  const side = (id: string): FileDiff => ({
+    file: { path, oldPath: null, status: "added", additions: 1, deletions: 0, binary: false },
+    hunks: [], old: null, new: { kind: "blob", id }, limited: false, tooLarge: false,
+  });
+  const expected: SyntaxBlock[] = [];
+  assert.ok(await client.read(path, text, block => { expected.push(block); }, { signal: new AbortController().signal }));
+  assert.ok(expected[0].ranges.length > 0);
+  const syntax = createDiffHighlight(async () => new TextEncoder().encode(text), {
+    mac: true, cacheBytes: 480, readSyntax: client.read,
+  });
+  const node = {};
+  const sides = ["a", "b", "c"].map(side);
+  const ranges = (diff: FileDiff) => syntax.rangesFor(diff)(line, "right", text);
+  syntax.active(true);
+  try {
+    for (const diff of [...sides, ...sides, ...sides]) {
+      syntax.attach(node, { diff, split: false, near: true });
+      const stop = syntax.need(diff, false, { right: [1, 1] });
+      assert.deepEqual(ranges(diff), [], "the side was evicted");
+      for (let retry = 0; retry < 100 && !ranges(diff).length; retry++) await new Promise(resolve => setTimeout(resolve, 2));
+      assert.deepEqual(ranges(diff), syntaxRanges(expected[0].ranges, 0, text.length));
+      stop();
+    }
+    assert.deepEqual(workers.map(worker => worker.scope.name), ["javascript"]);
+    const runs = workers[0].sent.flatMap(input => "resume" in input && input.resume !== undefined ? [input.resume] : []);
+    assert.equal(new Set(runs).size, 9);
+  } finally { syntax.active(false); syntax.reset(); }
+});
+
+test("external palettes survive revisions, eviction, worker restart and generation reset", { timeout: 10000 }, async (t) => {
+  const workers = localWorkers(t);
   const palette = createSyntaxPalette(2052);
   const client = createSyntaxWorker(3000, palette);
   const signal = new AbortController().signal;
