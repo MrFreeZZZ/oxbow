@@ -59,6 +59,16 @@ test("the diff cache uses two words per range without dropping font or comment f
   assert.deepEqual(codeAt([run], 2, "next"), [{ from: 0, to: 4, role: "str" }]);
 });
 
+test("partial block coverage is measured from the run, independent of patch line numbers", () => {
+  const part = codeRun({ start: 99, text: "let\n".repeat(258) })!;
+  const block = packDiffRanges(Uint32Array.of(1024, 1027, 0, 1028, 1031, 0));
+  part.blocks[1].value = { ...block, throughLine: 257 };
+  assert.deepEqual(codeAt([part], 355, "let"), [{ from: 0, to: 3, role: "kw" }]);
+  assert.deepEqual(codeAt([part], 356, "let"), []);
+  part.blocks[1].value = block;
+  assert.deepEqual(codeAt([part], 356, "let"), [{ from: 0, to: 3, role: "kw" }]);
+});
+
 test("all 21 token bits round-trip and larger styles retain their original triples", () => {
   const run = codeRun({ start: 1, text: "abc" })!;
   for (const style of [65_536 * 16 + 15, (1 << 21) - 1, 1 << 21]) {

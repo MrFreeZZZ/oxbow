@@ -34,6 +34,205 @@ function blockTokens(block: number, count: number, style: number) {
   return ranges;
 }
 
+test("visible sides stop at their own last line and only new demand extends a cached prefix", async () => {
+  let reads = 0;
+  const jobs: [number, number, number][] = [];
+  const syntax = createDiffHighlight(async () => { reads++; return encode("let\n".repeat(206)); }, {
+    async readSyntax(_path, _text, accept, { maxLine, endOffset, resume }) {
+      jobs.push([maxLine!, endOffset!, resume!]);
+      return accept({ id: 1, block: 0, ranges: blockTokens(0, maxLine!, 16) }) !== false;
+    },
+  });
+  const node = {};
+  const diff = diffOf(blob("before"), blob("after"));
+  const show = (current: FileDiff) => {
+    syntax.attach(node, { diff: current, split: true, near: true });
+    return syntax.need(current, true, { right: [19, 30], left: [18, 28] });
+  };
+  const style = (current: FileDiff, newLine: number) => syntax.rangesFor(current)({ ...line, newLine }, "right", "let")[0]?.style;
+  syntax.active(true);
+  try {
+    const leave = show(diff);
+    await until(() => jobs.length === 2);
+    assert.deepEqual(jobs.map(([last, end]) => [last, end]), [[30, 120], [28, 112]]);
+    assert.equal(style(diff, 30), 16);
+    assert.equal(style(diff, 31), undefined);
+    assert.equal(syntax.rangesFor(diff)({ ...line, oldLine: 28 }, "left", "let")[0]?.style, 16);
+
+    leave();
+    syntax.attach(node);
+    const reopened = { ...diff };
+    const close = show(reopened);
+    assert.equal(style(reopened, 30), 16);
+    await frame();
+    assert.equal(jobs.length, 2);
+    syntax.need(reopened, true, { right: [31, 40] });
+    syntax.need(reopened, true, { right: [49, 50] });
+    await until(() => style(reopened, 50) === 16);
+    assert.equal(style(reopened, 51), undefined);
+    syntax.need(reopened, true, { right: [51, 206] });
+    await until(() => style(reopened, 206) === 16);
+    close();
+    syntax.attach(node);
+    const again = { ...diff };
+    show(again);
+    assert.equal(style(again, 206), 16);
+    await frame();
+    assert.deepEqual(jobs.slice(2), [[50, 200, jobs[0][2]], [206, 824, jobs[0][2]]]);
+    assert.equal(reads, 2);
+  } finally { syntax.active(false); }
+});
+
+test("crossing 255–257 completes only the first block and extends the second from its boundary", async () => {
+  const jobs: [number, number, number][] = [];
+  const syntax = createDiffHighlight(async () => encode("let\n".repeat(300)), {
+    async readSyntax(_path, _text, accept, { fromBlock = 0, maxLine, endOffset }) {
+      jobs.push([fromBlock, maxLine!, endOffset!]);
+      for (let block = fromBlock; block * SYNTAX_BLOCK_LINES < maxLine!; block++) {
+        const count = Math.min(SYNTAX_BLOCK_LINES, maxLine! - block * SYNTAX_BLOCK_LINES);
+        accept({ id: 1, block, ranges: blockTokens(block, count, 16) });
+      }
+      return true;
+    },
+  });
+  const diff = diffOf(null, blob("crossing"));
+  const style = (newLine: number) => syntax.rangesFor(diff)({ ...line, newLine }, "right", "let")[0]?.style;
+  syntax.active(true);
+  try {
+    syntax.attach(diff, { diff, split: false, near: true });
+    syntax.need(diff, false, { right: [255, 257] });
+    await until(() => style(257) === 16);
+    assert.deepEqual([255, 256, 257, 258].map(style), [16, 16, 16, undefined]);
+    syntax.need(diff, false, { right: [250, 280] });
+    await until(() => style(280) === 16);
+    assert.deepEqual(jobs, [[0, 257, 1028], [1, 280, 1120]]);
+  } finally { syntax.active(false); }
+});
+
+test("a failed extension preserves the external theme prefix and bounds retries, including overscan", async () => {
+  const text = "let\n".repeat(206);
+  for (const failure of ["stalled", "budget", "overscan"]) {
+    const jobs: number[] = [];
+    let reads = 0;
+    const syntax = createDiffHighlight(async () => { reads++; return encode(text); }, {
+      cacheBytes: 2 * (codeRun({ start: 1, text })!.bytes + 50 * 8),
+      async readSyntax(_path, _text, accept, { maxLine }) {
+        jobs.push(maxLine!);
+        if (failure === "stalled" && maxLine === 60) return false;
+        return accept({ id: 1, block: 0, ranges: blockTokens(0, maxLine!, 16) }) !== false;
+      },
+    });
+    const diff = diffOf(null, blob(failure));
+    const style = (newLine: number) => syntax.rangesFor(diff)({ ...line, newLine }, "right", "let")[0]?.style;
+    syntax.theme("user/p/soft/r1/dark");
+    syntax.active(true);
+    try {
+      syntax.attach(diff, { diff, split: false, near: true });
+      syntax.need(diff, false, { right: [19, 30] });
+      await until(() => style(30) === 16);
+      syntax.need(diff, false, { right: [31, 50] });
+      await until(() => style(50) === 16); // Only the delta fits.
+      const close = syntax.need(diff, false, { right: [51, 60] }, () => failure !== "overscan");
+      const expected = failure === "stalled" ? [30, 50, 60, 60] : [30, 50, 60];
+      await until(() => jobs.length >= expected.length);
+      syntax.visibilityChanged();
+      await frame();
+      assert.equal(style(60), undefined);
+      close();
+      syntax.active(false);
+      syntax.active(true);
+      assert.equal(style(30), 16);
+      assert.equal(style(50), 16);
+      await frame();
+      assert.deepEqual(jobs, expected);
+      assert.equal(reads, 1);
+    } finally { syntax.active(false); }
+  }
+});
+
+test("different mounted windows of one blob cannot alternate unaffordable extensions", async () => {
+  const text = "let\n".repeat(206);
+  const jobs: number[] = [];
+  const syntax = createDiffHighlight(async () => encode(text), {
+    cacheBytes: 2 * (codeRun({ start: 1, text })!.bytes + 40 * 8),
+    async readSyntax(_path, _text, accept, { maxLine }) {
+      jobs.push(maxLine!);
+      if (jobs.length > 6) return new Promise<boolean>(() => {}); // Bound a regression that starves timers.
+      return accept({ id: 1, block: 0, ranges: blockTokens(0, maxLine!, 16) }) !== false;
+    },
+  });
+  syntax.active(true);
+  try {
+    const views = [30, 50, 60, 40, 20].map(last => {
+      const diff = diffOf(null, blob("same"));
+      syntax.attach(diff, { diff, split: false, near: true });
+      syntax.need(diff, false, { right: [1, last] });
+      return diff;
+    });
+    await until(() => jobs.length >= 4);
+    syntax.visibilityChanged();
+    await frame();
+    assert.deepEqual(jobs, [30, 50, 60, 40]);
+    for (const diff of views) assert.equal(syntax.rangesFor(diff)({ ...line, newLine: 40 }, "right", "let")[0]?.style, 16);
+  } finally { syntax.active(false); }
+});
+
+test("only uncovered visible lines protect a background extension during reads and tokenization", async () => {
+  for (const waiting of ["source", "worker", "visible"]) {
+    const data = encode("let\n".repeat(206));
+    const source = Promise.withResolvers<Uint8Array>();
+    const extend = Promise.withResolvers<void>();
+    let reads = 0;
+    let visible = false;
+    let signal: AbortSignal | undefined;
+    const jobs: number[] = [];
+    const syntax = createDiffHighlight(async () => ++reads === 2 && waiting === "source" ? source.promise : data, {
+      cacheBytes: 12_000, // No retained input. Remount to force a fresh read.
+      async readSyntax(_path, _text, accept, options) {
+        const last = options.maxLine!;
+        jobs.push(last);
+        if (last === 200) {
+          signal = options.signal;
+          await extend.promise;
+        }
+        return accept({ id: 1, block: 0, ranges: blockTokens(0, last, 16) }) !== false;
+      },
+    });
+    const first = diffOf(null, blob("a"), "a.ts");
+    const next = diffOf(null, blob("b"), "b.ts");
+    const style = (diff: FileDiff, newLine: number) => syntax.rangesFor(diff)({ ...line, newLine }, "right", "let")[0]?.style;
+    syntax.active(true);
+    try {
+      const shown = { diff: first, split: false, near: true };
+      syntax.attach(first, shown);
+      syntax.need(first, false, { right: [19, 30] });
+      await until(() => style(first, 30) === 16);
+      syntax.attach(first);
+      syntax.attach(first, shown);
+      const stop = syntax.need(first, false, { right: [31, 200] }, () => visible);
+      await until(() => waiting === "source" ? reads === 2 : !!signal);
+      visible = waiting === "visible";
+      syntax.attach(next, { diff: next, split: false, near: true });
+      syntax.need(next, false, { right: [1, 10] });
+      if (visible) {
+        await frame();
+        assert.equal(signal?.aborted, false);
+        extend.resolve();
+      }
+      await until(() => style(next, 10) === 16);
+      stop();
+      syntax.attach(first, { ...shown, near: false });
+      if (waiting === "worker") assert.equal(signal?.aborted, true);
+      source.resolve(data);
+      extend.resolve();
+      await frame();
+      assert.equal(style(first, 30), 16);
+      assert.equal(style(first, 200), visible ? 16 : undefined);
+      assert.deepEqual(jobs.slice(0, jobs.indexOf(10) + 1), waiting === "source" ? [30, 10] : [30, 200, 10]);
+    } finally { syntax.active(false); source.resolve(data); extend.resolve(); }
+  }
+});
+
 test("a full tab cache stops rereading visible sides and resumes when some leave", async () => {
   let reads = 0;
   const syntax = createDiffHighlight(async () => { reads++; return encode("let"); }, { delayMs: 0, readSyntax: readTokens });
@@ -658,7 +857,7 @@ test("scrolling defers uncached blocks without clearing displayed colors", async
     await until(() => range(line, "right", "let").length === 1);
 
     syntax.scrolled();
-    syntax.need(diff, false, { right: [1, second] });
+    syntax.need(diff, false, { right: [second, second] });
     await frame();
     assert.deepEqual(requests, [0]);
     assert.equal(range(line, "right", "let").length, 1);
@@ -739,7 +938,7 @@ test("extending a worktree side validates fresh text before resuming the tokeniz
   syntax.active(true);
   try {
     show(true);
-    demand(1);
+    demand(SYNTAX_BLOCK_LINES);
     await until(() => range(line, "right", "let").length === 1);
 
     // Leaving the viewport discards the temporary text while preserving the cached ranges.
@@ -843,11 +1042,11 @@ test("growing displayed context requests new blocks and an exhausted side stops 
     await until(() => rejected);
     assert.ok(syntax.rangesFor(diff)(line, "right", "let").length);
     assert.deepEqual(syntax.rangesFor(diff)(line, "left", "dense"), []);
-    assert.deepEqual(jobs, [{ from: 0, to: 256 }, { from: 0, to: 1 }]);
+    assert.deepEqual(jobs, [{ from: 0, to: 1 }, { from: 0, to: 1 }]);
 
     syntax.need(diff, true, { left: [1, 1], right: [1, 290] });
     await until(() => jobs.length === 3);
-    assert.deepEqual(jobs[2], { from: 1, to: 300 });
+    assert.deepEqual(jobs[2], { from: 0, to: 290 });
     assert.equal(reads, 2);
   } finally {
     syntax.active(false);
@@ -950,7 +1149,7 @@ test("returning to a tab reuses visible syntax without source reads or engine se
   }
 });
 
-test("both 8 MiB sides pass a bounded 256-line window to the worker", async () => {
+test("both 8 MiB sides pass only the requested line to the worker", async () => {
   const size = 8 * 1024 * 1024;
   const row = "let" + " ".repeat(124) + "\n";
   const data = encode(row.repeat(size / row.length));
@@ -969,7 +1168,7 @@ test("both 8 MiB sides pass a bounded 256-line window to the worker", async () =
     syntax.attach({}, { diff, split: true, near: true });
     syntax.need(diff, true, { left: [1, 1], right: [1, 1] });
     await until(() => parsed.length === 2);
-    assert.deepEqual(parsed, Array(2).fill({ rows: 256, size, end: 32 * 1024 }));
+    assert.deepEqual(parsed, Array(2).fill({ rows: 1, size, end: row.length }));
     assert.ok(syntax.rangesFor(diff)(line, "left", displayed).length);
     assert.ok(syntax.rangesFor(diff)(line, "right", displayed).length);
   } finally {

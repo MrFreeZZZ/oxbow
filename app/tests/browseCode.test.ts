@@ -142,6 +142,28 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     await continued.complete;
     assert.deepEqual(continued.received[0].ranges, reference.received[1].ranges);
 
+    const multiline = [
+      "const value = [{ message: `", ...Array<string>(255).fill("a string 🐱 }"),
+      "still in the string ]", "`, nested: [{ n: 1 }] }];", "const other = []",
+    ];
+    const full = start(91, "client.ts", multiline.join("\n"), undefined, 0, undefined, undefined, "vscode-2026/dark");
+    await full.complete;
+    const prefix30 = start(92, "client.ts", multiline.slice(0, 30).join("\n") + "\n", 30, 0, 112, undefined, "vscode-2026/dark");
+    await prefix30.complete;
+    assert.equal(prefix30.received[0].checkpoints, undefined);
+    const late = start(93, "client.ts", multiline.slice(0, 258).join("\n") + "\n", 258, 1, 112, undefined, "vscode-2026/dark");
+    await late.complete;
+    const expected = full.received[1].ranges;
+    const visibleEnd = multiline.slice(0, 258).join("\n").length;
+    const lateBlock = late.received.find(({ block }) => block === 1)!;
+    assert.deepEqual(syntaxRanges(lateBlock.ranges, 0, visibleEnd), syntaxRanges(expected, 0, visibleEnd));
+    const stringBoundary = late.received.flatMap(({ checkpoints }) => checkpoints ?? []).find(({ block }) => block === 1)!;
+    assert.deepEqual(stringBoundary, { block: 1, offset: multiline.slice(0, 256).join("\n").length + 1 });
+    const tailReplay = start(94, "client.ts", multiline.slice(256).join("\n"), 259, 1, 112,
+      undefined, "vscode-2026/dark", false, stringBoundary);
+    await tailReplay.complete;
+    assert.deepEqual(tailReplay.received[0].ranges, expected);
+
     let elapsed = 0;
     const slowClock = t.mock.method(Date, "now", () => elapsed += 201);
     const beforeSlow = turns;

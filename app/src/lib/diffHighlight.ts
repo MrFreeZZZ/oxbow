@@ -39,7 +39,7 @@ type Demand = { limits: Map<CodeLimits, () => boolean>; sorted?: Ranges };
 type View = { sides: Record<CodeSide, Side>; demand: [Demand, Demand] };
 type Watched = { diff: FileDiff; split: boolean; near: boolean };
 type Wanted = { side: CodeSide; path: string; ranges: LineRange[]; state: Side };
-type Job = { shown: Watched; desired: Wanted[]; visible: boolean; controller: AbortController; window?: { side: CodeSide; lines: LineRange } };
+type Job = { shown: Watched; desired: Wanted[]; visible: boolean; controller: AbortController; reading?: Wanted; window?: { side: CodeSide; lines: LineRange } };
 type BudgetBlock = { visible: boolean } & (
   { reason: "side"; ranges: LineRange[] }
   | { reason: "sides"; pinned: ReadonlySet<Key> }
@@ -70,7 +70,7 @@ export function createDiffHighlight(
 ) {
   const cache = new Map<Key, CachedSide>();
   const watched = new Map<object, Watched>();
-  const budgetBlocked = new Map<Key, BudgetBlock>();
+  const budgetBlocked = new Map<Key, BudgetBlock[]>();
   const viewport = new Map<Demand, Ranges>();
   let protectedKeys: [Set<Key>?, Set<Key>?] = [];
   let visibleRanges: Map<Key, LineRange[]> | undefined;
@@ -127,8 +127,8 @@ export function createDiffHighlight(
 
   function freeBudget(kind: "bytes" | "sides", side?: CachedSide) {
     let freed = false;
-    for (const [key, block] of budgetBlocked) {
-      if (block.reason !== kind && !(block.reason === "side" && side && cache.get(key) === side)) continue;
+    for (const [key, blocks] of budgetBlocked) {
+      if (!blocks.some(block => block.reason === kind || (block.reason === "side" && side && cache.get(key) === side))) continue;
       budgetBlocked.delete(key);
       freed = true;
     }
@@ -159,6 +159,14 @@ export function createDiffHighlight(
     cache.set(side.key, saved);
   }
 
+  function blockBudget(key: Key, block: BudgetBlock) {
+    // The same blob can be mounted in several windows. Keep each refusal while that demand is live.
+    const others = (budgetBlocked.get(key) ?? []).filter(previous =>
+      previous.visible === block.visible && previous.reason !== "sides" && block.reason !== "sides"
+      && !sameRanges(previous.ranges, block.ranges) && isKeyWatched(key, previous.ranges, previous.visible));
+    budgetBlocked.set(key, [...others, block]);
+  }
+
   function reserve({ state: side, ranges }: Wanted, saved: CachedSide, bytes: number, visible: boolean) {
     if (cache.get(side.key) !== saved) return false;
     const before = total;
@@ -168,7 +176,7 @@ export function createDiffHighlight(
       discardStaleBlocks(saved, ranges.concat(onScreen.get(side.key) ?? []), saved.bytes + bytes - cacheBytes / 2);
       if (saved.bytes + bytes > cacheBytes / 2) {
         if (total < before) freeBudget("bytes");
-        budgetBlocked.set(side.key, { reason: "side", ranges, visible });
+        blockBudget(side.key, { reason: "side", ranges, visible });
         return false;
       }
     }
@@ -186,12 +194,12 @@ export function createDiffHighlight(
           if (total + bytes <= cacheBytes) break;
           if (key === side.key) continue;
           const freed = discardStaleBlocks(donor, onScreen.get(key) ?? [], total + bytes - cacheBytes);
-          if (freed && budgetBlocked.get(key)?.reason === "side") budgetBlocked.delete(key);
+          if (freed && budgetBlocked.get(key)?.some(block => block.reason === "side")) budgetBlocked.delete(key);
         }
       }
       if (total + bytes > cacheBytes || cache.size > CACHE_SIDES) {
         if (total < before) freeBudget("bytes");
-        budgetBlocked.set(side.key, cache.size > CACHE_SIDES
+        blockBudget(side.key, cache.size > CACHE_SIDES
           ? { reason: "sides", pinned, visible }
           : { reason: "bytes", pinned, visible, ranges, onScreen: visible ? onScreen : undefined });
         return false;
@@ -237,10 +245,13 @@ export function createDiffHighlight(
     return false;
   }
 
-  function isKeyWatched(key: Key) {
-    for (const { diff } of watched.values()) {
-      const { left, right } = viewOf(diff).sides;
-      if (left.key === key || right.key === key) return true;
+  function isKeyWatched(key: Key, ranges?: LineRange[], visible = false) {
+    for (const { diff, split, near } of watched.values()) {
+      const view = viewOf(diff);
+      for (const side of sides) {
+        if (view.sides[side].key !== key) continue;
+        if (!ranges || (near && sameRanges(ranges, rangesOf(view.demand[Number(split)], visible)[side]))) return true;
+      }
     }
     return false;
   }
@@ -299,39 +310,41 @@ export function createDiffHighlight(
     });
   }
 
-  function stillVisible({ shown: { diff, split }, window, desired }: Job) {
+  function stillVisible({ shown: { diff, split }, window, reading }: Job) {
     const demand = viewOf(diff).demand[Number(split)];
     const ranges = rangesOf(demand, true);
     if (window) return ranges[window.side].some((range) => intersects(range, window.lines));
-    return desired.some(({ side, ranges: wanted }) =>
-      ranges[side].some((range) => wanted.some((pending) => intersects(range, pending))));
+    if (!reading) return false;
+    // A cached prefix can still be on screen while the hidden tail waits for source bytes.
+    const runs = cache.get(reading.state.key)?.runs.value;
+    return ranges[reading.side].some(([from, to]) => reading.ranges.some(([start, end]) => {
+      if (end < from || start > to) return false;
+      return !runs || runs.some(run => nextBlocks(run, [[Math.max(start, from), Math.min(end, to)]]));
+    }));
   }
 
-  function readyForTheme(run: CodeRun, block: number) {
+  function readyForTheme(run: CodeRun, block: number, maxLine: number) {
     const value = run.blocks[block].value;
-    return value !== undefined && value.theme === activeTheme.value;
+    return value !== undefined && value.theme === activeTheme.value
+      && (value.throughLine === undefined || value.throughLine >= maxLine || value.stalled);
   }
 
   function nextBlocks(run: CodeRun, ranges: readonly LineRange[]) {
-    let first = -1;
-    let limit = -1;
+    let window: { first: number; last: number; maxLine: number } | undefined;
     for (const [from, to] of ranges) {
-      if (to < run.start || from >= run.start + run.hashes.length) continue;
-      const start = Math.max(0, blockOf(from - run.start));
-      const end = Math.min(run.blocks.length - 1, blockOf(to - run.start));
-      if (first === -1) {
-        let missing = start;
-        while (missing <= end && readyForTheme(run, missing)) missing++;
-        if (missing > end) continue;
-        first = missing;
-      } else if (start > limit + 1) break;
-      limit = Math.min(first + READ_BLOCKS - 1, Math.max(limit, end));
-      if (limit === first + READ_BLOCKS - 1) break;
+      const end = Math.min(run.hashes.length, to - run.start + 1);
+      for (let block = Math.max(0, blockOf(from - run.start)); block * SYNTAX_BLOCK_LINES < end; block++) {
+        if (window && (block > window.last + 1 || block >= window.first + READ_BLOCKS)) return window;
+        const maxLine = Math.min(end, (block + 1) * SYNTAX_BLOCK_LINES);
+        if (readyForTheme(run, block, maxLine)) continue;
+        if (!window) window = { first: block, last: block, maxLine };
+        else {
+          window.last = block;
+          window.maxLine = maxLine;
+        }
+      }
     }
-    if (first === -1) return;
-    let last = first;
-    while (last < limit && !readyForTheme(run, last + 1)) last++;
-    return { first, last };
+    return window;
   }
 
   function demandRanges({ limits }: Demand, visible = false) {
@@ -365,8 +378,8 @@ export function createDiffHighlight(
     visibleRanges = undefined;
   }
 
-  function budgetStillBlocked(blocked: BudgetBlock, ranges: readonly LineRange[], visible: boolean) {
-    if (blocked.visible !== visible) return blocked.visible;
+  function budgetStillBlocked(key: Key, blocked: BudgetBlock, ranges: readonly LineRange[], visible: boolean) {
+    if (blocked.visible !== visible) return blocked.visible && (blocked.reason === "sides" || isKeyWatched(key, blocked.ranges, true));
     if (blocked.reason === "side") return sameRanges(blocked.ranges, ranges);
 
     const pinned = demandedKeys(visible);
@@ -383,14 +396,13 @@ export function createDiffHighlight(
 
   function needed(state: Side, ranges: readonly LineRange[], visible: boolean) {
     const saved = cache.get(state.key);
+    // A different mounted view can finish the same immutable side after this one attached.
+    if (saved && state.cache.value !== saved) state.cache.value = saved;
     if (!ranges.length || state.unavailable || saved?.unavailable) return;
-    const blocked = budgetBlocked.get(state.key);
-    if (blocked) {
-      if (budgetStillBlocked(blocked, ranges, visible)) return;
-      budgetBlocked.delete(state.key);
-    }
     const runs = saved?.runs.value;
-    return !runs || runs.some((run) => nextBlocks(run, ranges));
+    if (runs && !runs.some((run) => nextBlocks(run, ranges))) return;
+    if (budgetBlocked.get(state.key)?.some(block => budgetStillBlocked(state.key, block, ranges, visible))) return;
+    return true;
   }
 
   function demandedKeys(visible: boolean) {
@@ -531,7 +543,8 @@ export function createDiffHighlight(
     // Both current sides have first use of the two read slots.
     for (const wanted of desired) prepare(diff, wanted);
     for (const wanted of desired) {
-      if (signal.aborted) return;
+      if (signal.aborted || (!job.visible && pick(true))) return;
+      job.reading = wanted;
       let entry = prepare(diff, wanted);
       while (!entry && !signal.aborted) {
         if (prefetching && prefetching !== diff) clearInput(prefetching);
@@ -605,12 +618,15 @@ export function createDiffHighlight(
       if (!window || !parts[j]) continue;
       const remaining = deadline - performance.now();
       if (remaining <= 0 || signal.aborted) break;
-      const { first, last } = window;
-      const maxLine = Math.min(run.hashes.length, (last + 1) * SYNTAX_BLOCK_LINES);
+      const { first, last, maxLine } = window;
+      // Only a completed block is emitted. A partial last block can be replayed from its full boundary.
+      const throughLine = maxLine < Math.min(run.hashes.length, (last + 1) * SYNTAX_BLOCK_LINES) ? maxLine : undefined;
       const current = saved;
+      let refused = false;
       const replaceBlock = (block: number, value: NonNullable<typeof run.blocks[number]["value"]>) => {
         const bytes = value.ranges.byteLength - (run.blocks[block].value?.ranges.byteLength ?? 0);
         if (!reserve(wanted, current, bytes, visible)) {
+          refused = true;
           current.unavailable = !budgetBlocked.has(state.key);
           return false;
         }
@@ -623,12 +639,14 @@ export function createDiffHighlight(
       const previous = run.retry?.first === first ? run.retry : undefined;
       let budgetMs = Math.min(remaining, previous?.budgetMs ?? remaining);
       let started: number | undefined;
-      job.window = { side, lines: [run.start + first * SYNTAX_BLOCK_LINES, run.start + maxLine - 1] };
+      const prefix = run.blocks[first].value;
+      const start = prefix?.theme === theme ? prefix?.throughLine : undefined;
+      job.window = { side, lines: [run.start + (start ?? first * SYNTAX_BLOCK_LINES), run.start + maxLine - 1] };
       prefetch(job);
       const done = await readSyntax(path, parts[j].text, ({ block, ranges }) => {
         if (signal.aborted) return false;
-        if (block >= first && block <= last && !readyForTheme(run, block)) {
-          if (!replaceBlock(block, { ...packDiffRanges(ranges), theme })) return false;
+        if (block >= first && block <= last && !readyForTheme(run, block, maxLine)) {
+          if (!replaceBlock(block, { ...packDiffRanges(ranges), theme, throughLine: block === last ? throughLine : undefined })) return false;
         }
         progress = Math.max(progress, block);
       }, {
@@ -641,16 +659,22 @@ export function createDiffHighlight(
         },
       });
       job.window = undefined;
-      if (signal.aborted || current.unavailable || budgetBlocked.has(state.key)) break;
+      if (signal.aborted || refused) break;
       // Queue time is outside the worker's budget. A deep prefix can span multiple slices.
       const left = started === undefined ? budgetMs : budgetMs - (performance.now() - started);
       if (done) {
-        for (let block = first; block <= last; block++) if (!readyForTheme(run, block)) replaceBlock(block, plain);
+        for (let block = first; block <= last; block++) {
+          if (readyForTheme(run, block, maxLine)) continue;
+          const existing = run.blocks[block].value;
+          if (existing && existing.theme === theme) replaceBlock(block, { ...existing, stalled: true });
+          else replaceBlock(block, block === last ? { ...plain, throughLine } : plain);
+        }
         run.retry = undefined;
       } else if (syntaxStalled(previous, progress, generation) || (left <= 0 && progress < 0)) {
         const fallback = run.blocks[first].value;
         // Never relabel a previous external revision as the newly selected one.
-        const keep = fallback && !isExternalSyntaxKey(fallback.theme) && !isExternalSyntaxKey(theme) && sameSyntaxLook(fallback.theme, theme);
+        const keep = fallback && (fallback.theme === theme || (fallback.throughLine === undefined
+          && !isExternalSyntaxKey(fallback.theme) && !isExternalSyntaxKey(theme) && sameSyntaxLook(fallback.theme, theme)));
         replaceBlock(first, { ...(keep ? fallback : plain), theme, stalled: true });
         run.retry = undefined;
       } else {
@@ -693,6 +717,10 @@ export function createDiffHighlight(
         for (const [index, block] of run.blocks.entries()) {
           const value = block.value;
           if (!value || (keep[index] && !value.stalled)) continue;
+          if (keep[index] && value.throughLine !== undefined) {
+            block.value = { ...value, stalled: false };
+            continue;
+          }
           freed += value.ranges.byteLength;
           block.value = undefined;
         }

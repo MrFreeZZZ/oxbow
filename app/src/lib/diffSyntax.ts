@@ -20,7 +20,15 @@ export const plainSyntaxSlot = <T>(): SyntaxSlot<T> => ({ value: undefined });
 const TOKEN_BITS = 21;
 const TOKEN_MASK = (1 << TOKEN_BITS) - 1;
 const MAX_RANGE_LENGTH = (1 << (32 - TOKEN_BITS)) - 1;
-type DiffCodeBlock = { ranges: Uint32Array; packed: boolean; generation?: number; theme?: string; stalled?: boolean };
+type DiffCodeBlock = {
+  ranges: Uint32Array;
+  packed: boolean;
+  generation?: number;
+  theme?: string;
+  /** Lines from the start of the run. Omitted for a complete block, including the last one. */
+  throughLine?: number;
+  stalled?: boolean;
+};
 
 /** Keep the worker's shared triples on the wire and pack the diff's retained copy. */
 export function packDiffRanges(ranges: Uint32Array): DiffCodeBlock {
@@ -165,6 +173,7 @@ export function codeAt(runs: readonly CodeRun[], number: number | null, text: st
   const block = run.blocks[Math.floor(index / SYNTAX_BLOCK_LINES)]?.value;
   if (!block?.ranges.length || block.generation !== syntaxPalette.generation || !sameSyntaxLook(block.theme, theme)) return EMPTY_RANGES;
 
+  if (block.throughLine !== undefined && index >= block.throughLine) return EMPTY_RANGES;
   const start = run.offsets[index];
   const end = run.offsets[index + 1] - 1;
   // Whitespace-filtered patches and worktree refreshes may show different text at this number.
