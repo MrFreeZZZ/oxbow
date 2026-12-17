@@ -34,6 +34,7 @@ jobs:
       force_hosted: ${{ inputs.force_hosted == true }}
       pilot: false
     secrets:
+      MAC_APP_PRIVATE_KEY: ${{ secrets.MAC_APP_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
@@ -49,6 +50,7 @@ jobs:
       force_hosted: ${{ inputs.force_hosted == true }}
       pilot: true
     secrets:
+      MAC_APP_PRIVATE_KEY: ${{ secrets.MAC_APP_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.OXBOW_PILOT_SIGNING_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.OXBOW_PILOT_SIGNING_KEY_PASSWORD }}
 

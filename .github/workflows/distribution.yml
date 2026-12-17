@@ -32,7 +32,7 @@ on:
     secrets:
       # Supplied only by the protected mac-controller environment.
       MAC_APP_PRIVATE_KEY:
-        required: false
+        required: true
       TAURI_SIGNING_PRIVATE_KEY:
         required: true
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
