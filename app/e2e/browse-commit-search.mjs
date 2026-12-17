@@ -20,6 +20,20 @@ async function exerciseCommitSearch(page) {
     `[data-result-path="${path}"][data-result-line="${line}"]`,
   );
   const more = () => list.querySelector('button.more[aria-disabled="false"]');
+  const root = list.closest('[data-file-list="content"]');
+  const filter = root?.querySelector('[aria-label="Filter files"]');
+  if (!filter) throw new Error("Content needs a separate file filter");
+  const narrow = (text) => {
+    filter.focus();
+    filter.value = text;
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const view = async mode => {
+    root.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as " + mode);
+  };
+  await view("List");
   const tabId = document.querySelector('[data-tab-id][aria-current="true"]')?.dataset.tabId;
   if (!tabId) throw new Error("the repository tab is missing");
 
@@ -32,10 +46,17 @@ async function exerciseCommitSearch(page) {
   let heldId;
   let release;
   let stopped = 0;
-  function intercept(command, payload, id) {
+  let failNextPage = false;
+  function intercept(command, payload, id, error) {
     if (command === "stop_reads" && payload.lanes.includes("browseContent")) stopped++;
     if (command !== "search_text_at") return;
     reads.push(payload);
+    if (failNextPage && payload.after) {
+      failNextPage = false;
+      const reject = callbacks.get(error);
+      callbacks.set(id, () => reject("Page failed"));
+      return;
+    }
     if (heldId !== undefined || !hold?.(payload)) return;
     const callback = callbacks.get(id);
     if (!callback) return;
@@ -45,13 +66,13 @@ async function exerciseCommitSearch(page) {
   window.fetch = (input, init) => {
     const id = init?.headers?.get?.("Tauri-Callback");
     if (id != null && typeof init.body === "string") {
-      intercept(String(input).split("/").at(-1), JSON.parse(init.body), Number(id));
+      intercept(String(input).split("/").at(-1), JSON.parse(init.body), Number(id), Number(init.headers.get("Tauri-Error")));
     }
     return rawFetch.call(window, input, init);
   };
   JSON.stringify = (value, ...args) => {
     if (value?.options?.customProtocolIpcBlocked && Number.isInteger(value.callback)) {
-      intercept(value.cmd, value.payload, value.callback);
+      intercept(value.cmd, value.payload, value.callback, value.error);
     }
     return stringify(value, ...args);
   };
@@ -69,6 +90,20 @@ async function exerciseCommitSearch(page) {
 
     query("page-token");
     await page.until(() => more() && result("dir/a.txt"), "the first 200 matches");
+    list.scrollTop = 3207;
+    await page.until(() => result("dir/a.txt", 74), "middle of the first page");
+    narrow("absent");
+    await page.until(() => !list.querySelector(".result") && more(), "hidden List results");
+    key("Escape");
+    await page.until(() => Math.abs(list.scrollTop - 3207) <= 1 && result("dir/a.txt", 74), "restore position without a selected match");
+    key("ArrowDown");
+    await page.until(() => document.activeElement === result("dir/a.txt"), "first match from the file filter");
+    key("ArrowDown");
+    await page.until(() => document.activeElement === result("dir/a.txt", 2), "second match of the same file");
+    key("Enter");
+    await page.until(() => document.querySelector(".browse-result-line")?.textContent === "second page-token", "jump to line two");
+    if (result("dir/a.txt").ariaCurrent || result("dir/a.txt", 2).ariaCurrent !== "true")
+      throw new Error("Selection should identify one line");
     list.scrollTop = list.scrollHeight;
     more().focus();
     more().click();
@@ -77,10 +112,55 @@ async function exerciseCommitSearch(page) {
       throw new Error("Show More did not append the final match to the first page");
     }
 
+    key("Enter");
+    await page.until(() => document.querySelector(".browse-result-line")?.textContent === "last page-token", "last match");
+    await view("Tree");
+    const last = () => result("dir/b.txt", 2);
+    const visibleLast = () => last()?.ariaCurrent === "true" && last().getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1
+      && last().getBoundingClientRect().top >= list.getBoundingClientRect().top - 1;
+    await page.until(visibleLast, "selected result in Tree");
+    if (list.querySelector(".history-file-rows").offsetHeight !== 24 + 201 * 44 || last().offsetHeight !== 44)
+      throw new Error("Wrong mixed row heights");
+    last().focus();
+    key("ArrowLeft");
+    const folder = () => list.querySelector(".folder-name");
+    await page.until(() => document.activeElement === folder(), "parent folder outside the viewport");
+    key("ArrowLeft");
+    await page.until(() => folder().ariaExpanded === "false", "collapsed matches");
+    await view("List");
+    await page.until(visibleLast, "selected result in List");
+    await view("Tree");
+    await page.until(visibleLast, "reopened ancestors of selected match");
+    narrow("missing");
+    await page.until(() => !list.querySelector(".result") && list.querySelector('[role="status"]') && !more(), "no matching paths at end");
+    key("Escape");
+    await page.until(visibleLast, "position after clearing the path filter");
+    if (document.activeElement !== filter || filter.value || input.value !== "page-token")
+      throw new Error("Clearing paths disturbed content search or focus");
+
     query("");
     await page.until(() => !list.querySelector(".result"), "the previous results clear");
     query("page-token");
     await page.until(more, "the first page of the repeated query");
+    const requests = reads.length;
+    narrow(" B.TXT ");
+    await page.until(() => !list.querySelector(".result, .folder-name") && list.querySelector('[role="status"]') && more(), "no matching paths yet");
+    key("ArrowDown");
+    await page.until(() => document.activeElement === more(), "Show More from an empty filtered page");
+    failNextPage = true;
+    more().click();
+    await page.until(() => list.querySelector('[role="alert"]')?.textContent.includes("Page failed"), "continuation failure");
+    await page.click("Retry");
+    await page.until(() => !more() && last() && document.activeElement === last(), "first visible result after retry");
+    if (reads.length !== requests + 2 || !reads.at(-1).after || stringify(reads.at(-1).after) !== stringify(reads.at(-2).after)
+      || list.querySelector(".history-file-rows").offsetHeight !== 68 || result("dir/a.txt"))
+      throw new Error("Retry should reuse the cursor and filter only loaded paths");
+    narrow("");
+    await page.until(visibleLast, "last result after restoring 200 hidden hits");
+    query("");
+    await page.until(() => !list.querySelector(".result"), "clear before hiding tab");
+    query("page-token");
+    await page.until(more, "first page before hiding tab");
     release = heldId = undefined;
     hold = ({ after }) => !!after;
     more().click();
@@ -110,8 +190,8 @@ export default {
   name: "commit search appends pages and ignores late replies",
   async run(ctx) {
     const dir = repo(`${ctx.dir}/commit-search`, 1);
-    write(dir, "dir/a.txt", "page-token\n".repeat(200));
-    write(dir, "dir/b.txt", "other text\npage-token\n");
+    write(dir, "dir/a.txt", "first page-token\nsecond page-token\n" + "page-token\n".repeat(198));
+    write(dir, "dir/b.txt", "other text\nlast page-token\n");
     write(dir, "old.txt", "old-only\n");
     write(dir, "target.txt", "the target file\n");
     git(dir, "config", "core.symlinks", "false");

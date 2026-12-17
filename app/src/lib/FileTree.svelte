@@ -4,6 +4,7 @@
   import { useRepoScope } from "./repoScope";
   import { folderEntries, openMenuWithKey } from "./changesMenu";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, plainEnter } from "./diffFileNavigation";
+  import { fileRowHeight } from "./fileListSettings";
   import type { FileTreeFolder, FileTreeRow } from "./fileTree";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
   import TreeRow from "./FileTreeRow.svelte";
@@ -11,7 +12,7 @@
   import HistoryFileRows from "./HistoryFileRows.svelte";
   import { pressed } from "./shortcuts";
 
-  let { rows, view, row, controls, onToggle, onSelect, onMenu, enterToggles = false }: {
+  let { rows, view, row, controls, onToggle, onSelect, onMenu, enterToggles = false, matches = false }: {
     rows: FileTreeRow<T>[]; view?: HistoryFilesViewport;
     row: Snippet<[T]>;
     controls?: Snippet<[FileTreeFolder<T>]>;
@@ -19,12 +20,23 @@
     onSelect?: (folder: FileTreeFolder<T>) => void;
     onMenu?: (event: MouseEvent, folder: FileTreeFolder<T>) => void;
     enterToggles?: boolean;
+    matches?: boolean;
   } = $props();
   let root = $state<HTMLDivElement>();
 
   const scope = useRepoScope();
   let menu = $state.raw<{ x: number; y: number; label: string; entries: MenuEntry[] } | null>(null);
   $effect(() => { if (!scope.isActive()) menu = null; });
+
+  function matchHeight(entry: FileTreeRow<T>) {
+    return fileRowHeight(entry.kind === "folder" ? "file" : "match");
+  }
+
+  function folderLabel(entry: FileTreeFolder<T>) {
+    const count = entry.files.length;
+    const unit = matches ? (count === 1 ? "match" : "matches") : (count === 1 ? "changed file" : "changed files");
+    return `${entry.name}, ${count} ${unit}`;
+  }
 
   function folderMenu(event: MouseEvent, folder: FileTreeFolder<T>) {
     if (onMenu) return onMenu(event, folder);
@@ -81,7 +93,7 @@
         {@render controls?.(entry)}
         <button type="button" class="folder-name tree-folder-label diff-list-row-control"
           data-file-focus={entry.key}
-          aria-expanded={entry.open} aria-label={`${entry.name}, ${entry.files.length} changed ${entry.files.length === 1 ? "file" : "files"}`} title={entry.path}
+          aria-expanded={entry.open} aria-label={folderLabel(entry)} title={entry.path}
           onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onToggle(entry.key); }}
           onkeydown={(event) => folderKey(event, entry)}
           oncontextmenu={(event) => folderMenu(event, entry)}
@@ -97,7 +109,7 @@
 
 <div class="file-tree" role="group" aria-label="File tree" bind:this={root} use:registerHistoryFiles={view} onkeydowncapture={onKey}>
   {#if view}
-    <HistoryFileRows {rows} {view} row={treeRow} />
+    <HistoryFileRows {rows} {view} row={treeRow} heightOf={matches ? matchHeight : undefined} />
   {:else}
     {#each rows as entry (entry.key)}{@render treeRow(entry)}{/each}
   {/if}

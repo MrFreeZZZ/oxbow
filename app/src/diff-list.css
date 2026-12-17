@@ -309,7 +309,8 @@
 .file-list .file-mainline .path-name { overflow: hidden; }
 .file-list .file-mainline .diff-list-badge { margin-inline-start: 0; }
 .file-list .diff-list-file:has(.file-preview),
-.file-list .tree-row:has(.file-preview) { height: var(--fl-match-height); }
+.file-list .history-file-list .tree-row:has(.file-preview),
+.file-list .tree-row.leaf > .diff-list-file:has(.file-preview) { height: var(--fl-match-height); }
 .file-list .file-preview {
   height: var(--fl-preview-height);
   padding-inline-start: calc(var(--fl-icon) + var(--fl-gap));

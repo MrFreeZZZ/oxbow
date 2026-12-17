@@ -621,7 +621,9 @@
       <span class="summary" title={row?.summary}>{row?.summary ?? ""}</span>
     </div>
     {#if content}
-      <BrowseCommitSearch bind:this={contentSearch} {rev} picked={jump} onPick={pickHit} {modeControl} />
+      {#key rev}
+        <BrowseCommitSearch bind:this={contentSearch} {rev} color={row?.graph.color} picked={jump} onPick={pickHit} {modeControl} />
+      {/key}
     {:else}
       <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(row?.graph.color ?? 0)}>
         <FileList bind:this={field} variant={snapshot ? "saved" : "browse"} total={NaN} {filter}

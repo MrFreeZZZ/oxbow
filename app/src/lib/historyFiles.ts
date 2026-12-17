@@ -14,7 +14,28 @@ export function historyFileGeometry(firstLane: number, lane: number, outerLane: 
 export type HistoryFileRow = { key: string };
 export type HistoryFilePosition = { key: string; index: number };
 export type HistoryFileLocation = { block: HTMLElement; index: number };
-type HistoryFileBlock = { rows(): readonly HistoryFileRow[]; top(): number };
+type HistoryFileBlock = { rows(): readonly HistoryFileRow[]; top(): number; offsets?(): readonly number[] | undefined };
+
+// Only mixed blocks need a table. Its last entry is the total height.
+export function historyFileOffsets<T>(rows: readonly T[], height: (row: T) => number) {
+  const offsets = [0];
+  for (const row of rows) offsets.push(offsets[offsets.length - 1] + height(row));
+  return offsets;
+}
+
+// Fractional row coordinates let both ends of a viewport round outwards.
+export function historyFileCoordinate(y: number, height: number, offsets?: readonly number[]) {
+  if (!offsets || y < 0) return y / height;
+  let low = 0, high = offsets.length - 1;
+  if (y >= offsets[high]) return high;
+  while (low + 1 < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (offsets[mid] <= y) low = mid;
+    else high = mid;
+  }
+  return low + (y - offsets[low]) / (offsets[high] - offsets[low]);
+}
+
 export type HistoryFilesViewport = {
   node: HTMLDivElement | undefined;
   top: number;
@@ -51,27 +72,39 @@ export function historyFileAt(view: HistoryFilesViewport, top: number, nearest =
   for (const [node, block] of view.lists) {
     const start = block.top();
     const rows = block.rows();
-    const at = Math.floor((top - start) / height);
+    const offsets = block.offsets?.();
+    const at = Math.floor(historyFileCoordinate(top - start, height, offsets));
     const index = nearest ? Math.max(0, Math.min(at, rows.length - 1)) : at;
     const row = rows[index];
     if (!row) continue;
-    const hit = { key: row.key, top: start + index * height, location: { block: node, index } };
+    const hit = { key: row.key, top: start + (offsets?.[index] ?? index * height), location: { block: node, index } };
     if (index === at) return hit;
     if (!closest || Math.abs(hit.top - top) < Math.abs(closest.top - top)) closest = hit;
   }
   return closest;
 }
 
-export function historyFileTop(view: HistoryFilesViewport, key: string, location?: HistoryFileLocation): number | undefined {
+function historyFileBounds(view: HistoryFilesViewport, key: string, location?: HistoryFileLocation) {
+  function bounds(block: HistoryFileBlock, index: number, start: number) {
+    const offsets = block.offsets?.();
+    return {
+      top: start + (offsets?.[index] ?? index * height),
+      bottom: start + (offsets?.[index + 1] ?? (index + 1) * height),
+    };
+  }
   const height = view.rowHeight ?? HISTORY_FILE_ROW;
   const known = location && view.lists.get(location.block);
   if (known && known.rows()[location.index]?.key === key) {
-    return known.top() + location.index * height;
+    return bounds(known, location.index, known.top());
   }
   for (const [node, block] of view.lists) {
     const i = block.rows().findIndex((row) => row.key === key);
-    if (i !== -1) return historyListTop(view, node) + i * height;
+    if (i !== -1) return bounds(block, i, historyListTop(view, node));
   }
+}
+
+export function historyFileTop(view: HistoryFilesViewport, key: string, location?: HistoryFileLocation): number | undefined {
+  return historyFileBounds(view, key, location)?.top;
 }
 
 const fileViews = new WeakMap<HTMLElement, HistoryFilesViewport>();
@@ -89,12 +122,11 @@ export function revealHistoryFile(node: HTMLElement | undefined, key: string, lo
   if (!node) return;
   const view = fileViews.get(node);
   if (!view?.node) return;
-  const top = historyFileTop(view, key, location);
-  if (top === undefined) return;
+  const bounds = historyFileBounds(view, key, location);
+  if (!bounds) return;
   // Leave the same room for the pinned title as the viewport's scroll padding.
-  const revealTop = top - (view.scrollPadding ?? HISTORY_FILE_ROW);
-  const height = view.rowHeight ?? HISTORY_FILE_ROW;
+  const revealTop = bounds.top - (view.scrollPadding ?? HISTORY_FILE_ROW);
   const scrollTop = location ? view.top : view.node.scrollTop;
   if (revealTop < scrollTop) view.scrollTo(revealTop);
-  else if (top + height > scrollTop + view.height) view.scrollTo(top + height - view.height);
+  else if (bounds.bottom > scrollTop + view.height) view.scrollTo(bounds.bottom - view.height);
 }
