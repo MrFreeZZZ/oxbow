@@ -1,10 +1,19 @@
-import { accelerator, assign, bindingsOf, changedKeys, commandIds, conflicts, defaultsOf, isImeEscape, Keymap, pressed, refusal, resetKeys, scopeOf, strokeOf, unassign, validCombo, type Custom, type ShortcutId } from "../src/lib/shortcuts.ts";
+import { accelerator, assign, bindingsOf, changedKeys, commandIds, conflicts, defaultsOf, imageZoomKey, isImeEscape, Keymap, pressed, refusal, resetKeys, scopeOf, strokeOf, unassign, validCombo, type Custom, type ShortcutId } from "../src/lib/shortcuts.ts";
 import { fit, rank, type PaletteItem } from "../src/lib/palette.ts";
 import assert from "node:assert/strict";
 
 type Press = Partial<Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing" | "keyCode">>;
 const press = (p: Press) => ({ key: "", code: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...p }) as KeyboardEvent;
 const id = (hit: ReturnType<Keymap["match"]>) => (hit && "id" in hit ? hit.id : null);
+
+assert.equal(imageZoomKey(press({ key: "+" })), "in");
+assert.equal(imageZoomKey(press({ key: "-" })), "out");
+assert.equal(imageZoomKey(press({ key: "0" })), "fit");
+assert.equal(imageZoomKey(press({ key: "1" })), "actual");
+assert.equal(imageZoomKey(press({ key: "0", metaKey: true })), null);
+assert.equal(imageZoomKey(press({ key: "=", ctrlKey: true })), null);
+assert.equal(imageZoomKey(press({ key: "Escape", isComposing: true })), null);
+assert.equal(imageZoomKey(press({ key: "Escape", keyCode: 229 })), null);
 
 // Installing a new version cannot take F10 from an existing assignment.
 assert.deepEqual(bindingsOf("mainMenu", { fetch: ["F10"] }, false), []);

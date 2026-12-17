@@ -478,3 +478,17 @@ export function accelerator(combo: string | null): string | null {
     .map((part, i, parts) => (i < parts.length - 1 && part === "Mod" ? "CmdOrCtrl" : part))
     .join("+");
 }
+
+/** Local to the focused picture. Modified keys still belong to the window. */
+export function imageZoomKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || isImeEscape(event) || event.metaKey || event.ctrlKey || event.altKey) return null;
+  switch (event.key) {
+    case "+":
+    case "=": return "in";
+    case "-": return "out";
+    case "0":
+    case "Escape": return "fit";
+    case "1": return "actual";
+    default: return null;
+  }
+}

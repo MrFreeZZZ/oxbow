@@ -1,7 +1,7 @@
 <script lang="ts" module>
   export type ImageMode = "2up" | "swipe" | "onion" | "difference";
   /** The way pictures are compared, kept for every picture until changed. */
-  export const imageView = $state<{ mode: ImageMode }>({ mode: "2up" });
+  export const imageView = $state<{ mode: ImageMode }>({ mode: "swipe" });
 </script>
 
 <script lang="ts">
@@ -12,6 +12,9 @@
   import { useRepoScope } from "./repoScope";
   import { onDestroy, tick } from "svelte";
   import type { FileDiff, Source } from "./types";
+  import { scrollerOf } from "./diffRows";
+  import { imageZoomKey } from "./shortcuts";
+  import { imageCanvas, imageFrame, middle, zoomStep, type ImageZoom } from "./imageZoom";
   import { bytes, imageType } from "./unusual";
   import { Urls, inTurn, loadPair, type Size } from "./pictures";
 
@@ -125,51 +128,138 @@
 
   const both = $derived(!!before && !!after);
   const mode = $derived(both ? imageView.mode : "2up");
-  /** The stacked views draw both at the size of the newer one. */
-  const ratio = $derived(after && after.height ? `${after.width} / ${after.height}` : "1");
-
-  const scale = $derived.by(() => {
-    if (!before || !after || !before.width || !after.width) return null;
-    if (before.width === after.width && before.height === after.height) return null;
-    const k = after.width / before.width;
-    const word = k >= 1 ? `${+k.toFixed(1)}× bigger` : `${+(1 / k).toFixed(1)}× smaller`;
-    return `Shown at the same size; the new one is ${word} in pixels.`;
-  });
-
-  function drag(event: PointerEvent) {
-    const box = event.currentTarget as HTMLElement;
-    const move = (e: PointerEvent) => {
-      const r = box.getBoundingClientRect();
-      swipe = Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100));
-    };
-    move(event);
-    box.setPointerCapture(event.pointerId);
-    box.onpointermove = (e) => e.buttons && move(e);
-    box.onpointerup = () => (box.onpointermove = null);
-  }
-
   const MODES: [ImageMode, string][] = [
     ["2up", "2-Up"],
     ["swipe", "Swipe"],
     ["onion", "Onion Skin"],
     ["difference", "Difference"],
   ];
+  const presets: [ImageZoom, string, string][] = [
+    ["fit", "Fit", "Fit image (0)"],
+    ["width", "Width", "Fit width"],
+    [1, "100%", "Actual size (1)"],
+  ];
+  let zoom = $state<ImageZoom>("fit");
+  let center = $state({ ...middle });
+  let width = $state(0);
+  let height = $state(0);
+  const pair = $derived(both && mode === "2up");
+  const overlay = $derived(both && !pair);
+  const canvas = $derived(imageCanvas(before, after, pair));
+  const paneWidth = $derived(Math.max(1, pair ? (width - 14) / 2 : width));
+  const frame = $derived(imageFrame(canvas, {
+    width: paneWidth,
+    height: Math.max(1, height - 26), // Captions above the picture.
+  }, zoom, center));
+  const sides = $derived([before, overlay ? null : after].filter((s): s is Side => !!s));
+  // Keep the captions apart even for tiny icons or at the smallest zoom.
+  const labelWidth = $derived(Math.min(paneWidth, Math.max(120, frame.visibleWidth)));
+  const percent = $derived(Number((frame.scale * 100).toFixed(frame.scale < 0.01 ? 2 : 0)));
+  const different = $derived(before && after && (before.width !== after.width || before.height !== after.height));
+
+  // Measure the diff pane, not the window. Scrolling past a file must never resize it.
+  function sizeViewer(node: HTMLElement) {
+    const scroll = scrollerOf(node) ?? document.documentElement;
+    const header = node.closest(".file")?.querySelector("header");
+    const resize = () => {
+      const room = scroll.clientHeight - (header?.offsetHeight ?? 0) - 24;
+      node.style.height = `${Math.max(220, room)}px`;
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(scroll);
+    if (header) observer.observe(header);
+    resize();
+    return { destroy: () => observer.disconnect() };
+  }
+
+  function preset(value: ImageZoom) {
+    zoom = value;
+    center = { ...middle };
+  }
+
+  function magnify(target: number, x = 0, y = 0) {
+    const next = frame.zoomAt(target, x, y);
+    zoom = next.scale;
+    center = next.center;
+  }
+
+  function step(direction: number) {
+    magnify(zoomStep(frame.scale, direction));
+  }
+
+  function wheel(event: WheelEvent & { currentTarget: HTMLElement }) {
+    if (event.shiftKey || event.metaKey || event.altKey || !event.deltaY) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+    const delta = Math.min(200, Math.max(-200, event.deltaY * unit));
+    magnify(frame.scale * Math.exp(-delta * 0.0025),
+      event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
+  }
+
+  let drag = $state.raw<{ id: number; divider: boolean; move: (e: PointerEvent) => void } | null>(null);
+  function start(event: PointerEvent & { currentTarget: HTMLElement }) {
+    if (event.button !== 0 || drag) return;
+    const node = event.currentTarget;
+    const divider = mode === "swipe" && (!frame.canPan || !!(event.target as Element).closest(".divider"));
+    event.preventDefault();
+    (divider ? node.querySelector<HTMLElement>(".divider") : node)?.focus({ preventScroll: true });
+    if (!divider && !frame.canPan) return;
+    const rect = node.getBoundingClientRect();
+    const initial = frame;
+    node.setPointerCapture(event.pointerId);
+    drag = {
+      id: event.pointerId, divider,
+      move(e) {
+        if (divider) swipe = Math.min(100, Math.max(0, 100 * (e.clientX - rect.left) / rect.width));
+        else center = initial.pan(e.clientX - event.clientX, e.clientY - event.clientY);
+      },
+    };
+    drag.move(event);
+  }
+
+  function end(event: PointerEvent) {
+    if (drag?.id === event.pointerId) drag = null;
+  }
+
+  function keys(event: KeyboardEvent) {
+    const action = imageZoomKey(event);
+    if (!action || (event.key === "Escape" && zoom === "fit")) return;
+    event.preventDefault();
+    if (action === "in" || action === "out") step(action === "in" ? 1 : -1);
+    else preset(action === "fit" ? "fit" : 1);
+  }
+
+  function arrows(event: KeyboardEvent) {
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    const x = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    const y = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (!x && !y) return;
+    event.preventDefault();
+    if ((event.target as Element).matches(".divider")) {
+      swipe = Math.max(0, Math.min(100, swipe + (x - y) * (event.shiftKey ? 10 : 1)));
+    } else center = frame.pan(-48 * x, -48 * y);
+  }
+
+  function switchMode(event: KeyboardEvent & { currentTarget: HTMLElement }, index: number) {
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = (index + (event.key === "ArrowLeft" ? -1 : 1) + MODES.length) % MODES.length;
+    imageView.mode = MODES[next][0];
+    event.currentTarget.parentElement?.querySelectorAll("button")[next].focus();
+  }
+
+  function dimensions(side: Side) {
+    return `${side.width} × ${side.height}`;
+  }
 </script>
 
 {#snippet caption(label: string, side: Side, kind: "before" | "after")}
-  <span class="cap {kind}">{label}</span>
-  <span class="dims">{side.width}×{side.height} · {bytes(side.size)}</span>
+  <span class="cap {kind}" title="{dimensions(side)} · {bytes(side.size)}">{label}</span>
 {/snippet}
 
 <div class="image" bind:this={box} style:min-height={kept && !before && !after ? `${kept}px` : null}>
-  {#if both}
-    <div class="modes" role="tablist" aria-label="Compare pictures">
-      {#each MODES as [value, label] (value)}
-        <button role="tab" aria-selected={mode === value} class:on={mode === value} onclick={() => (imageView.mode = value)}>{label}</button>
-      {/each}
-    </div>
-  {/if}
-
   {#if error}
     <p class="note">Could not load the picture: {error}</p>
   {:else if huge}
@@ -179,141 +269,201 @@
     </p>
   {:else if !before && !after}
     <p class="note">{near ? "Loading…" : ""}</p>
-  {:else if mode === "2up"}
-    <div class="two">
-      {#if before}
-        <figure>
-          <figcaption>{@render caption(after ? "Before" : "Deleted", before, "before")}</figcaption>
-          <div class="frame checker"><img src={before.url} alt="Before" /></div>
-        </figure>
-      {/if}
-      {#if after}
-        <figure>
-          <figcaption>{@render caption(before ? "After" : "Added", after, "after")}</figcaption>
-          <div class="frame checker"><img src={after.url} alt="After" /></div>
-        </figure>
-      {/if}
-    </div>
-  {:else if before && after}
-    <div class="stack-wrap">
-      <div class="labels">
-        <span class="cap before">Before</span>
-        <span class="cap after">After</span>
+  {:else}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Local shortcuts for the focused comparison and its controls.) -->
+    <div class="viewer" use:sizeViewer role="group" aria-label="Image comparison" onkeydown={keys}>
+      <div class="tools">
+        <div class="zoom">
+          <div class="segmented" role="group" aria-label="Image size">
+            {#each presets as [value, label, title]}
+              <button aria-pressed={zoom === value} {title} onclick={() => preset(value)}>{label}</button>
+            {/each}
+          </div>
+          <button class="bar-button" aria-label="Zoom out" title="Zoom out (−)" disabled={frame.scale <= frame.min} onclick={() => step(-1)}>
+            <LucideIcon name="minus" size={15} />
+          </button>
+          <output aria-label="Zoom">{percent}%</output>
+          <button class="bar-button" aria-label="Zoom in" title="Zoom in (+)" disabled={frame.scale >= frame.max} onclick={() => step(1)}>
+            <LucideIcon name="plus" size={15} />
+          </button>
+        </div>
+        {#if both}
+          <div class="segmented modes" role="radiogroup" aria-label="Compare pictures">
+            {#each MODES as [value, label], i}
+              <button role="radio" aria-checked={mode === value} tabindex={mode === value ? 0 : -1}
+                onclick={() => (imageView.mode = value)} onkeydown={event => switchMode(event, i)}>{label}</button>
+            {/each}
+          </div>
+        {/if}
       </div>
-      {#if mode === "swipe"}
-        <div class="stack checker swipe" style:aspect-ratio={ratio} onpointerdown={drag} role="slider" aria-label="Divider" aria-valuenow={Math.round(swipe)} tabindex="0"
-          onkeydown={(e) => {
-            if (e.key === "ArrowLeft") swipe = Math.max(0, swipe - 5);
-            if (e.key === "ArrowRight") swipe = Math.min(100, swipe + 5);
-          }}>
-          <img src={before.url} alt="Before" />
-          <img src={after.url} alt="After" style:clip-path="inset(0 0 0 {swipe}%)" />
-          <span class="divider" style:left="{swipe}%"><span class="knob"><LucideIcon name="chevrons-left-right" size={15} /></span></span>
-        </div>
-        <p class="hint">Drag across the picture to move the divider.</p>
-      {:else if mode === "onion"}
-        <div class="stack checker" style:aspect-ratio={ratio}>
-          <img src={before.url} alt="Before" />
-          <img src={after.url} alt="After" style:opacity={onion / 100} />
-        </div>
-        <label class="slider">
-          <span>Before</span>
-          <input type="range" min="0" max="100" bind:value={onion} aria-label="Opacity of the new version" />
-          <span>After</span>
-        </label>
-      {:else}
-        <div class="stack black" style:aspect-ratio={ratio}>
-          <img src={before.url} alt="Before" />
-          <img src={after.url} alt="After" class="diff" />
-        </div>
-        <p class="hint">Black where nothing changed; the brighter a spot, the more it changed.</p>
-      {/if}
+      <div class="stage" bind:clientWidth={width} bind:clientHeight={height}>
+        {#each sides as side}
+          {@const old = side === before}
+          {@const label = old ? (both ? "Before" : "Deleted") : (both ? "After" : "Added")}
+          <div class="pane" style:width="{labelWidth}px">
+            <div class="labels" class:overlay class:tiny={frame.visibleWidth < 120}>
+              {@render caption(label, side, old ? "before" : "after")}
+              <span class="dims">
+                {dimensions(side)}{#if overlay && different && after} → {dimensions(after)}{:else if !overlay} · {bytes(side.size)}{/if}
+              </span>
+              {#if overlay && after}{@render caption("After", after, "after")}{/if}
+            </div>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions (Arrow keys pan the focused picture.) -->
+            <div class="picture" class:pan={frame.canPan} class:swipe={mode === "swipe"} class:black={mode === "difference"}
+              class:moving={drag && !drag.divider} class:sliding={drag?.divider}
+              style:width="{frame.visibleWidth}px" style:height="{frame.visibleHeight}px"
+              style:--iw="{frame.width}px" style:--ih="{frame.height}px"
+              style:--x="{frame.left}px" style:--y="{frame.top}px"
+              role="group" aria-label={overlay ? "Compare pictures" : label} tabindex="0"
+              onwheel={wheel} onkeydown={arrows} onpointerdown={start}
+              onpointermove={e => { if (drag?.id === e.pointerId) drag.move(e); }}
+              onlostpointercapture={end} onpointercancel={end} onpointerup={end}>
+              <img src={side.url} alt={label} draggable="false"
+                style:width={pair ? `${side.width * frame.scale}px` : null}
+                style:height={pair ? `${side.height * frame.scale}px` : null} />
+              {#if overlay && after}
+                <div class="layer" class:delta={mode === "difference"}
+                  style:clip-path={mode === "swipe" ? `inset(0 0 0 ${swipe}%)` : null}
+                  style:opacity={mode === "onion" ? onion / 100 : 1}>
+                  <img src={after.url} alt="After" draggable="false" />
+                </div>
+                {#if mode === "swipe"}
+                  <div class="divider" role="slider" aria-label="Divider" aria-valuenow={Math.round(swipe)} tabindex="0" style:left="{swipe}%">
+                    <span><LucideIcon name="chevrons-left-right" size={15} /></span>
+                  </div>
+                {/if}
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+      <footer>
+        {#if mode === "onion"}
+          <label>Before<input type="range" min="0" max="100" bind:value={onion} aria-label="Opacity of the new version" />After</label>
+        {:else}
+          {#if mode === "difference"}Brighter areas show larger differences. {/if}
+          {#if mode === "swipe"}{frame.canPan ? "Drag the handle to compare." : "Drag across the picture to compare."} {/if}
+          {frame.canPan ? "Drag the image to pan. " : ""}Scroll to zoom.
+        {/if}
+      </footer>
     </div>
   {/if}
-  {#if scale}<p class="hint">{scale}</p>{/if}
 </div>
 
 <style>
   .image {
     position: relative;
-    padding: 8px 6px 4px;
-    /* Holds a picture's place until it is read. */
     min-height: 120px;
+    container-type: inline-size;
   }
-  .modes {
+  .viewer {
     display: flex;
-    gap: 2px;
-    width: max-content;
-    margin: 0 0 12px auto;
-    padding: 2px;
-    border-radius: var(--radius-m);
-    background: var(--field);
+    flex-direction: column;
+    padding: 0 6px;
+    user-select: none;
   }
-  .modes button {
+  .dims, footer, .note {
+    color: var(--text2);
+    font-size: var(--text-caption);
+  }
+  .dims {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .note {
+    margin: 10px 0 0;
+  }
+  .tools, .zoom, .labels, footer, label {
+    display: flex;
+    align-items: center;
+  }
+  .tools {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 0;
+  }
+  .segmented {
+    gap: 2px;
+  }
+  .segmented button {
     height: 22px;
     padding: 0 10px;
-    border-radius: var(--radius-s);
     font-size: var(--text-small);
-    color: var(--text2);
   }
-  .modes button.on {
+  .segmented button:is([aria-pressed=true], [aria-checked=true]) {
     background: var(--win);
     color: var(--text);
     font-weight: 600;
-    box-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.12);
+    box-shadow: 0 .5px 2px rgb(0 0 0 / 12%);
   }
-  .two {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 14px;
+  .zoom .segmented {
+    margin-right: 8px;
   }
-  figure {
-    margin: 0;
-    min-width: 0;
+  .bar-button {
+    width: 26px;
+    height: 26px;
   }
-  figcaption {
+  output {
+    min-width: 44px;
+    font-size: var(--text-small);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+  .stage {
     display: flex;
+    gap: 14px;
     align-items: center;
+    justify-content: center;
+    flex: 1;
+    min-height: 0;
+  }
+  .pane {
+    flex: none;
+  }
+  .labels.overlay {
+    justify-content: space-between;
+  }
+  .labels {
     gap: 8px;
+    height: 18px;
     margin-bottom: 8px;
   }
+  .labels.tiny:not(.overlay) {
+    justify-content: center;
+  }
+  .labels.tiny .dims {
+    display: none;
+  }
   .cap {
+    display: inline-flex;
+    align-items: center;
     height: 18px;
     padding: 0 8px;
     border-radius: var(--radius-pill);
     font-size: var(--text-caption);
     font-weight: 600;
-    display: inline-flex;
-    align-items: center;
   }
-  .cap.before {
+  .before {
     background: var(--del-word);
     color: var(--red);
   }
-  .cap.after {
+  .after {
     background: var(--add-word);
     color: var(--green);
   }
-  .dims {
-    font-size: var(--text-caption);
-    color: var(--text2);
-  }
-  .frame {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 220px;
-    padding: 12px;
+  .picture {
+    margin: 0 auto;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
     border-radius: var(--radius-l);
-    border: 1px solid var(--sep);
-  }
-  .frame img {
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
+    touch-action: none;
   }
   /* Transparent parts read as transparent, not as white. */
-  .checker {
+  .picture:not(.black) {
     background-color: var(--win);
     background-image:
       linear-gradient(45deg, var(--field) 25%, transparent 25%, transparent 75%, var(--field) 75%),
@@ -323,80 +473,112 @@
       0 0,
       8px 8px;
   }
-  .stack-wrap {
-    max-width: 360px;
-    margin: 0 auto;
+  .black {
+    background: #000;
   }
-  .labels {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 8px;
+  .picture:focus-visible {
+    box-shadow: var(--focus-ring);
+    outline: none;
   }
-  .stack {
-    position: relative;
-    width: 100%;
-    max-height: 360px;
-    border-radius: var(--radius-l);
-    border: 1px solid var(--sep);
-    overflow: hidden;
+  .picture img {
+    position: absolute;
+    width: var(--iw);
+    height: var(--ih);
+    max-width: none;
+    left: calc(var(--x) + var(--iw) / 2);
+    top: calc(var(--y) + var(--ih) / 2);
+    transform: translate(-50%, -50%);
+    object-fit: contain;
+    pointer-events: none;
   }
-  .stack img {
+  .layer {
     position: absolute;
     inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
+    pointer-events: none;
   }
-  .swipe {
+  .delta {
+    mix-blend-mode: difference;
+  }
+  .swipe, .divider, .picture.sliding {
     cursor: ew-resize;
-    touch-action: none;
+  }
+  .pan {
+    cursor: grab;
+  }
+  .picture.moving, .picture.moving .divider {
+    cursor: grabbing;
   }
   .divider {
     position: absolute;
     top: 0;
     bottom: 0;
-    width: 2px;
-    margin-left: -1px;
-    background: var(--text);
-    pointer-events: none;
+    width: 26px;
+    margin-left: -13px;
+    display: grid;
+    place-items: center;
+    outline: none;
   }
-  .knob {
+  .divider::before {
+    content: "";
     position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
+    inset: 0 12px;
+    background: white;
+    box-shadow: 0 0 3px #0009;
+  }
+  .divider span {
+    position: relative;
     width: 22px;
     height: 22px;
     border-radius: var(--radius-pill);
     background: var(--win);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
-    display: flex;
-    align-items: center;
-    justify-content: center;
     color: var(--text);
+    box-shadow: 0 1px 4px #0006;
+    display: grid;
+    place-items: center;
   }
-  .black {
-    background: #000;
+  .divider:focus-visible span {
+    box-shadow: var(--focus-ring);
   }
-  .diff {
-    mix-blend-mode: difference;
-  }
-  .slider {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 10px;
-    font-size: var(--text-caption);
-    color: var(--text2);
-  }
-  .slider input {
-    flex-grow: 1;
-  }
-  .hint,
-  .note {
-    margin: 10px 0 0;
+  footer, .note {
     text-align: center;
-    font-size: var(--text-caption);
-    color: var(--text2);
+    justify-content: center;
+    white-space: normal;
+  }
+  footer {
+    min-height: 26px;
+    padding-top: 6px;
+  }
+  label {
+    width: min(440px, 100%);
+    gap: 8px;
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    accent-color: var(--accent);
+  }
+  @container (max-width:555px) {
+    .tools {
+      justify-content: center;
+      padding: 6px 0;
+    }
+    .segmented button {
+      padding: 0 7px;
+    }
+  }
+  @container (max-width:310px) {
+    .segmented button {
+      padding: 0 4px;
+      font-size: var(--text-caption);
+    }
+    .dims {
+      display: none;
+    }
+    .bar-button {
+      width: 22px;
+    }
+    output {
+      min-width: 35px;
+    }
   }
 </style>
