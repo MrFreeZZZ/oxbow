@@ -770,6 +770,51 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "history compares a single file with the working copy in List and Tree",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/compare-working-list`, 1);
+      write(dir, "src/f1.txt", "working edit\n");
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        (await page.until(() => page.all('.history [role="treeitem"]', "Commit 1")[0], "commit")).click();
+        const file = await page.until(() => document.querySelector('.history button[title="src/f1.txt"]'), "changed file");
+        file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 450, clientY: 260 }));
+        await page.click("Compare with Working Copy");
+        const list = await page.until(() => document.querySelector('[data-file-list="working"]'), "working comparison");
+        const mode = async name => {
+          list.querySelector('[aria-label="File list view"]').click();
+          await page.click("View as " + name);
+        };
+        const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const leaf = () => list.querySelector('button[title="src/f1.txt"]');
+        await mode("List");
+        list.querySelector('[aria-label="Show file filter"]').click();
+        const input = await page.until(() => list.querySelector("input") === document.activeElement && document.activeElement, "filter focus");
+        input.value = "F1.TXT";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await mode("Tree");
+        const folder = await page.until(() => list.querySelector(".folder-name"), "filtered folder");
+        // A scoped icon style must not override the shared size in the production bundle.
+        list.style.setProperty("--fl-icon", "19px");
+        if (leaf().querySelector(".history-file-icon").offsetWidth !== 19 ||
+            folder.querySelector(".history-folder-icon").offsetWidth !== 21)
+          throw Error("File and folder icons ignored the list size");
+        list.style.removeProperty("--fl-icon");
+        folder.focus();
+        key("ArrowDown");
+        await page.until(() => document.activeElement === leaf(), "focus in Tree");
+        key("Enter");
+        await page.until(() => leaf()?.ariaCurrent === "true" && page.words(list.closest(".body")).includes("working edit"), "working diff");
+        if (input.value !== "F1.TXT") throw Error("The comparison dropped its filter");
+        input.focus();
+        key("Escape");
+        await mode("List");
+        await page.until(() => !input.value && !list.querySelector(".folder-name") && leaf()?.ariaCurrent === "true", "selection in List");
+      });
+      assert.equal(read(dir, "src/f1.txt"), "working edit\n");
+    },
+  },
+  {
     name: "history filters Amend within the working copy review in List and Tree",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/amend-filter`, 1);

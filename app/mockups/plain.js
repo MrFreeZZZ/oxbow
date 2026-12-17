@@ -1,1 +1,1 @@
-export const codeSyntaxWorker = { read: async () => false, warmupTheme() {} };
+export const codeSyntaxWorker = { read: async () => false, setTheme() {}, warmupTheme() {} };

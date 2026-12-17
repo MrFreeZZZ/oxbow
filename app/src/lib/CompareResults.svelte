@@ -8,7 +8,6 @@
   import { focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
   import { canAlignReplacements } from "./diffRows";
   import { fileFilterActive, type FileFilterState } from "./fileFilter";
-  import { fileListStyle } from "./fileListSettings";
   import { fileListViewport } from "./fileListViewport.svelte";
   import { fileDeletionWidth, lane, shortId, shortTime } from "./format";
   import { ancestors } from "./historyAncestry";
@@ -348,7 +347,7 @@
 {/snippet}
 
 <div class="body" class:listOnly={layout === "list"} class:diffOnly={layout === "diff"}
-  data-comparison-files={working ? undefined : ""} style:--cap-lane={lane(colorOf(targetLabel))} style={fileListStyle}
+  data-comparison-files={working ? undefined : ""} style:--cap-lane={lane(colorOf(targetLabel))}
   use:tabStepper={{ step: fileTabs(visible.map(f => f.path), path, stepTo), canStep: !working && visible.length > 0 && scope.isActive(), available: scope.fileSteppers }}>
   <div class="list" role="navigation" aria-label="Comparison" use:attach>
     {#if hasSearch}

@@ -2,8 +2,10 @@
 import "./tauri.js";
 import "../src/app.css";
 import { mount } from "svelte";
+import { applyFileListVariables } from "@lib/fileListSettings";
 import { followLook } from "@lib/prefs.svelte";
 import Preview from "./Preview.svelte";
 
+applyFileListVariables();
 followLook(true);
 mount(Preview, { target: document.getElementById("app") });

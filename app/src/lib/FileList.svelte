@@ -4,7 +4,7 @@
   import FileListMode from "./FileListMode.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { showFileFilter, type FileFilterState } from "./fileFilter";
-  import { fileListDefaults, fileListStyle, fileListVariants, type FileListVariant } from "./fileListSettings";
+  import { fileListDefaults, fileListVariants, type FileListVariant } from "./fileListSettings";
 
   let { variant, total, filter, onFilter, onFilterCleared, color, onkeydown, header, tools, children, collapsed = false,
     sharedMode = false, trigger = $bindable(), externalTrigger = false }: {
@@ -82,7 +82,7 @@
   {#if !sharedMode}<FileListMode />{/if}
 {/snippet}
 
-<div class="file-list history-inline-files" class:rail={fileListDefaults.rail && variant !== "history" && variant !== "worktree" && !collapsed} style={fileListStyle} data-file-list={variant}>
+<div class="file-list history-inline-files" class:rail={fileListDefaults.rail && variant !== "history" && variant !== "worktree" && !collapsed} data-file-list={variant}>
   <div class="history-file-list">
     {#if header}{@render header(controls)}{/if}
     {#if !collapsed && (visible || tools || !header && (!sharedMode || !externalTrigger))}

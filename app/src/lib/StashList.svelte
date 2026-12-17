@@ -5,7 +5,6 @@
   import StashFiles from "./StashFiles.svelte";
   import { openMenuWithKey } from "./changesMenu";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
-  import { fileListStyle } from "./fileListSettings";
   import { fileDeletionWidth, lane, plate, relativeTime, shortId, tint } from "./format";
   import { historyFileAt, historyFileTop, type HistoryFilesViewport } from "./historyFiles";
   import { listView } from "./listView.svelte";
@@ -296,7 +295,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (handles paging from focused cards and file rows) -->
-<div class="stash-list" style={fileListStyle} role="tree" tabindex="-1" aria-label="Stashes, newest first" bind:this={viewport}
+<div class="stash-list" role="tree" tabindex="-1" aria-label="Stashes, newest first" bind:this={viewport}
   bind:clientHeight={height} bind:clientWidth={width} onscroll={() => schedule(false)} onkeydown={navigation}>
   {#each rows as item, index (item.key)}
     {@const s = item.stash}

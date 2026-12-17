@@ -31,8 +31,8 @@
 
 <style>
   button {
-    width: 24px;
-    height: 24px;
+    width: var(--history-file-row-height);
+    height: var(--history-file-row-height);
     border-radius: 6px;
     color: var(--text2);
     flex-shrink: 0;

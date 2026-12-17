@@ -697,6 +697,59 @@ export async function standaloneFiles(page, variant, path, small) {
 
 export const operationLogScenarios = openChanged => [
   {
+    name: "Operation Log opens the filtered Unicode path in recorded and current comparisons",
+    async run(ctx) {
+      const dir = fixture(path.join(ctx.dir, "log-file-lists"));
+      const target = "src/документы/写真-длинное-имя-документа-для-узких-окон-🌊.txt";
+      const paths = [target, "a/one", "a/two", "b/three", "b/four"];
+      for (const file of paths) write(dir, file, "recorded\n");
+      const app = await ctx.start(dir);
+      for (const kind of ["stage", "unstage"]) await record(app, dir, { kind, paths });
+      for (const file of paths) write(dir, file, "current\n");
+      const before = state(dir);
+      await app.js(openLog);
+      await app.js(async page => {
+        (await page.until(() => page.all('[aria-label="Operations"] .toggle')[1], "the Stage step")).click();
+        (await page.until(() => page.all(".detail-panel .tabs button", "Changes")[0], "recorded files")).click();
+      });
+      for (const variant of ["changes", "now"]) {
+        await app.js(async (page, variant, path) => {
+          if (variant === "now") await page.click("Compare with Now");
+          const list = await page.until(() => document.querySelector(`[data-file-list="${variant}"]`), variant);
+          const input = await page.until(() => list.querySelector('input[aria-label="Filter files"]'), "five files");
+          const leaf = () => list.querySelector(`button[title="${path}"]`);
+          const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+          const mode = async name => {
+            list.querySelector('[aria-label="File list view"]').click();
+            await page.click("View as " + name);
+          };
+          await mode("List");
+          input.focus();
+          input.value = " ДОКУМЕНТЫ/写真 ";
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          await page.until(() => leaf() && list.querySelectorAll(".diff-list-file").length === 1, "one full path");
+          list.querySelector(".diff-list-group").focus();
+          key("ArrowDown");
+          await page.until(() => document.activeElement === leaf(), "focus on the Unicode file");
+          key("Enter");
+          const diff = () => list.closest(".body").querySelector(`.diff [data-path="${path}"]`);
+          const text = variant === "changes" ? "recorded" : "current";
+          await page.until(() => leaf()?.ariaCurrent === "true" && diff() && page.words(diff()).includes(text), text);
+          await mode("Tree");
+          await page.until(() => leaf()?.closest(".tree-row") && leaf().ariaCurrent === "true", "selected file in Tree");
+          const folders = [...list.querySelectorAll(".folder-name")].map(folder => folder.title);
+          if (input.value !== " ДОКУМЕНТЫ/写真 " || folders.join("|") !== "src|src/документы")
+            throw Error("Tree changed the query or included unrelated folders");
+          input.focus();
+          key("Escape");
+          await page.until(() => !input.value && list.querySelectorAll(".diff-list-file button.name").length === 5 &&
+            leaf()?.ariaCurrent === "true" && diff(), "clearing keeps the exact diff");
+        }, variant, target);
+      }
+      assert.deepEqual(state(dir), before);
+    },
+  },
+  {
     name: "snapshot comparison selects a later page and filters a rename by its old path",
     async run(ctx) {
       const dir = fixture(path.join(ctx.dir, "snapshot-files"));

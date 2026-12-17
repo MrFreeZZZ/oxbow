@@ -4,6 +4,7 @@ import "./app.css";
 import WordPopover from "./lib/WordPopover.svelte";
 import UpdateRestartGate from "./lib/UpdateRestartGate.svelte";
 import WindowBackground from "./lib/WindowBackground.svelte";
+import { applyFileListVariables } from "./lib/fileListSettings";
 import { followFileListMode } from "./lib/listView.svelte";
 import { followDisplay, followLook } from "./lib/prefs.svelte";
 
@@ -12,7 +13,10 @@ const settings = settingsRoute(route) !== null;
 const auxiliary = settings || ["#about", "#console", "#command", "#commit-summary"].includes(route);
 followLook(settings || !auxiliary);
 followDisplay();
-if (!auxiliary || route === "#commit-summary") followFileListMode(auxiliary);
+if (!auxiliary || route === "#commit-summary") {
+  applyFileListVariables();
+  followFileListMode(auxiliary);
+}
 // Selected rows go grey while the window is in the background, as in macOS lists.
 const windowState = () => (document.documentElement.dataset.window = document.hasFocus() ? "active" : "inactive");
 addEventListener("focus", windowState);

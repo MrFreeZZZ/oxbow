@@ -11,7 +11,6 @@
   import { activateFile, moveHistoryFileFocus } from "./diffFileNavigation";
   import { fileTree, openFileAncestors } from "./fileTree";
   import { fileFilterActive, type FileFilterState } from "./fileFilter";
-  import { fileListVariants } from "./fileListSettings";
   import { historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
   import { listView } from "./listView.svelte";
 
@@ -69,7 +68,7 @@
   <ChangesFileList {files} group="amend" {view} tree={rows ? { rows, onToggle: toggleFolder } : undefined}>
     {#snippet row(file)}
       <FileListRow fileKey={historyFileKey("amend", file.path)} selected={opened === file.path} target={file}
-        change={file} counts={fileListVariants.amend.counts} {strong} class="name" data-group="amend" data-path={file.path}
+        change={file} counts={false} {strong} class="name" data-group="amend" data-path={file.path}
         onkeydown={(event) => onFileKey(event, file)} onkeyup={onKeyUp}
         oncontextmenu={event => (menu = diffFileMenu(scope, event, file.path, onOpen))}
         onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onOpen(file.path); }} />

@@ -13,7 +13,7 @@
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
   import { GRAPH_FIRST_LANE_X, maxPassingColumn, segmentsAt } from "./graph";
   import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
-  import { fileListDefaults, fileListStyle } from "./fileListSettings";
+  import { fileListDefaults } from "./fileListSettings";
   import { HISTORY_FILE_ROW, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
   import { keyFocus } from "./tabs";
@@ -757,7 +757,6 @@
     bind:this={viewport}
     bind:clientHeight={height}
     bind:clientWidth={width}
-    style={fileListStyle}
     onscroll={syncScroll}
     onwheel={cancelRestore}
     onpointerdown={cancelRestore}
