@@ -1,4 +1,6 @@
-export const HISTORY_FILE_ROW = 24;
+import { fileRowHeight } from "./fileListSettings.ts";
+
+export const HISTORY_FILE_ROW = fileRowHeight("file");
 export type HistoryFileRow = { key: string };
 export type HistoryFilePosition = { key: string; index: number };
 export type HistoryFileLocation = { block: HTMLElement; index: number };
