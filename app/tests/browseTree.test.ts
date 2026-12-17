@@ -1,4 +1,4 @@
-import { FileSearch, findFiles, foldersOf, leftOf, browseText, stepRow, treeRows } from "../src/lib/browseTree.ts";
+import { FileSearch, findFiles, foldersOf, leftOf, matchingFolders, browseText, stepRow, treeRows } from "../src/lib/browseTree.ts";
 import type { TreeItem } from "../src/lib/types.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -99,4 +99,31 @@ test("path pagination resumes across the name-first boundary in locale order", (
   const first = index.page("file", 2);
   assert.deepEqual(first.hits, ["a/file.ts", "b/file.rs"]);
   assert.deepEqual(index.page("file", 2, first.next), { hits: ["file/a.txt", "file/z.txt"], next: null });
+});
+
+test("List pages all files without turning a blank name search into a match", () => {
+  const paths = Array.from({ length: 201 }, (_, i) => `src/bin/tool-${String(i).padStart(3, "0")}.sh`);
+  const index = new FileSearch([...paths].reverse());
+  const first = index.page("  ", 200);
+  assert.deepEqual(first.hits, paths.slice(0, 200));
+  assert.deepEqual(first.next, { pass: 0, index: 200 });
+  assert.deepEqual(index.page("", 200, first.next), { hits: paths.slice(-1), next: null });
+  assert.deepEqual(index.find("  "), []);
+  assert.deepEqual(new FileSearch(paths.slice(1)).page("", 200).next, null);
+});
+
+test("returning to List includes the selected file and resumes on a page boundary", () => {
+  const paths = ["a", "b", "c", "d", "e"];
+  const index = new FileSearch(paths);
+  assert.deepEqual(index.page("", 2, null, "c"), { hits: paths.slice(0, 4), next: { pass: 0, index: 4 } });
+  assert.deepEqual(index.page("", 2, null, "missing"), index.page("", 2));
+});
+
+test("filtered folders contain only ancestors and matches in search order without reading the tree", () => {
+  const hits = ["src/bin/tool.sh", "src/bin/z.sh", "src/lib.rs", "tool/a.rs"];
+  const tree = matchingFolders(hits);
+  const rows = treeRows(tree, new Set(tree.keys()));
+  assert.deepEqual(rows.map(({ item }) => item.path), ["src", "src/bin", ...hits.slice(0, 3), "tool", hits[3]]);
+  assert.deepEqual(treeRows(tree, new Set(["src"])).map(({ item }) => item.path), ["src", "src/bin", "src/lib.rs", "tool"]);
+  assert.deepEqual(treeRows(folders, new Set()).map(({ item }) => item.path), ["src", "README.md"]);
 });

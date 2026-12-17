@@ -103,6 +103,126 @@ async function exerciseFileGroupFocus(page) {
 export const SCENARIOS = [
   cloneExisting,
   commitSearch,
+  {
+    name: "Browse Files pages paths, opens only requested folders and rejects an older revision",
+    async run(ctx) {
+      const dir = repo(ctx.dir + "/browse-paths", 1);
+      git(dir, "branch", "older");
+      write(dir, "README.md", "root\n");
+      for (let i = 0; i <= 200; i++) {
+        write(dir, `tools/bin/tool-${String(i).padStart(3, "0")}.sh`, `script ${i}\n`);
+      }
+      git(dir, "add", "README.md", "tools");
+      git(dir, "update-index", "--add", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD")},module`);
+      git(dir, "commit", "-qm", "Browse fixture");
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        const browse = async name => {
+          const ref = await page.until(() => page.all(`button[data-ref="${name}"]`)[0], name);
+          ref.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+          await page.click("Browse Files");
+        };
+        const mode = async name => {
+          await page.click("File list view");
+          await page.click("View as " + name);
+        };
+        const root = () => document.querySelector('[data-file-list="browse"]');
+        const row = path => root()?.querySelector(`[data-path="${path}"]`);
+        const field = () => root()?.querySelector('input[aria-label="Filter files"]');
+        const type = text => {
+          field().focus();
+          field().value = text;
+          field().dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const last = "tools/bin/tool-200.sh";
+        const more = () => root()?.querySelector('.path-more[aria-disabled=false]');
+        const append = async () => {
+          const button = await page.until(more, "Show More");
+          button.focus();
+          button.click();
+          await page.until(() => row(last) && !more(), "last path beyond the first page");
+        };
+
+        // Hold one real reply and fail the next, covering both Tauri transports.
+        const callbacks = window.__TAURI_INTERNALS__.callbacks;
+        const fetch = window.fetch, stringify = JSON.stringify;
+        let release, listings = 0, trees = 0, files = 0;
+        function observe(command, id, error) {
+          if (command === "file_at") files++;
+          if (command === "tree_at") trees++;
+          if (command !== "files_at") return;
+          const done = callbacks.get(id), reject = callbacks.get(error);
+          listings++;
+          if (listings === 1) callbacks.set(id, result => { release = () => done(result); });
+          if (listings === 2) callbacks.set(id, () => reject("Listing failed"));
+        }
+        try {
+          window.fetch = (input, init) => {
+            const h = init?.headers;
+            if (h?.get) observe(String(input).split("/").at(-1), Number(h.get("Tauri-Callback")), Number(h.get("Tauri-Error")));
+            return fetch.call(window, input, init);
+          };
+          JSON.stringify = (value, ...args) => {
+            if (value?.options?.customProtocolIpcBlocked) observe(value.cmd, value.callback, value.error);
+            return stringify(value, ...args);
+          };
+          await mode("List");
+          await browse("older");
+          await page.until(() => release && field(), "held first revision");
+          type("missing");
+          await browse("main");
+          await page.until(() => root()?.querySelector("[role=alert]")?.textContent.includes("Listing failed"), "Retry");
+          await page.click("Retry");
+          await page.until(() => row("README.md"), "root file");
+          release();
+          await page.paint();
+          if (field().value || !row("README.md")) throw Error("A stale search replaced the new revision");
+          await append();
+          if (listings !== 3 || trees || files) throw Error(`Unexpected reads: ${listings} listings, ${trees} trees, ${files} files`);
+          await page.until(() => document.activeElement === row("tools/bin/tool-198.sh"), "first appended file focus");
+          if (row(last).closest("[data-history-file-index]").dataset.historyFileIndex !== "202")
+            throw Error("List continuation lost an entry");
+          await mode("Tree");
+          await page.until(() => row("module") && row("tools"), "unexpanded root");
+          row("module").click();
+          if (row("module").ariaDisabled !== "true" || row(last) || files || trees !== 1) throw Error("Tree read a submodule or closed folder");
+          type("BIN tool");
+          await page.until(() => row("tools/bin/tool-000.sh") && more(), "matched ancestors");
+          if (row("src") || row("README.md") || trees !== 1) throw Error("Search included unrelated branches or read folders");
+          await append();
+          await page.until(() => document.activeElement === row(last), "last matching file focus");
+          key("Enter");
+          await page.until(() => page.all(".cm-content", "script 200").length, "unopened path in Tree");
+          await mode("List");
+          await page.until(() => row(last)?.ariaCurrent === "true" && !row(last).closest(".tree-row"), "flat selection");
+          if (field().value !== "BIN tool" || trees !== 1) throw Error("Mode changed query or read metadata");
+          type("missing");
+          await page.until(() => root().textContent.includes("in its path"), "no matches");
+          key("Escape");
+          await page.until(() => row(last)?.ariaCurrent === "true", "return to selected page");
+          await mode("Tree");
+          await page.until(() => row(last)?.ariaCurrent === "true" && row(last).closest(".tree-row"), "revealed deep selection in lazy tree");
+          if (files !== 1 || trees !== 3 || listings !== 3) throw Error(`Unexpected reads: ${listings} listings, ${trees} trees, ${files} files`);
+          row(last).focus();
+          key("ArrowLeft");
+          await page.until(() => row("tools/bin") === document.activeElement, "parent folder");
+          key("ArrowLeft");
+          await page.until(() => row("tools/bin").ariaExpanded === "false", "collapsed folder");
+          key("ArrowRight");
+          await page.until(() => row("tools/bin/tool-000.sh"), "expanded folder");
+          key("ArrowDown");
+          await page.until(() => row("tools/bin/tool-000.sh") === document.activeElement, "first child focus");
+          await page.click("Collapse All Folders");
+          await page.until(() => row("tools") === document.activeElement && row("tools").ariaExpanded === "false", "collapsed root focus");
+          if (!page.all(".cm-content", "script 200").length) throw Error("Focus changed the preview");
+        } finally {
+          window.fetch = fetch;
+          JSON.stringify = stringify;
+        }
+      });
+    },
+  },
   ...commitTemplateScenarios,
   fileHistoryCompare,
   themes,

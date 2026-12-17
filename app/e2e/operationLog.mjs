@@ -143,6 +143,8 @@ async function acrossTabs(ctx) {
     await page.until(() => rows().length === 3, "three Stage rows");
     rows()[1].click();
     await page.click("Browse Saved Files");
+    (await page.until(() => page.all('[data-file-list="saved"] [aria-label="File list view"]')[0])).click();
+    await page.click("View as Tree");
     const pick = async path => (await page.until(() => page.all('[aria-label="Saved files"] [data-path="' + path + '"]')[0], path)).click();
     await pick("src");
     await pick("src/f1.txt");
@@ -515,6 +517,8 @@ async function viewAndRestore(ctx) {
   await app.js(async page => {
     await page.until(() => page.all(".detail-panel .diff-scroll", "external update").length, "external edit in diff");
     await page.click("Browse Saved Files");
+    (await page.until(() => page.all('[data-file-list="saved"] [aria-label="File list view"]')[0])).click();
+    await page.click("View as Tree");
     for (const file of ["src", "src/f1.txt"]) {
       (await page.until(() => page.all('[aria-label="Saved files"] [data-path="' + file + '"]')[0], file)).click();
     }
@@ -678,7 +682,7 @@ export const operationLogScenarios = openChanged => [
         stage.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 400, clientY: 260 }));
         (await page.until(() => page.all('[role="menuitem"]', "Browse Saved Files")[0], "the Stage menu")).click();
         await page.until(() => stage.ariaExpanded === "true" && stage.closest('[role="listitem"]')
-          .querySelector('[aria-label="Saved files"] [data-path="src"]'), "saved files of the Stage row");
+          .querySelector('[aria-label="Saved files"] [data-path="src"], [aria-label="Saved files"] [data-path="src/f1.txt"]'), "saved files of the Stage row");
         await page.click("Overview");
       });
       const compare = (index, label, answer) => app.js(async (page, index, label, answer) => {
@@ -942,15 +946,46 @@ export const savedFilesScenario = ({ conflictFiles, openConflict, eventually }) 
         const viewer = '[aria-label="Operations"] section[aria-label="Saved files"]';
         const pick = async (path) => (await page.until(() => page.all(viewer + ` [data-path="${path}"]`)[0], path)).click();
         await page.click("Browse Saved Files");
+        const mode = async name => {
+          (await page.until(() => page.all(viewer + ' [aria-label="File list view"]')[0])).click();
+          await page.click("View as " + name);
+        };
+        await mode("List");
         await pick("a.txt");
         await page.until(() => page.all(viewer + " .cm-content", "<<<<<<<").length, "the file before Resolve");
         await page.click("Overview");
         await page.click("Saved Files");
-        await pick("src");
-        await pick("src/копия 1.txt");
+        const filter = await page.until(() => page.all(viewer + ' [data-file-list="saved"] input[aria-label="Filter files"]')[0], "saved filter");
+        filter.focus();
+        filter.value = "SRC копия";
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+        const leaf = () => document.querySelector(viewer + ' [data-path="src/копия 1.txt"]');
+        const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        await page.until(() => leaf() && !leaf().closest(".tree-row") &&
+          page.all(viewer + ' [data-path]').length === 1, "flat saved path");
+        key("ArrowDown");
+        await page.until(() => document.activeElement === leaf(), "focus in Saved Files");
+        key("Enter");
         await page.until(() => page.all(viewer + ' .cm-content[aria-readonly="true"]', "from the snapshot").length, "saved text");
         if (!page.button("Save As…") || page.button("File History")) throw new Error("Wrong snapshot actions");
-        await pick("src/data.bin");
+        await mode("Tree");
+        await page.until(() => leaf()?.closest(".tree-row") && leaf().ariaCurrent === "true", "saved file selection in Tree");
+        if (filter.value !== "SRC копия" || page.all(viewer + ' [data-path="src/data.bin"]').length)
+          throw Error("Filtered Tree lost the saved query");
+        leaf().focus();
+        key("ContextMenu");
+        const menu = await page.until(() => page.all('[role="menu"]', "Save As…")[0], "saved file actions");
+        if (/History|Compare|Take This Version|Restore/.test(page.words(menu))) throw Error("Unexpected saved file actions");
+        key("Escape");
+        await page.until(() => !menu.isConnected, "close menu");
+        filter.focus();
+        key("Escape");
+        await page.until(() => !filter.value && leaf()?.ariaCurrent === "true", "saved path restored");
+      });
+      await checkExport(app, path.join(ctx.dir, "saved-copy.txt"), Buffer.from("from the snapshot\n"));
+      await app.js(async page => {
+        const viewer = '[aria-label="Operations"] section[aria-label="Saved files"]';
+        (await page.until(() => page.all(viewer + ' [data-path="src/data.bin"]')[0], "binary file")).click();
         await page.until(() => page.all(viewer + " .card", "A binary file").length, "binary preview");
       });
       assert.equal(git(dir, "ls-files", "-u"), stages);

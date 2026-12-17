@@ -38,6 +38,28 @@ export function foldersOf(path: string): string[] {
   return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
 }
 
+/** Build just the matching branches, retaining the worker's order within each folder. */
+export function matchingFolders(paths: string[]): Map<string, TreeItem[]> {
+  const tree = new Map<string, TreeItem[]>([["", []]]);
+  for (const path of paths) {
+    let dir = "";
+    for (const folder of foldersOf(path)) {
+      if (!tree.has(folder)) {
+        const name = folder.slice(dir ? dir.length + 1 : 0);
+        tree.get(dir)!.push({ path: folder, name, kind: "folder", size: 0 });
+        tree.set(folder, []);
+      }
+      dir = folder;
+    }
+    tree.get(dir)!.push(pathItem(path));
+  }
+  return tree;
+}
+
+export function pathItem(path: string): TreeItem {
+  return { path, name: path.slice(path.lastIndexOf("/") + 1), kind: "file", size: 0 };
+}
+
 /** The files whose path has every word of `query`, in that order, case aside: the ones whose
  *  name has the last word first, then by path. */
 export type FileSearchCursor = { pass: number; index: number };
@@ -53,13 +75,23 @@ export class FileSearch {
   }
 
   find(query: string, limit = 200): string[] {
-    return this.page(query, limit).hits;
+    return query.trim() ? this.page(query, limit).hits : [];
   }
 
-  page(query: string, limit: number, after: FileSearchCursor | null = null): { hits: string[]; next: FileSearchCursor | null } {
+  page(query: string, limit: number, after: FileSearchCursor | null = null, reveal?: string): { hits: string[]; next: FileSearchCursor | null } {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const hits: string[] = [];
-    if (!words.length || limit <= 0) return { hits, next: null };
+    if (limit <= 0) return { hits, next: null };
+    if (!words.length) {
+      // On return from Tree or a search, include the page containing the restored row.
+      const start = after?.index ?? 0;
+      const at = !after && reveal ? this.#paths.findIndex(entry => entry.path === reveal) : -1;
+      const end = at < 0 ? start + limit : (Math.floor(at / limit) + 1) * limit;
+      return {
+        hits: this.#paths.slice(start, end).map(entry => entry.path),
+        next: end < this.#paths.length ? { pass: 0, index: end } : null,
+      };
+    }
     const last = words[words.length - 1];
     // The cursor points to the first match left over from the previous page.
     for (let pass = after?.pass ?? 0; pass < 2; pass++) {
