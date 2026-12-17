@@ -13,7 +13,7 @@ import cloneExisting from "./clone-existing.mjs";
 import { commitTemplateScenarios } from "./commitTemplate.mjs";
 import { stashScenarios } from "./stashes.mjs";
 import { stashWidthScenarios } from "./stashWidths.mjs";
-import { operationLogScenarios, savedFilesScenario } from "./operationLog.mjs";
+import { operationLogScenarios, savedFilesScenario, standaloneFiles } from "./operationLog.mjs";
 import fileHistoryCompare from "./file-history-compare.mjs";
 import themes from "./themes.mjs";
 import { git, read, rebaseInConflict, repo, submodulesOneFails, withWorktree, write } from "./fixtures.mjs";
@@ -1165,12 +1165,19 @@ export const SCENARIOS = [
       git(dir, "-c", "protocol.file.allow=always", "submodule", "add", source, "libs/demo");
       git(dir, "commit", "-qm", "Add demo submodule");
       git(dir, "switch", "-qc", "ephemeral");
-      write(dir, "lost.txt", "Only in the reflog\n");
-      git(dir, "add", "lost.txt");
+      write(dir, "src/lost.txt", "Only in the reflog\n");
+      git(dir, "add", "src/lost.txt");
       git(dir, "commit", "-qm", "Lost after leaving branch");
       git(dir, "switch", "-q", "main");
       git(dir, "branch", "-D", "ephemeral");
       const app = await ctx.start(dir);
+      const compare = async page => {
+        page.all('.history [role="treeitem"]', "Commit 1")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        (await page.comparisonItem("Selected Commit")).click();
+        await page.until(() => page.all(".compare [data-compare-row]", "Commit 1").length &&
+          page.all(".compare [data-compare-row]", "Commit 2").length, "the two commits in Compare");
+      };
+
       await app.js(async (page) => {
         const row = title => page.all('.history [role="treeitem"]', title)[0];
         const commit = await page.until(() => row("Commit 2"), "commit to compare");
@@ -1178,23 +1185,28 @@ export const SCENARIOS = [
         await page.until(() => page.all("aside.panel h1", "Commit 2")[0], "Commit 2 open in the details");
         const demo = await page.until(() => document.querySelector('nav[aria-label="Sidebar"] button[title^="libs/demo ·"]'),
           "submodule sidebar row");
-        const compare = async () => {
-          row("Commit 1").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-          (await page.comparisonItem("Selected Commit")).click();
-          await page.until(() => page.all(".compare [data-compare-row]", "Commit 1").length &&
-            page.all(".compare [data-compare-row]", "Commit 2").length, "the two commits in Compare");
-        };
         demo.click();
         await page.until(() => page.all("aside.panel h2", "demo Submodule")[0], "submodule details");
-        await compare();
+      });
+      await app.js(compare);
+      await app.js(async page => {
         await page.click("Operation Log");
         await page.click("Git Reflog");
         await page.click("Lost only");
         (await page.until(() => page.all('[aria-label="Git Reflog"] .toggle', "Lost after leaving branch")[0], "the lost commit")).click();
         await page.click("Show in History");
         await page.until(() => page.all("aside.panel", "Lost after leaving branch")[0], "lost commit details");
-        await compare();
       });
+      await app.js(standaloneFiles, "lost", "src/lost.txt", true);
+      await app.js(async page => {
+        const file = document.querySelector('.standalone-files button[title="src/lost.txt"]');
+        file.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        await page.until(() => page.button("Cherry-Pick This File"), "cherry-pick a lost file");
+        if (page.button("Revert This File")) throw new Error("Lost file offers Revert");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !page.button("Cherry-Pick This File"), "file menu closed");
+      });
+      await app.js(compare);
     },
   },
   {

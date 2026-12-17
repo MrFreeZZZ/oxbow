@@ -72,13 +72,14 @@ test("FileLineCounts trims zeros only when requested and styles additions/deleti
   assert.match(badge, /<FileLineCounts add=\{file\.additions\} del=\{file\.deletions\} \{trimZero\} \/>/);
 
   const commitPanel = read("../src/lib/CommitPanel.svelte");
-  assert.match(commitPanel, /<FileBadge \{file\} \/>/);
+  assert.equal(commitPanel.includes("<FileBadge "), false, "standalone commit rows must also trim zero counts");
+  assert.match(commitPanel, /<FileLineCounts add=\{totals.add\} del=\{totals.del\} \/>/);
   assert.match(read("../src/lib/FileListRow.svelte"), /trimZero=\{fileListDefaults.trimZero\}/);
-  for (const screen of ["StashFiles", "CompareFiles"]) {
+  for (const screen of ["StashFiles", "CompareFiles", "CommitPanel"]) {
     assert.match(read("../src/lib/" + screen + ".svelte"), /<FileListRow [^>]*\bchange=/);
   }
 
-  // Only working-copy rows opt into trimming. The overview keeps both totals.
+  // Working-copy rows also opt into trimming. The overview keeps both totals.
   const changesRow = read("../src/lib/ChangesFileRow.svelte");
   assert.match(changesRow, /trimZero=\{fileListDefaults.trimZero\}/);
   assert.doesNotMatch(read("../src/lib/ChangesPanel.svelte"), /trimZero/);

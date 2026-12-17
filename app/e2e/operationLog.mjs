@@ -531,6 +531,60 @@ async function viewAndRestore(ctx) {
   assert.equal(log(), newLog);
 }
 
+// Sent to the WebView for each way of opening a commit outside the graph.
+export async function standaloneFiles(page, variant, path, small) {
+  const panel = await page.until(() => document.querySelector(`.standalone-files [data-file-list="${variant}"]`), variant + " file list");
+  const field = () => panel.querySelector('input[aria-label="Filter files"]');
+  const file = () => panel.querySelector(`button.file[title="${path}"]`);
+  const press = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const mode = async name => {
+    panel.querySelector('[aria-label="File list view"]').click();
+    await page.click("View as " + name);
+  };
+  const filter = text => {
+    field().focus();
+    field().value = text;
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const all = await page.until(() => panel.querySelector('[data-file-focus=""]:enabled'), "All Changes");
+  if (small) {
+    if (field()) throw new Error("Small list filter open by default");
+    panel.querySelector('[aria-label="Show file filter"]').click();
+    await page.until(() => field() && field() === document.activeElement, "file filter focus");
+  }
+  filter(path.toUpperCase());
+  await page.until(() => file() && panel.querySelectorAll("button.file").length === 1, "one matching file");
+  const key = file().dataset.fileFocus;
+  await page.until(() => file()?.querySelector(".file-line-counts .add") && all.querySelector(".file-line-counts"), "line counts");
+  if (file().querySelector(".file-line-counts .del") || !all.querySelector(".file-line-counts .del")) {
+    throw new Error("Zero deletions should only appear in the total");
+  }
+  all.focus();
+  press("ArrowDown");
+  await page.until(() => file() === document.activeElement && all.ariaCurrent === "true", "focus without activation");
+  press(" ");
+  await page.until(() => file()?.ariaCurrent === "true", "Space selects the match");
+  await mode("Tree");
+  await page.until(() => panel.querySelector(".folder-name") && file()?.ariaCurrent === "true", "selected file in Tree");
+  if (field().value !== path.toUpperCase() || file().dataset.fileFocus !== key) throw new Error("Tree changed the query or file key");
+  file().focus();
+  press("ArrowLeft");
+  await page.until(() => document.activeElement.matches(".folder-name"), "parent folder");
+  press("Enter");
+  await page.until(() => !file(), "folder collapsed");
+  await mode("List");
+  await page.until(() => !panel.querySelector(".folder-name") && file()?.ariaCurrent === "true", "back in List");
+  filter("no-such-file");
+  await page.until(() => !file() && page.words(panel).includes("No files match"), "empty result");
+  if (all.ariaCurrent) throw new Error("Filtering opened All Changes");
+  press("Escape");
+  await page.until(() => field()?.value === "" && file()?.ariaCurrent === "true", "Escape restores selected file");
+  if (small) {
+    press("Escape");
+    await page.until(() => !field(), "small list trigger restored");
+  }
+}
+
 export const operationLogScenarios = openChanged => [
   { name: "Operation Log separates committed changes from later edits", run: recordedChanges },
   {
@@ -668,6 +722,67 @@ export const operationLogScenarios = openChanged => [
     },
   },
   {
+    name: "Compare Series keeps a virtual commit file selection through filtering",
+    async run(ctx) {
+      const dir = fixture(path.join(ctx.dir, "series-files"));
+      git(dir, "switch", "-c", "topic", "main~1");
+      for (let i = 0; i < 200; i++) write(dir, `src/f${String(i).padStart(3, "0")}.txt`, "new file\n");
+      git(dir, "add", "src");
+      git(dir, "commit", "-qm", "Many files");
+      write(dir, "src/f001.txt", "a later version\n");
+      git(dir, "commit", "-qam", "Later change");
+      const app = await ctx.start(dir);
+      await record(app, dir, { kind: "merge", branch: "refs/heads/main", method: "rebase", message: null });
+      await app.js(openLog);
+      await app.js(async page => {
+        (await page.until(() => page.all('[aria-label="Operations"] .toggle', "Rebase")[0], "Rebase")).click();
+        await page.click("Compare Series");
+        (await page.until(() => page.all(".series .pair", "Many files")[0], "rebased commit")).click();
+      });
+      await app.js(standaloneFiles, "series", "src/f190.txt", false);
+      await app.js(async page => {
+        const panel = document.querySelector(".series .standalone-files");
+        const list = panel.querySelector(".list");
+        const field = panel.querySelector("input");
+        const filter = text => {
+          field.value = text;
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const selected = path => {
+          const rect = panel.querySelector(`button[aria-current=true][title="${path}"]`)?.getBoundingClientRect();
+          return rect && rect.top >= list.getBoundingClientRect().top - 1 && rect.bottom <= list.getBoundingClientRect().bottom + 1;
+        };
+        await page.until(() => selected("src/f190.txt") && list.scrollTop > 0, "return to virtual row");
+        if (list.querySelectorAll("button.file").length >= 200) throw new Error("All rows mounted");
+        filter("f001");
+        (await page.until(() => panel.querySelector('button[title="src/f001.txt"]'), "new match")).click();
+        panel.querySelector('[aria-label="Clear the filter"]').click();
+        await page.paint();
+        await page.paint();
+        await page.until(() => selected("src/f001.txt"), "later manual selection wins");
+        panel.querySelector('[data-file-focus=""]').click();
+        await page.paint();
+        const rowHeight = list.querySelector("button.file").offsetHeight;
+        list.scrollTop = 100 * rowHeight + 10;
+        await page.until(() => panel.querySelector('button[title="src/f100.txt"]'), "virtual list scrolled independently");
+        const top = list.scrollTop;
+        const offset = () => panel.querySelector('button[title="src/f100.txt"]')?.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        const before = offset();
+        filter("nothing");
+        await page.until(() => !panel.querySelector("button.file"), "hidden match");
+        panel.querySelector('[aria-label="File list view"]').click();
+        await page.click("View as Tree");
+        panel.querySelector('[aria-label="Clear the filter"]').click();
+        await page.until(() => list.scrollTop > top && Math.abs(offset() - before) < 1, "All Changes restores the same file below the new folder");
+        filter("nothing");
+        await page.until(() => !panel.querySelector("button.file"), "hidden again");
+        page.all(".series .pair", "Later change")[0].click();
+        await page.until(() => document.querySelector('.series .standalone-files button[title="src/f001.txt"]') &&
+          !document.querySelector(".series .standalone-files input"), "same path in another SHA starts unfiltered");
+      });
+    },
+  },
+  {
     name: "reflog keeps files available with current branch only",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/reflog-files`, 3);
@@ -684,11 +799,7 @@ export const operationLogScenarios = openChanged => [
         const collapse = () => page.button("Collapse All File Lists");
         (await page.until(row, "commit on the side branch")).click();
         await page.until(() => row()?.ariaExpanded === "true" && !collapse()?.disabled, "the side commit file list");
-        const graph = document.querySelector('[aria-label="Commits"]');
-        const key = page.all('.history [role="treeitem"]')[0] === row() ? "ArrowDown" : "ArrowUp";
-        graph.dispatchEvent(new KeyboardEvent("keydown", {
-          key, bubbles: true, cancelable: true,
-        }));
+        page.all('.history [role="treeitem"]', "Commit 3")[0].querySelector('[aria-label="Open Changes"]').click();
         await page.until(() => row()?.ariaExpanded === "true" && row()?.ariaSelected === "false", "main selected without opening another file list");
         focus().click();
         await page.until(() => !row() && collapse()?.disabled, "no visible file lists with the filter on");
@@ -703,17 +814,25 @@ export const operationLogScenarios = openChanged => [
         await page.click("Lost only");
         (await page.until(() => page.all('[aria-label="Git Reflog"] .toggle', "Side-only commit")[0], "side move")).click();
         (await page.until(() => page.all('[aria-label="Git Reflog"] .tabs button', "Changes")[0], "the move's Changes tab")).click();
-        await page.until(() => document.querySelector('[aria-label="Git Reflog"] .standalone-files button[title="src/side.txt"]'), "the move's own diff");
+      });
+      await app.js(standaloneFiles, "reflog", "src/side.txt", true);
+      await app.js(async page => {
         await page.click("Overview");
         await page.click("Show in History");
         await page.until(() => page.all("aside.panel h1", "Side-only commit").length, "the side commit in the details");
+      });
+      await app.js(standaloneFiles, "commit", "src/side.txt", true);
+      await app.js(async page => {
+        const row = () => page.all('.history [role="treeitem"]', "Side-only commit")[0];
+        const focus = () => document.querySelector(".history .focus-toggle");
         if (focus()?.getAttribute("aria-pressed") !== "true" || row()) throw new Error("Opening the reflog commit changed the branch filter");
-        const file = await page.until(() => document.querySelector('aside.panel .standalone-files button[title="src/side.txt"]'), "the selected commit's compact file list");
-        file.click();
         const fileDiff = () => page.all("aside.panel .diff .diff-count", "File 2 of 2")[0];
         await page.until(fileDiff, "the selected file's diff");
         focus().click();
         await page.until(() => row() && fileDiff() && !document.querySelector("aside.panel .standalone-files"), "the graph contains the commit and retains the selected file");
+        if (row().ariaExpanded !== "true") row().click();
+        await page.until(() => document.querySelector('[aria-label="Files in Side-only commit"] button[title="src/side.txt"][aria-current=true]') &&
+          fileDiff(), "the graph highlights the same file");
       });
     },
   },

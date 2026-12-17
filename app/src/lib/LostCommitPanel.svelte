@@ -77,7 +77,7 @@
 {/snippet}
 
 <!-- Lost work isn't in the checked-out history: its files can be cherry-picked, not reverted. -->
-<CommitPanel fullWidthOneSided {row} childIds={[]} {lookup} {onSelect} {banner} inHead={() => false} />
+<CommitPanel variant="lost" fullWidthOneSided {row} childIds={[]} {lookup} {onSelect} {banner} inHead={() => false} />
 
 <style>
   .card {

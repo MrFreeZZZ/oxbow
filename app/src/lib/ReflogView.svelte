@@ -151,7 +151,7 @@
       </div>
       {#if changes}
         <div class="changes">
-          <CommitPanel row={lostRow(entry, moveColor(entry))} childIds={[]} {lookup} {version}
+          <CommitPanel variant="reflog" row={lostRow(entry, moveColor(entry))} childIds={[]} {lookup} {version}
             onSelect={onCommit} inHead={entry.lost ? () => false : null} />
         </div>
       {:else}
