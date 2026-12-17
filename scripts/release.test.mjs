@@ -32,10 +32,14 @@ function fixture(t, channel = "preview") {
   const directory = join(root, "release-assets");
   mkdirSync(join(directory, "metadata"), { recursive: true });
   for (const platform of platforms[channel]) {
-    const filename = `${platform}.bin`;
+    const prefix = `Oxbow_${info.version}_${platform}`;
+    const mac = platform.startsWith("darwin-"), linux = platform.startsWith("linux-");
+    const filename = prefix + (mac ? ".app.tar.gz" : linux ? ".AppImage" : "-setup.exe");
+    const installers = mac ? [`${prefix}.zip`] : linux ? [`${prefix}.deb`] : [];
+    for (const installer of installers) writeFileSync(join(directory, installer), data);
     writeFileSync(join(directory, filename), data);
     writeFileSync(join(directory, `${filename}.sig`), signature(data));
-    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers: [], sha256: createHash("sha256").update(data).digest("hex") }));
+    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers, sha256: createHash("sha256").update(data).digest("hex") }));
   }
   return { root, directory, info };
 }
@@ -152,10 +156,8 @@ test("Preview cannot regress, treats numeric versions correctly and detects coll
 // A local gh stand-in exercises publication and retries without touching GitHub.
 function publisher(t, channel) {
   const f = fixture(t, channel);
-  manifest(f.directory, f.info, "MrFreeZZZ/oxbow", "notes", key);
   mkdirSync(join(f.root, "app/src-tauri"), { recursive: true });
   writeFileSync(join(f.root, "app/src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey: key } } }));
-  writeFileSync(join(f.root, "release-notes.txt"), "notes");
   const bin = join(f.root, "bin"); mkdirSync(bin);
   writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
 const fs=require('node:fs'),p=require('node:path'),root=process.env.FAKE_GH_DIR;
@@ -186,11 +188,16 @@ if(args[0]==='api'){
  }else if(args[1]==='download'){
   fs.mkdirSync(value('--dir'),{recursive:true});
   for(const file of fs.readdirSync(dir)){if(args.includes('--pattern')&&file!==value('--pattern'))continue;fs.copyFileSync(p.join(dir,file),p.join(value('--dir'),file));}
- }else fail();save();
+ }else fail();
+ if(args.includes('--notes-file'))state.releases[tag].body=fs.readFileSync(value('--notes-file'),'utf8');
+ save();
 }
 `);
   chmodSync(join(bin, "gh"), 0o755);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH_DIR: f.root, CHANNEL: channel, RELEASE_VERSION: f.info.version, SOURCE_SHA: sha, RELEASE_TAG: f.info.tag, GITHUB_REPOSITORY: "MrFreeZZZ/oxbow" };
+  const notes = spawnSync(process.execPath, [join(import.meta.dirname, "release.mjs"), "notes"], { cwd: f.root, env, encoding: "utf8" });
+  assert.equal(notes.status, 0, notes.stderr);
+  manifest(f.directory, f.info, env.GITHUB_REPOSITORY, readFileSync(join(f.root, "release-notes.txt"), "utf8"), key);
   const script = resolve(dirname(new URL(import.meta.url).pathname), "publish-release.mjs");
   return { ...f, run: (extra = {}) => spawnSync(process.execPath, [script], { cwd: f.root, env: { ...env, ...extra }, encoding: "utf8" }), state: () => JSON.parse(readFileSync(join(f.root, "state.json"))) };
 }
@@ -203,6 +210,37 @@ test("Release stays a draft and uploads its manifest last", (t) => {
   assert.equal(state.releases[f.info.tag].prerelease, false);
   assert.equal(state.calls.filter((a) => a[1] === "upload").at(-1)[3], "release-assets/latest.json");
   assert.equal(state.releases.preview, undefined);
+  const release = state.releases[f.info.tag];
+  assert.equal(release.assets.length, 8);
+  assert.ok(release.assets.every(({ name }) => !name.endsWith(".sig")));
+  const remote = join(f.root, `remote-${f.info.tag}`);
+  const published = JSON.parse(readFileSync(join(remote, "latest.json")));
+  validatePublished(published, f.info, "MrFreeZZZ/oxbow", remote, key);
+  assert.equal(release.body, published.notes);
+  assert.ok(release.body.startsWith("## Oxbow 0.1.550\n\n### Download\n\n"));
+  const links = [...release.body.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)];
+  assert.equal(links.length, 5);
+  const base = `https://github.com/MrFreeZZZ/oxbow/releases/download/${f.info.tag}/`;
+  for (const [platform, label, suffix] of [
+    ["macOS (Apple Silicon)", "ZIP", "darwin-aarch64.zip"],
+    ["macOS (Intel)", "ZIP", "darwin-x86_64.zip"],
+    ["Linux x64", "AppImage", "linux-x86_64.AppImage"],
+    ["Linux x64 (Debian / Ubuntu)", "DEB", "linux-x86_64.deb"],
+    ["Windows x64", "Setup (EXE)", "windows-x86_64-setup.exe"],
+  ]) {
+    const name = `Oxbow_${f.info.version}_${suffix}`;
+    assert.ok(release.assets.some((asset) => asset.name === name));
+    assert.ok(release.body.includes(`| ${platform} | [${label}](${base}${name}) |`));
+  }
+});
+
+test("a draft cannot use different notes from the updater manifest", (t) => {
+  const f = publisher(t, "release");
+  writeFileSync(join(f.root, "release-notes.txt"), "Edited after generating latest.json");
+  const result = f.run();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Release notes do not match latest.json/);
+  assert.ok(f.state().calls.every((args) => args[0] === "api"));
 });
 
 test("the first Preview publishes when its tag does not exist yet", (t) => {
@@ -212,6 +250,11 @@ test("the first Preview publishes when its tag does not exist yet", (t) => {
   assert.ok(state.calls.some((a) => a[0] === "api" && a[1].endsWith(`/git/ref/tags/${f.info.tag}`)));
   assert.ok(state.calls.every((a) => a[0] !== "api" || !a[1].includes("/commits/")));
   assert.equal(state.releases[f.info.tag].draft, false);
+  assert.deepEqual(state.releases[f.info.tag].assets.map(({ name }) => name).sort(), [
+    "Oxbow_0.1.550_darwin-aarch64.app.tar.gz", "Oxbow_0.1.550_darwin-aarch64.zip", "latest.json",
+  ]);
+  assert.match(state.releases[f.info.tag].body, /Preview build for macOS Apple Silicon/);
+  assert.doesNotMatch(state.releases[f.info.tag].body, /### Download/);
   assert.equal(JSON.parse(readFileSync(join(f.root, "remote-preview/latest.json"))).commit, sha);
 });
 

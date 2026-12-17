@@ -1,5 +1,6 @@
 <script lang="ts">
-  import CommentBody from "./CommentBody.svelte";
+  import { api } from "./api";
+  import { confirm } from "./confirm.svelte";
   import { updates } from "./updates.svelte";
   import { downloadProgress } from "./updates";
 </script>
@@ -23,9 +24,19 @@
     </div>
   {/if}
   {#if updates.available?.notes?.trim()}
-    <details>
+    {@const release = updates.available}
+    <details open>
       <summary>Release Notes</summary>
-      <div class="notes"><CommentBody body={updates.available.notes} /></div>
+      <div class="notes">
+        {#await import("./ReleaseNotes.svelte")}
+          <p>Loading release notes…</p>
+        {:then { default: ReleaseNotes }}
+          <ReleaseNotes body={release.notes!} version={release.version}
+            open={(url) => api.openGitHub(url).catch((error) => confirm.fail(error))} />
+        {:catch}
+          <div class="selectable fallback">{release.notes}</div>
+        {/await}
+      </div>
     </details>
   {/if}
   {#if updates.available || updates.notice.error || updates.switchLabel}
@@ -57,7 +68,9 @@
   p { margin: 0; color: var(--text2); font-size: var(--text-small); line-height: 1.5; overflow-wrap: anywhere; }
   .problem p { color: var(--text); }
   details { margin-top: var(--space-1); min-width: 0; }
-  summary { width: fit-content; color: var(--accent-text); font-size: var(--text-small); }
+  summary { width: fit-content; color: var(--accent-text); font-size: var(--text-small); cursor: pointer; }
+  summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+  .fallback { white-space: pre-wrap; overflow-wrap: anywhere; }
   .notes { margin-top: var(--space-3); padding: var(--space-3); border-radius: var(--radius-m); background: var(--win); max-height: 260px; overflow: auto; }
   .actions { margin-top: var(--space-2); display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

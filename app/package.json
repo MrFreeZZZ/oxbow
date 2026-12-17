@@ -22,6 +22,7 @@
     "@shikijs/primitive": "~4.6.1",
     "@tauri-apps/api": "~2.13.0",
     "@tauri-apps/plugin-dialog": "~2.9.0",
+    "marked": "18.4.2",
     "material-icon-theme": "5.41.0",
     "vscode-textmate": "9.4.1"
   },

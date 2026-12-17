@@ -285,13 +285,13 @@ If `settings.json` changes on disk while you edit it in Oxbow, **Save** reports 
 
 ## Downloads and updates
 
-Choose a package from the [latest Release](https://github.com/MrFreeZZZ/oxbow/releases/latest).
+Choose a package from the **Download** table in the [latest Release](https://github.com/MrFreeZZZ/oxbow/releases/latest).
 
 - **macOS:** `.zip` for Apple Silicon (`aarch64`) or Intel (`x86_64`). The app uses ad-hoc signing and ships without notarization.
 - **Linux x64:** `.AppImage` or `.deb`.
 - **Windows x64:** `-setup.exe`. The installer ships without an Authenticode signature.
 
-Update packages carry a separate signature. In **Settings → General → Updates**, **Check Now** offers newer builds. The macOS app, Linux AppImage and Windows installer support in-app updates. For a Linux `.deb` installation, use the release page to get the new package.
+Oxbow verifies each update using its signature in `latest.json`. In **Settings → General → Updates**, **Check Now** offers newer builds. The macOS app, Linux AppImage and Windows installer support in-app updates. For a Linux `.deb` installation, use the release page to get the new package.
 
 On macOS Apple Silicon, choose Release or Preview in **Update channel**. **Switch to Release** or **Switch to Preview** installs the latest build from the selected channel after confirmation, even when its version is older than the installed one.
 
@@ -310,7 +310,8 @@ with the calculated version.
 The version calculation treats the last `v0.1.N` release, `v0.1.750`, as `2026.8.0`.
 Urgent `hotfix/*` branches start from `main`. Merge their fixes back into `preview` as well.
 Keep release merges as merge commits so both long-lived branches retain their shared history.
-The English release notes and changelog require approval before publication. The approved text
+Keep the generated **Download** table at the top when editing the draft. The English release notes
+and changelog require approval before publication. The full approved text, including the table,
 goes in both the GitHub release body and `latest.json`’s `notes` field.
 
 CI checks pull requests and pushes to `main` on Linux. A manual run also builds packages for all

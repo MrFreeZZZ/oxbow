@@ -197,6 +197,19 @@ export function verifyMacPackage(app, info, platform, allowModified = false) {
   }
 }
 
+function downloadTable(info, repository) {
+  const base = `https://github.com/${repository}/releases/download/${info.tag}/Oxbow_${info.version}_`;
+  return `### Download
+
+| Platform | Package |
+| --- | --- |
+| macOS (Apple Silicon) | [ZIP](${base}darwin-aarch64.zip) |
+| macOS (Intel) | [ZIP](${base}darwin-x86_64.zip) |
+| Linux x64 | [AppImage](${base}linux-x86_64.AppImage) |
+| Linux x64 (Debian / Ubuntu) | [DEB](${base}linux-x86_64.deb) |
+| Windows x64 | [Setup (EXE)](${base}windows-x86_64-setup.exe) |`;
+}
+
 function main() {
   const command = process.argv[2];
   if (command === "matrix") {
@@ -250,7 +263,7 @@ function main() {
     const info = environmentInfo();
     const description = info.channel === "preview"
       ? "Preview build for macOS Apple Silicon, automatically published after checks."
-      : "Downloads for macOS Apple Silicon and Intel, Linux x64, and Windows x64.";
+      : downloadTable(info, process.env.GITHUB_REPOSITORY);
     writeFileSync("release-notes.txt", `## Oxbow ${info.version}\n\n${description}\n\nBuilt from commit ${info.sha}.\n\n### macOS installation\n\nThe macOS build is ad-hoc signed and is not notarized. After extracting Oxbow.app, run \`xattr -cr Oxbow.app\` in its directory, then move it to Applications.\n\nOxbow is in active development. Please report issues with your operating system, build name, and steps to reproduce.\n`);
   } else if (command === "manifest") {
     manifest("release-assets", environmentInfo(), process.env.GITHUB_REPOSITORY, readFileSync("release-notes.txt", "utf8"));
