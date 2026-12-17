@@ -15,6 +15,7 @@ const INPUT_IDLE_MS = 150;
 const RETAINED_INPUT_BYTES = 256 * 1024;
 const RETAINED_INPUT_IDLE_MS = 10_000;
 const SCROLL_INTERVAL_MS = 24;
+const BACKGROUND_IDLE_MS = 100;
 const SOURCE_READS = 2;
 // Space for two maximum-sized UTF-16 inputs, including reservations for reads in flight.
 const TRANSIENT_INPUT_BYTES = 2 * SOURCE_READS * MAX_CODE_BYTES;
@@ -81,6 +82,7 @@ export function createDiffHighlight(
   let active: Job | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+  let backgroundTimer: ReturnType<typeof setTimeout> | undefined;
   let reads = 0;
   let transientBytes = 0;
   const capacityWaiters = new Set<() => void>();
@@ -210,6 +212,7 @@ export function createDiffHighlight(
   }
 
   function cancel(keepInput = false) {
+    clearTimeout(backgroundTimer);
     const diff = active?.shown.diff;
     active?.controller.abort();
     active = undefined;
@@ -255,7 +258,10 @@ export function createDiffHighlight(
   }
 
   function wake() {
+    clearTimeout(backgroundTimer);
     if (active && (!enabled || !isWatched(active.shown.diff, true, active.shown.split))) cancel();
+    // A worker can reply before the next scroll tick. Stop accepting its hidden rows now.
+    else if (mac && active?.visible && !stillVisible(active)) cancel(true);
     for (const diff of inputs.keys()) if (!isWatched(diff, true)) clearInput(diff);
     if (enabled && timer === undefined && scrollTimer === undefined) {
       timer = setTimeout(() => {
@@ -281,17 +287,23 @@ export function createDiffHighlight(
     }
   }
 
-  function start() {
+  function start(background = false) {
     if (!enabled || scrollTimer !== undefined) return;
     if (active && stillVisible(active)) return;
     const visible = pick(true);
     if (active) {
-      if (!visible) return;
+      if (!visible && (!mac || !active.visible)) return;
       cancel(true);
     }
     const candidate = visible ?? pick(false);
     if (!candidate) {
       if (prefetching) clearInput(prefetching);
+      return;
+    }
+    // Let quick returns remount cached rows before offscreen files add tokens to render.
+    if (mac && !visible && !background) {
+      clearTimeout(backgroundTimer);
+      backgroundTimer = setTimeout(() => start(true), BACKGROUND_IDLE_MS);
       return;
     }
     const job = { ...candidate, controller: new AbortController() };
@@ -304,7 +316,7 @@ export function createDiffHighlight(
       if (active !== job) return;
       active = undefined;
       expireInput(diff);
-      start();
+      start(!job.visible);
     });
   }
 
@@ -775,6 +787,7 @@ export function createDiffHighlight(
     },
     scrolled() {
       if (!enabled || scrollTimer !== undefined) return;
+      clearTimeout(backgroundTimer);
       clearTimeout(timer);
       timer = undefined;
       scrollTimer = setTimeout(() => {

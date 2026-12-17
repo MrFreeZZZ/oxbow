@@ -572,6 +572,93 @@ test("viewport blocks and files are highlighted before mounted overscan", async 
   } finally { syntax.active(false); }
 });
 
+test("quick Diff returns reuse visible colors before an offscreen neighbour can add tokens", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reads: string[] = [];
+  const jobs: string[] = [];
+  const syntax = createDiffHighlight(async source => {
+    assert.ok(source.kind === "blob");
+    reads.push(source.id);
+    return encode("let");
+  }, {
+    mac: true,
+    readSyntax(path, ...args) {
+      jobs.push(path);
+      return readTokens(path, ...args);
+    },
+  });
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  const mount = (id: string, visible = true) => {
+    const diff = diffOf(null, blob(id), id + ".mjs");
+    syntax.attach(diff, { diff, split: true, near: true });
+    syntax.need(diff, true, { right: [1, 1] }, () => visible);
+    return diff;
+  };
+  const colored = (diff: FileDiff) => syntax.rangesFor(diff)(line, "right", "let").length;
+  syntax.active(true);
+  try {
+    const a = mount("a");
+    const driver = mount("driver");
+    const hidden = mount("scenarios", false);
+    await tick(0);
+    assert.equal(colored(driver), 1);
+    await tick(40);
+    for (const diff of [a, driver, hidden]) syntax.attach(diff);
+    const b = mount("b");
+    await tick(0);
+    syntax.attach(b);
+    const returned = mount("a");
+    const neighbour = mount("scenarios", false);
+    assert.equal(colored(returned), 1);
+    assert.equal(colored(neighbour), 0);
+    await tick(0);
+    await tick(40);
+    assert.deepEqual(reads, ["a", "driver", "b"]);
+    assert.deepEqual(jobs, ["a.mjs", "driver.mjs", "b.mjs"]);
+    await tick(150);
+    assert.equal(colored(neighbour), 1);
+    assert.deepEqual(reads, ["a", "driver", "b", "scenarios"]);
+  } finally { syntax.active(false); }
+});
+
+test("a visible job moving into overscan cannot publish stale tokens while the viewport is cached", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let visible = true;
+  const pending = Promise.withResolvers<void>();
+  const signals: AbortSignal[] = [];
+  const syntax = createDiffHighlight(async () => encode("let"), {
+    mac: true,
+    async readSyntax(path, text, accept, options) {
+      signals.push(options.signal);
+      await pending.promise;
+      return readTokens(path, text, accept, options);
+    },
+  });
+  const diff = diffOf(blob("before"), blob("hidden"));
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  syntax.active(true);
+  try {
+    syntax.attach(diff, { diff, split: true, near: true });
+    syntax.need(diff, true, { right: [1, 1], left: [1, 1] }, () => visible);
+    t.mock.timers.tick(0);
+    await flush();
+    syntax.scrolled();
+    visible = false;
+    syntax.visibilityChanged();
+    pending.resolve();
+    await flush();
+    assert.equal(syntax.rangesFor(diff)(line, "right", "let").length, 0);
+    assert.equal(signals[0].aborted, true);
+    syntax.attach(diff);
+    t.mock.timers.tick(150);
+    await flush();
+    assert.equal(signals.length, 1);
+  } finally { pending.resolve(); syntax.active(false); }
+});
+
 test("the next visible file's two reads overlap tokenization and run without a second scheduling delay", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sources = new Map<string, ReturnType<typeof Promise.withResolvers<Uint8Array>>>();
