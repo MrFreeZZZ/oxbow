@@ -620,16 +620,29 @@ test("Rust matches JS ranges through embedded languages, theme revisions and a f
 
 test("canceling a Rust load cannot publish stale colors and a stopped line never becomes ready", { timeout: 5000 }, async (t) => {
   const { workers, fetch, bytes } = rustWorkers(t);
+  const imports = new Set<string>();
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      imports.add(specifier);
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hook.deregister());
   const loading = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();
   fetch.mock.mockImplementationOnce(() => { started.resolve(); return loading.promise; });
   const client = createSyntaxWorker(3000, undefined, "rust");
+  client.setTheme("vscode-2026/dark");
   const controller = new AbortController();
   const diff = { run: {}, mac: true };
   const blocks: SyntaxBlock[] = [];
   const read = (signal: AbortSignal) => client.read("file.js", "const text = 'hello';", block => { blocks.push(block); }, { signal, diff });
   const obsolete = read(controller.signal);
   await started.promise;
+  await workers[0].ready;
+  assert.ok(!imports.has("@shikijs/engine-javascript"));
+  assert.ok(imports.has("@shikijs/langs/javascript"));
+  assert.ok(imports.has("./diffSyntaxThemes/vscode-2026-dark.json"));
   controller.abort();
   assert.equal(await obsolete, false);
   const signal = new AbortController().signal;

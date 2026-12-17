@@ -1,6 +1,5 @@
 import { createShikiPrimitiveAsync, type Grammar } from "@shikijs/primitive";
 import { EncodedTokenMetadata, INITIAL } from "@shikijs/primitive/textmate";
-import { createJavaScriptRegexEngine } from "@shikijs/engine-javascript";
 import { saveSyntaxBoundary, SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxResumeKey, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
 import { defaultBracketInk, isExternalSyntaxKey, isImportedSyntaxTheme, syntaxThemeKey, unexpectedBracketInk, type DiffSyntaxTheme, type ExternalSyntaxTheme } from "./diffSyntaxThemes.ts";
 
@@ -45,6 +44,7 @@ const grammars = {
   yaml: () => import("@shikijs/langs/yaml"),
 };
 type Language = keyof typeof grammars;
+type GrammarModule = Awaited<ReturnType<typeof grammars[Language]>>;
 
 const theme = "oxbow";
 const scopes = [
@@ -77,6 +77,7 @@ const baseTheme = {
 
 async function createHighlighter() {
   if (engine === "javascript") {
+    const { createJavaScriptRegexEngine } = await import("@shikijs/engine-javascript");
     return createShikiPrimitiveAsync({ engine: createJavaScriptRegexEngine(), langs: [], themes: [baseTheme] });
   }
   if (wasm === "rust") {
@@ -151,11 +152,11 @@ function prepareColors(shiki: Awaited<typeof highlighter>, roles: Int32Array, th
 async function colorsFor(id: number, themeKey: string | undefined) {
   const cached = themeColors.get(themeKey);
   if (cached) return cached;
-  const [shiki, roles] = await Promise.all([highlighter, roleCodes]);
+  const [shiki, roles, builtin] = await Promise.all([
+    highlighter, roleCodes, isImportedSyntaxTheme(themeKey) ? importedTheme(themeKey) : undefined,
+  ]);
   if (id !== latest) return;
-  const imported = isImportedSyntaxTheme(themeKey) ? await importedTheme(themeKey)
-    : activeTheme && activeTheme.key === themeKey ? activeTheme.syntax : undefined;
-  if (id !== latest) return;
+  const imported = builtin ?? (activeTheme && activeTheme.key === themeKey ? activeTheme.syntax : undefined);
   if (!imported && isExternalSyntaxKey(themeKey)) throw new Error("Missing external syntax theme");
   return prepareColors(shiki, roles, themeKey, imported);
 }
@@ -265,13 +266,17 @@ async function drain() {
     if (language && (job.text || job.checkpoint)) {
       try {
         const themeKey = syntaxThemeKey(job.theme);
-        const prepared = await colorsFor(job.id, themeKey);
+        // Start fetching the requested grammar while the engine and theme load.
+        const [prepared, module] = await Promise.all([
+          colorsFor(job.id, themeKey),
+          engine === "rust" && !loaded.has(language) ? grammars[language]() : undefined,
+        ]);
         if (!prepared || job.id !== latest) continue;
         if (speculativeTheme === themeKey) {
           speculativeTheme = undefined;
           finishWarmup = undefined;
         }
-        const result = await highlight(job, language, themeKey, prepared);
+        const result = await highlight(job, language, themeKey, prepared, module);
         if (result && job.id === latest) self.postMessage(result);
         continue;
       } catch {
@@ -289,7 +294,7 @@ async function drain() {
 
 async function highlight(
   { id, path, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets, checkpoint }: SyntaxJob, language: Language,
-  themeKey: string | undefined, { name, styles, plain, bracketColors }: ThemeColors,
+  themeKey: string | undefined, { name, styles, plain, bracketColors }: ThemeColors, module?: GrammarModule,
 ): Promise<SyntaxMessage | undefined> {
   const shiki = await highlighter;
   if (id !== latest) return;
@@ -297,7 +302,7 @@ async function highlight(
   const imported = name !== theme;
   let grammar = loaded.get(language);
   if (!grammar) {
-    const grammarsForLanguage = (await grammars[language]()).default;
+    const grammarsForLanguage = (module ?? await grammars[language]()).default;
     if (id !== latest) return;
     if ("grammar" in shiki) {
       grammar = await shiki.grammar(grammarsForLanguage);
