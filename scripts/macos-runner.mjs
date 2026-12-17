@@ -115,7 +115,7 @@ function trusted(run, requestId, id) {
 async function observe(session, api, signal) {
   const get = path => api(path, undefined, signal);
   const failure = { kind: "failure" };
-  if (!session.id) {
+  if (!session.id && !session.dispatched) {
     // A lost POST response is ambiguous. Never dispatch a second time.
     const created = encodeURIComponent(">=" + new Date(session.sent - 60000).toISOString().slice(0, 19) + "Z");
     const path = `/workflows/${workflow}/runs?branch=main&event=workflow_dispatch&created=${created}&per_page=100`;
@@ -141,12 +141,20 @@ async function observe(session, api, signal) {
     if (!match) return session.candidate ? failure : { kind: "unmatched" };
     session.id = match.id;
   }
-  const path = "/runs/" + session.id;
+  const id = session.id ?? session.dispatched;
+  const path = "/runs/" + id;
   const run = await get(path);
-  if (!trusted(run, session.requestId, session.id)) {
+  // Before evaluating run-name GitHub may briefly return the workflow name.
+  // Wait only on the dispatch response ID. An unverified title cannot authorize
+  // a result, a jobs lookup or cancellation.
+  if (!session.id && run.status === "queued" && !run.conclusion && trusted(run, "Private macOS", id)) {
+    return { kind: "queued" };
+  }
+  if (!trusted(run, session.requestId, id)) {
     session.id = undefined; // Never cancel an unrelated run.
     return failure;
   }
+  session.id = id;
   session.done = run.status === "completed";
   if (run.conclusion === "cancelled") return { kind: "cancelled" };
   const { total_count, jobs } = await get(path + "/attempts/1/jobs?per_page=100");
@@ -205,7 +213,7 @@ export async function runPhase(env, options = {}) {
   const inputs = { request_id: req.id, phase, start_by: new Date(state.sent + grace).toISOString(), resolve: req.resolve };
   try {
     const response = await api(`/workflows/${workflow}/dispatches`, { ref: "main", inputs }, signal);
-    if (positive(response.workflow_run_id)) session.id = response.workflow_run_id;
+    if (positive(response.workflow_run_id)) session.dispatched = response.workflow_run_id;
   } catch { /* Recover by exact request ID below. */ }
 
   function deadline() {
@@ -220,7 +228,7 @@ export async function runPhase(env, options = {}) {
     const left = deadline() - now();
     const timeout = AbortSignal.timeout(left > 0 ? Math.min(left, 10000) : 10000);
     try { return await observe(session, api, AbortSignal.any([signal, timeout])); }
-    catch { return { kind: session.id || session.candidate ? "unknown" : "unmatched" }; }
+    catch { return { kind: session.id || session.dispatched || session.candidate ? "unknown" : "unmatched" }; }
   }
   while (!signal.aborted) {
     const tick = now();

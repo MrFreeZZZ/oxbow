@@ -213,6 +213,7 @@ function temp(t) {
 test("installation JWT, scope, refresh, masking and redirect isolation", async () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const env = { ...context(), MAC_APP_ID: "101", MAC_INSTALLATION_ID: "202", MAC_APP_PRIVATE_KEY: privateKey };
+  const tokens = ["ghs_fixture_header.payload.signature".padEnd(520, "a"), "ghs_fixture_refresh.payload.signature".padEnd(704, "b")];
   let clock = start, count = 0;
   const masked = [];
   const api = github(env, async (url, init) => {
@@ -228,10 +229,10 @@ test("installation JWT, scope, refresh, masking and redirect isolation", async (
       assert.ok(verify("RSA-SHA256", Buffer.from(header + "." + payload), publicKey, Buffer.from(signature, "base64url")));
       assert.equal(JSON.parse(Buffer.from(payload, "base64url")).iss, "101");
       assert.deepEqual(JSON.parse(init.body), { repository_ids: [repository.id], permissions: { actions: "write", administration: "read" } });
-      return Response.json({ token: "secret" + ++count, expires_at: new Date(clock + 3600000).toISOString(),
+      return Response.json({ token: tokens[count++], expires_at: new Date(clock + 3600000).toISOString(),
         repositories: [repository], permissions: { actions: "write", administration: "read", metadata: "read" } }, { status: 201 });
     }
-    assert.equal(token, "secret" + count);
+    assert.equal(token, tokens[count - 1]);
     assert.ok(url.startsWith("https://api.github.com/repos/MrFreeZZZ/oxbow-build/actions/"));
     if (url.endsWith("/zip")) return Response.redirect("https://example.blob.core.windows.net/download", 302);
     return Response.json({});
@@ -440,4 +441,29 @@ test("only a manual Release pilot may use the exact preview SHA", async () => {
   const f = fixture(env);
   f.finish();
   assert.equal((await runPhase(env, f)).action, "accept");
+});
+
+test("a dispatch can temporarily show the workflow name before GitHub evaluates run-name", async () => {
+  for (const [change, expected, elapsed] of [
+    [{}, "accept", 15000],
+    [{ head_sha: sha }, "fail", 0],
+    [{ display_title: "123-1-tests" }, "fail", 0],
+    [{ status: "completed", conclusion: "success" }, "fail", 0],
+  ]) {
+    const f = fixture();
+    f.hook = path => {
+      if (path !== "/runs/42") return;
+      if (f.now() === start) return { ...f.run, status: "queued", display_title: "Private macOS", ...change };
+      f.finish();
+    };
+    assert.equal((await runPhase(f.env, f)).action, expected);
+    assert.equal(f.now() - start, elapsed);
+    assert.equal(f.calls.filter(c => c.path.endsWith("/dispatches")).length, 1);
+    assert.ok(!f.calls.some(c => c.time === start && c.path.includes("/attempts")));
+  }
+  const f = fixture();
+  Object.assign(f.run, { status: "queued", display_title: "Private macOS" });
+  assert.equal((await runPhase(f.env, f)).action, "hosted");
+  assert.equal(f.now() - start, 120000);
+  assert.ok(!f.calls.some(c => c.path.endsWith("/cancel")));
 });
