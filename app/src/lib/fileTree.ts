@@ -24,7 +24,11 @@ export function fileTree<T extends Path>(
   group: string,
   closed?: ReadonlySet<string>,
   keyOf: (file: T) => string = (file) => historyFileKey(group, file.path),
+  order: "name" | "source" = "name",
 ): FileTreeRow<T>[] {
+  // Ranked results and saves keep source order among siblings. A folder takes
+  // the position of its first result, even among files at the same level.
+  const rank = order === "source" ? new Map(files.map((file, index) => [file, index])) : null;
   const root = makeFolder<T>("", "");
   for (const file of files) {
     let node = root;
@@ -42,7 +46,20 @@ export function fileTree<T extends Path>(
 
   const rows: FileTreeRow<T>[] = [];
   function append(node: Folder<T>, parent: string | null, depth: number) {
-    for (let folder of [...node.folders.values()].sort((a, b) => byName(a.name, b.name))) {
+    const folders = [...node.folders.values()];
+    if (!rank) {
+      folders.sort((a, b) => byName(a.name, b.name));
+      node.files.sort((a, b) => byName(a.path, b.path));
+    }
+    let next = 0;
+    function leaves(before = Infinity) {
+      while (next < node.files.length && (!rank || rank.get(node.files[next])! < before)) {
+        const file = node.files[next++];
+        rows.push({ kind: "file", key: keyOf(file), parent, depth, file });
+      }
+    }
+    for (let folder of folders) {
+      if (rank) leaves(rank.get(folder.descendants[0]));
       const names = [folder.name];
       while (depth > 0 && !folder.files.length && folder.folders.size === 1) {
         folder = folder.folders.values().next().value!;
@@ -53,9 +70,7 @@ export function fileTree<T extends Path>(
       rows.push({ kind: "folder", key, parent, depth, name: names.join(" / "), path: folder.path, files: folder.descendants, open });
       if (open) append(folder, key, depth + 1);
     }
-    for (const file of node.files.sort((a, b) => byName(a.path, b.path))) {
-      rows.push({ kind: "file", key: keyOf(file), parent, depth, file });
-    }
+    leaves();
   }
   append(root, null, 0);
   return rows;

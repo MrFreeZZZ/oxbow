@@ -12,10 +12,12 @@
   import HistoryFileRows from "./HistoryFileRows.svelte";
   import { pressed } from "./shortcuts";
 
-  let { rows, view, row, controls, onToggle, onSelect, onMenu, enterToggles = false, matches = false }: {
+  let { rows, view, row, controls, folderName, unit = "changed file", onToggle, onSelect, onMenu, enterToggles = false, matches = false }: {
     rows: FileTreeRow<T>[]; view?: HistoryFilesViewport;
     row: Snippet<[T]>;
     controls?: Snippet<[FileTreeFolder<T>]>;
+    folderName?: Snippet<[FileTreeFolder<T>]>;
+    unit?: string;
     onToggle: (key: string) => void;
     onSelect?: (folder: FileTreeFolder<T>) => void;
     onMenu?: (event: MouseEvent, folder: FileTreeFolder<T>) => void;
@@ -34,8 +36,8 @@
 
   function folderLabel(entry: FileTreeFolder<T>) {
     const count = entry.files.length;
-    const unit = matches ? (count === 1 ? "match" : "matches") : (count === 1 ? "changed file" : "changed files");
-    return `${entry.name}, ${count} ${unit}`;
+    const label = matches ? (count === 1 ? "match" : "matches") : (count === 1 ? unit : unit + "s");
+    return `${entry.name}, ${count} ${label}`;
   }
 
   function folderMenu(event: MouseEvent, folder: FileTreeFolder<T>) {
@@ -99,7 +101,7 @@
           oncontextmenu={(event) => folderMenu(event, entry)}
         >
           <FileTreeFolderIcon path={entry.path} open={entry.open} />
-          <span>{entry.name}</span>
+          <span>{#if folderName}{@render folderName(entry)}{:else}{entry.name}{/if}</span>
           <i class="folder-dot" aria-hidden="true"></i>
         </button>
       </div>

@@ -101,6 +101,150 @@ async function exerciseFileGroupFocus(page) {
 }
 
 export const SCENARIOS = [
+  {
+    name: "Local History keeps the exact saved version across filtering and folder changes",
+    async run(ctx) {
+      const dir = repo(ctx.dir + "/versions", 1);
+      const noon = new Date();
+      noon.setDate(noon.getDate() - 1);
+      noon.setHours(12, 0, 0, 0);
+      const entries = ["older save", "newer save"].map((text, i) => {
+        const at = noon.getTime() + i * 60_000;
+        const id = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: dir, input: text, encoding: "utf8" }).trim();
+        return { at, since: at, path: "src/removed.txt", id, size: text.length };
+      });
+      write(dir, `.git/oxbow/local-history/${Math.floor(noon.getTime() / 86400000)}.jsonl`,
+        entries.map(entry => JSON.stringify(entry) + "\n").join(""));
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        await page.click("Local History");
+        const root = await page.until(() => document.querySelector('[data-file-list="local"]'), "saved file list");
+        const rows = () => [...root.querySelectorAll('button[title="src/removed.txt"]')];
+        const selected = () => root.querySelector('[aria-current=true]');
+        const detail = () => page.words(document.querySelector('[aria-label="Saved version"]'));
+        const key = (node, key) => node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        await page.until(() => rows().length === 2 && detail().includes("newer save"), "two versions");
+        if (!page.words(root).includes("Yesterday") || rows().some(row => !page.words(row).includes("deleted"))) throw Error("missing deletion or day");
+        rows()[0].click();
+        key(rows()[0], "ArrowDown");
+        await page.until(() => document.activeElement === rows()[1], "focus moves to the earlier save");
+        if (selected() !== rows()[0]) throw Error("moving focus replaced the diff");
+        key(rows()[1], "Enter");
+        await page.until(() => detail().includes("older save") && !detail().includes("newer save"), "older version");
+        const id = selected().dataset.fileFocus;
+        const input = root.querySelector("input");
+        input.focus();
+        input.value = "missing";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await page.until(() => !rows().length && detail().includes("Pick a version"), "hidden selection");
+        key(input, "Escape");
+        await page.until(() => selected()?.dataset.fileFocus === id, "restored version");
+        key(input, "ArrowDown");
+        await page.until(() => document.activeElement === rows()[0], "focus from filter");
+        if (selected() !== rows()[1]) throw Error("focus changed the saved version");
+        for (const [i, mode] of ["Tree", "List", "Tree"].entries()) {
+          root.querySelector('[aria-label="File list view"]').click();
+          await page.click("View as " + mode);
+          await page.until(() => rows()[1]?.dataset.fileFocus === id && selected() === rows()[1], mode);
+          if (!!root.querySelector(".folder-name") !== (mode === "Tree")) throw Error("wrong view");
+          if (i === 0) {
+            root.querySelector(".folder-name").click();
+            await page.until(() => !rows().length, "collapsed day folder");
+          }
+        }
+        const menu = () => rows()[1].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        menu();
+        await page.click("Compare with Current File");
+        await page.until(() => detail().includes("isn’t on disk") && detail().includes("older save") &&
+          !detail().includes("newer save") && selected().dataset.fileFocus === id, "compare older save");
+        menu();
+        await page.click("Restore This Version…");
+        await page.answer("Restore");
+      });
+      await eventually(() => fs.existsSync(path.join(dir, entries[0].path)), "restored file");
+      assert.equal(read(dir, entries[0].path), "older save");
+    },
+  },
+  {
+    name: "Quick Open ranks fuzzy hits, opens visible rows and scopes matching LFS files",
+    async run(ctx) {
+      const dir = repo(ctx.dir + "/quick", 1);
+      write(dir, "alpha/long-other-zebra-x.txt", "second\n");
+      write(dir, "zoo/ozone-x.txt", "first\n");
+      write(dir, "assets/ozone-x.art", "art\n");
+      git(dir, "add", "-A");
+      write(dir, ".gitattributes", "*.art filter=lfs diff=lfs merge=lfs -text\n");
+      git(dir, "add", ".gitattributes");
+      git(dir, "commit", "-qm", "Include artwork");
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        const key = (node, key, mods = {}) => node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods }));
+        const root = () => document.querySelector('[data-file-list="quick"]');
+        const open = async () => {
+          key(document.body, "p", { code: "KeyP", [/Mac/.test(navigator.platform) ? "metaKey" : "ctrlKey"]: true });
+          await page.until(() => root()?.querySelector("input") === document.activeElement, "Quick Open focus");
+          if (root().querySelectorAll("input").length !== 1) throw Error("duplicate input");
+        };
+        const input = () => root().querySelector("input");
+        const type = text => {
+          input().focus();
+          input().value = text;
+          input().dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const selected = () => root()?.querySelector('[aria-current=true]');
+        const rows = () => [...root().querySelectorAll("button.diff-list-file")];
+        await page.until(() => page.all('[role=treeitem]', "Include artwork").length, "selected commit");
+        await open();
+        await page.until(() => page.words(root()).includes("In the selected commit"), "commit files");
+        type("ozxtx");
+        const best = "zoo/ozone-x.txt";
+        await page.until(() => rows().length === 2 && selected()?.title === best, "ranked fuzzy results");
+        for (const mode of ["List", "Tree"]) {
+          root().querySelector('[aria-label="File list view"]').click();
+          await page.click("View as " + mode);
+          await page.until(() => selected()?.title === best && rows()[0] === selected(), "best result in " + mode);
+          if (input().value !== "ozxtx" || [...selected().querySelectorAll(".hit")].map(el => el.textContent).join("") !== "ozxtx")
+            throw Error("lost query or highlights");
+          input().focus();
+          key(input(), "ArrowDown");
+          await page.until(() => selected() === rows()[1], "next visible result");
+          key(input(), "ArrowUp");
+          await page.until(() => selected() === rows()[0], "previous visible result");
+        }
+        type("zoo");
+        const folder = await page.until(() => root().querySelector(".folder-name[title=zoo] .hit"), "folder highlight");
+        if (folder.textContent !== "zoo") throw Error("wrong directory match");
+        folder.closest("button").focus();
+        key(document.activeElement, "Escape");
+        await page.until(() => !input().value && document.activeElement === input(), "clear from tree");
+        type("ozxtx");
+        await page.until(() => rows().length === 2, "fuzzy tree");
+        root().querySelector(".folder-name").click();
+        await page.until(() => rows().length === 1, "collapsed best result");
+        input().focus();
+        key(input(), "ArrowDown");
+        await page.until(() => selected()?.title === "alpha/long-other-zebra-x.txt", "visible match");
+        key(input(), "Enter");
+        await page.until(() => !root() && page.all('[aria-label="Commits that changed the file"]').length, "File History");
+        await open();
+        await page.until(() => page.words(root()).includes("Recently opened") && rows()[0]?.title === "alpha/long-other-zebra-x.txt", "recent path");
+        type(">branch");
+        const palette = await page.until(() => document.querySelector('[aria-label="Command Palette"] input'), "command palette");
+        if (palette.value !== ">branch") throw Error("lost command text");
+        key(palette, "Escape");
+        await page.until(() => !palette.isConnected, "closed palette");
+        (await page.until(() => page.all("button.lfs", "*.art")[0], "Git LFS pattern")).click();
+        await page.click("Show Matching Files");
+        await page.until(() => root() && rows().length === 1 && selected()?.title === "assets/ozone-x.art", "LFS scope");
+        type("ozxtx");
+        await page.until(() => !rows().length, "no matching artwork");
+        key(input(), "Escape");
+        await page.until(() => !input().value && rows().length === 1, "clear without losing LFS scope");
+        key(input(), "Escape");
+        await page.until(() => !root(), "closed Quick Open");
+      });
+    },
+  },
   cloneExisting,
   commitSearch,
   {

@@ -48,3 +48,10 @@ test("returning to Tree opens only the selected leaf's ancestors including compa
   assert.deepEqual(fileTree(files, "a", closed).filter(row => row.kind === "file").map(row => row.file), files.slice(0, 1));
   assert.equal(closed.size, 2);
 });
+
+test("ranked trees order siblings by their first match, including files beside folders", () => {
+  const files = ["win.txt", "z/z.txt", "a/a.txt", "z/b.txt", "a.txt"].map(path => ({ path }));
+  const rows = fileTree(files, "quick", undefined, f => f.path, "source");
+  assert.deepEqual(rows.map(row => row.kind === "folder" ? row.name : row.key),
+    ["win.txt", "z", "z/z.txt", "z/b.txt", "a", "a/a.txt", "a.txt"]);
+});

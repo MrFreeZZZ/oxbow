@@ -1,5 +1,18 @@
 <script lang="ts">
-  import LucideIcon from "./LucideIcon.svelte";
+  import { tick, untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import { activateFile, moveHistoryFileFocus } from "./diffFileNavigation";
+  import type { FileFilterState } from "./fileFilter";
+  import FileList from "./FileList.svelte";
+  import FileListRow from "./FileListRow.svelte";
+  import { fileListDefaults } from "./fileListSettings";
+  import { fileListViewport } from "./fileListViewport.svelte";
+  import FileTree from "./FileTree.svelte";
+  import { fileTree, openFileAncestors, type FileTreeFolder } from "./fileTree";
+  import HistoryFileRows from "./HistoryFileRows.svelte";
+  import HistoryIcon from "./HistoryIcon.svelte";
+  import { registerHistoryFiles, revealHistoryFile } from "./historyFiles";
+  import { listView } from "./listView.svelte";
   import { useRepoScope } from "./repoScope";
   import { shortcut } from "./keys";
   // Quick Open (⌘P): pick any file in HEAD to open its File History, by typing a few letters of
@@ -33,9 +46,11 @@
   let changed = $state<string[]>([]);
   let error = $state<string | null>(null);
   // svelte-ignore state_referenced_locally
-  let query = $state(initial);
-  let active = $state(0);
-  let input = $state<HTMLInputElement>();
+  let filter = $state.raw<FileFilterState>({ text: initial });
+  const query = $derived(filter.text);
+  let field = $state<FileList>();
+  let activePath = $state<string | null>(null);
+  let beforeFilter: string | null = null;
   let listEl = $state<HTMLDivElement>();
   const LIMIT = 200;
 
@@ -44,7 +59,7 @@
       (f) => (files = f),
       (err) => (error = String(err)),
     );
-    input?.focus();
+    void field?.focus();
   });
   // Show Matching Files lasts until Quick Open closes, and so does reading the commit's files.
   const QUICK_LANE = "quick-open";
@@ -143,15 +158,57 @@
   const items = $derived(found.items);
   const total = $derived(found.total);
 
-  // A new query starts at the best match.
-  $effect(() => {
-    query;
-    active = 0;
+  const folders = new SvelteSet<string>();
+  const filteredFolders = new SvelteSet<string>();
+  const closed = $derived(query ? filteredFolders : folders);
+  const keyOf = (item: Item) => item.path;
+  const groups = $derived.by(() => {
+    const sections = new Map<Item["from"], Item[]>();
+    for (const item of items) {
+      if (!sections.has(item.from)) sections.set(item.from, []);
+      sections.get(item.from)!.push(item);
+    }
+    return [...sections].map(([from, files]) => ({
+      from,
+      tree: listView.tree ? fileTree(files, from, closed, keyOf, "source") : null,
+      rows: listView.tree ? [] : files.map(file => ({ key: file.path, file })),
+    }));
   });
+  const visible = $derived(groups.flatMap(({ tree, rows }) =>
+    tree ? tree.flatMap(row => row.kind === "file" ? [row.file] : []) : rows.map(row => row.file)));
+  const active = $derived(visible.find(item => item.path === activePath) ?? visible[0]);
+  const viewport = fileListViewport(undefined, () => groups);
+
+  function toggle(key: string) {
+    if (!closed.delete(key)) closed.add(key);
+  }
+
+  function filterFiles(next: FileFilterState) {
+    if (!query && next.text) beforeFilter = active?.path ?? null;
+    activePath = next.text ? null : beforeFilter;
+    filteredFolders.clear();
+    filter = next;
+    viewport.view.scrollTo(0);
+  }
+
+  function reveal() {
+    const item = active;
+    if (item) revealHistoryFile(listEl, item.path);
+  }
 
   $effect(() => {
-    const i = active;
-    requestAnimationFrame(() => listEl?.querySelector<HTMLElement>(`[data-index="${i}"]`)?.scrollIntoView({ block: "nearest" }));
+    const item = active;
+    if (item) void tick().then(() => { if (item === active) reveal(); });
+  });
+
+  // Preserve the highlighted file when the menu returns to a previously folded tree.
+  $effect(() => {
+    const tree = listView.tree;
+    untrack(() => {
+      const item = items.find(item => item.path === activePath) ?? items[0];
+      if (tree && item) openFileAncestors(closed, item.from, item.path);
+      void tick().then(reveal);
+    });
   });
 
   function open(item: Item) {
@@ -161,32 +218,35 @@
   }
 
   function onKey(event: KeyboardEvent) {
-    if (event.key === "ArrowDown") {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      active = Math.min(items.length - 1, active + 1);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      active = Math.max(0, active - 1);
+      const next = visible[visible.indexOf(active) + (event.key === "ArrowDown" ? 1 : -1)];
+      if (next) activePath = next.path;
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const item = items[active];
-      if (item) open(item);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      onClose();
+      if (active) open(active);
     }
   }
 
-  /** The path in pieces, with the matched letters marked. */
-  function pieces(path: string, hits: number[]): { text: string; hit: boolean; dir: boolean }[] {
-    const name = path.lastIndexOf("/") + 1;
+  // Escape in a nonempty field is handled by FileFilter. Keep the same two
+  // steps when focus has moved to a folder, a file or the view button.
+  function escape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || (event.target as Element).closest('[role="menu"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!query) return onClose();
+    filterFiles({ ...filter, text: "" });
+    void field?.focus();
+  }
+
+  function pieces(text: string, hits: number[], start: number) {
     const set = new Set(hits);
-    const out: { text: string; hit: boolean; dir: boolean }[] = [];
-    for (let i = 0; i < path.length; i++) {
-      const piece = { hit: set.has(i), dir: i < name };
+    const out: { text: string; hit: boolean }[] = [];
+    for (let i = 0; i < text.length; i++) {
+      const hit = set.has(start + i);
       const last = out[out.length - 1];
-      if (last && last.hit === piece.hit && last.dir === piece.dir) last.text += path[i];
-      else out.push({ text: path[i], ...piece });
+      if (last && last.hit === hit) last.text += text[i];
+      else out.push({ text: text[i], hit });
     }
     return out;
   }
@@ -194,54 +254,79 @@
   const heading: Record<Item["from"], string> = { recent: "Recently opened", commit: "", all: "All files" };
 </script>
 
+{#snippet highlight(text: string, hits: number[], start = 0, compact = false)}
+  {#each pieces(text, hits, start) as piece, k (k)}
+    <span class:hit={piece.hit}>{compact ? piece.text.replaceAll("/", " / ") : piece.text}</span>
+  {/each}
+{/snippet}
+
+{#snippet folderName(folder: FileTreeFolder<Item>)}
+  {@const path = folder.name.replaceAll(" / ", "/")}
+  {@render highlight(path, folder.files[0].hits, folder.path.length - path.length, true)}
+{/snippet}
+
+{#snippet leaf(item: Item)}
+  {#snippet identity()}
+    {@const path = splitPath(item.path)}
+    <HistoryIcon path={item.path} />
+    <span class="path">
+      <span class="name">{@render highlight(path.name, item.hits, path.dir.length)}</span>
+      {#if !listView.tree && fileListDefaults.folders && path.dir}
+        <span class="dir">{@render highlight(path.dir, item.hits)}</span>
+      {/if}
+    </span>
+  {/snippet}
+  <FileListRow fileKey={item.path} selected={active === item} target={item} identity={item.hits.length ? identity : undefined}
+    role="option" aria-selected={active === item} aria-label={item.path}
+    onmousemove={() => activePath = item.path} onclick={() => open(item)}
+    onkeydown={event => activateFile(event, () => open(item), true)}>
+    {#snippet metadata()}{#if active === item}<span class="enter">History ↵</span>{/if}{/snippet}
+  </FileListRow>
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onClose}></div>
-<div class="pop" role="dialog" aria-label="Open file history">
-  <div class="field">
-    <div class="search-control">
-      <LucideIcon name="search" size={13} />
-      <input bind:this={input} bind:value={query} onkeydown={onKey} placeholder="Find a file to see its history" spellcheck="false" autocomplete="off" aria-label="File name" />
-      {#if shortcut("quickOpen")}<span class="keys">{shortcut("quickOpen")}</span>{/if}
-      {#if query}<button type="button" class="clear" onclick={() => (query = "")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
-    </div>
-  </div>
-  <div class="list" bind:this={listEl} role="listbox" aria-label="Files">
-    {#if error}
-      <p class="note error">{error}</p>
-    {:else if !files}
-      <p class="note">Reading the files…</p>
-    {:else if !items.length}
-      <p class="note">{nav.quickPattern && !query ? `No committed file matches ${nav.quickPattern} yet.` : files.length ? `No file matches “${query}”.` : "This repository has no commits yet."}</p>
-    {:else}
-      {#each items as item, i (item.from + item.path)}
-        {#if i === 0 || items[i - 1].from !== item.from}
-          {#if !query.trim()}
-            <div class="heading">
-              {#if item.from === "commit" && commit}
-                In the selected commit <span class="mono">{shortId(commit.id)}</span> · {commit.summary}
-              {:else if nav.quickPattern}
-                Committed files <span class="mono">{nav.quickPattern}</span> matches
-              {:else}
-                {heading[item.from]}
-              {/if}
-            </div>
+<div class="pop" role="dialog" tabindex="-1" aria-label="Open file history" onkeydown={escape}>
+  <div class="standalone-files expanded-capsule active">
+    <FileList bind:this={field} variant="quick" {total} {filter} onFilter={filterFiles} onFilterCleared={reveal} onkeydown={onKey}>
+      {#snippet tools()}
+        {#if shortcut("quickOpen")}<span class="keys">{shortcut("quickOpen")}</span>{/if}
+      {/snippet}
+      <div class="list" bind:this={listEl} role="listbox" tabindex="-1" aria-label="Files" use:viewport.attach use:registerHistoryFiles={viewport.view}
+        onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
+        {#if error}
+          <p class="note error">{error}</p>
+        {:else if !files}
+          <p class="note">Reading the files…</p>
+        {:else if !items.length}
+          <p class="note">{nav.quickPattern && !query ? `No committed file matches ${nav.quickPattern} yet.` : files.length ? `No file matches “${query}”.` : "This repository has no commits yet."}</p>
+        {:else}
+          {#each groups as { from, tree, rows } (from)}
+            {#if !query.trim()}
+              <div class="heading">
+                {#if from === "commit" && commit}
+                  In the selected commit <span class="mono">{shortId(commit.id)}</span> · {commit.summary}
+                {:else if nav.quickPattern}
+                  Committed files <span class="mono">{nav.quickPattern}</span> matches
+                {:else}
+                  {heading[from]}
+                {/if}
+              </div>
+            {/if}
+            {#if tree}
+              <FileTree rows={tree} view={viewport.view} row={leaf} unit="file" folderName={query ? folderName : undefined} onToggle={toggle} enterToggles />
+            {:else}
+              <HistoryFileRows {rows} view={viewport.view}>
+                {#snippet row(entry)}{@render leaf(entry.file)}{/snippet}
+              </HistoryFileRows>
+            {/if}
+          {/each}
+          {#if total > items.length}
+            <p class="note">{(total - items.length).toLocaleString()} more {query.trim() ? "matches" : "files"}. Type more of the name to narrow it down.</p>
           {/if}
         {/if}
-        {@const p = splitPath(item.path)}
-        <button class="item" class:on={i === active} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => open(item)}>
-          <LucideIcon name="file" size={14} color="var(--text2)" />
-          {#if item.hits.length}
-            <span class="path">{#each pieces(item.path, item.hits) as piece, k (k)}<span class:dir={piece.dir} class:hit={piece.hit}>{piece.text}</span>{/each}</span>
-          {:else}
-            <span class="path"><span class="dir">{p.dir}</span>{p.name}</span>
-          {/if}
-          {#if i === active}<span class="enter">History ↵</span>{/if}
-        </button>
-      {/each}
-      {#if total > items.length}
-        <p class="note">{(total - items.length).toLocaleString()} more {query.trim() ? "matches" : "files"}. Type more of the name to narrow it down.</p>
-      {/if}
-    {/if}
+      </div>
+    </FileList>
   </div>
 </div>
 
@@ -255,32 +340,31 @@
   .pop {
     position: fixed;
     top: 64px;
-    left: 50%;
-    transform: translateX(-50%);
+    inset-inline: 0;
+    margin-inline: auto;
     z-index: 41;
     width: min(600px, calc(100vw - 48px));
     max-height: min(520px, calc(100vh - 120px));
     display: flex;
     flex-direction: column;
     border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-sheet);
+    color: var(--text);
+    padding: var(--space-1);
+  }
+  /* Keep the fixed File List View menu positioned against the window. */
+  .pop::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
     background: var(--sheet);
     -webkit-backdrop-filter: blur(30px) saturate(1.8);
     backdrop-filter: blur(30px) saturate(1.8);
     border: 0.5px solid var(--glass-border);
-    box-shadow: var(--shadow-sheet);
-    color: var(--text);
-    overflow: hidden;
   }
-  .field {
-    display: flex;
-    align-items: center;
-    height: 48px;
-    padding: 0 var(--space-3);
-    flex-shrink: 0;
-  }
-  .field > :global(.search-control) {
-    width: 100%;
-  }
+  .standalone-files { --cap-lane: var(--accent); }
   .keys {
     font-size: var(--text-caption);
     color: var(--text2);
@@ -288,11 +372,6 @@
     border-radius: var(--radius-s);
     padding: 2px 7px;
     flex-shrink: 0;
-  }
-  .list {
-    overflow-y: auto;
-    padding: 6px;
-    min-height: 0;
   }
   .heading {
     padding: 8px 10px 4px;
@@ -307,29 +386,16 @@
     font-family: var(--mono);
     font-weight: 400;
   }
-  .item {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: 100%;
-    height: 30px;
-    padding: 0 10px;
-    border-radius: var(--radius-m);
-    text-align: left;
-  }
-  .item.on {
-    background: var(--side-sel);
-  }
   .path {
-    flex-grow: 1;
+    display: flex;
+    gap: var(--space-1);
+    flex: 1;
     min-width: 0;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
-  .dir {
-    color: var(--text2);
-  }
+  .name, .dir { overflow: hidden; text-overflow: ellipsis; }
+  .name { flex: none; max-width: 100%; }
+  .dir { color: var(--text2); }
   .hit {
     font-weight: 700;
     color: var(--text);

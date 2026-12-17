@@ -3,17 +3,15 @@
   import { lane } from "./format";
   import type { FileFilterState } from "./fileFilter";
 
-  let { value = $bindable(""), filter, onFilter, onkeydown, color }: {
-    value?: string;
-    filter?: FileFilterState;
-    onFilter?: (state: FileFilterState) => void;
+  let { filter, onFilter, onkeydown, color }: {
+    filter: FileFilterState;
+    onFilter: (state: FileFilterState) => void;
     onkeydown?: (event: KeyboardEvent) => void;
     color?: number;
   } = $props();
-  const text = $derived(filter?.text ?? value);
+  const text = $derived(filter.text);
   function change(text: string) {
-    if (filter) onFilter?.({ ...filter, text });
-    else value = text;
+    onFilter({ ...filter, text });
   }
   let input = $state<HTMLInputElement>();
 
