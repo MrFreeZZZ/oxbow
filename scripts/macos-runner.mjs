@@ -6,14 +6,14 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { identity, platforms } from "./release.mjs";
+import { identity, platforms, publicKey } from "./release.mjs";
 import { verifyTransfer } from "./macos-package.mjs";
 
 const source = "MrFreeZZZ/oxbow";
 const build = "MrFreeZZZ/oxbow-build";
 const buildId = 1501045709;
 const workflow = 458331536;
-const policy = "4dc1272376f5ba3b08519ea3804097603f498383";
+const policy = "333d4de8324e2d923b4fe556e3749a50b3479517";
 const runnerId = 2;
 const grace = 120000;
 const poll = 15000;
@@ -26,13 +26,13 @@ function check(ok) {
   if (!ok) throw Error("Invalid Mac controller input or response");
 }
 
-export function prepare(channel, outputs) {
+export function prepare(channel, outputs, pilotKey) {
   const { sha, version, tag, epoch, base_release, commits_since_release } = outputs;
   const info = identity(channel, version, sha, tag);
   const all = JSON.parse(outputs.matrix).include.map(item => item.platform);
   check(isDeepStrictEqual(all, platforms[channel]));
   const matrix = all.filter(name => name.startsWith("darwin-"));
-  const resolve = JSON.stringify({ repository: source, ...info, epoch, base_release, commits_since_release, matrix });
+  const resolve = JSON.stringify({ repository: source, ...info, epoch, base_release, commits_since_release, matrix, pilot_key: pilotKey });
   return { resolve, digest: digest(resolve) };
 }
 
@@ -46,10 +46,12 @@ function request(env) {
   check(env.RUNNER_OS === "Linux" && env.RUNNER_ENVIRONMENT === "github-hosted" &&
     env.GITHUB_REPOSITORY === source && env.GITHUB_REPOSITORY_ID === "1405592001" &&
     env.GITHUB_WORKFLOW_REF === source + "/.github/workflows/" + channel + ".yml@" + ref);
+  if (env.OXBOW_PILOT === "true") check(event === "workflow_dispatch" && spec.pilot_key === publicKey());
+  else check(!Object.hasOwn(spec, "pilot_key"));
   check(event === "workflow_dispatch" || event === "push");
   const manual = event === "workflow_dispatch" && channel === "release";
   check(ref === (channel === "preview" ? "refs/heads/preview" : manual ? "refs/heads/main" : "refs/tags/" + tag));
-  check(manual || env.GITHUB_SHA === sha);
+  check((manual && !spec.pilot_key) || env.GITHUB_SHA === sha);
   const id = [env.GITHUB_RUN_ID, env.GITHUB_RUN_ATTEMPT, phase].join("-");
   check(/^[1-9]\d*-[1-9]\d*-(tests|package)$/.test(id));
   return { id, phase, resolve, spec };
@@ -385,7 +387,7 @@ if (import.meta.main) {
   try {
     const env = process.env;
     if (process.argv[2] === "prepare") {
-      const prepared = prepare(env.CHANNEL, JSON.parse(env.RESOLVED));
+      const prepared = prepare(env.CHANNEL, JSON.parse(env.RESOLVED), env.OXBOW_PILOT === "true" ? publicKey() : undefined);
       appendFileSync(env.GITHUB_OUTPUT, `resolve=${prepared.resolve}\ndigest=${prepared.digest}\n`);
     } else if (process.argv[2] === "run") {
       const controller = new AbortController();

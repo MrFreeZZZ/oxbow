@@ -5,9 +5,17 @@ on:
     tags: ['v[0-9][0-9][0-9][0-9].[0-9]+.[0-9]+']
   workflow_dispatch:
     inputs:
+      force_hosted:
+        description: Use GitHub-hosted runners for both macOS phases
+        type: boolean
+        default: false
+      pilot:
+        description: Test isolated packages without publishing
+        type: boolean
+        default: false
       tag:
-        description: Existing release tag (for example, v2026.9.0)
-        required: true
+        description: Existing production tag (required unless pilot builds main)
+        required: false
         type: string
 
 permissions:
@@ -19,13 +27,48 @@ concurrency:
 
 jobs:
   distribute:
+    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && inputs.pilot != true
     permissions:
-      contents: write
+      contents: read
+      actions: read
     uses: ./.github/workflows/distribution.yml
     with:
       channel: release
-      revision: ${{ inputs.tag || github.ref }}
+      revision: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
       tag: ${{ inputs.tag || github.ref_name }}
+      force_hosted: ${{ inputs.force_hosted == true }}
+      pilot: false
     secrets:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  pilot:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.pilot
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/distribution.yml
+    with:
+      channel: release
+      revision: ${{ github.sha }}
+      force_hosted: ${{ inputs.force_hosted == true }}
+      pilot: true
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.OXBOW_PILOT_SIGNING_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.OXBOW_PILOT_SIGNING_KEY_PASSWORD }}
+
+  publish:
+    needs: distribute
+    if: >-
+      ${{ !cancelled() && !failure() && needs.distribute.result == 'success' &&
+      needs.distribute.outputs.verified_id != '' && inputs.pilot != true }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      channel: release
+      artifact_id: ${{ needs.distribute.outputs.verified_id }}
+      attempt: ${{ needs.distribute.outputs.attempt }}
+      sha: ${{ needs.distribute.outputs.sha }}
+      version: ${{ needs.distribute.outputs.version }}
+      tag: ${{ needs.distribute.outputs.tag }}

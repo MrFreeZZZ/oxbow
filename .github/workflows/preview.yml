@@ -4,6 +4,15 @@ on:
   push:
     branches: [preview]
   workflow_dispatch:
+    inputs:
+      force_hosted:
+        description: Use GitHub-hosted runners for both macOS phases
+        type: boolean
+        default: false
+      pilot:
+        description: Test isolated packages without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,13 +23,47 @@ concurrency:
 
 jobs:
   distribute:
-    if: github.ref == 'refs/heads/preview'
+    if: github.ref == 'refs/heads/preview' && inputs.pilot != true
     permissions:
-      contents: write
+      contents: read
+      actions: read
     uses: ./.github/workflows/distribution.yml
     with:
       channel: preview
       revision: ${{ github.sha }}
+      force_hosted: ${{ inputs.force_hosted == true }}
+      pilot: false
     secrets:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  pilot:
+    if: github.ref == 'refs/heads/preview' && github.event_name == 'workflow_dispatch' && inputs.pilot
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/distribution.yml
+    with:
+      channel: preview
+      revision: ${{ github.sha }}
+      force_hosted: ${{ inputs.force_hosted == true }}
+      pilot: true
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.OXBOW_PILOT_SIGNING_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.OXBOW_PILOT_SIGNING_KEY_PASSWORD }}
+
+  publish:
+    needs: distribute
+    if: >-
+      ${{ !cancelled() && !failure() && needs.distribute.result == 'success' &&
+      needs.distribute.outputs.verified_id != '' && inputs.pilot != true }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      channel: preview
+      artifact_id: ${{ needs.distribute.outputs.verified_id }}
+      attempt: ${{ needs.distribute.outputs.attempt }}
+      sha: ${{ needs.distribute.outputs.sha }}
+      version: ${{ needs.distribute.outputs.version }}
+      tag: ${{ needs.distribute.outputs.tag }}

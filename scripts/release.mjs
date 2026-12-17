@@ -2,7 +2,7 @@
 // implementations to verify the Minisign format used by Tauri before publishing anything.
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
@@ -60,8 +60,92 @@ export function verifyArtifact(data, encodedSignature, encodedPublicKey, version
   requireValue(versions.length === 1 && versions[0].slice(8) === version, "Signature version does not match the release");
 }
 
+export function distributionPlan(channel, executor) {
+  requireValue(Object.hasOwn(platforms, channel) && ["hosted", "local"].includes(executor), "Invalid distribution route");
+  const targets = matrix.filter(item => platforms[channel].includes(item.platform));
+  const mac = targets.filter(item => item.os === "macos-latest");
+  return { hosted: executor === "hosted" ? mac : [], local: executor === "local" ? mac : [],
+    other: targets.filter(item => item.os !== "macos-latest") };
+}
+
+export function selectArtifacts(channel, executor, run, attempt, artifacts, claims) {
+  const { hosted, local, other } = distributionPlan(channel, executor);
+  const expected = [...hosted, ...local, ...other].map(item => item.platform);
+  const prefix = `distribution-${attempt}-`;
+  const current = artifacts.filter(item => item.name.startsWith(prefix));
+  requireValue(current.length === expected.length && Object.keys(claims).length === expected.length, "Unexpected artifact count");
+  const ids = expected.map(platform => {
+    const item = current.find(entry => entry.name === prefix + platform);
+    requireValue(item && item.expired === false && item.workflow_run?.id === run &&
+      Number.isSafeInteger(item.id) && item.id > 0 && String(item.id) === claims[platform], "Wrong distribution artifact ID");
+    return item.id;
+  });
+  requireValue(new Set(ids).size === ids.length, "Duplicate artifact ID");
+  return ids;
+}
+
+// download-artifact extracts a single ID directly and multiple IDs into named directories.
+// Inspect each tree before copying any file. The publish directory must be fresh.
+export function mergePackages(download, destination, info, attempt) {
+  const targets = platforms[info.channel];
+  const files = [];
+  if (targets.length > 1) {
+    const dirs = readdirSync(download, { withFileTypes: true });
+    requireValue(dirs.length === targets.length && dirs.every(item => item.isDirectory()), "Unexpected artifact directories");
+  }
+  for (const platform of targets) {
+    const root = targets.length === 1 ? download : join(download, `distribution-${attempt}-${platform}`);
+    const prefix = `Oxbow_${info.version}_${platform}`;
+    const mac = platform.startsWith("darwin-"), linux = platform.startsWith("linux-");
+    const filename = prefix + (mac ? ".app.tar.gz" : linux ? ".AppImage" : "-setup.exe");
+    const names = [filename, filename + ".sig"];
+    if (mac || linux) names.push(prefix + (mac ? ".zip" : ".deb"));
+    const entries = readdirSync(root, { withFileTypes: true });
+    requireValue(entries.length === names.length + 1 && entries.every(item => item.name === "metadata"
+      ? item.isDirectory() : item.isFile() && names.includes(item.name)), "Unexpected package files");
+    const meta = readdirSync(join(root, "metadata"), { withFileTypes: true });
+    requireValue(meta.length === 1 && meta[0].isFile() && meta[0].name === platform + ".json", "Unexpected package metadata");
+    const record = JSON.parse(readFileSync(join(root, "metadata", meta[0].name), "utf8"));
+    requireValue(record.platform === platform && record.filename === filename &&
+      JSON.stringify(record.installers) === JSON.stringify(names.slice(2)), "Mismatched package metadata");
+    for (const name of [...names, join("metadata", meta[0].name)]) files.push([join(root, name), join(destination, name)]);
+  }
+  mkdirSync(destination);
+  mkdirSync(join(destination, "metadata"));
+  for (const [file, dest] of files) copyFileSync(file, dest, constants.COPYFILE_EXCL);
+}
+
+function acceptedIds(env) {
+  const needs = JSON.parse(env.BUILD_JOBS);
+  const executor = env.MAC_EXECUTOR;
+  const { hosted, local, other } = distributionPlan(env.CHANNEL, executor);
+  const claims = {};
+  for (const [job, targets] of [["build", other], ["macos-build", hosted], ["macos-sign", local]]) {
+    const { result, outputs } = needs[job];
+    requireValue(result === (targets.length ? "success" : "skipped"), "Unexpected build job result");
+    for (const { platform } of targets) claims[platform] = outputs[platform];
+  }
+  const run = Number(env.GITHUB_RUN_ID);
+  const endpoint = `repos/${env.GITHUB_REPOSITORY}/actions/runs/${run}/artifacts?per_page=100`;
+  const pages = JSON.parse(execFileSync("gh", ["api", "--paginate", "--slurp", endpoint], { encoding: "utf8" }));
+  const items = pages.flatMap(page => page.artifacts);
+  requireValue(items.length === pages[0].total_count, "Incomplete artifact listing");
+  return selectArtifacts(env.CHANNEL, executor, run, Number(env.GITHUB_RUN_ATTEMPT), items, claims).join(",");
+}
+
+function updaterKey(pilot, pilotKey) {
+  const production = JSON.parse(readFileSync("app/src-tauri/tauri.conf.json", "utf8")).plugins.updater.pubkey;
+  if (!pilot) return production;
+  const packet = key => base64(base64(key).toString("utf8").trim().split(/\r?\n/)[1]);
+  requireValue(typeof pilotKey === "string" && /^[A-Za-z0-9+/]{64,510}={0,2}$/.test(pilotKey), "Missing pilot public key");
+  const test = packet(pilotKey);
+  requireValue(test.length === 42 && test.subarray(0, 2).toString() === "Ed" &&
+    !test.subarray(10).equals(packet(production).subarray(10)), "Pilot requires a separate signing key");
+  return pilotKey;
+}
+
 export function publicKey() {
-  return JSON.parse(readFileSync("app/src-tauri/tauri.conf.json", "utf8")).plugins.updater.pubkey;
+  return updaterKey(process.env.OXBOW_PILOT === "true", process.env.OXBOW_PILOT_PUBLIC_KEY);
 }
 
 function one(directory, suffix) {
@@ -156,14 +240,16 @@ export function environmentInfo() {
     baseRelease: process.env.OXBOW_BASE_RELEASE, commitsSinceRelease: process.env.OXBOW_COMMITS_SINCE_RELEASE };
 }
 
-export function buildConfig(info, { localMac = false } = {}) {
+export function buildConfig(info, { localMac = false, pilot = false, pilotKey } = {}) {
   identity(info.channel, info.version, info.sha, info.tag);
   const macOS = { bundleVersion: macBundleVersion(info.version), infoPlist: resolve("app/release-Info.plist") };
   if (localMac) macOS.signingIdentity = "-";
   return {
     version: info.version,
+    ...(pilot && { identifier: "app.oxbow.pilot" }),
     bundle: { createUpdaterArtifacts: !localMac, macOS },
-    plugins: { updater: { endpoints: [channels[info.channel].endpoint] } },
+    plugins: { updater: { endpoints: [channels[info.channel].endpoint],
+      ...(pilot && { pubkey: updaterKey(true, pilotKey), requireSignedVersion: true }) } },
   };
 }
 
@@ -245,7 +331,11 @@ function downloadTable(info, repository) {
 
 function main() {
   const command = process.argv[2];
-  if (command === "matrix") {
+  if (command === "select-artifacts") {
+    appendFileSync(process.env.GITHUB_OUTPUT, `ids=${acceptedIds(process.env)}\n`);
+  } else if (command === "merge-packages") {
+    mergePackages("downloads", "release-assets", environmentInfo(), process.env.GITHUB_RUN_ATTEMPT);
+  } else if (command === "matrix") {
     console.log(JSON.stringify({ include: matrix }));
   } else if (command === "prepare" || command === "resolve") {
     if (command === "prepare") {
@@ -256,18 +346,24 @@ function main() {
       }
     }
     const channel = command === "prepare" ? "release" : process.env.CHANNEL;
-    const outputs = resolvePublished(channel, command === "prepare" ? process.argv[3] : undefined, command === "prepare" ? undefined : process.env.RELEASE_TAG);
+    const pilot = command === "resolve" && channel === "release" && process.env.OXBOW_PILOT === "true";
+    const kind = command === "prepare" ? process.argv[3] : pilot ? "planned" : undefined;
+    const outputs = resolvePublished(channel, kind, command === "prepare" || pilot ? undefined : process.env.RELEASE_TAG);
     if (command === "prepare") {
       console.log(JSON.stringify(outputs, null, 2));
       return;
     }
     identity(channel, outputs.version, outputs.sha, outputs.tag);
     outputs.epoch = execFileSync("git", ["show", "-s", "--format=%ct", "HEAD"], { encoding: "utf8" }).trim();
-    outputs.matrix = JSON.stringify({ include: matrix.filter((item) => platforms[channel].includes(item.platform)) });
+    const plan = distributionPlan(channel, "hosted");
+    outputs.matrix = JSON.stringify({ include: [...plan.hosted, ...plan.other] });
+    outputs.darwin = JSON.stringify({ include: plan.hosted });
+    if (plan.other.length) outputs.other = JSON.stringify({ include: plan.other });
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(outputs).map(([k, v]) => `${k}=${v}\n`).join(""));
     console.log(JSON.stringify(outputs, null, 2));
   } else if (command === "config" || command === "config-macos") {
-    const config = buildConfig(environmentInfo(), { localMac: command === "config-macos" });
+    const config = buildConfig(environmentInfo(), { localMac: command === "config-macos",
+      pilot: process.env.OXBOW_PILOT === "true", pilotKey: process.env.OXBOW_PILOT_PUBLIC_KEY });
     writeFileSync("app/release-Info.plist", macInfoPlist(config.version));
     writeFileSync("app/release-config.json", `${JSON.stringify(config, null, 2)}\n`);
   } else if (command === "collect") {
