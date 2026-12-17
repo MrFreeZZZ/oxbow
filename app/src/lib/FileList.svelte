@@ -4,7 +4,7 @@
   import FileListMode from "./FileListMode.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { showFileFilter, type FileFilterState } from "./fileFilter";
-  import { fileListDefaults, fileListVariants, type FileListVariant } from "./fileListSettings";
+  import { fileListDefaults, type FileListVariant } from "./fileListSettings";
 
   let { variant, total, filter, onFilter, onFilterCleared, color, onkeydown, header, tools, children, collapsed = false,
     sharedMode = false, trigger = $bindable(), externalTrigger = false }: {
@@ -27,8 +27,11 @@
   let field = $state<FileFilter>();
   let button = $state<HTMLButtonElement>();
   let opened = $state(false);
-  const policy = $derived(fileListVariants[variant].filter);
-  const visible = $derived(showFileFilter(policy, total, filter, opened));
+  // Only collapse a row that can disappear completely. Shared actions or an
+  // inline view menu would otherwise leave a mostly empty toolbar behind.
+  const inlineMode = $derived(!header && !sharedMode);
+  const persistent = $derived(!!tools || inlineMode);
+  const visible = $derived(showFileFilter(total, filter, persistent || opened));
 
   // WebKit scrolls the focused input into view after painting its cleared value.
   // Restore a virtual row afterwards, unless the query or the owner changed again.
@@ -48,6 +51,11 @@
     return () => { trigger = undefined; };
   });
 
+  export function focusControl() {
+    if (field) field.focus();
+    else button?.focus({ preventScroll: true });
+  }
+
   export async function focus() {
     opened = true;
     await tick();
@@ -61,11 +69,17 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && !showFileFilter(policy, total, filter, false)) {
+    if (event.key === "Escape" && !showFileFilter(total, filter, persistent)) {
       event.preventDefault();
       event.stopPropagation();
       opened = false;
-      void tick().then(() => button?.focus({ preventScroll: true }));
+      void tick().then(() => {
+        const trigger = button;
+        if (!trigger) return;
+        trigger.classList.add("after-escape");
+        trigger.addEventListener("blur", () => trigger.classList.remove("after-escape"), { once: true });
+        trigger.focus({ preventScroll: true });
+      });
     } else onkeydown?.(event);
   }
 </script>
@@ -85,13 +99,11 @@
 <div class="file-list history-inline-files" class:rail={fileListDefaults.rail && variant !== "history" && variant !== "worktree" && !collapsed} data-file-list={variant}>
   <div class="history-file-list">
     {#if header}{@render header(controls)}{/if}
-    {#if !collapsed && (visible || tools || !header && (!sharedMode || !externalTrigger))}
+    {#if !collapsed && visible}
       <div class="tools">
-        {#if visible}
-          <FileFilter bind:this={field} {filter} onFilter={change} {color} onkeydown={keydown} />
-        {/if}
+        <FileFilter bind:this={field} {filter} onFilter={change} {color} onkeydown={keydown} />
         {@render tools?.()}
-        {#if !header}{@render controls()}{/if}
+        {#if inlineMode}<FileListMode />{/if}
       </div>
     {/if}
     {#if !collapsed}{@render children()}{/if}

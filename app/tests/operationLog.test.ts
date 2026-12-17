@@ -1,4 +1,4 @@
-import { fileListVariants } from "../src/lib/fileListSettings.ts";
+import { fileListDefaults } from "../src/lib/fileListSettings.ts";
 import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -165,9 +165,9 @@ const compiled = compileModule(ts.transpile(`${source}
   }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }),
   { filename: "oplog.svelte.js", generate: "client" }).js.code.replace(/^import .*;$/gm, "");
 const { OplogState, mountMenu, mountDeep, mountList, mountChanges, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot } = Function(
-  "fileListVariants", "ReadLane", "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "stepDates", "onDestroy",
+  "fileListDefaults", "ReadLane", "$", "windowApi", "untrack", "stepTarget", "sameTarget", "relativeTime", "stepDates", "onDestroy",
   compiled + "; return { OplogState, mountMenu, mountDeep, mountList, mountChanges, mountReflog, isRedo, undoRequest, SnapshotComparisonState, mountSnapshot };",
-)(fileListVariants, ReadLane, runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", stepDates, (cleanup: () => void) => runtime.user_effect(() => cleanup));
+)(fileListDefaults, ReadLane, runtime, {}, runtime.untrack, stepTarget, view.sameTarget, () => "Just now", stepDates, (cleanup: () => void) => runtime.user_effect(() => cleanup));
 
 function comparisonState(compareSnapshot: (id: string, after: boolean) => Promise<SnapshotComparison>) {
   const api = { compareSnapshot, stopReads: async () => {} };

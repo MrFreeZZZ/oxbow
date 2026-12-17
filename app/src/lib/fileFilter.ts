@@ -1,4 +1,4 @@
-import { fileListDefaults, type FileFilterPolicy } from "./fileListSettings.ts";
+import { fileListDefaults } from "./fileListSettings.ts";
 
 export type FileFilterState = { text: string };
 export type FileFilterTarget = { path: string; oldPath?: string | null } | { objectId: string };
@@ -16,9 +16,18 @@ export function compileFileFilter(state: FileFilterState): (file: FileFilterTarg
   };
 }
 
-export function showFileFilter(policy: FileFilterPolicy, total: number, state: FileFilterState, opened: boolean): boolean {
-  return policy === "always" || opened || state.text.length > 0
-    || !Number.isFinite(total) || total < 0 || total >= fileListDefaults.threshold;
+/** Count distinct source paths only until we know the filter belongs on screen. */
+export function fileFilterCount(rows: readonly { path: string }[]): number {
+  const paths = new Set<string>();
+  for (const { path } of rows) {
+    paths.add(path);
+    if (paths.size >= fileListDefaults.threshold) break;
+  }
+  return paths.size;
+}
+
+export function showFileFilter(total: number, state: FileFilterState, keepVisible: boolean): boolean {
+  return keepVisible || state.text.length > 0 || total >= fileListDefaults.threshold;
 }
 
 export type FileListGroup<T> = { label: string; files: T[]; disabled?: boolean };

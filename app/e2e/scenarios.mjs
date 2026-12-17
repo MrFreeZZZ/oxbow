@@ -186,10 +186,10 @@ export const SCENARIOS = [
       });
       await app.switchTo(summary);
       await app.js(async page => {
-        await page.until(() => page.all("h1", "Commit 2").length && page.button("Show file filter"), "updated small summary");
-        await page.click("Show file filter");
-        if (!document.activeElement.matches('input[aria-label="Filter files"]') || document.activeElement.value)
-          throw Error("New summary inherited the previous query");
+        const list = await page.until(() => page.all("h1", "Commit 2").length && document.querySelector('[data-file-list="summary"]'), "updated small summary");
+        const field = list.querySelector('input[aria-label="Filter files"]');
+        if (!field || field.value || !field.closest(".tools").querySelector('[aria-label="File list view"]'))
+          throw Error("The new summary needs an empty filter next to the view menu");
       });
       await app.switchTo(main);
     },
@@ -225,8 +225,7 @@ export const SCENARIOS = [
         key(rows()[1], "Enter");
         await page.until(() => detail().includes("older save") && !detail().includes("newer save"), "older version");
         const id = selected().dataset.fileFocus;
-        const input = root.querySelector("input");
-        input.focus();
+        const input = await page.openSmallFileFilter(root);
         input.value = "missing";
         input.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => !rows().length && detail().includes("Pick a version"), "hidden selection");
@@ -406,7 +405,8 @@ export const SCENARIOS = [
           };
           await mode("List");
           await browse("older");
-          await page.until(() => release && field(), "held first revision");
+          await page.until(() => release && root(), "held first revision");
+          await page.openSmallFileFilter(root());
           type("missing");
           await browse("main");
           await page.until(() => root()?.querySelector("[role=alert]")?.textContent.includes("Listing failed"), "Retry");
@@ -457,6 +457,13 @@ export const SCENARIOS = [
           window.fetch = fetch;
           JSON.stringify = stringify;
         }
+        await mode("List");
+        type("README");
+        await page.until(() => row("README.md") && !row(last), "filtered larger revision");
+        await browse("older");
+        await page.until(() => row("src/f1.txt") && !row("README.md"), "single file in the older revision");
+        const reopened = await page.openSmallFileFilter(root());
+        if (reopened.value) throw Error("The new revision inherited the previous file filter");
       });
     },
   },
@@ -2112,6 +2119,12 @@ export const SCENARIOS = [
           "first Escape clears the manual filter");
         escape();
         await page.until(() => !small.isConnected && document.activeElement === trigger(), "second Escape returns focus to the filter button");
+        const icon = trigger();
+        if (getComputedStyle(icon).outlineStyle !== "none") throw Error("Escape left a ring on the filter button");
+        icon.blur();
+        icon.focus({ preventScroll: true, focusVisible: true });
+        if (icon.matches(":focus-visible") && getComputedStyle(icon).outlineStyle === "none")
+          throw Error("Returning to the filter button lost its keyboard focus ring");
         filter.value = "src/4-path-1.txt";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => rows().length === 1 && rows()[0].title.includes("5-path-1"), "filter matches the old rename path");
@@ -3234,7 +3247,7 @@ export const SCENARIOS = [
       await app.keys("Ctrl+a", "typed by hand");
       await app.js(async page => {
         const root = document.querySelector('[data-file-list="conflicts"]');
-        const field = root.querySelector("input");
+        const field = await page.openSmallFileFilter(root);
         const editor = document.querySelector(".typed .cm-content");
         field.value = "a.txt";
         field.dispatchEvent(new Event("input", { bubbles: true }));

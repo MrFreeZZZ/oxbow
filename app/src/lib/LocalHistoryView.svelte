@@ -3,7 +3,7 @@
   import { useRepoScope } from "./repoScope";
   import { SvelteSet } from "svelte/reactivity";
   import { activateFile, fileFocusDirection, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
-  import { compileFileFilter, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterCount, type FileFilterState } from "./fileFilter";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import { fileListViewport } from "./fileListViewport.svelte";
@@ -159,7 +159,7 @@
       </p>
     {/if}
     <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(color)}>
-      <FileList variant="local" total={versions?.length ?? NaN} {filter} {color} onFilter={filterFiles} onFilterCleared={reveal} onkeydown={filterKey}>
+      <FileList variant="local" total={fileFilterCount(versions ?? [])} {filter} {color} onFilter={filterFiles} onFilterCleared={reveal} onkeydown={filterKey}>
         {#snippet header(controls)}
           <div class="file-heading">
             <div class="diff-list-row diff-list-group">

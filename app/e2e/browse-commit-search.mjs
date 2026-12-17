@@ -21,8 +21,8 @@ async function exerciseCommitSearch(page) {
   );
   const more = () => list.querySelector('button.more[aria-disabled="false"]');
   const root = list.closest('[data-file-list="content"]');
-  const filter = root?.querySelector('[aria-label="Filter files"]');
-  if (!filter) throw new Error("Content needs a separate file filter");
+  const filter = await page.openSmallFileFilter(root);
+  if (!input.isConnected || input === filter) throw new Error("Content needs a separate file filter");
   const narrow = (text) => {
     filter.focus();
     filter.value = text;

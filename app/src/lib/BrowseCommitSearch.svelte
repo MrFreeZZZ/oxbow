@@ -7,7 +7,7 @@
   import FileTree from "./FileTree.svelte";
   import { fileTree, openFileAncestors } from "./fileTree";
   import { listView } from "./listView.svelte";
-  import { compileFileFilter, fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterCount, fileFilterActive, type FileFilterState } from "./fileFilter";
   import { fileRowHeight } from "./fileListSettings";
   import { activateFile, fileFocusDirection, focusFileRow, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
   import HistoryFileRows from "./HistoryFileRows.svelte";
@@ -193,7 +193,7 @@
 {/snippet}
 
 <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(color ?? 0)}>
-  <FileList bind:this={field} variant="content" total={next ? NaN : hits.length} {filter} {color}
+  <FileList bind:this={field} variant="content" total={fileFilterCount(hits)} {filter} {color}
     onFilter={filterFiles} onFilterCleared={restorePosition} onkeydown={filterKey}>
     {#snippet header(controls)}
       <div class="file-heading">

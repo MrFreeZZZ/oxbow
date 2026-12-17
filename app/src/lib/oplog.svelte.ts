@@ -3,7 +3,7 @@
 
 import { api as windowApi } from "./api";
 import type { Icon, Request } from "./confirm.svelte";
-import { fileListVariants } from "./fileListSettings";
+import { fileListDefaults } from "./fileListSettings";
 import { relativeTime } from "./format";
 import { actionIconNames } from "./icons";
 import type { LucideName } from "./LucideIcon.svelte";
@@ -43,7 +43,7 @@ class LogView {
     ...rowState(),
     category: "commits" as "commits" | "stashes" | "files",
     filters: { text: "", size: "all" as SizeBand },
-    limit: fileListVariants.deep.pageSize,
+    limit: fileListDefaults.deepPageSize,
   });
   reflog = $state({
     ...rowState(),
@@ -60,7 +60,7 @@ class LogView {
   }
 
   filterDeep(filters: Partial<typeof this.deep.filters>, category = this.deep.category) {
-    this.deep = { ...rowState(), category, filters: { ...this.deep.filters, ...filters }, limit: fileListVariants.deep.pageSize };
+    this.deep = { ...rowState(), category, filters: { ...this.deep.filters, ...filters }, limit: fileListDefaults.deepPageSize };
   }
 
   filter(source = "", kind = "", text = "", allMoves = false, date: StepDate = "Any date") {

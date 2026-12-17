@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compileFileFilter, showFileFilter } from "../src/lib/fileFilter.ts";
+import { compileFileFilter, showFileFilter, fileFilterCount } from "../src/lib/fileFilter.ts";
 
 test("file filter matches both rename paths and keeps metacharacters literal", () => {
   const file = { path: "src/new.ts", oldPath: "src/old.ts" };
@@ -42,14 +42,18 @@ test("compiled queries preserve the order, values and identity of loaded rows", 
   assert.deepEqual(files.filter(compileFileFilter(state)), [files[1]]);
 });
 
-test("the filter stays accessible when the original total drops below five", () => {
+test("every list shows the filter automatically starting at five source files", () => {
   const empty = { text: "" };
-  assert.equal(showFileFilter("threshold", 4, empty, false), false);
-  assert.equal(showFileFilter("threshold", 5, empty, false), true);
-  assert.equal(showFileFilter("threshold", 4, { text: "src" }, false), true);
-  assert.equal(showFileFilter("threshold", 0, { text: " " }, false), true);
-  assert.equal(showFileFilter("threshold", 4, empty, true), true);
-  assert.equal(showFileFilter("threshold", NaN, empty, false), true);
-  assert.equal(showFileFilter("threshold", -1, empty, false), true);
-  assert.equal(showFileFilter("always", 0, empty, false), true);
+  for (const total of [0, 1, 4, NaN, -1]) assert.equal(showFileFilter(total, empty, false), false);
+  for (const total of [5, 6, 100]) assert.equal(showFileFilter(total, empty, false), true);
+  assert.equal(showFileFilter(4, { text: "src" }, false), true);
+  assert.equal(showFileFilter(0, { text: " " }, false), true);
+  assert.equal(showFileFilter(4, empty, true), true);
+  assert.equal(showFileFilter(NaN, { text: "src" }, false), true);
+});
+
+test("repeated hits and versions of a path count as one file for the threshold", () => {
+  const rows = ["a", "b", "c", "dir/a", "a", "a"].map(path => ({ path }));
+  assert.equal(fileFilterCount(rows), 4);
+  assert.equal(fileFilterCount([...rows, { path: "A" }]), 5);
 });

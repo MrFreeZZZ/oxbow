@@ -8,7 +8,7 @@
   import type { FileFilterState } from "./fileFilter";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
-  import { fileListDefaults, fileListVariants } from "./fileListSettings";
+  import { fileListDefaults } from "./fileListSettings";
   import { fileListViewport } from "./fileListViewport.svelte";
   import FileTree from "./FileTree.svelte";
   import { fileTree, openFileAncestors } from "./fileTree";
@@ -76,7 +76,7 @@
     path: hierarchy(entry.id), entry,
   })), "objects", closed, file => file.entry.id) : null);
   const viewport = fileListViewport(undefined, () => tree ?? fileRows);
-  const { pageSize } = fileListVariants.deep;
+  const pageSize = fileListDefaults.deepPageSize;
   let anchor: { key: string; offset: number; limit: number } | undefined;
 
   function toggle(key: string) {

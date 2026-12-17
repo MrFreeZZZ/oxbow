@@ -142,13 +142,13 @@ const lib = (file: string) => fs.readFileSync(new URL("../src/lib/" + file, impo
 const logSource = lib("oplog.svelte.ts").replace(/^import .*;$/gm, "").replace(/^export /gm, "");
 const compiledLog = compileModule(ts.transpile(logSource, { target: ts.ScriptTarget.ES2022 }),
   { filename: "oplog.svelte.js", generate: "server" }).js.code.replace(/^import .*;$/gm, "");
-const createLogModule = Function("$", "windowApi", "actionIconNames", "ReadLane", "fileListVariants",
+const createLogModule = Function("$", "windowApi", "actionIconNames", "ReadLane", "fileListDefaults",
   compiledLog + "; return { OplogState, entryIcon, moveIcon };");
-const { OplogState, entryIcon, moveIcon } = createLogModule(server, {}, actionIconNames, ReadLane, settings.fileListVariants);
+const { OplogState, entryIcon, moveIcon } = createLogModule(server, {}, actionIconNames, ReadLane, settings.fileListDefaults);
 
 test("Deep Recovery starts and resets the filtered list with the same page size", () => {
-  const variants = { ...settings.fileListVariants, deep: { ...settings.fileListVariants.deep, pageSize: 17 } };
-  const { OplogState } = createLogModule(server, {}, actionIconNames, ReadLane, variants);
+  const defaults = { ...settings.fileListDefaults, deepPageSize: 17 };
+  const { OplogState } = createLogModule(server, {}, actionIconNames, ReadLane, defaults);
   const { screen } = new OplogState();
   assert.equal(screen.deep.limit, 17);
   screen.deep.limit = 51;

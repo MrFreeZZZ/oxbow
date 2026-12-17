@@ -6,6 +6,7 @@
   import CollapseFilesButton from "./CollapseFilesButton.svelte";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
+  import { fileListDefaults } from "./fileListSettings";
   import type { FileFilterState } from "./fileFilter";
   import { listView } from "./listView.svelte";
   import { activateFile, fileFocusDirection, focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
@@ -79,6 +80,19 @@
   const row = $derived(lookup(rev));
   /** Each folder's entries once read, by its path ("" for the top). */
   let folders = $state.raw(new Map<string, TreeItem[]>());
+  // A path listing knows the whole revision. In a lazy tree only count files
+  // already read, without walking closed folders just to decide on a control.
+  let pathCount = $state<number>();
+  const fileCount = $derived.by(() => {
+    if (pathCount !== undefined) return pathCount;
+    let count = 0;
+    for (const entries of folders.values()) {
+      for (const item of entries) {
+        if (item.kind !== "folder" && ++count >= fileListDefaults.threshold) return count;
+      }
+    }
+    return count;
+  });
   let open = $state.raw(new Set<string>());
   let error = $state<string | null>(null);
   let filter = $state.raw<FileFilterState>({ text: "" });
@@ -236,7 +250,7 @@
     mode = value;
     await tick();
     if (content) contentSearch?.focus();
-    else field?.focus();
+    else field?.focusControl();
   }
 
   function pickHit(hit: BrowseSearchHit, query: string, matchCase: boolean) {
@@ -266,6 +280,7 @@
       menu = null;
       closedMatches = new Set();
       folders = new Map();
+      pathCount = undefined;
       open = new Set();
       error = null;
       find = { text: "", matchCase: false };
@@ -475,6 +490,7 @@
         all = await listing;
       }
       if (!current()) return;
+      if (all) pathCount = all.length;
       worker ??= new Worker(new URL("./fileSearch.worker.ts", import.meta.url), { type: "module" });
       worker.onmessage = (event: MessageEvent<FileSearchResult>) => {
         if (!current() || event.data.id !== id) return;
@@ -620,62 +636,62 @@
       {#if label}<span class="label" title={label}>{label}</span>{/if}
       <span class="summary" title={row?.summary}>{row?.summary ?? ""}</span>
     </div>
-    {#if content}
-      {#key rev}
+    {#key rev}
+      {#if content}
         <BrowseCommitSearch bind:this={contentSearch} {rev} color={row?.graph.color} picked={jump} onPick={pickHit} {modeControl} />
-      {/key}
-    {:else}
-      <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(row?.graph.color ?? 0)}>
-        <FileList bind:this={field} variant={snapshot ? "saved" : "browse"} total={NaN} {filter}
-          onFilter={filterFiles} onFilterCleared={restorePosition} onkeydown={filterKey} color={row?.graph.color}>
-          {#snippet header(controls)}
-            <div class="file-heading">
-              <div class="diff-list-row diff-list-group">
-                {@render modeControl()}
-                {#if !canSearchContent}<span class="gtitle">Files</span>{/if}
+      {:else}
+        <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(row?.graph.color ?? 0)}>
+          <FileList bind:this={field} variant={snapshot ? "saved" : "browse"} total={fileCount} {filter}
+            onFilter={filterFiles} onFilterCleared={restorePosition} onkeydown={filterKey} color={row?.graph.color}>
+            {#snippet header(controls)}
+              <div class="file-heading">
+                <div class="diff-list-row diff-list-group">
+                  {@render modeControl()}
+                  {#if !canSearchContent}<span class="gtitle">Files</span>{/if}
+                </div>
+                {#if listView.tree}
+                  <CollapseFilesButton label="Collapse All Folders" disabled={!expanded.size} onclick={collapseFolders} />
+                {/if}
+                {@render controls()}
               </div>
-              {#if listView.tree}
-                <CollapseFilesButton label="Collapse All Folders" disabled={!expanded.size} onclick={collapseFolders} />
-              {/if}
-              {@render controls()}
-            </div>
-          {/snippet}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-          <div class="list" class:file-tree={listView.tree} bind:this={list} use:fileViewport.attach
-            use:registerHistoryFiles={fileViewport.view} role={listView.tree ? "tree" : "group"}
-            aria-label="Folders and files" tabindex="-1" onkeydown={event => moveHistoryFileFocus(event, fileViewport.view)}>
-            {#if rows.length}
-              <HistoryFileRows {rows} view={fileViewport.view}>
-                {#snippet row(r)}
-                  {#if listView.tree}
-                    <FileTreeRow depth={r.depth} fileKey={r.key} folderOpen={r.item.kind === "folder" ? expanded.has(r.key) : undefined}>
+            {/snippet}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+            <div class="list" class:file-tree={listView.tree} bind:this={list} use:fileViewport.attach
+              use:registerHistoryFiles={fileViewport.view} role={listView.tree ? "tree" : "group"}
+              aria-label="Folders and files" tabindex="-1" onkeydown={event => moveHistoryFileFocus(event, fileViewport.view)}>
+              {#if rows.length}
+                <HistoryFileRows {rows} view={fileViewport.view}>
+                  {#snippet row(r)}
+                    {#if listView.tree}
+                      <FileTreeRow depth={r.depth} fileKey={r.key} folderOpen={r.item.kind === "folder" ? expanded.has(r.key) : undefined}>
+                        {@render entry(r)}
+                      </FileTreeRow>
+                    {:else}
                       {@render entry(r)}
-                    </FileTreeRow>
-                  {:else}
-                    {@render entry(r)}
-                  {/if}
-                {/snippet}
-              </HistoryFileRows>
-            {:else if !paged && error}
-              <p class="error" role="alert">{error}</p>
-              <button class="button small" onclick={() => revealTree()}>Retry</button>
-            {:else if paged && !page && !pathError}
-              <p class="hint" role="status">Listing the files…</p>
-            {:else if !paged && !folders.has("")}
-              <p class="hint" role="status">Reading the files…</p>
-            {:else if !paged || !pathError}
-              <p class="hint" role="status">{query ? `No file of ${shortId(rev)} has “${query}” in its path.` : "This commit has no files."}</p>
-            {/if}
-            {#if paged && (pathError || page?.next)}
-              {#if pathError}<p class="error" role="alert">{pathError}</p>{/if}
-              <button class="button small path-more" bind:this={more} aria-disabled={pathBusy} onclick={() => {
-                if (!pathBusy) void filterPaths(rev, query, page?.next);
-              }}>{pathBusy ? "Listing the files…" : pathError ? "Retry" : "Show More"}</button>
-            {/if}
-          </div>
-        </FileList>
-      </div>
-    {/if}
+                    {/if}
+                  {/snippet}
+                </HistoryFileRows>
+              {:else if !paged && error}
+                <p class="error" role="alert">{error}</p>
+                <button class="button small" onclick={() => revealTree()}>Retry</button>
+              {:else if paged && !page && !pathError}
+                <p class="hint" role="status">Listing the files…</p>
+              {:else if !paged && !folders.has("")}
+                <p class="hint" role="status">Reading the files…</p>
+              {:else if !paged || !pathError}
+                <p class="hint" role="status">{query ? `No file of ${shortId(rev)} has “${query}” in its path.` : "This commit has no files."}</p>
+              {/if}
+              {#if paged && (pathError || page?.next)}
+                {#if pathError}<p class="error" role="alert">{pathError}</p>{/if}
+                <button class="button small path-more" bind:this={more} aria-disabled={pathBusy} onclick={() => {
+                  if (!pathBusy) void filterPaths(rev, query, page?.next);
+                }}>{pathBusy ? "Listing the files…" : pathError ? "Retry" : "Show More"}</button>
+              {/if}
+            </div>
+          </FileList>
+        </div>
+      {/if}
+    {/key}
   </section>
 
   <section class="main" style:width={`${panelWidth}px`} style:max-width={panelMaxWidth}

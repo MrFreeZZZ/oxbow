@@ -260,6 +260,7 @@
   padding: var(--fl-filter-padding-top) 0 var(--fl-filter-padding-bottom) var(--history-file-indent);
 }
 .file-list .tools > .search-control { flex: 1; }
+.show-file-filter.after-escape:focus { outline: none; }
 .file-list .diff-list-file,
 .file-list .diff-list-file > button.name,
 .file-list .file-mainline,
