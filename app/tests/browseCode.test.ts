@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { BrowseMatches, browseText, scanBrowseMatches } from "../src/lib/browseTree.ts";
-import { SYNTAX_BLOCK_LINES, saveSyntaxBoundary, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
+import { SYNTAX_BLOCK_LINES, saveSyntaxBoundary, syntaxRanges, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxJob, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "../src/lib/browseCodeSyntax.ts";
 import { codeAt, codeRun, packDiffRanges } from "../src/lib/diffSyntax.ts";
 import { createSyntaxPalette } from "../src/lib/syntaxPalette.ts";
 import { createDiffHighlight } from "../src/lib/diffHighlight.ts";
@@ -92,13 +92,15 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     },
   };
   const global = Object.assign(globalThis, { self: worker });
-  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number, inherit?: SyntaxCheckpoint, theme?: string, skipBrackets?: boolean, checkpoint?: SyntaxBoundary) => {
+  const submit = (data: SyntaxJob) => {
     const received: SyntaxBlock[] = [];
-    blocks.set(id, received);
-    const complete = new Promise<void>((resolve) => done.set(id, resolve));
-    worker.onmessage({ data: { id, path, text, maxLine, fromBlock, resume, inherit, theme, skipBrackets, checkpoint } });
+    blocks.set(data.id, received);
+    const complete = new Promise<void>((resolve) => done.set(data.id, resolve));
+    worker.onmessage({ data });
     return { received, complete };
   };
+  const start = (id: number, path: string, text: string, maxLine?: number, fromBlock?: number, resume?: number, inherit?: SyntaxCheckpoint, theme?: string, skipBrackets?: boolean, checkpoint?: SyntaxBoundary) =>
+    submit({ id, path, text, maxLine, fromBlock, resume, inherit, theme, skipBrackets, checkpoint });
 
   try {
     await import("../src/lib/browseCode.worker.ts");
@@ -383,6 +385,30 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     assert.equal(far.received[0].checkpoints?.[0].block, 1);
     assert.equal(far.received[0].checkpoints?.at(-1)?.block, 390);
 
+    const throughLine = 390 * SYNTAX_BLOCK_LINES + 1;
+    const job = { path: "deep.ts", resume: 106, fromBlock: 390, maxLine: throughLine, savePartial: true };
+    const empty = submit({ id: 101, ...job, text: "\n".repeat(throughLine) });
+    await empty.complete;
+    const partialBoundary = { block: 390, throughLine, offset: throughLine };
+    assert.deepEqual(empty.received[0].partial, partialBoundary);
+    assert.equal(empty.received[0].checkpoints?.length, 23);
+    const extension = { ...job, maxLine: throughLine + 1, partial: partialBoundary, text: "const n = 1;\n" };
+    let nowForLine = 0;
+    const expiredLine = t.mock.method(Date, "now", () => nowForLine += 201);
+    const incomplete = submit({ id: 102, ...extension });
+    await incomplete.complete;
+    expiredLine.mock.restore();
+    assert.deepEqual(incomplete.received, []);
+    assert.deepEqual(terminal.at(-1), { id: 102, incomplete: true, line: throughLine + 1 });
+    const retry = submit({ id: 103, ...extension });
+    await retry.complete;
+    assert.deepEqual(retry.received[0].appendFrom, partialBoundary);
+    assert.equal(retry.received[0].ranges[0], partialBoundary.offset);
+    const stale = submit({ id: 104, ...extension });
+    await stale.complete;
+    assert.ok(restarted.has(104), "only the latest partial is retained");
+    assert.deepEqual(stale.received, []);
+
     const warmup = Promise.withResolvers<void>();
     let ignored = false;
     const warmupHook = registerHooks({
@@ -421,6 +447,10 @@ test("the shared Shiki worker keeps document context and replaces obsolete reque
     const beforeIdle = turns;
     assert.equal(idleTasks.size, 1);
     idleTasks.get(idleId)!();
+    const lost = submit({ id: 105, ...extension, partial: retry.received[0].partial, maxLine: throughLine + 2 });
+    await lost.complete;
+    assert.ok(restarted.has(105));
+    assert.deepEqual(lost.received, []);
     const expired = start(51, "example.ts", document.slice(checkpoint.offset), SYNTAX_BLOCK_LINES + 1, 1, 100,
       undefined, undefined, undefined, checkpoint);
     await expired.complete;
@@ -555,6 +585,113 @@ function rustWorkers(t: TestContext) {
   });
   return { workers, fetch, bytes };
 }
+
+for (const engine of ["javascript", "oniguruma", "rust"] as const) {
+  test(`Diff on ${engine} tokenizes each revealed line once and matches a full JS pass`, async t => {
+    const workers = engine === "rust" ? rustWorkers(t).workers : localWorkers(t);
+    const client = createSyntaxWorker(3000, undefined, engine === "rust" ? engine : "oniguruma");
+    const theme = "vscode-2026/dark";
+    t.mock.method(Date, "now", () => 0);
+    const path = "context.ts";
+    const lines = ["const a = [ /* кот 🐈", ...Array<string>(92).fill("a comment ]"), "*/ {",
+      ...Array<string>(160).fill("n: 1,"), "x: [", "2]", "}];"];
+    const text = lines.join("\n");
+    const row = (n: number): DiffLine => ({ kind: "context", oldLine: n, newLine: n, text: lines[n - 1], words: null });
+    const run = codeRun({ start: 1, text })!;
+    const oracle = createSyntaxWorker();
+    assert.ok(await oracle.read(path, text, ({ block, ranges }) => {
+      run.blocks[block].value = { ...packDiffRanges(ranges), theme };
+    }, { theme, signal: new AbortController().signal }));
+    const diff: FileDiff = {
+      file: { path, oldPath: null, status: "modified", additions: 1, deletions: 1, binary: false },
+      hunks: [], old: { kind: "blob", id: "left" }, new: { kind: "blob", id: "right" }, limited: false, tooLarge: false,
+    };
+    let reads = 0;
+    const replies: SyntaxBlock[] = [];
+    const syntax = createDiffHighlight(async () => { reads++; return new TextEncoder().encode(text); }, {
+      mac: engine !== "javascript",
+      readSyntax(path, text, accept, options) {
+        return client.read(path, text, block => { replies.push(block); return accept(block); }, options);
+      },
+    });
+    syntax.theme(theme);
+    syntax.active(true);
+    try {
+      syntax.attach(diff, { diff, split: true, near: true });
+      const ranges = syntax.rangesFor(diff);
+      for (const last of [30, 50, 94, 158, 206, 255, 256, 257, 30]) {
+        const leave = syntax.need(diff, true, { left: [1, last], right: [1, last] });
+        for (let retry = 0; retry < 500; retry++) {
+          await new Promise(resolve => setTimeout(resolve, 2));
+          if (ranges(row(last), "left", lines[last - 1]).length) break;
+        }
+        for (let n = 1; n <= last; n++) {
+          const line = row(n);
+          const expected = codeAt([run], n, line.text, theme);
+          for (const side of ["left", "right"] as const) assert.deepEqual(ranges(line, side, line.text), expected);
+        }
+        if (last === 206) {
+          const jobs = workers[1].sent.filter(input => "path" in input);
+          const counts = [...new Set(jobs.map(job => job.resume))].map(id =>
+            jobs.filter(job => job.resume === id).reduce((sum, job) => sum + job.text.split("\n").length - 1, 0));
+          assert.deepEqual(counts, [206, 206]);
+        }
+        leave();
+      }
+      assert.equal(reads, 2);
+      assert.equal(replies.length, 16);
+      assert.ok(replies.every(block => block.engine === engine));
+      assert.deepEqual(replies.filter((_, i) => i % 2 === 0).map(block => block.appendFrom?.throughLine),
+        [undefined, 30, 50, 94, 158, 206, 255, undefined]);
+    } finally { syntax.active(false); syntax.reset(); }
+  });
+}
+
+test("a fresh worktree read cannot resume a partial comment on a colliding line hash", async t => {
+  localWorkers(t);
+  const client = createSyntaxWorker();
+  const old = "/* 002kvv";
+  const next = "// 000pb0";
+  const source = (first: string) => first + "\n" + "const x = 1;\n".repeat(256);
+  const hashes = [old, next].map(first => codeRun({ start: 1, text: source(first) })!.hashes[0]);
+  assert.equal(hashes[0], hashes[1]);
+  const path = "collision.ts";
+  const diff: FileDiff = {
+    file: { path, oldPath: null, status: "modified", additions: 1, deletions: 1, binary: false },
+    hunks: [], old: null, new: { kind: "worktree", path }, limited: false, tooLarge: false,
+  };
+  let first = old;
+  const syntax = createDiffHighlight(async () => new TextEncoder().encode(source(first)), { readSyntax: client.read });
+  const role = (newLine: number) => syntax.rangesFor(diff)({ kind: "added", newLine, oldLine: null, words: null,
+    text: "const x = 1;" }, "right", "const x = 1;")[0]?.role;
+  const show = (near: boolean) => syntax.attach(diff, { diff, split: false, near });
+  const wait = async (n: number) => {
+    for (let retry = 0; retry < 500 && !role(n); retry++) await new Promise(resolve => setTimeout(resolve, 2));
+  };
+  syntax.active(true);
+  try {
+    show(true);
+    const hide = syntax.need(diff, false, { right: [257, 257] });
+    await wait(257);
+    assert.equal(role(257), "com");
+    hide();
+    syntax.need(diff, false, { right: [1, 1] });
+    const firstLine: DiffLine = { kind: "added", newLine: 1, oldLine: null, words: null, text: old };
+    const ready = () => syntax.rangesFor(diff)(firstLine, "right", old).length;
+    for (let retry = 0; retry < 500 && !ready(); retry++) await new Promise(resolve => setTimeout(resolve, 2));
+    assert.ok(ready());
+    show(false);
+    first = next;
+    show(true);
+    syntax.need(diff, false, { right: [2, 2] });
+    await wait(2);
+    assert.equal(role(2), "kw");
+    assert.equal(role(257), undefined, "offscreen colors from the old copy were discarded");
+    syntax.need(diff, false, { right: [257, 257] });
+    await wait(257);
+    assert.equal(role(257), "kw");
+  } finally { syntax.active(false); syntax.reset(); }
+});
 
 test("Rust matches JS ranges through embedded languages, theme revisions and a fresh worker", async (t) => {
   const { workers } = rustWorkers(t);
@@ -995,6 +1132,56 @@ function fakeEngines(t: TestContext, create?: (name?: string) => void) {
   Object.assign(globalThis, { Worker: FakeWorker });
   return workers;
 }
+
+test("a missing partial replays from a full boundary within the original deadline, then JS rebuilds from scratch", async t => {
+  const workers = fakeEngines(t);
+  const syntax = createSyntaxWorker(3000, undefined, "rust");
+  const text = "\n".repeat(257) + "let x = 1;";
+  const options = { signal: new AbortController().signal, diff: { mac: true, run: {} }, resume: 42, budgetMs: 2000, fromBlock: 1 };
+  const checkpoint = { block: 1, offset: 256 };
+  const partial = { block: 1, throughLine: 257, offset: 257 };
+  const begin = () => syntax.read("file.ts", text, () => {}, { ...options, endOffset: 257, maxLine: 257 });
+  const initial = begin();
+  const rust = workers[0];
+  const complete = () => {
+    rust.onmessage!({ data: { id: rust.sent.at(-1)!.id, block: 1, ranges: new Uint32Array(), checkpoints: [checkpoint], partial } });
+    rust.done();
+  };
+  complete();
+  assert.ok(await initial);
+  const received: SyntaxBlock[] = [];
+  const extend = () => syntax.read("file.ts", text, block => { received.push(block); }, { ...options, partial, maxLine: 258 });
+  const extension = extend();
+  const delta = rust.sent.at(-1)!;
+  assert.ok("text" in delta && delta.text === "let x = 1;");
+  t.mock.timers.tick(1900);
+  rust.onmessage!({ data: { id: delta.id, restart: true } });
+  const replay = rust.sent.at(-1)!;
+  assert.ok("text" in replay && replay.text === "\nlet x = 1;");
+  assert.deepEqual(replay.checkpoint, checkpoint);
+  assert.equal(replay.partial, undefined);
+  t.mock.timers.tick(100);
+  assert.ok("cancel" in rust.sent.at(-1)!);
+  rust.done();
+  assert.equal(await extension, false);
+  assert.deepEqual(received, []);
+
+  const again = begin();
+  complete();
+  assert.ok(await again);
+  const fallback = extend();
+  rust.onerror!();
+  const js = workers[1];
+  const fresh = js.sent[0];
+  assert.ok("text" in fresh && fresh.text === text);
+  assert.equal(fresh.partial, undefined);
+  js.onmessage!({ data: { id: fresh.id, block: 0, ranges: new Uint32Array(), checkpoints: [checkpoint] } });
+  js.onmessage!({ data: { id: fresh.id, block: 1, ranges: Uint32Array.of(257, 260, 16) } });
+  js.done();
+  assert.ok(await fallback);
+  assert.deepEqual(received.map(block => [block.block, block.appendFrom]), [[0, undefined], [1, undefined]]);
+  t.mock.timers.tick(180_000);
+});
 
 test("JS rebuilds the stack after a Rust failure without publishing the prefix twice", async (t) => {
   const workers = fakeEngines(t);

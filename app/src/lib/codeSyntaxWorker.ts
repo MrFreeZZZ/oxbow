@@ -1,4 +1,4 @@
-import { syntaxLanguage, syntaxResumeKey, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
+import { samePartial, syntaxLanguage, syntaxResumeKey, type PartialBoundary, type SyntaxBlock, type SyntaxBoundary, type SyntaxCheckpoint, type SyntaxMessage, type SyntaxRequest, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
 import { chooseDiffEngine, type SyntaxEngine, type WasmEngine } from "./diffSyntaxEngine.ts";
 import { syntaxPalette } from "./syntaxPalette.ts";
 import { isExternalSyntaxKey, isImportedSyntaxTheme, syntaxThemeKey, type ExternalSyntaxTheme } from "./diffSyntaxThemes.ts";
@@ -7,7 +7,7 @@ const WATCHDOG_MS = 3_000;
 const WORKER_IDLE_MS = 180_000;
 const MAX_LANGUAGES = 8;
 
-type ReadOptions = { signal: AbortSignal; diff?: { run: object; mac: boolean }; budgetMs?: number; maxLine?: number; endOffset?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; onGeneration?: (generation: number, budgetMs?: number) => void };
+type ReadOptions = { signal: AbortSignal; diff?: { run: object; mac: boolean }; partial?: PartialBoundary; budgetMs?: number; maxLine?: number; endOffset?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; onGeneration?: (generation: number, budgetMs?: number) => void };
 type ReadArgs = [path: string, text: string, onBlock: (block: SyntaxBlock) => boolean | void, options: ReadOptions];
 type ActiveRead = { id: number; language: string; stop: () => void; finish: (done: boolean, failed?: boolean) => void; accept: (block: SyntaxBlock) => void; restart: () => void };
 
@@ -23,7 +23,7 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
   let unsubscribe: (() => void) | undefined;
   let requestId = 0;
   let generation = 0;
-  const checkpoints = new Map<string, SyntaxBoundary[]>();
+  const checkpoints = new Map<string, { full: SyntaxBoundary[]; partial?: PartialBoundary }>();
   let active: ActiveRead | undefined;
   let cancellation: number | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -198,9 +198,11 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
             checkpointTheme = theme;
           }
           const key = resume === undefined ? undefined : syntaxResumeKey(resume, path, syntaxThemeKey(theme), skipBrackets);
-          let boundaries = (key && checkpoints.get(key)) || [];
+          let boundaries = key ? checkpoints.get(key) : undefined;
+          let checkpoint: SyntaxBoundary | undefined;
+          let partial: PartialBoundary | undefined;
           const retainBoundaries = () => {
-            if (!key) return;
+            if (!key || !boundaries) return;
             checkpoints.delete(key);
             checkpoints.set(key, boundaries);
             if (checkpoints.size > 16) checkpoints.delete(checkpoints.keys().next().value!);
@@ -209,13 +211,16 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
             id, language, finish, stop,
             accept: (block) => {
               if (key && block.checkpoints) {
-                boundaries = block.checkpoints;
+                boundaries = { full: block.checkpoints, partial: block.partial };
                 retainBoundaries();
               }
               if (onBlock(block) === false && active?.id === id) stop();
             },
             restart: () => {
-              boundaries = [];
+              // An expired partial can still have a live full checkpoint. Keep the original deadline.
+              if (!partial) checkpoint = undefined;
+              partial = undefined;
+              boundaries = undefined;
               if (key) checkpoints.delete(key);
               generation++;
               clearWatchdog();
@@ -230,16 +235,17 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
             // Distinguish a replay on JS from a stalled retry in the WASM worker.
             onGeneration?.(engine !== "javascript" ? -1 - generation : generation, budget);
           }
-          function send(checkpoint?: SyntaxBoundary) {
+          function send() {
             worker!.postMessage({
-              id, path, text: text.slice(checkpoint?.offset ?? 0, end), maxLine, fromBlock,
-              resume, inherit, checkpoint, ...(theme && { theme, skipBrackets }),
+              id, path, text: text.slice(partial?.offset ?? checkpoint?.offset ?? 0, end), maxLine, fromBlock,
+              resume, inherit, checkpoint: partial ? undefined : checkpoint, partial,
+              savePartial: !!options.diff && end < text.length, ...(theme && { theme, skipBrackets }),
             } satisfies SyntaxRequest);
           }
           try {
             if (languages.size >= MAX_LANGUAGES && !languages.has(language)) {
               disposeWorker();
-              boundaries = [];
+              boundaries = undefined;
             }
             clearTimeout(idle);
             idle = undefined;
@@ -248,14 +254,18 @@ function createClient(engine: SyntaxEngine, selection: Selection, watchdogMs: nu
             if (budgetMs !== undefined) deadline = setTimeout(stop, budgetMs);
             workerOf();
             languages.add(language);
-            if (boundaries.length) retainBoundaries();
+            if (boundaries) retainBoundaries();
             watchProgress();
-            let checkpoint: SyntaxBoundary | undefined;
-            for (const boundary of boundaries) {
+            for (const boundary of boundaries?.full ?? []) {
               if (boundary.block > (fromBlock ?? 0) || boundary.offset >= end) break;
               checkpoint = boundary;
             }
-            send(checkpoint);
+            const requested = options.partial;
+            if (options.diff && requested && requested.block === (fromBlock ?? 0) && requested.offset < end
+              && requested.throughLine < (maxLine ?? Infinity) && samePartial(boundaries?.partial, requested)) {
+              partial = requested;
+            }
+            send();
           } catch {
             failed();
           }
@@ -309,7 +319,7 @@ export function createSyntaxWorker(watchdogMs = WATCHDOG_MS, palette = syntaxPal
         return accept(block);
       }, options], budgetMs => js.read([path, text, block => {
         if (block.block < first || block.block >= fromBlock) return accept(block);
-      }, { ...options, fromBlock, budgetMs }]));
+      }, { ...options, fromBlock, budgetMs, partial: undefined }]));
     },
   };
 }

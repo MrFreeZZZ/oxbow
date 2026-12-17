@@ -1,8 +1,8 @@
 import { codeSyntaxWorker } from "./codeSyntaxWorker.ts";
-import { SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxStalled } from "./browseCodeSyntax.ts";
+import { nextSyntaxRun, samePartial, SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxStalled } from "./browseCodeSyntax.ts";
 import { isExternalSyntaxKey, sameSyntaxLook, syntaxThemeKey } from "./diffSyntaxThemes.ts";
 import {
-  blobSyntaxKey, codeAt, codePath, codeRun, codeSource, decodeCode, matchesCodeRun, plainSyntaxSlot, type SyntaxSlot,
+  appendDiffRanges, blobSyntaxKey, codeAt, codePath, codeRun, codeSource, decodeCode, diffPartial, matchesCodeRun, plainSyntaxSlot, type SyntaxSlot,
   EMPTY_RANGES, MAX_CODE_BYTES, packDiffRanges, patchCodeRuns, type CodeLimits, type CodeRanges, type CodeRun, type CodeSide,
 } from "./diffSyntax.ts";
 import type { FileDiff, Source } from "./types.ts";
@@ -336,7 +336,7 @@ export function createDiffHighlight(
   function readyForTheme(run: CodeRun, block: number, maxLine: number) {
     const value = run.blocks[block].value;
     return value !== undefined && value.theme === activeTheme.value
-      && (value.throughLine === undefined || value.throughLine >= maxLine || value.stalled);
+      && (value.stalled || (!value.stale && (value.throughLine === undefined || value.throughLine >= maxLine)));
   }
 
   function nextBlocks(run: CodeRun, ranges: readonly LineRange[]) {
@@ -451,7 +451,7 @@ export function createDiffHighlight(
     let freed = 0;
     runs: for (const run of saved.runs.value ?? []) for (const [index, slot] of run.blocks.entries()) {
       const block = slot.value;
-      if (!block?.ranges.byteLength || block.theme === theme) continue;
+      if (!block || (!block.stale && (!block.ranges.byteLength || block.theme === theme))) continue;
       const start = run.start + index * SYNTAX_BLOCK_LINES;
       if (keep.some((range) => intersects(range, [start, start + SYNTAX_BLOCK_LINES - 1]))) continue;
       slot.value = undefined;
@@ -547,6 +547,18 @@ export function createDiffHighlight(
     }
   }
 
+  function needsInput({ shown: { diff }, visible }: Job, { side, state, ranges }: Wanted) {
+    if (codeSource(diff, side)?.kind !== "worktree") return needed(state, ranges, visible);
+    // Rereading resets all worktree blocks. A background refusal cannot veto a visible
+    // replay, and finishing one visible slice doesn't end demand for the other slices.
+    for (const shown of watched.values()) {
+      if (shown.diff !== diff || !shown.near) continue;
+      const demand = viewOf(diff).demand[Number(shown.split)];
+      if (needed(state, rangesOf(demand, true)[side], true) || needed(state, rangesOf(demand, false)[side], false)) return true;
+    }
+    return false;
+  }
+
   async function load(job: Job) {
     const { shown: { diff }, controller: { signal }, desired } = job;
     // Both current sides have first use of the two read slots.
@@ -570,8 +582,7 @@ export function createDiffHighlight(
         job.window = undefined;
         entry.users--;
         const input = inputs.get(diff);
-        if (input?.parts[wanted.side] === entry && entry.bytes > RETAINED_INPUT_BYTES
-          && !needed(wanted.state, wanted.ranges, job.visible)) {
+        if (input?.parts[wanted.side] === entry && entry.bytes > RETAINED_INPUT_BYTES && !needsInput(job, wanted)) {
           delete input.parts[wanted.side];
           retirePart(entry);
         }
@@ -586,11 +597,27 @@ export function createDiffHighlight(
     const theme = activeTheme.value;
     const plain = { ...PLAIN_BLOCK, theme };
     let saved = cache.get(state.key);
+    if (saved && !parts.length) {
+      // A failed reread supplies no replacement. Keep the visible prefix and stop scheduling this side.
+      saved.unavailable = true;
+      return;
+    }
     const worktree = codeSource(diff, side)?.kind === "worktree";
     const previous = worktree ? saved?.runs.value?.[0] : undefined;
-    if (previous && checkedWorktree.get(parts) !== previous && !matchesCodeRun(previous, parts[0]?.text ?? "")) {
-      drop(state.key);
-      saved = undefined;
+    if (saved && previous && checkedWorktree.get(parts) !== previous) {
+      if (matchesCodeRun(previous, parts[0].text)) {
+        // Even equal line hashes can hide a changed comment opener. Replay from scratch,
+        // keeping visible colors only until their replacement arrives.
+        previous.id = nextSyntaxRun();
+        previous.retry = undefined;
+        for (const block of previous.blocks) {
+          if (block.value) block.value = { ...block.value, stale: true, stalled: false };
+        }
+        if (discardStaleBlocks(saved, visibleRangesByKey().get(state.key) ?? [], Infinity)) freeBudget("bytes", saved);
+      } else {
+        drop(state.key);
+        saved = undefined;
+      }
     }
     if (!saved) {
       saved = { runs: slot(), bytes: 0 };
@@ -628,7 +655,6 @@ export function createDiffHighlight(
       const remaining = deadline - performance.now();
       if (remaining <= 0 || signal.aborted) break;
       const { first, last, maxLine } = window;
-      // Only a completed block is emitted. A partial last block can be replayed from its full boundary.
       const throughLine = maxLine < Math.min(run.hashes.length, (last + 1) * SYNTAX_BLOCK_LINES) ? maxLine : undefined;
       const current = saved;
       let refused = false;
@@ -648,17 +674,22 @@ export function createDiffHighlight(
       let budgetMs = Math.min(remaining, previous?.budgetMs ?? remaining);
       let started: number | undefined;
       const prefix = run.blocks[first].value;
-      const start = prefix?.theme === theme ? prefix?.throughLine : undefined;
-      job.window = { side, lines: [run.start + (start ?? first * SYNTAX_BLOCK_LINES), run.start + maxLine - 1] };
+      const partial = diffPartial(run, first, theme);
+      job.window = { side, lines: [run.start + (partial?.throughLine ?? first * SYNTAX_BLOCK_LINES), run.start + maxLine - 1] };
       prefetch(job);
-      const done = await readSyntax(path, parts[j].text, ({ block, ranges }) => {
+      const done = await readSyntax(path, parts[j].text, ({ block, ranges, appendFrom }) => {
         if (signal.aborted) return false;
         if (block >= first && block <= last && !readyForTheme(run, block, maxLine)) {
-          if (!replaceBlock(block, { ...packDiffRanges(ranges), theme, throughLine: block === last ? throughLine : undefined })) return false;
+          if (appendFrom && (block !== first || prefix !== run.blocks[first].value
+            || !samePartial(diffPartial(run, first, theme), appendFrom))) return false;
+          const value = appendFrom
+            ? appendDiffRanges(prefix!, ranges, appendFrom.offset, run.offsets[Math.min(maxLine, (block + 1) * SYNTAX_BLOCK_LINES)] - 1)
+            : packDiffRanges(ranges);
+          if (!value || !replaceBlock(block, { ...value, theme, throughLine: block === last ? throughLine : undefined })) return false;
         }
         progress = Math.max(progress, block);
       }, {
-        signal, diff: { run, mac }, budgetMs, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
+        signal, diff: { run, mac }, partial, budgetMs, maxLine, endOffset: run.offsets[maxLine], fromBlock: first, resume: run.id,
         theme, skipBrackets: run.start > 1, onGeneration: (next, allowance) => {
           // A fallback starts with a reduced budget after its queue wait. A checkpoint replay keeps the clock.
           if (allowance !== undefined) budgetMs = allowance;

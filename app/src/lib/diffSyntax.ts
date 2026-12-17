@@ -1,4 +1,4 @@
-import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRange, syntaxRanges, type CodeRange } from "./browseCodeSyntax.ts";
+import { EMPTY_RANGES, MAX_CODE_BYTES, MAX_CODE_LINES, SYNTAX_BLOCK_LINES, nextSyntaxRun, syntaxRange, syntaxRanges, type CodeRange, type PartialBoundary } from "./browseCodeSyntax.ts";
 import { lineText } from "./diffRows.ts";
 import { syntaxPalette } from "./syntaxPalette.ts";
 import { sameSyntaxLook } from "./diffSyntaxThemes.ts";
@@ -28,6 +28,7 @@ type DiffCodeBlock = {
   /** Lines from the start of the run. Omitted for a complete block, including the last one. */
   throughLine?: number;
   stalled?: boolean;
+  stale?: boolean;
 };
 
 /** Keep the worker's shared triples on the wire and pack the diff's retained copy. */
@@ -42,6 +43,38 @@ export function packDiffRanges(ranges: Uint32Array): DiffCodeBlock {
     packed[j + 1] = length << TOKEN_BITS | ranges[i + 2];
   }
   return { ranges: packed, generation, packed: true };
+}
+
+export function diffPartial(run: CodeRun, block: number, theme?: string): PartialBoundary | undefined {
+  const prefix = run.blocks[block].value;
+  if (!prefix || prefix.stale || prefix.stalled || prefix.generation !== syntaxPalette.generation || prefix.theme !== theme) return;
+  const { throughLine } = prefix;
+  if (throughLine === undefined || throughLine <= block * SYNTAX_BLOCK_LINES
+    || throughLine >= Math.min((block + 1) * SYNTAX_BLOCK_LINES, run.hashes.length)) return;
+  return { block, throughLine, offset: run.offsets[throughLine] };
+}
+
+/** Repack the complete block before reserving space. Neither input changes on a refused extension. */
+export function appendDiffRanges(prefix: DiffCodeBlock, tail: Uint32Array, offset: number, end: number) {
+  const { ranges, packed } = prefix;
+  if (ranges.length % (packed ? 2 : 3) || tail.length % 3) return;
+  let next = offset;
+  for (let i = 0; i < tail.length; i += 3) {
+    if (tail[i] < next || tail[i + 1] <= tail[i] || tail[i + 1] > end) return;
+    next = tail[i + 1];
+  }
+  const length = packed ? ranges.length / 2 * 3 : ranges.length;
+  const joined = new Uint32Array(length + tail.length);
+  if (packed) {
+    for (let i = 0, j = 0; i < ranges.length; i += 2, j += 3) {
+      joined[j] = ranges[i];
+      joined[j + 1] = ranges[i] + (ranges[i + 1] >>> TOKEN_BITS);
+      joined[j + 2] = ranges[i + 1] & TOKEN_MASK;
+    }
+  } else joined.set(ranges);
+  if (length && joined[length - 2] >= offset) return;
+  joined.set(tail, length);
+  return packDiffRanges(joined);
 }
 
 function packedSyntaxRanges(ranges: Uint32Array, start: number, end: number): readonly CodeRange[] {
@@ -147,7 +180,7 @@ export function codeRun({ start, text }: CodeText, slot = plainSyntaxSlot) {
   };
 }
 
-/** Fresh worktree reads must agree with the cached text and line boundaries before resuming. */
+/** A match allows reusing the line index, but hashes cannot prove the grammar state. */
 export function matchesCodeRun(run: CodeRun, text: string): boolean {
   return run.textLength === text.length && run.hashes.every((value, index) => {
     const start = run.offsets[index];

@@ -111,15 +111,19 @@ test("crossing 255–257 completes only the first block and extends the second f
 
 test("a failed extension preserves the external theme prefix and bounds retries, including overscan", async () => {
   const text = "let\n".repeat(206);
-  for (const failure of ["stalled", "budget", "overscan"]) {
+  for (const failure of ["stalled", "budget", "overscan", "mismatch"]) {
     const jobs: number[] = [];
     let reads = 0;
     const syntax = createDiffHighlight(async () => { reads++; return encode(text); }, {
       cacheBytes: 2 * (codeRun({ start: 1, text })!.bytes + 50 * 8),
-      async readSyntax(_path, _text, accept, { maxLine }) {
+      async readSyntax(_path, _text, accept, { maxLine, partial }) {
         jobs.push(maxLine!);
         if (failure === "stalled" && maxLine === 60) return false;
-        return accept({ id: 1, block: 0, ranges: blockTokens(0, maxLine!, 16) }) !== false;
+        const from = partial?.throughLine ?? 0;
+        assert.equal(from, maxLine === 60 ? 50 : maxLine === 50 ? 30 : 0);
+        const ranges = blockTokens(0, maxLine!, 16).slice(from * 3);
+        const appendFrom = failure === "mismatch" && maxLine === 60 ? { ...partial!, throughLine: 49 } : partial;
+        return accept({ id: 1, block: 0, ranges, appendFrom }) !== false;
       },
     });
     const diff = diffOf(null, blob(failure));
@@ -133,7 +137,7 @@ test("a failed extension preserves the external theme prefix and bounds retries,
       syntax.need(diff, false, { right: [31, 50] });
       await until(() => style(50) === 16); // Only the delta fits.
       const close = syntax.need(diff, false, { right: [51, 60] }, () => failure !== "overscan");
-      const expected = failure === "stalled" ? [30, 50, 60, 60] : [30, 50, 60];
+      const expected = failure === "stalled" || failure === "mismatch" ? [30, 50, 60, 60] : [30, 50, 60];
       await until(() => jobs.length >= expected.length);
       syntax.visibilityChanged();
       await frame();
@@ -193,9 +197,11 @@ test("only uncovered visible lines protect a background extension during reads a
         jobs.push(last);
         if (last === 200) {
           signal = options.signal;
+          assert.deepEqual(options.partial, { block: 0, throughLine: 30, offset: 120 });
           await extend.promise;
         }
-        return accept({ id: 1, block: 0, ranges: blockTokens(0, last, 16) }) !== false;
+        const ranges = blockTokens(0, last, 16).slice((options.partial?.throughLine ?? 0) * 3);
+        return accept({ id: 1, block: 0, ranges, appendFrom: options.partial }) !== false;
       },
     });
     const first = diffOf(null, blob("a"), "a.ts");
@@ -996,17 +1002,19 @@ test("completed blob sides survive worktree refresh and replacement of a diff", 
   }
 });
 
-test("extending a worktree side validates fresh text before resuming the tokenizer", async () => {
+test("extending after a fresh worktree read replays visible blocks without losing the previous colors", async () => {
   const second = SYNTAX_BLOCK_LINES + 1;
   const third = SYNTAX_BLOCK_LINES * 2 + 1;
   const original = "let\n".repeat(third);
   const changed = original.replace("let\nlet\n", "a\nlong!\n");
   const jobs: { from: number; resume: number | undefined; text: string }[] = [];
   let work = original;
+  const resumeReplay = Promise.withResolvers<void>();
   const syntax = createDiffHighlight(async () => encode(work), {
     delayMs: 0,
     readSyntax: async (_path, text, onBlock, { fromBlock = 0, maxLine, resume }) => {
       jobs.push({ from: fromBlock, resume, text });
+      if (jobs.length === 2) await resumeReplay.promise;
       const lines = text.split("\n");
       let offset = 0;
       for (let block = 0; block < Math.ceil(maxLine! / SYNTAX_BLOCK_LINES); block++) {
@@ -1032,9 +1040,13 @@ test("extending a worktree side validates fresh text before resuming the tokeniz
     show(false);
     show(true);
     demand(second);
+    await until(() => jobs.length === 2);
+    assert.equal(range(line, "right", "let").length, 1);
+    resumeReplay.resolve();
     await until(() => range({ ...line, newLine: second }, "right", "let").length === 1);
-    assert.equal(jobs[1].from, 1);
-    assert.equal(jobs[1].resume, jobs[0].resume);
+    assert.equal(range(line, "right", "let").length, 1);
+    assert.equal(jobs[1].from, 0);
+    assert.notEqual(jobs[1].resume, jobs[0].resume);
 
     assert.equal(original.length, changed.length);
     await new Promise((resolve) => setTimeout(resolve, 170));
@@ -1048,7 +1060,115 @@ test("extending a worktree side validates fresh text before resuming the tokeniz
     assert.equal(range(line, "right", "a").length, 1);
     assert.equal(range({ ...line, newLine: third }, "right", "let").length, 1);
   } finally {
+    resumeReplay.resolve();
     syntax.active(false);
+  }
+});
+
+test("a large worktree finishes disjoint hidden ranges without starving the other side", async () => {
+  const diff = diffOf(blob("previous"), working);
+  const data = encode("let\n".repeat(33_000));
+  const blocks: number[] = [];
+  let reads = 0;
+  const syntax = createDiffHighlight(async source => {
+    if (source.kind === "worktree" && ++reads > 3) return new Uint8Array();
+    return data;
+  }, {
+    async readSyntax(_path, _text, accept, { fromBlock = 0 }) {
+      blocks.push(fromBlock);
+      if (blocks.length > 8) return new Promise<boolean>(() => {});
+      return accept({ id: 1, block: fromBlock, ranges: blockTokens(fromBlock, 1, 16) }) !== false;
+    },
+  });
+  syntax.active(true);
+  try {
+    syntax.attach(diff, { diff, split: true, near: true });
+    syntax.need(diff, true, { right: [1025, 1025] });
+    await until(() => blocks.length > 0);
+    for (const n of [1, 513]) syntax.need(diff, true, { right: [n, n] }, () => false);
+    syntax.need(diff, true, { left: [1, 1] });
+    await until(() => blocks.includes(2) || reads > 3 || blocks.length > 8);
+    await frame();
+    assert.equal(reads, 2);
+    assert.equal(syntax.rangesFor(diff)(line, "left", "let")[0]?.style, 16);
+    for (const newLine of [1, 513, 1025]) {
+      assert.equal(syntax.rangesFor(diff)({ ...line, newLine }, "right", "let")[0]?.style, 16);
+    }
+  } finally { syntax.active(false); }
+});
+
+test("a background budget refusal cannot release a large worktree during its visible replay", async () => {
+  const diff = diffOf(null, working);
+  const text = "let\n".repeat(33_000);
+  const blocks: number[] = [];
+  let visible = false;
+  let reads = 0;
+  const syntax = createDiffHighlight(async () => ++reads <= 3 ? encode(text) : new Uint8Array(), {
+    cacheBytes: 2 * (codeRun({ start: 1, text })!.bytes + 8),
+    async readSyntax(_path, _text, accept, { fromBlock = 0 }) {
+      blocks.push(fromBlock);
+      if (blocks.length > 6) return new Promise<boolean>(() => {});
+      return accept({ id: 1, block: fromBlock, ranges: blockTokens(fromBlock, 1, 16) }) !== false;
+    },
+  });
+  syntax.active(true);
+  try {
+    syntax.attach(diff, { diff, split: false, near: true });
+    for (const n of [1, 513]) syntax.need(diff, false, { right: [n, n] }, () => visible);
+    await until(() => blocks.length >= 2);
+    assert.deepEqual(blocks, [0, 2]);
+    visible = true;
+    syntax.visibilityChanged();
+    await until(() => blocks.length >= 4 || reads > 3);
+    await frame();
+    assert.equal(reads, 2);
+    assert.deepEqual(blocks, [0, 2, 0, 2]);
+    assert.equal(syntax.rangesFor(diff)(line, "right", "let")[0]?.style, 16);
+    assert.deepEqual(syntax.rangesFor(diff)({ ...line, newLine: 513 }, "right", "let"), []);
+  } finally { syntax.active(false); }
+});
+
+test("a failed source read during extension keeps the verified blob or worktree prefix and stops retrying", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let paints = 0;
+  t.mock.method(performance, "now", () => ++paints);
+  const settle = async () => {
+    // Bound a regression that can starve the timer queue with microtasks.
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+  for (const source of [blob("unreadable"), working]) {
+    const diff = diffOf(null, source);
+    let reads = 0;
+    const syntax = createDiffHighlight(async () => {
+      if (++reads === 2) throw Error("unavailable");
+      return encode("let\nlet");
+    }, {
+      async readSyntax(_path, _text, accept, { maxLine }) {
+        return accept({ id: 1, block: 0, ranges: blockTokens(0, maxLine!, 16) }) !== false;
+      },
+    });
+    const style = (newLine: number) => syntax.rangesFor(diff)({ ...line, newLine }, "right", "let")[0]?.style;
+    syntax.active(true);
+    try {
+      syntax.attach(diff, { diff, split: false, near: true });
+      syntax.need(diff, false, { right: [1, 1] });
+      t.mock.timers.tick(0);
+      await settle();
+      assert.equal(style(1), 16);
+      t.mock.timers.tick(10_001);
+      syntax.need(diff, false, { right: [2, 2] });
+      t.mock.timers.tick(0);
+      await settle();
+      const afterFailure = paints;
+      await settle();
+      assert.equal(paints, afterFailure);
+      assert.deepEqual([reads, style(1), style(2)], [2, 16, undefined]);
+      syntax.active(false);
+      syntax.active(true);
+      t.mock.timers.tick(0);
+      await settle();
+      assert.deepEqual([reads, style(1), style(2)], [3, 16, 16]);
+    } finally { syntax.active(false); syntax.reset(); }
   }
 });
 
@@ -1247,10 +1367,11 @@ test("returning to a tab reuses an empty blob prefix and still highlights newly 
   let reads = 0;
   const jobs: number[] = [];
   const syntax = createDiffHighlight(async () => { reads++; return encode(text); }, {
-    async readSyntax(_path, _text, accept, { maxLine }) {
+    async readSyntax(_path, _text, accept, { maxLine, partial }) {
       jobs.push(maxLine!);
       const ranges = maxLine === 31 ? Uint32Array.of(30, 35, 0) : new Uint32Array();
-      return accept({ id: 1, block: 0, ranges }) !== false;
+      if (maxLine === 31) assert.deepEqual(partial, { block: 0, throughLine: 30, offset: 30 });
+      return accept({ id: 1, block: 0, ranges, appendFrom: partial }) !== false;
     },
   });
   syntax.active(true);

@@ -1,6 +1,6 @@
 import { createShikiPrimitiveAsync, type Grammar } from "@shikijs/primitive";
 import { EncodedTokenMetadata, INITIAL } from "@shikijs/primitive/textmate";
-import { saveSyntaxBoundary, SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxResumeKey, syntaxRoles, themedSyntaxStyle, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
+import { samePartial, saveSyntaxBoundary, SYNTAX_BLOCK_LINES, syntaxLanguage, syntaxResumeKey, syntaxRoles, themedSyntaxStyle, trimSyntaxBoundaries, type PartialBoundary, type SyntaxBlock, type SyntaxJob, type SyntaxMessage, type SyntaxWorkerInput } from "./browseCodeSyntax.ts";
 import { defaultBracketInk, isExternalSyntaxKey, isImportedSyntaxTheme, syntaxThemeKey, unexpectedBracketInk, type DiffSyntaxTheme, type ExternalSyntaxTheme } from "./diffSyntaxThemes.ts";
 
 const grammars = {
@@ -192,8 +192,9 @@ function appendBrackets(ranges: number[], text: string, baseOffset: number, from
   if (emit) append(ranges, start, to, code);
 }
 
-type Position = { block: number; line: number; offset: number; state: typeof INITIAL; brackets: Uint8Array | undefined };
-const positions = new Map<string, Position[]>();
+type Position = PartialBoundary & { state: typeof INITIAL; brackets: Uint8Array | undefined };
+type Positions = { full: Position[]; partial?: Position };
+const positions = new Map<string, Positions>();
 const loaded = new Map<Language, Pick<Grammar, "tokenizeLine2">>();
 const turns = typeof self.MessageChannel === "function" ? new self.MessageChannel() : undefined;
 let idle: number | undefined;
@@ -293,7 +294,7 @@ async function drain() {
 }
 
 async function highlight(
-  { id, path, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets, checkpoint }: SyntaxJob, language: Language,
+  { id, path, text, maxLine = Infinity, fromBlock = 0, resume, inherit, skipBrackets, checkpoint, partial, savePartial }: SyntaxJob, language: Language,
   themeKey: string | undefined, { name, styles, plain, bracketColors }: ThemeColors, module?: GrammarModule,
 ): Promise<SyntaxMessage | undefined> {
   const shiki = await highlighter;
@@ -316,17 +317,22 @@ async function highlight(
   }
 
   const key = resume === undefined ? undefined : syntaxResumeKey(resume, path, themeKey, skipBrackets);
-  const saved = key === undefined ? [] : (positions.get(key)
-    ?? (inherit ? positions.get(syntaxResumeKey(inherit.id, path, themeKey, skipBrackets))
-      ?.filter((entry) => entry.block <= inherit.through) : undefined)
-    ?? []);
+  const saved: Positions = (key && positions.get(key)) || {
+    full: inherit && key ? positions.get(syntaxResumeKey(inherit.id, path, themeKey, skipBrackets))
+      ?.full.filter((entry) => entry.block <= inherit.through) ?? [] : [],
+  };
   let position: Position | undefined;
-  for (const boundary of saved) {
-    if (boundary.block > fromBlock || boundary.line > maxLine) break;
+  if (partial) {
+    if (partial.block !== fromBlock || partial.throughLine >= maxLine || !samePartial(saved.partial, partial)) {
+      return { id, restart: true };
+    }
+    position = saved.partial;
+  } else for (const boundary of saved.full) {
+    if (boundary.block > fromBlock || boundary.throughLine > maxLine) break;
     if (!checkpoint || (boundary.block === checkpoint.block && boundary.offset === checkpoint.offset)) position = boundary;
   }
   if (checkpoint && !position) return { id, restart: true };
-  const baseOffset = checkpoint?.offset ?? 0;
+  const baseOffset = partial?.offset ?? checkpoint?.offset ?? 0;
   const endOffset = baseOffset + text.length;
   if (key !== undefined) {
     positions.delete(key);
@@ -338,9 +344,9 @@ async function highlight(
     ? (position ? position.brackets && Array.from(position.brackets) : [])
     : undefined;
   let offset = position?.offset ?? 0;
-  let line = position?.line ?? 0;
+  let line = position?.throughLine ?? 0;
   let reported = performance.now();
-  let checkpointsChanged = saved.length > 0;
+  let checkpointsChanged = saved.full.length > 0 || !!saved.partial;
   let tokenized = false;
   for (let block = position?.block ?? 0; offset < endOffset && line < maxLine && id === latest; block++) {
     const ranges: number[] = [];
@@ -393,17 +399,30 @@ async function highlight(
         slice = performance.now();
       }
     }
-    if (key !== undefined && line % SYNTAX_BLOCK_LINES === 0 && state.depth <= 256) {
+    if (key !== undefined && state.depth <= 256) {
       // Avoid retaining arbitrarily deep TextMate stacks. Bracket kinds fit in one byte each.
-      if (saveSyntaxBoundary(saved, block + 1, () => ({
-        block: block + 1, line, offset, state, brackets: brackets && Uint8Array.from(brackets),
-      }))) checkpointsChanged = true;
+      const snapshot = (block: number): Position => ({
+        block, throughLine: line, offset, state, brackets: brackets && Uint8Array.from(brackets),
+      });
+      if (line % SYNTAX_BLOCK_LINES === 0) {
+        if (saved.partial?.block === block) saved.partial = undefined;
+        if (saveSyntaxBoundary(saved.full, block + 1, () => snapshot(block + 1), !!saved.partial)) checkpointsChanged = true;
+      } else if (savePartial && emit && line === maxLine && offset === endOffset) {
+        saved.partial = snapshot(block);
+        trimSyntaxBoundaries(saved.full, true);
+        checkpointsChanged = true;
+      }
     }
     const now = performance.now();
     if (emit || now - reported >= 40) {
       const result: SyntaxBlock = { id, block, ranges: new Uint32Array(ranges), engine };
+      if (partial?.block === block) result.appendFrom = partial;
       if (checkpointsChanged) {
-        result.checkpoints = saved.map(({ block, offset }) => ({ block, offset }));
+        result.checkpoints = saved.full.map(({ block, offset }) => ({ block, offset }));
+        if (saved.partial) {
+          const { block, throughLine, offset } = saved.partial;
+          result.partial = { block, throughLine, offset };
+        }
         checkpointsChanged = false;
       }
       self.postMessage(result, { transfer: [result.ranges.buffer] });

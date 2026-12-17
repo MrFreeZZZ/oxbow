@@ -7,13 +7,19 @@ export const syntaxRoles = ["kw", "str", "type", "fn", "num", "com"] as const;
 
 export type SyntaxCheckpoint = { id: number; through: number };
 export type SyntaxBoundary = { block: number; offset: number };
-export type SyntaxJob = { id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number; inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; checkpoint?: SyntaxBoundary };
+export type PartialBoundary = SyntaxBoundary & { throughLine: number };
+export type SyntaxJob = {
+  id: number; path: string; text: string; maxLine?: number; fromBlock?: number; resume?: number;
+  inherit?: SyntaxCheckpoint; theme?: string; skipBrackets?: boolean; checkpoint?: SyntaxBoundary;
+  partial?: PartialBoundary; savePartial?: boolean;
+};
 export type SyntaxRequest = SyntaxJob | { id: number; cancel: true };
 export type SyntaxWorkerInput = SyntaxRequest | { ink: readonly string[]; start?: number }
   | { activeTheme: ExternalSyntaxTheme } | { warmupTheme: string | ExternalSyntaxTheme };
 /** Absolute from, to and role index for each colored run in the block. */
 export type SyntaxBlock = {
   id: number; block: number; ranges: Uint32Array; checkpoints?: SyntaxBoundary[];
+  partial?: PartialBoundary; appendFrom?: PartialBoundary;
   engine?: "javascript" | "oniguruma" | "rust";
 };
 
@@ -24,24 +30,26 @@ type SyntaxProgress = { block: number; generation?: number };
 export const syntaxResumeKey = (id: number, path: string, theme?: string, skipBrackets?: boolean) =>
   `${id}\0${path}\0${theme ?? ""}\0${skipBrackets ? 1 : 0}`;
 
+export function samePartial(a: PartialBoundary | undefined, b: PartialBoundary) {
+  return a?.block === b.block && a.offset === b.offset && a.throughLine === b.throughLine;
+}
+
 // Keep the first and last boundaries and thin out the densest part of a long file.
-export function saveSyntaxBoundary<T extends SyntaxBoundary>(boundaries: T[], block: number, create: () => T) {
+export function trimSyntaxBoundaries(boundaries: SyntaxBoundary[], partial: boolean) {
+  if (boundaries.length <= (partial ? 23 : 24)) return;
+  const span = (i: number) => boundaries[i + 1].block - boundaries[i - 1].block;
+  let remove = 1;
+  for (let i = 2; i < boundaries.length - 1; i++) if (span(i) < span(remove)) remove = i;
+  boundaries.splice(remove, 1);
+  return remove;
+}
+
+export function saveSyntaxBoundary<T extends SyntaxBoundary>(boundaries: T[], block: number, create: () => T, partial = false) {
   const index = boundaries.findIndex((entry) => entry.block >= block);
   if (index >= 0 && boundaries[index].block === block) return false;
   const at = index < 0 ? boundaries.length : index;
-  if (boundaries.length < 24) {
-    boundaries.splice(at, 0, create());
-    return true;
-  }
-  const blockAt = (i: number) => i === at ? block : boundaries[i < at ? i : i - 1].block;
-  let remove = 1;
-  for (let i = 2; i < boundaries.length; i++) {
-    if (blockAt(i + 1) - blockAt(i - 1) < blockAt(remove + 1) - blockAt(remove - 1)) remove = i;
-  }
-  if (remove === at) return false;
   boundaries.splice(at, 0, create());
-  boundaries.splice(remove, 1);
-  return true;
+  return trimSyntaxBoundaries(boundaries, partial) !== at;
 }
 
 /** A restarted grammar can replay earlier blocks, but two silent attempts cannot make progress. */
