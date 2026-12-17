@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -39,7 +39,7 @@ function fixture(t, channel = "preview") {
     for (const installer of installers) writeFileSync(join(directory, installer), data);
     writeFileSync(join(directory, filename), data);
     writeFileSync(join(directory, `${filename}.sig`), signature(data));
-    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers, sha256: createHash("sha256").update(data).digest("hex") }));
+    writeFileSync(join(directory, "metadata", `${platform}.json`), JSON.stringify({ ...info, platform, filename, installers, sha256: createHash("sha256").update(data).digest("hex"), zipSha256: mac ? createHash("sha256").update(data).digest("hex") : undefined }));
   }
   return { root, directory, info };
 }
@@ -69,6 +69,9 @@ test("build configurations bind full versions and the correct channel endpoint",
     const config = buildConfig(info);
     assert.equal(config.version, info.version);
     assert.equal(config.bundle.createUpdaterArtifacts, true);
+    assert.deepEqual(buildConfig(info, { localMac: true }), {
+      ...config, bundle: { createUpdaterArtifacts: false, macOS: { ...config.bundle.macOS, signingIdentity: "-" } },
+    });
     assert.deepEqual(config.plugins.updater.endpoints, [channel === "release"
       ? "https://github.com/MrFreeZZZ/oxbow/releases/latest/download/latest.json"
       : "https://github.com/MrFreeZZZ/oxbow/releases/download/preview/latest.json"]);
@@ -520,3 +523,204 @@ test("macOS bundle versions order Preview, Release and hotfixes by series", () =
     "2026.18.0", "2026.18.1", "2026.19.999", "2027.1.1000",
   ]);
 });
+
+const requestId = "12345-1-package";
+
+function transfer(t, platform = "darwin-aarch64", channel = "preview") {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "oxbow-transfer-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const version = channel === "preview" ? "2026.12.0-preview.1020" : "2026.12.0";
+  const info = identity(channel, version, sha, channel === "preview" ? `preview-${sha}` : `v${version}`);
+  const directory = join(root, "input");
+  mkdirSync(directory);
+  const tar = `Oxbow_${version}_${platform}.app.tar.gz`;
+  const zip = `Oxbow_${version}_${platform}.zip`;
+  const hashes = {};
+  for (const [file, bytes] of [[tar, data], [zip, Buffer.from("separate installer")]]) {
+    writeFileSync(join(directory, file), bytes);
+    hashes[file] = createHash("sha256").update(bytes).digest("hex");
+  }
+  const receipt = { requestId, ...info, platform, hashes };
+  const path = join(directory, "receipt.json");
+  writeFileSync(path, JSON.stringify(receipt));
+  return { root, directory, path, receipt, info, platform, tar, zip };
+}
+
+test("a Mac receipt binds the request, resolved identity, platform and both file names", async (t) => {
+  const { verifyTransfer } = await import("./macos-package.mjs");
+  const { path, receipt, directory, info, platform, zip } = transfer(t);
+  const verify = () => verifyTransfer(directory, info, platform, requestId);
+  verify();
+  for (const change of [
+    { requestId: "12345-2-package" }, { sha: "b".repeat(40) }, { version: "2026.12.0" },
+    { tag: "other" }, { channel: "release" }, { platform: "darwin-x86_64" },
+    { hashes: { ...receipt.hashes, "../escape": receipt.hashes[zip] } }, { extra: "unexpected" },
+  ]) {
+    writeFileSync(path, JSON.stringify({ ...receipt, ...change }));
+    assert.throws(verify, /receipt/i);
+  }
+  writeFileSync(path, JSON.stringify(receipt));
+  assert.throws(() => verifyTransfer(directory, info, platform, ""), /request/i);
+  assert.throws(() => verifyTransfer(directory, info, "darwin-x86_64", requestId), /platform/i);
+  const intel = transfer(t, "darwin-x86_64", "release");
+  verifyTransfer(intel.directory, intel.info, intel.platform, requestId);
+  assert.throws(() => verifyTransfer(intel.directory, intel.info, "linux-x86_64", requestId), /platform/i);
+});
+
+test("Mac transfer rejects unexpected entries, linked files, empty or oversized files and changed bytes", async (t) => {
+  const { verifyTransfer } = await import("./macos-package.mjs");
+  for (const change of [
+    (f) => unlinkSync(join(f.directory, f.zip)),
+    (f) => writeFileSync(join(f.directory, "other"), "extra"),
+    (f) => writeFileSync(join(f.directory, f.zip), "changed"),
+    (f) => writeFileSync(join(f.directory, f.tar), "changed"),
+    (f) => truncateSync(join(f.directory, f.tar), 0),
+    (f) => truncateSync(join(f.directory, f.zip), 256 * 1024 * 1024 + 1),
+    (f) => truncateSync(f.path, 65536),
+    (f) => linkSync(join(f.directory, f.zip), join(f.root, "link")),
+    (f) => { unlinkSync(f.path); mkdirSync(f.path); },
+    (f) => { symlinkSync(f.directory, join(f.root, "link"), "dir"); f.directory = join(f.root, "link") + "/"; },
+    (f) => { symlinkSync(f.root, join(f.root, "alias"), "dir"); f.directory = join(f.root, "alias/input"); },
+    (f) => {
+      const file = join(f.directory, f.tar);
+      copyFileSync(file, join(f.root, "other"));
+      unlinkSync(file);
+      symlinkSync("../other", file);
+    },
+  ]) {
+    const f = transfer(t);
+    change(f);
+    assert.throws(() => verifyTransfer(f.directory, f.info, f.platform, requestId), /transfer|receipt|file|directory/i);
+  }
+});
+
+test("Mac manifest rejects a swapped ZIP, removed installer or mismatched asset names", (t) => {
+  const { directory, info } = fixture(t);
+  const path = join(directory, "metadata", "darwin-aarch64.json");
+  const entry = JSON.parse(readFileSync(path));
+  const check = () => manifest(directory, info, "MrFreeZZZ/oxbow", "", key);
+  for (const change of [{ installers: [] }, { installers: ["other.zip"] }, { filename: "other.app.tar.gz" }, { zipSha256: undefined }]) {
+    writeFileSync(path, JSON.stringify({ ...entry, ...change }));
+    assert.throws(check, /Mac|ZIP/);
+  }
+  writeFileSync(path, JSON.stringify(entry));
+  writeFileSync(join(directory, entry.installers[0]), "replaced");
+  assert.throws(check, /ZIP/);
+});
+
+const macScript = join(import.meta.dirname, "macos-package.mjs");
+
+test("package commands launched through a symlink report errors instead of skipping execution", (t) => {
+  const { root } = transfer(t);
+  for (const name of ["release.mjs", "macos-package.mjs"]) {
+    const link = join(root, name);
+    symlinkSync(join(import.meta.dirname, name), link);
+    const result = spawnSync(process.execPath, [link, "unknown"], { cwd: root, env: { PATH: process.env.PATH } });
+    assert.equal(result.status, 1, name);
+  }
+});
+
+test("hosted Mac collection rejects an invalid signature before extracting the archive", (t) => {
+  const { root, directory, info, platform, tar } = transfer(t);
+  const mac = join(root, "macos");
+  mkdirSync(mac);
+  copyFileSync(join(directory, tar), join(mac, tar));
+  writeFileSync(join(mac, tar + ".sig"), signature(data, "2026.12.1"));
+  assert.throws(() => collect(root, join(root, "out"), platform, info, key), /Signature version/);
+});
+
+function macCommand(f, command, credentials = {}) {
+  const { info, platform, root, directory } = f;
+  const env = {
+    PATH: process.env.PATH, HOME: root, CHANNEL: info.channel, SOURCE_SHA: info.sha,
+    RELEASE_VERSION: info.version, RELEASE_TAG: info.tag, PLATFORM: platform, REQUEST_ID: requestId, ...credentials,
+  };
+  return spawnSync(process.execPath, [macScript, command, directory, join(root, "signed")], { cwd: root, env, encoding: "utf8" });
+}
+
+test("signing rechecks the verified files before accessing credentials or creating output", (t) => {
+  const f = transfer(t);
+  const check = macCommand(f, "verify");
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(macCommand(f, "pack", { TAURI_SIGNING_PRIVATE_KEY: "forbidden" }).stderr, /without updater credentials/);
+  assert.match(macCommand(f, "sign").stderr, /Missing updater credentials/);
+  writeFileSync(join(f.directory, f.tar), "changed after preflight");
+  const result = macCommand(f, "sign");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /receipt/);
+  assert.equal(existsSync(join(f.root, "signed")), false);
+});
+
+const tauri = join(import.meta.dirname, "../app/node_modules/@tauri-apps/cli/tauri.js");
+if (process.platform === "linux") {
+  test("Ubuntu signs verified Preview and Intel transfers with a disposable Tauri key", { skip: !existsSync(tauri) && "Run npm ci in app first" }, (t) => {
+    const preview = transfer(t);
+    const secret = join(preview.root, "test.key");
+    const password = "disposable-fixture";
+    const generated = spawnSync(process.execPath, [tauri, "signer", "generate", "--ci", "--password", password, "--write-keys", secret], {
+      cwd: preview.root, stdio: "ignore", env: { PATH: process.env.PATH, HOME: preview.root },
+    });
+    assert.equal(generated.status, 0);
+    const pubkey = readFileSync(`${secret}.pub`, "utf8").trim();
+    for (const f of [preview, transfer(t, "darwin-x86_64", "release")]) {
+      mkdirSync(join(f.root, "app/src-tauri"), { recursive: true });
+      writeFileSync(join(f.root, "app/src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey } } }));
+      const result = macCommand(f, "sign", {
+        TAURI_SIGNING_PRIVATE_KEY: readFileSync(secret, "utf8").trim(), TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const output = join(f.root, "signed");
+      assert.deepEqual(readdirSync(output).sort(), [f.tar, f.zip, `${f.tar}.sig`, "metadata"].sort());
+      assert.deepEqual(readFileSync(join(output, f.tar)), data);
+      assert.deepEqual(readFileSync(join(output, f.zip)), readFileSync(join(f.directory, f.zip)));
+      const sig = readFileSync(join(output, `${f.tar}.sig`), "utf8").trim();
+      verifyArtifact(data, sig, pubkey, f.info.version);
+      assert.throws(() => verifyArtifact(data, sig, pubkey, "2026.12.1"), /version/);
+      const changed = Buffer.from(data);
+      changed[0] ^= 1;
+      assert.throws(() => verifyArtifact(changed, sig, pubkey, f.info.version), /verification failed/);
+      if (f === preview) {
+        const latest = manifest(output, f.info, "MrFreeZZZ/oxbow", "test", pubkey);
+        assert.equal(latest.platforms[f.platform].signature, sig);
+      }
+    }
+  });
+}
+
+if (process.platform === "darwin") {
+  test("Mac packing verifies a native bundle and supports the existing hosted collector", async (t) => {
+    const { verifyTransfer } = await import("./macos-package.mjs");
+    const platform = process.arch === "arm64" ? "darwin-aarch64" : "darwin-x86_64";
+    const f = transfer(t, platform, "release");
+    const git = (...args) => execFileSync("git", args, { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: f.root } }).trim();
+    git("init", "--quiet");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "Fixture");
+    f.info.sha = git("rev-parse", "HEAD");
+    const app = join(f.root, "macos/Oxbow.app");
+    const binary = join(app, "Contents/MacOS/oxbow");
+    mkdirSync(dirname(binary), { recursive: true });
+    const plist = macInfoPlist(f.info.version).replace("</dict>", `
+      <key>CFBundleExecutable</key><string>oxbow</string>
+      <key>CFBundleIdentifier</key><string>app.oxbow.package-test</string>
+      <key>CFBundlePackageType</key><string>APPL</string></dict>`);
+    writeFileSync(join(app, "Contents/Info.plist"), plist);
+    // Standalone Mach-O fixture exercises lipo, codesign and --build-info without a GUI.
+    const metadata = { platform, version: f.info.version, commit: f.info.sha, channel: "release", buildChannel: "release" };
+    execFileSync("xcrun", ["clang", "-arch", process.arch === "arm64" ? "arm64" : "x86_64", "-x", "c", "-", "-o", binary], {
+      input: `#include <stdio.h>\nint main(void) { puts(${JSON.stringify(JSON.stringify(metadata))}); }\n`,
+    });
+    execFileSync("codesign", ["--force", "--sign", "-", app], { stdio: "pipe" });
+    f.directory = join(f.root, "package");
+    const pack = macCommand(f, "pack", { BUNDLE_DIR: f.root });
+    assert.equal(pack.status, 0, pack.stderr);
+    const { data: archive } = verifyTransfer(f.directory, f.info, platform, requestId);
+    const source = join(f.root, "macos", f.tar);
+    copyFileSync(join(f.directory, f.tar), source);
+    writeFileSync(source + ".sig", signature(archive, f.info.version));
+    const out = join(f.root, "hosted");
+    const entry = collect(f.root, out, platform, f.info, key);
+    assert.deepEqual(entry.installers, [f.zip]);
+    assert.equal(entry.zipSha256, createHash("sha256").update(readFileSync(join(out, f.zip))).digest("hex"));
+    assert.deepEqual(readFileSync(join(out, f.tar)), archive);
+  });
+}

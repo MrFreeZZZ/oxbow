@@ -5,7 +5,6 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { previewPattern, stablePattern, resolvePublished } from "./versioning.mjs";
 
@@ -61,7 +60,7 @@ export function verifyArtifact(data, encodedSignature, encodedPublicKey, version
   requireValue(versions.length === 1 && versions[0].slice(8) === version, "Signature version does not match the release");
 }
 
-function publicKey() {
+export function publicKey() {
   return JSON.parse(readFileSync("app/src-tauri/tauri.conf.json", "utf8")).plugins.updater.pubkey;
 }
 
@@ -96,19 +95,28 @@ export function collect(directory, destination, platform, info, key = publicKey(
   const data = readFileSync(source);
   verifyArtifact(data, signature, key, info.version);
   if (platform.startsWith("darwin-")) {
-    const extracted = mkdtempSync(join(tmpdir(), "oxbow-package-"));
-    try {
-      execFileSync("tar", ["-xzf", resolve(source), "-C", extracted]);
-      const app = join(extracted, "Oxbow.app");
-      verifyMacPackage(app, info, platform, process.env.OXBOW_VERIFY_ALLOW_MODIFIED === "1");
-      execFileSync("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, join(destination, `${prefix}.zip`)]);
-    } finally { rmSync(extracted, { recursive: true, force: true }); }
+    zipMacPackage(source, join(destination, installers[0]), info, platform, process.env.OXBOW_VERIFY_ALLOW_MODIFIED === "1");
   }
   copyFileSync(source, join(destination, filename));
   copyFileSync(`${source}.sig`, join(destination, `${filename}.sig`));
+  return recordPackage(destination, info, platform, filename, installers, data);
+}
+
+export function recordPackage(destination, info, platform, filename, installers, data) {
   const entry = { ...info, platform, filename, installers, sha256: createHash("sha256").update(data).digest("hex") };
+  if (platform.startsWith("darwin-")) entry.zipSha256 = createHash("sha256").update(readFileSync(join(destination, installers[0]))).digest("hex");
   writeFileSync(join(destination, "metadata", `${platform}.json`), `${JSON.stringify(entry, null, 2)}\n`);
   return entry;
+}
+
+export function zipMacPackage(source, zip, info, platform, allowModified = false) {
+  const extracted = mkdtempSync(join(tmpdir(), "oxbow-package-"));
+  try {
+    execFileSync("tar", ["-xzf", resolve(source), "-C", extracted]);
+    const app = join(extracted, "Oxbow.app");
+    verifyMacPackage(app, info, platform, allowModified);
+    execFileSync("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, zip]);
+  } finally { rmSync(extracted, { recursive: true, force: true }); }
 }
 
 export function manifest(directory, info, repository, notes, key = publicKey()) {
@@ -121,9 +129,16 @@ export function manifest(directory, info, repository, notes, key = publicKey()) 
   for (const entry of entries) {
     requireValue(["channel", "version", "sha", "tag"].every((k) => entry[k] === info[k]), "Mixed builds in release artifacts");
     requireValue(entry.filename === basename(entry.filename) && !entry.filename.includes("\\"), "Invalid asset filename");
+    const mac = entry.platform.startsWith("darwin-");
+    if (mac) {
+      const prefix = `Oxbow_${info.version}_${entry.platform}`;
+      requireValue(entry.filename === `${prefix}.app.tar.gz` && entry.installers.length === 1 && entry.installers[0] === `${prefix}.zip`, "Invalid Mac package names");
+    }
     for (const installer of entry.installers) {
       requireValue(installer === basename(installer) && !installer.includes("\\"), "Invalid installer filename");
-      requireValue(readFileSync(join(directory, installer)).length > 0, "Empty installer");
+      const bytes = readFileSync(join(directory, installer));
+      requireValue(bytes.length > 0, "Empty installer");
+      if (mac) requireValue(createHash("sha256").update(bytes).digest("hex") === entry.zipSha256, "ZIP changed after collection");
     }
     const file = join(directory, entry.filename);
     const signature = readFileSync(`${file}.sig`, "utf8").trim();
@@ -136,16 +151,18 @@ export function manifest(directory, info, repository, notes, key = publicKey()) 
   return result;
 }
 
-function environmentInfo() {
+export function environmentInfo() {
   return { ...identity(process.env.CHANNEL, process.env.RELEASE_VERSION, process.env.SOURCE_SHA, process.env.RELEASE_TAG),
     baseRelease: process.env.OXBOW_BASE_RELEASE, commitsSinceRelease: process.env.OXBOW_COMMITS_SINCE_RELEASE };
 }
 
-export function buildConfig(info) {
+export function buildConfig(info, { localMac = false } = {}) {
   identity(info.channel, info.version, info.sha, info.tag);
+  const macOS = { bundleVersion: macBundleVersion(info.version), infoPlist: resolve("app/release-Info.plist") };
+  if (localMac) macOS.signingIdentity = "-";
   return {
     version: info.version,
-    bundle: { createUpdaterArtifacts: true, macOS: { bundleVersion: macBundleVersion(info.version), infoPlist: resolve("app/release-Info.plist") } },
+    bundle: { createUpdaterArtifacts: !localMac, macOS },
     plugins: { updater: { endpoints: [channels[info.channel].endpoint] } },
   };
 }
@@ -197,6 +214,22 @@ export function verifyMacPackage(app, info, platform, allowModified = false) {
   }
 }
 
+export function verifyBuild(directory, info, platform, allowModified = false) {
+  requireValue(allowModified || execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim() === "", "Distribution checkout contains uncommitted changes");
+  requireValue(platforms[info.channel].includes(platform), "Unsupported distribution platform");
+  if (platform.startsWith("darwin-")) {
+    verifyMacPackage(join(directory, "macos", "Oxbow.app"), info, platform, allowModified);
+    return;
+  }
+  const os = process.platform === "win32" ? "windows" : process.platform;
+  const arch = { arm64: "aarch64", x64: "x86_64" }[process.arch];
+  if (platform === `${os}-${arch}`) {
+    const binary = join(directory, "..", platform.startsWith("windows-") ? "oxbow.exe" : "oxbow");
+    const metadata = JSON.parse(execFileSync(resolve(binary), ["--build-info"], { encoding: "utf8" }));
+    verifyBuildMetadata(metadata, info, platform, allowModified);
+  }
+}
+
 function downloadTable(info, repository) {
   const base = `https://github.com/${repository}/releases/download/${info.tag}/Oxbow_${info.version}_`;
   return `### Download
@@ -233,31 +266,16 @@ function main() {
     outputs.matrix = JSON.stringify({ include: matrix.filter((item) => platforms[channel].includes(item.platform)) });
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(outputs).map(([k, v]) => `${k}=${v}\n`).join(""));
     console.log(JSON.stringify(outputs, null, 2));
-  } else if (command === "config") {
-    // Only distribution jobs require a private key. Normal PR/local builds remain unsigned.
-    const config = buildConfig(environmentInfo());
+  } else if (command === "config" || command === "config-macos") {
+    const config = buildConfig(environmentInfo(), { localMac: command === "config-macos" });
     writeFileSync("app/release-Info.plist", macInfoPlist(config.version));
     writeFileSync("app/release-config.json", `${JSON.stringify(config, null, 2)}\n`);
   } else if (command === "collect") {
     collect(process.env.BUNDLE_DIR, "release-assets", process.env.PLATFORM, environmentInfo());
   } else if (command === "verify-build") {
     const info = environmentInfo();
-    const allowModified = process.env.OXBOW_VERIFY_ALLOW_MODIFIED === "1";
-    requireValue(allowModified || execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim() === "", "Distribution checkout contains uncommitted changes");
     const platform = process.env.PLATFORM;
-    requireValue(platforms[info.channel].includes(platform), "Unsupported distribution platform");
-    let binary = join(process.env.BUNDLE_DIR, "..", platform.startsWith("windows-") ? "oxbow.exe" : "oxbow");
-    if (platform.startsWith("darwin-")) {
-      const app = join(process.env.BUNDLE_DIR, "macos", "Oxbow.app", "Contents");
-      verifyMacPackage(join(process.env.BUNDLE_DIR, "macos", "Oxbow.app"), info, platform, allowModified);
-      binary = join(app, "MacOS", "oxbow");
-    }
-    const os = process.platform === "win32" ? "windows" : process.platform;
-    const arch = { arm64: "aarch64", x64: "x86_64" }[process.arch];
-    if (platform === `${os}-${arch}`) {
-      const metadata = JSON.parse(execFileSync(resolve(binary), ["--build-info"], { encoding: "utf8" }));
-      verifyBuildMetadata(metadata, info, platform, allowModified);
-    }
+    verifyBuild(process.env.BUNDLE_DIR, info, platform, process.env.OXBOW_VERIFY_ALLOW_MODIFIED === "1");
     console.log(`Verified ${platform} package identity.`);
   } else if (command === "notes") {
     const info = environmentInfo();
@@ -270,6 +288,6 @@ function main() {
   } else throw new Error("Unknown release command");
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   try { main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
