@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { imageCanvas, imageFrame, middle, zoomStep } from "../src/lib/imageZoom.ts";
+import { imageCanvas, imageFrame, middle, zoomStep, wheelZoomFactor } from "../src/lib/imageZoom.ts";
 
 const picture = { width: 2720, height: 1680 };
 const pane = { width: 1852, height: 377 };
@@ -27,6 +27,29 @@ test("Width preserves proportions and pans up to either edge without empty margi
   close(first.top, 0);
   close(last.top + last.height, pane.height);
   close(last.left, 0);
+});
+
+test("Only Ctrl + vertical wheel zooms an image, leaving ordinary scrolling to the diff", () => {
+  const wheel = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, deltaY: 100, deltaMode: 0 };
+  const ctrl = { ...wheel, ctrlKey: true };
+  assert.equal(wheelZoomFactor(wheel, 400), null);
+  for (const modifier of ["shiftKey", "altKey", "metaKey"]) {
+    assert.equal(wheelZoomFactor({ ...ctrl, [modifier]: true }, 400), null);
+  }
+  assert.equal(wheelZoomFactor({ ...ctrl, deltaY: 0 }, 400), null);
+  close(wheelZoomFactor(ctrl, 400)!, Math.exp(-0.25));
+  close(wheelZoomFactor({ ...ctrl, deltaY: -5, deltaMode: 1 }, 400)!, Math.exp(0.2));
+  close(wheelZoomFactor({ ...ctrl, deltaY: 1, deltaMode: 2 }, 400)!, Math.exp(-0.5));
+});
+
+test("Zooming from a top-aligned Fit into a crop keeps the pixel under the pointer", () => {
+  const area = { width: 480, height: 360 };
+  const fit = imageFrame(picture, area, "fit", middle);
+  const pointerY = 120;
+  const next = fit.zoomAt(0.25, 0, pointerY - fit.visibleHeight / 2);
+  const enlarged = imageFrame(picture, area, next.scale, next.center);
+  close((pointerY - enlarged.top) / enlarged.scale, pointerY / fit.scale);
+  close(fit.zoomAt(0.25).center.y, 0.5);
 });
 
 test("Manual zoom anchors the pixel under the pointer and keeps it aligned after panning", () => {
