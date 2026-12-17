@@ -391,8 +391,8 @@ SUCH DAMAGE.
 
 ## Material Icon Theme
 
-File and folder SVG icons and path associations are from Material Icon Theme 5.40.0.
-https://github.com/material-extensions/vscode-material-icon-theme/tree/v5.40.0
+File and folder SVG icons and path associations are from Material Icon Theme 5.41.0.
+https://github.com/material-extensions/vscode-material-icon-theme/tree/v5.41.0
 
 The MIT License (MIT)
 Copyright (c) 2025 Material Extensions
@@ -429,5 +429,5 @@ Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop K
 rustix 1.1.6, https://github.com/bytecodealliance/rustix
 Copyrights in the rustix project are retained by their contributors.
 
-windows-sys 0.101.0, https://github.com/microsoft/windows-rs
+windows 0.101.0 and windows-sys 0.101.0, https://github.com/microsoft/windows-rs
 Copyright (c) Microsoft Corporation.
