@@ -1172,6 +1172,54 @@ test("a failed source read during extension keeps the verified blob or worktree 
   }
 });
 
+test("a failed extension cannot block a reopened or concurrently mounted view of the same blob", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = async () => {
+    t.mock.timers.tick(0);
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+  for (const keepFirst of [false, true]) {
+    const first = diffOf(null, blob("same"));
+    const next = diffOf(null, blob("same"));
+    const jobs: number[] = [];
+    let reads = 0;
+    const syntax = createDiffHighlight(async () => {
+      if (++reads === 2) throw Error("temporary read failure");
+      return encode("let\nlet\nlet");
+    }, {
+      async readSyntax(_path, _text, accept, { maxLine }) {
+        jobs.push(maxLine!);
+        return accept({ id: 1, block: 0, ranges: blockTokens(0, maxLine!, 16) }) !== false;
+      },
+    });
+    const style = (diff: FileDiff, newLine: number) => syntax.rangesFor(diff)({ ...line, newLine }, "right", "let")[0]?.style;
+    syntax.active(true);
+    try {
+      syntax.attach(first, { diff: first, split: false, near: true });
+      syntax.need(first, false, { right: [1, 1] });
+      await flush();
+      t.mock.timers.tick(10_001);
+      syntax.need(first, false, { right: [2, 2] });
+      await flush();
+      t.mock.timers.tick(10_001);
+      syntax.visibilityChanged();
+      await flush();
+      assert.deepEqual([reads, jobs, style(first, 1), style(first, 2)], [2, [1], 16, undefined]);
+
+      if (!keepFirst) syntax.attach(first);
+      syntax.attach(next, { diff: next, split: false, near: true });
+      syntax.need(next, false, { right: [1, 2] });
+      assert.equal(style(next, 1), 16);
+      await flush();
+      assert.deepEqual([reads, jobs, style(next, 2)], [3, [1, 2], 16]);
+      syntax.need(keepFirst ? first : next, false, { right: [3, 3] });
+      await flush();
+      assert.deepEqual([reads, jobs, style(next, 3)], [3, [1, 2, 3], 16]);
+      if (keepFirst) assert.equal(style(first, 2), 16);
+    } finally { syntax.active(false); syntax.reset(); }
+  }
+});
+
 test("canceling a side leaves the finished side warm and stale IPC cannot block a different file", async () => {
   const sources: Source[] = [];
   const tokens: typeof codeSyntaxWorker.read = async (path, text, onBlock, options) => {

@@ -408,6 +408,7 @@ export function createDiffHighlight(
     const saved = cache.get(state.key);
     // A different mounted view can finish the same immutable side after this one attached.
     if (saved && state.cache.value !== saved) state.cache.value = saved;
+    if (state.unavailable && saved?.input) state.unavailable = false;
     if (!ranges.length || state.unavailable || saved?.unavailable) return;
     const runs = saved?.runs.value;
     if (runs && !runs.some((run) => nextBlocks(run, ranges))) return;
@@ -598,8 +599,8 @@ export function createDiffHighlight(
     const plain = { ...PLAIN_BLOCK, theme };
     let saved = cache.get(state.key);
     if (saved && !parts.length) {
-      // A failed reread supplies no replacement. Keep the visible prefix and stop scheduling this side.
-      saved.unavailable = true;
+      // Stop retries in this view. A reopened or separate view may still extend the shared prefix.
+      state.unavailable = true;
       return;
     }
     const worktree = codeSource(diff, side)?.kind === "worktree";
