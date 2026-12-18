@@ -155,6 +155,16 @@ assert.equal(await prefs.reset(editorButtonKey), true);
 assert.equal(prefs.get(editorButtonKey), false);
 assert.equal(Object.hasOwn(stored, editorButtonKey), false);
 
+const indicatorsKey = "oxbow.diff.renderIndicators";
+assert.equal(defaults[indicatorsKey], true);
+assert.equal(await prefs.set(indicatorsKey, false), true);
+assert.equal(stored[indicatorsKey], false);
+await reopenedWindow.reload();
+assert.equal(reopenedWindow.get(indicatorsKey), false);
+assert.equal(await prefs.reset(indicatorsKey), true);
+assert.equal(prefs.get(indicatorsKey), true);
+assert.equal(Object.hasOwn(stored, indicatorsKey), false);
+
 const boldDiffNamesKey = "oxbow.diff.boldFileNames";
 assert.equal(defaults[boldDiffNamesKey], true);
 assert.equal(prefs.get(boldDiffNamesKey), true);
@@ -558,6 +568,8 @@ assert.equal(realProblemOf("oxbow.notifications.style", "smoky"), null);
 assert.match(realProblemOf("oxbow.notifications.style", "neon") ?? "", /Expected one of/);
 assert.match(realProblemOf("oxbow.notifications.style", null) ?? "", /Expected a string/);
 
+assert.equal(realProblemOf(indicatorsKey, false), null);
+assert.match(realProblemOf(indicatorsKey, "false") ?? "", /Expected true or false/);
 assert.equal(realProblemOf("oxbow.diff.boldFileNames", false), null);
 assert.match(realProblemOf("oxbow.diff.boldFileNames", "yes") ?? "", /Expected true or false/);
 

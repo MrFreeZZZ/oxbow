@@ -72,6 +72,7 @@ export const defaults = {
   /** The Conflicts screen shows the version both sides started from beside them. */
   "oxbow.conflicts.showBase": false,
   "oxbow.diff.wordHighlight": true,
+  "oxbow.diff.renderIndicators": true,
   /** File names in diff headers are bold; folder paths stay regular. */
   "oxbow.diff.boldFileNames": true,
   "oxbow.diff.ignoreWhitespace": false,
@@ -751,6 +752,9 @@ export function followLook(graph = false) {
     for (const name in next) {
       if (next[name] !== appliedCodeTokens?.[name]) root.style.setProperty(name, next[name]);
     }
+    const borders = ["add", "del"].filter(side => next[`--diff-${side}-border`]).join(" ");
+    if (borders) root.dataset.diffBorders = borders;
+    else delete root.dataset.diffBorders;
     appliedCodeTokens = next;
   }
   const branchInput = $derived.by(() => {

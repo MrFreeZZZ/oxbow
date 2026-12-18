@@ -1,1 +1,1 @@
-{"colors":{"editorBracketHighlight.foreground2":"#ABC","diffEditor.removedTextBackground":"#bb223344"},"tokenColors":"./base.tmTheme"}
+{"colors":{"diffEditor.removedTextBorder":"#99999978","editorBracketHighlight.foreground2":"#ABC","diffEditor.removedTextBackground":"#bb223344"},"tokenColors":"./base.tmTheme"}

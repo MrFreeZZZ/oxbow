@@ -117,7 +117,7 @@ Compare a file with your working copy or save a copy of that revision. In **File
 
 In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on macOS or Ctrl+Shift+Enter on Windows and Linux. Choose staged changes, a changelist or **Without Changes**. Review and stage changes by section in the full-width diff.
 
-**Read a diff.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side.
+**Read a diff.** Choose **Unified** for a single column or **Side by Side** for two. In History, Compare and File History, the two-column view aligns similar lines between committed versions and highlights the parts that changed. Hatched space marks lines with no counterpart on the other side. The **+** and **−** markers are on by default and repeat on each wrapped line. To hide them, turn off **Show + and − markers** in **Settings → Diff & Text → Diff display**.
 
 **Edit a stack.** Reorder, reword, edit, squash, fix up or drop commits across branches built on one another. Move a commit to another branch in the stack, split it in two or move the stack onto the latest trunk commit. Oxbow previews the rewrite and reports the first conflict, commits that would become empty and branches that would need a force push.
 
@@ -270,7 +270,7 @@ A dot marks a setting or group saved in `settings.json`, even if the file explic
 
 Open **Settings → Appearance → Theme** or run **Color Theme** from the command palette. The shortcut is Command+K then Command+T on macOS or Ctrl+K then Ctrl+T on Windows and Linux. Search the 20 built-in VS Code themes and your installed themes by name. Use the arrow keys to preview a theme across open windows. Press Enter to apply it or Escape to return to your saved colors.
 
-Choose **Browse Additional Color Themes…** to search [Open VSX](https://open-vsx.org/) and preview individual variants before installing a package. **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow copies the theme data without running extension code.
+Choose **Browse Additional Color Themes…** to search [Open VSX](https://open-vsx.org/) and preview individual variants before installing a package. **Import Theme…** accepts a VSIX package, a JSON or JSONC theme file, or an installed VS Code extension. Oxbow copies the theme data without running extension code. If a theme defines borders for insertions or deletions, Oxbow draws them around changed lines and text fragments.
 
 Click the gear beside an installed theme. For an Open VSX package, choose **Check for Updates**. If a newer stable version is available, choose **Update…** to preview it before confirming. For a local package, choose **Reimport…**. If a change removes a theme you use, Oxbow shows which theme will replace it. **Uninstall…** removes only Oxbow’s copy.
 

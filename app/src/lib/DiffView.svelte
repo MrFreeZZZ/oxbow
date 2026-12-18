@@ -1022,7 +1022,8 @@
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
   /** The sideways scrolling of a file's lines, under No Wrap only. */
   const sideways = (node: HTMLElement, layout: string | null) => (layout === null ? undefined : hscroll(node));
-  const textLayout = $derived(JSON.stringify([prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth")]));
+  const indicators = $derived(prefs.get("oxbow.diff.renderIndicators"));
+  const textLayout = $derived(JSON.stringify([indicators, prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth")]));
   /** Whitespace changes left out, from Settings › Diff & Text or this view's button. Not in
    *  uncommitted changes, which stay exact so staging matches what is seen. */
   const ignoring = $derived(!working && prefs.get("oxbow.diff.ignoreWhitespace"));
@@ -1251,7 +1252,7 @@
   {@const faded = picked.size > 0 && !!line && line.kind !== "context" && !on}
   {@const lit = !!line && !!notes?.lit(diff, line)}
   <div
-    class="half {line ? `${line.kind} ${diffInkRow(tone)}` : 'empty diff-empty-side'}"
+    class="half diff-grid {line ? `${line.kind} ${diffInkRow(tone)}` : 'empty diff-empty-side'}"
     data-side={side}
     class:picking
     class:faded
@@ -1319,7 +1320,7 @@
           {@const lit = !!notes?.lit(diff, line)}
           {@const tone = wholeDiffTone(line.kind, whole?.has(line) ?? false)}
           <div
-            class="line {line.kind} {diffInkRow(tone)}"
+            class="line diff-grid {line.kind} {diffInkRow(tone)}"
             class:picking
             class:faded
             class:lit
@@ -1652,7 +1653,7 @@
       {@const near = reactiveSlot<boolean>()}
       {@const focused = reactiveSlot(false)}
       {@const onNear = (value: boolean) => { near.value = value; }}
-      <div class="code mono selectable numbered-code" class:solid use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
+      <div class="code mono selectable numbered-code" class:diff-indicators={indicators} class:solid use:syntax.watch={{ diff, split: fileSplit, onNear }} use:copyRoot={[diff, cut]} class:nowrap={!wrap} style:--digits={digs} style:--cols={cols} use:sideways={wrap ? null : `${textLayout}:${fileSplit}:${cols}:${digs}`}
         onfocusin={() => { focused.value = true; }}
         onfocusout={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) focused.value = false;
@@ -2024,13 +2025,17 @@
     background: var(--code-bg, var(--win));
   }
   /* The number columns fit the longest line number at the code's size. */
-  .line {
+  .line, .half {
+    --diff-gutter-gap: 10px;
     --no: calc(var(--digits, 3) * 1ch + 18px);
+    --gutter: calc(var(--no) + var(--indicator-width, 0px));
+  }
+  .line {
     display: grid;
-    grid-template-columns: var(--no) var(--no) minmax(0, 1fr);
+    grid-template-columns: var(--no) var(--gutter) minmax(0, 1fr);
   }
   .line.picking {
-    grid-template-columns: 24px var(--no) var(--no) minmax(0, 1fr);
+    grid-template-columns: 24px var(--no) var(--gutter) minmax(0, 1fr);
   }
   .line.faded > :not(.pick, .no, .text),
   .half.faded > :not(.pick, .no, .text) {
@@ -2044,13 +2049,12 @@
     column-gap: 4px;
   }
   .half {
-    --no: calc(var(--digits, 3) * 1ch + 18px);
     display: grid;
-    grid-template-columns: var(--no) minmax(0, 1fr);
+    grid-template-columns: var(--gutter) minmax(0, 1fr);
     align-content: start;
   }
   .half.picking {
-    grid-template-columns: 24px var(--no) minmax(0, 1fr);
+    grid-template-columns: 24px var(--gutter) minmax(0, 1fr);
   }
   .half.added,
   .line.added {
@@ -2113,7 +2117,12 @@
     display: flex;
   }
   .no {
-    padding-right: 10px;
+    /* A clickable number would otherwise center itself across all wrapped lines. */
+    align-self: start;
+    padding-right: var(--diff-gutter-gap);
+  }
+  .half .no, .line .no + .no {
+    padding-right: calc(var(--diff-gutter-gap) + var(--indicator-width, 0px));
   }
   /* Wrapped, a long line breaks between words, and inside a word only one longer than the line. */
   .text {

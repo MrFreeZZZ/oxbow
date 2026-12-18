@@ -940,6 +940,80 @@ button.top.key-focus {
   --diff-found-bg: transparent;
 }
 
+/* The sign stays outside selectable code and the horizontal scroller.
+   Leave 3px after the number, including when its last column is blank. */
+.diff-indicators {
+  --indicator-width: max(14px, 1ch + 5px);
+}
+.diff-indicators .diff-grid,
+.diff-indicators .diff-source {
+  position: relative;
+}
+.diff-indicators .diff-source {
+  display: block;
+  margin-left: var(--indicator-width);
+}
+.diff-indicators .diff-grid::before {
+  /* Use this side's text track, excluding space filled by a taller opposite side. */
+  grid-area: 1 / -2 / 2 / -1;
+}
+.diff-indicators :is(.diff-row-added, .diff-row-added-whole) {
+  --indicator-stem: linear-gradient(transparent calc(50% - 4.5px), currentColor 0 calc(50% + 4.5px), transparent 0);
+}
+.diff-indicators :is(.diff-row-added, .diff-row-added-whole, .diff-row-removed, .diff-row-removed-whole) {
+  &.diff-grid::before, > .diff-source::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: calc(3px - var(--diff-gutter-gap) - var(--indicator-width));
+    width: 9px;
+    color: var(--code-fg, var(--code));
+    opacity: 0.7;
+    /* One thin sign per visual line, independent of the selected font. */
+    background-image:
+      linear-gradient(transparent calc(50% - 0.5px), currentColor 0 calc(50% + 0.5px), transparent 0),
+      var(--indicator-stem, none);
+    background-size: 100% var(--code-line), 1px var(--code-line);
+    background-position: center top;
+    background-repeat: repeat-y;
+    pointer-events: none;
+  }
+}
+
+/* VS Code uses the same border for a changed line and its inner ranges.
+   Keep the gutter clear and draw over the fill without shifting glyphs. */
+.diff-row-added, .diff-row-added-whole { --diff-edge: var(--diff-add-border); }
+.diff-row-removed, .diff-row-removed-whole { --diff-edge: var(--diff-del-border); }
+:is(
+  [data-diff-borders~="add"] :is(.diff-row-added, .diff-row-added-whole),
+  [data-diff-borders~="del"] :is(.diff-row-removed, .diff-row-removed-whole)
+) {
+  &.diff-grid, > .diff-source {
+    position: relative;
+  }
+  > .diff-source {
+    flex: 1;
+    display: block;
+  }
+  /* The last grid column stays put when the code scrolls horizontally. */
+  &.diff-grid::after {
+    grid-column: -2 / -1;
+  }
+  &.diff-grid::after, > .diff-source::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 0 -3px;
+    border: 1px solid var(--diff-edge);
+    pointer-events: none;
+  }
+  .diff-fragment {
+    outline: 1px solid var(--diff-edge);
+    outline-offset: -1px;
+    border-radius: 0;
+    padding-block: 0;
+  }
+}
+
 .diff-ink {
   -webkit-text-stroke: 0.18px currentColor;
 }

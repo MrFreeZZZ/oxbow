@@ -129,8 +129,10 @@ test("diff headings always show All Changes, section headers, and FoldAll button
 
 test("resizing a unified diff skips intrinsic code widths and scopes container queries to context actions", () => {
   const css = fs.readFileSync(new URL("../src/lib/DiffView.svelte", import.meta.url), "utf8").split("<style>")[1];
-  assert.match(css, /\.line\s*\{[^}]*grid-template-columns: var\(--no\) var\(--no\) minmax\(0, 1fr\);/);
-  assert.match(css, /\.line\.picking\s*\{[^}]*grid-template-columns: 24px var\(--no\) var\(--no\) minmax\(0, 1fr\);/);
+  assert.match(css, /\.no\s*\{[^}]*align-self:\s*start;/, "clickable numbers stay on the first visual line in both layouts");
+  assert.match(css, /--gutter: calc\(var\(--no\) \+ var\(--indicator-width, 0px\)\);/);
+  assert.match(css, /\.line\s*\{[^}]*grid-template-columns: var\(--no\) var\(--gutter\) minmax\(0, 1fr\);/);
+  assert.match(css, /\.line\.picking\s*\{[^}]*grid-template-columns: 24px var\(--no\) var\(--gutter\) minmax\(0, 1fr\);/);
   assert.doesNotMatch(css, /\bheader\s*\{[^}]*container-type:\s*inline-size/);
   assert.match(css, /header:has\(\.context-action\)\s*\{\s*container-type:\s*inline-size;/);
 });

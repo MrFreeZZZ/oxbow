@@ -83,10 +83,10 @@
 {/snippet}
 
 {#snippet source(line: Line)}
-  <span class="src diff-ink">{#each wordRuns(pieces(line)) as run, i (i)}{#if run.word}<span class="diff-fragment">{@render sourcePieces(run.parts)}</span>{:else}{@render sourcePieces(run.parts)}{/if}{/each}</span>
+  <span class="src diff-ink diff-source">{#each wordRuns(pieces(line)) as run, i (i)}{#if run.word}<span class="diff-fragment">{@render sourcePieces(run.parts)}</span>{:else}{@render sourcePieces(run.parts)}{/if}{/each}</span>
 {/snippet}
 
-<div class="preview">
+<div class="preview" class:diff-indicators={prefs.get("oxbow.diff.renderIndicators")}>
   {#if prefs.get("oxbow.diff.layout") === "split"}
     {#each previewRows as row, i (i)}
       {#if row.fold}
@@ -123,6 +123,7 @@
 
 <style>
   .preview {
+    --diff-gutter-gap: 12px;
     border-radius: var(--radius-l);
     background: var(--code-bg, var(--win));
     border: 0.5px solid var(--panel-border);
@@ -191,7 +192,7 @@
   }
 
   .half .n {
-    padding-right: 12px;
+    padding-right: var(--diff-gutter-gap);
     width: 42px;
   }
 
@@ -222,7 +223,7 @@
   }
 
   .n + .n {
-    padding-right: 12px;
+    padding-right: var(--diff-gutter-gap);
     width: 42px;
   }
 

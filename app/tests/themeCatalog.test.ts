@@ -16,6 +16,7 @@ function dark(variantId: string, packageId = "p1"): ThemeEntry {
 const sample: ThemePayload = {
   colors: {
     "editor.background": "#123", "editor.foreground": "#ddde", "foreground": "#123",
+    "diffEditor.insertedTextBorder": "#bbbbbb78", "diffEditor.removedTextBorder": "#99999978",
     "diffEditor.insertedLineBackground": "#1234ab80", "diffEditor.insertedTextBackground": "#0f04",
     "diffEditor.removedLineBackground": "#2220", "editorLineNumber.foreground": "#abcdef80",
   },
@@ -93,6 +94,8 @@ test("replaceRevisionKeepsId", async () => {
   assert.equal(vars["--theme-fg"], "#DDDDDDEE");
   assert.equal(vars["--theme-text"], undefined);
   assert.equal(vars["--code-bg"], "#112233");
+  assert.equal(vars["--diff-add-border"], "#BBBBBB78");
+  assert.equal(vars["--diff-del-border"], "#99999978");
   assert.equal(vars["--diff-add"], "rgba(18, 52, 171, 0.5)");
   assert.equal(vars["--diff-add-word"], "rgba(0, 255, 0, 0.27)");
   assert.equal(vars["--diff-del"], "rgba(34, 34, 34, 0)");
@@ -106,6 +109,7 @@ test("replaceRevisionKeepsId", async () => {
   assert.equal(after.theme.id, before.theme.id);
   assert.notEqual(after.theme, before.theme);
   const updated = themeVariables(after.theme);
+  assert.ok(!("--diff-add-border" in updated) && !("--diff-del-border" in updated));
   assert.equal(updated["--code-bg"], "#223344");
   const fallback = themeVariables(resolveCodeTheme(defaultCodeTheme("dark"), "dark"));
   assert.equal(updated["--diff-number"], fallback["--diff-number"]);
