@@ -12,7 +12,7 @@
   import { stopped } from "./api";
   import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import type { CommitDetail, DiffPage, FileChange, FileDiff, HistoryRow } from "./types";
-  import { fullDate, initials, relativeTime, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
+  import { commitTimeTooltip, fullDate, initials, lane, person, plate, shortId, tint, fileDeletionWidth } from "./format";
   import { fileTabs, tabStepper } from "./tabs";
   import { activateFile, focusFileRow, moveHistoryFileFocus, plainEnter } from "./diffFileNavigation";
   import { fileListViewport } from "./fileListViewport.svelte";
@@ -498,10 +498,9 @@
     if (!detail || detail.id !== id) return;
     const loaded = new Map(firstFiles);
     for (const { file } of diffs) loaded.set(file.path, file);
-    const { time, offset } = detail.author;
     const graph = lookup(row.id)?.graph ?? row.graph;
     try {
-      await api.openCommitSummary(nav.repo, commitSummary(detail, loaded, fullDate(time, offset), graph, trunk));
+      await api.openCommitSummary(nav.repo, commitSummary(detail, loaded, fullDate(detail.author.time), graph, trunk));
     } catch (err) {
       confirm.say(String(err), "error");
     }
@@ -511,9 +510,9 @@
   const committed = $derived.by(() => {
     if (!detail) return null;
     const { author, committer } = detail;
-    const when = relativeTime(committer.time);
+    const when = fullDate(committer.time);
     if (committer.name !== author.name || committer.email !== author.email) return { by: committer.name, when };
-    return Math.abs(committer.time - author.time) > 60 ? { by: null, when: when.replace(/^(Just|Yesterday)/, (w) => w.toLowerCase()) } : null;
+    return Math.abs(committer.time - author.time) > 60 ? { by: null, when } : null;
   });
 
   $effect(() => {
@@ -546,8 +545,8 @@
             <span class="avatar" style:background={person(row.authorEmail)} aria-hidden="true">{initials(row.authorName)}</span>
             <span class="author" title={row.authorEmail ? `${row.authorName} <${row.authorEmail}>` : row.authorName}>{row.authorName}</span>
             {#if detail}
-              {@const authorDate = fullDate(detail.author.time, detail.author.offset)}
-              <span class="date" title={authorDate}>· {authorDate}</span>
+              {@const authorDate = fullDate(detail.author.time)}
+              <span class="date" title={commitTimeTooltip(detail.author.time)}>· {authorDate}</span>
             {/if}
           </div>
           {#if tags.length}
@@ -562,7 +561,7 @@
           {/if}
         </div>
         {#if detail && committed}
-          <div class="date committer" title="{detail.committer.name} <{detail.committer.email}> · {fullDate(detail.committer.time, detail.committer.offset)}">
+          <div class="date committer" title="{detail.committer.name} <{detail.committer.email}> · {commitTimeTooltip(detail.committer.time)}">
             {#if committed.by}Committed by <b>{committed.by}</b> · {committed.when}{:else}Committed {committed.when}{/if}
           </div>
         {/if}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { GRAPH_FIRST_LANE_X, maxPassingColumn } from "../src/lib/graph.ts";
-import { historyDayGroup, historyDayLayout, historyRowTime, isAutoTag } from "../src/lib/format.ts";
+import { commitTimeTooltip, fullDate, historyDayGroup, historyDayLayout, historyRowTime, isAutoTag } from "../src/lib/format.ts";
 import type { History } from "../src/lib/types.ts";
 
 const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
@@ -146,10 +146,10 @@ test("History day grouping, compact row time, and auto-tag detection work consis
       : date.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
     assert.equal(historyDayGroup(seconds).label, expected);
   }
-  assert.equal(historyRowTime(fiftyMinAgo, noonToday), "50m");
   const expectedTime = (sec: number) => new Date(sec * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  assert.equal(historyRowTime(yesterdayEvening, noonToday), expectedTime(yesterdayEvening));
-  assert.equal(historyRowTime(twoDaysAgo, noonToday), expectedTime(twoDaysAgo));
+  assert.equal(historyRowTime(fiftyMinAgo), expectedTime(fiftyMinAgo));
+  assert.equal(historyRowTime(yesterdayEvening), expectedTime(yesterdayEvening));
+  assert.equal(historyRowTime(twoDaysAgo), expectedTime(twoDaysAgo));
 
   assert.equal(isAutoTag("v2026.12.0"), false);
   assert.equal(isAutoTag("v1.0.0-rc1"), false);
@@ -168,4 +168,16 @@ test("History keeps distinct day dividers when author dates return to an earlier
   assert.equal(headers[0].label, headers[2].label);
   assert.equal(new Set(headers.map(h => h.key)).size, headers.length);
   assert.deepEqual(sameAuthorAsPrev, [false, true, false, false]);
+});
+
+test("History and commit details share the local day across midnight", () => {
+  const local = new Date(2026, 11, 18, 0, 5, 40);
+  const seconds = local.getTime() / 1000;
+  const date = local.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  const time = local.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  assert.equal(historyDayGroup(seconds).key, "2026-11-18");
+  assert.equal(historyRowTime(seconds), time);
+  assert.equal(fullDate(seconds), `${date}, ${time}`);
+  assert.equal(commitTimeTooltip(seconds, seconds + 23 * 3600), `23 hr ago (${date}, ${time})`);
+  assert.equal(commitTimeTooltip(seconds, seconds + 86400), `1 day ago (${date}, ${time})`);
 });

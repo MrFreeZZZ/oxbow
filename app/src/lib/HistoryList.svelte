@@ -7,7 +7,7 @@
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { History, HistoryRow, Label, RowLayout, Segment, WorktreeSummary } from "./types";
-  import { HISTORY_DAY_HEIGHT, historyDayLayout, historyRowTime, isAutoTag, lane, plate, relativeTime, tint } from "./format";
+  import { HISTORY_DAY_HEIGHT, historyDayLayout, historyRowTime, isAutoTag, lane, plate, commitTimeTooltip, tint } from "./format";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
@@ -870,6 +870,7 @@
             class:keyboard-current={row.id === focusedCommit}
             class:menu-open={menu?.id === row.id}
             role="treeitem"
+            title={compact && !row.worktree ? commitTimeTooltip(row.time) : undefined}
             id={`${rowId}-history-option-${index}`}
             aria-selected={picked}
             aria-describedby={row.id === outsideMatch?.id ? `${rowId}-outside-match` : undefined}
@@ -972,12 +973,12 @@
                   </span>
                 {/if}
                 {#if !compact}
-                  <span class="time-col meta-time" title={relativeTime(row.time)}>{historyRowTime(row.time)}</span>
+                  <span class="time-col meta-time" title={commitTimeTooltip(row.time)}>{historyRowTime(row.time)}</span>
                 {/if}
               {/if}
             </span>
             {#if compact && !row.worktree}
-              <span class="time-col compact-time" title={relativeTime(row.time)}>{historyRowTime(row.time)}</span>
+              <span class="time-col compact-time">{historyRowTime(row.time)}</span>
             {/if}
             {#if expanded}{@render filterTriggers?.get(row.id)?.()}{/if}
             <button type="button" class="open-changes bar-button" tabindex="-1"

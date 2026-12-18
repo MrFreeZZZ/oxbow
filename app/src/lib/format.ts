@@ -92,12 +92,8 @@ export function historyDayLayout(
   return { headers, sameAuthorAsPrev };
 }
 
-/** Compact History timestamp: relative age for today, local HH:MM under older day dividers. */
-export function historyRowTime(seconds: number, now = Date.now() / 1000): string {
-  const date = new Date(seconds * 1000);
-  const today = new Date(now * 1000);
-  if (date.toDateString() === today.toDateString()) return shortTime(seconds, now);
-  return timeOfDay(date);
+export function historyRowTime(seconds: number): string {
+  return timeOfDay(new Date(seconds * 1000));
 }
 
 /** Long or hash-suffixed preview/nightly tags use a quieter tag treatment than release tags. */
@@ -105,15 +101,18 @@ export function isAutoTag(name: string): boolean {
   return /-[0-9a-f]{7,}$|^preview-|^nightly-/.test(name) || name.length > 16;
 }
 
-/** Full date for the commit panel, in the commit's own time zone offset. */
-export function fullDate(seconds: number, offset: number): string {
-  const local = new Date((seconds + offset) * 1000);
-  const sign = offset < 0 ? "-" : "+";
-  const abs = Math.abs(offset);
-  const zone = `${sign}${String(Math.floor(abs / 3600)).padStart(2, "0")}${String(Math.floor((abs % 3600) / 60)).padStart(2, "0")}`;
-  const date = local.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  const time = local.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
-  return `${date} at ${time} (${zone})`;
+/** Use the same local calendar as the History day divider. */
+export function fullDate(seconds: number): string {
+  const local = new Date(seconds * 1000);
+  return `${dayMonthYear.format(local)}, ${timeOfDay(local)}`;
+}
+
+export function commitTimeTooltip(seconds: number, now = Date.now() / 1000): string {
+  const age = Math.max(0, now - seconds);
+  const elapsed = age < hour ? relativeTime(seconds, now)
+    : age < day ? `${Math.floor(age / hour)} hr ago`
+    : `${Math.floor(age / day)} day${age < 2 * day ? "" : "s"} ago`;
+  return `${elapsed} (${fullDate(seconds)})`;
 }
 
 /** Stable color for a person, from their email: an avatar fill of its own palette, so the branch
