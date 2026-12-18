@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AppIcon from "./AppIcon.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { onMount } from "svelte";
   import { api } from "./api";
@@ -15,7 +16,7 @@
 <div class="about">
   <header data-tauri-drag-region></header>
   <main class="thin-scroll">
-    <img src="/app-icon.png" alt="" width="96" height="96" />
+    <div class="icon"><AppIcon /></div>
     <h1>Oxbow</h1>
     {#if info}
       <p class="version">Version {info.version}{info.buildChannel === "release" ? ` (${info.commit})` : ""}</p>
@@ -33,7 +34,7 @@
   .about { height: 100vh; display: flex; flex-direction: column; background: var(--win); color: var(--text); }
   header { height: 56px; flex-shrink: 0; }
   main { flex: 1; min-height: 0; overflow: auto; text-align: center; padding: var(--space-4); }
-  img { display: block; margin: 0 auto var(--space-3); }
+  .icon { width: 96px; height: 96px; margin: 0 auto var(--space-3); filter: drop-shadow(0 4px 10px rgba(40, 60, 80, 0.18)); }
   h1 { font-size: 24px; font-weight: 600; margin: 0 0 var(--space-3); }
   p { margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
   .version { font-size: 16px; }

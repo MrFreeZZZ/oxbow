@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AppIcon from "./AppIcon.svelte";
   import CheckboxMark from "./CheckboxMark.svelte";
   import BranchTrackingCounts from "./BranchTrackingCounts.svelte";
   import LucideIcon from "./LucideIcon.svelte";
@@ -202,7 +203,7 @@
   <section class="start" aria-label="Start">
     <div class="drag" data-tauri-drag-region></div>
     {#if onBack}<button class="button small back" onclick={onBack}>Back to repository</button>{/if}
-    <img class="app-icon" src="/app-icon.png" alt="Oxbow app icon" width="96" height="96" />
+    <div class="app-icon"><AppIcon alt="Oxbow app icon" /></div>
     <div class="app-name">Oxbow</div>
     <div class="version">{info ? `Version ${info.version}` : ""}</div>
 

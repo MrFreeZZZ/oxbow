@@ -28,8 +28,8 @@ export const CONFIG = {
   SQUIRCLE_EXPONENT: 4.92,
 
   // Golden Ratio mark proportions (W = H_MARK / phi^3, W_MARK = H_MARK * phi)
-  H_MARK: 428,
-  CX_SHIFT: 6,
+  H_MARK: 448,
+  CX_SHIFT: 4,
   R_END: 5.5,
   RING_BASE_RATIO: 94 / 444,
   FILLET_BASE_RATIO: 22 / 444,
@@ -40,11 +40,11 @@ export const CONFIG = {
   OVERLAP_HANDLE_1_Y_RATIO: 7 / 444,
   OVERLAP_HANDLE_2_RATIO: 48 / 444,
 
-  // Pure Flat Vector (iOS 27) palette
+  // Pure Flat Vector (iOS 27) palette — Midnight Navy squircle
   COLORS: {
-    plateTop: '#FFFFFF',
-    plateBottom: '#F2F4F8',
-    plateRim: '#D4DCE6',
+    plateTop: '#1D2845',
+    plateBottom: '#0D1326',
+    plateRim: '#32436B',
     plateRimWidth: 1.6,
     forkTop: '#FF9E22',
     forkBottom: '#F25C1F',
@@ -53,6 +53,13 @@ export const CONFIG = {
     overlapSeam: '#083B8A',
     overlapSeamWidth: 2.2,
     overlapSeamOpacity: 0.22,
+  },
+
+  // Light-mode UI icon variant (used by Welcome & About windows in light theme)
+  LIGHT_PLATE: {
+    top: '#FFFFFF',
+    bottom: '#F2F4F8',
+    rim: '#D4DCE6',
   },
 
   // Native Windows plateless mark target width (~96.1% canvas width, 20 px side margin)
@@ -661,6 +668,33 @@ function writeIco(pngFrames, outPath) {
   writeFileSync(outPath, Buffer.concat([header, dir, ...payloads]));
 }
 
+function recolorPlateSvg(masterContent, { top, bottom, rim }) {
+  const gradRe = /<linearGradient\b[^>]*\bid="plate-bg"[^>]*>[\s\S]*?<\/linearGradient>/;
+  const gradMatch = masterContent.match(gradRe);
+  if (!gradMatch) {
+    throw new Error('Could not find <linearGradient id="plate-bg"> in app/assets/icon.svg');
+  }
+  let stopCount = 0;
+  const recoloredGrad = gradMatch[0].replace(/stop-color="[^"]*"/g, () => {
+    stopCount += 1;
+    if (stopCount === 1) return `stop-color="${top}"`;
+    if (stopCount === 2) return `stop-color="${bottom}"`;
+    throw new Error('Expected exactly 2 <stop> colors in #plate-bg');
+  });
+  if (stopCount !== 2) {
+    throw new Error(`Expected 2 <stop> colors in #plate-bg, found ${stopCount}`);
+  }
+
+  let out = masterContent.replace(gradRe, recoloredGrad);
+  const rimRe = /<use\b[^>]*\bid="plate-rim"[^>]*\/?>/;
+  const rimMatch = out.match(rimRe);
+  if (!rimMatch || !/stroke="[^"]*"/.test(rimMatch[0])) {
+    throw new Error('Could not find stroke="..." on <use id="plate-rim"> in app/assets/icon.svg');
+  }
+  out = out.replace(rimRe, rimMatch[0].replace(/stroke="[^"]*"/, `stroke="${rim}"`));
+  return out;
+}
+
 function exportAllIcons({ fromSvg = false } = {}) {
   if (!hasCommand('rsvg-convert')) {
     throw new Error('rsvg-convert is required (macOS: brew install librsvg)');
@@ -705,6 +739,11 @@ function exportAllIcons({ fromSvg = false } = {}) {
     copyFileSync(macBySize[128], join(ROOT, 'app/src-tauri/icons/128x128.png'));
     copyFileSync(macBySize[64], join(ROOT, 'app/src-tauri/icons/64x64.png'));
     copyFileSync(macBySize[32], join(ROOT, 'app/src-tauri/icons/32x32.png'));
+
+    // Light-mode UI icon variant for Welcome & About windows
+    const lightSvg = join(workDir, 'light-ui.svg');
+    writeFileSync(lightSvg, recolorPlateSvg(masterContent, CONFIG.LIGHT_PLATE));
+    renderPng(lightSvg, join(ROOT, 'app/public/app-icon-light.png'), 256, workDir);
 
     // 2. Native plateless Windows icon.ico (multi-DPI sizes)
     const winFrames = [16, 20, 24, 32, 40, 48, 64, 128, 256].map((size) => {
