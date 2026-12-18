@@ -349,6 +349,24 @@ struct Inspected {
 }
 
 impl Repo {
+    /// History needs only the list length, in request order. Keep the open commit's cache intact.
+    pub fn commit_file_counts(&self, ids: &[String], cancel: &AtomicBool) -> Result<Vec<Option<usize>>> {
+        let repo = self.local();
+        let mut counts = Vec::with_capacity(ids.len());
+        for id in ids {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let count = find_commit(&repo, id)
+                .ok()
+                .filter(|commit| !parent_missing(&repo, commit))
+                .and_then(|commit| self.read_commit_changes(&repo, &commit, false).ok())
+                .map(|changes| changes.len());
+            counts.push(count);
+        }
+        Ok(counts)
+    }
+
     /// Message, people, parents and changed files of a commit, with their line counts.
     pub fn commit_detail(&self, id: &str) -> Result<CommitDetail> {
         self.commit_detail_with(id, Some(0), &AtomicBool::new(false))

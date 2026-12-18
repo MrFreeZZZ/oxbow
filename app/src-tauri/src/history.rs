@@ -181,6 +181,17 @@ async fn commit_key(repo: &oxbow_core::Repo, cancel: &Arc<AtomicBool>, request: 
 }
 
 #[tauri::command]
+pub(crate) async fn commit_file_counts(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    ids: Vec<String>,
+) -> CommandResult<Vec<Option<usize>>> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some("history-file-counts".into()));
+    blocking(move || in_lane(&cancel, || repo.commit_file_counts(&ids, &cancel))).await
+}
+
+#[tauri::command]
 pub(crate) async fn commit_detail(
     window: RepoRequest,
     session: State<'_, Session>,

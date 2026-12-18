@@ -6,6 +6,24 @@ use oxbow_core::{DiffContext, Error, FileStatus, LineKind, Repo, Source};
 use support::Fixture;
 
 #[test]
+fn history_counts_distinguish_empty_commits_from_unknown_changes() {
+    let mut fx = Fixture::new();
+    let root = fx.commit("a", "one", "Root");
+    fx.git(&["commit", "--allow-empty", "-m", "Empty"]);
+    let empty = fx.git(&["rev-parse", "HEAD"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let ids = [empty, "missing".into(), root];
+    assert_eq!(
+        repo.commit_file_counts(&ids, &AtomicBool::new(false)).unwrap(),
+        [Some(0), None, Some(1)]
+    );
+    assert!(matches!(
+        repo.commit_file_counts(&ids, &AtomicBool::new(true)),
+        Err(Error::Cancelled)
+    ));
+}
+
+#[test]
 fn commit_detail_lists_changed_files_with_counts() {
     let mut fx = Fixture::new();
     fx.write("keep.txt", "same\n");
@@ -18,6 +36,10 @@ fn commit_detail_lists_changed_files_with_counts() {
 
     let repo = Repo::open(fx.path()).unwrap();
     let detail = repo.commit_detail(&id).unwrap();
+    let counts = repo
+        .commit_file_counts(std::slice::from_ref(&id), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(counts, [Some(detail.files.len())]);
     assert_eq!(detail.summary, "Raise timeout");
     assert_eq!(detail.body, "Login needs more time.");
     assert_eq!(detail.author.name, "Alexander");
@@ -238,6 +260,11 @@ fn where_a_shallow_clone_stops_the_commit_waits_for_its_parent() {
     let repo = Repo::open(dir).unwrap();
 
     let detail = repo.commit_detail(&end).unwrap();
+    let counts = || {
+        repo.commit_file_counts(std::slice::from_ref(&end), &AtomicBool::new(false))
+            .unwrap()
+    };
+    assert_eq!(counts(), [None]);
     assert!(detail.shallow_end);
     assert_eq!(detail.parents.len(), 1);
     assert!(detail.files.is_empty());
@@ -245,6 +272,7 @@ fn where_a_shallow_clone_stops_the_commit_waits_for_its_parent() {
 
     clone.git(&["-C", dir, "fetch", "-q", "--deepen=1", "origin"]);
     let detail = repo.commit_detail(&end).unwrap();
+    assert_eq!(counts(), [Some(1)]);
     assert!(!detail.shallow_end);
     assert_eq!(detail.files.len(), 1);
     assert_eq!(repo.commit_diff(&end, None, DiffContext::Compact).unwrap().len(), 1);

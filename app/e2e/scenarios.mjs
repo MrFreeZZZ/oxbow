@@ -618,6 +618,17 @@ export const SCENARIOS = [
         const graph = await page.until(() => document.querySelector('[aria-label="Commits"] .tag')?.closest(".viewport"), "History labels");
         const row = (n) => [...graph.querySelectorAll(".row")].find(el => el.querySelector(".summary")?.textContent.trim() === `Commit ${n}`);
         const box = el => el.getBoundingClientRect();
+        await page.until(() => [1, 2, 3, 4].every(n => row(n)?.querySelector(".file-count")), "History file counts");
+        for (const n of [1, 2, 3, 4]) {
+          const title = getComputedStyle(row(n).querySelector(".summary"));
+          if (title.fontSize !== "13px" || title.fontWeight !== (n === 4 ? "700" : "500"))
+            throw new Error(`Unexpected History title style on commit ${n}`);
+        }
+        const positions = el => [".file-count", ".meta-time"].flatMap(selector => {
+          const item = el.querySelector(selector);
+          if (getComputedStyle(item).opacity !== "1" || !box(item).width) throw new Error(`Hidden ${selector}`);
+          return [box(item).right, box(item).top];
+        });
         for (const width of [360, 760, 360]) {
           graph.style.width = `${width}px`;
           await page.paint();
@@ -625,13 +636,16 @@ export const SCENARIOS = [
           for (const n of [1, 2, 3, 4]) {
             const meta = row(n).querySelector(".meta");
             const author = meta.querySelector(".author");
-            const time = meta.querySelector(".meta-time");
+            const time = row(n).querySelector(".meta-time");
+            const count = row(n).querySelector(".file-count");
+            if (count.textContent.trim() !== (n === 2 || n === 3 ? "0" : "1") || Math.abs(box(time).right - box(count).right) > 1)
+              throw new Error(`Wrong or misaligned file count on commit ${n}`);
             const labels = [...meta.querySelectorAll(".pill")];
-            if (Math.abs(box(author).left - box(meta).left) > 1 || Math.abs(box(time).right - box(meta).right) > 1)
+            if (Math.abs(box(author).left - box(meta).left) > 1 || Math.abs(box(time).right - box(row(n)).right + 12) > 1)
               throw new Error(`Misaligned author or time on commit ${n} at ${width}px`);
             if ((getComputedStyle(time, "::before").content !== "none") !== (n !== 3))
               throw new Error(`Unexpected time separator on commit ${n}`);
-            if (labels.length && (box(labels[0]).left < box(author).right || Math.abs(box(time).left - box(labels.at(-1)).right - 5) > 1))
+            if (labels.length && (box(labels[0]).left < box(author).right || Math.abs(Math.min(box(count).left, box(time).left) - box(labels.at(-1)).right - 5) > 1))
               throw new Error(`Misplaced labels on commit ${n}`);
           }
           if (!row(1).querySelector(".more") || !row(4).querySelector(".local")) throw new Error("Missing overflow or current branch");
@@ -641,10 +655,13 @@ export const SCENARIOS = [
             if (width === 360 && n === 2 && text.scrollWidth <= text.clientWidth) throw new Error("Long branch should truncate");
           }
         }
+        const before = positions(row(2));
         const open = row(2).querySelector(".open-changes");
         open.focus();
-        await page.until(() => getComputedStyle(row(2).querySelector(".meta-time")).opacity === "0" &&
-          getComputedStyle(open).opacity === "1", "Open Changes replaces time and separator");
+        await page.until(() => getComputedStyle(open).opacity === "1", "Open Changes on focus");
+        if (positions(row(2)).some((value, i) => Math.abs(value - before[i]) > 1) ||
+            box(open).right > box(row(2).querySelector(".file-count")).left)
+          throw new Error("Open Changes displaced or covered History metadata");
         open.blur();
         graph.style.removeProperty("width");
       });

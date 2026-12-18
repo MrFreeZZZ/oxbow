@@ -293,6 +293,7 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** Which of `ids`, loaded commits the history could not tell, are unpushed: the next load
    *  marks them. Whether it found out anything. */
   settleUnpushed: (ids: string[], lane: string | null = null) => invoke<boolean>("settle_unpushed", { ids, lane }),
+  commitFileCounts: (ids: string[]) => invoke<(number | null)[]>("commit_file_counts", { ids }),
   /** `quick`: the files without their line counts, which needs no file read. A newer read in
    *  the same `lane` stops this one. */
   commitDetail: (id: string, quick = false, lane: string | null = null, countFrom = 0) => invoke<CommitDetail>("commit_detail", { id, quick, countFrom, lane }),

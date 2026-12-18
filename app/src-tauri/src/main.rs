@@ -261,6 +261,7 @@ fn main() {
             setup::plan_new_repo,
             setup::create_repo,
             history::history,
+            history::commit_file_counts,
             history::commit_detail,
             history::commit_diff,
             history::commit_diff_page,

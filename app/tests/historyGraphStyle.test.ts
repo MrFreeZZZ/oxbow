@@ -120,6 +120,8 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
   assert.match(historyList, /return GRAPH_FIRST_LANE_X - PAD_LEFT \+ LANE \* lanes \+ 13;/);
   assert.match(historyList, /class="day-divider"/);
   assert.match(historyList, /class="time-col meta-time"/);
+  assert.match(historyList, /compact \|\| row.worktree \? undefined : fileCounts.get\(row.id\)/);
+  assert.match(historyList, /class="file-count"[^>]*>\s*\{count\}<LucideIcon name="file" size=\{12\}/);
   assert.match(historyList, /class:auto-tag=\{isAutoTag\(label\.name\)\}/);
   assert.match(historyList, /function isMilestone\(/);
   assert.match(historyList, /\{#if d\.maskR > 0\}/);
