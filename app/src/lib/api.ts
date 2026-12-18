@@ -1,3 +1,6 @@
+import type { CiTarget, CiSummary, CiPage, CiQuery, RunSummary, RunKey, RunDetail, CiWorkflow, CiJob, JobKey, Artifact, CiFileRef, LogCursor, LogChunk,
+  CiRef, WorkflowInput, CiOutcome, CiIntent } from "./ci/types";
+
 import type { PreviewChoice, PreviewSnapshot, ThemeSlot } from "./themePreview.svelte";
 import type { CandidatePackage, ImportKind, ImportSummary, ThemeListing, ThemeChange } from "./themeImport";
 import type { ThemeEntry, ThemeCatalog, ThemePayload } from "./themeCatalog";
@@ -178,6 +181,30 @@ export const apiForSession = (repoSession: RepoSessionId) =>
   apiWithInvoke((command, args) => tauriInvoke(command, { ...args, repoSession }));
 
 const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T>) => ({
+  ciTargets: () => invoke<CiTarget[]>("ci_targets"),
+  ciResolve: (target: CiTarget) => invoke<string>("ci_resolve", { target }),
+  ciRelated: (target: CiTarget, sha: string, review?: string) => invoke<RunSummary[]>("ci_related", { target, sha, review }),
+  ciSummary: (target: CiTarget) => invoke<CiSummary>("ci_summary", { target }),
+  ciRuns: (target: CiTarget, query: CiQuery = {}, cursor?: string | null, etag?: string) => invoke<CiPage<RunSummary>>("ci_runs", { target, query, cursor, etag }),
+  ciDetail: (key: RunKey, attempt?: number | null) => invoke<RunDetail>("ci_detail", { key, attempt }),
+  ciPreviousJobs: (key: RunKey) => invoke<CiJob[]>("ci_previous_jobs", { key }),
+  ciStageJobs: (key: RunKey) => invoke<CiJob[]>("ci_stage_jobs", { key }),
+  ciWorkflows: (target: CiTarget) => invoke<CiWorkflow[]>("ci_workflows", { target }),
+  ciRefs: (target: CiTarget) => invoke<CiRef[]>("ci_refs", { target }),
+  ciWorkflowInputs: (target: CiTarget, workflow: string, reference: CiRef) => invoke<WorkflowInput[]>("ci_workflow_inputs", {target,workflow,reference}),
+  ciExecute: (target: CiTarget, intent: CiIntent) => invoke<CiOutcome>("ci_execute", {target,intent}),
+  ciArtifacts: (key: RunKey, attempt?: number | null) => invoke<Artifact[]>("ci_artifacts", { key, attempt }),
+  saveCiFile: (source: CiFileRef) => invoke<boolean>("save_ci_file", { source }),
+  ciLog: (key: JobKey, cursor?: LogCursor) => new Promise<LogChunk>((resolve, reject) => {
+    const parts: string[] = [];
+    type Delivery = Omit<LogChunk,"text"> & {chunks: number};
+    let meta: Delivery | undefined;
+    const finish = () => {
+      if (meta && parts.length === meta.chunks) resolve({ ...meta, text: parts.join("") });
+    };
+    const onChunk = new Channel<string>(chunk => { parts.push(chunk); finish(); });
+    invoke<Delivery>("ci_log", { key, cursor, onChunk }).then(value => { meta = value; finish(); }, reject);
+  }),
   /** Only the custom image currently configured in settings.json; no arbitrary file access. */
   backgroundImageVersion: () => invoke<string>("background_image_version"),
   backgroundImage: () => invoke<ArrayBuffer | ArrayBufferView | number[]>("background_image").then((data) =>

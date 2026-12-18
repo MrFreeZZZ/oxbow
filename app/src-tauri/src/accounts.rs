@@ -55,7 +55,7 @@ impl Account {
 /// The token, read from the credential store once and kept for the session.
 #[derive(Default)]
 pub struct Accounts {
-    token: Arc<Mutex<Option<String>>>,
+    token: Arc<Mutex<Option<(String, String)>>>,
     /// Counts the times signing in was cancelled. A sign-in remembers the count it started with
     /// and keeps nothing once it changed, whatever it was waiting for then.
     cancels: AtomicU64,
@@ -233,12 +233,16 @@ pub fn store_name() -> &'static str {
 impl Accounts {
     /// The token of the signed-in account, from memory or the credential store.
     pub fn token(&self, app: &AppHandle) -> Option<String> {
+        let account = saved(app)?;
         let mut cached = self.token.lock().expect("token lock");
-        if cached.is_none() {
-            let account = saved(app)?;
-            *cached = entry(SERVICE, account.item()).ok()?.get_password().ok();
+        if let Some((item, token)) = cached.as_ref()
+            && item == account.item()
+        {
+            return Some(token.clone());
         }
-        cached.clone()
+        let token = entry(SERVICE, account.item()).ok()?.get_password().ok()?;
+        *cached = Some((account.item().into(), token.clone()));
+        Some(token)
     }
 
     /// A client signed in as the account; fails with a message for people when nobody is.
@@ -291,7 +295,7 @@ impl Accounts {
         let file = accounts_file(app)?;
         // The Keychain may have asked first: a Cancel meanwhile still wins.
         let account = switch_to(&Keyring(SERVICE), &file, account, &token, &|| self.cancelled(attempt))?;
-        *self.token.lock().expect("token lock") = Some(token);
+        *self.token.lock().expect("token lock") = Some((account.item().into(), token));
         Ok(account)
     }
 }

@@ -21,6 +21,7 @@ test("auxiliary popovers can use the fallback scope without subscribing to fetch
     getContext: () => undefined,
     SvelteSet: Set,
     KeptScreens: class {},
+    CiState: class {},
     Activity: class { constructor() { created++; } },
   };
   const useRepoScope = Function(...Object.keys(globals), `${js}; return useRepoScope;`)(...Object.values(globals));

@@ -4,6 +4,10 @@
   import { WORKTREE_ID, type Gone, type History, type HistoryRow, type ReadPart, type RecentRepo, type ReflogEntry, type RepoSummary } from "./lib/types";
   import { RepoSession } from "./lib/repoSession.svelte";
   import LucideIcon, { type LucideName } from "./lib/LucideIcon.svelte";
+  import CiRunLink from "./lib/ci/CiRunLink.svelte";
+  import { historyRuns, reviewRuns, sourceLocation, fullSha } from "./lib/ci/navigation";
+  import { sameTarget } from "./lib/ci/selection";
+  import type { RunKey } from "./lib/ci/types";
   import Sidebar from "./lib/Sidebar.svelte";
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
@@ -61,7 +65,7 @@
     sideHidden: boolean;
   } = $props();
   const scope = useRepoScope();
-  const { kept } = scope;
+  const { kept, ci } = scope;
   const keepRequest = keepRequestInRepo.bind(null, scope);
   const newBranchRequest = newBranchRequestInRepo.bind(null, scope);
   const switchRequest = switchRequestInRepo.bind(null, scope);
@@ -146,6 +150,7 @@
   const CompareView = new Lazy(() => import("./lib/CompareView.svelte"));
   const SeriesView = new Lazy(() => import("./lib/SeriesView.svelte"));
   const PullRequestView = new Lazy(() => import("./lib/PullRequestView.svelte"));
+  const CiView = new Lazy(() => import("./lib/ci/CiView.svelte"));
   const ReviewsView = new Lazy(() => import("./lib/ReviewsView.svelte"));
   const EditStackView = new Lazy(() => import("./lib/EditStackView.svelte"));
   const BisectBanner = new Lazy(() => import("./lib/BisectBanner.svelte"));
@@ -166,7 +171,8 @@
       submoduleSel = null;
       search.clear();
       forgetPlaces();
-      if (view === "compare" || view === "file" || view === "stack" || view === "pull" || view === "series" || view === "reviews" || view === "browse") view = "history";
+      ci.clear();
+      if (view === "compare" || view === "file" || view === "stack" || view === "pull" || view === "series" || view === "reviews" || view === "ci" || view === "browse") view = "history";
       // The Conflicts screen goes too, before the other repository opens: it saves its draft for
       // its own folder, and reads nothing of the new one.
       resolving = false;
@@ -259,7 +265,11 @@
     if (!loading && !openingPath && windowCommandsFree()) void load(path);
   }
   export function accountChanged() {
-    if (session.repo) github.accountChanged();
+    if (session.repo) {
+      github.accountChanged();
+      ci.clear();
+      if (ciAvailable) void ci.discover();
+    }
   }
   export const trustChanged = (path: string) => session.trusted(path);
   export function windowFocused() {
@@ -296,6 +306,7 @@
   let reviewRefresh = $state(0);
   const reload = () => {
     reviewRefresh++;
+    if (view === "ci") void ci.refresh();
     return loader.reload();
   };
   const retryRead = (part: ReadPart) => loader.retryRead(part);
@@ -501,7 +512,7 @@
   );
   const dockedSplit = $derived(narrow || sideHidden ? null : { sidebarWidth, contentWidth, panelWidth: shownPanelWidth });
   /** The screen next to the sidebar. */
-  let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse">("history");
+  let view = $state<"history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "ci" | "browse">("history");
   const graphLabel = $derived(view === "stashes" ? (expanded ? "Show Stash List" : "Hide Stash List") : expanded ? "Show Graph" : "Hide Graph");
   // Without tabs the repository picker shares this row with the extra menu button.
   const compactHistoryToolbar = $derived(!tabStrip && (narrow || (!mac && contentWidth < 1000)) && view === "history" && !showConflicts);
@@ -536,6 +547,116 @@
     resolving = false;
     if (repo) github.load(repo.path, true);
   }
+  // Discovery only reads the trusted repository and saved accounts. Network work starts after
+  // a single project has been identified, or after the user picks one in the CI view.
+  let windowHidden = $state(document.hidden);
+  const ciAvailable = $derived(!!repo && !repo.untrusted && !repo.restricted.length && !!history?.remotes.length);
+  const ciRemotes = $derived(JSON.stringify(history?.remotes));
+  $effect(() => {
+    const available = ciAvailable;
+    void repo?.canonicalPath;
+    void ciRemotes;
+    void version;
+    untrack(() => {
+      if (available) void ci.discover();
+      else ci.clear();
+    });
+  });
+  $effect(() => {
+    const context = { active: scope.isActive() && !overviewShown, hidden: windowHidden, ci: view === "ci" && !showConflicts };
+    untrack(() => ci.context(context));
+  });
+
+  async function openCiRun(key: RunKey) {
+    if (!scope.isActive() || !sameTarget(ci.target, key.target)) return;
+    view = "ci";
+    resolving = false;
+    await ci.openRun(key);
+  }
+
+  const sameReviewProject = $derived(ci.target?.provider === "gitlab"
+    ? github.mrProject?.host === ci.target.host && github.mrProject?.path === ci.target.path
+    : !!ci.target && !!github.repo && `${github.repo.owner}/${github.repo.name}`.toLowerCase() === ci.target.path.toLowerCase());
+
+  let ciFallback = $state<{ x: number; y: number; entries: MenuEntry[] } | null>(null);
+  $effect(() => {
+    void ci.target;
+    void view;
+    ciFallback = null;
+  });
+
+  function offerCiLink(reason: string, page: string) {
+    const target = ci.target;
+    if (!target) return;
+    const lab = target.provider === "gitlab";
+    const project = lab ? github.gitlab.find(p => p.host === target.host && p.path === target.path)?.webUrl
+      : `https://github.com/${target.path}`;
+    if (!project) return confirm.say(reason, "warn");
+    const link = project + (lab ? "/-/" : "/") + page;
+    const anchor = document.activeElement?.getBoundingClientRect();
+    ciFallback = {
+      x: anchor?.left || windowWidth / 2, y: anchor?.bottom || 120,
+      entries: [{ kind: "note", label: reason }, {
+        kind: "item", label: lab ? "Open on GitLab" : "Open on GitHub", run: () => {
+          if (ci.target !== target || !scope.isActive()) return;
+          (lab ? api.openGitLab(link) : api.openGitHub(link)).catch(error => confirm.fail(error));
+        },
+      }],
+    };
+  }
+
+  function openCiReview(number: string) {
+    const row = ci.detail?.summary ?? ci.selected;
+    const n = Number(number);
+    if (!row?.reviews.includes(number) || !Number.isSafeInteger(n) || n < 1 || !ci.target) return;
+    const forge = ci.target.provider;
+    if (!sameReviewProject) {
+      offerCiLink("Reviews uses another project.", forge === "gitlab" ? `merge_requests/${n}` : `pull/${n}`);
+      return;
+    }
+    openPull(github.byNumber(n, forge)?.head ?? row.refName, n, forge);
+  }
+
+  let ciNavigation = 0;
+  async function openCiHistory(sha: string) {
+    if (!/^[a-f0-9]{7,64}$/i.test(sha)) return;
+    const request = ++ciNavigation;
+    const run = ci.detail?.summary.key.id;
+    const target = ci.target;
+    const revision = navigation.revision;
+    const id = fullSha(sha) ? sha.toLowerCase() : await api.resolveCommit(sha).catch(() => null);
+    const current = () => alive && scope.isActive() && ci.target === target && view === "ci" && navigation.revision === revision &&
+      request === ciNavigation && ci.detail?.summary.key.id === run;
+    if (!current()) return;
+    const found = id && (rowsById.has(id) || await ensureLoaded(id).catch(() => false));
+    if (!current()) return;
+    if (!id) return confirm.say("This short SHA couldn’t be resolved locally.", "warn");
+    if (!found) return offerCiLink("This commit is missing from local history.", `commit/${id}`);
+    view = "history";
+    resolving = false;
+    jump(id);
+  }
+
+  async function openCiSource(path: string, line: number, sha: string) {
+    const request = ++ciNavigation;
+    const run = ci.detail?.summary.key.id;
+    const location = sourceLocation(path, line, sha);
+    if (!location) return confirm.say("This path or revision can’t be opened.", "warn");
+    const target = ci.target;
+    const revision = navigation.revision;
+    const dir = location.path.split("/").slice(0, -1).join("/");
+    const files = await api.treeAt(sha, dir).catch(() => []);
+    if (request !== ciNavigation || ci.detail?.summary.key.id !== run) return;
+    if (!alive || !scope.isActive() || ci.target !== target || view !== "ci" || navigation.revision !== revision) return;
+    if (!files.some(file => file.path === location.path && file.kind !== "folder")) {
+      const encoded = location.path.split("/").map(encodeURIComponent).join("/");
+      return offerCiLink("This file is unavailable locally.", `blob/${sha}/${encoded}#L${line}`);
+    }
+    browsing = location;
+    view = "browse";
+    resolving = false;
+  }
+
   /** Someone else's pull request, opened from Reviews: the sidebar shows Reviews picked. */
   const reviewing = $derived(view === "pull" && pullNumber !== null && (!history?.head.branch || github.pullOf(history.head.branch, pullForge)?.number !== pullNumber));
   const shownPull = $derived(view === "pull" && pullBranch ? (pullNumber ? github.byNumber(pullNumber, pullForge) : github.pullOf(pullBranch, pullForge)) : null);
@@ -665,6 +786,8 @@
         return seriesQuery ? { view, query: seriesQuery } : null;
       case "pull":
         return pullBranch ? { view, branch: pullBranch, number: pullNumber, forge: pullForge } : null;
+      case "ci":
+        return { view, label: ci.label, position: ci.position() };
       case "reviews":
         return { view };
       case "stack":
@@ -700,6 +823,7 @@
     series: menuIcons.compare,
     pull: menuIcons.pullRequest,
     stack: menuIcons.rebase,
+    ci: "square-play",
     reviews: "message-square-text",
     browse: menuIcons.folder,
   };
@@ -769,6 +893,10 @@
       case "pull":
         openPull(p.branch, p.number ?? null, p.forge ?? "github");
         break;
+      case "ci":
+        ci.restore(p.position);
+        view = "ci";
+        break;
       case "reviews":
         openReviews();
         break;
@@ -776,7 +904,7 @@
         openStack(p.branch);
         break;
       case "browse":
-        browsing = { rev: p.rev, label: p.label, path: p.path, snapshot: p.snapshot, origin: p.origin };
+        browsing = { rev: p.rev, label: p.label, path: p.path, line: p.line, snapshot: p.snapshot, origin: p.origin };
         view = "browse";
         break;
     }
@@ -880,6 +1008,7 @@
       steps: trailPath.length > 0,
       conflicts: showConflicts && operation ? { kind: operation.kind, noun: describe(operation).noun, conflicted: operation.conflicted } : null,
       file: nav.file ? { path: nav.file.path, line } : null,
+      ci: { label: ci.label, project: ci.target?.path ?? null },
       github: { place: github.repo ? `${github.repo.owner}/${github.repo.name}` : (github.mrProject?.path ?? null), open: github.listOf(github.forge).filter((p) => p.state === "open").length },
       pull: pullBranch ? { branch: pullBranch, pr: shownPull?.number ?? null, byNumber: !!pullNumber, gitlab: pullForge === "gitlab" } : null,
       series: seriesQuery,
@@ -1488,6 +1617,14 @@
   }
 
   function findHere() {
+    if (view === "ci") {
+      const panel = Array.from(document.querySelectorAll<HTMLElement>(".ci-view")).find(el => el.getClientRects().length);
+      const find = panel?.querySelector<HTMLButtonElement>('button[aria-label="Find in log"]');
+      if (find?.getAttribute("aria-pressed") === "true") panel?.querySelector<HTMLInputElement>(".logpane .find input")?.focus();
+      else if (find && !find.disabled) find.click();
+      else panel?.querySelector<HTMLInputElement>(".search-control input")?.focus();
+      return;
+    }
     if (searchTarget === "file") findField?.focus();
     else if (searchTarget === "browse") browseView?.focusFind();
     else if (searchTarget === "oplog") {
@@ -2504,6 +2641,7 @@
     const scoped = !!openPath;
     return () => {
       alive = false;
+      ci.clear();
       clearTimeout(slideTimer);
       if (scoped) session.dispose();
     };
@@ -2511,12 +2649,13 @@
 </script>
 
 <svelte:document onvisibilitychange={() => {
+  windowHidden = document.hidden;
   if (repoWorkOnFocus(scope.isActive()) && document.visibilityState === "visible" && loader.unseen) loader.showsAgain();
 }} />
 
 <svelte:window
   bind:innerWidth={windowWidth}
-  onfocus={() => { if (repoWorkOnFocus(scope.isActive())) loader.cameBack(); }}
+  onfocus={() => { if (repoWorkOnFocus(scope.isActive())) { loader.cameBack(); if (ciAvailable && !document.hidden) void ci.refresh(); } }}
   onkeydowncapture={(event) => {
     if (!scope.isActive() || event.isComposing || event.keyCode === 229 || !pressed("commit", event) || !commitShortcutBlocked()) return;
     // A dialog or menu can act on Enter before the window's shortcut handler runs.
@@ -2687,6 +2826,11 @@
       }}
       {run}
       view={view === "series" ? seriesBack : reviewing ? "reviews" : view}
+      onCi={aside((status) => {
+        ci.clearFilters(status);
+        view = "ci";
+        resolving = false;
+      })}
       onView={(v) => {
         sideShown = false;
         if (v === "reviews") return openReviews();
@@ -3021,9 +3165,10 @@
             origin={browsing.origin}
             label={browsing.label}
             path={browsing.path}
+            line={browsing.line}
             lookup={(id) => rowsById.get(id)}
             copy={copyText}
-            onPath={(path) => browsing && (browsing = { ...browsing, path })}
+            onPath={(path) => browsing && (browsing = { ...browsing, path, line: undefined })}
             {version}
             panelWidth={shownPanelWidth}
             {panelMaxWidth}
@@ -3066,6 +3211,10 @@
             copy={(text) => copyText(text, "Copied the command.")}
           />
         {/key}
+      {:else if view === "ci"}
+        {#key ci.target}
+          <CiView.component {ci} branch={history.head.branch} openHistory={openCiHistory} openReview={openCiReview} openSource={openCiSource} />
+        {/key}
       {:else if view === "reviews" && branchCtx}
         {#key repo.path}
           <ReviewsView.component ctx={branchCtx} {colorOf} {run} onOpen={(pull, forge) => openPull(pull.head, pull.number, forge)} />
@@ -3085,7 +3234,13 @@
             onBranch={(name) => ((pullBranch = name), (pullNumber = null))}
             copy={(text) => copyText(text, `Copied ${text.length > 40 ? "it" : text}.`)}
             onSeries={openSeries}
-          />
+          >
+            {#snippet ciLink(number, sha)}
+              {#if sameReviewProject && pullForge === ci.target?.provider}
+                <CiRunLink {ci} {sha} review={number} rows={reviewRuns(ci.runs, pullForge, number)} open={openCiRun} />
+              {/if}
+            {/snippet}
+          </PullRequestView.component>
         {/key}
       {:else if view === "stack" && branchCtx}
         {#key repo.path}
@@ -3304,7 +3459,11 @@
                 find={found?.mode === "code" ? found.text : null}
                 foundFiles={found?.hits.get(row.id) ?? []}
                 foundText={found?.text ?? null}
-              />
+              >
+                {#snippet ciLink()}
+                  <CiRunLink {ci} sha={row.id} rows={historyRuns(ci.runs, row.id)} open={openCiRun} />
+                {/snippet}
+              </CommitPanel>
             {/each}
           {/key}
           </div>
@@ -3316,6 +3475,9 @@
   </div>
   {#if moreMenu && narrow}
     <Menu x={moreMenu.x} y={moreMenu.y} label="More" entries={moreEntries()} onClose={() => (moreMenu = null)} />
+  {/if}
+  {#if ciFallback && ci.target && view === "ci"}
+    <Menu {...ciFallback} label="Open on provider" onClose={() => (ciFallback = null)} />
   {/if}
   {#if placesMenu}
     <Menu x={placesMenu.x} y={placesMenu.y} label="Places" entries={placesMenu.entries} onClose={() => (placesMenu = null)} />

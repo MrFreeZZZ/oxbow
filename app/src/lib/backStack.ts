@@ -3,6 +3,7 @@
 
 import { compareLabel } from "./compareRefs.ts";
 import { browseTitle, type BrowseLocation } from "./browseTree.ts";
+import type { CiPosition } from "./ci/state.svelte";
 import type { FileMode } from "./nav.svelte";
 import type { Shown } from "./changesView";
 import type { SeriesQuery } from "./series";
@@ -28,6 +29,7 @@ export type Place =
    *  `forge` "gitlab": the branch's merge request. */
   | { view: "pull"; branch: string; number?: number | null; forge?: ForgeKind }
   | { view: "reviews" }
+  | { view: "ci"; label: string; position: CiPosition }
   | { view: "stack"; branch: string | null }
   /** Browse Files at This Commit: the commit, the branch or tag it was opened from, the file shown. */
   | ({ view: "browse" } & BrowseLocation);
@@ -252,6 +254,8 @@ export function nameOfPlace(p: Place, pullOf: (branch: string, forge: ForgeKind)
       if (number != null) return `${forge === "gitlab" ? "MR" : "PR"} ${wordsOf(forge).mark}${number}`;
       return `${forge === "gitlab" ? "Merge Request" : "Pull Request"} ${p.branch}`;
     }
+    case "ci":
+      return p.label;
     case "reviews":
       return "Reviews";
     case "stack":

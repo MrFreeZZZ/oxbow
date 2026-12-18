@@ -44,6 +44,7 @@
     rev: requestedRev,
     label = null,
     path: requestedPath = null,
+    line,
     lookup,
     copy,
     onPath,
@@ -60,6 +61,7 @@
     label?: string | null;
     /** The file shown. */
     path?: string | null;
+    line?: number;
     lookup: (id: string) => HistoryRow | undefined;
     copy: (text: string, done: string) => void;
     /** Another file was picked: Back comes back to it. */
@@ -129,7 +131,8 @@
   let comparing = $state(false);
   let picked = $state.raw<(BrowseJump & { rev: string; path: string }) | null>(null);
   const readerText = $derived(file?.text != null && !picture && !comparing ? browseText(file.text) : null);
-  const jump = $derived(picked?.rev === rev && picked.path === path ? picked : null);
+  const jump = $derived(picked?.rev === rev && picked.path === path ? picked :
+    line && path && path === requestedPath ? { rev, path, line, query: "", matchCase: false } : null);
   let findOpen = $state(false);
   let findField = $state<FindField>();
   let find = $state({ text: "", matchCase: false });

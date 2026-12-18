@@ -53,10 +53,31 @@ impl Server {
             Some(p) if (scheme, p) == ("https", "443") || (scheme, p) == ("http", "80") => name.to_owned(),
             _ => host.to_owned(),
         };
-        Ok(Server {
-            web: format!("{scheme}://{host}"),
-            host,
-        })
+        // An explicit server URL ending in a slash may identify a relative GitLab root.
+        let mut web = format!("{scheme}://{host}");
+        if typed.contains("://") && typed.ends_with('/') {
+            let path = typed
+                .split_once("://")
+                .unwrap()
+                .1
+                .split_once('/')
+                .unwrap()
+                .1
+                .trim_end_matches('/');
+            if !path.is_empty() {
+                if !path.split('/').all(|segment| {
+                    !matches!(segment, "" | "." | "..")
+                        && segment
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                }) {
+                    return Err("Type the GitLab server’s base address.".into());
+                }
+                web.push('/');
+                web.push_str(path);
+            }
+        }
+        Ok(Server { web, host })
     }
 
     /// Where to make a personal access token with [`SCOPES`] already ticked.
@@ -277,6 +298,11 @@ mod tests {
             server("http://10.0.0.5:80"),
             Ok(("10.0.0.5".into(), "http://10.0.0.5".into()))
         );
+        assert_eq!(
+            server("https://git.corp:8443/gitlab/").unwrap().1,
+            "https://git.corp:8443/gitlab"
+        );
+        assert!(server("https://git.corp/../private/").is_err());
         assert!(server("ftp://gitlab.com").is_err());
         assert!(server("git lab").is_err());
         assert!(server("gitlab.com:port").is_err());

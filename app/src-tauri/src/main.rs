@@ -5,6 +5,7 @@ mod about_window;
 mod accounts;
 mod actions;
 mod background;
+mod ci;
 mod commit_summary_window;
 mod conflicts;
 mod console_window;
@@ -443,6 +444,21 @@ fn main() {
             gitlab_accounts::gitlab_sign_in_stop,
             gitlab_accounts::gitlab_sign_out,
             pulls::github_repo,
+            ci::ci_targets,
+            ci::ci_resolve,
+            ci::ci_related,
+            ci::ci_summary,
+            ci::ci_runs,
+            ci::ci_detail,
+            ci::ci_previous_jobs,
+            ci::ci_stage_jobs,
+            ci::ci_log,
+            ci::ci_artifacts,
+            ci::save_ci_file,
+            ci::ci_workflows,
+            ci::ci_refs,
+            ci::ci_workflow_inputs,
+            ci::ci_execute,
             pulls::gitlab_projects,
             pulls::gitlab_merge_requests,
             pulls::gitlab_merge_request,

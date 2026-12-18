@@ -121,10 +121,10 @@ function detailsLoader() {
   const body = source.slice(start, source.indexOf("\n  $effect", start));
   const js = ts.transpile(body, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   const loader = Function("api", "keepDetails", `
-    let loadId=0, checksAgain=0, forge='github', lab=false, nav={repo:'A'}, summary={number:1};
+    let loadId=0, checksAgain=0, forge='github', lab=false, nav={repo:'A'}, summary={number:1}, requestedNumber=1;
     let pr=null, error=null, loading=false, reviewRefresh=0, filesRefresh=0;
     ${js}
-    return {load, select(repo, of, number) { nav.repo=repo; forge=of; lab=of==='gitlab'; summary={number}; },
+    return {load, select(repo, of, number) { nav.repo=repo; forge=of; lab=of==='gitlab'; summary={number}; requestedNumber=number; },
       refresh() { reviewRefresh++; return load(summary.number); },
       get pr(){return pr}, get error(){return error}, get loading(){return loading}, get filesRefresh(){return filesRefresh}};
   `)(api, keepDetails);

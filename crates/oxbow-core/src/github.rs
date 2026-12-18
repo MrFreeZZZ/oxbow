@@ -451,18 +451,25 @@ impl Client {
 
 /// The HTTP agent every API call goes through: errors come back as answers, 30 seconds at most.
 pub(crate) fn agent() -> ureq::Agent {
+    agent_config(false).new_agent()
+}
+
+pub(crate) fn agent_config(manual_redirects: bool) -> ureq::config::Config {
     let tls = ureq::tls::TlsConfig::builder()
         // The computer's own trust store, so a company proxy's certificate works as in a
         // browser.
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
-    ureq::Agent::config_builder()
+    let builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(30)))
         .user_agent(concat!("Oxbow/", env!("CARGO_PKG_VERSION")))
-        .tls_config(tls)
-        .build()
-        .new_agent()
+        .tls_config(tls);
+    if manual_redirects {
+        builder.max_redirects(0).max_redirects_will_error(false).build()
+    } else {
+        builder.build()
+    }
 }
 
 /// An API answer.

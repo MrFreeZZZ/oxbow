@@ -64,6 +64,7 @@
     alignReplacements = false,
     fullWidthOneSided = false,
     onActivate,
+    ciLink,
   }: {
     variant?: "commit" | "reflog" | "lost" | "series";
     inHistory?: boolean;
@@ -74,6 +75,7 @@
     showDetails?: boolean;
     alignReplacements?: boolean;
     fullWidthOneSided?: boolean;
+    ciLink?: Snippet;
     onActivate?: () => void;
     row: HistoryRow;
     childIds: string[];
@@ -576,6 +578,7 @@
         {#if panelActions}<div class="panel-actions">{@render panelActions()}</div>{/if}
       </div>
       <div class="head-chain">
+        {@render ciLink?.()}
         <CommitChain {row} {childIds} {lookup} {onSelect} />
         {#if row.parents.length > 2}
           <div class="more-parents">

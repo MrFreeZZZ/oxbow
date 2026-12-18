@@ -3,7 +3,7 @@
 import { compareLabel } from "./compareRefs.ts";
 import { browseTitle, type BrowseLocation } from "./browseTree.ts";
 
-export type Screen = "history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "browse";
+export type Screen = "history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "series" | "reviews" | "ci" | "browse";
 
 export interface Shown {
   screen: Screen;
@@ -13,6 +13,7 @@ export interface Shown {
   /** The Resolve Conflicts screen is open over the screen, for this operation; `noun`: "Merge". */
   conflicts: { kind: string; noun: string; conflicted: number } | null;
   file: { path: string; line: number | null } | null;
+  ci?: { label: string; project: string | null };
   github: { place: string | null; open: number };
   /** The branch of the Pull Request screen and its pull request, if it has one; `byNumber`: the
    *  screen was opened on the pull request, not the branch; `gitlab`: a merge request. */
@@ -56,6 +57,7 @@ export function windowTitle(s: Shown): Title {
     const sub = s.steps && line ? `Line ${line}` : `${inRepo}${path}${line ? ` · line ${line}` : ""}`;
     return here(path.slice(path.lastIndexOf("/") + 1), sub);
   }
+  if (s.screen === "ci") return here(s.ci?.label ?? "CI", s.ci?.project ?? s.repo);
   if (s.screen === "reviews") return here("Reviews", `${s.github.place ?? s.repo} · ${s.github.open} open`);
   if (s.screen === "pull" && s.pull) {
     const { branch, pr, byNumber, gitlab } = s.pull;

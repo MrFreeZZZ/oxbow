@@ -55,7 +55,12 @@ impl Repo {
     /// The GitHub repository this one pushes to: the default remote's, or the first remote on
     /// github.com.
     pub fn github_repo(&self) -> Option<GitHubRepo> {
-        let remotes = self.forge_remotes().ok()?;
+        self.github_projects().into_iter().next()
+    }
+
+    /// Keep the default remote first, but allow CI to select another project explicitly.
+    pub fn github_projects(&self) -> Vec<GitHubRepo> {
+        let remotes = self.forge_remotes().unwrap_or_default();
         let on_github = |r: &crate::RemoteInfo| {
             parse_github_url(&r.push_url)
                 .or_else(|| parse_github_url(&r.fetch_url))
@@ -66,11 +71,9 @@ impl Repo {
                 })
         };
         let preferred = self.default_remote();
-        remotes
-            .iter()
-            .filter(|r| Some(&r.name) == preferred.as_ref())
-            .chain(remotes.iter())
-            .find_map(on_github)
+        let mut projects: Vec<_> = remotes.iter().filter_map(on_github).collect();
+        projects.sort_by_key(|project| Some(&project.remote) != preferred.as_ref());
+        projects
     }
 
     /// Lines added and deleted by each of `shas` that is here, by sha.

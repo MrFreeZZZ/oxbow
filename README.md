@@ -123,7 +123,11 @@ In **Uncommitted changes**, click **Commit…** or press Command+Shift+Enter on 
 
 **Review on GitHub and GitLab.** Sign in to GitHub or connect GitLab with a personal access token. Review a pull request or merge request alongside its diff, comments and CI status. Mark files as viewed, draft a review or use **Apply Suggestion** to replace the lines a comment refers to.
 
-GitLab integration has automated tests against a local test server. Live GitLab validation is pending.
+**GitHub Actions and GitLab Pipelines.** Open **Actions** or **Pipelines** in the sidebar. The count shows running workflows or pipelines across the project. Select it to filter the list. **Latest failures** checks the newest run for each ref in the loaded history, separately for each GitHub workflow.
+
+Inspect jobs, search the log, open a source line at the run’s commit or save an artifact. Start, cancel or retry a run where supported. GitLab also supports manual jobs and deployment decisions when the server provides the necessary details. Check the project and ref before confirming. Avoid entering secrets in workflow inputs or pipeline variables.
+
+The provider integrations have automated tests against local servers. Validation of the CI actions with live accounts is pending.
 
 **Find the breaking commit.** Start Bisect with a known good commit and a bad one. Mark each revision **Good** or **Bad**, or **Skip** one you can’t test. Git narrows the range to the first bad commit or, if you skipped revisions, a set of candidates. You can continue a bisect started in the terminal.
 

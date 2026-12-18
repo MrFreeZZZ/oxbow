@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from "svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
+  import Spinner from "./Spinner.svelte";
+  import { badge, runListHint } from "./ci/summary";
   import SidebarSection from "./SidebarSection.svelte";
   import { SIDEBAR_INITIAL_LIMIT, nextSidebarLimit, sameSidebarRef, shownSidebarRefs } from "./sidebarLists";
   import { useRepoScope } from "./repoScope";
@@ -55,7 +57,7 @@
   const fetchTagsRequest = fetchTagsRequestInRepo.bind(null, scope);
   const newTagRequest = newTagRequestInRepo.bind(null, scope);
   const pushTagsRequest = pushTagsRequestInRepo.bind(null, scope);
-  const { lens, oplog, confirm, api, start, github, lfs, nav } = scope;
+  const { lens, oplog, confirm, api, start, github, ci, lfs, nav } = scope;
   const pushRequest = pushRequestInRepo.bind(null, scope);
   const mergeRequest = mergeRequestInRepo.bind(null, scope);
   const branchMergeRequest = branchMergeRequestInRepo.bind(null, scope);
@@ -85,6 +87,7 @@
     run,
     view,
     onView,
+    onCi,
     onChanges,
     onPickStash,
     onCompare,
@@ -120,7 +123,8 @@
     /** Confirm and run a change to the repository. */
     run: (request: Request | Promise<Request>) => void;
     /** The screen shown next to the sidebar. */
-    view: "history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "reviews" | "browse";
+    view: "history" | "stashes" | "oplog" | "local" | "compare" | "file" | "stack" | "pull" | "reviews" | "ci" | "browse";
+    onCi: (status: "" | "running" | "latest") => void;
     onView: (view: "history" | "stashes" | "oplog" | "local" | "reviews") => void;
     /** Open the uncommitted changes in the details panel, next to History. */
     onChanges: () => void;
@@ -871,6 +875,32 @@
           {#if waiting}<span class="sidebar-count">{waiting}</span>{/if}
         </button>
       {/if}
+      {#if ci.targets.length}
+        {@const counts = badge(ci.summary, ci.failures.length)}
+        {@const stale = !!ci.error || ci.summary?.fresh === false}
+        {@const updated = ci.updatedAt === null ? ci.error : (stale ? "Stale · " : "") + "Updated " + age({ at: ci.updatedAt, phase: "ready", error: null }, Date.now())}
+        {@const failures = [`${counts.failures} latest failures in loaded history`, runListHint(ci.failures), updated].join("\n")}
+        <div class="item ci" class:current={view === "ci"} class:stale title={updated}>
+          <button class="ci-name" onclick={() => onCi("")}>
+            <LucideIcon name={ci.target?.provider === "gitlab" ? "git-graph" : "square-play"} />
+            <span class="grow">{ci.label}</span>
+          </button>
+          {#if counts.running}
+            <button class="sidebar-count" onclick={() => onCi("running")} aria-label="Show {counts.running} running"
+              title={[`${counts.running} running`, runListHint(ci.runs.filter(r => r.status === "running")), updated].join("\n")}>
+              <Spinner size={12} color="var(--accent-text)" />{counts.running}
+            </button>
+          {:else if counts.running === null && (ci.summary || ci.error)}
+            <span class="sidebar-count warn" title={updated || "Running count unavailable"}>?</span>
+          {/if}
+          {#if counts.failures}
+            <button class="sidebar-count failure" onclick={() => onCi("latest")} title={failures}
+              aria-label="Show {counts.failures} latest failures in loaded history">
+              {#if counts.running === 0}{counts.failures}{:else}<span class="dot"></span>{/if}
+            </button>
+          {/if}
+        </div>
+      {/if}
       <button class="item" class:current={view === "oplog"} onclick={() => onView("oplog")} title="Every step Oxbow ran here, to undo or restore">
         <LucideIcon name="scroll-text" />
         <span class="grow">Operation Log</span>
@@ -1273,6 +1303,20 @@
     background: color-mix(in srgb, var(--accent-text) 7%, var(--side-sel));
     font-weight: 600;
   }
+  .ci { gap: 0; }
+  .ci-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    height: 100%;
+    color: inherit;
+    text-align: left;
+  }
+  .ci .sidebar-count { gap: 4px; height: 100%; }
+  .ci.stale .sidebar-count { color: var(--orange); }
+  .ci .failure { color: var(--red); }
+  .ci .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
   .item.branch-selected {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ring) var(--tint-head-border), transparent);
   }

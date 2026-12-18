@@ -9,6 +9,7 @@ pub mod bisect;
 pub mod browse;
 pub mod changelists;
 pub mod checks;
+pub mod ci;
 pub mod cli;
 pub mod commit;
 pub mod compare;

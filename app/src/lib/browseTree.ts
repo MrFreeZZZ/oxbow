@@ -5,6 +5,7 @@ import type { TreeItem } from "./types";
 
 export type BrowseLocation = {
   rev: string;
+  line?: number;
   label: string | null;
   path: string | null;
   origin?: "commit" | "ref" | "stash";

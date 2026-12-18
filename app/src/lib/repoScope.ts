@@ -1,6 +1,7 @@
 import { getContext, setContext } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
 import { api, apiForSession, type RepoSessionId } from "./api";
+import { CiState } from "./ci/state.svelte";
 import { Activity } from "./activity.svelte";
 import { ConfirmState, confirm } from "./confirm.svelte";
 import { DraftSaves } from "./draftSaves";
@@ -25,11 +26,12 @@ export function createRepoScope(id: RepoSessionId | null, isActive: () => boolea
   const kept = new KeptScreens();
   const clone = { line: null as ((line: OutputLine) => void) | null };
   const bound = id === null ? api : apiForSession(id);
+  const ci = new CiState(bound);
   const blameRead = new ReadLane(() => bound.stopReads(["history-blame"]));
   if (id === null) {
     let activity: Activity | undefined;
     return {
-      api, blameRead, get activity() { return activity ??= new Activity(); },
+      api, ci, blameRead, get activity() { return activity ??= new Activity(); },
       confirm, draftSaves, github, lens, lfs, nav, oplog, search, start, tips, isActive, clone, id, filesChanged, fileSteppers, kept,
     };
   }
@@ -37,6 +39,7 @@ export function createRepoScope(id: RepoSessionId | null, isActive: () => boolea
   const confirmation = new ConfirmState(bound, log, false);
   return {
     api: bound,
+    ci,
     blameRead,
     activity: new Activity(bound, false),
     confirm: confirmation,

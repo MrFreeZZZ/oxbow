@@ -357,15 +357,43 @@ pub async fn open_gitlab(
     .await?;
     let pages = ["merge_requests", "pipelines", "jobs"];
     if !projects.iter().any(|p| {
-        pages.iter().any(|page| {
-            url == format!("{}/-/{page}", p.web_url) || url.starts_with(&format!("{}/-/{page}/", p.web_url))
-        })
+        ci_source_url(&p.web_url, &url)
+            || pages.iter().any(|page| {
+                url == format!("{}/-/{page}", p.web_url) || url.starts_with(&format!("{}/-/{page}/", p.web_url))
+            })
     }) {
         return Err(
             "Only merge request, pipeline and job pages of this repository's GitLab projects open from here".into(),
         );
     }
     crate::open_in::open_url(&url)
+}
+
+fn ci_source_url(project: &str, url: &str) -> bool {
+    let Some(relative) = url.strip_prefix(&format!("{project}/-/")) else {
+        return false;
+    };
+    let Some((kind, target)) = relative.split_once('/') else {
+        return false;
+    };
+    let (sha, path) = target.split_once('/').unwrap_or((target, ""));
+    if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    if kind == "commit" {
+        return path.is_empty();
+    }
+    if kind != "blob" || !matches!(sha.len(), 40 | 64) {
+        return false;
+    }
+    let Some((file, line)) = path.rsplit_once("#L") else {
+        return false;
+    };
+    line.parse::<u32>().is_ok_and(|n| n > 0)
+        && !file.contains(['?', '#', '\\'])
+        && !file.chars().any(char::is_control)
+        && file.split('/').all(|s| !matches!(s, "" | "." | ".."))
+        && tauri::Url::parse(url).is_ok_and(|parsed| parsed.as_str() == url)
 }
 
 /// Its pull requests, open and recently closed, the latest updated first.

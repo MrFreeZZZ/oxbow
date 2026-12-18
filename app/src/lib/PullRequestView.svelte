@@ -80,6 +80,7 @@
     onBranch,
     copy,
     onSeries,
+    ciLink,
   }: {
     branch: string;
     /** The pull request by its number, when it is no branch's here. */
@@ -97,6 +98,7 @@
     /** Show another branch of the stack. */
     onBranch: (name: string) => void;
     copy: (text: string) => void;
+    ciLink?: import("svelte").Snippet<[number, string]>;
     /** The branch's commits before and after its latest rewrite. */
     onSeries: (query: SeriesQuery) => void;
   } = $props();
@@ -118,6 +120,7 @@
     (lab ? api.openGitLab(url) : api.openGitHub(url)).catch((err) => confirm.fail(err));
   }
   const summary = $derived(number ? github.byNumber(number, forge) : github.pullOf(branch, forge));
+  const requestedNumber = $derived(number ?? summary?.number);
   const signedIn = $derived(lab ? github.mrMe : github.me);
   let pr = $state<PullRequest | null>(null);
   let loading = $state(false);
@@ -166,7 +169,7 @@
   let shownKey = "";
   let filesRefresh = $state(0);
   $effect(() => {
-    const number = summary?.number;
+    const number = requestedNumber;
     void version;
     void reviewRefresh;
     void forge;
@@ -214,7 +217,7 @@
     const refresh = reviewRefresh;
     const of = forge;
     const workdir = nav.repo;
-    const current = () => id === loadId && of === forge && workdir === nav.repo && summary?.number === number;
+    const current = () => id === loadId && of === forge && workdir === nav.repo && requestedNumber === number;
     loading = true;
     waitingLong = false;
     setTimeout(() => { if (current() && loading) waitingLong = true; }, 4000);
@@ -812,19 +815,19 @@
         <button class="button" onclick={() => github.refresh()}>Retry</button>
         <button class="button review-action" onclick={() => api.openSettings()}>Open Settings</button>
       </div>
-    {:else if !summary && (lab ? github.mrLoading : github.loading)}
+    {:else if !requestedNumber && (lab ? github.mrLoading : github.loading)}
       <div class="empty">Loading {w.noun}s…</div>
-    {:else if !summary && listIssues.length}
+    {:else if !requestedNumber && listIssues.length}
       <ReviewLoadNotice issues={listIssues} provider={w.name} retry={() => github.refresh()} open={openProviderList} />
       <div class="empty">The list is incomplete. Retry or continue on {w.name} to find this branch’s {w.noun}.</div>
-    {:else if summary && !pr}
+    {:else if requestedNumber && !pr}
       <div class="empty review-loading" aria-live="polite" aria-busy={loading}>
-        <strong>{error ? `Couldn’t load ${w.noun} ${w.mark}${summary.number}` : `Loading ${w.noun} ${w.mark}${summary.number}…`}</strong>
+        <strong>{error ? `Couldn’t load ${w.noun} ${w.mark}${requestedNumber}` : `Loading ${w.noun} ${w.mark}${requestedNumber}…`}</strong>
         {#if error}
           <span class="review-message">{error}</span>
           <div class="review-actions">
-            <button class="button" onclick={() => load(summary!.number)}>Retry</button>
-            <button class="button" onclick={() => (lab ? api.openGitLab(summary!.htmlUrl) : api.openGitHub(summary!.htmlUrl)).catch((err) => confirm.fail(err))}>Open on {w.name}</button>
+            <button class="button" onclick={() => load(requestedNumber!)}>Retry</button>
+            <button class="button" onclick={() => !summary ? openProviderList() : (lab ? api.openGitLab(summary.htmlUrl) : api.openGitHub(summary.htmlUrl)).catch((err) => confirm.fail(err))}>Open on {w.name}</button>
           </div>
         {:else if loading}
           <span>{waitingLong ? `Still fetching details from ${w.name}. This may take a while.` : `Fetching details from ${w.name}.`}</span>
@@ -835,6 +838,7 @@
         <div class="title-row">
           <h1>{pr.title}</h1>
           <span class="number">{w.mark}{pr.number}</span>
+          {@render ciLink?.(pr.number, pr.headSha)}
           {#if status.label}
             {@const [bg, fg] = toneOf(status.tone)}
             <span class="status" style:background={bg} style:color={fg}>{status.label}</span>
