@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { GRAPH_FIRST_LANE_X, maxPassingColumn } from "../src/lib/graph.ts";
+import { historyDayGroup, historyDayLayout, historyRowTime, isAutoTag } from "../src/lib/format.ts";
 import type { History } from "../src/lib/types.ts";
 
 const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
@@ -116,5 +117,43 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
   assert.match(inlineSection, /\.history-inline-files \.diff-list-file > button\.name\.diff-list-row-control::after\s*\{\s*content:\s*none;\s*\}/);
 
   const historyList = read("../src/lib/HistoryList.svelte");
-  assert.match(historyList, /return GRAPH_FIRST_LANE_X - PAD_LEFT \+ LANE \* lanes \+ 15;/);
+  assert.match(historyList, /return GRAPH_FIRST_LANE_X - PAD_LEFT \+ LANE \* lanes \+ 13;/);
+  assert.match(historyList, /class="day-divider"/);
+  assert.match(historyList, /class="time-col meta-time"/);
+  assert.match(historyList, /class:auto-tag=\{isAutoTag\(label\.name\)\}/);
+  assert.match(historyList, /function isMilestone\(/);
+  assert.match(historyList, /\{#if d\.maskR > 0\}/);
+});
+
+test("History day grouping, compact row time, and auto-tag detection work consistently", () => {
+  const noonToday = Math.floor(new Date(2026, 11, 18, 15, 30, 0).getTime() / 1000);
+  const fiftyMinAgo = noonToday - 50 * 60;
+  const yesterdayEvening = Math.floor(new Date(2026, 11, 17, 22, 54, 0).getTime() / 1000);
+  const twoDaysAgo = Math.floor(new Date(2026, 11, 16, 14, 10, 0).getTime() / 1000);
+
+  assert.equal(historyDayGroup(fiftyMinAgo, noonToday).label, "Today");
+  assert.equal(historyRowTime(fiftyMinAgo, noonToday), "50m");
+  assert.equal(historyDayGroup(yesterdayEvening, noonToday).label, "Yesterday");
+  const expectedTime = (sec: number) => new Date(sec * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  assert.equal(historyRowTime(yesterdayEvening, noonToday), expectedTime(yesterdayEvening));
+  assert.notEqual(historyDayGroup(twoDaysAgo, noonToday).label, "Today");
+  assert.notEqual(historyDayGroup(twoDaysAgo, noonToday).label, "Yesterday");
+  assert.equal(historyRowTime(twoDaysAgo, noonToday), expectedTime(twoDaysAgo));
+
+  assert.equal(isAutoTag("v2026.12.0"), false);
+  assert.equal(isAutoTag("v1.0.0-rc1"), false);
+  assert.equal(isAutoTag("preview-c0c275c5d0e15afd"), true);
+  assert.equal(isAutoTag("nightly-20261218"), true);
+  assert.equal(isAutoTag("release-candidate-long-name"), true);
+});
+
+test("History keeps distinct day dividers when author dates return to an earlier group", () => {
+  const rows = [18, 18, 17, 18].map((day, i) => ({
+    id: `c${i}`, time: new Date(2026, 11, day, 12).getTime() / 1000, authorName: "A", worktree: null,
+  }));
+  const { headers, sameAuthorAsPrev } = historyDayLayout(rows, false, false);
+  assert.deepEqual(headers.map(h => h.index), [0, 2, 3]);
+  assert.equal(headers[0].label, headers[2].label);
+  assert.equal(new Set(headers.map(h => h.key)).size, headers.length);
+  assert.deepEqual(sameAuthorAsPrev, [false, true, false, false]);
 });

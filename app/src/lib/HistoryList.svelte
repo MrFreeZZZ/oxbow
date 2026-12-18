@@ -7,7 +7,7 @@
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { History, HistoryRow, Label, RowLayout, Segment, WorktreeSummary } from "./types";
-  import { lane, plate, relativeTime, tint } from "./format";
+  import { historyDayLayout, historyRowTime, isAutoTag, lane, plate, relativeTime, tint } from "./format";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
@@ -77,14 +77,14 @@
     onScroll?: (position: HistoryPosition | null) => void;
   } = $props();
 
-  // Geometry from the design: 44px two-line rows, lanes 15px apart, trunk lane centered 20px in.
-  // Compact rows (General → History rows) put everything on one 28px line.
+  // Geometry from the design: 48px two-line rows, lanes 18px apart, trunk lane centered 20px in.
+  // Compact rows (General → History rows) put everything on one 30px line.
   const compact = $derived(prefs.get("oxbow.history.rowStyle") === "compact");
   const diameter = $derived(compact ? 6 : 8);
-  const ROW = $derived(compact ? 28 : 44);
+  const ROW = $derived(compact ? 30 : 48);
   const PAD_TOP = $derived(outsideMatch ? 24 : 6);
   const PAD_LEFT = 6;
-  const LANE = 15;
+  const LANE = 18;
   const FLAT_LANE_X = 24;
   const OVERSCAN = 12;
 
@@ -237,8 +237,9 @@
     }).sort((a, b) => a.index - b.index);
   });
   export function hasOpenFiles() { return openRows.length > 0; }
+  const dayLayout = $derived(historyDayLayout(rows, !!outsideMatch, found?.mode === "author"));
   const gaps = $derived(openRows.map(({ row, index }) => ({ index, height: heights.get(row.id) ?? 0 })));
-  const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps);
+  const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps, dayLayout.headers);
   const blockHeight = (id: string) => heights.get(id) ?? 0;
   const isExpanded = (id: string) => !!files && !!expandedIds?.has(id);
 
@@ -290,7 +291,7 @@
       get node() { return viewport; },
       get top() { return scrollTop; },
       get height() { return height; },
-      get layout() { return [rows.length, gaps, ROW, width]; },
+      get layout() { return [rows.length, gaps, dayLayout.headers.length, ROW, width]; },
       scrollTo(top) {
         if (!viewport) return;
         viewport.scrollTop = top;
@@ -321,7 +322,7 @@
     const key = position.inside?.key;
     const view = fileViews.get(position.id);
     const keyTop = key && view ? historyFileTop(view, key) : undefined;
-    const top = historyScrollTop(position, indexOf.get(position.id), ROW, PAD_TOP, gaps, keyTop);
+    const top = historyScrollTop(position, indexOf.get(position.id), ROW, PAD_TOP, gaps, keyTop, dayLayout.headers);
     if (top === null || !viewport) return false;
     viewport.scrollTop = top;
     return !position.inside || !isExpanded(position.id) ||
@@ -349,8 +350,8 @@
     layoutRevision++;
   }
 
-  const first = $derived(Math.max(0, historyIndexAt(scrollTop, ROW, PAD_TOP, gaps) - OVERSCAN));
-  const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps) + 1 + OVERSCAN));
+  const first = $derived(Math.max(0, historyIndexAt(scrollTop, ROW, PAD_TOP, gaps, dayLayout.headers) - OVERSCAN));
+  const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps, dayLayout.headers) + 1 + OVERSCAN));
   const visible = $derived(rows.slice(first, last).map((row, k) => ({ row, index: first + k })));
 
   const x = (column: number) => GRAPH_FIRST_LANE_X + LANE * column;
@@ -365,17 +366,6 @@
     if (scope.isActive() && loadingOlder && !paging && last >= rows.length - OVERSCAN) untrack(() => onMore?.());
   });
 
-  // Lines: 3px for the production branch, 2px for the others. Lanes sit on whole pixels, so a
-  // 2px line covers two pixels exactly; a 3px one would smear over four on a 1x screen and moves
-  // half a pixel there. On Retina 3px is six device pixels and needs no nudge.
-  let dpr = $state(window.devicePixelRatio || 1);
-  $effect(() => {
-    const media = matchMedia(`(resolution: ${dpr}dppx)`);
-    const changed = () => (dpr = window.devicePixelRatio || 1);
-    media.addEventListener("change", changed);
-    return () => media.removeEventListener("change", changed);
-  });
-  const nudge = $derived(Number.isInteger(dpr) && dpr % 2 === 1 ? 0.5 : 0);
   /** The production branch's name, local or on a remote. */
   const isProduction = (name: string) => !!history.trunk && (name === history.trunk || name.endsWith(`/${history.trunk}`));
   const y = (index: number) => rowTop(index) + ROW / 2;
@@ -403,15 +393,33 @@
     rows.slice(Math.max(0, first - 1), last).map((row, k) => ({ row, index: Math.max(0, first - 1) + k })),
   );
 
+  function isMilestone(row: HistoryRow): boolean {
+    return (
+      !!row.worktree ||
+      isExpanded(row.id) ||
+      row.labels.length > 0 ||
+      row.parents.length > 1 ||
+      row.graph.forkColors.length > 0 ||
+      row.unpushed ||
+      row.id === pickedCommit ||
+      row.id === focusedCommit ||
+      kin.marks.has(row.id) ||
+      pills.has(row.id) ||
+      (comparison?.row.id ?? pointed) === row.id ||
+      !!row.graph.cuts?.length
+    );
+  }
+
   function dotSpec(row: HistoryRow, index: number) {
     const g = row.graph;
     const isMerge = row.parents.length > 1 && !row.labels.some((label) => label.kind === "stash");
     const isFork = g.forkColors.length > 0;
     const ring = isMerge || isFork;
     const hollow = !!row.worktree || row.unpushed && !isMerge;
-    const r = diameter / 2;
+    const milestone = isMilestone(row);
+    const r = milestone ? diameter / 2 : (compact ? 2.4 : 2.75);
     const ringR = ring ? r + 3 : r;
-    const maskR = ring ? ringR + 1.5 : r + 2;
+    const maskR = milestone ? (ring ? ringR + 2 : r + 2) : 0;
     return {
       cx: x(columnOf(row)),
       cy: y(index),
@@ -440,7 +448,15 @@
     if (only) return 30;
     const old = from?.rows.get(row.id)?.graph;
     const lanes = old ? mix(old.width, row.graph.width) : row.graph.width;
-    return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * lanes + 15;
+    return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * lanes + 13;
+  }
+
+  function dividerLeft(index: number): number {
+    const row = rows[index];
+    if (!row || only) return PAD_LEFT + 30;
+    const prev = index > 0 ? rows[index - 1] : null;
+    const lanes = Math.max(row.graph.width, prev && !prev.worktree ? prev.graph.width : 0);
+    return GRAPH_FIRST_LANE_X + LANE * lanes + 13;
   }
 
   function fileGeometry(index: number, row: HistoryRow) {
@@ -496,9 +512,9 @@
     if (restore) return restore;
     if (!viewport) return null;
     const top = viewport.scrollTop;
-    const index = historyIndexAt(top, ROW, PAD_TOP, gaps);
+    const index = historyIndexAt(top, ROW, PAD_TOP, gaps, dayLayout.headers);
     const view = fileViews.get(rows[index]?.id);
-    return historyPosition(rows, top, ROW, PAD_TOP, gaps, view ? historyFileAt(view, top) : undefined);
+    return historyPosition(rows, top, ROW, PAD_TOP, gaps, view ? historyFileAt(view, top) : undefined, dayLayout.headers);
   }
 
   function syncScroll() {
@@ -548,7 +564,7 @@
     const origin = active === graph ? rowTop(commit ?? 0)
       : (active?.getBoundingClientRect().top ?? top) - top + viewport.scrollTop;
     const target = Math.max(0, Math.min(rowTop(rows.length) - 1, origin + page * height));
-    const index = historyIndexAt(target, ROW, PAD_TOP, gaps);
+    const index = historyIndexAt(target, ROW, PAD_TOP, gaps, dayLayout.headers);
     const id = rows[index]?.id;
     const block = fileBlocks.get(id);
     const view = fileViews.get(id);
@@ -703,7 +719,7 @@
   }
   const PILL_GAP = 5;
   /** A capsule's width: its text, padding, border, and an icon or dot for some. */
-  const pillWidth = (text: string, weight: number, extra = 0) => Math.min(190, Math.ceil(textWidth(text, weight)) + 16 + extra);
+  const pillWidth = (text: string, weight: number, extra = 0, max = 190) => Math.min(max, Math.ceil(textWidth(text, weight)) + 14 + extra);
   /** Narrower than this, a cut capsule says too little to be worth showing. */
   const CUT_MIN = 64;
 
@@ -723,9 +739,17 @@
     if (!width || !foldable.length) return { shown: own, folded: [], last: own.at(-1) ?? null };
     const content = width - 12 - textStart(row) - 12;
     let room = content;
-    if (compact) room -= 10 + Math.min(Math.ceil(textWidth(row.summary, 500, 13)), content * 0.55);
-    const byline = row.worktree ? worktreeLine(row.worktree) : `${row.authorName} · ${relativeTime(row.time)}`;
-    room -= Math.ceil(textWidth(byline, 400));
+    const timeText = row.worktree ? "" : historyRowTime(row.time);
+    if (compact) {
+      const compactMetaMax = Math.floor(content * 0.56);
+      const timeReserve = row.worktree ? 0 : Math.ceil(textWidth(timeText, 400, 11)) + 12;
+      const authorOrWt = row.worktree ? worktreeLine(row.worktree) : row.authorName;
+      room = Math.max(0, compactMetaMax - timeReserve - Math.min(72, Math.ceil(textWidth(authorOrWt, 400, 11))) - 10);
+    } else if (row.worktree) {
+      room -= Math.ceil(textWidth(worktreeLine(row.worktree), 400));
+    } else {
+      room -= Math.min(72, Math.ceil(textWidth(row.authorName, 400, 11))) + Math.ceil(textWidth(timeText, 400, 11)) + 18;
+    }
     if (pill && pill !== "testing") room -= pillWidth(PILL[pill], 600) + PILL_GAP;
     const mark = kin.marks.get(row.id);
     if (mark) room -= pillWidth(`↑ ${mark}`, 600) + PILL_GAP;
@@ -736,7 +760,8 @@
       const l = foldable[i];
       const twin = l.kind === "local" && !!remoteTwin(row, l.name);
       const extra = twin || l.kind === "tag" || l.kind === "stash" || l.kind === "remote" ? 13 : l.head ? 9 : 0;
-      const w = pillWidth(l.name, l.head ? 600 : l.color === 0 ? 700 : 500, extra) + PILL_GAP;
+      const max = l.kind === "tag" ? (isAutoTag(l.name) ? 108 : 124) : 190;
+      const w = pillWidth(l.name, l.head ? 600 : l.color === 0 ? 700 : 500, extra, max) + PILL_GAP;
       const rest = foldable.length - i - 1;
       const chip = rest ? pillWidth(`+${rest}`, 600) + PILL_GAP : 0;
       if (used + w + chip <= room) {
@@ -769,8 +794,22 @@
     <div class="canvas" style:height="{rowTop(rows.length) + PAD_TOP + FOOT}px">
       {#if outsideMatch}
         <div class="outside-match" id={`${rowId}-outside-match`}>{outsideMatch.worktree ? "Working copy" : "Selected outside search"}</div>
-        <div class="outside-match-end" style:top="{rowTop(1)}px"></div>
+        <div class="outside-match-end" style:top="{rowTop(0) + ROW + blockHeight(rows[0].id)}px"></div>
       {/if}
+      {#each dayLayout.headers as dh (dh.key)}
+        {#if dh.index >= first && dh.index < last}
+          <div
+            class="day-divider"
+            class:faded={!!found && !only && faded(rows[dh.index])}
+            style:top="{rowTop(dh.index) - dh.height}px"
+            style:left="{dividerLeft(dh.index)}px"
+            style:right="12px"
+          >
+            <span class="day-label">{dh.label}</span>
+            <span class="day-rule" aria-hidden="true"></span>
+          </div>
+        {/if}
+      {/each}
       {#each openRows as { row, index } (row.id)}
         {@const capTop = rowTop(index) + 1}
         {@const capHeight = Math.max(ROW - 2, ROW / 2 + blockHeight(row.id) - 1)}
@@ -825,6 +864,11 @@
             onkeydown={() => {}}
           >
             <span class="top-line">
+              {#if row.parents.length > 1 && !row.worktree && !row.labels.some((l) => l.kind === "stash")}
+                <span class="merge-icon" aria-hidden="true" title="Merge commit">
+                  <LucideIcon name="git-merge" size={12} />
+                </span>
+              {/if}
               <span class="summary" class:selected={picked}>
                 {#if found?.mode === "message"}
                   {#each split(row.summary, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
@@ -841,7 +885,7 @@
               {#each fit.shown as label (label.kind + label.name)}
                 {@const twin = label.kind === "local" ? remoteTwin(row, label.name) : null}
                 {#if label.kind === "tag"}
-                  <span class="pill tag" style:flex-shrink={label === fit.last ? 1 : 0} class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `Not on ${history.defaultRemote} yet` : undefined}>
+                  <span class="pill tag" class:auto-tag={isAutoTag(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
                     <LucideIcon name="tag" size={10} />
                     <span class="pill-text">{label.name}</span>
                   </span>
@@ -883,7 +927,7 @@
                   </span>
                 {/if}
               {:else}
-                <span class="byline">
+                <span class="byline" class:repeat-author={dayLayout.sameAuthorAsPrev[index]}>
                   {#if kin.marks.has(row.id)}<span class="kin" style:--kin={lane(kin.color)} style:color={plate(kin.color)} title="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span>{/if}
                   <span class="author">
                     {#if found?.mode === "author"}
@@ -892,8 +936,6 @@
                       {row.authorName}
                     {/if}
                   </span>
-                  <span class="dot-sep">·</span>
-                  <span class="time">{relativeTime(row.time)}</span>
                 </span>
                 {@const note = foundNote(row)}
                 {#if note}
@@ -902,8 +944,14 @@
                     {note}
                   </span>
                 {/if}
+                {#if !compact}
+                  <span class="time-col meta-time" title={relativeTime(row.time)}>{historyRowTime(row.time)}</span>
+                {/if}
               {/if}
             </span>
+            {#if compact && !row.worktree}
+              <span class="time-col compact-time" title={relativeTime(row.time)}>{historyRowTime(row.time)}</span>
+            {/if}
             {#if expanded}{@render filterTriggers?.get(row.id)?.()}{/if}
             <button type="button" class="open-changes bar-button" tabindex="-1"
               aria-label="Open Changes" title="Open Changes"
@@ -991,9 +1039,11 @@
             <rect width="100%" height="100%" fill="white" />
             {#each visible as { row, index } (row.id)}
               {@const d = dotSpec(row, index)}
-              <circle cx={d.cx} cy={d.cy} r={d.maskR} fill="black" />
+              {#if d.maskR > 0}
+                <circle cx={d.cx} cy={d.cy} r={d.maskR} fill="black" />
+              {/if}
               {#if isExpanded(row.id)}
-                <circle cx={d.cx} cy={outgoingY(index)} r={d.maskR} fill="black" />
+                <circle cx={d.cx} cy={outgoingY(index)} r={d.maskR || d.r + 2} fill="black" />
               {/if}
             {/each}
           </mask>
@@ -1022,15 +1072,13 @@
             {#each segmentsOf(row, index) as seg, k (k)}
               {#if isExpanded(row.id) && seg.from !== columnOf(row)}
                 <path d={`M${x(seg.from)} ${y(index)}v${blockHeight(row.id)}`} stroke={lane(seg.color)}
-                  stroke-width={seg.thick ? 3 : 2}
-                  transform={seg.thick && nudge ? `translate(${nudge} 0)` : undefined}
+                  stroke-width={seg.thick ? 2.5 : 1.75}
                   stroke-dasharray={seg.dashed ? "2 5" : undefined} opacity={seg.opacity} fill="none" />
               {/if}
               <path
                 d={segmentPath(index, seg.from, seg.to)}
                 stroke={lane(seg.color)}
-                stroke-width={seg.thick ? 3 : 2}
-                transform={seg.thick && nudge ? `translate(${nudge} 0)` : undefined}
+                stroke-width={seg.thick ? 2.5 : 1.75}
                 opacity={seg.opacity}
                 stroke-dasharray={seg.dashed ? "2 5" : undefined}
                 stroke-linecap="round"
@@ -1039,7 +1087,7 @@
             {/each}
             <!-- Where the line goes is hidden: it stops, and three dots say it goes on. -->
             {#each row.graph.cuts ?? [] as cut, k (k)}
-              <path d={cutPath(index, cut.from, cut.to)} stroke={lane(cut.color)} stroke-width="2" stroke-dasharray={cut.dashed ? "2 5" : undefined} stroke-linecap="round" fill="none" />
+              <path d={cutPath(index, cut.from, cut.to)} stroke={lane(cut.color)} stroke-width="1.75" stroke-dasharray={cut.dashed ? "2 5" : undefined} stroke-linecap="round" fill="none" />
               {#each [0, 1, 2] as d (d)}
                 <circle cx={x(cut.to)} cy={outgoingY(index) + ROW * 0.36 + 4.5 + d * 4} r="1.3" fill={lane(cut.color)} opacity={1 - d * 0.25} />
               {/each}
@@ -1315,23 +1363,48 @@
     position: relative;
   }
   .graph { position: absolute; inset: 0; outline: none; pointer-events: none; z-index: 2; }
+  .day-divider {
+    position: absolute;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .day-divider.faded {
+    opacity: 0.4;
+  }
+  .day-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--text2) 78%, transparent);
+    flex-shrink: 0;
+  }
+  .day-rule {
+    flex: 1;
+    height: 1px;
+    background: color-mix(in srgb, var(--sep) 75%, transparent);
+  }
   .row {
     position: absolute;
     pointer-events: auto;
     left: 6px;
     right: 6px;
-    height: 44px;
+    height: 48px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 3px;
+    gap: 2px;
     padding-right: 12px;
     border-radius: var(--fl-capsule-radius);
     transition: background-color 0.2s;
   }
   /* One line: the message, then labels, author and time at the right. */
   .row.compact {
-    height: 28px;
+    height: 30px;
     flex-direction: row;
     align-items: center;
     gap: 8px;
@@ -1339,17 +1412,29 @@
   .top-line {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
   }
   .row.compact .top-line {
-    flex: 0 1 auto;
-    min-width: min(45%, 160px);
+    flex: 1 1 0;
+    min-width: 72px;
   }
   /* Kept at the right while there is room; when there isn't, it gives way from its right end. */
   .row.compact .meta {
     flex: 0 1 auto;
+    max-width: 56%;
+    min-width: 0;
     margin-left: auto;
+  }
+  .row.compact.worktree .meta {
+    max-width: 64%;
+  }
+  .merge-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--text2);
+    opacity: 0.78;
+    flex-shrink: 0;
   }
   /* A soft wash under the pointer, so it's clear which commit a click picks. */
   .row:hover:not(.picked):not(.expanded-head) {
@@ -1363,6 +1448,10 @@
   .row.worktree:hover:not(.picked):not(.expanded-head) {
     background: color-mix(in srgb, var(--lane-0) 6%, transparent);
     border-color: color-mix(in srgb, var(--lane-0) 40%, transparent);
+  }
+  .row:is(:hover, :focus-within) .time-col,
+  .row:has(:global(.show-file-filter)) .time-col {
+    opacity: 0;
   }
   .row:is(:hover, :focus-within) {
     padding-right: 38px;
@@ -1430,14 +1519,15 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    height: 18px;
+    height: 16px;
     line-height: 1;
-    padding: 0 7px;
+    padding: 0 6px;
     border-radius: var(--radius-pill);
     border: 1px solid transparent;
+    font-size: 10.5px;
     font-weight: 500;
     flex-shrink: 0;
-    min-width: 34px;
+    min-width: 30px;
     max-width: 190px;
     white-space: nowrap;
     overflow: hidden;
@@ -1578,37 +1668,65 @@
     color: var(--text);
   }
   .pill.tag {
-    background: var(--tag-bg);
-    border-color: var(--tag-border);
+    padding: 0 5px;
+    border-radius: 5px;
+    max-width: 124px;
+    background: color-mix(in srgb, var(--tag-border) 14%, transparent);
+    border-color: color-mix(in srgb, var(--tag-border) 42%, transparent);
     color: var(--tag-fg);
+  }
+  .pill.tag.auto-tag {
+    max-width: 108px;
+    background: color-mix(in srgb, var(--tag-border) 8%, transparent);
+    border-color: color-mix(in srgb, var(--tag-border) 26%, transparent);
+    color: color-mix(in srgb, var(--tag-fg) 80%, var(--text2));
   }
   /* Not on the remote yet, like an unpushed commit's dashed line. */
   .pill.tag.local {
     border-style: dashed;
   }
+  :global(:root[data-contrast="more"]) .pill.tag {
+    border-color: var(--tag-border);
+    color: var(--tag-fg);
+  }
   .byline {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    color: var(--text2);
+    color: color-mix(in srgb, var(--text2) 86%, transparent);
     font-size: var(--text-caption);
     white-space: nowrap;
     min-width: 0;
     overflow: hidden;
     flex-shrink: 1;
   }
+  .byline.repeat-author {
+    color: color-mix(in srgb, var(--text2) 66%, transparent);
+  }
   .author {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .time {
+  .time-col {
+    flex-shrink: 0;
+    margin-left: 8px;
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
+    color: color-mix(in srgb, var(--text2) 78%, transparent);
+    transition: opacity 110ms ease;
   }
-  .dot-sep {
-    opacity: 0.6;
-    flex-shrink: 0;
+  .meta-time {
+    margin-left: auto;
+    padding-left: 8px;
+  }
+  .compact-time {
+    margin-left: 4px;
+  }
+  :global(:root[data-contrast="more"]) .byline,
+  :global(:root[data-contrast="more"]) .time-col,
+  :global(:root[data-contrast="more"]) .day-label {
+    color: var(--text2);
   }
   .byline.warn {
     color: var(--orange);

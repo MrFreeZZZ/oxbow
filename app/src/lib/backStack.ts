@@ -174,40 +174,57 @@ export function moveToPlace(
   else void loaded.then(finish, () => finish(false));
 }
 
-export function historyRowTop(index: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = []): number {
+export function historyRowTop(index: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], headers: readonly HistoryGap[] = []): number {
   let top = padding + index * rowHeight;
   for (const gap of gaps) {
     if (gap.index >= index) break;
     top += gap.height;
   }
+  for (const header of headers) {
+    if (header.index > index) break;
+    top += header.height;
+  }
   return top;
 }
 
-export function historyIndexAt(top: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = []): number {
+export function historyIndexAt(top: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], headers: readonly HistoryGap[] = []): number {
   let offset = top - padding;
-  for (const { index, height } of gaps) {
-    const end = (index + 1) * rowHeight;
-    if (offset < end) break;
-    if (offset < end + height) return index;
-    offset -= height;
+  let gi = 0;
+  let hi = 0;
+  while (gi < gaps.length || hi < headers.length) {
+    const nextG = gi < gaps.length ? gaps[gi].index : Infinity;
+    const nextH = hi < headers.length ? headers[hi].index : Infinity;
+    if (nextH <= nextG) {
+      const { index, height } = headers[hi++];
+      const start = index * rowHeight;
+      if (offset < start) break;
+      if (offset < start + height) return index;
+      offset -= height;
+    } else {
+      const { index, height } = gaps[gi++];
+      const end = (index + 1) * rowHeight;
+      if (offset < end) break;
+      if (offset < end + height) return index;
+      offset -= height;
+    }
   }
   return Math.max(0, Math.floor(offset / rowHeight));
 }
 
-export function historyPosition(rows: readonly { id: string }[], top: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], key?: { key: string; top: number }): HistoryPosition | null {
-  const index = historyIndexAt(top, rowHeight, padding, gaps);
+export function historyPosition(rows: readonly { id: string }[], top: number, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], key?: { key: string; top: number }, headers: readonly HistoryGap[] = []): HistoryPosition | null {
+  const index = historyIndexAt(top, rowHeight, padding, gaps, headers);
   const row = rows[index];
   if (!row) return null;
-  const start = historyRowTop(index, rowHeight, padding, gaps);
+  const start = historyRowTop(index, rowHeight, padding, gaps, headers);
   if (top >= start + rowHeight && gaps.some((gap) => gap.index === index)) {
     return { id: row.id, offset: key ? key.top - top : 0, inside: { key: key?.key, offset: top - start - rowHeight } };
   }
   return { id: row.id, offset: start - top };
 }
 
-export function historyScrollTop(position: HistoryPosition, index: number | undefined, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], keyTop?: number): number | null {
+export function historyScrollTop(position: HistoryPosition, index: number | undefined, rowHeight: number, padding: number, gaps: readonly HistoryGap[] = [], keyTop?: number, headers: readonly HistoryGap[] = []): number | null {
   if (index === undefined) return null;
-  const top = historyRowTop(index, rowHeight, padding, gaps);
+  const top = historyRowTop(index, rowHeight, padding, gaps, headers);
   if (position.inside) {
     const gap = gaps.find((gap) => gap.index === index);
     if (!gap || gap.height <= 0) return top;

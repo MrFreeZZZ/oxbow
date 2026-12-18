@@ -144,7 +144,7 @@
                   <circle cx="14" cy={y} r={radius + 1} fill={color} stroke="var(--graph-bg)" stroke-width="2" />
                 {/if}
               {:else if entry.mark === "tag"}
-                <rect x="4" y="10" width="36" height="14" rx="7" fill="var(--tag-bg)" stroke="var(--tag-border)" />
+                <rect x="4" y="10" width="36" height="14" rx="4.5" fill="color-mix(in srgb, var(--tag-border) 14%, transparent)" stroke="color-mix(in srgb, var(--tag-border) 48%, transparent)" />
                 <path d="M9.5 14.5h3.2l2.8 2.5-2.8 2.5H9.5z" fill="none" stroke="var(--tag-fg)" stroke-width="1.1" stroke-linejoin="round" />
                 <text x="18" y="20.2" fill="var(--tag-fg)">v1.2</text>
               {:else if entry.mark === "stash"}

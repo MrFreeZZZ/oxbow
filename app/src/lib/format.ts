@@ -1,3 +1,5 @@
+import type { HistoryRow } from "./types";
+
 // Formatting helpers and the branch palette.
 
 /** Gray of commits that belong to no branch (made on a detached HEAD), as in oxbow-core. */
@@ -46,6 +48,61 @@ export function shortTime(seconds: number, now = Date.now() / 1000): string {
   const date = new Date(seconds * 1000);
   const sameYear = date.getFullYear() === new Date(now * 1000).getFullYear();
   return date.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { month: "short", year: "numeric" });
+}
+
+/** Calendar day bucket and header label for History day dividers. */
+export function historyDayGroup(seconds: number, now = Date.now() / 1000): { key: string; label: string } {
+  const date = new Date(seconds * 1000);
+  const today = new Date(now * 1000);
+  const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  if (date.toDateString() === today.toDateString()) return { key, label: "Today" };
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return { key, label: "Yesterday" };
+  const sameYear = date.getFullYear() === today.getFullYear();
+  return {
+    key,
+    label: date.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" }),
+  };
+}
+
+export function historyDayLayout(
+  rows: readonly Pick<HistoryRow, "id" | "time" | "authorName" | "worktree">[],
+  hasOutsideMatch: boolean,
+  authorSearch: boolean,
+) {
+  const headers: { index: number; height: number; label: string; key: string }[] = [];
+  const sameAuthorAsPrev: boolean[] = [];
+  let lastDayKey: string | null = null;
+  let lastAuthor: string | null = null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.worktree || (i === 0 && hasOutsideMatch)) {
+      sameAuthorAsPrev.push(false);
+      continue;
+    }
+    const { key, label } = historyDayGroup(row.time);
+    const newDay = key !== lastDayKey;
+    // Author dates can recur in graph order. The first commit identifies each run.
+    if (newDay) headers.push({ index: i, height: 26, label, key: row.id });
+    sameAuthorAsPrev.push(!newDay && lastAuthor === row.authorName && !authorSearch);
+    lastDayKey = key;
+    lastAuthor = row.authorName;
+  }
+  return { headers, sameAuthorAsPrev };
+}
+
+/** Compact History timestamp: relative age on Today, local HH:MM under older day dividers. */
+export function historyRowTime(seconds: number, now = Date.now() / 1000): string {
+  const date = new Date(seconds * 1000);
+  const today = new Date(now * 1000);
+  if (date.toDateString() === today.toDateString()) return shortTime(seconds, now);
+  return timeOfDay(date);
+}
+
+/** Long or hash-suffixed preview/nightly tags use a quieter tag treatment than release tags. */
+export function isAutoTag(name: string): boolean {
+  return /-[0-9a-f]{7,}$|^preview-|^nightly-/.test(name) || name.length > 16;
 }
 
 /** Full date for the commit panel, in the commit's own time zone offset. */

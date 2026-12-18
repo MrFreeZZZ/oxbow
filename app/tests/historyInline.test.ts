@@ -122,3 +122,29 @@ test("History offsets the list past crossing lanes while keeping the guide on th
   assert.deepEqual(historyFileGeometry(lane, 35, 65, 6, settings), { inset: 76, guideLeft: 34, guideWidth: 6 });
   assert.deepEqual(historyFileGeometry(lane, 24, 24, 6), { inset: 27, guideLeft: 20, guideWidth: 8 });
 });
+
+test("History day headers offset rows and preserve scroll restoration around expanded file lists", () => {
+  const rows = [{ id: "wt" }, { id: "today" }, { id: "yesterday" }, { id: "older" }];
+  const height = 48;
+  const pad = 6;
+  const headers = [{ index: 1, height: 26 }, { index: 2, height: 26 }];
+  const gaps = [{ index: 1, height: 120 }];
+
+  assert.equal(historyRowTop(0, height, pad, gaps, headers), 6);
+  assert.equal(historyRowTop(1, height, pad, gaps, headers), 6 + 48 + 26);
+  assert.equal(historyRowTop(2, height, pad, gaps, headers), 6 + 2 * 48 + 2 * 26 + 120);
+  assert.equal(historyRowTop(3, height, pad, gaps, headers), 6 + 3 * 48 + 2 * 26 + 120);
+
+  // Scrolling inside header 1 maps to row 1, inside gap 1 maps to row 1, and row 2 restores round-trip.
+  assert.equal(historyIndexAt(6 + 48 + 10, height, pad, gaps, headers), 1);
+  assert.equal(historyIndexAt(6 + 2 * 48 + 26 + 40, height, pad, gaps, headers), 1);
+  assert.equal(historyIndexAt(historyRowTop(2, height, pad, gaps, headers) + 5, height, pad, gaps, headers), 2);
+
+  const posRow2 = historyPosition(rows, historyRowTop(2, height, pad, gaps, headers) + 12, height, pad, gaps, undefined, headers)!;
+  assert.deepEqual(posRow2, { id: "yesterday", offset: -12 });
+  assert.equal(historyScrollTop(posRow2, 2, height, pad, gaps, undefined, headers), historyRowTop(2, height, pad, gaps, headers) + 12);
+
+  const insideGap = historyPosition(rows, historyRowTop(1, height, pad, gaps, headers) + height + 35, height, pad, gaps, { key: "f.ts", top: historyRowTop(1, height, pad, gaps, headers) + height + 30 }, headers)!;
+  assert.equal(insideGap.id, "today");
+  assert.equal(historyScrollTop(insideGap, 1, height, pad, gaps, historyRowTop(1, height, pad, gaps, headers) + height + 30, headers), historyRowTop(1, height, pad, gaps, headers) + height + 35);
+});
