@@ -350,8 +350,9 @@ From the repository root, create a demo repository in a fresh temporary director
 
 ```sh
 demo_dir=$(mktemp -d) && scripts/make-demo-repo.sh "$demo_dir/oxbow-demo"
-scripts/check.sh      # checks applicable to changes since preview
-scripts/check.sh all  # formatting, lint, type, unit, mockup and distribution checks
+scripts/check.sh       # documentation and checks applicable to changes since preview
+scripts/check.sh docs  # Markdown links, tool versions and dependency pins
+scripts/check.sh all   # documentation, formatting, lint, type, unit, mockup and distribution checks
 ```
 
 ## Architecture
