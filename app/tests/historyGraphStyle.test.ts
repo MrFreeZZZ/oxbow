@@ -131,13 +131,17 @@ test("History day grouping, compact row time, and auto-tag detection work consis
   const yesterdayEvening = Math.floor(new Date(2026, 11, 17, 22, 54, 0).getTime() / 1000);
   const twoDaysAgo = Math.floor(new Date(2026, 11, 16, 14, 10, 0).getTime() / 1000);
 
-  assert.equal(historyDayGroup(fiftyMinAgo, noonToday).label, "Today");
+  const russian = new Intl.DateTimeFormat().resolvedOptions().locale.startsWith("ru");
+  for (const seconds of [fiftyMinAgo, yesterdayEvening, twoDaysAgo, new Date(2025, 11, 18, 12).getTime() / 1000]) {
+    const date = new Date(seconds * 1000);
+    const expected = russian
+      ? `${date.getDate()} декабря ${date.getFullYear()}`
+      : date.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+    assert.equal(historyDayGroup(seconds).label, expected);
+  }
   assert.equal(historyRowTime(fiftyMinAgo, noonToday), "50m");
-  assert.equal(historyDayGroup(yesterdayEvening, noonToday).label, "Yesterday");
   const expectedTime = (sec: number) => new Date(sec * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   assert.equal(historyRowTime(yesterdayEvening, noonToday), expectedTime(yesterdayEvening));
-  assert.notEqual(historyDayGroup(twoDaysAgo, noonToday).label, "Today");
-  assert.notEqual(historyDayGroup(twoDaysAgo, noonToday).label, "Yesterday");
   assert.equal(historyRowTime(twoDaysAgo, noonToday), expectedTime(twoDaysAgo));
 
   assert.equal(isAutoTag("v2026.12.0"), false);
@@ -153,6 +157,7 @@ test("History keeps distinct day dividers when author dates return to an earlier
   }));
   const { headers, sameAuthorAsPrev } = historyDayLayout(rows, false, false);
   assert.deepEqual(headers.map(h => h.index), [0, 2, 3]);
+  assert.deepEqual(headers.map(h => h.height), [30, 30, 30]);
   assert.equal(headers[0].label, headers[2].label);
   assert.equal(new Set(headers.map(h => h.key)).size, headers.length);
   assert.deepEqual(sameAuthorAsPrev, [false, true, false, false]);

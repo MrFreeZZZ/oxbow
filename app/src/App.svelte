@@ -3323,6 +3323,7 @@
             <HistoryList
               bind:this={list}
               history={graphHistory!}
+              {headColor}
               {selected}
               {graphSelection}
               onSelect={select}

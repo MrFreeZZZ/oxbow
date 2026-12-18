@@ -7,7 +7,7 @@
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { History, HistoryRow, Label, RowLayout, Segment, WorktreeSummary } from "./types";
-  import { historyDayLayout, historyRowTime, isAutoTag, lane, plate, relativeTime, tint } from "./format";
+  import { HISTORY_DAY_HEIGHT, historyDayLayout, historyRowTime, isAutoTag, lane, plate, relativeTime, tint } from "./format";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
@@ -26,6 +26,7 @@
 
   let {
     history,
+    headColor,
     selected,
     graphSelection,
     onSelect,
@@ -47,6 +48,7 @@
     onScroll,
   }: {
     history: History;
+    headColor: number;
     selected: string | null;
     graphSelection: string | null;
     onSelect: (id: string) => void;
@@ -238,6 +240,9 @@
   });
   export function hasOpenFiles() { return openRows.length > 0; }
   const dayLayout = $derived(historyDayLayout(rows, !!outsideMatch, found?.mode === "author"));
+  function dayInset(index: number) {
+    return index >= (dayLayout.headers[0]?.index ?? Infinity) ? HISTORY_DAY_HEIGHT : 0;
+  }
   const gaps = $derived(openRows.map(({ row, index }) => ({ index, height: heights.get(row.id) ?? 0 })));
   const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps, dayLayout.headers);
   const blockHeight = (id: string) => heights.get(id) ?? 0;
@@ -290,6 +295,7 @@
     const view: HistoryFilesViewport = {
       get node() { return viewport; },
       get top() { return scrollTop; },
+      get scrollPadding() { return HISTORY_FILE_ROW + dayInset(indexOf.get(id) ?? -1); },
       get height() { return height; },
       get layout() { return [rows.length, gaps, dayLayout.headers.length, ROW, width]; },
       scrollTo(top) {
@@ -352,6 +358,20 @@
 
   const first = $derived(Math.max(0, historyIndexAt(scrollTop, ROW, PAD_TOP, gaps, dayLayout.headers) - OVERSCAN));
   const last = $derived(Math.min(rows.length, historyIndexAt(scrollTop + height, ROW, PAD_TOP, gaps, dayLayout.headers) + 1 + OVERSCAN));
+  // Keep the whole day containing the first virtual row, even when its first commit is offscreen.
+  const visibleDays = $derived.by(() => {
+    const { headers } = dayLayout;
+    const days = [];
+    for (let i = 0; i < headers.length && headers[i].index < last; i++) {
+      const next = headers[i + 1];
+      if (next && next.index <= first) continue;
+      const { index, key, label, height } = headers[i];
+      const start = rowTop(index) - height;
+      const end = next ? rowTop(next.index) - next.height : rowTop(rows.length);
+      days.push({ key, label, start, end });
+    }
+    return days;
+  });
   const visible = $derived(rows.slice(first, last).map((row, k) => ({ row, index: first + k })));
 
   const x = (column: number) => GRAPH_FIRST_LANE_X + LANE * column;
@@ -451,14 +471,6 @@
     return GRAPH_FIRST_LANE_X - PAD_LEFT + LANE * lanes + 13;
   }
 
-  function dividerLeft(index: number): number {
-    const row = rows[index];
-    if (!row || only) return PAD_LEFT + 30;
-    const prev = index > 0 ? rows[index - 1] : null;
-    const lanes = Math.max(row.graph.width, prev && !prev.worktree ? prev.graph.width : 0);
-    return GRAPH_FIRST_LANE_X + LANE * lanes + 13;
-  }
-
   function fileGeometry(index: number, row: HistoryRow) {
     const lane = only ? FLAT_LANE_X : x(columnOf(row));
     const outer = only ? lane : x(maxPassingColumn(history, index, row.graph.column));
@@ -487,7 +499,7 @@
     if (index === undefined || !viewport) return;
     cancelRestore();
     const top = rowTop(index);
-    if (top < viewport.scrollTop || top + ROW > viewport.scrollTop + viewport.clientHeight) {
+    if (top < viewport.scrollTop + dayInset(index) || top + ROW > viewport.scrollTop + viewport.clientHeight) {
       viewport.scrollTop = top - viewport.clientHeight / 2 + ROW / 2;
     }
     syncScroll();
@@ -779,7 +791,14 @@
   }
 </script>
 
-<div class="wrap">
+<div class="wrap" style:--day-height={`${HISTORY_DAY_HEIGHT}px`}>
+  <!-- The native scrollbar clips the sticky rows. Continue their backgrounds under its transparent track. -->
+  <div class="day-gutter" style:left="{width}px" aria-hidden="true">
+    {#each visibleDays as { key, start, end } (key)}
+      {@const top = Math.min(Math.max(start, scrollTop), end - HISTORY_DAY_HEIGHT)}
+      <div style:top="{top - scrollTop}px"></div>
+    {/each}
+  </div>
   <div
     class="viewport thin-scroll"
     inert={!!comparison}
@@ -796,19 +815,15 @@
         <div class="outside-match" id={`${rowId}-outside-match`}>{outsideMatch.worktree ? "Working copy" : "Selected outside search"}</div>
         <div class="outside-match-end" style:top="{rowTop(0) + ROW + blockHeight(rows[0].id)}px"></div>
       {/if}
-      {#each dayLayout.headers as dh (dh.key)}
-        {#if dh.index >= first && dh.index < last}
-          <div
-            class="day-divider"
-            class:faded={!!found && !only && faded(rows[dh.index])}
-            style:top="{rowTop(dh.index) - dh.height}px"
-            style:left="{dividerLeft(dh.index)}px"
-            style:right="12px"
-          >
-            <span class="day-label">{dh.label}</span>
-            <span class="day-rule" aria-hidden="true"></span>
+      {#each visibleDays as { key, start, end, label } (key)}
+        <div class="day-run" style:top="{start}px" style:height="{end - start}px">
+          <div class="day-divider" class:pinned={scrollTop > start}>
+            <span class="day-label">
+              {label}
+              <LucideIcon name="calendar" size={14} color={lane(headColor)} />
+            </span>
           </div>
-        {/if}
+        </div>
       {/each}
       {#each openRows as { row, index } (row.id)}
         {@const capTop = rowTop(index) + 1}
@@ -972,6 +987,7 @@
         {#each openRows as { row, index } (row.id)}
           {@const top = rowTop(index) + ROW}
           {@const gap = ROW / 2}
+          {@const inset = dayInset(index)}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (handles keys bubbling from file row buttons) -->
           <div
             id={`${rowId}-files-${row.id}`}
@@ -984,13 +1000,14 @@
             aria-label={`Files in ${row.summary}`}
             onkeydown={(event) => onFileKey(event, row.id)}
             style:top={`${top}px`}
+            style:--day-inset="{inset}px"
             style:--file-list-inset={`${fileGeometry(index, row).inset}px`}
             style:--file-list-gap={`${gap + fileListDefaults.bottomGap}px`}
             style:--file-list-lane={lane(row.graph.color)}
             bind:offsetHeight={null, (size) => { if (typeof size === "number" && heights.get(row.id) !== size) heights.set(row.id, size); }}
           >
             {@render files(row, fileView(row.id))}
-            {#if scrollTop >= top && scrollTop < top + blockHeight(row.id) - gap}
+            {#if scrollTop + inset >= top && scrollTop + inset < top + blockHeight(row.id) - gap}
               <div class="file-list-keep-title">
                 <button
                   type="button"
@@ -999,7 +1016,7 @@
                   onclick={() => {
                     cancelRestore();
                     focus();
-                    fileView(row.id).scrollTo(rowTop(index));
+                    fileView(row.id).scrollTo(rowTop(index) - inset);
                   }}
                 >
                   <span class="sticky-dot" style:background={lane(row.graph.color)}></span>
@@ -1213,7 +1230,7 @@
   }
   .file-list-title {
     position: sticky;
-    top: 0;
+    top: var(--day-inset);
     display: flex;
     align-items: center;
     gap: var(--fl-gap);
@@ -1257,6 +1274,7 @@
     from { opacity: 0; transform: translateY(-4px); }
   }
   .wrap {
+    --day-bg: color-mix(in srgb, var(--graph-bg) 92%, black);
     position: relative;
     flex-grow: 1;
     min-height: 0;
@@ -1356,37 +1374,68 @@
     overflow-y: auto;
     overflow-x: hidden;
     overflow-anchor: none;
-    scroll-padding-top: var(--history-file-row-height);
+    scroll-padding-top: calc(var(--history-file-row-height) + var(--day-height));
     outline: none;
   }
   .canvas {
     position: relative;
   }
   .graph { position: absolute; inset: 0; outline: none; pointer-events: none; z-index: 2; }
-  .day-divider {
+  :global(:root[data-theme="dark"]) .wrap {
+    --day-bg: color-mix(in srgb, var(--graph-bg) 62%, black);
+  }
+  .day-gutter {
     position: absolute;
-    height: 26px;
+    inset: 0 0 0 auto;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .day-gutter > div {
+    position: absolute;
+    inset-inline: 0;
+    height: var(--day-height);
+    background: var(--day-bg);
+  }
+  .day-run {
+    position: absolute;
+    inset-inline: 0;
+    pointer-events: none;
+  }
+  /* Lanes cross the strip, but pass behind the date and calendar. */
+  .day-run::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    height: var(--day-height);
+    background: var(--day-bg);
+  }
+  .day-divider {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    height: var(--day-height);
     display: flex;
     align-items: center;
-    gap: 8px;
-    pointer-events: none;
-    z-index: 2;
+    justify-content: flex-end;
+    padding-inline: 6px 12px;
   }
-  .day-divider.faded {
-    opacity: 0.4;
+  .day-divider.pinned {
+    pointer-events: auto;
+    background: var(--day-bg);
   }
   .day-label {
-    font-size: 10.5px;
-    font-weight: 600;
-    letter-spacing: 0.03em;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    padding-inline: 6px;
+    background: var(--day-bg);
     text-transform: uppercase;
-    color: color-mix(in srgb, var(--text2) 78%, transparent);
-    flex-shrink: 0;
-  }
-  .day-rule {
-    flex: 1;
-    height: 1px;
-    background: color-mix(in srgb, var(--sep) 75%, transparent);
+    letter-spacing: 0.025em;
+    font-size: var(--text-small);
+    font-weight: 600;
+    color: color-mix(in srgb, var(--text) 90%, transparent);
+    white-space: nowrap;
   }
   .row {
     position: absolute;
@@ -1724,9 +1773,11 @@
     margin-left: 4px;
   }
   :global(:root[data-contrast="more"]) .byline,
-  :global(:root[data-contrast="more"]) .time-col,
-  :global(:root[data-contrast="more"]) .day-label {
+  :global(:root[data-contrast="more"]) .time-col {
     color: var(--text2);
+  }
+  :global(:root[data-contrast="more"]) .day-label {
+    color: var(--text);
   }
   .byline.warn {
     color: var(--orange);

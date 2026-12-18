@@ -50,20 +50,20 @@ export function shortTime(seconds: number, now = Date.now() / 1000): string {
   return date.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { month: "short", year: "numeric" });
 }
 
+export const HISTORY_DAY_HEIGHT = 30;
+const dayMonth = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" });
+const dayMonthYear = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" });
+const russianDates = dayMonthYear.resolvedOptions().locale.startsWith("ru");
+
 /** Calendar day bucket and header label for History day dividers. */
-export function historyDayGroup(seconds: number, now = Date.now() / 1000): { key: string; label: string } {
+export function historyDayGroup(seconds: number): { key: string; label: string } {
   const date = new Date(seconds * 1000);
-  const today = new Date(now * 1000);
   const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-  if (date.toDateString() === today.toDateString()) return { key, label: "Today" };
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  if (date.toDateString() === yesterday.toDateString()) return { key, label: "Yesterday" };
-  const sameYear = date.getFullYear() === today.getFullYear();
-  return {
-    key,
-    label: date.toLocaleDateString(undefined, sameYear ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" }),
-  };
+  // Omit the Russian year abbreviation in the compact graph header.
+  const label = russianDates
+    ? `${dayMonth.format(date)} ${date.getFullYear()}`
+    : dayMonthYear.format(date);
+  return { key, label };
 }
 
 export function historyDayLayout(
@@ -84,7 +84,7 @@ export function historyDayLayout(
     const { key, label } = historyDayGroup(row.time);
     const newDay = key !== lastDayKey;
     // Author dates can recur in graph order. The first commit identifies each run.
-    if (newDay) headers.push({ index: i, height: 26, label, key: row.id });
+    if (newDay) headers.push({ index: i, height: HISTORY_DAY_HEIGHT, label, key: row.id });
     sameAuthorAsPrev.push(!newDay && lastAuthor === row.authorName && !authorSearch);
     lastDayKey = key;
     lastAuthor = row.authorName;
@@ -92,7 +92,7 @@ export function historyDayLayout(
   return { headers, sameAuthorAsPrev };
 }
 
-/** Compact History timestamp: relative age on Today, local HH:MM under older day dividers. */
+/** Compact History timestamp: relative age for today, local HH:MM under older day dividers. */
 export function historyRowTime(seconds: number, now = Date.now() / 1000): string {
   const date = new Date(seconds * 1000);
   const today = new Date(now * 1000);
