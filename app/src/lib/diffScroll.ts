@@ -162,8 +162,9 @@ function createDiffTopButton(): HTMLButtonElement {
 }
 
 /** Fixed overlays still use window coordinates when the diff has paint containment. */
-export function placeDiffOverlay(node: HTMLElement) {
-  const nearest = node.closest(".diff-paint-contained");
+export function placeDiffOverlay(node: HTMLElement, fromHeader = false) {
+  // File History also needs to escape the sticky header and its inline-size container.
+  const nearest = node.closest(".diff-paint-contained") ?? (fromHeader ? node.closest(".diff-scroll") : null);
   if (!nearest) return;
   let contained = nearest;
   for (;;) {

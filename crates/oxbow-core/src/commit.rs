@@ -262,6 +262,8 @@ pub struct DiffLine {
     /// The line ends with a carriage return (CRLF), which `text` leaves out.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cr: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_eol: bool,
     /// For a removed line paired with an added line: the parts of the text, marking the changed words.
     pub words: Option<Vec<WordPart>>,
     /// An added line of the working copy that looks like it holds a secret: what it looks
@@ -287,6 +289,8 @@ pub struct SourceLine {
     /// The line ends with a carriage return (CRLF), which `text` leaves out.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cr: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_eol: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -858,6 +862,7 @@ impl Repo {
         let lines = (first.min(last)..last)
             .map(|i| {
                 let line = text.line(i);
+                let no_eol = !line.ends_with(b"\n");
                 let line = line.strip_suffix(b"\n").unwrap_or(line);
                 let (line, cr) = match line.strip_suffix(b"\r") {
                     Some(line) => (line, true),
@@ -866,6 +871,7 @@ impl Repo {
                 SourceLine {
                     text: String::from_utf8_lossy(line).into_owned(),
                     cr,
+                    no_eol,
                 }
             })
             .collect();
@@ -1629,6 +1635,7 @@ pub(crate) fn diff_text_within(
                     text: text(after),
                     old_text: (before != after).then(|| text(before)),
                     cr: cr(after),
+                    no_eol: !after.ends_with('\n'),
                     words: None,
                     secret: None,
                 });
@@ -1649,6 +1656,7 @@ pub(crate) fn diff_text_within(
                     text: text(old[i as usize]),
                     old_text: None,
                     cr: cr(old[i as usize]),
+                    no_eol: !old[i as usize].ends_with('\n'),
                     words: None,
                     secret: None,
                 })
@@ -1663,6 +1671,7 @@ pub(crate) fn diff_text_within(
                     text: text(new[i as usize]),
                     old_text: None,
                     cr: cr(new[i as usize]),
+                    no_eol: !new[i as usize].ends_with('\n'),
                     words: None,
                     secret: None,
                 })

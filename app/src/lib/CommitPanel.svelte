@@ -16,6 +16,7 @@
   import { fileTabs, tabStepper } from "./tabs";
   import { activateFile, focusFileRow, moveHistoryFileFocus, plainEnter } from "./diffFileNavigation";
   import { fileListViewport } from "./fileListViewport.svelte";
+  import TextFilterNotice from "./TextFilterNotice.svelte";
   import DiffView from "./DiffView.svelte";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import DiffTools from "./DiffTools.svelte";
@@ -254,7 +255,7 @@
       }
     }
     if (path === null) {
-      const page = api.commitDiffPage(current, 0, PAGE_LINES, wholeFile, DIFF);
+      const page = api.commitDiffPage(current, 0, PAGE_LINES, wholeFile, DIFF, variant === "commit");
       if (!keep) firstPage = { id: current, files: page.then((p) => p.diffs.map((d) => d.file), () => []) };
       page.then((page) => {
         if (!still()) return;
@@ -262,7 +263,7 @@
         show(page.diffs);
       }, failed);
     } else {
-      api.commitDiff(current, path, wholeFile, false, DIFF).then((d) => {
+      api.commitDiff(current, path, wholeFile, false, DIFF, variant === "commit").then((d) => {
         if (still()) show(d);
       }, failed);
     }
@@ -280,7 +281,7 @@
     const still = () => request === diffRequest && id === current && tab === null && whole === wholeFile && diffSettings() === settings;
     loadingMore = true;
     api
-      .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF)
+      .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF, variant === "commit")
       .then(
         (more) => {
           if (!still()) return;
@@ -627,9 +628,10 @@
               </span>
             </span>
           {/if}
-          <DiffTools {whole} onToggleWhole={() => (whole = !whole)} />
+          <DiffTools textFilters={variant === "commit"} {whole} onToggleWhole={() => (whole = !whole)} />
         </div>
       </div>
+      {#if variant === "commit"}<TextFilterNotice />{/if}
       <div class="scroll diff-paint-contained" tabindex="-1" bind:this={scroller} use:diffScroll={color}>
         {#if error}
           <p class="error" role="alert">{error}</p>
@@ -647,6 +649,7 @@
           <p class="empty">No files match the filter.</p>
         {/if}
         <DiffView
+          textFilters={variant === "commit"}
           {fullWidthOneSided}
           alignReplacements={alignReplacements && canAlignReplacements(row)}
           bind:this={diffView}
@@ -660,7 +663,7 @@
           pending={pendingDiffs}
           onMore={loadMore}
           onToggleWhole={() => (whole = !whole)}
-          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL).then((all) => all[0])}
+          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL, variant === "commit").then((all) => all[0])}
           command={(d) =>
             detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
           tools={false}

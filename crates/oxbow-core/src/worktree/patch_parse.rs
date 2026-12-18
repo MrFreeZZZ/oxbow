@@ -116,6 +116,7 @@ pub(super) fn parse_patch_within(patch: &str, max: usize) -> ParsedPatch {
             text,
             old_text: None,
             cr,
+            no_eol: false,
             words: None,
             secret: None,
         });

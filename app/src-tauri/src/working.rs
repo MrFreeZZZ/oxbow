@@ -69,6 +69,33 @@ fn source_preview_honors_both_the_requested_limit_and_the_backend_limit() {
     assert_eq!(read_preview(&repo, &source, Some(16)).unwrap(), vec![0; 16]);
 }
 
+#[tauri::command]
+pub(crate) async fn filtered_diff(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    sources: [Source; 2],
+    filters: oxbow_core::text_filters::Filters,
+    lane: String,
+) -> CommandResult<oxbow_core::text_filters::FilteredDiff> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some(lane));
+    read(&window, at(&repo), "Compare filtered text", move || {
+        repo.filtered_diff(sources, filters, &cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn preview_filter(
+    rule: oxbow_core::text_filters::Rule,
+    sample: Option<String>,
+) -> CommandResult<(String, String)> {
+    tauri::async_runtime::spawn_blocking(move || rule.preview(sample))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 /// Lines of one side of a file diff and how many it has, for the unchanged lines between hunks.
 #[tauri::command]
 pub(crate) async fn source_lines(

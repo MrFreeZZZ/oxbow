@@ -2,6 +2,7 @@
   // Over a diff, once for all its files: Previous and Next Change, then how the diff is drawn.
   // A file's own bar keeps only what acts on that file.
 
+  import TextFilterMenu from "./TextFilterMenu.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { prefs } from "./prefs.svelte";
   import { stepChange } from "./diffRows";
@@ -12,11 +13,13 @@
     whole,
     onToggleWhole,
     working = false,
+    textFilters = false,
   }: {
     whole: boolean;
     onToggleWhole: () => void;
     /** Uncommitted changes: git stages whitespace as it is, so there is no Ignore Whitespace. */
     working?: boolean;
+    textFilters?: boolean;
   } = $props();
 
   const split = $derived(prefs.get("oxbow.diff.layout") === "split");
@@ -24,7 +27,7 @@
   const ignoring = $derived(!working && prefs.get("oxbow.diff.ignoreWhitespace"));
 </script>
 
-<span class="tools" role="group" aria-label="Diff view">
+<span class="tools" class:grouped={textFilters} role="group" aria-label="Diff view">
   <button onclick={() => stepChange(-1)} aria-label="Previous change" title={withKeys("Previous Change", combo("previousChange"))}>
     <LucideIcon name="chevron-up" size={15} />
   </button>
@@ -32,7 +35,10 @@
     <LucideIcon name="chevron-down" size={15} />
   </button>
   <span class="divider" aria-hidden="true"></span>
-  {#if !working}
+  {#if textFilters && !working}
+    <TextFilterMenu />
+    <span class="divider" aria-hidden="true"></span>
+  {:else if !working}
     <button
       class:on={ignoring}
       onclick={() => prefs.set("oxbow.diff.ignoreWhitespace", !prefs.get("oxbow.diff.ignoreWhitespace"))}
@@ -73,6 +79,14 @@
     gap: 2px;
     flex-shrink: 0;
   }
+  :global(.fold-all) + .tools.grouped::before {
+    content: "";
+    width: 1px;
+    height: 16px;
+    margin-inline: 2px 6px;
+    background: var(--sep);
+  }
+  .grouped .divider { margin-inline: 6px; }
   button {
     width: var(--diff-tool-width, 26px);
     height: 26px;

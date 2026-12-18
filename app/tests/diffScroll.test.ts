@@ -281,6 +281,24 @@ test("diff overlays move outside paint containment and clean up independently", 
   assert.deepEqual(parent.children, [contained, ordinary]);
 });
 
+test("the Text menu escapes file headers with and without paint containment", () => {
+  for (const className of ["diff-scroll", "diff-paint-contained"]) {
+    const parent = new ScrollNode();
+    const scroll = new ScrollNode();
+    const header = new ScrollNode();
+    const overlay = new ScrollNode();
+    scroll.className = className;
+    overlay.ownerDocument = { activeElement: null } as unknown as Document;
+    parent.append(scroll);
+    scroll.append(header);
+    header.append(overlay);
+    const moved = placeDiffOverlay(overlay as unknown as HTMLElement, true);
+    assert.equal(overlay.parentElement, parent);
+    moved!.destroy();
+    assert.deepEqual(parent.children, [scroll]);
+  }
+});
+
 function diffScrollFixture(t: TestContext) {
   const frame = new Map<number, () => void>();
   let nextFrame = 0;

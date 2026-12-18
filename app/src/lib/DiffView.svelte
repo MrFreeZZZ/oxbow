@@ -31,6 +31,10 @@
 </script>
 
 <script lang="ts">
+  import { SvelteMap } from "svelte/reactivity";
+  import TextFilterMenu from "./TextFilterMenu.svelte";
+  import FilteredFile, { type FilterView } from "./FilteredFile.svelte";
+  import { canFilter, showMarks } from "./textFilters";
   import CheckboxMark from "./CheckboxMark.svelte";
   import { useRepoScope } from "./repoScope";
   import type { Snippet } from "svelte";
@@ -44,7 +48,7 @@
   import { countOccurrences, paintWithSyntax, wordRuns, type Piece as SyntaxPiece } from "./syntax";
   import { diffHighlight } from "./diffHighlight.svelte";
   import { codeLimits, includeCodeLine, type CodeLimits, type CodeRanges, type CodeSide } from "./diffSyntax";
-  import Lazy, { BLOCK, type FindHits } from "./Lazy.svelte";
+  import Lazy, { BLOCK, observeNear, type FindHits } from "./Lazy.svelte";
   import { flushSync, onDestroy, untrack } from "svelte";
   import { reactiveSlot } from "./syntaxSlot.svelte";
   import { foldReason, startsFolded } from "./diffFold";
@@ -343,6 +347,7 @@
     compactFileHeaders = false,
     loadFull,
     command,
+    textFilters = false,
     working = false,
     side = null,
     autoLoad = true,
@@ -397,6 +402,7 @@
     command?: (diff: FileDiff) => string | null;
     /** Uncommitted changes: a big file offers Git LFS, an LFS file Stop Tracking. */
     working?: boolean;
+    textFilters?: boolean;
     /** Which side of the uncommitted changes these are, for what a submodule's card says. */
     side?: Side | null;
     /** A direct jump can intentionally leave a gap between pages. */
@@ -442,12 +448,29 @@
   let showEol = $state<Record<string, boolean>>({});
   /** SVG files shown as code instead of as a picture, by path. */
   let showCode = $state<Record<string, boolean>>({});
+  const filtered = new SvelteMap<FileDiff, FilterView>();
+  // Do not fetch both blobs for a whole commit on tab open. Once a file comes into
+  // view, keep the result while scrolling back and forth through this comparison.
+  function watchFilter(node: HTMLElement, slot: { value?: boolean } | null) {
+    const watch = (target: typeof slot) => target && observeNear(node, scrollerOf(node), near => {
+      if (near) target.value = true;
+    });
+    let stop = watch(slot);
+    return {
+      update(next: typeof slot) { stop?.(); stop = watch(next); },
+      destroy() { stop?.(); },
+    };
+  }
+  const enabledFilters = $derived(textFilters && [...scope.textSelection].some(id => id !== showMarks));
+
   const viewKey = $derived(JSON.stringify([nav.repo, commit, side]));
   const paths = $derived(diffs.map((diff) => diff.file.path));
   let previousView: string | undefined;
   let previousPaths: string[] = [];
   let previousFoldable: boolean | undefined;
-  const items = $derived(diffs.map((d) => full.get(d) ?? d));
+  const originals = $derived(diffs.map((d) => full.get(d) ?? d));
+  const items = $derived(textFilters ? originals.map(d => filtered.get(d)?.result ?? d) : originals);
+  const invisible = $derived(textFilters && scope.textSelection.has(showMarks));
 
   /** `map[key]`, only when `key` is its own: a file may be called `constructor` or `__proto__`. */
   const own = <T,>(map: Record<string, T>, key: string): T | undefined => (Object.hasOwn(map, key) ? map[key] : undefined);
@@ -758,9 +781,9 @@
 
   /** What a file draws in order: its hunks, and around them the unchanged lines, folded or
    *  opened. A file cut short by the budget leaves out the lines after its last hunk drawn. */
-  function piecesOf(diff: FileDiff, count: number, cut: boolean, context: FileContext | null): Piece[] {
+  function piecesOf(diff: FileDiff, count: number, cut: boolean, context: FileContext | null, total?: number): Piece[] {
     if (whole) return Array.from({ length: count }, (_, h) => ({ kind: "hunk", h }));
-    if (!context) return pieces(diff.hunks, [], null, count);
+    if (!context) return pieces(diff.hunks, [], cut ? null : total ?? null, count);
     return pieces(diff.hunks, context.opened.value?.runs ?? [], cut ? null : contextTotal(context), count);
   }
 
@@ -1026,7 +1049,7 @@
   const textLayout = $derived(JSON.stringify([indicators, prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth")]));
   /** Whitespace changes left out, from Settings › Diff & Text or this view's button. Not in
    *  uncommitted changes, which stay exact so staging matches what is seen. */
-  const ignoring = $derived(!working && prefs.get("oxbow.diff.ignoreWhitespace"));
+  const ignoring = $derived(!textFilters && !working && prefs.get("oxbow.diff.ignoreWhitespace"));
   const toggleWhitespace = () => prefs.set("oxbow.diff.ignoreWhitespace", !prefs.get("oxbow.diff.ignoreWhitespace"));
   /** Columns of a file's longest line, so every line of it scrolls the same way under No Wrap.
    *  Walking every line is worth measuring once per file: the diff's lines don't change. */
@@ -1191,8 +1214,14 @@
 {/snippet}
 
 <!-- A line's code: syntax colors, changed words, and matches of Find. -->
+{#snippet inkText(value: string)}
+  {#if invisible && /[ \t]/.test(value)}
+    {#each value.split(/( +|\t)/) as part}{#if part[0] === " " || part === "\t"}<span class="space-mark" data-mark={part === "\t" ? "→" : "·".repeat(part.length)}>{part}</span>{:else}{part}{/if}{/each}
+  {:else}{value}{/if}
+{/snippet}
+
 {#snippet codePieces(parts: SyntaxPiece[], counted: boolean)}
-  {#each parts as piece, w (w)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}
+  {#each parts as piece, w (w)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found && counted} class:twin={piece.found && !counted} data-hit={counted ? piece.hit : undefined} class={color}>{@render inkText(piece.text)}</span>{:else}{@render inkText(piece.text)}{/if}{/each}
 {/snippet}
 
 {#snippet code(rangesFor: CodeRanges, diff: FileDiff, line: DiffLine, tone: DiffTone, side: CodeSide, counted: boolean, text = line.text, partsForLine = line.words)}
@@ -1201,7 +1230,7 @@
   {@const words = wordHighlight && !whole ? partsForLine : null}
   {@const ranges = rangesFor(line, side, text)}
   {@const search = text ? find : null}
-  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else}{shownText}{/if}</span>{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
+  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else if text}{@render inkText(shownText)}{:else}{shownText}{/if}</span>{#if invisible && !line.noEol}<span class="ending-mark" data-mark={line.cr ? "␍↵" : "↵"}></span>{/if}{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button
@@ -1362,7 +1391,7 @@
 {/snippet}
 
 <!-- Unchanged lines still folded: a few more open next to the code above or below, or all of them. -->
-{#snippet foldBar(diff: FileDiff, piece: FoldedPiece, ready: boolean)}
+{#snippet foldBar(diff: FileDiff, piece: FoldedPiece, ready: boolean, expand?: () => void)}
   {@const count = piece.to - piece.from + 1}
   {@const label = `${count.toLocaleString()} unchanged ${count === 1 ? "line" : "lines"}`}
   {@const single = !diff.old || count <= STEP}
@@ -1372,7 +1401,7 @@
       <span class="fold-caption" aria-hidden="true">{caption}</span>
       {#if ready}
         <button class="fold-action" aria-label={caption} title={diff.old ? undefined : "Show whole file"}
-          onclick={(event) => diff.old ? reveal(event, diff, piece) : onToggleWhole()}></button>
+          onclick={(event) => diff.old ? reveal(event, diff, piece) : (expand ?? onToggleWhole)()}></button>
       {/if}
     {:else}
       <span class="grow"><span aria-hidden="true">⋯ </span>{label}</span>
@@ -1456,17 +1485,21 @@
 {/snippet}
 
 {#each shown.files as diff, index (diff.file.path)}
-  {@const isShut = isFolded(diff)}
+  {@const source = originals[index]}
+  {@const filter = textFilters ? filtered.get(source) : undefined}
+  {@const isShut = isFolded(source)}
+  {@const ready = enabledFilters && !isShut && canFilter(source) && !isSvg(source.file.path) ? reactiveSlot(false) : null}
   {@const why = isShut ? foldReason(diff) : null}
   {@const kind = isShut ? null : special(diff)}
   {@const status = openable ? statusOf(diff.file.path) : undefined}
   {@const open = workingFileAction(status, !working)}
-  {@const openLabel = diff.file.status !== "deleted" && status?.kind === "text" ? open.label : null}
+  {@const transformed = filter?.result && !filter.paused}
+  {@const openLabel = !transformed && diff.file.status !== "deleted" && status?.kind === "text" ? open.label : null}
   <!-- Svelte observes the slots when the pieces read them from a separate expression. -->
   {@const fileContext = !whole && !isShut && !kind && !diff.submodule && diff.hunks.length ? contextFor(diff) : null}
   {@const cut = shownCut?.diff === diff ? shownCut : null}
-  {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext)}
-  <section class="file" class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
+  {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext, filter?.total)}
+  <section class="file" use:watchFilter={ready} class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
     <!-- Only pinned headers cover code. A fixed background on each scrolling bar jitters in WebKit. -->
     <header class:background-sticky={!isShut}>
       <!-- Outlined in the branch color, as the Summary tab is. -->
@@ -1491,6 +1524,22 @@
           <div class="file-name" tabindex="-1">{@render fileHeading(diff, isShut, why)}</div>
         {/if}
         <div class="file-actions">
+        {#if ready && (ready.value || find)}
+          {#key JSON.stringify([viewKey, source.old, source.new])}
+            <FilteredFile {source} {whole} update={(file, view) => {
+              if (view) filtered.set(file, view);
+              else filtered.delete(file);
+            }} />
+          {/key}
+        {/if}
+        {#if tools && textFilters}<TextFilterMenu />{/if}
+        {#if filter && !isShut}
+          <button class="chip" title={filter.paused ? "Resume filters for this file" : "Show the original diff for this file only"}
+            onclick={filter.pause}>{filter.paused ? "Resume Filters" : "Original"}</button>
+          {#if filter.result && !whole && (filter.expanded || filePieces.some(piece => piece.kind === "folded"))}
+            <button class="chip" onclick={filter.expand}>{filter.expanded ? "Hide Unchanged" : "Show All"}</button>
+          {/if}
+        {/if}
         {#if fileActions}{@render fileActions(diff)}{/if}
         {#if fileContext}
           {#if filePieces.some((piece) => piece.kind === "folded")}
@@ -1511,7 +1560,7 @@
             <LucideIcon name="history" size={16} />
           </button>
         {/if}
-        {#if openable && !diff.file.submodule && (!stashContext || !open.reason)}
+        {#if openable && !transformed && !diff.file.submodule && (!stashContext || !open.reason)}
           <button
             class="toggle"
             aria-disabled={!!open.reason}
@@ -1523,7 +1572,7 @@
           </button>
         {/if}
         {#if tools}
-        {#if !working}
+        {#if !working && !textFilters}
           <button
             class="toggle"
             class:on={ignoring}
@@ -1586,6 +1635,12 @@
     </header>
 
     {#if !isShut}
+      {#if filter?.detail}
+        <div class="banner filters" role="status">
+          <LucideIcon name="info" size={14} color="var(--orange)" />
+          <span class="grow">{filter.detail}</span>
+        </div>
+      {/if}
       {#if isSvg(diff.file.path) && (diff.old || diff.new)}
         <div class="banner">
           <LucideIcon name="image" size={13} color="var(--text2)" />
@@ -1636,7 +1691,9 @@
       <UnusualCard {diff} {kind} {openable} {open} historical={!working} command={command?.(diff) ?? null} onShowAnyway={loadFull ? () => showAnyway(diff) : undefined} />
     {:else if diff.hunks.length === 0}
       <p class="note">
-        {#if diff.file.status === "renamed"}
+        {#if filter?.result && !filter.paused}
+          No differences after filtering.
+        {:else if diff.file.status === "renamed"}
           Renamed without changes.
         {:else if ignoring}
           No changes besides whitespace, which Settings › Diff & Text is set to ignore.
@@ -1661,7 +1718,7 @@
       >
         {#each filePieces as piece (piece.kind === "hunk" ? `h${piece.h}` : `${piece.kind}${piece.from}`)}
           {#if piece.kind === "folded"}
-            {@render foldBar(diff, piece, !!(near.value || focused.value))}
+            {@render foldBar(diff, piece, !!(near.value || focused.value), filter?.expand)}
           {:else if piece.kind === "shown"}
             <!-- Never picked, but in line with the hunks' lines where those can be. -->
             <div data-context-gap={piece.gap} data-context-from={piece.from} data-context-to={piece.from + piece.hunk.lines.length - 1}>
@@ -1949,6 +2006,15 @@
       gap: 0;
     }
   }
+  .space-mark { position: relative; }
+  .space-mark::before, .ending-mark::after {
+    content: attr(data-mark);
+    color: color-mix(in srgb, var(--text2) 76%, var(--win));
+    font-weight: normal;
+    user-select: none;
+    pointer-events: none;
+  }
+  .space-mark::before { position: absolute; }
   .note {
     margin: 4px 8px;
     color: var(--text2);
@@ -1967,6 +2033,8 @@
     background: var(--field);
     font-size: var(--text-small);
   }
+  .filters { flex-wrap: wrap; overflow-wrap: anywhere; }
+  .filters .grow { flex-basis: 185px; }
   .banner .grow {
     flex-grow: 1;
     min-width: 0;

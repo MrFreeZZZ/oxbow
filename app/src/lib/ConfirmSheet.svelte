@@ -362,7 +362,7 @@
   <!-- Run without asking: out of sight unless it takes a while, so a quick stage never flashes. -->
   <div class="dim" class:quiet={confirm.quiet && running}>
     <div class="sheet" use:modal role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-busy={running}>
-      <div class="top">
+      <div class="top" class:editor={!!request.filterPreview}>
         <span
           class="tile"
           style:background={shown.tone === "err" ? "var(--danger-soft)" : shown.tone === "warn" ? "var(--orange-soft)" : tint(color, "label")}
@@ -399,10 +399,13 @@
       {/if}
 
       {#if request.fields?.length && confirm.phase === "ask"}
-        <div class="fields" bind:this={fieldsBox}>
+        <div class="fields" class:editor={!!request.filterPreview} bind:this={fieldsBox}>
           {#each request.fields as field, i (i)}
             <div class="field">
-              <span class="label">{field.label}</span>
+              <span class="label">
+                {#if field.icon}<LucideIcon name={field.icon} size={14} color="var(--accent)" />{/if}
+                {field.label}
+              </span>
               <div class="inputs">
                 {#if field.color}
                   {@const color = field.color}
@@ -491,6 +494,28 @@
             </div>
           {/each}
         </div>
+      {/if}
+
+      {#if request.filterPreview && confirm.phase === "ask"}
+        {@const test = request.filterPreview}
+        <section class="test" aria-label="Filter preview">
+          <div class="test-side">
+            <div class="sample-head">
+              <label for={titleId+'-sample'}><LucideIcon name="text-cursor-input" size={14} color="var(--accent)"/>Sample</label>
+              {#if test.auto}<small>Auto</small>{:else}
+                <button type="button" class="restore" onclick={()=>confirm.edit(test.edit())}>Use Auto Sample</button>
+              {/if}
+            </div>
+            <input id={titleId+'-sample'} class="text mono" value={test.initial?'':test.sample} maxlength="4096"
+              placeholder={test.initial?test.sample:'Enter text to test'} spellcheck="false"
+              oninput={(event)=>confirm.edit(test.edit(event.currentTarget.value))}/>
+          </div>
+          <div class="direction"><LucideIcon name="arrow-right" size={16} color="var(--green)"/></div>
+          <div class="test-side">
+            <label for={titleId+'-result'}><LucideIcon name="diff" size={14} color="var(--accent)"/>Result {#if test.status}<small>{test.status}</small>{/if}</label>
+            <output class="mono" class:initial={test.initial} id={titleId+'-result'} for={titleId+'-sample'}>{test.result}</output>
+          </div>
+        </section>
       {/if}
 
       {#if request.preview && confirm.phase === "ask"}
@@ -627,7 +652,7 @@
       {/if}
 
       {#if note && confirm.phase === "ask"}
-        <div class="back">
+        <div class="back" class:tip={!!request.filterPreview}>
           {#if /\bUndo\b|\bback\b/.test(note)}
             <LucideIcon name={icons.undo} size={14} />
           {:else}
@@ -717,7 +742,7 @@
             {@const alt = request.alt}
             <button class="alt" onclick={() => confirm.change(alt.request())}>{alt.label}</button>
           {/if}
-          {#if !failed && blocked}
+          {#if !failed && blocked && !request.filterPreview}
             <WhyNote text={blocked} grow />
           {:else}
             <span class="note">{failed ? (recovery?.note ?? "Nothing else was run.") : ""}</span>
@@ -769,6 +794,48 @@
 {/if}
 
 <style>
+  .top.editor { align-items: center; }
+  .editor .label { display: flex; align-items: center; gap: 4px; width: 106px; }
+  .back.tip {
+    padding: 10px 12px;
+    border-radius: var(--radius-l);
+    background: color-mix(in srgb, var(--accent) 7%, var(--win));
+    border: 0.5px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .back.tip > :global(svg) { color: var(--accent); flex-shrink: 0; }
+  .editor input::placeholder { color: var(--text2); }
+  @media (max-width: 500px) {
+    .fields.editor { padding-left: 0; }
+  }
+  .test {
+    display:grid;grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr);
+    gap:6px 10px;padding:12px;align-items:center;background:var(--field);border-radius:var(--radius-l);
+    border:0.5px solid var(--sep);color:var(--text2);font-size:var(--text-small);
+  }
+  .sample-head {display:flex;align-items:center;justify-content:space-between}
+  .restore {font:inherit;color:var(--accent);padding:0;background:transparent;border:0}
+  .restore:hover {text-decoration:underline}
+  .test-side {display:contents}
+  .test-side:last-child > label {grid-area:1/3}
+  .test input.text {grid-area:2/1}
+  .test output {grid-area:2/3}
+  .test input.text, .test output {font-family:var(--mono);line-height:16px;min-width:0}
+  .test label,.sample-head {line-height:16px;align-items:center}
+  .test label, .editor .label {font-size:var(--text-body);font-weight:600;color:var(--text)}
+  .test label {display:flex;gap:4px;flex-wrap:wrap}
+  .test label small {margin-left:auto}
+  .test small {font-size:var(--text-caption);font-weight:400;color:var(--text2)}
+  .test input.text {width:100%;min-width:0;font-size:var(--text-small)}
+  .test input::placeholder, .test output.initial {color:var(--text2)}
+  .direction {grid-area:2/2;display:grid;place-items:center;justify-self:center}
+  .test output {color:var(--text);padding:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:88px;overflow:auto;user-select:text;-webkit-user-select:text}
+  @media(max-width:580px){
+    .test {grid-template-columns:minmax(0,1fr);gap:4px}
+    .test-side:last-child > label,.test input.text,.test output,.direction {grid-area:auto}
+    .direction {transform:rotate(90deg)}
+  }
+
+
   .dim {
     position: fixed;
     inset: 0;

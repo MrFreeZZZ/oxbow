@@ -69,6 +69,10 @@ Drag the divider between the graph and the diff to give either pane more room. W
 
 Each file’s diff header stays visible as you scroll through its changes. Expand unchanged lines around a hunk or choose **Show All** to see the entire file without losing your place. **Hide Unchanged** folds the context again. Added and deleted files use the full width of the diff pane in History and Stashes.
 
+In History, Compare and File History, open **Text** to compare committed versions. **Normalize JSON** sorts object keys in documents and JSON Lines while preserving array order and exact numbers. **Normalize Embedded JSON** handles objects and arrays within a log line. Ignore timestamps or UUIDs, or add patterns under **Settings → Diff & Text → Custom Filters**. Choose **Original** to see what the filters hid. Files, patches and Git statistics stay unchanged.
+
+The selection applies to this repository tab. **Save as Default** starts new tabs with these filters. **Disable All Filters** turns them off in this tab, and **Reset to Defaults** restores the saved selection. **Clear Default Filters** leaves open tabs alone. Under **Text → Whitespace**, **Ignore Whitespace** changes the comparison and **Show Invisible Characters** marks spaces, tabs and line endings. Both count toward the active filters in this tab. Choose **Save as Default** to include them in new tabs.
+
 ## Compare branches and commits
 
 In **History**, select the starting commit, then right-click a different commit and choose **Compare with… → Selected Commit**. The first commit becomes **Base** and the one you right-clicked becomes **Compare**.

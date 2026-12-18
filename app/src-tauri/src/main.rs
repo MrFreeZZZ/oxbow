@@ -302,6 +302,8 @@ fn main() {
             working::edit_changelists,
             working::source_bytes,
             working::source_lines,
+            working::filtered_diff,
+            working::preview_filter,
             working::source_totals,
             working::open_source,
             working::deletion_check,

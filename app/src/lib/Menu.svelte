@@ -10,6 +10,8 @@
         kind: "item";
         label: string;
         icon?: LucideName;
+        iconTone?: "orange" | "accent";
+        accentKeys?: boolean;
         checked?: boolean;
         filePath?: string;
         keepOpen?: boolean;
@@ -411,7 +413,7 @@
           }}
         >
           {#if entry.filePath}<HistoryIcon path={entry.filePath} />
-          {:else if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} /></span>{/if}
+          {:else if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} color={entry.iconTone ? "var(--" + entry.iconTone + ")" : undefined} /></span>{/if}
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
@@ -420,9 +422,9 @@
           {:else}
             <span>{entry.label}</span>
           {/if}
-          {#if entry.keys}<span class="keys">{entry.keys}</span>{/if}
+          {#if entry.keys}<span class="keys" class:accent={entry.accentKeys}>{entry.keys}</span>{/if}
           {#if entry.checked}
-            <span class="icon"><LucideIcon name="check" size={15} /></span>
+            <span class="icon"><LucideIcon name="check" size={15} color={entry.iconTone ? "var(--" + entry.iconTone + ")" : undefined} /></span>
           {/if}
         </button>
         {#if drop}
@@ -688,6 +690,7 @@
     font-size: var(--text-small);
     color: var(--menu-text2);
   }
+  .keys.accent { color: var(--accent); }
   .plain .hint {
     margin-left: 19px;
     flex-grow: 0;

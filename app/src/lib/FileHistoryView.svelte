@@ -19,6 +19,7 @@
   import type { Blame, FileCommit, FileDiff, FileHistory, History, HistoryRow, LocalVersion } from "./types";
   import { initials, lane, person, relativeTime, shortId, splitPath, tint } from "./format";
   import { occurrences, paintWithSyntax } from "./syntax";
+  import TextFilterNotice from "./TextFilterNotice.svelte";
   import DiffView from "./DiffView.svelte";
   import Menu, { menuIcons, type MenuEntry } from "./Menu.svelte";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
@@ -297,7 +298,7 @@
     const wholeFile = whole;
     diffSettings();
     diffs = [];
-    api.commitDiff(commit.id, commit.path, wholeFile, false, DIFF).then(
+    api.commitDiff(commit.id, commit.path, wholeFile, false, DIFF, true).then(
       (d) => {
         if (selected === commit.id && whole === wholeFile) diffs = d;
       },
@@ -454,7 +455,7 @@
 
   function readVersions(pair: VersionPair, wholeFile: boolean, full = false) {
     const side = (c: FileCommit) => ({ commit: c.id, path: c.path });
-    return api.fileHistoryCompare(side(pair.left), side(pair.right), wholeFile, full, VERSIONS);
+    return api.fileHistoryCompare(side(pair.left), side(pair.right), wholeFile, full, VERSIONS, true);
   }
 
   function compareVersions(right: FileCommit) {
@@ -924,8 +925,10 @@
           {@render versionSide(pair.left, "Left", !diff.old)}
           {@render versionSide(pair.right, "Right", !diff.new)}
         </div>
+        <TextFilterNotice />
         <div class="scroll" use:diffScroll={color}>
           <DiffView
+            textFilters
             alignReplacements={canAlignReplacements(lookup(pair.left.id), lookup(pair.right.id))}
             diffs={versionDiffs}
             {color}
@@ -963,8 +966,10 @@
         {#if pick.status === "added"}<p class="note">This commit created the file.</p>{/if}
         {#if renamedAt(pick)}<p class="note">This commit renamed it from <span class="mono">{pick.oldPath}</span>.</p>{/if}
         {#if outsideHistory(pick)}<p class="note">{base ? `This change is outside the history through ${shortId(base)}.` : `This change is on another branch, not on ${headName}.`}</p>{/if}
+        <TextFilterNotice />
         <div class="scroll" use:diffScroll={color}>
           <DiffView
+            textFilters
             alignReplacements={canAlignReplacements(lookup(pick.id))}
             {diffs}
             {color}
@@ -976,7 +981,7 @@
             {focus}
             bind:hits={diffHits}
             onToggleWhole={() => (whole = !whole)}
-            loadFull={(d) => api.commitDiff(pick!.id, d.file.path, whole, true, FULL).then((all) => all[0])}
+            loadFull={(d) => api.commitDiff(pick!.id, d.file.path, whole, true, FULL, true).then((all) => all[0])}
           />
         </div>
       {:else}

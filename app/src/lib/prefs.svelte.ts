@@ -1,3 +1,4 @@
+import { filtersProblem, type TextRule } from "./textFilters";
 import { commandsProblem, type UserCommand } from "./userCommands";
 // The user's settings, shared by every window: loaded from settings.json once, then kept in
 // step through the backend's "settings-changed" event. The file holds only values that differ
@@ -73,6 +74,8 @@ export const defaults = {
   "oxbow.conflicts.showBase": false,
   "oxbow.diff.wordHighlight": true,
   "oxbow.diff.renderIndicators": true,
+  "oxbow.diff.defaultTextFilters": [] as string[],
+  "oxbow.diff.textFilters": [] as TextRule[],
   /** File names in diff headers are bold; folder paths stay regular. */
   "oxbow.diff.boldFileNames": true,
   "oxbow.diff.ignoreWhitespace": false,
@@ -235,6 +238,12 @@ export function problemOf(key: string, value: unknown): string | null {
   }
   if (key === "oxbow.commands") return commandsProblem(value as unknown[]);
   if (key === "oxbow.secrets.patterns") return patternsProblem(value as unknown[]);
+  if (key === "oxbow.diff.defaultTextFilters") {
+    const ids = value as unknown[];
+    if (ids.length > 22 || new Set(ids).size !== ids.length || ids.some(id => typeof id !== "string" || !id.trim() || id.length > 90))
+      return "Expected up to 22 unique text filter identifiers";
+  }
+  if (key === "oxbow.diff.textFilters") return filtersProblem(value as unknown[]);
   if (key === "oxbow.branch.prefixes") return prefixesProblem(value as unknown[]);
   if (key === TAB_TAG_COLOR_KEY || key === TAB_TAG_STYLE_KEY || key === TAB_TAG_ASSIGNMENT_KEY) return tabTagSettingProblem(key, value as Record<string, unknown>);
   if (key === "oxbow.keyboard.shortcuts") return shortcutsProblem(value as Record<string, unknown>);

@@ -361,6 +361,7 @@ export interface SourceLine {
   text: string;
   /** The line ends with CRLF; `text` leaves the CR out. */
   cr?: boolean;
+  noEol?: boolean;
 }
 
 export interface FileCommit {
@@ -524,6 +525,7 @@ export interface DiffLine {
   oldText?: string;
   /** The line ends with CRLF; `text` leaves the CR out. */
   cr?: boolean;
+  noEol?: boolean;
   words: WordPart[] | null;
   /** An added line that looks like it holds a secret: what it looks like, e.g. "GitHub token". */
   secret?: string | null;

@@ -212,6 +212,17 @@ pub(crate) async fn commit_detail(
     Ok(detail)
 }
 
+// Text-enabled views apply whitespace filtering to the original pair in their own tab.
+// Only change the request's repo copy, before deriving the commit cache key.
+fn diff_source(mut repo: oxbow_core::Repo, exact: Option<bool>) -> oxbow_core::Repo {
+    if exact == Some(true) {
+        let mut options = repo.diff_options();
+        options.ignore_whitespace = false;
+        repo.set_diff_options(options);
+    }
+    repo
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn commit_diff(
@@ -222,8 +233,9 @@ pub(crate) async fn commit_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
+    exact: Option<bool>,
 ) -> CommandResult<Arc<Vec<FileDiff>>> {
-    let repo = current_full(&session, &window, full)?;
+    let repo = diff_source(current_full(&session, &window, full)?, exact);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -257,8 +269,9 @@ pub(crate) async fn commit_diff_page(
     budget: usize,
     whole_file: bool,
     lane: Option<String>,
+    exact: Option<bool>,
 ) -> CommandResult<Arc<DiffPage>> {
-    let repo = current(&session, &window)?;
+    let repo = diff_source(current(&session, &window)?, exact);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -367,8 +380,9 @@ pub(crate) async fn compare_diff_page(
     budget: usize,
     whole_file: bool,
     lane: Option<String>,
+    exact: Option<bool>,
 ) -> CommandResult<DiffPage> {
-    let repo = current(&session, &window)?;
+    let repo = diff_source(current(&session, &window)?, exact);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -392,8 +406,9 @@ pub(crate) async fn compare_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
+    exact: Option<bool>,
 ) -> CommandResult<Vec<FileDiff>> {
-    let repo = current_full(&session, &window, full)?;
+    let repo = diff_source(current_full(&session, &window, full)?, exact);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -429,6 +444,7 @@ pub(crate) struct FileVersion {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn file_history_compare(
     window: RepoRequest,
     session: State<'_, Session>,
@@ -437,8 +453,9 @@ pub(crate) async fn file_history_compare(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
+    exact: Option<bool>,
 ) -> CommandResult<FileDiff> {
-    let repo = current_full(&session, &window, full)?;
+    let repo = diff_source(current_full(&session, &window, full)?, exact);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile

@@ -56,6 +56,7 @@ pub mod stash;
 pub mod submodules;
 pub mod suggestion;
 pub mod tags;
+pub mod text_filters;
 pub mod trust;
 pub mod user_commands;
 pub mod watch;

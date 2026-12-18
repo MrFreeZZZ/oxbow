@@ -83,6 +83,10 @@ export interface Request {
   past?: string;
   /** Inputs above the commands, e.g. the name of a new branch. */
   fields?: Field[];
+  filterPreview?: {
+    sample: string; result: string; status: string; auto: boolean; initial: boolean;
+    edit: (sample?: string) => Request;
+  };
   /** Checkboxes that change the commands, e.g. creating a backup branch. */
   options?: Choice[];
   /** Why the action button is off, e.g. an invalid branch name. */
@@ -181,6 +185,7 @@ export interface Choice {
 /** A labeled row of controls with an optional note beneath them. */
 export interface Field {
   label: string;
+  icon?: "tag" | "search-code" | "arrow-left-right";
   /** `multiline` for a commit message: Return makes a new line, ⌘Return runs the action. */
   /** `focus` puts the cursor in it when it appears, e.g. the search box Other… opens. */
   /** `prefixes` supplies the prefix picker. `branchRefs` enables existing branch suggestions. */

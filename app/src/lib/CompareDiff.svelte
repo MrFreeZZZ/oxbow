@@ -12,6 +12,7 @@
   import type { Comparison, FileChange, FileDiff, FileStatus } from "./types";
   import DiffSectionHeading from "./DiffSectionHeading.svelte";
   import DiffTools from "./DiffTools.svelte";
+  import TextFilterNotice from "./TextFilterNotice.svelte";
   import DiffView from "./DiffView.svelte";
   import FileLineCounts from "./FileLineCounts.svelte";
   import FoldAll from "./FoldAll.svelte";
@@ -56,8 +57,8 @@
 
   function readFile(file: string, full: boolean) {
     const lane = full ? FULL : DIFF;
-    return id ? api.commitDiff(id, file, whole, full, lane)
-      : api.compareDiff(comparison.from, comparison.targetId, file, whole, full, lane);
+    return id ? api.commitDiff(id, file, whole, full, lane, true)
+      : api.compareDiff(comparison.from, comparison.targetId, file, whole, full, lane, true);
   }
 
   // Fetch a page at the first missing path, including jumps over filtered files or
@@ -69,8 +70,8 @@
     loading = true;
     try {
       const diffs = path !== null ? await readFile(file, false)
-        : (id ? await api.commitDiffPage(id, start, 4000, whole, DIFF)
-          : await api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF)).diffs;
+        : (id ? await api.commitDiffPage(id, start, 4000, whole, DIFF, true)
+          : await api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF, true)).diffs;
       if (token !== turn) return;
       const next = new Map(cache);
       for (const diff of diffs) next.set(diff.file.path, diff);
@@ -154,8 +155,9 @@
     {/if}
     <FoldAll onFold={foldAll} disabled={!visible.length} />
   {/if}
-  <DiffTools {whole} onToggleWhole={() => whole = !whole} />
+  <DiffTools textFilters {whole} onToggleWhole={() => whole = !whole} />
 </div>
+<TextFilterNotice />
 <div class="scroll diff-paint-contained" class:grouped={groups.length > 1} use:diffScroll={color} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
   {#if error}
     <p role="alert">{error} <button class="button mini" onclick={() => retry++}>Retry</button></p>
@@ -177,7 +179,7 @@
           </div>
         {/if}
         {#if group.diffs.length}
-          <DiffView bind:this={views[group.status]} diffs={group.diffs} fileFolds={folds} {foldPaths} commit={id || null} {onFileHistory}
+          <DiffView textFilters bind:this={views[group.status]} diffs={group.diffs} fileFolds={folds} {foldPaths} commit={id || null} {onFileHistory}
             {color} {whole} onToggleWhole={() => whole = !whole} foldable tools={false} compactFileHeaders fullWidthOneSided
             {alignReplacements} {command} {menuPath} onFileMenu={(event, diff) => onMenu(event, diff.file)}
             pending={group.paths.length - group.diffs.length} autoLoad={!loading && !error}

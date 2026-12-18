@@ -5,6 +5,7 @@ import type { PreviewChoice, PreviewSnapshot, ThemeSlot } from "./themePreview.s
 import type { CandidatePackage, ImportKind, ImportSummary, ThemeListing, ThemeChange } from "./themeImport";
 import type { ThemeEntry, ThemeCatalog, ThemePayload } from "./themeCatalog";
 import type { WorkingFileStatus } from "./openFile";
+import type { TextOptions, TextRule } from "./textFilters";
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { expandHistory } from "./reads.ts";
 import type { MenuPart } from "./appMenu";
@@ -53,6 +54,7 @@ import type {
   DeletionCheck,
   FileAt,
   FileDiff,
+  Hunk,
   WireHistory,
   MergePreview,
   PatchPreview,
@@ -295,11 +297,11 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
    *  the same `lane` stops this one. */
   commitDetail: (id: string, quick = false, lane: string | null = null, countFrom = 0) => invoke<CommitDetail>("commit_detail", { id, quick, countFrom, lane }),
   /** `full`: past the line limit in Settings (Show Diff Anyway). */
-  commitDiff: (id: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null) =>
-    invoke<FileDiff[]>("commit_diff", { id, path, wholeFile, full, lane }),
+  commitDiff: (id: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null, exact = false) =>
+    invoke<FileDiff[]>("commit_diff", { id, path, wholeFile, full, lane, exact }),
   /** The diffs of the commit's files from the `from`th on, as many as fit `budget` lines. */
-  commitDiffPage: (id: string, from: number, budget: number, wholeFile: boolean, lane: string | null = null) =>
-    invoke<DiffPage>("commit_diff_page", { id, from, budget, wholeFile, lane }),
+  commitDiffPage: (id: string, from: number, budget: number, wholeFile: boolean, lane: string | null = null, exact = false) =>
+    invoke<DiffPage>("commit_diff_page", { id, from, budget, wholeFile, lane, exact }),
   /** Stop the reads running in these lanes: their answers are no longer wanted. */
   stopReads: (lanes: string[]) => invoke<void>("stop_reads", { lanes }),
   compare: (base: string, target: string, mode: CompareMode) => invoke<Comparison>("compare", { base, target, mode }),
@@ -307,19 +309,19 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   compareWithWorkingCopy: (commit: string, path: string) => invoke<Comparison>("compare_with_working_copy", { commit, path }),
   compareStashWithWorkingCopy: (index: number, id: string, path: string | null, lane: string | null = null) =>
     invoke<Comparison>("compare_stash_with_working_copy", { index, id, path, lane }),
-  compareDiff: (from: string, to: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null) =>
-    invoke<FileDiff[]>("compare_diff", { from, to, path, wholeFile, full, lane }),
+  compareDiff: (from: string, to: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null, exact = false) =>
+    invoke<FileDiff[]>("compare_diff", { from, to, path, wholeFile, full, lane, exact }),
   /** A page of a comparison's diffs, from the `start`th file until about `budget` lines. */
-  compareDiffPage: (from: string, to: string, start: number, budget: number, wholeFile: boolean, lane: string | null = null) =>
-    invoke<DiffPage>("compare_diff_page", { from, to, start, budget, wholeFile, lane }),
+  compareDiffPage: (from: string, to: string, start: number, budget: number, wholeFile: boolean, lane: string | null = null, exact = false) =>
+    invoke<DiffPage>("compare_diff_page", { from, to, start, budget, wholeFile, lane, exact }),
   /** A comparison's files with their line counts from the `countFrom`th on. */
   compareCounts: (from: string, to: string, countFrom: number, lane: string | null = null) =>
     invoke<FileChange[]>("compare_counts", { from, to, countFrom, lane }),
   /** The full id of the commit a SHA prefix names, anywhere in the repository. */
   resolveCommit: (prefix: string) => invoke<string | null>("resolve_commit", { prefix }),
   fileHistory: (path: string, rev: string | null, lane: string | null = null) => invoke<FileHistory>("file_history", { path, rev, lane }),
-  fileHistoryCompare: (left: { commit: string; path: string }, right: { commit: string; path: string }, wholeFile: boolean, full = false, lane: string | null = null) =>
-    invoke<FileDiff>("file_history_compare", { left, right, wholeFile, full, lane }),
+  fileHistoryCompare: (left: { commit: string; path: string }, right: { commit: string; path: string }, wholeFile: boolean, full = false, lane: string | null = null, exact = false) =>
+    invoke<FileDiff>("file_history_compare", { left, right, wholeFile, full, lane, exact }),
   blame: (path: string, rev: string, options: BlameOptions, lane: string | null = null) => invoke<Blame>("blame", { path, rev, options, lane }),
   lineHistory: (path: string, line: number, rev: string, lane: string | null = null) => invoke<string[]>("line_history", { path, line, rev, lane }),
   files: () => invoke<string[]>("files"),
@@ -372,6 +374,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
           ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
           : Uint8Array.from(data),
     ),
+  filteredDiff: (sources: Source[], filters: TextOptions, lane: string) => invoke<{ hunks: Hunk[]; total: number; unchanged: boolean }>("filtered_diff", { sources, filters, lane }),
+  previewFilter: (rule: TextRule, sample: string | null) => invoke<[string, string]>("preview_filter", { rule, sample }),
   /** Lines `start` to `start + count - 1` (from 1) of one side of a file diff, and how many it has. */
   sourceLines: (source: Source, start: number, count: number) => invoke<SourceLines>("source_lines", { source, start, count }),
   sourceTotals: (sources: Source[]) => invoke<(number | null)[]>("source_totals", { sources }),

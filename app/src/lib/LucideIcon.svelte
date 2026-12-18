@@ -12,7 +12,7 @@
     | "check" | "circle" | "loader-circle" | "circle-help" | "info" | "cloud" | "chevrons-down-up" | "chevrons-up-down"
     | "arrow-down" | "arrow-up" | "upload" | "external-link" | "undo-2" | "life-buoy"
     | "square-check" | "square-minus" | "list-plus" | "list-checks" | "trash-2" | "copy"
-    | "align-left" | "space" | "wrap-text" | "text" | "columns-2" | "rows-2"
+    | "align-left" | "pilcrow" | "space" | "wrap-text" | "text" | "columns-2" | "rows-2"
     | "fold-vertical" | "unfold-vertical" | "image" | "corner-down-left" | "arrow-right-to-line" | "pencil"
     | "file" | "user" | "arrow-right" | "circle-check"
     | "square-terminal" | "terminal" | "settings" | "shield-alert"
@@ -107,6 +107,7 @@
       "trash-2": iconTrash2,
       "copy": iconCopy,
       "align-left": iconAlignLeft,
+      "pilcrow": iconPilcrow,
       "space": iconSpace,
       "wrap-text": iconWrapText,
       "text": iconText,
@@ -628,6 +629,10 @@
   <path d="M15 12H3" />
   <path d="M17 18H3" />
   <path d="M21 6H3" />
+{/snippet}
+
+{#snippet iconPilcrow()}
+  <path d="M13 4v16M17 4v16M19 4H9.5a4.5 4.5 0 0 0 0 9H13" />
 {/snippet}
 
 {#snippet iconSpace()}
