@@ -139,7 +139,7 @@
     ["width", "Width", "Fit width"],
     [1, "100%", "Actual size (1)"],
   ];
-  let zoom = $state<ImageZoom>("fit");
+  let manualZoom = $state<ImageZoom | null>(null);
   let center = $state({ ...middle });
   let width = $state(0);
   let availableHeight = $state(220);
@@ -152,7 +152,7 @@
   const frame = $derived(imageFrame(canvas, {
     width: paneWidth,
     height: Math.max(1, availableHeight - toolsHeight - footerHeight - 26), // Captions above the picture.
-  }, zoom, center));
+  }, manualZoom, center));
   const sides = $derived([before, overlay ? null : after].filter((s): s is Side => !!s));
   // Keep the captions apart even for tiny icons or at the smallest zoom.
   const labelWidth = $derived(Math.min(paneWidth, Math.max(120, frame.visibleWidth)));
@@ -176,13 +176,13 @@
   }
 
   function preset(value: ImageZoom) {
-    zoom = value;
+    manualZoom = value;
     center = { ...middle };
   }
 
   function magnify(target: number, x?: number, y?: number) {
     const next = frame.zoomAt(target, x, y);
-    zoom = next.scale;
+    manualZoom = next.scale;
     center = next.center;
   }
 
@@ -226,7 +226,7 @@
 
   function keys(event: KeyboardEvent) {
     const action = imageZoomKey(event);
-    if (!action || (event.key === "Escape" && zoom === "fit")) return;
+    if (!action || (event.key === "Escape" && (manualZoom === null || manualZoom === "fit"))) return;
     event.preventDefault();
     if (action === "in" || action === "out") step(action === "in" ? 1 : -1);
     else preset(action === "fit" ? "fit" : 1);
@@ -278,7 +278,7 @@
         <div class="zoom">
           <div class="segmented" role="group" aria-label="Image size">
             {#each presets as [value, label, title]}
-              <button aria-pressed={zoom === value} {title} onclick={() => preset(value)}>{label}</button>
+              <button aria-pressed={frame.zoom === value} {title} onclick={() => preset(value)}>{label}</button>
             {/each}
           </div>
           <button class="bar-button" aria-label="Zoom out" title="Zoom out (−)" disabled={frame.scale <= frame.min} onclick={() => step(-1)}>

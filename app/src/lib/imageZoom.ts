@@ -32,9 +32,10 @@ export function imageCanvas(before: Size | null, after: Size | null, pair: boole
 }
 
 /** Center is a fraction of the image, so resizing the pane keeps the same detail in view. */
-export function imageFrame(canvas: Size, viewport: Size, zoom: ImageZoom, center: Point) {
+export function imageFrame(canvas: Size, viewport: Size, manualZoom: ImageZoom | null, center: Point) {
   const widthScale = Math.max(1, viewport.width) / canvas.width;
   const fit = Math.min(widthScale, Math.max(1, viewport.height) / canvas.height);
+  const zoom = manualZoom ?? (fit >= 1 ? 1 : "fit");
   const scale = zoom === "fit" ? fit : zoom === "width" ? widthScale : zoom;
   const width = canvas.width * scale;
   const height = canvas.height * scale;
@@ -49,7 +50,7 @@ export function imageFrame(canvas: Size, viewport: Size, zoom: ImageZoom, center
   const min = Math.min(0.01, fit);
   const max = Math.max(8, widthScale);
   return {
-    scale, min, max, width, height, visibleWidth, visibleHeight,
+    zoom, scale, min, max, width, height, visibleWidth, visibleHeight,
     left: visibleWidth / 2 - focus.x * width,
     top: visibleHeight / 2 - focus.y * height,
     canPan: width - visibleWidth > 0.01 || height - visibleHeight > 0.01,
