@@ -1275,6 +1275,7 @@
   /** The files of the commit Amend replaces, under Staged: they stay in it with the staged ones. */
   let lastFiles = $state<FileChange[]>([]);
   let lastExpanded = $state(false);
+  const filterSource = $derived([...conflicted, ...unstaged, ...staged, ...lastFiles]);
   const shownLastFiles = $derived(filtering ? lastFiles.filter(matches) : lastFiles);
   const wideLastFiles = $derived(diffMatch ? lastFiles.filter(diffMatch) : lastFiles);
   let amendFilter = $state.raw<FileFilterState>({ text: "" });
@@ -1531,7 +1532,7 @@
           {#if amending}
             <div class="wide-amend">
               <div class="amend-files" style:--cap-lane={lane(color)} class:expanded-capsule={lastExpanded}>
-                <ChangesAmendFiles files={visibleLastFiles} total={lastFiles.length} opened={lastOpen}
+                <ChangesAmendFiles source={lastFiles} files={visibleLastFiles} total={lastFiles.length} opened={lastOpen}
                   view={amendView} filter={amendFilter} onFilter={(next) => (amendFilter = next)} outerMatch={diffMatch} {color}
                   expanded={lastExpanded} onToggle={() => (lastExpanded = !lastExpanded)}
                   onOpen={(path) => openLast(lastOpen === path ? null : path, true)} />
@@ -1663,7 +1664,10 @@
       data-steps use:tabStepper={{ step: stepper, canStep: canStepFiles, available: scope.fileSteppers }} class:dragging={!!dragging} style:--file-deletion-width={deletionWidth}
       style:--selection-fill={tint(color, "head")} onkeydown={(event) => moveHistoryFileFocus(event, view)}
       style:--changes-row-cursor={dragging ? "grabbing" : null}>
-      <FileList variant="worktree" total={fileCount} {filter} onFilter={filterWorktree} {color} sharedMode>
+      <FileList variant="worktree" total={fileCount} source={filterSource}
+        noMatches={!!tree && filtering && !filterSource.some(matches)}
+        partial={tree?.counted === false || lastFiles.length || unstaged.some(f => f.uncounted) ? "Binary counts may be incomplete." : undefined}
+        {filter} onFilter={filterWorktree} {color} sharedMode>
         {#snippet tools()}
           <button class="button icon-only small new-list" onclick={() => newList()} aria-label="New Changelist…" title="New Changelist: a named group of unstaged changes, committed on its own">
             <LucideIcon name="list-plus" size={13} />

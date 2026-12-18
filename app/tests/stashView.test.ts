@@ -33,6 +33,9 @@ test("unique SHAs survive renumbering and repeated ones have separate keys", () 
 test("the third parent contributes once and file filters match the old path", () => {
   const f = stashFiles([tracked,added],[added]);
   assert.deepEqual(f, {tracked:[tracked],untracked:[added]});
+  assert.deepEqual(filteredFiles(f, { text: "", status: ["untracked"] }), { tracked: [], untracked: [added] });
+  assert.deepEqual(filteredFiles(f, { text: "", status: ["added"] }), { tracked: [], untracked: [] });
+  assert.equal(added.status, "added");
   assert.deepEqual([...f.tracked,...f.untracked].reduce(([a,d],x)=>[a+x.additions,d+x.deletions],[0,0]),[15,4]);
   assert.deepEqual(stashFiles([added],[added]).tracked,[]);
   assert.deepEqual(stashFiles([tracked],[]).tracked,[tracked]);

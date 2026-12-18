@@ -4,6 +4,7 @@
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import FileTreeFolderIcon from "./FileTreeFolderIcon.svelte";
+  import { untrackedFile } from "./stashView";
   import { fileFilterActive } from "./fileFilter";
   import { fileListDefaults } from "./fileListSettings";
   import FileTreeRow from "./FileTreeRow.svelte";
@@ -145,7 +146,7 @@
       <span class="warning" role="img" aria-label={warning} title={warning}><LucideIcon name="triangle-alert" size={fileListDefaults.icon} /></span>
       <PathName path={file.path} nameFirst folders={!listView.tree && fileListDefaults.folders} />
     {/snippet}
-    <FileListRow fileKey={entry.key} target={file} change={untrackedPaths.has(file.path) ? { ...file, status: "untracked" } : file}
+    <FileListRow fileKey={entry.key} target={file} change={untrackedPaths.has(file.path) ? untrackedFile(file) : file}
       class="file" selected={target?.id === id && target.path === file.path}
       row={{ class: ["pickrow", item.checked.has(file.path) && "marked"] }}
       onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); activate(entry, false); }}
@@ -185,7 +186,8 @@
   {:else if !data}
     <p role="status">Loading changed files…</p>
   {:else}
-    <FileList variant="stash" sharedMode total={data.tracked.length + data.untracked.length} filter={query}
+    <FileList variant="stash" sharedMode source={[...data.tracked, ...data.untracked.map(untrackedFile)]}
+      noMatches={!all.length} total={data.tracked.length + data.untracked.length} filter={query}
       color={item.color} onFilterCleared={revealSelection} onFilter={(next) => { filteredFolders = new Set(); onFilter(id, next); }}>
       {#snippet tools()}{@render checkbox(all, filtering ? "all matching files" : "all files")}{/snippet}
       <div class="rows" class:file-tree={listView.tree} style:--file-deletion-width={fileDeletionWidth(all)}>

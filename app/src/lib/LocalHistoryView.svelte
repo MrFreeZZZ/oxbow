@@ -3,7 +3,7 @@
   import { useRepoScope } from "./repoScope";
   import { SvelteSet } from "svelte/reactivity";
   import { activateFile, fileFocusDirection, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
-  import { compileFileFilter, fileFilterCount, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterCount, hasFileFilter, type FileFilterState } from "./fileFilter";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import { fileListViewport } from "./fileListViewport.svelte";
@@ -74,7 +74,7 @@
 
   const folders = new SvelteSet<string>();
   const filteredFolders = new SvelteSet<string>();
-  const closed = $derived(filter.text ? filteredFolders : folders);
+  const closed = $derived(hasFileFilter(filter) ? filteredFolders : folders);
   const matches = $derived(compileFileFilter(filter));
   const shown = $derived((versions ?? []).filter(matches));
   const days = $derived(byDay(shown).map(({ day, versions }) => ({
@@ -91,7 +91,7 @@
   function filterFiles(next: FileFilterState) {
     filteredFolders.clear();
     filter = next;
-    if (next.text) viewport.view.scrollTo(0);
+    if (hasFileFilter(next)) viewport.view.scrollTo(0);
   }
 
   function filterKey(event: KeyboardEvent) {
@@ -159,11 +159,11 @@
       </p>
     {/if}
     <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(color)}>
-      <FileList variant="local" total={fileFilterCount(versions ?? [])} {filter} {color} onFilter={filterFiles} onFilterCleared={reveal} onkeydown={filterKey}>
+      <FileList variant="local" source={versions ?? []} noMatches={!!versions && !shown.length} total={fileFilterCount(versions ?? [])} {filter} {color} onFilter={filterFiles} onFilterCleared={reveal} onkeydown={filterKey}>
         {#snippet header(controls)}
           <div class="file-heading">
             <div class="diff-list-row diff-list-group">
-              <span class="ellipsis">{versions ? `${versions.length}${versions.length >= MAX_LISTED_ALL ? "+" : ""} saved ${versions.length === 1 ? "version" : "versions"}` : "Saved versions"}</span>
+              <span class="ellipsis">{versions ? `${shown.length !== versions.length ? shown.length + " of " : ""}${versions.length}${versions.length >= MAX_LISTED_ALL ? "+" : ""} saved ${versions.length === 1 ? "version" : "versions"}` : "Saved versions"}</span>
               <span class="days">{off ? "Off in Settings" : `Kept ${prefs.get("oxbow.localHistory.keepDays")} days`}</span>
             </div>
             {@render controls()}
@@ -183,7 +183,7 @@
                 : "No file was saved here yet. Each time an editor saves a file of this repository while Oxbow has it open, the version is kept here for a few days."}
             </p>
           {:else if !shown.length}
-            <p class="hint">No saved file matches “{filter.text}”.</p>
+            <p class="hint">No saved file matches the filter.</p>
           {/if}
           {#each days as { day, tree, rows } (day)}
             <div class="day background-sticky">{day}</div>

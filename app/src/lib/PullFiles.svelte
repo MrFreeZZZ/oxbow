@@ -465,6 +465,7 @@
 <div class="files-tab">
   <div class="list" style:--file-deletion-width={fileDeletionWidth(files)}>
     <FileListPane variant="pull" title="Files changed" groups={[{ label: "Files", files }]} {color}
+      partial={counts ? undefined : "Binary counts may be incomplete."}
       selected={picked} loading={!comparison && loading ? "Reading files…" : undefined}
       change={file => file} onOpen={file => reveal(file.path)} onMenu={fileMenu}
       check={({ path }) => ({

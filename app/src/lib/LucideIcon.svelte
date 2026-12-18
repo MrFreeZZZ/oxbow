@@ -27,6 +27,7 @@
     | "keyboard" | "folder-plus" | "folder-search" | "link" | "image-off" | "image-plus"
     | "file-json" | "list" | "circle-ellipsis"
     | "grip-vertical" | "message-square-plus" | "message-square" | "minus" | "equal"
+    | "file-plus" | "file-pen" | "file-minus" | "text-cursor-input" | "file-question" | "file-warning"
     | "square-play" | "binary" | "arrow-left" | "git-commit-vertical" | "dot";
 
   const icons = iconTable();
@@ -179,6 +180,12 @@
       "equal": iconEqual,
       "square-play": iconSquarePlay,
       "binary": iconBinary,
+      "file-plus": iconFilePlus,
+      "file-pen": iconFilePen,
+      "file-minus": iconFileMinus,
+      "text-cursor-input": iconTextCursorInput,
+      "file-question": iconFileQuestion,
+      "file-warning": iconFileWarning,
       "arrow-left": iconArrowLeft,
       "git-commit-vertical": iconGitCommitVertical,
       "dot": iconDot,
@@ -1102,3 +1109,42 @@
 <style>
   svg { flex: none; }
 </style>
+
+{#snippet iconFilePlus()}
+  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M9 15h6" />
+  <path d="M12 18v-6" />
+{/snippet}
+
+{#snippet iconFilePen()}
+  <path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5" />
+  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M13.378 15.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z" />
+{/snippet}
+
+{#snippet iconFileMinus()}
+  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+  <path d="M9 15h6" />
+{/snippet}
+
+{#snippet iconTextCursorInput()}
+  <path d="M5 4h1a3 3 0 0 1 3 3 3 3 0 0 1 3-3h1" />
+  <path d="M13 20h-1a3 3 0 0 1-3-3 3 3 0 0 1-3 3H5" />
+  <path d="M5 16H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h1" />
+  <path d="M13 8h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-7" />
+  <path d="M9 7v10" />
+{/snippet}
+
+{#snippet iconFileQuestion()}
+  <path d="M12 17h.01" />
+  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z" />
+  <path d="M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3" />
+{/snippet}
+
+{#snippet iconFileWarning()}
+  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+  <path d="M12 9v4" />
+  <path d="M12 17h.01" />
+{/snippet}

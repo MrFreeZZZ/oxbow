@@ -1,5 +1,6 @@
 // Browse Files at This Commit: the rows of a commit's folder tree as it is opened, finding a
 // file by name, and the steps of the keyboard through the rows.
+import { compileFileOptions, optionCount, type FileFilterState } from "./fileFilter.ts";
 import type { TreeItem } from "./types";
 
 export type BrowseLocation = {
@@ -78,11 +79,12 @@ export class FileSearch {
     return query.trim() ? this.page(query, limit).hits : [];
   }
 
-  page(query: string, limit: number, after: FileSearchCursor | null = null, reveal?: string): { hits: string[]; next: FileSearchCursor | null } {
+  page(query: string, limit: number, after: FileSearchCursor | null = null, reveal?: string, filter?: FileFilterState): { hits: string[]; next: FileSearchCursor | null } {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const hits: string[] = [];
     if (limit <= 0) return { hits, next: null };
-    if (!words.length) {
+    const matches = filter && optionCount(filter) ? compileFileOptions(filter) : null;
+    if (!words.length && !matches) {
       // On return from Tree or a search, include the page containing the restored row.
       const start = after?.index ?? 0;
       const at = !after && reveal ? this.#paths.findIndex(entry => entry.path === reveal) : -1;
@@ -92,9 +94,9 @@ export class FileSearch {
         next: end < this.#paths.length ? { pass: 0, index: end } : null,
       };
     }
-    const last = words[words.length - 1];
+    const last = words.at(-1) ?? "";
     // The cursor points to the first match left over from the previous page.
-    for (let pass = after?.pass ?? 0; pass < 2; pass++) {
+    for (let pass = after?.pass ?? 0; pass < (words.length ? 2 : 1); pass++) {
       for (let index = pass === after?.pass ? after.index : 0; index < this.#paths.length; index++) {
         const entry = this.#paths[index];
         if (entry.name.includes(last) !== (pass === 0)) continue;
@@ -105,7 +107,7 @@ export class FileSearch {
           if (found < 0) { ok = false; break; }
           at = found + word.length;
         }
-        if (ok) {
+        if (ok && (!matches || matches(entry))) {
           if (hits.length === limit) return { hits, next: { pass, index } };
           hits.push(entry.path);
         }

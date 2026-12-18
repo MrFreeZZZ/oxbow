@@ -7,7 +7,7 @@
   import FileTree from "./FileTree.svelte";
   import { fileTree, openFileAncestors } from "./fileTree";
   import { listView } from "./listView.svelte";
-  import { compileFileFilter, fileFilterCount, fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterCount, fileFilterActive, hasFileFilter, type FileFilterState } from "./fileFilter";
   import { fileRowHeight } from "./fileListSettings";
   import { activateFile, fileFocusDirection, focusFileRow, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
   import HistoryFileRows from "./HistoryFileRows.svelte";
@@ -41,6 +41,10 @@
   let matchCase = $state(false);
   let hits = $state.raw<Match[]>([]);
   let filter = $state.raw<FileFilterState>({ text: "" });
+  $effect(() => {
+    rev;
+    filter = { text: "" };
+  });
   const matches = $derived(compileFileFilter(filter));
   const shown = $derived(fileFilterActive(filter) ? hits.filter(matches) : hits);
   const folders = new SvelteSet<string>();
@@ -123,14 +127,14 @@
   }
 
   function filterFiles(value: FileFilterState) {
-    if (!filter.text && value.text) {
+    if (!hasFileFilter(filter) && hasFileFilter(value)) {
       const top = list?.scrollTop ?? 0;
       const row = historyFileAt(viewport.view, top, true);
       anchor = row && { key: row.key, offset: top - row.top };
     }
     filter = value;
     filteredFolders.clear();
-    if (value.text) viewport.view.scrollTo(0);
+    if (hasFileFilter(value)) viewport.view.scrollTo(0);
   }
 
   function revealSelection() {
@@ -193,7 +197,8 @@
 {/snippet}
 
 <div class="standalone-files expanded-capsule active" style:--cap-lane={lane(color ?? 0)}>
-  <FileList bind:this={field} variant="content" total={fileFilterCount(hits)} {filter} {color}
+  <FileList bind:this={field} variant="content" source={hits} noMatches={!busy && !shown.length}
+    partial={next ? "Counts include loaded matches only." : undefined} total={fileFilterCount(hits)} {filter} {color}
     onFilter={filterFiles} onFilterCleared={restorePosition} onkeydown={filterKey}>
     {#snippet header(controls)}
       <div class="file-heading">

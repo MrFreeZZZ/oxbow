@@ -5,7 +5,7 @@
   import { openMenuWithKey } from "./changesMenu";
   import ChangesCheckbox from "./ChangesCheckbox.svelte";
   import { activateFile, moveHistoryFileFocus } from "./diffFileNavigation";
-  import { fileFilterActive, filterFileGroups, type FileFilterState, type FileListGroup } from "./fileFilter";
+  import { fileFilterActive, fileFilterCount, filterFileGroups, hasFileFilter, type FileFilterState, type FileListGroup } from "./fileFilter";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import { fileListViewport } from "./fileListViewport.svelte";
@@ -18,13 +18,14 @@
   import { pressed } from "./shortcuts";
   import type { FileChange } from "./types";
 
-  let { variant, groups, color, selected, title, loading, summary, metadata: details, change, counts, check, onOpen, onMenu }: {
+  let { variant, groups, color, selected, title, loading, partial, summary, metadata: details, change, counts, check, onOpen, onMenu }: {
     variant: "pull" | "split" | "conflicts";
     groups: FileListGroup<T>[];
     color: number;
     selected: string | null;
     title: string;
     loading?: string;
+    partial?: string;
     summary?: Snippet;
     metadata: Snippet<[T, FileListGroup<T>]>;
     change?: (file: T) => FileChange;
@@ -37,6 +38,7 @@
   let root = $state<HTMLDivElement>();
   let filter = $state.raw<FileFilterState>({ text: "" });
   const total = $derived(groups.reduce((sum, group) => sum + group.files.length, 0));
+  const source = $derived(groups.flatMap(group => group.files));
   const shown = $derived(filterFileGroups(groups, filter));
   const folders = new SvelteSet<string>();
   const filteredFolders = new SvelteSet<string>();
@@ -53,14 +55,14 @@
 
   let anchor: { key: string; offset: number } | undefined;
   function filterFiles(next: FileFilterState) {
-    if (!filter.text && next.text) {
+    if (!hasFileFilter(filter) && hasFileFilter(next)) {
       const top = viewport.view.node?.scrollTop ?? 0;
       const hit = historyFileAt(viewport.view, top, true);
       anchor = hit && { key: hit.key, offset: top - hit.top };
     }
     filter = next;
     filteredFolders.clear();
-    if (next.text) viewport.view.scrollTo(0);
+    if (hasFileFilter(next)) viewport.view.scrollTo(0);
   }
 
   function revealSelection() {
@@ -118,12 +120,12 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegates navigation from row buttons) -->
 <div class="standalone-files expanded-capsule active" role="group" aria-label={title} bind:this={root} use:registerHistoryFiles={viewport.view}
   style:--cap-lane={lane(color)} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
-  <FileList {variant} total={loading ? NaN : total} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
+  <FileList {variant} total={loading ? NaN : fileFilterCount(source)} {source} {partial} noMatches={!loading && !shown.length} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
     {#snippet header(controls)}
       <div class="file-heading">
         <div class="diff-list-row diff-list-group">
           <span class="gtitle ellipsis" style:color={plate(color)}>{title}</span>
-          {#if !loading}<span>{total}</span>{/if}
+          {#if !loading}<span>{fileFilterActive(filter) ? shown.reduce((n, g) => n + g.files.length, 0) + " of " : ""}{total}</span>{/if}
         </div>
         {@render controls()}
       </div>

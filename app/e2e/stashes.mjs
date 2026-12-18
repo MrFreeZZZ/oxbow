@@ -370,9 +370,15 @@ export const stashScenarios = [
         const badges = (root) => [...root.querySelectorAll(".diff-list-badge")].map((badge) => badge.textContent.trim()).join("");
         check(badges(files(latest)) === "MU" && badges(diff()) === "MU", "untracked stash files must be labeled U");
         const search = files(latest).querySelector(".search-control").getBoundingClientRect();
+        const filters = files(latest).querySelector('button[aria-label="File Filters"]');
         const first = file(latest).getBoundingClientRect();
-        check(Math.abs(first.top - search.bottom - 1) < 1 && Math.abs(first.right - search.right) < 1,
+        check(Math.abs(first.top - search.bottom - 1) < 1 && Math.abs(first.right - filters.getBoundingClientRect().right) < 1,
           "file rows and filter must share History spacing");
+        filters.click();
+        (await page.until(() => page.all("[role=menuitemcheckbox]", "Untracked")[0], "untracked filter")).click();
+        await page.until(() => badges(files(latest)) === "U" && badges(diff()) === "MU", "filter leaves All Changes intact");
+        await page.click("Reset All Filters");
+        await page.until(() => badges(files(latest)) === "MU", "reset untracked filter");
         const thinFocus = (button, pseudo = null) => {
           const style = getComputedStyle(button, pseudo);
           return style.outlineStyle === "none" && style.boxShadow.includes("inset") && style.boxShadow.includes("0px 0px 0px 1px");

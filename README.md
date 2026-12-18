@@ -55,7 +55,11 @@ Open **File List View** to switch between **View as List** and **View as Tree**.
 
 **Filter files** appears automatically when a list contains five or more distinct files. In shorter lists, click the magnifying glass in the header. The field stays visible when it shares a row with other controls, as in **Uncommitted changes** and **Stashes**.
 
-For the commit shown in History above, enter `tests/` to see just `retry.test.ts`. The filter ignores case and matches both the old and new paths of a renamed file. Press **Esc** to clear the search. Press it again to close a field you opened with the magnifying glass.
+For the commit shown in History above, enter `tests/` to see just `retry.test.ts`. The filter ignores case and matches both the old and new paths of a renamed file. Use **File Filters** beside the field to combine that path with **Modified** and `.ts`. Select more extensions to include any of them. Option-click (Alt-click on Windows and Linux) to keep just one choice in a section.
+
+**Show** uses recognized source filenames, supported image formats and confirmed binary files. An image can also be binary. **Exclude** removes known lock files or generated files such as minified JavaScript and source maps. Available choices depend on the list. Counts show distinct paths before filtering. A selected type that disappears stays checked with a count of zero.
+
+**Esc** closes the menu. In the field, **Esc** clears the text, then the remaining filters, then closes a field opened with the magnifying glass. **Reset All Filters** clears this list in one step. Deep Recovery uses object IDs and its own size filter.
 
 ### Review the diff
 
@@ -138,7 +142,7 @@ On Windows and Linux, press **F10** or click **⋮** beside **Settings** to open
 
 ## Work with individual files in a stash
 
-Open **Stashes** and search by message, branch or filename. Expand a stash and use **Filter files** to narrow just that stash by path. Click a file for its diff or use **Open Changes** on the stash to review everything together.
+Open **Stashes** and search by message, branch or filename. Expand a stash and use **Filter files** to narrow just that stash by path, file type or change type. Click a file for its diff or use **Open Changes** on the stash to review everything together.
 
 Use the checkboxes or **Shift+Space** to select files for **Stash Actions**. Checked files stay selected even when a filter hides them. Clear the filter to review the full selection before applying it.
 

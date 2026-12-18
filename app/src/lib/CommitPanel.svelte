@@ -6,7 +6,7 @@
   import { diffScroll } from "./diffScroll";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
-  import { compileFileFilter, fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterActive, hasFileFilter, type FileFilterState } from "./fileFilter";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { stopped } from "./api";
@@ -468,7 +468,7 @@
   let anchor: { key: string; offset: number } | undefined;
 
   function filterFiles(next: FileFilterState) {
-    if (!inHistory && !filter.text && next.text && tab === null) {
+    if (!inHistory && !hasFileFilter(filter) && hasFileFilter(next) && tab === null) {
       const top = standalone.view.node?.scrollTop ?? 0;
       const hit = historyFileAt(standalone.view, top);
       anchor = hit && { key: hit.key, offset: top - hit.top };
@@ -692,13 +692,15 @@
       style:--file-deletion-width={fileDeletionWidth(files, totals?.del)}
       data-steps use:tabStepper={{ step: stepFile, canStep: canStepFiles, available: scope.fileSteppers }} onkeydown={(event) => moveHistoryFileFocus(event, viewport)}>
       {#if view && detail && !detail.shallowEnd}
-        <FileList variant="history" total={detail.files.length} {filter} onFilter={filterFiles}
+        <FileList variant="history" total={detail.files.length} source={files} noMatches={!shownFiles.length}
+          partial={detail.counted ? undefined : "Binary counts may be incomplete."} {filter} onFilter={filterFiles}
           {color} sharedMode externalTrigger bind:trigger={filterTrigger}>
           {@render contents()}
         </FileList>
       {:else if !view}
         {#key id}
-          <FileList {variant} total={detail?.files.length ?? NaN} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
+          <FileList {variant} total={detail?.files.length ?? NaN} source={files} noMatches={!!detail && !shownFiles.length}
+            partial={detail?.counted ? undefined : "Binary counts may be incomplete."} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
             {#snippet header(controls)}
               <div class="file-heading">
                 <button class="diff-list-row diff-list-group diff-list-row-control"

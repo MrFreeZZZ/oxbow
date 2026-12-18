@@ -2,7 +2,7 @@
   import { tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { activateFile, moveHistoryFileFocus } from "./diffFileNavigation";
-  import type { FileFilterState } from "./fileFilter";
+  import { compileFileOptions, hasFileFilter, optionCount, type FileFilterState } from "./fileFilter";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import { fileListDefaults } from "./fileListSettings";
@@ -85,7 +85,16 @@
     if (query.startsWith(">")) onCommands(query.slice(1));
   });
 
-  const present = $derived(new Set(files ?? []));
+  const source = $derived.by(() => {
+    const pattern = nav.quickPattern;
+    return pattern ? files?.filter(path => matches(pattern, path)) ?? [] : files ?? [];
+  });
+  const candidates = $derived.by(() => {
+    if (!optionCount(filter)) return source;
+    const match = compileFileOptions(filter);
+    return source.filter(path => match({ path }));
+  });
+  const present = $derived(new Set(candidates));
   const recent = $derived((nav.recentFiles[nav.repo] ?? []).filter((p) => present.has(p)));
   const recentSet = $derived(new Set(recent));
   const changedSet = $derived(new Set(changed));
@@ -128,8 +137,7 @@
     const q = query.toLowerCase().replace(/\s+/g, "");
     const pattern = nav.quickPattern;
     if (pattern) {
-      const pool = files.filter((p) => matches(pattern, p));
-      const ranked = pool.flatMap((path) => {
+      const ranked = candidates.flatMap((path) => {
         const m = q ? fuzzy(path, q) : { score: 0, hits: [] };
         return m ? [{ path, hits: m.hits, from: "all" as const, score: m.score }] : [];
       });
@@ -142,10 +150,10 @@
         paths.filter((p) => !seen.has(p) && seen.add(p)).map((path) => ({ path, hits: [], from }));
       const first = take(recent.slice(0, 5), "recent");
       const second = take(changed.filter((p) => present.has(p)).slice(0, 8), "commit");
-      return { items: [...first, ...second, ...take(files.slice(0, LIMIT), "all")], total: files.length };
+      return { items: [...first, ...second, ...take(candidates.slice(0, LIMIT), "all")], total: candidates.length };
     }
     const ranked: (Item & { score: number })[] = [];
-    for (const path of files) {
+    for (const path of candidates) {
       const m = fuzzy(path, q);
       if (!m) continue;
       // Files opened lately or in the selected commit are the likelier ones.
@@ -160,7 +168,7 @@
 
   const folders = new SvelteSet<string>();
   const filteredFolders = new SvelteSet<string>();
-  const closed = $derived(query ? filteredFolders : folders);
+  const closed = $derived(hasFileFilter(filter) ? filteredFolders : folders);
   const keyOf = (item: Item) => item.path;
   const groups = $derived.by(() => {
     const sections = new Map<Item["from"], Item[]>();
@@ -184,8 +192,8 @@
   }
 
   function filterFiles(next: FileFilterState) {
-    if (!query && next.text) beforeFilter = active?.path ?? null;
-    activePath = next.text ? null : beforeFilter;
+    if (!hasFileFilter(filter) && hasFileFilter(next)) beforeFilter = active?.path ?? null;
+    activePath = hasFileFilter(next) ? null : beforeFilter;
     filteredFolders.clear();
     filter = next;
     viewport.view.scrollTo(0);
@@ -234,8 +242,8 @@
     if (event.key !== "Escape" || event.defaultPrevented || (event.target as Element).closest('[role="menu"]')) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!query) return onClose();
-    filterFiles({ ...filter, text: "" });
+    if (!hasFileFilter(filter)) return onClose();
+    filterFiles(query ? { ...filter, text: "" } : { text: "" });
     void field?.focus();
   }
 
@@ -288,7 +296,7 @@
 <div class="catcher" onclick={onClose}></div>
 <div class="pop" role="dialog" tabindex="-1" aria-label="Open file history" onkeydown={escape}>
   <div class="standalone-files expanded-capsule active">
-    <FileList bind:this={field} variant="quick" {total} {filter} onFilter={filterFiles} onFilterCleared={reveal} onkeydown={onKey}>
+    <FileList bind:this={field} variant="quick" {source} noMatches={!!files && !items.length} {total} {filter} onFilter={filterFiles} onFilterCleared={reveal} onkeydown={onKey}>
       {#snippet tools()}
         {#if shortcut("quickOpen")}<span class="keys">{shortcut("quickOpen")}</span>{/if}
       {/snippet}
@@ -299,7 +307,7 @@
         {:else if !files}
           <p class="note">Reading the files…</p>
         {:else if !items.length}
-          <p class="note">{nav.quickPattern && !query ? `No committed file matches ${nav.quickPattern} yet.` : files.length ? `No file matches “${query}”.` : "This repository has no commits yet."}</p>
+          <p class="note">{optionCount(filter) ? "No files match the filter." : nav.quickPattern && !query ? `No committed file matches ${nav.quickPattern} yet.` : files.length ? `No file matches “${query}”.` : "This repository has no commits yet."}</p>
         {:else}
           {#each groups as { from, tree, rows } (from)}
             {#if !query.trim()}

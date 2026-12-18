@@ -325,6 +325,9 @@
             {#if item.files?.untracked.length || (!item.files && s.untracked)}<span class="tag cut">+ untracked</span>{/if}
             {#if summary}
               <span class="total" style:--file-deletion-width={fileDeletionWidth([], summary.del)}>
+                {#if item.shown && item.shown.tracked.length + item.shown.untracked.length !== summary.count}
+                  {item.shown.tracked.length + item.shown.untracked.length} of
+                {/if}
                 {summary.count} {summary.count === 1 ? "file" : "files"}
                 <FileLineCounts add={summary.add} del={summary.del} />
               </span>

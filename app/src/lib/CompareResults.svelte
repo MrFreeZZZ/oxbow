@@ -7,7 +7,7 @@
   import { compareFiles, compareGroups, compareOrigin, lineTotals, originalChange, showCommitSearch, summarySelection, type CompareSelection } from "./compareView";
   import { focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
   import { canAlignReplacements } from "./diffRows";
-  import { fileFilterActive, type FileFilterState } from "./fileFilter";
+  import { fileFilterActive, hasFileFilter, type FileFilterState } from "./fileFilter";
   import { fileListViewport } from "./fileListViewport.svelte";
   import { fileDeletionWidth, lane, shortId, shortTime } from "./format";
   import { ancestors } from "./historyAncestry";
@@ -206,7 +206,7 @@
   }
 
   function filter(key: string, value: FileFilterState) {
-    if (value.text) filters.set(key, value);
+    if (hasFileFilter(value)) filters.set(key, value);
     else filters.delete(key);
   }
 
@@ -302,7 +302,7 @@
 {/snippet}
 
 {#snippet fileList(key: string, data: FileChange[], shown: FileChange[], known: boolean, tint: number)}
-  <CompareFiles id={key} files={shown} total={data.length} counted={known} query={filterOf(key)} bind:trigger={triggers[key]}
+  <CompareFiles id={key} files={shown} source={data} counted={known} query={filterOf(key)} bind:trigger={triggers[key]}
     color={tint} current={key === id && !working ? path : null} {view} metadata={key ? undefined : metadata}
     base={baseLabel} target={targetLabel} onFilter={q => filter(key, q)} onOpen={(file, focus) => show(key, file, focus)}
     onCommit={openCommit} onMenu={(e, f) => openMenu(e, f, key)} onParent={() => focusCard(key)} />
@@ -312,6 +312,7 @@
   {@const open = expanded.has(c.id)}
   {@const data = details.get(c.id)}
   {@const size = sizes.get(c.id)}
+  {@const matches = open && data ? (c.id === id ? visible : compareFiles(data.files, filterOf(c.id))) : []}
   <div class="cap item" class:expanded-capsule={open} class:active={id === c.id} style:--cap-lane={lane(tint)}>
     <div class="card">
       <button class="commit" data-compare-row={c.id} use:observe data-file-focus={historyFileKey(c.id, "")}
@@ -323,14 +324,14 @@
           <span class="subject">{#if ancestor}<span class="mono">{shortId(c.id)}</span>{" "}{/if}{c.summary}</span>
           {#if !ancestor}<span class="meta"><span class="mono">{shortId(c.id)}</span> {c.authorName} · {shortTime(c.time)}</span>{/if}
         </span>
-        {#if size != null}<span class="number">{size} {size === 1 ? "file" : "files"}</span>{/if}
+        {#if size != null}<span class="number">{open && data && fileFilterActive(filterOf(c.id)) ? matches.length + " of " : ""}{size} {size === 1 ? "file" : "files"}</span>{/if}
       </button>
       {@render triggers[c.id]?.()}
       <button class="bar-button open-changes" aria-label={"Open Changes " + shortId(c.id)} title="Open Changes" onclick={() => show(c.id)}><LucideIcon name="file-diff" size={15} /></button>
     </div>
     {#if open}
       {#if data && !data.shallowEnd}
-        {@render fileList(c.id, data.files, c.id === id ? visible : compareFiles(data.files, filterOf(c.id)), data.counted, tint)}
+        {@render fileList(c.id, data.files, matches, data.counted, tint)}
       {:else}
         <div class="explain">{@render status(c.id, data)}</div>
       {/if}

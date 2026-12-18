@@ -5,7 +5,7 @@
   import { SvelteSet } from "svelte/reactivity";
   import { changeBadge } from "./changesList";
   import { activateFile, fileFocusDirection, focusHistoryFileEdge, moveHistoryFileFocus } from "./diffFileNavigation";
-  import { fileFilterActive, filterFileGroups, type FileFilterState } from "./fileFilter";
+  import { fileFilterActive, hasFileFilter, filterFileGroups, type FileFilterState } from "./fileFilter";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
   import { fileListDefaults } from "./fileListSettings";
@@ -49,7 +49,7 @@
   }
 
   function filterFiles(next: FileFilterState) {
-    if (next.text && !filter.text) {
+    if (hasFileFilter(next) && !hasFileFilter(filter)) {
       const hit = historyFileAt(viewport.view, content.scrollTop, true);
       anchor = hit && { key: hit.key, offset: content.scrollTop - hit.top };
     }
@@ -139,13 +139,13 @@
 </script>
 
 <svelte:window onkeydown={(event) => {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return;
   if (pressed("find", event)) {
     event.preventDefault();
     void list?.focus();
   } else if (event.key === "Escape") {
     event.preventDefault();
-    if (filter.text) return filterFiles({ text: "" });
+    if (hasFileFilter(filter)) return filterFiles({ text: "" });
     void win.close().catch((err) => loadError = String(err));
   }
 }} />
@@ -224,7 +224,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated file navigation) -->
         <div class="files expanded-capsule active" role="group" aria-label="Files" bind:clientWidth={listWidth} use:registerHistoryFiles={viewport.view}
           style:--file-deletion-width={deletionWidth} onkeydown={event => moveHistoryFileFocus(event, viewport.view)}>
-          <FileList bind:this={list} variant="summary" {total} {filter} onFilter={filterFiles} onFilterCleared={restore}
+          <FileList bind:this={list} variant="summary" {total} source={groups.flatMap(group => group.files)} noMatches={!blocks.length} {filter} onFilter={filterFiles} onFilterCleared={restore}
             onkeydown={event => {
               const by = fileFocusDirection(event);
               if (!by || !(event.target instanceof HTMLElement)) return;

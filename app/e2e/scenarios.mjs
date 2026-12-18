@@ -288,6 +288,11 @@ export const SCENARIOS = [
         await page.until(() => page.all('[role=treeitem]', "Include artwork").length, "selected commit");
         await open();
         await page.until(() => page.words(root()).includes("In the selected commit"), "commit files");
+        root().querySelector('button[aria-label="File Filters"]').click();
+        await page.click(".txt");
+        if (page.all("[role=menu]", "Change Type").length) throw Error("Quick Open has no change statuses");
+        key(document.activeElement, "Escape");
+        await page.until(() => root()?.querySelector('button[aria-label="File Filters"]') === document.activeElement, "quick filter menu closed");
         type("ozxtx");
         const best = "zoo/ozone-x.txt";
         await page.until(() => rows().length === 2 && selected()?.title === best, "ranked fuzzy results");
@@ -309,6 +314,9 @@ export const SCENARIOS = [
         folder.closest("button").focus();
         key(document.activeElement, "Escape");
         await page.until(() => !input().value && document.activeElement === input(), "clear from tree");
+        if (root().querySelector('button[aria-label="File Filters"]').innerText !== "1") throw Error("Typing cleared the extension");
+        key(input(), "Escape");
+        await page.until(() => root() && !root().querySelector('button[aria-label="File Filters"]').innerText, "reset type without closing Quick Open");
         type("ozxtx");
         await page.until(() => rows().length === 2, "fuzzy tree");
         root().querySelector(".folder-name").click();
@@ -420,6 +428,12 @@ export const SCENARIOS = [
           await page.until(() => document.activeElement === row("tools/bin/tool-198.sh"), "first appended file focus");
           if (row(last).closest("[data-history-file-index]").dataset.historyFileIndex !== "202")
             throw Error("List continuation lost an entry");
+          root().querySelector('button[aria-label="File Filters"]').click();
+          await page.click(".md");
+          await page.until(() => row("README.md") && !more() && !row(last), "extension without a path query");
+          if (listings !== 3 || trees || files) throw Error("Filtering read the repository again");
+          await page.click("Reset All Filters");
+          await page.until(() => row("tools/bin/tool-190.sh") && !row("README.md"), "restore scroll near the end of the list");
           await mode("Tree");
           await page.until(() => row("module") && row("tools"), "unexpanded root");
           row("module").click();
@@ -996,10 +1010,33 @@ export const SCENARIOS = [
         const commitRows = files().querySelectorAll(".diff-list-file");
         assertSpacing([commitRows[0], commitRows[1]], "commit files");
         const commitFilter = filter().closest(".search-control").getBoundingClientRect();
-        if (Math.abs(commitFilter.right - commitRows[0].getBoundingClientRect().right) > 0.5)
+        const filterButton = () => filter().closest(".tools").querySelector('button[aria-label="File Filters"]');
+        if (Math.abs(filterButton().getBoundingClientRect().right - commitRows[0].getBoundingClientRect().right) > 0.5)
           throw new Error("Filter files and the commit file rows do not share the same right edge");
         if (Math.abs(commitFilter.left - commitRows[0].querySelector(".history-file-icon").getBoundingClientRect().left) > 0.5)
           throw new Error("Filter files does not align with the commit file icons");
+        filterButton().click();
+        const option = name => page.all('[role=menuitemcheckbox]', name)[0];
+        await page.until(() => option(".md") && option(".ts") && option("Added"), "extensions and change types");
+        option("Added").click();
+        await page.paint();
+        option(".ts").click();
+        await page.paint();
+        option(".md").dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true }));
+        await page.until(() => summary()?.querySelector(".diff-count").textContent === "1 of 301" &&
+          option(".ts").ariaChecked === "false" && option(".md").ariaChecked === "true", "isolate Markdown");
+        const escape = () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        escape();
+        await page.until(() => document.activeElement === filterButton() && !option(".md"), "restore focus after Escape");
+        filter().focus();
+        setFilter("src/");
+        await page.until(() => !fileRows().length && page.button("Reset All Filters"), "no matches");
+        escape();
+        await page.until(() => fileRows().length === 1 && filterButton().innerText === "2", "Escape clears just the text");
+        setFilter("src/");
+        await page.click("Reset All Filters");
+        await page.until(() => summary()?.querySelector(".diff-count").textContent === "301" && scroll.scrollHeight > 7000,
+          "reset path, status and extension together");
         const capsule = scroll.querySelector(".expanded-capsule.active");
         const capsuleStyle = capsule && getComputedStyle(capsule);
         if (!capsule || capsuleStyle.backgroundColor === "rgba(0, 0, 0, 0)" || capsuleStyle.boxShadow === "none" || capsuleStyle.pointerEvents !== "none" || pinnedTitle())
@@ -1092,7 +1129,7 @@ export const SCENARIOS = [
           document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups");
         const stageAll = page.all('.history .ghead[data-group=unstaged] button', "Stage All")[0];
         const worktreeFilter = filter().closest(".search-control").getBoundingClientRect();
-        if (!stageAll || Math.abs(stageAll.getBoundingClientRect().right - worktreeFilter.right) > 0.5)
+        if (!stageAll || Math.abs(stageAll.getBoundingClientRect().right - filterButton().getBoundingClientRect().right) > 0.5)
           throw new Error("Filter files and Stage All do not share the same right edge");
         const workingIconLeft = unstaged.querySelector(".history-file-icon").getBoundingClientRect().left;
         if (Math.abs(worktreeFilter.left - workingIconLeft) > 0.5)
@@ -1923,6 +1960,40 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "file filters limit Stage Shown without staging a hidden checked path",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/filtered-stage`, 1);
+      write(dir, "a.ts", "original\n");
+      write(dir, "b.ts", "original\n");
+      git(dir, "add", ".");
+      git(dir, "commit", "-qm", "Three files");
+      write(dir, "src/f1.txt", "index\n");
+      git(dir, "add", "src/f1.txt");
+      write(dir, "src/f1.txt", "working\n");
+      for (const file of ["a.ts", "b.ts"]) write(dir, file, "new\n");
+      const app = await ctx.start(dir);
+      await app.js(async page => {
+        (await page.until(() => page.all('[aria-label=Commits] [role=treeitem]', "Uncommitted changes")[0])).click();
+        const row = (group, path) => document.querySelector(`.history [data-group="${group}"][data-path="${path}"]`);
+        const hidden = () => row("unstaged", "src/f1.txt");
+        (await page.until(() => hidden()?.querySelector('[role=checkbox]'))).click();
+        await page.until(() => hidden()?.querySelector('[aria-checked=true]'), "checked working side");
+        await page.click("File Filters");
+        await page.click(".ts");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !hidden() && page.button("Stage Shown"), "only the TypeScript files");
+        await page.click("Stage Shown");
+        await page.until(() => row("staged", "a.ts") && row("staged", "b.ts"), "both visible files staged");
+        await page.click("File Filters");
+        await page.click("Reset All Filters");
+        await page.until(() => hidden()?.querySelector('[aria-checked=true]') && row("staged", "src/f1.txt"), "partial selection restored");
+      });
+      assert.equal(git(dir, "show", ":src/f1.txt"), "index");
+      assert.equal(git(dir, "diff", "--name-only"), "src/f1.txt");
+      assert.equal(git(dir, "diff", "--cached", "--name-only"), "a.ts\nb.ts\nsrc/f1.txt");
+    },
+  },
+  {
     name: "history reviews all working copy groups and line totals",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/worktree-overview`, 1);
@@ -1991,6 +2062,13 @@ export const SCENARIOS = [
         if (!remaining.querySelector(".partial") || !indexed.querySelector(".partial")) throw new Error("Missing partial staging markers");
         remaining.querySelector(".name").dispatchEvent(new KeyboardEvent("keydown", { key: " ", shiftKey: true, bubbles: true, cancelable: true }));
         await page.until(() => remaining.querySelector('[aria-checked="true"]') && indexed.querySelector('[aria-checked="false"]'), "independent checkboxes");
+        block().querySelector('button[aria-label="File Filters"]').click();
+        (await page.until(() => page.all('[role=menuitemcheckbox]', "Untracked")[0], "untracked filter")).click();
+        await page.until(() => !file("unstaged", "src/f1.txt") && !file("staged", "src/f1.txt") &&
+          file("untracked", "tests/new.txt") && totals() && page.words(totals()) === "+2 −0", "untracked changes only");
+        await page.click("Reset All Filters");
+        await page.until(() => file("unstaged", "src/f1.txt")?.querySelector('[aria-checked="true"]') &&
+          file("staged", "src/f1.txt")?.querySelector('[aria-checked="false"]'), "status reset restores both sides");
         filter.value = "tests/";
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await page.until(() => totals() && page.words(totals()) === "+2 −0", "filtered totals follow the visible changes");

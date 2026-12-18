@@ -11,6 +11,9 @@
         label: string;
         icon?: LucideName;
         checked?: boolean;
+        filePath?: string;
+        keepOpen?: boolean;
+        isolate?: () => void;
         danger?: boolean;
         keys?: string;
         detail?: string;
@@ -86,6 +89,7 @@
 
 <script lang="ts">
   import { tooltip } from "./tooltip";
+  import HistoryIcon from "./HistoryIcon.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import Menu from "./Menu.svelte";
   import { anchoredMenuPosition, nextMenuIndex } from "./menuNavigation";
@@ -95,7 +99,7 @@
   // A context menu at the pointer, in the glass style of the design.
 
   const scope = useRepoScope();
-  const menuButton = 'button:is([role="menuitem"], [role="menuitemradio"]:not(.swatch))';
+  const menuButton = 'button:is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]:not(.swatch))';
   const focusable = `${menuButton}, .swatches, input`;
   const navigationItems = new WeakMap<HTMLElement, HTMLElement[]>();
 
@@ -153,7 +157,12 @@
     window.addEventListener("resize", position);
     const input = box.querySelector("input");
     if (input) input.select();
-    else (box.querySelector<HTMLButtonElement>(`${menuButton}[aria-checked=true]`) ?? box.querySelector<HTMLButtonElement>(menuButton))?.focus();
+    else {
+      const first = box.querySelector<HTMLButtonElement>(`${menuButton}[aria-checked=true]`)
+        ?? box.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')
+        ?? box.querySelector<HTMLButtonElement>(menuButton);
+      first?.focus();
+    }
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", position);
@@ -376,7 +385,7 @@
       <div class="row" class:removable={drop}>
         <button
           use:tooltip={entry.tooltip}
-          role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
+          role={entry.checked === undefined ? "menuitem" : entry.keepOpen ? "menuitemcheckbox" : "menuitemradio"}
           aria-checked={entry.checked}
           tabindex={anchored ? -1 : undefined}
           data-index={i}
@@ -389,9 +398,20 @@
             if (!entry.off) entry.preview?.();
           }}
           onfocus={() => !entry.off && entry.preview?.()}
-          onclick={() => !entry.off && choose(run)}
+          onkeydown={event => {
+            if (!entry.keepOpen || (event.key !== "Enter" && event.key !== " ")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!entry.off && !event.repeat) (event.altKey && entry.isolate ? entry.isolate : run)();
+          }}
+          onclick={event => {
+            if (entry.off) return;
+            if (entry.keepOpen) (event.altKey && entry.isolate ? entry.isolate : run)();
+            else choose(run);
+          }}
         >
-          {#if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} /></span>{/if}
+          {#if entry.filePath}<HistoryIcon path={entry.filePath} />
+          {:else if entry.icon}<span class="icon"><LucideIcon name={entry.icon} size={15} /></span>{/if}
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
@@ -625,7 +645,7 @@
   button:hover,
   button:focus-visible,
   button.open,
-  .row:hover > button:is([role="menuitem"], [role="menuitemradio"]) {
+  .row:hover > button:is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]) {
     background: var(--menu-selection);
     color: var(--theme-menu-selection-fg, var(--menu-fg));
   }

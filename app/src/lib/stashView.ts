@@ -84,10 +84,15 @@ export function stashFiles(all: readonly FileChange[], untracked: readonly FileC
   return { tracked, untracked: extra };
 }
 
+/** Git records a stash's third parent as additions, but the list shows Untracked. */
+export function untrackedFile(file: FileChange): FileChange {
+  return file.status === "untracked" ? file : { ...file, status: "untracked" };
+}
+
 export function filteredFiles(files: StashFilesData, query: FileFilterState) {
   if (!fileFilterActive(query)) return files;
   const matches = compileFileFilter(query);
-  return { tracked: files.tracked.filter(matches), untracked: files.untracked.filter(matches) };
+  return { tracked: files.tracked.filter(matches), untracked: files.untracked.filter(file => matches(untrackedFile(file))) };
 }
 
 export function selectablePaths(files: FileChange[]) {
