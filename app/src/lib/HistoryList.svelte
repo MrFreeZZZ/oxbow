@@ -741,7 +741,7 @@
 
   /** The labels a row shows as capsules, in order, and those folded into "+N". HEAD and the
    *  bisect marks always show; the rest give way from the end. */
-  function fitLabels(row: HistoryRow, pill: BisectPill | undefined): { shown: Label[]; folded: Label[]; last: Label | null } {
+  function fitLabels(row: HistoryRow, pill: BisectPill | undefined): { shown: Label[]; folded: Label[]; last: Label | null; authorLimit?: number } {
     const own = row.labels
       .filter((l) => !(l.kind === "remote" && hasLocal(row, l.name.slice(l.name.indexOf("/") + 1))))
       .map((l, i) => ({ l, i }))
@@ -751,6 +751,7 @@
     if (!width || !foldable.length) return { shown: own, folded: [], last: own.at(-1) ?? null };
     const content = width - 12 - textStart(row) - 12;
     let room = content;
+    let authorLimit: number | undefined;
     const timeText = row.worktree ? "" : historyRowTime(row.time);
     if (compact) {
       const compactMetaMax = Math.floor(content * 0.56);
@@ -760,20 +761,29 @@
     } else if (row.worktree) {
       room -= Math.ceil(textWidth(worktreeLine(row.worktree), 400));
     } else {
-      room -= Math.min(72, Math.ceil(textWidth(row.authorName, 400, 11))) + Math.ceil(textWidth(timeText, 400, 11)) + 18;
+      room -= Math.ceil(textWidth(timeText, 400, 11)) + 18;
     }
     if (pill && pill !== "testing") room -= pillWidth(PILL[pill], 600) + PILL_GAP;
     const mark = kin.marks.get(row.id);
     if (mark) room -= pillWidth(`↑ ${mark}`, 600) + PILL_GAP;
     for (const l of own) if (l.kind === "head") room -= pillWidth(pill === "testing" ? PILL.testing : "HEAD", 600) + PILL_GAP;
+    if (!compact && !row.worktree) {
+      // Keep the author readable while leaving room for a useful label and any overflow count.
+      const more = foldable.length > 1 ? pillWidth(`+${foldable.length - 1}`, 600) + PILL_GAP : 0;
+      authorLimit = Math.max(72, room - CUT_MIN - PILL_GAP - more);
+      room -= Math.min(Math.ceil(textWidth(row.authorName, 400)), authorLimit);
+    }
     const shown = new Set(own.filter((l) => l.kind === "head"));
     let used = 0;
     for (let i = 0; i < foldable.length; i++) {
       const l = foldable[i];
       const twin = l.kind === "local" && !!remoteTwin(row, l.name);
       const extra = twin || l.kind === "tag" || l.kind === "stash" || l.kind === "remote" ? 13 : l.head ? 9 : 0;
-      const max = l.kind === "tag" ? (isAutoTag(l.name) ? 108 : 124) : 190;
-      const w = pillWidth(l.name, l.head ? 600 : l.color === 0 ? 700 : 500, extra, max) + PILL_GAP;
+      const cap = l.kind === "tag" ? (isAutoTag(l.name) ? 108 : 124) : 190;
+      const weight = l.color === 0 && isProduction(l.name) ? 700 : l.head ? 600 : 500;
+      const w = PILL_GAP + (compact || row.worktree
+        ? pillWidth(l.name, l.head ? 600 : l.color === 0 ? 700 : 500, extra, cap)
+        : Math.max(twin ? 48 : 30, Math.ceil(textWidth(l.name, weight, 10.5)) + (l.kind === "tag" ? 12 : 14) + extra));
       const rest = foldable.length - i - 1;
       const chip = rest ? pillWidth(`+${rest}`, 600) + PILL_GAP : 0;
       if (used + w + chip <= room) {
@@ -787,7 +797,9 @@
       break;
     }
     const list = own.filter((l) => shown.has(l));
-    return { shown: list, folded: foldable.filter((l) => !shown.has(l)), last: list.at(-1) ?? null };
+    const folded = foldable.filter((l) => !shown.has(l));
+    if (folded.length === foldable.length) authorLimit = undefined;
+    return { shown: list, folded, last: list.at(-1) ?? null, authorLimit };
   }
 </script>
 
@@ -892,7 +904,7 @@
                 {/if}
               </span>
             </span>
-            <span class="meta">
+            <span class="meta" class:auto-fit={!compact && !row.worktree}>
               {#if pill && pill !== "testing"}
                 <span class="pill bisect {pill}">{pill === "found" && history.bisect?.termBad !== "bad" ? `first ${history.bisect?.termBad} commit` : PILL[pill]}</span>
               {/if}
@@ -942,9 +954,9 @@
                   </span>
                 {/if}
               {:else}
-                <span class="byline" class:repeat-author={dayLayout.sameAuthorAsPrev[index]}>
+                <span class="byline" class:reserved={fit.authorLimit !== undefined} class:repeat-author={dayLayout.sameAuthorAsPrev[index]}>
                   {#if kin.marks.has(row.id)}<span class="kin" style:--kin={lane(kin.color)} style:color={plate(kin.color)} title="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span>{/if}
-                  <span class="author">
+                  <span class="author" style:max-width={fit.authorLimit === undefined ? undefined : `${fit.authorLimit}px`}>
                     {#if found?.mode === "author"}
                       {#each split(row.authorName, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
                     {:else}
@@ -1285,7 +1297,7 @@
     position: absolute;
     right: 16px;
     bottom: 16px;
-    z-index: 3;
+    z-index: 5; /* Above the sticky day divider. */
   }
   .foot {
     position: absolute;
@@ -1765,9 +1777,39 @@
     color: color-mix(in srgb, var(--text2) 78%, transparent);
     transition: opacity 110ms ease;
   }
+  .auto-fit .byline {
+    order: -2;
+    margin-right: auto;
+  }
+  .auto-fit .kin {
+    order: 1;
+  }
+  .byline.reserved {
+    flex-shrink: 0;
+  }
+  .auto-fit .found-note {
+    order: -1;
+    margin-right: auto;
+  }
+  .auto-fit .byline:has(+ .found-note) {
+    margin-right: 0;
+  }
+  .meta.auto-fit .pill {
+    max-width: none;
+  }
   .meta-time {
-    margin-left: auto;
-    padding-left: 8px;
+    display: inline-flex;
+    align-items: center;
+    margin-left: 0;
+  }
+  .auto-fit:has(.pill) .meta-time::before {
+    content: "";
+    width: 3px;
+    height: 3px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.72;
   }
   .compact-time {
     margin-left: 4px;

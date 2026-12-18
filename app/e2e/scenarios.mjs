@@ -602,6 +602,55 @@ export const SCENARIOS = [
     },
   })),
   {
+    name: "history fits branch and tag labels between author and time",
+    async run(ctx) {
+      const dir = repo(`${ctx.dir}/history-labels`, 1);
+      git(dir, "commit", "--allow-empty", "--author=Alexandra Montgomery-Williams von Rosenberg <alex@example.com>", "-m", "Commit 2");
+      git(dir, "commit", "--allow-empty", "-m", "Commit 3");
+      write(dir, "file.txt", "latest");
+      git(dir, "add", "file.txt");
+      git(dir, "commit", "-m", "Commit 4");
+      git(dir, "tag", "preview-0123456789abcdef");
+      git(dir, "branch", "feature/validate-documentation-links-and-dependencies", "HEAD~2");
+      for (let i = 0; i < 6; i++) git(dir, "tag", `preview-1234567890-${i}`, "HEAD~3");
+      const app = await ctx.start(dir);
+      await app.js(async (page) => {
+        const graph = await page.until(() => document.querySelector('[aria-label="Commits"] .tag')?.closest(".viewport"), "History labels");
+        const row = (n) => [...graph.querySelectorAll(".row")].find(el => el.querySelector(".summary")?.textContent.trim() === `Commit ${n}`);
+        const box = el => el.getBoundingClientRect();
+        for (const width of [360, 760, 360]) {
+          graph.style.width = `${width}px`;
+          await page.paint();
+          await page.paint();
+          for (const n of [1, 2, 3, 4]) {
+            const meta = row(n).querySelector(".meta");
+            const author = meta.querySelector(".author");
+            const time = meta.querySelector(".meta-time");
+            const labels = [...meta.querySelectorAll(".pill")];
+            if (Math.abs(box(author).left - box(meta).left) > 1 || Math.abs(box(time).right - box(meta).right) > 1)
+              throw new Error(`Misaligned author or time on commit ${n} at ${width}px`);
+            if ((getComputedStyle(time, "::before").content !== "none") !== (n !== 3))
+              throw new Error(`Unexpected time separator on commit ${n}`);
+            if (labels.length && (box(labels[0]).left < box(author).right || Math.abs(box(time).left - box(labels.at(-1)).right - 5) > 1))
+              throw new Error(`Misplaced labels on commit ${n}`);
+          }
+          if (!row(1).querySelector(".more") || !row(4).querySelector(".local")) throw new Error("Missing overflow or current branch");
+          for (const n of [2, 4]) {
+            const text = row(n).querySelector(n === 2 ? ".local .pill-text" : ".tag .pill-text");
+            if (width === 760 && text.scrollWidth > text.clientWidth + 1) throw new Error("Label clipped with space available");
+            if (width === 360 && n === 2 && text.scrollWidth <= text.clientWidth) throw new Error("Long branch should truncate");
+          }
+        }
+        const open = row(2).querySelector(".open-changes");
+        open.focus();
+        await page.until(() => getComputedStyle(row(2).querySelector(".meta-time")).opacity === "0" &&
+          getComputedStyle(open).opacity === "1", "Open Changes replaces time and separator");
+        open.blur();
+        graph.style.removeProperty("width");
+      });
+    },
+  },
+  {
     name: "history shares graph, diff and list controls between changes and commits",
     async run(ctx) {
       const dir = repo(`${ctx.dir}/file-panes`, 1);

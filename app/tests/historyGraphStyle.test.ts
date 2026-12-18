@@ -125,6 +125,13 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
   assert.match(historyList, /\{#if d\.maskR > 0\}/);
 });
 
+test("The newest commit button stays above the date strip while scrolling", () => {
+  const historyList = read("../src/lib/HistoryList.svelte");
+  const button = historyList.match(/\.top\s*\{[^}]*z-index:\s*(\d+)/);
+  const divider = historyList.match(/\.day-divider\s*\{[^}]*z-index:\s*(\d+)/);
+  assert.ok(button && divider && Number(button[1]) > Number(divider[1]));
+});
+
 test("History day grouping, compact row time, and auto-tag detection work consistently", () => {
   const noonToday = Math.floor(new Date(2026, 11, 18, 15, 30, 0).getTime() / 1000);
   const fiftyMinAgo = noonToday - 50 * 60;
