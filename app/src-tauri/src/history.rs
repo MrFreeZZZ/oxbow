@@ -212,14 +212,11 @@ pub(crate) async fn commit_detail(
     Ok(detail)
 }
 
-// Text-enabled views apply whitespace filtering to the original pair in their own tab.
-// Only change the request's repo copy, before deriving the commit cache key.
-fn diff_source(mut repo: oxbow_core::Repo, exact: Option<bool>) -> oxbow_core::Repo {
-    if exact == Some(true) {
-        let mut options = repo.diff_options();
-        options.ignore_whitespace = false;
-        repo.set_diff_options(options);
-    }
+// Apply the tab's choice to this read only, before deriving the commit cache key.
+fn diff_source(mut repo: oxbow_core::Repo, ignore_whitespace: Option<bool>) -> oxbow_core::Repo {
+    let mut options = repo.diff_options();
+    options.ignore_whitespace = ignore_whitespace.unwrap_or(false);
+    repo.set_diff_options(options);
     repo
 }
 
@@ -233,9 +230,9 @@ pub(crate) async fn commit_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
-    exact: Option<bool>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<Arc<Vec<FileDiff>>> {
-    let repo = diff_source(current_full(&session, &window, full)?, exact);
+    let repo = diff_source(current_full(&session, &window, full)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -269,9 +266,9 @@ pub(crate) async fn commit_diff_page(
     budget: usize,
     whole_file: bool,
     lane: Option<String>,
-    exact: Option<bool>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<Arc<DiffPage>> {
-    let repo = diff_source(current(&session, &window)?, exact);
+    let repo = diff_source(current(&session, &window)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -380,9 +377,9 @@ pub(crate) async fn compare_diff_page(
     budget: usize,
     whole_file: bool,
     lane: Option<String>,
-    exact: Option<bool>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<DiffPage> {
-    let repo = diff_source(current(&session, &window)?, exact);
+    let repo = diff_source(current(&session, &window)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -406,9 +403,9 @@ pub(crate) async fn compare_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
-    exact: Option<bool>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<Vec<FileDiff>> {
-    let repo = diff_source(current_full(&session, &window, full)?, exact);
+    let repo = diff_source(current_full(&session, &window, full)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -453,9 +450,8 @@ pub(crate) async fn file_history_compare(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
-    exact: Option<bool>,
 ) -> CommandResult<FileDiff> {
-    let repo = diff_source(current_full(&session, &window, full)?, exact);
+    let repo = current_full(&session, &window, full)?;
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile
@@ -702,8 +698,9 @@ pub(crate) async fn local_version_diff(
     whole_file: bool,
     full: Option<bool>,
     lane: Option<String>,
+    ignore_whitespace: Option<bool>,
 ) -> CommandResult<Vec<FileDiff>> {
-    let repo = current_full(&session, &window, full)?;
+    let repo = diff_source(current_full(&session, &window, full)?, ignore_whitespace);
     let cancel = session.lane(&window, lane);
     let context = if whole_file {
         DiffContext::WholeFile

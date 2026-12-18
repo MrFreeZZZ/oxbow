@@ -34,12 +34,13 @@
   import { SvelteMap } from "svelte/reactivity";
   import TextFilterMenu from "./TextFilterMenu.svelte";
   import FilteredFile, { type FilterView } from "./FilteredFile.svelte";
-  import { canFilter, showMarks } from "./textFilters";
+  import { canFilter, ignoreSpaces, showMarks } from "./textFilters";
   import CheckboxMark from "./CheckboxMark.svelte";
   import { useRepoScope } from "./repoScope";
   import type { Snippet } from "svelte";
   import type { DiffLine, FileDiff, Hunk, Side, Source } from "./types";
   import { lane, plate, splitPath } from "./format";
+  import { useTextSelection } from "./textSelection.svelte";
   import { prefs } from "./prefs.svelte";
   import { openMenuWithKey } from "./changesMenu";
   import { diffInkRow, trackDiffBands, wholeDiffTone, type DiffTone } from "./diffInk.svelte";
@@ -69,6 +70,7 @@
   import { hscroll, widestLine } from "./hscroll";
   import { cancelDiffEndAnchor, placeDiffOverlay, previewHunk } from "./diffScroll";
 
+  const tabFilters = useTextSelection();
   const scope = useRepoScope();
   const { api, confirm, nav } = scope;
   const syntax = diffHighlight(scope);
@@ -348,6 +350,7 @@
     loadFull,
     command,
     textFilters = false,
+    ignoring = false,
     working = false,
     side = null,
     autoLoad = true,
@@ -403,6 +406,8 @@
     /** Uncommitted changes: a big file offers Git LFS, an LFS file Stop Tracking. */
     working?: boolean;
     textFilters?: boolean;
+    /** Whether the backend omitted whitespace changes from these hunks. */
+    ignoring?: boolean;
     /** Which side of the uncommitted changes these are, for what a submodule's card says. */
     side?: Side | null;
     /** A direct jump can intentionally leave a gap between pages. */
@@ -1047,10 +1052,7 @@
   const sideways = (node: HTMLElement, layout: string | null) => (layout === null ? undefined : hscroll(node));
   const indicators = $derived(prefs.get("oxbow.diff.renderIndicators"));
   const textLayout = $derived(JSON.stringify([indicators, prefs.get("oxbow.text.font"), prefs.get("oxbow.text.fontSize"), prefs.get("oxbow.text.tabWidth")]));
-  /** Whitespace changes left out, from Settings › Diff & Text or this view's button. Not in
-   *  uncommitted changes, which stay exact so staging matches what is seen. */
-  const ignoring = $derived(!textFilters && !working && prefs.get("oxbow.diff.ignoreWhitespace"));
-  const toggleWhitespace = () => prefs.set("oxbow.diff.ignoreWhitespace", !prefs.get("oxbow.diff.ignoreWhitespace"));
+  const toggleWhitespace = () => tabFilters.toggle(ignoreSpaces);
   /** Columns of a file's longest line, so every line of it scrolls the same way under No Wrap.
    *  Walking every line is worth measuring once per file: the diff's lines don't change. */
   const widths = new WeakMap<object, { tab: number; cols: number }>();
@@ -1696,7 +1698,7 @@
         {:else if diff.file.status === "renamed"}
           Renamed without changes.
         {:else if ignoring}
-          No changes besides whitespace, which Settings › Diff & Text is set to ignore.
+          No changes apart from whitespace.
         {:else}
           No changes in content.
         {/if}

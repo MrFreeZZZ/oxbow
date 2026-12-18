@@ -771,10 +771,7 @@ pub(crate) fn apply_settings(
             .get("oxbow.diff.contextLines")
             .and_then(Value::as_u64)
             .map_or(defaults.context_lines, |n| n.min(100) as u32),
-        ignore_whitespace: settings
-            .get("oxbow.diff.ignoreWhitespace")
-            .and_then(Value::as_bool)
-            .unwrap_or(defaults.ignore_whitespace),
+        ignore_whitespace: false,
         max_lines: settings
             .get("oxbow.diff.maxLines")
             .and_then(Value::as_u64)

@@ -4,6 +4,8 @@
 
   import TextFilterMenu from "./TextFilterMenu.svelte";
   import LucideIcon from "./LucideIcon.svelte";
+  import { useTextSelection } from "./textSelection.svelte";
+  import { ignoreSpaces } from "./textFilters";
   import { prefs } from "./prefs.svelte";
   import { stepChange } from "./diffRows";
   import { withKeys } from "./keys";
@@ -22,9 +24,10 @@
     textFilters?: boolean;
   } = $props();
 
+  const tabFilters = useTextSelection();
   const split = $derived(prefs.get("oxbow.diff.layout") === "split");
   const wrap = $derived(prefs.get("oxbow.diff.wrap"));
-  const ignoring = $derived(!working && prefs.get("oxbow.diff.ignoreWhitespace"));
+  const ignoring = $derived(!working && tabFilters.ignoring);
 </script>
 
 <span class="tools" class:grouped={textFilters} role="group" aria-label="Diff view">
@@ -41,7 +44,7 @@
   {:else if !working}
     <button
       class:on={ignoring}
-      onclick={() => prefs.set("oxbow.diff.ignoreWhitespace", !prefs.get("oxbow.diff.ignoreWhitespace"))}
+      onclick={() => tabFilters.toggle(ignoreSpaces)}
       aria-pressed={ignoring}
       aria-label="Ignore whitespace changes"
       title={ignoring ? "Whitespace changes are left out, so the counts can be lower than in the list of files. Click to show them" : "Leave out changes of whitespace only"}

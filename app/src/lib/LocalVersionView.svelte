@@ -15,7 +15,9 @@
   import DiffView from "./DiffView.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
 
+  import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
+  const ignoring = $derived(scope.textSelection.has(ignoreSpaces));
   const { api } = scope;
   const localVersionEntries = localVersionEntriesInRepo.bind(null, scope);
   const restoreVersion = restoreVersionInRepo.bind(null, scope);
@@ -52,19 +54,19 @@
     const shown = v;
     const against = comparing;
     const wholeFile = whole;
-    diffSettings();
+    const settings = diffSettings(ignoring);
     if (against) reload;
     error = null;
     if (!shown.kept) {
       diffs = [];
       return;
     }
-    api.localVersionDiff(shown.path, shown.id, shown.base, against, wholeFile, false, DIFF).then(
+    api.localVersionDiff(shown.path, shown.id, shown.base, against, wholeFile, false, DIFF, ignoring).then(
       (d) => {
-        if (v === shown && comparing === against && whole === wholeFile) diffs = d;
+        if (settings === diffSettings(ignoring) && v === shown && comparing === against && whole === wholeFile) diffs = d;
       },
       (err) => {
-        if (v !== shown) return;
+        if (settings !== diffSettings(ignoring) || v !== shown) return;
         diffs = [];
         error = String(err);
       },
@@ -105,12 +107,13 @@
 {:else if v.kept}
   <div class="scroll" use:diffScroll={color}>
     <DiffView
+      {ignoring}
       {diffs}
       {color}
       {whole}
       history={false}
       onToggleWhole={() => (whole = !whole)}
-      loadFull={(d) => api.localVersionDiff(v.path, v.id, v.base, comparing, whole, true, FULL).then((all) => all[0] ?? d)}
+      loadFull={(d) => api.localVersionDiff(v.path, v.id, v.base, comparing, whole, true, FULL, ignoring).then((all) => all[0] ?? d)}
     />
   </div>
 {/if}

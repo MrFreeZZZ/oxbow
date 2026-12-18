@@ -10,7 +10,7 @@
   import { fileDeletionWidth, lane, plate, shortId, tint } from "./format";
   import LucideIcon from "./LucideIcon.svelte";
   import Menu from "./Menu.svelte";
-  import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
   import { comparisonCounts, mergeStashPages, originalStashFile, stashDiffGroups, stashFiles, stashStatus, type StashRow } from "./stashView";
   import { stashSummary } from "./stashList";
@@ -36,7 +36,9 @@
     menuOpen: boolean;
   } = $props();
 
+  import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
+  const ignoring = $derived(scope.textSelection.has(ignoreSpaces));
   const { api } = scope;
   const id = $derived(row.stash.id);
   const index = $derived(row.stash.index);
@@ -65,7 +67,7 @@
   const COMPARE = `stash-compare-${instance}`;
   function count(comparison: Comparison, first: FileChange[], token: number) {
     // Whitespace-filtered diffs do not contain the full line counts.
-    const skip = prefs.get("oxbow.diff.ignoreWhitespace") ? 0 : first.length;
+    const skip = ignoring ? 0 : first.length;
     if (skip === comparison.files.length) {
       counted = first;
       return;
@@ -110,13 +112,13 @@
 
   function readFile(file: string, full: boolean, comparison: Comparison | null) {
     return comparison
-      ? api.compareDiff(comparison.from, comparison.targetId, file, whole, full, full ? FULL : DIFF)
-      : api.commitDiff(id, file, whole, full, full ? FULL : DIFF);
+      ? api.compareDiff(comparison.from, comparison.targetId, file, whole, full, full ? FULL : DIFF, ignoring)
+      : api.commitDiff(id, file, whole, full, full ? FULL : DIFF, ignoring);
   }
   function readPage(start: number, comparison: Comparison | null) {
     return comparison
-      ? api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF)
-      : api.commitDiffPage(id, start, 4000, whole, DIFF);
+      ? api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF, ignoring)
+      : api.commitDiffPage(id, start, 4000, whole, DIFF, ignoring);
   }
 
   // Return from a single file to the already loaded pages of this stash only.
@@ -127,7 +129,7 @@
       suspended = page = tail = result = counted = null;
       return;
     }
-    const key = `${id}:${whole}:${diffSettings()}:${refresh}`;
+    const key = `${id}:${whole}:${diffSettings(ignoring)}:${refresh}`;
     const file = path;
     const compare = comparing;
     if (compare) { version; index; }
@@ -324,7 +326,7 @@
             </DiffSectionHeading>
           </div>
         {/if}
-        <DiffView bind:this={views[group.title]} diffs={group.diffs} color={row.color} {whole} tools={false}
+        <DiffView {ignoring} bind:this={views[group.title]} diffs={group.diffs} color={row.color} {whole} tools={false}
           stashContext={comparing ? "comparison" : group.title === "Untracked" ? "untracked" : "tracked"}
           fullWidthOneSided foldable compactFileHeaders history={group.title === "Tracked"} commit={row.stash.base}
           autoLoad={!tail}

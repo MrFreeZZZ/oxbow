@@ -383,9 +383,6 @@ export const diffSection: Section = {
         prefRow("oxbow.diff.wordHighlight", "Highlight changed words", "switch"),
         prefRow("oxbow.diff.renderIndicators", "Show + and − markers", "switch"),
         prefRow("oxbow.diff.wrap", "Wrap long lines", "switch", { sub: () => `Off, long lines run on and scroll sideways${shortcut("wrap") ? ` · ${shortcut("wrap")}` : ""}` }),
-        prefRow("oxbow.diff.ignoreWhitespace", "Ignore whitespace changes", "switch", {
-          sub: "For diffs without a Text menu, including stashes. Changes stays exact.",
-        }),
         prefRow("oxbow.diff.boldFileNames", "Bold file names", "switch", {
           sub: "In diff file headers; folder paths stay regular",
         }),

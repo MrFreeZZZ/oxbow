@@ -50,7 +50,7 @@ test("open History lists keep metadata alive without keeping their inactive comm
   const createPanel = Function(`
     const id = "commit", tab = null, whole = false, DIFF = "diff", FULL = "full";
     const api = { stopReads: () => Promise.resolve() };
-    const diffSettings = () => "", untrack = callback => callback();
+    const ignoring = false, diffSettings = () => "", untrack = callback => callback();
     const detail = { files: [{ path: "a" }] }, firstFiles = new Map([["a", detail.files[0]]]);
     let update, showDetails, diffs, summary, summaryKey, firstPage, loadingMore, shownTab, error, diffRequest = 0;
     const $effect = effect => { update = effect; };

@@ -298,7 +298,7 @@
     const wholeFile = whole;
     diffSettings();
     diffs = [];
-    api.commitDiff(commit.id, commit.path, wholeFile, false, DIFF, true).then(
+    api.commitDiff(commit.id, commit.path, wholeFile, false, DIFF).then(
       (d) => {
         if (selected === commit.id && whole === wholeFile) diffs = d;
       },
@@ -455,7 +455,7 @@
 
   function readVersions(pair: VersionPair, wholeFile: boolean, full = false) {
     const side = (c: FileCommit) => ({ commit: c.id, path: c.path });
-    return api.fileHistoryCompare(side(pair.left), side(pair.right), wholeFile, full, VERSIONS, true);
+    return api.fileHistoryCompare(side(pair.left), side(pair.right), wholeFile, full, VERSIONS);
   }
 
   function compareVersions(right: FileCommit) {
@@ -981,7 +981,7 @@
             {focus}
             bind:hits={diffHits}
             onToggleWhole={() => (whole = !whole)}
-            loadFull={(d) => api.commitDiff(pick!.id, d.file.path, whole, true, FULL, true).then((all) => all[0])}
+            loadFull={(d) => api.commitDiff(pick!.id, d.file.path, whole, true, FULL).then((all) => all[0])}
           />
         </div>
       {:else}

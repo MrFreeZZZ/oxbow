@@ -57,8 +57,8 @@
 
   function readFile(file: string, full: boolean) {
     const lane = full ? FULL : DIFF;
-    return id ? api.commitDiff(id, file, whole, full, lane, true)
-      : api.compareDiff(comparison.from, comparison.targetId, file, whole, full, lane, true);
+    return id ? api.commitDiff(id, file, whole, full, lane)
+      : api.compareDiff(comparison.from, comparison.targetId, file, whole, full, lane);
   }
 
   // Fetch a page at the first missing path, including jumps over filtered files or
@@ -70,8 +70,8 @@
     loading = true;
     try {
       const diffs = path !== null ? await readFile(file, false)
-        : (id ? await api.commitDiffPage(id, start, 4000, whole, DIFF, true)
-          : await api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF, true)).diffs;
+        : (id ? await api.commitDiffPage(id, start, 4000, whole, DIFF)
+          : await api.compareDiffPage(comparison.from, comparison.targetId, start, 4000, whole, DIFF)).diffs;
       if (token !== turn) return;
       const next = new Map(cache);
       for (const diff of diffs) next.set(diff.file.path, diff);

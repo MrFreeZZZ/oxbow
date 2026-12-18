@@ -260,16 +260,6 @@ runtime.flush();
 assert.equal(reads, 2);
 assert.equal(folds, 2);
 
-// Selecting a file during the save should still use the currently applied mode.
-const release = Promise.withResolvers<void>();
-saving = release.promise;
-const save = prefs.set("oxbow.diff.ignoreWhitespace", true);
-runtime.flush();
-assert.equal(prefs.get("oxbow.diff.ignoreWhitespace"), false);
-release.resolve();
-assert.equal(await save, true);
-runtime.flush();
-assert.equal(prefs.get("oxbow.diff.ignoreWhitespace"), true);
 stop();
 
 assert.equal(prefs.repositoryTabTag("/repo"), null);
@@ -551,6 +541,8 @@ assert.equal(realProblemOf(hintsKey, "hold"), null);
 assert.equal(realProblemOf(hintsKey, "compact"), null);
 assert.match(realProblemOf(hintsKey, "always") ?? "", /Expected one of/);
 
+assert.equal(Object.hasOwn(defaults, "oxbow.diff.ignoreWhitespace"), false);
+assert.equal(realProblemOf("oxbow.diff.ignoreWhitespace", true), null);
 assert.equal(Object.hasOwn(defaults, "oxbow.diff.panes"), false);
 assert.equal(realProblemOf("oxbow.diff.panes", { fileListHidden: true, diffHidden: true }), null);
 

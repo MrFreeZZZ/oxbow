@@ -1,6 +1,6 @@
 import { prefs } from "./prefs.svelte";
 import { useRepoScope } from "./repoScope";
-import { filterChoices } from "./textFilters";
+import { filterChoices, ignoreSpaces } from "./textFilters";
 
 export const defaultFiltersKey = "oxbow.diff.defaultTextFilters";
 
@@ -11,6 +11,7 @@ export function useTextSelection() {
   const active = $derived(choices.filter(c => selected.has(c.id)));
   const atDefaults = $derived(active.length === defaults.length && defaults.every(c => selected.has(c.id)));
   return {
+    get ignoring() { return selected.has(ignoreSpaces); },
     get choices() { return choices; },
     get active() { return active; },
     get defaults() { return defaults; },

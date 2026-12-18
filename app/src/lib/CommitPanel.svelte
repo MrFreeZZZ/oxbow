@@ -34,6 +34,7 @@
   import HistoryFileRows from "./HistoryFileRows.svelte";
   import { historyFileAt, historyFileTop, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
 
+  import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
   const { api, confirm, nav } = scope;
   const commitFileMenu = commitFileMenuInRepo.bind(null, scope);
@@ -105,6 +106,7 @@
     /** Split Commit with a file picked, for a commit of the checked-out branch's own. */
     onSplit?: ((path: string) => void) | null;
   } = $props();
+  const ignoring = $derived(variant !== "commit" && scope.textSelection.has(ignoreSpaces));
 
   let diffView = $state<DiffView>();
 
@@ -227,14 +229,14 @@
   /** The diffs to show: Summary's first page, or the file of the tab. */
   function loadDiffs(current: string, path: string | null, wholeFile: boolean, keep = false) {
     const request = ++diffRequest;
-    const settings = diffSettings();
+    const settings = diffSettings(ignoring);
     const key = JSON.stringify([current, wholeFile, settings]);
     if (summaryKey !== key || keep) {
       summaryKey = key;
       summary = null;
     }
     loadingMore = false;
-    const still = () => request === diffRequest && id === current && tab === path && whole === wholeFile && diffSettings() === settings;
+    const still = () => request === diffRequest && id === current && tab === path && whole === wholeFile && diffSettings(ignoring) === settings;
     const show = (loaded: FileDiff[]) => {
       if (shownTab !== path && scroller) scroller.scrollTop = 0;
       shownTab = path;
@@ -255,15 +257,15 @@
       }
     }
     if (path === null) {
-      const page = api.commitDiffPage(current, 0, PAGE_LINES, wholeFile, DIFF, variant === "commit");
-      if (!keep) firstPage = { id: current, files: page.then((p) => p.diffs.map((d) => d.file), () => []) };
+      const page = api.commitDiffPage(current, 0, PAGE_LINES, wholeFile, DIFF, ignoring);
+      if (!keep) firstPage = { id: current, files: ignoring ? Promise.resolve([]) : page.then((p) => p.diffs.map((d) => d.file), () => []) };
       page.then((page) => {
         if (!still()) return;
         summary = page;
         show(page.diffs);
       }, failed);
     } else {
-      api.commitDiff(current, path, wholeFile, false, DIFF, variant === "commit").then((d) => {
+      api.commitDiff(current, path, wholeFile, false, DIFF, ignoring).then((d) => {
         if (still()) show(d);
       }, failed);
     }
@@ -275,13 +277,13 @@
     if (!page || page.next === null || loadingMore || tab !== null || shownTab !== null) return;
     const current = id;
     const wholeFile = whole;
-    const settings = diffSettings();
+    const settings = diffSettings(ignoring);
     if (summaryKey !== JSON.stringify([current, wholeFile, settings])) return;
     const request = diffRequest;
-    const still = () => request === diffRequest && id === current && tab === null && whole === wholeFile && diffSettings() === settings;
+    const still = () => request === diffRequest && id === current && tab === null && whole === wholeFile && diffSettings(ignoring) === settings;
     loadingMore = true;
     api
-      .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF, variant === "commit")
+      .commitDiffPage(current, page.next, PAGE_LINES, wholeFile, DIFF, ignoring)
       .then(
         (more) => {
           if (!still()) return;
@@ -330,7 +332,7 @@
     const path = tab;
     const wholeFile = whole;
     const active = showDetails;
-    diffSettings();
+    diffSettings(ignoring);
     untrack(() => {
       if (!active) {
         diffRequest++;
@@ -649,6 +651,7 @@
           <p class="empty">No files match the filter.</p>
         {/if}
         <DiffView
+          {ignoring}
           textFilters={variant === "commit"}
           {fullWidthOneSided}
           alignReplacements={alignReplacements && canAlignReplacements(row)}
@@ -663,7 +666,7 @@
           pending={pendingDiffs}
           onMore={loadMore}
           onToggleWhole={() => (whole = !whole)}
-          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL, variant === "commit").then((all) => all[0])}
+          loadFull={(d) => api.commitDiff(row.id, d.file.path, whole, true, FULL, ignoring).then((all) => all[0])}
           command={(d) =>
             detail?.parents.length ? `git diff ${row.id.slice(0, 7)}~1 ${row.id.slice(0, 7)} -- ${d.file.path}` : `git show ${row.id.slice(0, 7)} -- ${d.file.path}`}
           tools={false}

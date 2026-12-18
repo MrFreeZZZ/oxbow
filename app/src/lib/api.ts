@@ -297,11 +297,11 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
    *  the same `lane` stops this one. */
   commitDetail: (id: string, quick = false, lane: string | null = null, countFrom = 0) => invoke<CommitDetail>("commit_detail", { id, quick, countFrom, lane }),
   /** `full`: past the line limit in Settings (Show Diff Anyway). */
-  commitDiff: (id: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null, exact = false) =>
-    invoke<FileDiff[]>("commit_diff", { id, path, wholeFile, full, lane, exact }),
+  commitDiff: (id: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<FileDiff[]>("commit_diff", { id, path, wholeFile, full, lane, ignoreWhitespace }),
   /** The diffs of the commit's files from the `from`th on, as many as fit `budget` lines. */
-  commitDiffPage: (id: string, from: number, budget: number, wholeFile: boolean, lane: string | null = null, exact = false) =>
-    invoke<DiffPage>("commit_diff_page", { id, from, budget, wholeFile, lane, exact }),
+  commitDiffPage: (id: string, from: number, budget: number, wholeFile: boolean, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<DiffPage>("commit_diff_page", { id, from, budget, wholeFile, lane, ignoreWhitespace }),
   /** Stop the reads running in these lanes: their answers are no longer wanted. */
   stopReads: (lanes: string[]) => invoke<void>("stop_reads", { lanes }),
   compare: (base: string, target: string, mode: CompareMode) => invoke<Comparison>("compare", { base, target, mode }),
@@ -309,19 +309,19 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   compareWithWorkingCopy: (commit: string, path: string) => invoke<Comparison>("compare_with_working_copy", { commit, path }),
   compareStashWithWorkingCopy: (index: number, id: string, path: string | null, lane: string | null = null) =>
     invoke<Comparison>("compare_stash_with_working_copy", { index, id, path, lane }),
-  compareDiff: (from: string, to: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null, exact = false) =>
-    invoke<FileDiff[]>("compare_diff", { from, to, path, wholeFile, full, lane, exact }),
+  compareDiff: (from: string, to: string, path: string | null, wholeFile: boolean, full = false, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<FileDiff[]>("compare_diff", { from, to, path, wholeFile, full, lane, ignoreWhitespace }),
   /** A page of a comparison's diffs, from the `start`th file until about `budget` lines. */
-  compareDiffPage: (from: string, to: string, start: number, budget: number, wholeFile: boolean, lane: string | null = null, exact = false) =>
-    invoke<DiffPage>("compare_diff_page", { from, to, start, budget, wholeFile, lane, exact }),
+  compareDiffPage: (from: string, to: string, start: number, budget: number, wholeFile: boolean, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<DiffPage>("compare_diff_page", { from, to, start, budget, wholeFile, lane, ignoreWhitespace }),
   /** A comparison's files with their line counts from the `countFrom`th on. */
   compareCounts: (from: string, to: string, countFrom: number, lane: string | null = null) =>
     invoke<FileChange[]>("compare_counts", { from, to, countFrom, lane }),
   /** The full id of the commit a SHA prefix names, anywhere in the repository. */
   resolveCommit: (prefix: string) => invoke<string | null>("resolve_commit", { prefix }),
   fileHistory: (path: string, rev: string | null, lane: string | null = null) => invoke<FileHistory>("file_history", { path, rev, lane }),
-  fileHistoryCompare: (left: { commit: string; path: string }, right: { commit: string; path: string }, wholeFile: boolean, full = false, lane: string | null = null, exact = false) =>
-    invoke<FileDiff>("file_history_compare", { left, right, wholeFile, full, lane, exact }),
+  fileHistoryCompare: (left: { commit: string; path: string }, right: { commit: string; path: string }, wholeFile: boolean, full = false, lane: string | null = null) =>
+    invoke<FileDiff>("file_history_compare", { left, right, wholeFile, full, lane }),
   blame: (path: string, rev: string, options: BlameOptions, lane: string | null = null) => invoke<Blame>("blame", { path, rev, options, lane }),
   lineHistory: (path: string, line: number, rev: string, lane: string | null = null) => invoke<string[]>("line_history", { path, line, rev, lane }),
   files: () => invoke<string[]>("files"),
@@ -343,8 +343,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** What Local History couldn't write lately, while some of it waits; null when all was written. */
   localHistoryProblem: () => invoke<LocalHistoryProblem | null>("local_history_problem"),
   /** What version `id` of `path` changed since `base`, or with `againstDisk` how the file on disk differs from it. */
-  localVersionDiff: (path: string, id: string, base: string | null, againstDisk: boolean, wholeFile: boolean, full = false, lane: string | null = null) =>
-    invoke<FileDiff[]>("local_version_diff", { path, id, base, againstDisk, wholeFile, full, lane }),
+  localVersionDiff: (path: string, id: string, base: string | null, againstDisk: boolean, wholeFile: boolean, full = false, lane: string | null = null, ignoreWhitespace = false) =>
+    invoke<FileDiff[]>("local_version_diff", { path, id, base, againstDisk, wholeFile, full, lane, ignoreWhitespace }),
   saveLocalVersion: (id: string, to: string) => invoke<void>("save_local_version", { id, to }),
   filePickaxe: (path: string, text: string, matchCase: boolean, rev: string, lane: string | null = null) =>
     invoke<string[]>("file_pickaxe", { path, text, matchCase, rev, lane }),

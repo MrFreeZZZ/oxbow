@@ -6,14 +6,16 @@
   import { untrack, type Snippet } from "svelte";
   import { quoteGitArg } from "./compareRefs";
   import { stopped } from "./api";
-  import { diffSettings, prefs, wholeByDefault } from "./prefs.svelte";
+  import { diffSettings, wholeByDefault } from "./prefs.svelte";
   import type { CompareFile, Comparison, FileChange, FileDiff, DiffPage } from "./types";
   import { shortId } from "./format";
   import { CountTurns } from "./counting";
   import DiffView from "./DiffView.svelte";
   import ComparisonDiffPane from "./ComparisonDiffPane.svelte";
 
+  import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
+  const ignoring = $derived(scope.textSelection.has(ignoreSpaces));
   const { api } = scope;
 
   let {
@@ -74,7 +76,7 @@
 
   /** What the counts are for: the two sides and the settings that change them. */
   const comparisonKey = $derived(`${c.from}\0${c.targetId}`);
-  const countKey = $derived(`${comparisonKey}\0${diffSettings()}`);
+  const countKey = $derived(`${comparisonKey}\0${diffSettings(ignoring)}`);
   /** The files as far as they are known: until the counts come, a loaded diff has them. */
   const files = $derived.by<CompareFile[]>(() => {
     const done = counted?.key === countKey ? counted : null;
@@ -119,7 +121,7 @@
   function count(key: string, run: number, from: string, to: string, first: FileChange[]) {
     if (!turns.start(key, run, countKey)) return;
     // A diff that ignores whitespace counts fewer lines than the list does: count them all.
-    const skip = prefs.get("oxbow.diff.ignoreWhitespace") ? 0 : first.length;
+    const skip = ignoring ? 0 : first.length;
     firstFiles = { key, files: new Map(first.map((f) => [f.path, f])) };
     api.compareCounts(from, to, skip, COUNTS).then(
       (list) => {
@@ -165,7 +167,7 @@
           show(summary.diffs);
           return;
         }
-        api.compareDiffPage(from, to, 0, PAGE_LINES, wholeFile, DIFF).then((page) => {
+        api.compareDiffPage(from, to, 0, PAGE_LINES, wholeFile, DIFF, ignoring).then((page) => {
           if (!still()) return;
           count(key, run, from, to, page.diffs.map((d) => d.file));
           summary = page;
@@ -181,7 +183,7 @@
           show([cached]);
           return;
         }
-        api.compareDiff(from, to, path, wholeFile, false, DIFF).then((d) => {
+        api.compareDiff(from, to, path, wholeFile, false, DIFF, ignoring).then((d) => {
           if (still()) show(d);
         }, failed);
       }
@@ -197,7 +199,7 @@
     const wholeFile = whole;
     const still = () => request === turn && c === comparison && countKey === key && tab === null && whole === wholeFile;
     loadingMore = true;
-    api.compareDiffPage(c.from, c.targetId, page.next, PAGE_LINES, wholeFile, DIFF).then(
+    api.compareDiffPage(c.from, c.targetId, page.next, PAGE_LINES, wholeFile, DIFF, ignoring).then(
       (more) => {
         if (!still()) return;
         loadingMore = false;
@@ -273,6 +275,7 @@
         </p>
       {/if}
       <DiffView
+        {ignoring}
         {fullWidthOneSided}
         fileActions={embedded && shownTab !== null ? fileActions : undefined}
         bind:this={diffView}
@@ -284,7 +287,7 @@
         pending={tab === null && shownTab === null && summary?.next != null ? c.files.length - diffs.length : 0}
         onMore={loadMore}
         onToggleWhole={() => (whole = !whole)}
-        loadFull={(d) => api.compareDiff(c.from, c.targetId, d.file.path, whole, true, FULL).then((all) => all[0])}
+        loadFull={(d) => api.compareDiff(c.from, c.targetId, d.file.path, whole, true, FULL, ignoring).then((all) => all[0])}
         command={(d) => `git diff ${c.from} ${c.targetId} -- ${quoteGitArg(`:(literal)${d.file.path}`)}`}
       />
     </ComparisonDiffPane>

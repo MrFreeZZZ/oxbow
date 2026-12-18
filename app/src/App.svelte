@@ -64,6 +64,7 @@
     /** The sidebar of a wide window put away with its button, kept between launches. */
     sideHidden: boolean;
   } = $props();
+  const tabFilters = useTextSelection();
   const scope = useRepoScope();
   const { kept, ci } = scope;
   const keepRequest = keepRequestInRepo.bind(null, scope);
@@ -89,6 +90,8 @@
     if (showHome) showHome();
     else overviewShown = true;
   };
+  import { useTextSelection } from "./lib/textSelection.svelte";
+  import { ignoreSpaces } from "./lib/textFilters";
   import { prefs } from "./lib/prefs.svelte";
   import SearchField from "./lib/SearchField.svelte";
   import SearchBar from "./lib/SearchBar.svelte";
@@ -1724,7 +1727,7 @@
     add("sidebar", toggleSidebar, sideOut ? "Hide Sidebar" : "Show Sidebar");
     add("diffLayout", () => void prefs.set("oxbow.diff.layout", prefs.get("oxbow.diff.layout") === "split" ? "unified" : "split"), prefs.get("oxbow.diff.layout") === "split" ? "Show Diffs Unified" : "Show Diffs Side by Side");
     add("wrap", () => void prefs.set("oxbow.diff.wrap", !prefs.get("oxbow.diff.wrap")));
-    add("whitespace", () => void prefs.set("oxbow.diff.ignoreWhitespace", !prefs.get("oxbow.diff.ignoreWhitespace")), prefs.get("oxbow.diff.ignoreWhitespace") ? "Show Whitespace Changes" : "Ignore Whitespace Changes");
+    add("whitespace", () => tabFilters.toggle(ignoreSpaces), tabFilters.ignoring ? "Show Whitespace Changes" : "Ignore Whitespace Changes");
     if (canBack(trail)) add("back", goBack, `Go Back to ${placeName(trail.places[trail.at - 1])}`);
     if (canForward(trail)) add("forward", goForward, `Go Forward to ${placeName(trail.places[trail.at + 1])}`);
     add("nextChange", () => void stepAnyChange(1));
