@@ -313,7 +313,7 @@ Choose a package from the **Download** table in the [latest Release](https://git
 - **Linux x64:** `.AppImage` or `.deb`.
 - **Windows x64:** `-setup.exe`. The installer ships without an Authenticode signature.
 
-In **Settings → General → Updates**, select **Check Now**. When an update is available, **Release Notes** shows what changed. The **Download** table links to packages for each platform.
+In **Settings → General → Updates**, select **Check Now**. If the update includes **Release Notes**, expand them to see what changed. The **Download** table links to packages for each platform.
 
 On macOS and Windows, or if you use the Linux AppImage, choose **Download Update** to update in the app. Oxbow verifies the download against the signature in `latest.json`. For a Linux `.deb` installation, download the new package from the release page.
 

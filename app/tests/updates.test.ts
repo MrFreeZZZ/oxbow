@@ -49,7 +49,9 @@ test("manual checks distinguish available, no newer build, checking and failure"
   assert.equal(updateNotice(info, "auto", make({ state: "checking" }), null).title, "Checking for updates…");
   assert.equal(updateNotice(info, "auto", make({ state: "current" }), null).title, "No newer update available");
   assert.equal(updateNotice(info, "auto", make({ state: "failed", message: "No connection" }), null).message, "No connection");
-  assert.equal(updateNotice(info, "auto", make({ state: "available", release: { version: "0.1.551", notes: null } }), null).title, "Oxbow 0.1.551 is available");
+  const available = updateNotice(info, "auto", make({ state: "available", release: { version: "0.1.551", notes: null } }), null);
+  assert.equal(available.title, "Oxbow 0.1.551 is available");
+  assert.equal(available.message, "");
 });
 
 test("download progress handles missing lengths and never promises more than 100 percent", async () => {
