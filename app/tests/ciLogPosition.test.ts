@@ -2,8 +2,22 @@ import type { LogChunk } from "../src/lib/ci/types.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EditorState } from "@codemirror/state";
-import { logAnchor, logChange, logMatches, logReader, sameJob } from "../src/lib/ci/logPosition.ts";
+import { logAnchor, logChange, logMatches, logReader, returnedToEnd, sameJob } from "../src/lib/ci/logPosition.ts";
 import { failedJobs, githubRun } from "./fixtures/ci.ts";
+
+test("resume only when scrolling down to the last line", () => {
+  assert.equal(returnedToEnd(undefined,100,100),false);
+  assert.equal(returnedToEnd(100,99.5,100),true);
+  assert.equal(returnedToEnd(100,75,100),false);
+  assert.equal(returnedToEnd(0,0,0),false);
+});
+
+test("growing the pane after a partial scroll keeps Follow paused", () => {
+  const endAtInput = 1927;
+  assert.equal(returnedToEnd(endAtInput,1798,1927),false);
+  assert.equal(returnedToEnd(endAtInput,1627,1627),false);
+  assert.equal(returnedToEnd(1627,1627,1627),true);
+});
 
 test("resizeWithHit", () => {
   const doc = EditorState.create({doc:"row\n".repeat(99999)}).doc;

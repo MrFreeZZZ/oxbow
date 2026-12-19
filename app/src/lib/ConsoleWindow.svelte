@@ -7,6 +7,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { onDestroy, tick } from "svelte";
   import { api } from "./api";
+  import FollowSwitch from "./FollowSwitch.svelte";
   import ConsoleLog from "./ConsoleLog.svelte";
   import ConsoleDetails from "./ConsoleDetails.svelte";
   import FindField from "./FindField.svelte";
@@ -671,9 +672,7 @@
           {unseen ? unseen.toLocaleString("en-US") + (unseen === 1 ? " new entry" : " new entries") : "Jump to Latest"}
         </button>
       {/if}
-      <button class="follow" role="switch" aria-checked={following} onclick={() => following ? pause() : latest()}>
-        Follow <span class="switch" class:on={following}><span class="knob"></span></span>
-      </button>
+      <FollowSwitch {following} onclick={() => following ? pause() : latest()} />
     </footer>
   </div>
 
@@ -715,7 +714,7 @@
 <style>
   .console, .workspace { height: 100%; background: var(--win); position: relative; }
   .workspace { display: flex; flex-direction: column; }
-  header, .tools, footer, .follow, .link { display: flex; align-items: center; gap: var(--space-2); }
+  header, .tools, footer, .link { display: flex; align-items: center; gap: var(--space-2); }
   header, .tools, footer { flex-shrink: 0; padding: 0 14px; }
   header, .tools { border-bottom: 0.5px solid var(--sep); }
   header { height: 52px; }
@@ -747,32 +746,6 @@
   .narrow footer { height: 30px; }
   footer { height: 36px; border-top: 1px solid var(--sep); font-size: var(--text-small); color: var(--text2); }
   .link { margin-right: 6px; padding-right: 14px; border-right: 1px solid var(--sep); }
-  .follow { color: var(--text); }
-  .switch {
-    position: relative;
-    width: 28px;
-    height: 16px;
-    border-radius: var(--radius-pill);
-    background: var(--switch-off);
-    transition: background-color 0.15s;
-  }
-  .switch.on {
-    background: var(--accent);
-  }
-  .knob {
-    position: absolute;
-    left: 2px;
-    top: 2px;
-    width: 12px;
-    height: 12px;
-    border-radius: var(--radius-pill);
-    background: #fff;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-    transition: transform 0.15s;
-  }
-  .switch.on .knob {
-    transform: translateX(12px);
-  }
   .dim {
     position: absolute;
     inset: 0 0 0 0;

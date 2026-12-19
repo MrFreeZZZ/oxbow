@@ -6,13 +6,13 @@
   import { codeEditorTheme } from "../codeEditorTheme";
   import { prefs, effectiveCodeTheme } from "../prefs.svelte";
   import { logLinks, severity, timestamp, type DecodedLog } from "./logText";
-  import { logAnchor, logChange } from "./logPosition";
+  import { logAnchor, logChange, returnedToEnd } from "./logPosition";
   import type { Navigation } from "./view";
 
-  let { data, pattern, hit, initialLine, restoreFocus, wrap, live, follow = $bindable(), openHistory, openSource, name, sha, skipped }:
+  let { data, pattern, hit, initialLine, restoreFocus, wrap, live, searching, follow = $bindable(), openHistory, openSource, name, sha, skipped }:
     Pick<Navigation, "openHistory" | "openSource"> & {
       initialLine?: number; restoreFocus?: boolean;
-      data: DecodedLog; pattern: RegExp | null; hit?: number; wrap: boolean; live: boolean;
+      data: DecodedLog; pattern: RegExp | null; hit?: number; wrap: boolean; live: boolean; searching: boolean;
       follow: boolean; name: string; sha: string; skipped: number;
     } = $props();
 
@@ -23,7 +23,8 @@
   // A large jump just after expanding the pane can repeatedly move that estimate.
   // Keep the fixed-height map when every line already fits.
   let columns = $state(0);
-  let previous = "", guiding = true, lastError = -1;
+  let endAtInput: number | undefined;
+  let previous = "", guiding = false, lastError = -1;
   let paintState: { spans: DecodedLog["spans"]; pattern: RegExp | null; hit?: number; sha: string };
 
   function paint(view: EditorView) {
@@ -88,7 +89,7 @@
     return true;
   }
   function anchor(view: EditorView) {
-    const target = logAnchor(live && follow, hit, guiding ? data.error : -1);
+    const target = logAnchor(follow, hit, guiding ? data.error : -1);
     if (target === "snapshot") return view.scrollSnapshot();
     if (target === "end") return EditorView.scrollIntoView(view.state.doc.length, {y:"end", yMargin:4});
     return EditorView.scrollIntoView(Math.min(target, view.state.doc.length), {y:"center"});
@@ -100,13 +101,15 @@
   }
   export function jump() {
     if (!editor) return;
+    endAtInput = undefined;
     guiding = true;
     editor.focus();
     if (data.error >= 0) editor.dispatch({effects:anchor(editor)});
   }
   function stop() {
     guiding = false;
-    if (live && follow) follow = false;
+    endAtInput = undefined;
+    follow = false;
   }
   function lineGutter(offset: number) {
     return lineNumbers({formatNumber:n=>String(n + offset)});
@@ -116,7 +119,6 @@
   }
 
   onMount(() => {
-    if (initialLine !== undefined) guiding = false;
     previous = data.text;
     paintState = {spans:data.spans, pattern, hit, sha};
     const view = new EditorView({
@@ -130,6 +132,7 @@
           keydown(e,view) {
             if (e.key === "Enter" && activate(e)) return true;
             if (/^(PageUp|PageDown|Home|End|Arrow\w+)$/.test(e.key)) stop();
+            if (/^(PageDown|End|ArrowDown)$/.test(e.key)) endAtInput = scrollEnd();
             if (!e.shiftKey && !e.ctrlKey && !e.metaKey && ["PageUp","PageDown"].includes(e.key)) {
               const box = view.scrollDOM;
               box.scrollTop += (e.key === "PageUp" ? -1 : 1) * Math.max(1, box.clientHeight - view.defaultLineHeight);
@@ -147,11 +150,30 @@
     editor = view;
     const scroller = view.scrollDOM;
     scroller.classList.add("thin-scroll");
-    // Scroll events also fire during wrapping and measurement. Only pause
-    // Follow on reader input, including a scrollbar drag or selection.
-    const wheel = (e: WheelEvent) => { guiding = false; if (e.deltaY < 0) stop(); };
+    // A resize can move the end up to the reader before ResizeObserver runs.
+    function scrollEnd() {
+      return scroller.scrollHeight - scroller.clientHeight;
+    }
+    function wheel(e: WheelEvent) {
+      guiding = false;
+      if (e.deltaY < 0) stop();
+      if (e.deltaY > 0 && !follow) {
+        endAtInput = scrollEnd();
+        // Passive wheel events can arrive after the viewport has already moved.
+        trackScroll();
+      }
+    }
+    function pointerDown() {
+      stop();
+      endAtInput = scrollEnd();
+    }
+    function trackScroll() {
+      if (!live || follow || searching || !view.state.selection.main.empty) return;
+      if (returnedToEnd(endAtInput, scroller.scrollTop, scrollEnd())) follow = true;
+    }
+    scroller.addEventListener("scroll",trackScroll);
     scroller.addEventListener("wheel",wheel,{passive:true});
-    scroller.addEventListener("pointerdown",stop);
+    scroller.addEventListener("pointerdown",pointerDown);
 
     // A wider pane can collapse wrapped lines and clamp scrollTop before
     // ResizeObserver runs. Give CodeMirror an anchor before it measures.
@@ -160,6 +182,7 @@
       if (editor !== view) return;
       const width = scroller.clientWidth, height = scroller.clientHeight;
       if (!width || !height || width === lastWidth && height === lastHeight) return;
+      endAtInput = undefined;
       lastWidth = width;
       lastHeight = height;
       view.dispatch({effects:anchor(view)});
@@ -174,7 +197,7 @@
       if (editor !== view) return;
       measureColumns();
       if (entries.some(e => e.target === scroller)) anchorResize();
-      if (live && follow && scroller.clientHeight) scroller.scrollTop = scroller.scrollHeight;
+      if (follow && scroller.clientHeight) scroller.scrollTop = scroller.scrollHeight;
     });
     resize.observe(scroller);
     if (gutters) resize.observe(gutters);
@@ -182,7 +205,7 @@
     const line = initialLine, focus = restoreFocus;
     const frame = requestAnimationFrame(() => {
       if (editor !== view) return;
-      if (line != null && !(live && follow)) {
+      if (line != null && !follow) {
         const n = Math.min(view.state.doc.lines, Math.max(1, line - skipped));
         view.dispatch({effects:EditorView.scrollIntoView(view.state.doc.line(n).from,{y:"start",yMargin:0})});
       }
@@ -192,8 +215,9 @@
       window.removeEventListener("resize",anchorResize);
       cancelAnimationFrame(frame);
       resize.disconnect();
+      scroller.removeEventListener("scroll",trackScroll);
       scroller.removeEventListener("wheel",wheel);
-      scroller.removeEventListener("pointerdown",stop);
+      scroller.removeEventListener("pointerdown",pointerDown);
       editor = undefined;
       view.destroy();
     };
@@ -213,11 +237,12 @@
     void tick().then(() => { if (view === editor) view.requestMeasure(); });
   });
   $effect(() => {
-    const view = editor, log = data, patternNow = pattern, active = hit, tail = live && follow, revision = sha;
+    const view = editor, log = data, patternNow = pattern, active = hit, tail = follow, revision = sha;
     if (!view) return;
     untrack(() => {
       const changes = logChange(previous, log.text);
       const findChanged = paintState.pattern !== patternNow || paintState.hit !== active;
+      if (changes || findChanged || tail) endAtInput = undefined;
       const initialError = lastError !== log.error;
       lastError = log.error;
       paintState = {spans:log.spans, pattern:patternNow, hit:active, sha:revision};
@@ -225,6 +250,8 @@
       const target = active ?? (guiding && initialError ? log.error : -1);
       if (tail) effects.push(EditorView.scrollIntoView(log.text.length,{y:"end",yMargin:4}));
       else if (target >= 0 && (initialError || findChanged)) effects.push(EditorView.scrollIntoView(target,{y:"center"}));
+      // CodeMirror otherwise keeps the bottom pinned when a resize exposes the last line.
+      else if (changes && changes.from === previous.length) effects.push(view.scrollSnapshot());
       previous = log.text;
       view.dispatch({changes,effects});
     });

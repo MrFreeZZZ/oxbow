@@ -151,7 +151,7 @@
 .ci-view .logtools{padding:5px 12px;gap:3px;font-size:var(--text-small)}
 .ci-view .logtools>strong{margin-left:4px}
 .ci-view .logtools>.grow{flex:1 0 0}
-.ci-view .logtools .follow{padding:0 6px}
+.ci-view .logtools .follow{padding:0 6px;height:24px}
 .ci-view .jump-log{gap:4px;padding:0 8px;color:var(--red);background:color-mix(in srgb,var(--red-soft) 70%,transparent)}
 .ci-view .stepbar{padding:0 8px 4px}
 .ci-view .stepbar button{max-width:100%;color:var(--text2);padding:0 6px}

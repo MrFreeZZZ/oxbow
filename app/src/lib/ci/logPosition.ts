@@ -18,6 +18,11 @@ export function logChange(previous: string, text: string) {
   return { from, to: previous.length, insert: text.slice(from) };
 }
 
+// Resizing or wrapping can clamp scrollTop to a smaller maximum without reader input.
+export function returnedToEnd(endAtInput: number | undefined, top: number, max: number) {
+  return endAtInput === max && max > 0 && max - top <= 2;
+}
+
 export function logAnchor(tail: boolean, hit: number | undefined, error: number) {
   if (tail) return "end";
   if (hit != null) return hit;

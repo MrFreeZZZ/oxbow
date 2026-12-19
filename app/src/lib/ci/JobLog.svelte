@@ -3,6 +3,7 @@
   import { tick, untrack, onMount } from "svelte";
   import Icon from "../LucideIcon.svelte";
   import Spinner from "../Spinner.svelte";
+  import FollowSwitch from "../FollowSwitch.svelte";
   import FindField from "../FindField.svelte";
   import { findPattern } from "../consoleView";
   import { resizeSplitter } from "../resizeSplitter";
@@ -235,8 +236,7 @@
       {/if}
     {/if}
     {#if live && data.text}
-      <button class="button mini follow" class:quiet={follow} aria-pressed={follow} title="Follow output"
-        onclick={()=>{follow=!follow; if (follow) clearSearch();}}><Icon name="arrow-down" size={13}/>Follow</button>
+      <FollowSwitch following={follow} title="Follow output" onclick={()=>{follow=!follow; if (follow) clearSearch();}} />
     {/if}
     {#if all.error>=0 && (full || showJump)}
       <button class="button mini jump-log" onclick={jump}><Icon name="arrow-down" size={13} color="var(--red)"/>Jump to error</button>
@@ -269,7 +269,7 @@
       </div>
     {/if}
     {#key step}
-      <LogViewer bind:this={viewer} initialLine={restored?.step===chosen?restored?.line:undefined} restoreFocus={restored?.focused} {data} {pattern} hit={hits?.at(at)?.from} {wrap} {live} bind:follow {openSource} {openHistory}
+      <LogViewer bind:this={viewer} initialLine={restored?.step===chosen?restored?.line:undefined} restoreFocus={restored?.focused} {data} {pattern} hit={hits?.at(at)?.from} {wrap} {live} {searching} bind:follow {openSource} {openHistory}
         name={"Job output · "+job.name} {sha} {skipped}/>
     {/key}
   {:else if !error}
