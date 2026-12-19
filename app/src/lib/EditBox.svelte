@@ -10,7 +10,11 @@
   import { codeEditorSyntax, codeEditorTheme, type SyntaxText } from "./codeEditorTheme";
   import { useRepoScope } from "./repoScope";
 
+  import { editorFind, showMatches } from "./editorFind";
+  import type { ColumnSearch } from "./conflictNavigation";
+
   let {
+    search,
     path,
     syntaxText,
     value,
@@ -18,8 +22,10 @@
     tintOf = () => undefined,
     label,
     focus = false,
+    immediate = false,
     onedit,
   }: {
+    search?: ColumnSearch;
     path: string;
     syntaxText?: SyntaxText;
     /** The starting text; what is typed then goes to `onedit`. */
@@ -31,6 +37,7 @@
     label: string;
     /** Takes the focus when it first shows, with the caret at the end. */
     focus?: boolean;
+    immediate?: boolean;
     onedit: (value: string) => void;
   } = $props();
 
@@ -107,6 +114,7 @@
         doc: value,
         extensions: [
           codeEditorTheme,
+          editorFind,
           codeEditorSyntax(path, syntaxText, scope.isActive),
           numbers.of(numbered(untrack(() => first))),
           history(),
@@ -129,7 +137,8 @@
             if (!update.docChanged) return;
             unsent = true;
             clearTimeout(timer);
-            timer = setTimeout(flush, pauseFor(update.state.doc.length));
+            if (immediate) flush();
+            else timer = setTimeout(flush, pauseFor(update.state.doc.length));
           }),
           tints,
           theme,
@@ -158,6 +167,12 @@
   $effect(() => {
     tintOf(0, "");
     untrack(() => view?.dispatch({ effects: retint.of(null) }));
+  });
+
+  $effect(() => {
+    const target = view;
+    const next = search;
+    if (target) untrack(() => showMatches(target, next));
   });
 </script>
 

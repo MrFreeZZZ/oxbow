@@ -8,13 +8,14 @@
   import { prefs } from "./prefs.svelte";
   import { useRepoScope } from "./repoScope";
 
-  let { path, text, matches, at, jump, scrollToFind, wrap = false }: {
+  let { path, text, matches, at, jump, scrollToFind, highlightedLines, wrap = false }: {
     path: string;
     text: string;
     matches: BrowseMatches | null;
     at: number;
     jump: BrowseJump | null;
     scrollToFind: boolean;
+    highlightedLines?: ReadonlySet<number>;
     wrap?: boolean;
   } = $props();
   let host = $state<HTMLDivElement>();
@@ -25,9 +26,10 @@
 
   const searchHit = Decoration.mark({ class: "browse-find-hit" });
   const activeHit = Decoration.mark({ class: "browse-find-hit browse-find-active" });
+  const highlightedLine = Decoration.line({ class: "browse-highlighted-line" });
   const activeLine = Decoration.line({ class: "browse-result-line" });
   type Hit = { from: number; to: number };
-  type Paint = { matches: BrowseMatches | null; active: Hit | undefined; line: number | undefined; result: Hit | undefined };
+  type Paint = { highlightedLines?: ReadonlySet<number>; matches: BrowseMatches | null; active: Hit | undefined; line: number | undefined; result: Hit | undefined };
   const show = StateEffect.define<Paint>();
   const findState = StateField.define({
     create: (): Paint => ({ matches: null, active: undefined, line: undefined, result: undefined }),
@@ -45,8 +47,16 @@
       if (update.viewportChanged || update.startState.field(findState) !== update.state.field(findState)) this.paint(update.view);
     }
     paint(view: EditorView) {
-      const { matches, active, line, result } = view.state.field(findState);
+      const { matches, active, line, result, highlightedLines } = view.state.field(findState);
       const ranges = [];
+      if (highlightedLines?.size) {
+        const doc = view.state.doc;
+        const last = doc.lineAt(view.viewport.to).number;
+        for (let n = doc.lineAt(view.viewport.from).number; n <= last; n++) {
+          const start = doc.line(n).from;
+          if (start !== line && highlightedLines.has(n)) ranges.push(highlightedLine.range(start));
+        }
+      }
       if (line !== undefined && line >= view.viewport.from && line <= view.viewport.to) ranges.push(activeLine.range(line));
       for (const { from, to } of view.visibleRanges) {
         if (result && result.from < to && result.to > from) {
@@ -132,7 +142,7 @@
     lastView = view;
     lastJump = jump;
     view.dispatch({ effects: [
-      show.of({ matches, active, line, result }),
+      show.of({ matches, active, line, result, highlightedLines }),
       ...(target !== undefined ? [EditorView.scrollIntoView(target, { y: "center" })] : []),
     ] });
   });
@@ -149,5 +159,6 @@
   .code :global(.browse-measuring .cm-gutters) { visibility: hidden; }
   .code :global(.browse-find-hit) { background: var(--found-bg); }
   .code :global(.browse-find-active) { box-shadow: 0 0 0 1px var(--found-ring); }
+  .code :global(.browse-highlighted-line) { background: var(--orange-soft); }
   .code :global(.browse-result-line) { background: var(--found-bg); }
 </style>

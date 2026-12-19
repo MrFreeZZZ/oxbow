@@ -990,7 +990,9 @@ export type MergeMethod = "merge" | "squash" | "rebase" | "fastForward";
 export type OperationKind = "merge" | "squash" | "rebase" | "cherryPick" | "revert" | "stashApply" | "am";
 /** A side of a conflict as git names the index stages: ours is stage 2, theirs stage 3. */
 export type ConflictSide = "ours" | "theirs";
-export type Pick = "ours" | "theirs" | "oursThenTheirs" | "theirsThenOurs";
+export type ConflictRevision = { rev: string; path: string };
+export type ConflictHistory = { entries: [CommitBrief, Hunk[]][]; more: boolean };
+export type Pick = "base" | "ours" | "theirs" | "oursThenTheirs" | "theirsThenOurs";
 /** What replaces one conflict: a side, or lines written by hand (none: the conflict goes). */
 export type Resolution = Pick | { lines: string[] };
 
@@ -1065,8 +1067,10 @@ export interface ConflictFile {
   /** One side renamed the file to this path. */
   renamed: { from: string; side: ConflictSide } | null;
   chunks: Chunk[];
-  /** No line break at the end of the file. */
+  /** Default EOF for unresolved conflicts and manually written lines. */
   openEnd: boolean;
+  /** Missing final LF in Git stage order (base, ours, theirs). */
+  openStages?: [boolean, boolean, boolean];
   /** Opaque version of the index sides and working file: decisions go stale if either changes. */
   stages: string;
   /** Exact working text, for review before staging. */

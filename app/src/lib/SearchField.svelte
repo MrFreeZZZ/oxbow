@@ -1,14 +1,13 @@
 <script lang="ts">
-  import Spinner from "./Spinner.svelte";
+  import SearchControl from "./SearchControl.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
-  import { shortcut, withKeys } from "./keys";
-  import { combo } from "./shortcuts";
+  import { shortcut } from "./keys";
   // The toolbar search field: a mode token (Message, Code, Author, File, SHA), the text, and the
   // place of the selected commit among the matches with arrows to the previous and next one.
 
   import type { HistoryRow } from "./types";
-  import { MODES, type Mode } from "./search.svelte";
+  import { MODES } from "./search.svelte";
 
   const scope = useRepoScope();
   const { search, nav } = scope;
@@ -29,45 +28,14 @@
     onLeave?: () => void;
   } = $props();
 
-  let input = $state<HTMLInputElement>();
-  let menu = $state(false);
-  let field = $state<HTMLDivElement>();
-  let popup = $state<HTMLDivElement>();
-  let menuCenter = $state<number>();
-  let menuRoom = $state<number>();
-
-  $effect(() => {
-    if (!menu || !field || !popup) return;
-    const anchor = field;
-    const panel = popup;
-    function position() {
-      const box = anchor.getBoundingClientRect();
-      const half = panel.getBoundingClientRect().width / 2;
-      const center = Math.max(8 + half, Math.min(box.left + box.width / 2, window.innerWidth - 8 - half));
-      menuCenter = center - box.left;
-      menuRoom = Math.max(0, window.innerHeight - box.bottom - 6 - 8);
-    }
-    position();
-    const observer = new ResizeObserver(position);
-    observer.observe(anchor);
-    observer.observe(panel);
-    const header = anchor.closest("header");
-    if (header) observer.observe(header);
-    window.addEventListener("resize", position);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", position);
-    };
-  });
-
+  let field = $state<SearchControl>();
   const parsed = $derived(search.parsed);
   const label = $derived(MODES.find((m) => m.mode === parsed.mode)?.label ?? "Message");
   const at = $derived(selected ? matches.indexOf(selected) : -1);
   const modes = $derived(MODES.filter((m) => m.mode !== "sha" || search.looksLikeSha || parsed.mode === "sha"));
 
   export function focus() {
-    input?.focus();
-    input?.select();
+    field?.focus();
   }
 
   /** The next match below the selected commit, or the previous one above it. */
@@ -87,226 +55,69 @@
     search.remember();
   }
 
-  function onKey(event: KeyboardEvent) {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      step(event.shiftKey ? -1 : 1);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      if (menu) menu = false;
-      else if (search.input) search.clear();
-      else if (onLeave) onLeave();
-      else input?.blur();
-    } else if (event.key === "ArrowDown" && (event.metaKey || event.ctrlKey || event.altKey)) {
-      event.preventDefault();
-      step(1);
-    } else if (event.key === "ArrowUp" && (event.metaKey || event.ctrlKey || event.altKey)) {
-      event.preventDefault();
-      step(-1);
-    }
-  }
-
-  function openMenu() {
-    input?.focus();
-    menu = !menu;
-    if (menu) search.countModes(rows);
-  }
-
-  function pick(mode: Mode) {
-    search.pick(mode);
-    menu = false;
-    input?.focus();
-  }
-
   const count = (n: number | null | undefined) => (n === undefined ? "" : n === null ? "…" : n === 1 ? "1 commit" : `${n.toLocaleString()} commits`);
 </script>
 
-<svelte:window
-  onkeydown={(event) => {
-    if (!scope.isActive()) return;
-    if (menu && event.key === "Escape") {
-      event.preventDefault();
-      menu = false;
-      input?.focus();
-    }
-  }}
-/>
-
-<div class="field" bind:this={field} class:has-query={search.input.length > 0} class:search-menu-open={menu}>
-  <div class="control search-control" class:search-menu-open={menu}>
-    <LucideIcon name="search" size={13} />
-    <!-- Keep the field focused: macOS WebKit does not focus a button on a mouse click. -->
-    <button class="token" onmousedown={(event) => { if (event.button === 0) event.preventDefault(); }} onclick={openMenu} aria-haspopup="menu" aria-expanded={menu} aria-label="Search in {label}">
-      {label}
-      <LucideIcon name="chevron-down" size={11} color="var(--text2)" />
-    </button>
-    <input
-      bind:this={input}
-      bind:value={search.input}
-      onkeydown={onKey}
-      oninput={() => search.takePrefix()}
-      onblur={() => search.remember()}
-      placeholder="Search history"
-      spellcheck="false"
-      autocomplete="off"
-      aria-label="Search history"
-      title={withKeys("Search History", combo("find"))}
-    />
-    {#if search.active}
-      <span class="place" aria-live="polite">
-        {#if search.busy && !search.result}
-          <Spinner label="Searching" />
-        {:else if matches.length}
-          {at >= 0 ? `${at + 1} of ${matches.length}` : `${matches.length}`}
-        {:else}
-          None
-        {/if}
+<SearchControl
+  bind:this={field} bind:value={search.input} {label} {at} {step} {onLeave}
+  placeholder="Search history" title="Search History" active={search.active}
+  busy={search.busy && !search.result} count={matches.length}
+  clear={() => search.clear()} onInput={() => search.takePrefix()} onBlur={() => search.remember()}
+  onOpen={() => search.countModes(rows)}
+>
+  {#snippet children(close)}
+    <div class="heading">{parsed.text ? `Search “${parsed.text}” in` : "Search in"}</div>
+    {#each modes as m (m.mode)}
+      <button class="mode" class:on={m.mode === parsed.mode} role="menuitemradio" aria-checked={m.mode === parsed.mode} onclick={() => { search.pick(m.mode); close(); }}>
+        <span class="check">{#if m.mode === parsed.mode}<LucideIcon name="check" size={14} />{/if}</span>
+        <span class="what">
+          <span class="name">{m.menu}</span>
+          <span class="sub">{m.sub}</span>
+        </span>
+        {#if parsed.text}<span class="n">{count(search.counts[m.mode])}</span>{/if}
+        <span class="flag">{m.flag}</span>
+      </button>
+    {/each}
+    <div class="sep"></div>
+    <button
+      class="mode"
+      role="menuitem"
+      onclick={() => {
+        close(false);
+        nav.quickOpen = true;
+      }}
+    >
+      <span class="check"></span>
+      <span class="what">
+        <span class="name">Find in a file…</span>
+        <span class="sub">pick a file, then search its text and history</span>
       </span>
-      <button class="arrow" onclick={() => step(-1)} disabled={!matches.length} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
-        <LucideIcon name="chevron-up" size={16} />
-      </button>
-      <button class="arrow" onclick={() => step(1)} disabled={!matches.length} aria-label="Next match" title={withKeys("Next Match", "Enter")}>
-        <LucideIcon name="chevron-down" size={16} />
-      </button>
-      <button class="clear" onclick={() => search.clear()} aria-label="Clear search"><LucideIcon name="x" size={14} /></button>
-    {/if}
-  </div>
-
-  {#if menu}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="catcher" onclick={() => (menu = false)}></div>
-    <div class="pop" bind:this={popup} style:left={menuCenter === undefined ? "50%" : `${menuCenter}px`} style:max-height={menuRoom === undefined ? undefined : `${menuRoom}px`} role="menu" aria-label="Search in">
-      <div class="heading">{parsed.text ? `Search “${parsed.text}” in` : "Search in"}</div>
-      {#each modes as m (m.mode)}
-        <button class="mode" class:on={m.mode === parsed.mode} role="menuitemradio" aria-checked={m.mode === parsed.mode} onclick={() => pick(m.mode)}>
-          <span class="check">{#if m.mode === parsed.mode}<LucideIcon name="check" size={14} />{/if}</span>
-          <span class="what">
-            <span class="name">{m.menu}</span>
-            <span class="sub">{m.sub}</span>
-          </span>
-          {#if parsed.text}<span class="n">{count(search.counts[m.mode])}</span>{/if}
-          <span class="flag">{m.flag}</span>
+      {#if shortcut("quickOpen")}<span class="flag">{shortcut("quickOpen")}</span>{/if}
+    </button>
+    {#if search.recent.length}
+      <div class="sep"></div>
+      <div class="heading">Recent searches</div>
+      {#each search.recent as r (r.mode + r.text)}
+        <button
+          class="recent"
+          role="menuitem"
+          onclick={() => {
+            search.recall(r);
+            close();
+          }}
+        >
+          <LucideIcon name="clock" size={16} color="var(--text2)" />
+          <span class="chip">{MODES.find((m) => m.mode === r.mode)?.label}</span>
+          <span class="name">{r.text}</span>
         </button>
       {/each}
-      <div class="sep"></div>
-      <button
-        class="mode"
-        role="menuitem"
-        onclick={() => {
-          menu = false;
-          nav.quickOpen = true;
-        }}
-      >
-        <span class="check"></span>
-        <span class="what">
-          <span class="name">Find in a file…</span>
-          <span class="sub">pick a file, then search its text and history</span>
-        </span>
-        {#if shortcut("quickOpen")}<span class="flag">{shortcut("quickOpen")}</span>{/if}
-      </button>
-      {#if search.recent.length}
-        <div class="sep"></div>
-        <div class="heading">Recent searches</div>
-        {#each search.recent as r (r.mode + r.text)}
-          <button
-            class="recent"
-            role="menuitem"
-            onclick={() => {
-              search.recall(r);
-              menu = false;
-              input?.focus();
-            }}
-          >
-            <LucideIcon name="clock" size={16} color="var(--text2)" />
-            <span class="chip">{MODES.find((m) => m.mode === r.mode)?.label}</span>
-            <span class="name">{r.text}</span>
-          </button>
-        {/each}
-      {/if}
-      <div class="sep"></div>
-      <div class="tip">Or start with a prefix: <code>code:</code>, <code>author:</code>, <code>path:</code>, <code>msg:</code></div>
-    </div>
-  {/if}
-</div>
+    {/if}
+    <div class="sep"></div>
+    <div class="tip">Or start with a prefix: <code>code:</code>, <code>author:</code>, <code>path:</code>, <code>msg:</code></div>
+  {/snippet}
+</SearchControl>
 
 <style>
-  .field {
-    --search-focus-shadow: inset 0 0 0 0.5px var(--glass-border), var(--glass-shadow);
-    position: relative;
-    width: 300px;
-    flex-shrink: 1;
-    min-width: 200px;
-  }
-  /* Keep the input and its controls above the menu dismissal layer. */
-  .control {
-    position: relative;
-    z-index: 20;
-    width: 100%;
-  }
-  .token {
-    display: none;
-    align-items: center;
-    gap: 2px;
-    height: 22px;
-    padding: 0 5px 0 8px;
-    border-radius: var(--radius-pill);
-    background: var(--side-sel);
-    color: var(--text);
-    font-size: var(--text-small);
-    font-weight: 600;
-    flex-shrink: 0;
-  }
-  .field:focus-within .token,
-  .field.has-query .token,
-  .field.search-menu-open .token {
-    display: flex;
-  }
-  .place {
-    font-size: var(--text-caption);
-    color: var(--text2);
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-    padding: 0 2px;
-  }
-  .arrow {
-    width: 22px;
-    height: 22px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: var(--radius-pill);
-    flex-shrink: 0;
-  }
-  .arrow:disabled {
-    opacity: 0.35;
-  }
-  .arrow:not(:disabled):hover {
-    background: var(--side-sel);
-  }
-  .catcher {
-    position: fixed;
-    inset: 0;
-    z-index: 19;
-  }
-  .pop {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-    top: calc(100% + 6px);
-    z-index: 20;
-    width: min(380px, calc(100vw - 16px));
-    overflow-y: auto;
-    padding: 6px;
-    border-radius: var(--radius-xl);
-    background: var(--sheet);
-    -webkit-backdrop-filter: blur(30px) saturate(1.8);
-    backdrop-filter: blur(30px) saturate(1.8);
-    border: 0.5px solid var(--glass-border);
-    box-shadow: var(--shadow-pop);
-    display: flex;
-    flex-direction: column;
-    color: var(--text);
-  }
   .heading {
     font-size: var(--text-caption);
     font-weight: 600;

@@ -12,7 +12,7 @@
     | "check" | "circle" | "loader-circle" | "circle-help" | "info" | "cloud" | "chevrons-down-up" | "chevrons-up-down"
     | "arrow-down" | "arrow-up" | "upload" | "external-link" | "undo-2" | "life-buoy"
     | "square-check" | "square-minus" | "list-plus" | "list-checks" | "trash-2" | "copy"
-    | "align-left" | "pilcrow" | "space" | "wrap-text" | "text" | "columns-2" | "rows-2"
+    | "align-left" | "pilcrow" | "space" | "wrap-text" | "text" | "columns-2" | "columns-3" | "rows-2"
     | "fold-vertical" | "unfold-vertical" | "image" | "corner-down-left" | "arrow-right-to-line" | "pencil"
     | "file" | "user" | "arrow-right" | "circle-check"
     | "square-terminal" | "terminal" | "settings" | "shield-alert"
@@ -112,6 +112,7 @@
       "wrap-text": iconWrapText,
       "text": iconText,
       "columns-2": iconColumns2,
+      "columns-3": iconColumns2,
       "rows-2": iconColumns2,
       "fold-vertical": iconFoldVertical,
       "unfold-vertical": iconFoldVertical,
@@ -654,7 +655,7 @@
 
 {#snippet iconColumns2(name: LucideName)}
   <rect width="18" height="18" x="3" y="3" rx="2" />
-  <path d={name === "columns-2" ? "M12 3v18" : "M3 12h18"} />
+  <path d={name === "columns-3" ? "M9 3v18M15 3v18" : name === "columns-2" ? "M12 3v18" : "M3 12h18"} />
 {/snippet}
 
 {#snippet iconFoldVertical(name: LucideName)}

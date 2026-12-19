@@ -8,9 +8,15 @@ import type { Chunk, ConflictFile, ConflictSide, Pick, Resolution } from "./type
 
 /** Left is the side brought in, right the user's own work, as on the screen. */
 export type Choice = "left" | "right" | "both";
-/** A conflict picked, written by hand, merged by Oxbow (`merged`: both sides changed different
- *  lines, so both changes are in), or still open. */
-export type Decision = Choice | { lines: string[]; merged?: true } | null;
+export type Order = "oursThenTheirs" | "theirsThenOurs";
+export type PartialResult = { lines: string[]; sources: (ConflictSide | null)[] };
+export type LineOrigin = ConflictSide | "base" | "both" | "manual";
+export type Written = { lines: string[]; origins?: LineOrigin[]; merged?: true; order?: Order; combined?: true; sources?: PartialResult["sources"] };
+export type Decision = Choice | "base" | Written | null;
+
+// Only unfinished line picks carry removable sources. A null source is a manual edit.
+export const partial = (d: Decision): d is PartialResult => typeof d === "object" && !!d?.sources;
+export const unresolved = (d: Decision) => d === null || partial(d);
 
 export interface Sides {
   left: ConflictSide;
@@ -28,6 +34,7 @@ export const joinLines = (lines: string[]): string => lines.join("\n");
 /** The lines a decision puts in place of the conflict; null while it is open. */
 export function linesOf(chunk: Conflict, decision: Decision, sides: Sides): string[] | null {
   if (decision === null) return null;
+  if (decision === "base") return chunk.base;
   if (typeof decision === "object") return decision.lines;
   const left = chunk[sides.left];
   const right = chunk[sides.right];
@@ -35,8 +42,16 @@ export function linesOf(chunk: Conflict, decision: Decision, sides: Sides): stri
 }
 
 /** What the backend writes for a decision. */
-export function toResolution(decision: Exclude<Decision, null>, sides: Sides): Resolution {
-  if (typeof decision === "object") return { lines: decision.lines };
+export function toResolution(decision: Exclude<Decision, null>, sides: Sides, chunk?: Conflict): Resolution {
+  if (typeof decision === "object") {
+    if (chunk && decision.order) {
+      const [a, b] = decision.order === "oursThenTheirs" ? [chunk.ours, chunk.theirs] : [chunk.theirs, chunk.ours];
+      if (decision.lines.length === a.length + b.length &&
+          decision.lines.every((line, i) => line === (i < a.length ? a[i] : b[i - a.length]))) return decision.order;
+    }
+    return { lines: decision.lines };
+  }
+  if (decision === "base") return "base";
   if (decision === "left") return sides.left;
   if (decision === "right") return sides.right;
   const both: Pick = sides.left === "theirs" ? "theirsThenOurs" : "oursThenTheirs";
@@ -58,20 +73,40 @@ export function markedText(chunks: Chunk[], decisions: Decision[], sides: Sides,
 /** `markedText` as lines: no lines at all tells apart from one empty line. */
 function markedLines(chunks: Chunk[], decisions: Decision[], sides: Sides, withBase: boolean): string[] {
   const out: string[] = [];
+  // A single Both decision can exceed the engine's function argument limit.
+  const append = (lines: string[]) => {
+    for (const line of lines) out.push(line);
+  };
   let k = 0;
   for (const chunk of chunks) {
     if (chunk.kind === "same") {
-      out.push(...chunk.lines);
+      append(chunk.lines);
       continue;
     }
-    const lines = linesOf(chunk, decisions[k++] ?? null, sides);
+    const decision = decisions[k++] ?? null;
+    // Keep an unfinished selection visible and unresolved in Edit as Text.
+    if (partial(decision)) {
+      out.push(OPEN + " Partial result");
+      append(decision.lines);
+      out.push(MIDDLE);
+      append(chunk.base);
+      out.push(CLOSE + " Base");
+      continue;
+    }
+    const lines = linesOf(chunk, decision, sides);
     if (lines) {
-      out.push(...lines);
+      append(lines);
       continue;
     }
-    out.push(`${OPEN} ${sides.leftLabel}`, ...chunk[sides.left]);
-    if (withBase) out.push(`${BASE} common ancestor`, ...chunk.base);
-    out.push(MIDDLE, ...chunk[sides.right], `${CLOSE} ${sides.rightLabel}`);
+    out.push(OPEN + " " + sides.leftLabel);
+    append(chunk[sides.left]);
+    if (withBase) {
+      out.push(BASE + " common ancestor");
+      append(chunk.base);
+    }
+    out.push(MIDDLE);
+    append(chunk[sides.right]);
+    out.push(CLOSE + " " + sides.rightLabel);
   }
   return out;
 }
@@ -86,136 +121,6 @@ export function resultStarts(chunks: Chunk[], decisions: Decision[], sides: Side
     no += chunk.kind === "same" ? chunk.lines.length : (linesOf(chunk, decisions[k++] ?? null, sides)?.length ?? 0);
   }
   return starts;
-}
-
-/** What a side shows around the conflicts: one line of context, the rest folded. A line of a
- *  conflict knows when it is the block's last, to round it off. */
-export type SideItem =
-  | { kind: "line"; no: number; text: string; k: number | null; end: boolean }
-  | { kind: "fold"; count: number }
-  | { kind: "head"; k: number }
-  | { kind: "empty"; k: number };
-
-export function sideItems(chunks: Chunk[], side: ConflictSide | "base"): SideItem[] {
-  const items: SideItem[] = [];
-  let no = 1;
-  let k = 0;
-  chunks.forEach((chunk, ci) => {
-    if (chunk.kind === "same") {
-      const n = chunk.lines.length;
-      // The line after a conflict and the one before the next stay; the rest fold away.
-      const first = ci > 0 ? 0 : n;
-      const last = ci < chunks.length - 1 ? n - 1 : -1;
-      const kept = [...new Set([first, last])].filter((i) => i >= 0 && i < n).sort((a, b) => a - b);
-      let at = 0;
-      for (const i of kept) {
-        if (i > at) items.push({ kind: "fold", count: i - at });
-        items.push({ kind: "line", no: no + i, text: chunk.lines[i], k: null, end: false });
-        at = i + 1;
-      }
-      if (n > at) items.push({ kind: "fold", count: n - at });
-      no += n;
-    } else {
-      items.push({ kind: "head", k });
-      const lines = chunk[side];
-      if (!lines.length) items.push({ kind: "empty", k });
-      lines.forEach((text, i) => items.push({ kind: "line", no: no++, text, k, end: i === lines.length - 1 }));
-      k++;
-    }
-  });
-  return dedent(items);
-}
-
-/** Narrow panes drop the indentation every shown line shares, like the design. */
-function dedent(items: SideItem[]): SideItem[] {
-  let cut = Infinity;
-  for (const item of items) {
-    if (item.kind !== "line" || !item.text.trim()) continue;
-    cut = Math.min(cut, /^[ \t]*/.exec(item.text)![0].length);
-    if (!cut) return items;
-  }
-  return cut === Infinity ? items : items.map((i) => (i.kind === "line" ? { ...i, text: i.text.slice(cut) } : i));
-}
-
-/** A run of a long list drawn as one block: from `start` up to `end`, about `rows` lines high,
- *  holding the heads of conflicts `first` to `last` (none when `first` is greater). */
-export interface Block {
-  start: number;
-  end: number;
-  rows: number;
-  first: number;
-  last: number;
-}
-
-/** A side's items in blocks of `size`: heads and folds are taller than a line. */
-export function sideBlocks(items: SideItem[], size: number): Block[] {
-  const blocks: Block[] = [];
-  for (let start = 0; start < items.length; start += size) {
-    const end = Math.min(items.length, start + size);
-    let rows = 0;
-    let first = Infinity;
-    let last = -1;
-    for (let i = start; i < end; i++) {
-      const item = items[i];
-      rows += item.kind === "line" || item.kind === "empty" ? 1 : 1.6;
-      if (item.kind === "head") {
-        first = Math.min(first, item.k);
-        last = item.k;
-      }
-    }
-    blocks.push({ start, end, rows, first, last });
-  }
-  return blocks;
-}
-
-/** A piece of the result drawn in a block: lines `from` up to `to` of chunk `ci`, its agreed
- *  lines or, for conflict `k`, the lines picked for it; a conflict's first piece holds its head. */
-export interface Piece {
-  ci: number;
-  k: number;
-  from: number;
-  to: number;
-  head: boolean;
-}
-
-/** The result in blocks of about `size` lines, the same whatever is decided: a conflict is given
- *  room for both its sides. `first` to `last` are the conflicts whose heads a block holds. */
-export interface ResultBlock {
-  pieces: Piece[];
-  first: number;
-  last: number;
-}
-
-export function resultBlocks(chunks: Chunk[], size: number): ResultBlock[] {
-  const blocks: ResultBlock[] = [];
-  let block: ResultBlock = { pieces: [], first: Infinity, last: -1 };
-  let room = size;
-  const put = (piece: Piece, lines: number) => {
-    block.pieces.push(piece);
-    if (piece.head) {
-      block.first = Math.min(block.first, piece.k);
-      block.last = piece.k;
-    }
-    room -= lines;
-    if (room <= 0) {
-      blocks.push(block);
-      block = { pieces: [], first: Infinity, last: -1 };
-      room = size;
-    }
-  };
-  let k = 0;
-  chunks.forEach((chunk, ci) => {
-    const n = chunk.kind === "same" ? chunk.lines.length : Math.max(1, chunk.ours.length + chunk.theirs.length);
-    const conflict = chunk.kind === "same" ? -1 : k++;
-    // A conflict's head takes a line or two of the block, so it always gets one.
-    for (let from = 0; from < n || (conflict >= 0 && from === 0); ) {
-      const to = Math.min(n, from + room);
-      put({ ci, k: conflict, from, to, head: conflict >= 0 && from === 0 }, to - from + (conflict >= 0 && from === 0 ? 2 : 0));
-      from = to;
-    }
-  });
-  if (block.pieces.length) blocks.push(block);
-  return blocks;
 }
 
 const marker = (line: string, m: string) => {
@@ -289,19 +194,35 @@ function closes(lines: string[], at: number): boolean {
   return false;
 }
 
+export type FileEnd = boolean | ConflictFile;
+
+// A pick uses the last nonempty stage just as resolved_text does. Handwritten
+// lines and older files without stage metadata keep the merged EOF.
+export function resultOpenEnd(file: FileEnd, decisions: Decision[], sides: Sides): boolean {
+  if (typeof file === "boolean") return file;
+  const last = file.chunks.at(-1);
+  const decision = decisions.at(-1);
+  if (!file.openStages || last?.kind !== "conflict" || !decision) return file.openEnd;
+  const pick = toResolution(decision, sides, last);
+  if (typeof pick !== "string") return file.openEnd;
+  const side = pick === "oursThenTheirs" ? (last.theirs.length ? "theirs" : "ours")
+    : pick === "theirsThenOurs" ? (last.ours.length ? "ours" : "theirs") : pick;
+  return last[side].length > 0 && file.openStages[side === "base" ? 0 : side === "ours" ? 1 : 2];
+}
+
 /** The whole file to edit as text: `markedText` with the file's last line break, so what is
  *  typed is written as it is. */
-export function fileText(chunks: Chunk[], decisions: Decision[], sides: Sides, withBase: boolean, openEnd: boolean): string {
+export function fileText(chunks: Chunk[], decisions: Decision[], sides: Sides, withBase: boolean, file: FileEnd): string {
   // Counted after the decisions: conflicts whose lines were all deleted leave none, and an
   // empty result stays an empty file.
   const lines = markedLines(chunks, decisions, sides, withBase);
   const text = joinLines(lines);
-  return openEnd || !lines.length ? text : `${text}\n`;
+  return resultOpenEnd(file, decisions, sides) || !lines.length ? text : `${text}\n`;
 }
 
 /** The file as the decisions or the text typed would write it, for its draft. */
 export function resultOf(file: ConflictFile, decisions: Decision[], text: { text: string } | null, sides: Sides): string {
-  return text ? text.text : fileText(file.chunks, decisions, sides, false, file.openEnd);
+  return text ? text.text : fileText(file.chunks, decisions, sides, false, file);
 }
 
 const MARKS = [OPEN, BASE, MIDDLE, CLOSE] as const;
@@ -428,7 +349,7 @@ const MAX_CELLS = 4_000_000;
 
 /** What `side` changed against `base`, as runs of replaced lines, in order; null when too long
  *  to work out. */
-function editsOf(base: string[], side: string[]): Edit[] | null {
+export function editsOf(base: string[], side: string[]): Edit[] | null {
   // Lines both keep at the start and the end are no change; the rest is lined up by the longest
   // run of lines in common.
   let head = 0;
@@ -551,4 +472,12 @@ export function conflictGroups(conflicted: ConflictPath[], seen: string[], stage
     { label: "Resolved", files: seen.filter(path => !pending.has(path)).map(path => indexed.get(path) ?? { path }), disabled: true },
     { label: "Merged automatically", files: staged.filter(file => !known.has(file.path)), disabled: true },
   ];
+}
+
+// Stored choices always use the v1 coordinates. Only the merge grid changes presentation.
+export function conflictSides(op: { yours: ConflictSide; oursLabel: string; theirsLabel: string }, currentFirst = false): Sides {
+  const left = currentFirst || op.yours === "theirs" ? "ours" : "theirs";
+  return left === "ours"
+    ? { left, right: "theirs", leftLabel: op.oursLabel, rightLabel: op.theirsLabel }
+    : { left, right: "ours", leftLabel: op.theirsLabel, rightLabel: op.oursLabel };
 }

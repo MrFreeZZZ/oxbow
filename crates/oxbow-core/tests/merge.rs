@@ -379,6 +379,12 @@ fn a_rebase_that_conflicts_names_the_sides_and_continues() {
     assert_eq!((op.ours_label.as_str(), op.theirs_label.as_str()), ("main", "feature"));
     assert_eq!(op.yours, ConflictSide::Theirs);
 
+    let file = repo.conflict_file("a.txt").unwrap();
+    let [base, upstream, replay] = repo.conflict_revisions("a.txt", &file.stages).unwrap();
+    assert_eq!(upstream.unwrap().rev, fx.git(&["rev-parse", "HEAD"]).trim());
+    assert_eq!(replay.unwrap().rev, op.commit.as_ref().unwrap().id);
+    assert_eq!(base.unwrap().rev, fx.git(&["rev-parse", "REBASE_HEAD^"]).trim());
+
     // The rebase is not a detached HEAD with lost commits.
     let history = repo.history(&Default::default()).unwrap();
     assert!(history.operation.is_some());
@@ -473,12 +479,16 @@ fn a_file_deleted_on_one_side_is_kept_or_deleted_whole() {
     fx.git(&["rm", "-q", "a.txt"]);
     fx.git(&["commit", "-q", "-m", "Remove a"]);
     fx.git(&["switch", "-q", "main"]);
-    fx.commit("a.txt", "one more\n", "Change a");
+    fx.commit("a.txt", "one more", "Change a");
     let repo = Repo::open(fx.path()).unwrap();
     repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
 
     let file = repo.conflict_file("a.txt").unwrap();
     assert!(file.ours && !file.theirs && file.chunks.is_empty());
+    let [base, ours, theirs] = repo.conflict_syntax("a.txt", &file.stages, [true; 3]).unwrap();
+    assert_eq!(base.unwrap().text, "one\n");
+    assert_eq!(ours.unwrap().text, "one more");
+    assert!(theirs.is_none());
     let take = Action::TakeFile {
         path: "a.txt".into(),
         side: ConflictSide::Theirs,
@@ -599,6 +609,57 @@ fn crlf_conflict() -> Fixture {
     fx.git(&["switch", "-q", "main"]);
     fx.commit("a.txt", "one\r\ntwo\r\n3", "Number three");
     fx
+}
+
+#[test]
+fn closing_markers_do_not_supply_a_final_newline_to_stage_picks() {
+    for (pick, expected) in [
+        (Pick::Ours, "3"),
+        (Pick::Theirs, "THREE"),
+        (Pick::Base, "three"),
+        (Pick::OursThenTheirs, "3\r\nTHREE"),
+        (Pick::TheirsThenOurs, "THREE\r\n3"),
+    ] {
+        let fx = crlf_conflict();
+        let repo = Repo::open(fx.path()).unwrap();
+        repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
+        let file = repo.conflict_file("a.txt").unwrap();
+        assert!(file.open_end);
+        assert!(file.worktree.unwrap().ends_with('\n'));
+        repo.perform(&Action::Resolve {
+            path: "a.txt".into(),
+            picks: vec![pick.into()],
+            text: None,
+            stages: Some(file.stages),
+        })
+        .unwrap();
+        assert_eq!(read(&fx, "a.txt"), format!("one\r\ntwo\r\n{expected}"));
+    }
+}
+
+#[test]
+fn the_last_selected_stage_controls_its_own_final_lf() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "X\n", "Base");
+    fx.git(&["switch", "-q", "-c", "topic"]);
+    fx.commit("a", "B\n", "Incoming");
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a", "A", "Current");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&merge("topic", MergeMethod::Merge, None)).unwrap_err();
+    let file = repo.conflict_file("a").unwrap();
+    assert!(file.open_end);
+    assert_eq!(file.open_stages, [false, true, false]);
+    for (pick, side) in [
+        (Pick::Ours, Some(ConflictSide::Ours)),
+        (Pick::Theirs, Some(ConflictSide::Theirs)),
+        (Pick::Base, None),
+    ] {
+        let diff = repo
+            .conflict_review("a", &file.stages, side, &[pick.into()], None)
+            .unwrap();
+        assert!(diff.is_empty());
+    }
 }
 
 #[test]
@@ -763,6 +824,11 @@ fn a_file_renamed_on_one_side_says_where_it_came_from() {
     );
     assert_eq!(file.chunks.len(), 3);
 
+    let [base, ours, theirs] = repo.conflict_revisions("new.txt", &file.stages).unwrap();
+    assert_eq!(base.unwrap().path, "old.txt");
+    assert_eq!(ours.unwrap().path, "old.txt");
+    assert_eq!(theirs.unwrap().path, "new.txt");
+
     // The other way round: main renamed it, feature changed the old name.
     let mut fx = Fixture::new();
     fx.commit("old.txt", "one\ntwo\nthree\nfour\nfive\nsix\n", "Root");
@@ -897,6 +963,93 @@ fn choices_made_for_other_versions_are_refused() {
     })
     .unwrap();
     assert_eq!(read(&fx, "a.txt"), "one\nNEW main value\nthree\n");
+}
+
+#[test]
+fn review_compares_the_live_resolution_without_writing_the_worktree_or_index() {
+    let mut fx = diverged();
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
+    let file = repo.conflict_file("a.txt").unwrap();
+    let index = fx.git(&["ls-files", "--stage"]);
+    let review = |side, picks: &[Resolution], text| repo.conflict_review("a.txt", &file.stages, side, picks, text);
+    let ours = Some(ConflictSide::Ours);
+    assert!(review(ours, &[Pick::Ours.into()], None).unwrap().is_empty());
+    let both = review(None, &[Pick::TheirsThenOurs.into()], None).unwrap();
+    let lines: Vec<_> = both[0].lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(lines, ["one", "two", "TWO on feature", "2 on main", "three"]);
+    let typed = review(Some(ConflictSide::Theirs), &[], Some("one\nmanual")).unwrap();
+    assert_eq!(typed[0].lines.last().unwrap().text, "manual");
+    assert!(typed[0].lines.last().unwrap().no_eol);
+    assert_eq!(file.worktree.unwrap(), read(&fx, "a.txt"));
+    assert_eq!(fx.git(&["ls-files", "--stage"]), index);
+    fx.write("a.txt", "external edit");
+    assert!(review(ours, &[Pick::Ours.into()], None).is_err());
+
+    let external = "one\r\nmanual\nthree";
+    fx.write("a.txt", external);
+    let version = repo.conflict_file("a.txt").unwrap().stages;
+    let mixed = repo
+        .conflict_review("a.txt", &version, ours, &[], Some(external))
+        .unwrap();
+    let result: Vec<_> = mixed[0].lines.iter().filter(|l| l.new_line.is_some()).collect();
+    assert!(result[0].cr && !result[1].cr && result[2].no_eol);
+}
+
+#[test]
+fn analysis_reads_exact_versions_and_the_selected_line_range() {
+    let mut fx = diverged();
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
+    let file = repo.conflict_file("a.txt").unwrap();
+    let [base, ours, theirs] = repo.conflict_revisions("a.txt", &file.stages).unwrap();
+    assert_eq!(base.unwrap().rev, fx.git(&["rev-parse", "main^"]).trim());
+    assert_eq!(ours.unwrap().rev, fx.git(&["rev-parse", "main"]).trim());
+    let right = theirs.unwrap();
+    assert_eq!(right.rev, fx.git(&["rev-parse", "feature"]).trim());
+    let history = repo
+        .conflict_history(&right.path, &right.rev, 2, 3, &false.into())
+        .unwrap();
+    assert_eq!(history.entries.len(), 2);
+    assert_eq!(history.entries[0].0.summary, "Shout two");
+    assert_eq!(history.entries[0].1[0].new_start, 2);
+    assert!(!history.more);
+    for (side, expected) in [
+        (ConflictSide::Ours, "2 on main"),
+        (ConflictSide::Theirs, "TWO on feature"),
+    ] {
+        let diff = repo.conflict_comparison("a.txt", &file.stages, side).unwrap();
+        assert_eq!(diff[0].lines[0].text, "one");
+        assert_eq!(diff[0].lines[1].text, "two");
+        assert_eq!(diff[0].lines[2].text, expected);
+    }
+    fx.write("a.txt", "external edit");
+    assert!(repo.conflict_revisions("a.txt", &file.stages).is_err());
+    assert!(
+        repo.conflict_comparison("a.txt", &file.stages, ConflictSide::Ours)
+            .is_err()
+    );
+}
+
+#[test]
+fn base_replaces_only_the_chosen_conflict() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "old\nkeep\nstart\n", "Root");
+    fx.git(&["switch", "-q", "-c", "feature"]);
+    fx.commit("a", "right\nkeep\nend\n", "Incoming");
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a", "left\nkeep\nfinish\n", "Current");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
+    let file = repo.conflict_file("a").unwrap();
+    repo.perform(&Action::Resolve {
+        path: "a".into(),
+        picks: vec![Pick::Base.into(), Pick::Theirs.into()],
+        text: None,
+        stages: Some(file.stages),
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(fx.path().join("a")).unwrap(), b"old\nkeep\nend\n");
 }
 
 #[test]
@@ -1440,4 +1593,76 @@ fn external_binary_results_and_deletions_are_staged_without_overwriting_and_go_s
         }
         assert!(repo.plan_restore(&repo.operation_log().unwrap()[0].id, false).is_err());
     }
+}
+
+#[test]
+fn base_is_unavailable_for_add_add_and_does_not_change_the_index() {
+    let mut fx = Fixture::new();
+    fx.commit("root", "common", "Root");
+    fx.git(&["switch", "-q", "-c", "feature"]);
+    fx.commit("a", "new", "Incoming");
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a", "different", "Current");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
+    let file = repo.conflict_file("a").unwrap();
+    let stages = fx.git(&["ls-files", "-u"]);
+    assert!(!file.base);
+    assert!(
+        repo.conflict_review("a", &file.stages, None, &[], Some("draft"))
+            .is_err()
+    );
+    assert!(
+        repo.conflict_review("a", &file.stages, Some(ConflictSide::Ours), &[], Some("draft"))
+            .is_ok()
+    );
+    assert!(repo.conflict_comparison("a", &file.stages, ConflictSide::Ours).is_err());
+    assert!(repo.conflict_revisions("a", &file.stages).unwrap()[0].is_none());
+    repo.perform(&Action::Resolve {
+        path: "a".into(),
+        picks: vec![Pick::Base.into()],
+        text: None,
+        stages: Some(file.stages),
+    })
+    .unwrap_err();
+    assert_eq!(fx.git(&["ls-files", "-u"]), stages);
+}
+
+#[test]
+fn base_restores_a_modified_deleted_file_byte_for_byte() {
+    let mut fx = Fixture::new();
+    fx.commit("a", "old\r\ncontent", "Root");
+    fx.git(&["switch", "-q", "-c", "feature"]);
+    fx.git(&["rm", "a"]);
+    fx.git(&["commit", "-qm", "Remove"]);
+    fx.git(&["switch", "-q", "main"]);
+    fx.commit("a", "different\n", "Current");
+    let repo = Repo::open(fx.path()).unwrap();
+    repo.perform(&merge("feature", MergeMethod::Merge, None)).unwrap_err();
+    let file = repo.conflict_file("a").unwrap();
+    assert!(repo.conflict_revisions("a", &file.stages).unwrap()[2].is_none());
+    let original = fx.git(&["rev-parse", ":1:a"]);
+    let deletion = repo
+        .conflict_review(
+            "a",
+            &file.stages,
+            Some(ConflictSide::Ours),
+            &[Pick::Theirs.into()],
+            None,
+        )
+        .unwrap();
+    assert_eq!(deletion[0].new_lines, 0);
+    assert!(
+        repo.conflict_review("a", &file.stages, None, &[Pick::Base.into()], None)
+            .unwrap()
+            .is_empty()
+    );
+    repo.perform(&Action::Resolve {
+        path: "a".into(),
+        picks: vec![Pick::Base.into()],
+        text: None,
+        stages: Some(file.stages),
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["rev-parse", ":a"]), original);
 }

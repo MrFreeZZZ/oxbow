@@ -40,7 +40,7 @@ test("plain changed text inherits row ink while Find still gets a span", () => {
   assert.match(diff, /\{#if color \|\| piece\.found\}<span/);
   assert.match(diff, /data-hit=\{counted \? piece\.hit : undefined\}/);
   assert.doesNotMatch(diff, /piece\.changed/);
-  for (const view of ["DiffView", "DiffPreview", "InterDiff", "FileHistoryView", "ConflictsView"]) {
+  for (const view of ["DiffView", "DiffPreview", "InterDiff", "FileHistoryView", "ConflictCode"]) {
     const component = source(`lib/${view}.svelte`);
     assert.match(component, /syntaxClass\(piece\)/);
     assert.doesNotMatch(component, /style:color=\{themeInk|inkTable/);

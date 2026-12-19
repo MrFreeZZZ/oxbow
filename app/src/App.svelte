@@ -99,6 +99,7 @@
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import FindField from "./lib/FindField.svelte";
+  import type ConflictScreen from "./lib/ConflictsView.svelte";
   import type BrowseScreen from "./lib/BrowseView.svelte";
   import type CompareScreen from "./lib/CompareView.svelte";
   import type { BrowseLocation } from "./lib/browseTree";
@@ -368,6 +369,7 @@
   let operationScreen = $state<OperationLogScreen>();
   let operationSearch = $state<HTMLInputElement>();
   let findField = $state<FindField>();
+  let conflictView = $state<ConflictScreen>();
   let browseView = $state<BrowseScreen>();
   let compareScreen = $state<CompareScreen>();
   let stashesView = $state<StashesView>();
@@ -1613,11 +1615,13 @@
     requestAnimationFrame(() => stashesView?.focusFilter());
   }
 
-  const searchTarget = $derived(!showConflicts && view === "file" ? "file"
-    : !showConflicts && view === "browse" ? "browse"
+  const searchTarget = $derived(showConflicts ? "conflicts"
+    : view === "file" ? "file"
+    : view === "browse" ? "browse"
     : logToolbar ? "oplog"
-    : !showConflicts && view === "stashes" && history?.stashes.length ? "stashes" : "history");
-  const menuFindTitle = $derived(searchTarget === "file" ? "Find in File"
+    : view === "stashes" && history?.stashes.length ? "stashes" : "history");
+  const menuFindTitle = $derived(searchTarget === "conflicts" ? "Find in Conflict File"
+    : searchTarget === "file" ? "Find in File"
     : searchTarget === "browse" ? browseView?.findTitle() ?? "Find File"
     : searchTarget === "oplog" ? "Find in Operation Log"
     : searchTarget === "stashes" ? "Find in Stashes" : "Find in History");
@@ -1630,6 +1634,7 @@
   }
 
   function findHere() {
+    if (showConflicts) return conflictView?.focusFind();
     if (view === "ci") {
       const panel = Array.from(document.querySelectorAll<HTMLElement>(".ci-view")).find(el => el.getClientRects().length);
       const find = panel?.querySelector<HTMLButtonElement>('button[aria-label="Find in log"]');
@@ -1650,6 +1655,7 @@
   }
 
   const canStepFind = $derived.by(() => {
+    if (showConflicts) return conflictView?.canStepFind() ?? false;
     if (searchTarget === "file") return !!findField && (nav.found.count > 0 || !!nav.find.text);
     if (searchTarget === "browse") return browseView?.canStepFind() ?? false;
     return view === "history" && !showConflicts && matches.length > 0;
@@ -1729,7 +1735,7 @@
     if (browseRow && !browseRow.worktree) add("browseFiles", () => nav.openBrowse(browseRow.id, browseCommitLabel(browseRow)));
     if (h.worktrees.length > 1) add("openWorktree", () => openObjects("worktrees"));
     if (h.submodules.length) add("openSubmodule", () => openObjects("submodules"));
-    if (searchTarget === "oplog") add("find", findHere, menuFindTitle);
+    if (showConflicts || searchTarget === "oplog") add("find", findHere, menuFindTitle);
     else add("find", view === "browse" ? () => browseView?.focusFind() : () => findInHistory(),
       view === "browse" ? "Find in File" : undefined);
     add("findCode", () => findInHistory("code"));
@@ -1912,9 +1918,10 @@
       case "findNext":
       case "findPrevious": {
         const by = id === "findNext" ? 1 : -1;
-        if (view === "file" && !showConflicts) nav.findStep(by);
-        else if (view === "browse" && !showConflicts) browseView?.stepFind(by);
-        else if (view === "history" && !showConflicts) searchField?.step(by);
+        if (showConflicts) conflictView?.stepFind(by);
+        else if (view === "file") nav.findStep(by);
+        else if (view === "browse") browseView?.stepFind(by);
+        else if (view === "history") searchField?.step(by);
         else return false;
         return true;
       }
@@ -3163,7 +3170,7 @@
       {/if}
       {#if showConflicts && operation}
         {#key repo.path}
-          <ConflictsView.component folder={repo.path} {history} op={operation} {colorOf} {version} {run} {refresh} />
+          <ConflictsView.component bind:this={conflictView} folder={repo.path} {history} op={operation} {colorOf} {version} {run} {refresh} />
         {/key}
       {:else if view === "file" && nav.file}
         {#key JSON.stringify([repo.path, nav.file.path, nav.file.base])}

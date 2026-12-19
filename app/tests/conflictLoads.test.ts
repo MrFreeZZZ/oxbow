@@ -5,6 +5,7 @@ import { compileModule } from "svelte/compiler";
 import * as runtime from "svelte/internal/client";
 import ts from "typescript";
 import { hasWork, makeDraft, readDraft, takeDraft, type DraftState } from "../src/lib/drafts.ts";
+import { pristine } from "../src/lib/conflictRows.ts";
 import { linesOf, workingText } from "../src/lib/conflicts.ts";
 import { EMPTY_RANGES, syntaxLanguage } from "../src/lib/browseCodeSyntax.ts";
 import { indexedSyntaxLines, indexedSyntaxText, lineSyntaxRanges, syntaxBlockOf } from "../src/lib/syntaxViewport.ts";
@@ -21,15 +22,15 @@ function loader(state = takeDraft(null, "merge", ["a.txt"])) {
   const start = source.indexOf("  async function open(");
   const end = source.indexOf("  $effect", start);
   const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
-  const value = Function("state", "api", "hasWork", "workingText", `
+  const value = Function("state", "api", "hasWork", "workingText", "pristine", `
     let {choices, texts, stages, results, old} = state;
-    let openTicket = 0, current = null, file = null, error = null;
-    let at = -1, reach = null, leaving = false, fresh = null, comparing = false, draftAt = 1000;
-    const flushEditors = () => {}, writeResult = () => {}, inlineBoxes = [];
+    let preview, openTicket = 0, current = null, file = null, error = null;
+    let at = -1, leaving = false, comparing = false, draftAt = 1000;
+    const flushEditors = () => {}, writeResult = () => {};
     ${js}
     return { open, get current() { return current; }, get file() { return file; }, get error() { return error; },
       get state() { return {...state, choices, texts, stages, results, old}; } };
-  `)(state, api, hasWork, workingText);
+  `)(state, api, hasWork, workingText, pristine);
   return { value, requests };
 }
 
@@ -72,8 +73,8 @@ for (const resolved of [false, true]) {
 
 test("conflict syntax keeps a matching result while editing and reloads current sides after reactivation", async () => {
   const view = fs.readFileSync(new URL("../src/lib/ConflictsView.svelte", import.meta.url), "utf8");
-  const loadSides = view.slice(view.indexOf("  type SideSyntax"), view.indexOf("  function drawSide("));
-  const script = view.slice(view.indexOf("  type ResultSyntax"), view.indexOf("  function drawResult("));
+  const loadSides = view.slice(view.indexOf("  type SideSyntax"), view.indexOf("  function sideRanges("));
+  const script = view.slice(view.indexOf("  type ResultSyntax"), view.indexOf("  function resultRanges("));
   const ranges = view.slice(view.indexOf("  function resultRanges("), view.indexOf("  /** Tints of the text"));
   const file = {
     path: "conflict.ts", stages: "index", base: true, ours: true, theirs: true, text: true,
@@ -119,7 +120,7 @@ test("conflict syntax keeps a matching result while editing and reloads current 
   const js = ts.transpile(`
     function mount() {
       const syntaxStages = ["base", "ours", "theirs"];
-      const showBase = false;
+      const showBase = false, step="merge";
       const starts = [1, 2];
       const sides = { left: "ours", right: "theirs" };
       let picked = $state.raw(["left"]);
@@ -208,4 +209,64 @@ test("conflict syntax keeps a matching result while editing and reloads current 
     assert.equal(runs.at(-1)?.theme, "ayu/dark");
     assert.ok(sideRuns.slice(-2).every(({ theme }) => theme === "ayu/dark"));
   } finally { close(); dispose(); }
+});
+
+test("applyAll keeps input made while reading another path", async () => {
+  const view = fs.readFileSync(new URL("../src/lib/ConflictsView.svelte", import.meta.url), "utf8");
+  const source = view.slice(
+    view.indexOf("  async function applyAll("),
+    view.indexOf("  /** How many conflicts of", view.indexOf("  async function applyAll(")),
+  );
+  const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022 });
+  const load = deferred<ConflictFile>();
+  const run = Function(
+    "load",
+    `
+    let applying=false,reviewing=false,step="merge",current="a",file=null,choices=new Map(),texts=new Map(),stages=new Map(),results=new Map();
+    const conflicted=["b"],api={conflictFile:()=>load.promise},confirm={say(){},fail(e){throw e}},reloadTicket=1;
+    ${js}
+    const pending=applyAll();
+    choices=new Map(choices).set("a",["right"]);
+    return pending.then(()=>choices.get("a"));
+  `,
+  )(load);
+  load.resolve({ ...file("s", ""), chunks: [], worktree: null });
+  assert.deepEqual(await run, ["right"]);
+});
+
+test("untouched working text saved by v1 opens as choices, edits stay verbatim", async () => {
+  const working = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> refs/heads/weekend\n";
+  for (const text of [working, working.replace("ours","manual")]) {
+    const draft = readDraft({version:1, step:"merge", savedAt:1, seen:["a.txt"], old:[], files:[
+      {path:"a.txt",stages:"s",choices:[null],text:{start:working,text,stray:0},result:""},
+    ]});
+    const l=loader(takeDraft(draft,"merge",["a.txt"]));
+    const pending=l.value.open("a.txt");
+    l.requests[0].resolve(file("s",working));
+    await pending;
+    assert.equal(l.value.state.texts.get("a.txt")?.text, text===working?undefined:text);
+  }
+});
+
+test("modify/delete migrates a saved text replacement to comparison only, including empty deletions", async () => {
+  for (const text of ["", "old edited content\n"]) {
+    for (const side of ["ours", "theirs"] as const) {
+      const state = takeDraft(null, "merge", ["a.txt"]);
+      state.stages.set("a.txt", "s");
+      state.texts.set("a.txt", { text, start: "", stray: 0 });
+      state.choices.set("a.txt", [null]);
+      const again = () => takeDraft(readDraft(JSON.parse(JSON.stringify(makeDraft("merge", state, ["a.txt"], 1000)))), "merge", ["a.txt"]);
+      const l = loader(again());
+      const pending = l.value.open("a.txt");
+      l.requests[0].resolve({ ...file("s", "kept\n"), [side]: false, chunks: [] });
+      await pending;
+      assert.equal(l.value.error, null);
+      const restored = l.value.state as DraftState;
+      assert.equal(restored.texts.has("a.txt"), false);
+      assert.equal(restored.old.get("a.txt")?.result, text);
+      assert.deepEqual(restored.choices.get("a.txt"), [null]);
+      const disk = makeDraft("merge", restored, ["a.txt"], 2000);
+      assert.equal(takeDraft(disk, "merge", ["a.txt"]).old.get("a.txt")?.result, text);
+    }
+  }
 });

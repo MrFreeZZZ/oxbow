@@ -118,6 +118,13 @@
   /* Header branch badges, the current chain block and selected rows share this branch tint. */
   --tint-head: 10%;
   --tint-head-border: 28%;
+  /* VS Code's inline merge hues stay fixed across graph palettes and code themes. */
+  --conflict-current: #40c8ae;
+  --conflict-incoming: #40a6ff;
+  --conflict-resolved: #adaca8ee;
+  --conflict-resolved-border: #86868649;
+  --conflict-resolved-active-border: #c1c1c1cc;
+  --conflict-word: 22%;
   /* Diff file headers mirror the soft rounded project capsules in the tab strip. */
   --diff-bar-fill: 16%;
   --diff-bar-border: 34%;
@@ -320,6 +327,7 @@
   --tint-bar: 15%;
   --tint-head: 11%;
   --tint-head-border: 30%;
+  --conflict-word: 28%;
   --diff-bar-fill: 18%;
   --diff-bar-border: 38%;
   --diff-bar-shut-fill: 7%;

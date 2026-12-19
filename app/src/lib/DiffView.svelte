@@ -358,6 +358,8 @@
     onMore,
     focus = null,
     hits = $bindable([]),
+    comparison,
+    lineMarker,
     alignReplacements = false,
     fullWidthOneSided = false,
     tools = true,
@@ -422,6 +424,9 @@
     hits?: FindHits;
     /** Match similar replacements in historical Side by Side diffs only. */
     alignReplacements?: boolean;
+    /** Embedded two-column comparison with its own heading and focused row range. */
+    comparison?: { first: number; last: number } | null;
+    lineMarker?: (line: number) => { color: string; title: string } | undefined;
     /** Use one full-width column for new and deleted files even in Side by Side. */
     fullWidthOneSided?: boolean;
     /** Wrap, Side by Side, Whole File and Ignore Whitespace on each file's bar; off where
@@ -1041,11 +1046,11 @@
   }
 
   /** Old and new lines next to each other, from Settings › Diff & Text or this view's button. */
-  const split = $derived(!preview && prefs.get("oxbow.diff.layout") === "split");
+  const split = $derived(comparison !== undefined || (!preview && prefs.get("oxbow.diff.layout") === "split"));
   /** As VS Code's Toggle Inline View, the button changes the setting, so every diff follows. */
   const toggleLayout = () => prefs.set("oxbow.diff.layout", split ? "unified" : "split");
   /** Long lines wrap, or run on and scroll sideways: VS Code's Toggle Word Wrap, for every diff. */
-  const wrap = $derived(preview || prefs.get("oxbow.diff.wrap"));
+  const wrap = $derived(comparison !== undefined || preview || prefs.get("oxbow.diff.wrap"));
   const toggleWrap = () => prefs.set("oxbow.diff.wrap", !wrap);
   const boldFileNames = $derived(prefs.get("oxbow.diff.boldFileNames"));
   /** The sideways scrolling of a file's lines, under No Wrap only. */
@@ -1269,7 +1274,8 @@
   {#if no !== null && destination !== null && openLabel}
     <button class="no code-line-number opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${openLabel} at line ${destination}`}>{no}</button>
   {:else}
-    <span class="no code-line-number">{no ?? ""}</span>
+    {@const mark = no !== null ? lineMarker?.(no) : undefined}
+    <span class="no code-line-number" class:marked={!!mark} style:--origin={mark?.color} title={mark?.title}>{no ?? ""}</span>
   {/if}
 {/snippet}
 
@@ -1319,12 +1325,12 @@
       <Lazy
         lines={end - start}
         name={key}
-        force={focus === key || mouseCopyBlock === key}
+        force={focus === key || mouseCopyBlock === key || (!!comparison && comparison.first >= start && comparison.first < end)}
         marks={rowMarks(rows, start, end)}
         {onDraw}
       >
         {#each { length: end - start } as _, j (j)}
-          <div class="row">
+          <div class="row" class:compared={comparison && start + j >= comparison.first && start + j <= comparison.last}>
             {@render half(rangesFor, diff, hunk, h, rows, start + j, "left", picking, pickedLines, whole, openLabel)}
             {@render half(rangesFor, diff, hunk, h, rows, start + j, "right", picking, pickedLines, whole, openLabel)}
           </div>
@@ -1503,6 +1509,7 @@
   {@const filePieces = isShut || kind || diff.submodule || !diff.hunks.length ? [] : piecesOf(diff, drawnHunks(diff, cut), !!cut, fileContext, filter?.total)}
   <section class="file" use:watchFilter={ready} class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
     <!-- Only pinned headers cover code. A fixed background on each scrolling bar jitters in WebKit. -->
+    {#if comparison === undefined}
     <header class:background-sticky={!isShut}>
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1635,6 +1642,7 @@
         </div>
       </div>
     </header>
+    {/if}
 
     {#if !isShut}
       {#if filter?.detail}
@@ -1753,6 +1761,18 @@
 {/if}
 
 <style>
+  .no.marked { position: relative; }
+  .no.marked::before {
+    content: "";
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 6px;
+    width: 4px;
+    border-radius: 2px;
+    background: var(--origin);
+  }
+
   .run-top {
     border-top-left-radius: 9px;
     border-top-right-radius: 9px;

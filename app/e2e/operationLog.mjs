@@ -1109,11 +1109,9 @@ export const savedFilesScenario = ({ conflictFiles, openConflict, eventually }) 
       await openConflict(app, "a.txt");
       await app.js(async (page) => {
         // Keep the side choice and resolution together across WebView focus changes.
-        await page.click("Choose from Sides");
-        (await page.until(() => page.all(".leaving button", "Choose from Sides")[0], "keep the working text as an old draft")).click();
-        (await page.until(() => page.all(".result .open .pick", "feature")[0], "the feature side")).click();
-        await page.until(() => page.button("Mark Resolved")?.disabled === false, "the selected side");
-        await page.act("Mark Resolved");
+        (await page.until(() => document.querySelector(".conflicts .take.right"), "the feature side")).click();
+        await page.until(() => page.button("Save and Stage")?.disabled === false, "the selected side");
+        await page.act("Save and Stage", "Mark Resolved");
       });
       await eventually(() => git(dir, "ls-files", "-u", "--", "a.txt") === "", "the first resolution");
       write(dir, "src/копия 1.txt", "new working copy\n");

@@ -14,9 +14,12 @@ button.code-line-number:hover {
   text-decoration: underline;
 }
 
-/* CodeMirror gutters are opaque even inside a tinted conflict pane. */
+/* Standalone editors use opaque gutters. Inline conflict blocks share their row fill. */
 .cm-editor .cm-lineNumbers {
   --line-number-ink: var(--line-number);
+}
+.conflict-code .cm-editor .cm-lineNumbers {
+  --line-number-ink: inherit;
 }
 .cm-editor.cm-focused .cm-lineNumbers .cm-activeLineGutter {
   --line-number-ink: var(--line-number-active);

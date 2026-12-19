@@ -142,7 +142,10 @@ The provider integrations have automated tests against local servers. Validation
 On Windows and Linux, press **F10** or click **⋮** beside **Settings** to open the **Main Menu** on Home or in a repository. In narrow windows, look there for actions that no longer fit in the toolbar. On macOS, use the system menu bar and the toolbar’s **More** menu.
 
 - Clone or initialize a repository, publish it on GitHub or GitLab, and fetch, pull or push. Create worktrees and open them in separate windows. Create, delete and push tags.
-- Merge, rebase, cherry-pick or revert. If Git stops for conflicts, resolve them in the three-way editor or abort the operation.
+- Merge, rebase, cherry-pick or revert. If Git stops for conflicts, resolve them in the three-way editor or abort the operation. Click the conflict counter to revisit a decision, or use **Search file** to find text in one column or all three. Open **Base** to compare either side with the common ancestor. Inspect **History** or **Blame** for the selected lines, or choose **Use Base** to restore those lines in Result.
+  - Check individual lines and use the side arrow to add them to Result. Click the checkmark in that block to finish. If you take both sides in full, **Swap Order** reverses them.
+  - For independent edits on the same line, click **Combine changes** beside **CONFLICT** to preview the merged line before applying it.
+  - Open **Review Result** to compare the live draft with either side or the common ancestor. Follow the line markers to check where changes came from, then return to the editor or choose **Save and Stage**.
 - Right-click a commit and choose **Patches → Save as Patch…**. To export a series, select the first commit and right-click the last one on the same line of history. The **Patches** menu shows the commit count and both endpoints. **Apply Patches…** imports a series as commits or applies a plain diff to the working copy.
 - Inspect Git LFS pointers, download files with `git-lfs` and add tracking rules to `.gitattributes`. Clone and open submodules, check out their recorded commits or pull from the branches they follow.
 - Open a file from its diff or enable **Show Open in Editor button** in **Settings → General → Windows** to open the checkout from the toolbar. Open a terminal from the sidebar. Choose both apps in **Settings → External Tools**.

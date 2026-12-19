@@ -248,6 +248,7 @@
   padding: 0 var(--fl-right-inset) var(--file-list-gap) var(--file-list-inset);
   font-size: var(--fl-font);
 }
+.file-list[data-file-list="conflicts"] { padding-bottom: calc(var(--file-list-gap) + var(--fl-gap)); }
 .file-list:is([data-file-list="history"], [data-file-list="worktree"]) { padding: 0; }
 .file-filter-active {
   background: color-mix(in srgb, var(--cap-lane, var(--accent)) 18%, transparent);

@@ -1134,6 +1134,11 @@ fn status_of(code: char) -> Option<FileStatus> {
     })
 }
 
+pub(crate) fn history_hunks(patch: &str, limit: usize) -> Option<Vec<Hunk>> {
+    let parsed = parse_patch_within(patch, limit);
+    (!parsed.cut).then(|| parsed.hunks.into_iter().map(|h| h.hunk).collect())
+}
+
 /// Parse `git status --porcelain=v2 -z`.
 fn parse_status(out: &str) -> WorkingTree {
     let mut tree = WorkingTree::default();

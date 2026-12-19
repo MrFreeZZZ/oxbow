@@ -50,6 +50,10 @@ import type {
   CommitCheck,
   ConflictFile,
   ConflictSource,
+  ConflictRevision,
+  ConflictHistory,
+  ConflictSide,
+  Resolution,
   MergeTool,
   DeletionCheck,
   FileAt,
@@ -390,7 +394,16 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   /** The commits Save as Patches writes, oldest first: those of `to` that `since` doesn't
    *  have, or the newest `count` up to `to`. */
   patchRange: (to: string, since: string | null, count: number) => invoke<CommitBrief[]>("patch_range", { to, since, count }),
+  stagedConflictText: (path: string) => invoke<string | null>("staged_conflict_text", { path }),
   conflictFile: (path: string) => invoke<ConflictFile>("conflict_file", { path }),
+  conflictRevisions: (path: string, stages: string) =>
+    invoke<(ConflictRevision | null)[]>("conflict_revisions", { path, stages }),
+  conflictReview: (path: string, stages: string, side: ConflictSide | null, picks: Resolution[], text: string | null) =>
+    invoke<Hunk[]>("conflict_review", { path, stages, side, picks, text }),
+  conflictComparison: (path: string, stages: string, side: ConflictSide) =>
+    invoke<Hunk[]>("conflict_comparison", { path, stages, side }),
+  conflictHistory: (path: string, rev: string, start: number, end: number, lane: string) =>
+    invoke<ConflictHistory>("conflict_history", { path, rev, start, end, lane }),
   conflictSyntax: (path: string, stages: string, wanted: [boolean, boolean, boolean]) =>
     invoke<(ConflictSource | null)[]>("conflict_syntax", { path, stages, wanted }),
   mergeTool: () => invoke<MergeTool | null>("merge_tool"),
