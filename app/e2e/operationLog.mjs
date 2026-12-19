@@ -1018,8 +1018,8 @@ export const operationLogScenarios = openChanged => [
         await page.until(() => selected("src/f001.txt"), "later manual selection wins");
         panel.querySelector('[data-file-focus=""]').click();
         await page.paint();
-        const rowHeight = list.querySelector("button.file").offsetHeight;
-        list.scrollTop = 100 * rowHeight + 10;
+        const rowStep = list.querySelector("button.file").offsetHeight + 1;
+        list.scrollTop = 100 * rowStep + 10;
         await page.until(() => panel.querySelector('button[title="src/f100.txt"]'), "virtual list scrolled independently");
         const top = list.scrollTop;
         const offset = () => panel.querySelector('button[title="src/f100.txt"]')?.getBoundingClientRect().top - list.getBoundingClientRect().top;

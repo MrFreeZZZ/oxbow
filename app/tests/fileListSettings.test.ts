@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileListDefaults, fileListVariables, fileRowHeight } from "../src/lib/fileListSettings.ts";
-import { HISTORY_FILE_ROW, historyFileAt, historyFileTop, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
+import { HISTORY_FILE_ROW, historyFileAt, historyFileHeight, historyFileStep, historyFileTop, type HistoryFilesViewport } from "../src/lib/historyFiles.ts";
 
 test("CSS and virtual file positions use the same height including the match preview", () => {
   assert.equal(HISTORY_FILE_ROW, fileRowHeight("file"));
@@ -20,8 +20,15 @@ test("CSS and virtual file positions use the same height including the match pre
         lists: new Map([[block, { rows: () => [{ key: "a" }, { key: "b" }], top: () => 10 }]]),
       };
       assert.equal(historyFileAt(view, 10 + expected - 1)?.key, "a");
-      assert.equal(historyFileAt(view, 10 + expected)?.key, "b");
-      assert.equal(historyFileTop(view, "b", { block, index: 1 }), 10 + expected);
+      assert.equal(css["--fl-row-gap"], "1px");
+      const step = historyFileStep(view);
+      assert.equal(step, expected + 1);
+      assert.equal(historyFileHeight(0, step), 0);
+      assert.equal(historyFileHeight(1, step), expected);
+      assert.equal(historyFileHeight(1000, step), expected * 1000 + 999);
+      assert.equal(historyFileAt(view, 10 + step)?.key, "b");
+      assert.equal(historyFileAt(view, 10 + step + expected), undefined);
+      assert.equal(historyFileTop(view, "b", { block, index: 1 }), 10 + step);
     }
   }
 });

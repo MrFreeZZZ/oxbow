@@ -160,12 +160,8 @@
   position: relative;
   z-index: 1;
   border-radius: var(--fl-radius);
-  background: color-mix(in srgb, var(--text) 10%, var(--win));
-  box-shadow:
-    0 2px 5px rgb(0 0 0 / 14%),
-    0 1px 1.5px rgb(0 0 0 / 10%),
-    inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent),
-    inset 0 1px 0 rgb(255 255 255 / 85%);
+  background: var(--pearl-sheen), var(--pearl-base);
+  box-shadow: var(--pearl-shadow);
 }
 :root[data-theme="dark"] .history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
   background: color-mix(in srgb, var(--text) 19%, var(--graph-bg));
@@ -175,7 +171,7 @@
     inset 0 1px 0 rgb(255 255 255 / 10%);
 }
 :root[data-theme="light"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
-  background: color-mix(in srgb, var(--win) 82%, transparent);
+  background: var(--pearl-sheen), color-mix(in srgb, var(--pearl-base) 82%, transparent);
 }
 :root[data-theme="dark"][data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"]) .history-inline-files .history-file-list .diff-list-row.diff-list-file:is([aria-current="true"], .open) {
   background: color-mix(in srgb, var(--text) 19%, color-mix(in srgb, var(--window-base) 82%, transparent));

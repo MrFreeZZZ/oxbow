@@ -119,7 +119,7 @@ async function exerciseCommitSearch(page) {
     const visibleLast = () => last()?.ariaCurrent === "true" && last().getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1
       && last().getBoundingClientRect().top >= list.getBoundingClientRect().top - 1;
     await page.until(visibleLast, "selected result in Tree");
-    if (list.querySelector(".history-file-rows").offsetHeight !== 24 + 201 * 44 || last().offsetHeight !== 44)
+    if (list.querySelector(".history-file-rows").offsetHeight !== 24 + 201 * (1 + 44) || last().offsetHeight !== 44)
       throw new Error("Wrong mixed row heights");
     last().focus();
     key("ArrowLeft");
@@ -153,7 +153,7 @@ async function exerciseCommitSearch(page) {
     await page.click("Retry");
     await page.until(() => !more() && last() && document.activeElement === last(), "first visible result after retry");
     if (reads.length !== requests + 2 || !reads.at(-1).after || stringify(reads.at(-1).after) !== stringify(reads.at(-2).after)
-      || list.querySelector(".history-file-rows").offsetHeight !== 68 || result("dir/a.txt"))
+      || list.querySelector(".history-file-rows").offsetHeight !== 24 + 1 + 44 || result("dir/a.txt"))
       throw new Error("Retry should reuse the cursor and filter only loaded paths");
     narrow("");
     await page.until(visibleLast, "last result after restoring 200 hidden hits");

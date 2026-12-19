@@ -9,6 +9,12 @@
   color-scheme: light dark;
   --window-base: #ffffff;
   --win: var(--theme-window, var(--window-base));
+  /* Light repository tabs and selected files share the Pearl surface. */
+  --pearl-ink: #354e67;
+  --pearl-base: color-mix(in srgb, var(--pearl-ink) 7%, var(--win));
+  --pearl-sheen: linear-gradient(to bottom, rgb(255 255 255 / 90%), rgb(255 255 255 / 42%));
+  --pearl-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pearl-ink) 16%, transparent),
+    inset 0 2px 0 rgb(255 255 255 / 75%), 0 1px 3px rgb(34 54 74 / 9%);
   /* Structural surfaces can reveal the single window image. */
   --surface-main: var(--win);
   --surface-side: var(--side);

@@ -1,6 +1,6 @@
 <script lang="ts" generics="Row extends HistoryFileRow">
   import type { Snippet } from "svelte";
-  import { HISTORY_FILE_ROW, historyFileCoordinate, historyFileOffsets, historyFileIndex, historyFilePosition, historyListTop, type HistoryFilePosition, type HistoryFileRow, type HistoryFilesViewport } from "./historyFiles";
+  import { historyFileHeight, historyFileStep, historyFileCoordinate, historyFileOffsets, historyFileIndex, historyFilePosition, historyListTop, type HistoryFilePosition, type HistoryFileRow, type HistoryFilesViewport } from "./historyFiles";
 
   let { rows, view, row, heightOf }: {
     rows: readonly Row[];
@@ -21,10 +21,10 @@
     rows.length;
     start = block ? historyListTop(view, block) : 0;
   });
-  const rowHeight = $derived(view.rowHeight ?? HISTORY_FILE_ROW);
+  const step = $derived(historyFileStep(view));
   const offsets = $derived(heightOf ? historyFileOffsets(rows, heightOf) : undefined);
-  const offset = (index: number) => offsets?.[index] ?? index * rowHeight;
-  const coordinate = (top: number) => historyFileCoordinate(top - start, rowHeight, offsets);
+  const offset = (index: number) => offsets?.[index] ?? index * step;
+  const coordinate = (top: number) => historyFileCoordinate(top - start, step, offsets);
   // Keep the mounted window stable through several consecutive row steps.
   const first = $derived(Math.min(rows.length, Math.max(0, Math.floor((coordinate(view.top) - overscan) / batchSize) * batchSize)));
   const last = $derived(Math.max(first, Math.min(rows.length, Math.ceil((coordinate(view.top + view.height) + overscan) / batchSize) * batchSize)));
@@ -54,10 +54,10 @@
   }
 </script>
 
-<div class="history-file-rows" bind:this={block} style:height={`${offset(rows.length)}px`} onfocusin={focusIn} onfocusout={focusOut}>
+<div class="history-file-rows" bind:this={block} style:height={`${historyFileHeight(rows.length, step, offsets)}px`} onfocusin={focusIn} onfocusout={focusOut}>
   {#each visible as { value, index } (value.key)}
     <div class="row" data-history-file-key={value.key} data-history-file-index={index} data-last-history-file={index === rows.length - 1 ? "" : undefined}
-      style:top={`${offset(index)}px`} style:height={`${offsets ? offsets[index + 1] - offsets[index] : rowHeight}px`}>
+      style:top={`${offset(index)}px`} style:height={`${historyFileHeight(index + 1, step, offsets) - offset(index)}px`}>
       {@render row(value)}
     </div>
   {/each}

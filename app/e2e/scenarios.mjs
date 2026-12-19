@@ -1058,7 +1058,7 @@ export const SCENARIOS = [
             counts.length === 2 && counts[0].textContent === "+301" && counts[1].textContent === "−0";
         }, "Many files: 301 files, +301 −0 in the right diff");
         if (fileRows().length >= 100 || scroll.scrollHeight < 7000) throw new Error("Files were not virtualized in History");
-        const assertSpacing = (elements, label) => {
+        const assertSpacing = (elements, label, step) => {
           const field = filter().closest(".search-control").getBoundingClientRect();
           const tools = filter().closest(".tools").getBoundingClientRect();
           const top = field.top - tools.top;
@@ -1070,11 +1070,11 @@ export const SCENARIOS = [
             return top + height / 2;
           });
           const intervals = centers.slice(1).map((center, i) => center - centers[i]);
-          if (intervals.some((interval) => Math.abs(interval - 24) > 0.5))
-            throw new Error(`${label}: expected 24 px between rows, got ${intervals.join(", ")}`);
+          if (intervals.some((interval) => Math.abs(interval - step) > 0.5))
+            throw new Error(`${label}: expected ${step} px between rows, got ${intervals.join(", ")}`);
         };
         const commitRows = files().querySelectorAll(".diff-list-file");
-        assertSpacing([commitRows[0], commitRows[1]], "commit files");
+        assertSpacing([commitRows[0], commitRows[1]], "commit files", 25);
         const commitFilter = filter().closest(".search-control").getBoundingClientRect();
         const filterButton = () => filter().closest(".tools").querySelector('button[aria-label="File Filters"]');
         if (Math.abs(filterButton().getBoundingClientRect().right - commitRows[0].getBoundingClientRect().right) > 0.5)
@@ -1192,7 +1192,7 @@ export const SCENARIOS = [
         const staged = document.querySelector('.history [data-group=staged][data-path="src/f1.txt"]');
         if (!staged) throw new Error("The staged side of the same path disappeared");
         assertSpacing([document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
-          document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups");
+          document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups", 24);
         const stageAll = page.all('.history .ghead[data-group=unstaged] button', "Stage All")[0];
         const worktreeFilter = filter().closest(".search-control").getBoundingClientRect();
         if (!stageAll || Math.abs(stageAll.getBoundingClientRect().right - filterButton().getBoundingClientRect().right) > 0.5)

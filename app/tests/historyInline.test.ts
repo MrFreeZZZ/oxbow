@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, newNavigationTrail, recordPlace } from "../src/lib/backStack.ts";
 import { fileListDefaults } from "../src/lib/fileListSettings.ts";
 import {
-  historyFileGeometry, historyFileAt, historyFileIndex, historyFileOffsets, historyFileTop,
+  historyFileGeometry, historyFileHeight, historyFileAt, historyFileIndex, historyFileOffsets, historyFileTop,
   registerHistoryFiles, revealHistoryFile, type HistoryFileRow, type HistoryFilesViewport,
 } from "../src/lib/historyFiles.ts";
 
@@ -24,13 +24,14 @@ test("revealing an indexed file reads only that row and uses the viewport's row 
     node, top: 16, height: 100, layout: null, rowHeight: 34, scrollTo() {},
     lists: new Map([[block, { rows: () => rows, top: () => 40 }]]),
   };
-  assert.equal(historyFileTop(view, "selected", { block, index: 1 }), 74);
+  assert.equal(historyFileTop(view, "selected", { block, index: 1 }), 75);
 });
 
 test("mixed search rows use the same offsets for paging, anchors and keyboard reveal", () => {
   const rows = ["dir", "a:1", "a:2", "sub", "b:2"].map(key => ({ key }));
   const offsets = historyFileOffsets(rows, row => row.key.includes(":") ? 44 : 24);
-  assert.deepEqual(offsets, [0, 24, 68, 112, 136, 180]);
+  assert.deepEqual(offsets, [0, 25, 70, 115, 140, 185]);
+  assert.equal(historyFileHeight(rows.length, 45, offsets), 184);
   const node = { getBoundingClientRect: () => ({ top: 100 }), scrollTop: 0 } as HTMLDivElement;
   const block = { getBoundingClientRect: () => ({ top: 110 }) } as HTMLElement;
   const view: HistoryFilesViewport = {
@@ -39,17 +40,17 @@ test("mixed search rows use the same offsets for paging, anchors and keyboard re
     lists: new Map([[block, { rows: () => rows, top: () => 10, offsets: () => offsets }]]),
   };
   assert.equal(historyFileAt(view, 9), undefined);
-  assert.equal(historyFileAt(view, 77.5)?.key, "a:1");
-  assert.equal(historyFileAt(view, 78)?.key, "a:2");
-  assert.equal(historyFileAt(view, 189)?.key, "b:2");
-  assert.equal(historyFileAt(view, 190), undefined);
-  assert.equal(historyFileAt(view, 200, true)?.top, 146);
-  assert.equal(historyFileTop(view, "sub"), 122);
+  assert.equal(historyFileAt(view, 78.5)?.key, "a:1");
+  assert.equal(historyFileAt(view, 80)?.key, "a:2");
+  assert.equal(historyFileAt(view, 193)?.key, "b:2");
+  assert.equal(historyFileAt(view, 194), undefined);
+  assert.equal(historyFileAt(view, 200, true)?.top, 150);
+  assert.equal(historyFileTop(view, "sub"), 125);
   const registration = registerHistoryFiles(node, view);
   revealHistoryFile(node, "b:2", { block, index: 4 });
-  assert.equal(view.top, 90);
+  assert.equal(view.top, 94);
   revealHistoryFile(node, "a:1", { block, index: 1 });
-  assert.equal(view.top, 34);
+  assert.equal(view.top, 35);
   registration.destroy();
 });
 
@@ -65,7 +66,7 @@ test("paging across a heading can use the nearest cached file and its index", ()
   };
   assert.equal(historyFileAt(view, 76), undefined);
   assert.deepEqual(historyFileAt(view, 76, true), { key: "b", top: 100, location: { block: second, index: 0 } });
-  assert.deepEqual(historyFileAt(view, 128), { key: "c", top: 124, location: { block: second, index: 1 } });
+  assert.deepEqual(historyFileAt(view, 128), { key: "c", top: 125, location: { block: second, index: 1 } });
 });
 
 test("the open files occupy one gap in both History row densities", () => {

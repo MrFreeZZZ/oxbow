@@ -86,7 +86,7 @@ test("FileLineCounts trims zeros only when requested and styles additions/deleti
   assert.doesNotMatch(read("../src/lib/ChangesPanel.svelte"), /trimZero/);
 });
 
-test("Light: Mirror floating pill and history capsule tokens stay unified across tabs and inline files", () => {
+test("Pearl surfaces stay unified across tabs and selected files", () => {
   const css = read("../src/app.css");
   for (const [token, expectedCount] of [
     ["--history-cap-fill", 2],
@@ -101,9 +101,11 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
 
   const tabs = read("../src/lib/RepoTabStrip.svelte");
   const diffList = read("../src/diff-list.css");
-  const mirrorFill = "color-mix(in srgb, var(--text) 10%, var(--win))";
-  assert.ok(tabs.includes(mirrorFill), "RepoTabStrip active light tab must use Light: Mirror fill");
-  assert.ok(diffList.includes(mirrorFill), "History inline selected light file must use Light: Mirror fill");
+  for (const token of ["--pearl-base", "--pearl-sheen", "--pearl-shadow"]) {
+    assert.ok(css.includes(token + ":"));
+    assert.ok(tabs.includes(`var(${token})`));
+    assert.ok(diffList.includes(`var(${token})`));
+  }
   const stashList = read("../src/lib/StashList.svelte");
   assert.ok(stashList.includes("class:expanded-capsule={open}"));
   assert.ok(read("../src/lib/StashFiles.svelte").includes('<FileList variant="stash"'));

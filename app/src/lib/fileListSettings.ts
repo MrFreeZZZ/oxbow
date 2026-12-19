@@ -1,5 +1,5 @@
 const defaults = {
-  height: 24, previewHeight: 20, icon: 15, font: 13, gap: 6, radius: 7, capsuleRadius: 9,
+  height: 24, rowGap: 1, previewHeight: 20, icon: 15, font: 13, gap: 6, radius: 7, capsuleRadius: 9,
   inset: 23, rightInset: 8, indent: 8, guideX: 10, guideWidth: 8, bottomGap: 0, badgeSize: 16,
   filterPaddingTop: 3, filterPaddingBottom: 1, threshold: 5, deepPageSize: 60,
   trimZero: true, folders: true, rail: true,
@@ -18,6 +18,7 @@ export function fileRowHeight(kind: "file" | "match", settings = fileListDefault
 export function fileListVariables(settings = fileListDefaults) {
   return {
     "--history-file-row-height": fileRowHeight("file", settings) + "px",
+    "--fl-row-gap": settings.rowGap + "px",
     "--fl-match-height": fileRowHeight("match", settings) + "px",
     "--fl-preview-height": settings.previewHeight + "px",
     "--fl-icon": settings.icon + "px",
