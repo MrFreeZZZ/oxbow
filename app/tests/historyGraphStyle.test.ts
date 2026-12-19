@@ -170,12 +170,23 @@ test("History keeps distinct day dividers when author dates return to an earlier
   const rows = [18, 18, 17, 18].map((day, i) => ({
     id: `c${i}`, time: new Date(2026, 11, day, 12).getTime() / 1000, authorName: "A", worktree: null,
   }));
-  const { headers, sameAuthorAsPrev } = historyDayLayout(rows, false, false);
+  const { headers, sameAuthorAsPrev } = historyDayLayout(rows, false, false, "2026-11-19");
   assert.deepEqual(headers.map(h => h.index), [0, 2, 3]);
   assert.deepEqual(headers.map(h => h.height), [30, 30, 30]);
   assert.equal(headers[0].label, headers[2].label);
   assert.equal(new Set(headers.map(h => h.key)).size, headers.length);
   assert.deepEqual(sameAuthorAsPrev, [false, true, false, false]);
+});
+
+test("today has no strip and interrupts an earlier pinned date wherever it occurs", () => {
+  const rows = [19, 19, 18, 19, 18, 17, 19].map((day, i) => ({
+    id: String(i), time: new Date(2026, 11, day, 0, 5).getTime() / 1000, authorName: "A", worktree: null,
+  }));
+  const { headers, sameAuthorAsPrev } = historyDayLayout(rows, false, false, "2026-11-19");
+  assert.deepEqual(headers.map(h => [h.index, h.end, h.height]), [[2, 3, 30], [4, 5, 30], [5, 6, 30]]);
+  assert.deepEqual(sameAuthorAsPrev, [false, true, false, false, false, false, false]);
+  assert.deepEqual(historyDayLayout(rows.slice(0, 2), false, false, "2026-11-19").headers, []);
+  assert.deepEqual(historyDayLayout(rows, false, false, "2026-11-20").headers.map(h => h.index), [0, 2, 3, 4, 5, 6]);
 });
 
 test("History and commit details share the local day across midnight", () => {

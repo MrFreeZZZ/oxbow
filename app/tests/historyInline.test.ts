@@ -3,9 +3,23 @@ import { test } from "node:test";
 import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, newNavigationTrail, recordPlace } from "../src/lib/backStack.ts";
 import { fileListDefaults } from "../src/lib/fileListSettings.ts";
 import {
-  historyFileGeometry, historyFileHeight, historyFileAt, historyFileIndex, historyFileOffsets, historyFileTop,
+  HISTORY_TITLE_GAP, historyTitleVisible, historyFileGeometry, historyFileHeight, historyFileAt, historyFileIndex, historyFileOffsets, historyFileTop,
   registerHistoryFiles, revealHistoryFile, type HistoryFileRow, type HistoryFilesViewport,
 } from "../src/lib/historyFiles.ts";
+
+test("the pinned title replaces the filter at the same height and leaves with the list", () => {
+  const top = 100, bottom = 700;
+  const filterTop = top + fileListDefaults.filterPaddingTop;
+  assert.equal(HISTORY_TITLE_GAP, 13);
+  for (const day of [0, 30]) {
+    const pinned = (scroll: number) => historyTitleVisible(top, bottom, scroll + day);
+    const start = filterTop - day - HISTORY_TITLE_GAP;
+    assert.equal(pinned(start - 1), false);
+    assert.equal(pinned(start), true);
+    assert.equal(pinned(bottom - day - HISTORY_TITLE_GAP - 1), true);
+    assert.equal(pinned(bottom - day - HISTORY_TITLE_GAP), false);
+  }
+});
 
 test("the index of a focused file is validated against the current rows", () => {
   const rows = [{ key: "folder" }, { key: "selected" }, { key: "next" }];

@@ -12,7 +12,7 @@
   import HistoryList from "./lib/HistoryList.svelte";
   import FileListMode from "./lib/FileListMode.svelte";
   import CollapseFilesButton from "./lib/CollapseFilesButton.svelte";
-  import type { HistoryFilesViewport } from "./lib/historyFiles";
+  import type { HistoryFilePane, HistoryFileTitle, HistoryFilesViewport } from "./lib/historyFiles";
   import GraphLegend from "./lib/GraphLegend.svelte";
   import { GRAPH_FIRST_LANE_X, focusedView } from "./lib/graph";
   import CommitPanel from "./lib/CommitPanel.svelte";
@@ -326,8 +326,12 @@
   let list = $state<HistoryList>();
   const openFiles = new SvelteSet<string>();
   const filterTriggers = new SvelteMap<string, Snippet>();
-  const commitFiles = new SvelteMap<string, Snippet<[HistoryFilesViewport]>>();
-  let worktreeFiles = $state<Snippet<[HistoryFilesViewport]>>();
+  function setFilterTrigger(id: string, trigger: Snippet | undefined) {
+    if (trigger) filterTriggers.set(id, trigger);
+    else filterTriggers.delete(id);
+  }
+  const commitFiles = new SvelteMap<string, HistoryFilePane>();
+  let worktreeFiles = $state<HistoryFilePane>();
   let historyFile = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
   let historyRestore = $state.raw<{ id: string; selection: HistoryFileSelection | null } | null>(null);
   let graphPick = $state.raw<{ commit: string; details: string } | null>(null);
@@ -1496,18 +1500,24 @@
     picker = { kind: "recent", repos: repos.filter((r) => !r.missing && (pick || r.path !== repo?.path)), pick };
   }
 
-  /** Shows Changes and clicks New Changelist when its file list is mounted. */
+  // Keep the panel available for the dialog without selecting or expanding the working copy.
+  let creatingChangelist = $state(false);
+  async function createChangelist() {
+    if (creatingChangelist) return;
+    creatingChangelist = true;
+    try {
+      await tick();
+      await changesPanel?.openNewChangelist();
+    } finally {
+      creatingChangelist = false;
+    }
+  }
+
   function newChangelist() {
     view = "history";
     resolving = false;
     showChanges();
-    let tries = 0;
-    const click = () => {
-      const button = content?.querySelector<HTMLButtonElement>('button[aria-label="New Changelist…"]');
-      if (button) button.click();
-      else if (++tries < 40) requestAnimationFrame(click);
-    };
-    requestAnimationFrame(click);
+    void createChangelist();
   }
 
   async function commitChangelist() {
@@ -3315,11 +3325,11 @@
             {#if cleanWorktree}{@render graphContext()}{/if}
             {#if history.truncated && !found?.only}<span class="graph-note" title="Latest {history.loaded.toLocaleString()} commits · older ones load as you scroll">Latest {history.loaded.toLocaleString()} commits · scroll for older</span>{/if}
           </div>
-          {#snippet inlineFiles(row: HistoryRow, viewport: HistoryFilesViewport)}
+          {#snippet inlineFiles(row: HistoryRow, viewport: HistoryFilesViewport, title: HistoryFileTitle)}
             {#if row.worktree}
-              {@render worktreeFiles?.(viewport)}
+              {@render worktreeFiles?.(viewport, title)}
             {:else}
-              {@render commitFiles.get(row.id)?.(viewport)}
+              {@render commitFiles.get(row.id)?.(viewport, title)}
             {/if}
           {/snippet}
           {#key repo.path}
@@ -3332,6 +3342,7 @@
               onSelect={select}
               onToggle={toggleHistoryFiles}
               onOpenChanges={showHistoryChanges}
+              onNewChangelist={createChangelist}
               expandedIds={openFiles}
               {filterTriggers}
               files={showInlineFiles ? inlineFiles : undefined}
@@ -3412,7 +3423,7 @@
                 />
               {/each}
             {/if}
-            {#if onChanges || openFiles.has(WORKTREE_ID)}
+            {#if onChanges || openFiles.has(WORKTREE_ID) || creatingChangelist}
               <ChangesPanel
                 bind:this={changesPanel}
                 repo={repo.path}
@@ -3424,6 +3435,7 @@
                 showDetails={onChanges}
                 onActivate={() => activateHistoryFile(WORKTREE_ID)}
                 bind:filesInHistory={worktreeFiles}
+                bind:filterTrigger={() => filterTriggers.get(WORKTREE_ID), (trigger) => setFilterTrigger(WORKTREE_ID, trigger)}
                 restoreFile={onChanges && historyRestore?.id === WORKTREE_ID ? historyRestore : null}
                 onFileSelection={(selection) => { historyFile = { id: WORKTREE_ID, selection }; }}
                 locked={headRow && lockedCommit(history, headRow) ? history.head.branch : null}
@@ -3447,10 +3459,7 @@
                 inHistory={showInlineFiles && (!focusIds || focusIds.has(row.id) || outsideMatchId === row.id)}
                 showDetails={activeCommit?.id === row.id}
                 onActivate={() => activateHistoryFile(row.id)}
-                bind:filterTrigger={() => filterTriggers.get(row.id), (trigger) => {
-                  if (trigger) filterTriggers.set(row.id, trigger);
-                  else filterTriggers.delete(row.id);
-                }}
+                bind:filterTrigger={() => filterTriggers.get(row.id), (trigger) => setFilterTrigger(row.id, trigger)}
                 bind:filesInHistory={() => commitFiles.get(row.id), (files) => {
                   if (files) commitFiles.set(row.id, files);
                   else commitFiles.delete(row.id);

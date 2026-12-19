@@ -1,7 +1,8 @@
 <script lang="ts">
   import { mac } from "./keys";
   import { useRepoScope } from "./repoScope";
-  import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
+  import FileFilterIndicator from "./FileFilterIndicator.svelte";
+  import type { LucideName } from "./LucideIcon.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { fileFilterCounts, filterGroups, hasFileFilter, optionCount, toggleFilter,
     type FileFilterCounts, type FileFilterSource, type FileFilterState, type FilterGroup } from "./fileFilter";
@@ -87,7 +88,7 @@
   });
 </script>
 
-<button type="button" class="options" class:active={count > 0} bind:this={anchor}
+<button type="button" class="options" class:file-filter-active={count > 0} bind:this={anchor}
   {title} aria-label="File Filters" aria-haspopup="menu" aria-expanded={open}
   onclick={event => {
     event.stopPropagation();
@@ -95,7 +96,7 @@
     open = true;
   }}
   onkeydown={event => { if (!open && event.key === "Escape") onkeydown(event); }}>
-  <LucideIcon name="sliders-horizontal" size={14} />{#if count}<b>{count}</b>{/if}
+  <FileFilterIndicator {count} />
 </button>
 {#if open}
   <Menu label="File Filters" {entries} {anchor} anchored onClose={close} />
@@ -109,16 +110,9 @@
     justify-content: center;
     height: var(--history-file-row-height);
     min-width: var(--history-file-row-height);
-    padding: 0 5px;
-    gap: 4px;
-    color: var(--text2);
+    padding: 0;
     border-radius: 6px;
   }
-  .options:hover, .options[aria-expanded="true"] { background: var(--side-sel); color: var(--text); }
-  .options.active {
-    background: color-mix(in srgb, var(--cap-lane, var(--accent)) 18%, transparent);
-    color: var(--text);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cap-lane, var(--accent)) 35%, transparent);
-  }
-  b { font-size: var(--text-small); font-variant-numeric: tabular-nums; }
+  .options:not(.file-filter-active) { color: var(--text2); }
+  .options:not(.file-filter-active):is(:hover, [aria-expanded="true"]) { background: var(--side-sel); color: var(--text); }
 </style>

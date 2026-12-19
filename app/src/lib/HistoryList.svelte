@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FileFilterIndicator from "./FileFilterIndicator.svelte";
   import Spinner from "./Spinner.svelte";
   import CompareSearch from "./CompareSearch.svelte";
   import LucideIcon from "./LucideIcon.svelte";
@@ -8,7 +9,7 @@
   import { onMount, tick, untrack, type Snippet } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { History, HistoryRow, Label, RowLayout, Segment, WorktreeSummary } from "./types";
-  import { HISTORY_DAY_HEIGHT, historyDayLayout, historyRowTime, isAutoTag, lane, plate, commitTimeTooltip, tint } from "./format";
+  import { HISTORY_DAY_HEIGHT, historyDayGroup, historyDayLayout, historyRowTime, isAutoTag, lane, plate, commitTimeTooltip, tint } from "./format";
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
@@ -16,7 +17,7 @@
   import { GRAPH_FIRST_LANE_X, maxPassingColumn, segmentsAt } from "./graph";
   import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
   import { fileListDefaults } from "./fileListSettings";
-  import { HISTORY_FILE_ROW, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
+  import { HISTORY_FILE_ROW, HISTORY_TITLE_GAP, historyTitleVisible, type HistoryFileTitle, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
   import { fileFocusDirection, fileFocusOrigin, focusFileRow, focusHistoryFileEdge } from "./diffFileNavigation";
   import { keyFocus } from "./tabs";
 
@@ -33,6 +34,7 @@
     onSelect,
     onToggle,
     onOpenChanges,
+    onNewChangelist,
     expandedIds,
     filterTriggers,
     files,
@@ -55,9 +57,10 @@
     onSelect: (id: string) => void;
     onToggle: (id: string, select: boolean) => void;
     onOpenChanges: (id: string) => void;
+    onNewChangelist: () => void;
     filterTriggers?: ReadonlyMap<string, Snippet>;
     expandedIds?: ReadonlySet<string>;
-    files?: Snippet<[HistoryRow, HistoryFilesViewport]>;
+    files?: Snippet<[HistoryRow, HistoryFilesViewport, HistoryFileTitle]>;
     /** Entries of a commit's right-click menu; none, no menu. */
     menuFor: (row: HistoryRow, picked: HistoryRow | null) => MenuEntry[];
     linkFor: (id: string) => Promise<string | null>;
@@ -241,9 +244,26 @@
     }).sort((a, b) => a.index - b.index);
   });
   export function hasOpenFiles() { return openRows.length > 0; }
-  const dayLayout = $derived(historyDayLayout(rows, !!outsideMatch, found?.mode === "author"));
+  let today = $state(historyDayGroup(Date.now() / 1000).key);
+  onMount(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function scheduleDayChange() {
+      clearTimeout(timer);
+      const now = new Date();
+      today = historyDayGroup(now.getTime() / 1000).key;
+      const midnight = new Date(now).setHours(24, 0, 0, 0);
+      timer = setTimeout(scheduleDayChange, midnight - now.getTime());
+    }
+    scheduleDayChange();
+    window.addEventListener("focus", scheduleDayChange);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", scheduleDayChange);
+    };
+  });
+  const dayLayout = $derived(historyDayLayout(rows, !!outsideMatch, found?.mode === "author", today));
   function dayInset(index: number) {
-    return index >= (dayLayout.headers[0]?.index ?? Infinity) ? HISTORY_DAY_HEIGHT : 0;
+    return dayLayout.headers.some(h => h.index <= index && index < h.end) ? HISTORY_DAY_HEIGHT : 0;
   }
   const gaps = $derived(openRows.map(({ row, index }) => ({ index, height: heights.get(row.id) ?? 0 })));
   const rowTop = (index: number) => historyRowTop(index, ROW, PAD_TOP, gaps, dayLayout.headers);
@@ -297,7 +317,7 @@
     const view: HistoryFilesViewport = {
       get node() { return viewport; },
       get top() { return scrollTop; },
-      get scrollPadding() { return HISTORY_FILE_ROW + dayInset(indexOf.get(id) ?? -1); },
+      get scrollPadding() { return HISTORY_FILE_ROW + HISTORY_TITLE_GAP + dayInset(indexOf.get(id) ?? -1); },
       get height() { return height; },
       get layout() { return [rows.length, gaps, dayLayout.headers.length, ROW, width]; },
       scrollTo(top) {
@@ -339,7 +359,7 @@
 
   // A refresh, density change, or filter keeps the visible row in place.
   $effect.pre(() => {
-    rows;
+    dayLayout;
     gaps;
     ROW;
     const revision = ++layoutRevision;
@@ -366,10 +386,10 @@
     const days = [];
     for (let i = 0; i < headers.length && headers[i].index < last; i++) {
       const next = headers[i + 1];
-      if (next && next.index <= first) continue;
-      const { index, key, label, height } = headers[i];
+      const { index, key, label, height, end: limit } = headers[i];
+      if (limit <= first) continue;
       const start = rowTop(index) - height;
-      const end = next ? rowTop(next.index) - next.height : rowTop(rows.length);
+      const end = rowTop(limit) - (next?.index === limit ? next.height : 0);
       days.push({ key, label, start, end });
     }
     return days;
@@ -488,6 +508,7 @@
   }
 
   function textStart(row: HistoryRow): number {
+    if (row.worktree) return fileGeometry(indexOf.get(row.id) ?? 0, row).inset + fileListDefaults.gap;
     if (only) return 30;
     const old = from?.rows.get(row.id)?.graph;
     const lanes = old ? mix(old.width, row.graph.width) : row.graph.width;
@@ -660,15 +681,25 @@
     const target = event.target;
     const tab = (event.key === "Tab" || event.code === "Tab") && !event.altKey && !event.ctrlKey && !event.metaKey;
     if (target instanceof HTMLButtonElement) {
-      if (target.matches(".open-changes") && tab && event.shiftKey) {
+      if (!tab) return;
+      const row = target.closest(".row");
+      if (target.matches(".new-list") && !event.shiftKey) {
+        const open = row?.querySelector<HTMLButtonElement>(".open-changes");
+        if (open) {
+          event.preventDefault();
+          keyFocus(open, true);
+        }
+      } else if (event.shiftKey && target.matches(".open-changes, .new-list")) {
         event.preventDefault();
-        graph?.focus({ preventScroll: true });
+        const add = target.matches(".open-changes") && row?.querySelector<HTMLButtonElement>(".new-list");
+        if (add) keyFocus(add, true);
+        else graph?.focus({ preventScroll: true });
       }
       return;
     }
     cancelRestore();
     if (tab && !event.shiftKey && focusedIndex !== undefined) {
-      const action = document.getElementById(`${rowId}-history-option-${focusedIndex}`)?.querySelector<HTMLButtonElement>(".open-changes");
+      const action = document.getElementById(`${rowId}-history-option-${focusedIndex}`)?.querySelector<HTMLButtonElement>(".new-list, .open-changes");
       if (action) {
         keyFocus(action, true);
         if (document.activeElement === action) event.preventDefault();
@@ -832,7 +863,18 @@
   }
 </script>
 
-<div class="wrap" style:--day-height={`${HISTORY_DAY_HEIGHT}px`}>
+{#snippet newList(pinned = false)}
+  <button type="button" class="button icon-only small new-list" tabindex={pinned ? 0 : -1}
+    aria-label="New Changelist…" title="New Changelist: a named group of unstaged changes, committed on its own"
+    onclick={(event) => {
+      event.stopPropagation();
+      onNewChangelist();
+    }}>
+    <LucideIcon name="list-plus" size={13} />
+  </button>
+{/snippet}
+
+<div class="wrap" style:--title-gap={`${HISTORY_TITLE_GAP}px`} style:--day-height={`${HISTORY_DAY_HEIGHT}px`}>
   <!-- The native scrollbar clips the sticky rows. Continue their backgrounds under its transparent track. -->
   <div class="day-gutter" style:left="{width}px" aria-hidden="true">
     {#each visibleDays as { key, start, end } (key)}
@@ -842,6 +884,7 @@
   </div>
   <div
     class="viewport thin-scroll"
+    class:has-day={visibleDays.some(day => day.start <= scrollTop && scrollTop < day.end)}
     inert={!!comparison}
     role="region" aria-label="History graph and files"
     bind:this={viewport}
@@ -935,6 +978,7 @@
                   {row.summary}
                 {/if}
               </span>
+              {#if row.worktree}{@render newList()}{/if}
             </span>
             <span class="meta" class:auto-fit={!compact && !row.worktree}>
               {#if pill && pill !== "testing"}
@@ -1057,24 +1101,34 @@
             style:--file-list-lane={lane(row.graph.color)}
             bind:offsetHeight={null, (size) => { if (typeof size === "number" && heights.get(row.id) !== size) heights.set(row.id, size); }}
           >
-            {@render files(row, fileView(row.id))}
-            {#if scrollTop + inset >= top && scrollTop + inset < top + blockHeight(row.id) - gap}
-              <div class="file-list-keep-title">
-                <button
-                  type="button"
-                  class="file-list-title background-sticky"
-                  aria-label={`Scroll to start of files in ${row.summary}`}
-                  onclick={() => {
-                    cancelRestore();
-                    focus();
-                    fileView(row.id).scrollTo(rowTop(index) - inset);
-                  }}
-                >
-                  <span class="sticky-dot" style:background={lane(row.graph.color)}></span>
-                  <span class="sticky-text" class:branch-tip={row.id === branchTip}>{row.summary}</span>
-                </button>
-              </div>
-            {/if}
+            {#snippet title(count: number)}
+              {#if historyTitleVisible(top, top + blockHeight(row.id) - gap, scrollTop + inset)}
+                <div class="file-list-keep-title">
+                  <div class="pin-surface background-sticky">
+                    <div class="pin-cap">
+                      <div class="pin-bar file-filter-active">
+                        <button
+                          type="button"
+                          class="file-list-title"
+                          aria-label={`Scroll to start of files in ${row.summary}`}
+                          onclick={() => {
+                            cancelRestore();
+                            focus();
+                            fileView(row.id).scrollTo(rowTop(index) - inset);
+                          }}
+                        >
+                          <span class="sticky-dot" style:background={lane(row.graph.color)}></span>
+                          <span class="sticky-text" class:branch-tip={row.id === branchTip}>{row.summary}</span>
+                        </button>
+                        {#if row.worktree}{@render newList(true)}{/if}
+                        {#if count}<FileFilterIndicator {count} />{/if}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              {/if}
+            {/snippet}
+            {@render files(row, fileView(row.id), title)}
           </div>
         {/each}
       {/if}
@@ -1271,42 +1325,74 @@
   .inline-files {
     position: absolute;
     inset-inline: 6px;
-    z-index: 2;
+    z-index: 4; /* Cover graph lanes with the full-width pinned title. */
+    --pin-fill: var(--history-cap-fill);
+    --pin-border: var(--history-cap-border);
   }
-  /* The fixed menu shares the file list's stacking context. */
+  .inline-files.active {
+    --pin-fill: var(--history-cap-active-fill);
+    --pin-border: var(--history-cap-active-border);
+  }
   .inline-files:has(:global([role="menu"])) {
-    z-index: 6;
+    z-index: 7;
+  }
+  .inline-files:has(.file-list-title) :global(.tools:not(:has([role="menu"]))) {
+    visibility: hidden;
   }
   .file-list-keep-title {
     position: absolute;
-    inset: 0 var(--fl-right-inset) calc(var(--file-list-gap) + var(--fl-gap)) var(--file-list-inset);
+    inset: calc(var(--fl-filter-padding-top) - var(--title-gap)) 0 calc(var(--file-list-gap) + var(--fl-gap));
     z-index: 4;
     pointer-events: none;
   }
-  .file-list-title {
+  .pin-surface {
     position: sticky;
     top: var(--day-inset);
+    background: var(--graph-bg);
+  }
+  .pin-cap {
+    --edge: color-mix(in srgb, var(--file-list-lane) var(--pin-border), transparent);
+    padding-top: var(--title-gap);
+    background: color-mix(in srgb, var(--file-list-lane) var(--pin-fill), transparent);
+    box-shadow: inset 1px 0 var(--edge), inset -1px 0 var(--edge);
+  }
+  .pin-bar {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--fl-gap);
-    width: 100%;
     height: var(--history-file-row-height);
     padding: 0 var(--fl-right-inset);
-    border-radius: var(--fl-radius);
-    background: color-mix(in srgb, var(--file-list-lane) 18%, var(--surface-graph, var(--graph-bg)));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in srgb, var(--file-list-lane) 38%, transparent),
-      var(--diff-sticky-shadow);
-    color: var(--text);
+    border-radius: 6px;
+  }
+  .file-list-title {
+    display: flex;
+    align-items: center;
+    gap: var(--fl-gap);
+    min-width: 0;
+    height: 100%;
     font-size: var(--text-small);
     font-weight: 500;
     text-align: left;
     cursor: pointer;
     pointer-events: auto;
   }
-  :global(:root[data-background="on"]:not([data-transparency="reduce"]):not([data-contrast="more"])) .file-list-title {
-    background: color-mix(in srgb, var(--file-list-lane) 20%, var(--window-base));
+  /* The title returns to the list from anywhere except the separate action. */
+  .file-list-title::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 6px;
   }
+  .pin-bar > :global(span) { margin-left: auto; }
+  .new-list {
+    position: relative;
+    flex: none;
+    width: var(--history-file-row-height);
+    height: var(--history-file-row-height);
+    pointer-events: auto;
+  }
+  .row.worktree .top-line { height: var(--history-file-row-height); }
   .sticky-dot {
     width: 6px;
     height: 6px;
@@ -1340,7 +1426,7 @@
     position: absolute;
     right: 16px;
     bottom: 16px;
-    z-index: 5; /* Above the sticky day divider. */
+    z-index: 6; /* Above the sticky day divider. */
   }
   .foot {
     position: absolute;
@@ -1430,8 +1516,11 @@
     overflow-x: hidden;
     scrollbar-gutter: stable;
     overflow-anchor: none;
-    scroll-padding-top: calc(var(--history-file-row-height) + var(--day-height));
+    scroll-padding-top: calc(var(--history-file-row-height) + var(--title-gap));
     outline: none;
+  }
+  .viewport.has-day {
+    scroll-padding-top: calc(var(--history-file-row-height) + var(--title-gap) + var(--day-height));
   }
   .canvas {
     position: relative;
@@ -1468,7 +1557,7 @@
   .day-divider {
     position: sticky;
     top: 0;
-    z-index: 4;
+    z-index: 5;
     height: var(--day-height);
     display: flex;
     align-items: center;

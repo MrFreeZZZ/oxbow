@@ -1,6 +1,18 @@
+import type { Snippet } from "svelte";
 import { fileListDefaults, fileRowHeight } from "./fileListSettings.ts";
 
+export type HistoryFileTitle = Snippet<[filterCount: number]>;
+export type HistoryFilePane = Snippet<[HistoryFilesViewport, HistoryFileTitle]>;
+
 export const HISTORY_FILE_ROW = fileRowHeight("file");
+export const HISTORY_TITLE_GAP = 13;
+
+// Pin when the filter button reaches its final position below the day divider.
+export function historyTitleVisible(top: number, bottom: number, visibleTop: number) {
+  const titleTop = visibleTop + HISTORY_TITLE_GAP;
+  return titleTop >= top + fileListDefaults.filterPaddingTop && titleTop < bottom;
+}
+
 // The mockup starts at the capsule edge. Offset the rail by the commit lane,
 // but clear every passing lane with the list itself.
 export function historyFileGeometry(firstLane: number, lane: number, outerLane: number, edge: number, settings = fileListDefaults) {

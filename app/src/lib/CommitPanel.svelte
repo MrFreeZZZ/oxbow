@@ -6,7 +6,7 @@
   import { diffScroll } from "./diffScroll";
   import FileList from "./FileList.svelte";
   import FileListRow from "./FileListRow.svelte";
-  import { compileFileFilter, fileFilterActive, hasFileFilter, type FileFilterState } from "./fileFilter";
+  import { compileFileFilter, fileFilterActive, hasFileFilter, optionCount, type FileFilterState } from "./fileFilter";
   import { tick, untrack, type Snippet } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { stopped } from "./api";
@@ -32,7 +32,7 @@
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
   import type { HistoryFileSelection } from "./backStack";
   import HistoryFileRows from "./HistoryFileRows.svelte";
-  import { historyFileAt, historyFileTop, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilesViewport } from "./historyFiles";
+  import { historyFileAt, historyFileTop, historyFileKey, registerHistoryFiles, revealHistoryFile, type HistoryFilePane, type HistoryFileTitle, type HistoryFilesViewport } from "./historyFiles";
 
   import { ignoreSpaces } from "./textFilters";
   const scope = useRepoScope();
@@ -71,7 +71,7 @@
     variant?: "commit" | "reflog" | "lost" | "series";
     inHistory?: boolean;
     filterTrigger?: Snippet;
-    filesInHistory?: Snippet<[HistoryFilesViewport]>;
+    filesInHistory?: HistoryFilePane;
     restoreFile?: { id: string; selection: HistoryFileSelection | null } | null;
     onFileSelection?: (id: string, selection: HistoryFileSelection | null) => void;
     showDetails?: boolean;
@@ -691,7 +691,7 @@
   {/if}
 {/snippet}
 
-{#snippet filesPane(view?: HistoryFilesViewport)}
+{#snippet filesPane(view?: HistoryFilesViewport, title?: HistoryFileTitle)}
     {@const viewport = view ?? standalone.view}
     <!-- svelte-ignore a11y_no_static_element_interactions (delegates navigation from row buttons) -->
     <div class="files history-file-list" class:standalone-files={!view} use:registerHistoryFiles={viewport} bind:this={filesBox}
@@ -771,6 +771,7 @@
         </div>
       {/snippet}
     </div>
+    {@render title?.(optionCount(filter))}
 {/snippet}
 
 <style>

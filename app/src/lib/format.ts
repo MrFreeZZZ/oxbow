@@ -70,8 +70,9 @@ export function historyDayLayout(
   rows: readonly Pick<HistoryRow, "id" | "time" | "authorName" | "worktree">[],
   hasOutsideMatch: boolean,
   authorSearch: boolean,
+  today = historyDayGroup(Date.now() / 1000).key,
 ) {
-  const headers: { index: number; height: number; label: string; key: string }[] = [];
+  const headers: { index: number; end: number; height: number; label: string; key: string }[] = [];
   const sameAuthorAsPrev: boolean[] = [];
   let lastDayKey: string | null = null;
   let lastAuthor: string | null = null;
@@ -84,7 +85,11 @@ export function historyDayLayout(
     const { key, label } = historyDayGroup(row.time);
     const newDay = key !== lastDayKey;
     // Author dates can recur in graph order. The first commit identifies each run.
-    if (newDay) headers.push({ index: i, height: HISTORY_DAY_HEIGHT, label, key: row.id });
+    if (newDay) {
+      // A run of today's commits ends the previous sticky date without adding a strip.
+      if (headers.length && lastDayKey !== today) headers[headers.length - 1].end = i;
+      if (key !== today) headers.push({ index: i, end: rows.length, height: HISTORY_DAY_HEIGHT, label, key: row.id });
+    }
     sameAuthorAsPrev.push(!newDay && lastAuthor === row.authorName && !authorSearch);
     lastDayKey = key;
     lastAuthor = row.authorName;

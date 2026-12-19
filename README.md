@@ -53,9 +53,11 @@ Use ↑ and ↓ to move through commits and files. Press → to expand a commit 
 
 Open **File List View** to switch between **View as List** and **View as Tree**. The list puts filenames first, with the folder beside each name. The tree groups files in collapsible folders. Oxbow remembers this choice across History, Changes, Compare and Stashes.
 
-**Filter files** appears automatically when a list contains five or more distinct files. In shorter lists, click the magnifying glass in the header. The field stays visible when it shares a row with other controls, as in **Uncommitted changes** and **Stashes**.
+**Filter files** appears automatically when a list contains five or more distinct files. In shorter lists, click the magnifying glass in the header. A partially staged file counts once in **Uncommitted changes**. The field stays visible when it shares a row with other tools, as in **Stashes** and **Quick Open**.
 
 For the commit shown in History above, enter `tests/` to see just `retry.test.ts`. The filter ignores case and matches both the old and new paths of a renamed file. Use **File Filters** beside the field to combine that path with **Modified** and `.ts`. Select more extensions to include any of them. Option-click (Alt-click on Windows and Linux) to keep just one choice in a section.
+
+As you scroll through a long list in History, the pinned title shows how many **File Filters** options are active. The count excludes the text in **Filter files**. Click the title to return to the start of the list without losing your selected file. The **New Changelist** button beside **Uncommitted changes** also stays available when the title is pinned.
 
 **Show** uses recognized source filenames, supported image formats and confirmed binary files. An image can also be binary. **Exclude** removes known lock files or generated files such as minified JavaScript and source maps. Available choices depend on the list. Counts show distinct paths before filtering. A selected type that disappears stays checked with a count of zero.
 

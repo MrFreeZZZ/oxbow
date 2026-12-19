@@ -1163,11 +1163,14 @@ export const SCENARIOS = [
         const before = scroll.scrollTop;
         if (before < 3000) throw new Error(`The scroll never reached the middle: ${before}`);
         const pinned = await page.until(() => pinnedTitle()?.textContent.trim() === "Many files" && pinnedTitle(), "pinned title of the file list");
-        const pinnedBox = pinned.getBoundingClientRect();
-        if (Math.abs(pinnedBox.top - scroll.getBoundingClientRect().top) > 1 ||
-            pinnedBox.left < files().getBoundingClientRect().left ||
+        const pinnedBox = pinned.parentElement.getBoundingClientRect();
+        const cap = capsule.getBoundingClientRect();
+        if (scroll.querySelector(".day-divider")) throw new Error("Today's commits should have no date strip");
+        if (Math.abs(pinnedBox.top - scroll.getBoundingClientRect().top - 13) > 1 ||
+            pinnedBox.left !== cap.left || pinnedBox.right !== cap.right ||
+            pinnedBox.height !== filterButton().getBoundingClientRect().height || pinned.parentElement.querySelector("b") ||
             pinned.getAttribute("aria-label") !== "Scroll to start of files in Many files")
-          throw new Error("The pinned title must stay at the top of the file column and offer a way back to its start");
+          throw new Error("The pinned title must span the capsule below the date and offer a way back to the list");
         await chain("parent");
         await page.until(() => opened().length === 2 && isOpen("Commit 2") && active("Commit 2"), "parent expanded");
         const singleRow = await page.until(() => files()?.querySelector(".list .diff-list-file"), "the parent’s single file");
@@ -1194,9 +1197,12 @@ export const SCENARIOS = [
         assertSpacing([document.querySelector('.history .ghead[data-group=unstaged]'), unstaged,
           document.querySelector('.history .ghead[data-group=staged]'), staged], "working copy groups", 24);
         const stageAll = page.all('.history .ghead[data-group=unstaged] button', "Stage All")[0];
+        if (filter() || !stageAll) throw new Error("One partially staged path should show Stage All and a magnifier");
+        commit("Uncommitted changes").querySelector(".show-file-filter").click();
+        await page.until(() => filter() && document.activeElement === filter(), "working copy filter focus");
         const worktreeFilter = filter().closest(".search-control").getBoundingClientRect();
-        if (!stageAll || Math.abs(stageAll.getBoundingClientRect().right - filterButton().getBoundingClientRect().right) > 0.5)
-          throw new Error("Filter files and Stage All do not share the same right edge");
+        if (Math.abs(filterButton().getBoundingClientRect().right - unstaged.getBoundingClientRect().right) > 0.5)
+          throw new Error("File Filters and the working copy file rows do not share the same right edge");
         const workingIconLeft = unstaged.querySelector(".history-file-icon").getBoundingClientRect().left;
         if (Math.abs(worktreeFilter.left - workingIconLeft) > 0.5)
           throw new Error(`Filter files does not align with the working copy file icons: ${worktreeFilter.left} vs ${workingIconLeft}`);
@@ -1975,13 +1981,26 @@ export const SCENARIOS = [
       const dir = repo(`${ctx.dir}/pinned-history-files`, 4);
       for (let i = 0; i < 100; i++) write(dir, `src/commit-${i}.txt`, "Committed file\n");
       git(dir, "add", "-A");
-      git(dir, "commit", "-qm", "Long commit");
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      git(dir, "commit", "--date", yesterday.toISOString(), "-qm", "Long commit");
       git(dir, "commit", "--allow-empty", "-qm", "Newer commit");
       for (let i = 0; i < 100; i++) write(dir, `src/working-${i}.txt`, "Working copy file\n");
       const app = await ctx.start(dir);
       await app.js(async (page, commitId) => {
         const viewport = document.querySelector(".history .viewport");
         const commit = (title) => page.all('[aria-label="Commits"] [role=treeitem]', title)[0];
+        const checkNewList = async (container) => {
+          const action = container.querySelector('button[aria-label="New Changelist…"]');
+          if (!page.visible(action)) throw Error("Missing New Changelist");
+          const top = viewport.scrollTop;
+          action.click();
+          await page.until(() => document.querySelector('[role=alertdialog] input[aria-label="Name"]'), "New changelist name");
+          await page.answer("Cancel");
+          if (viewport.scrollTop !== top) throw Error("New Changelist moved the history list");
+        };
+        await checkNewList(commit("Uncommitted changes"));
+        if (commit("Uncommitted changes").ariaExpanded !== "false") throw Error("New Changelist expanded the working copy");
         for (const [title, group, path] of [
           ["Long commit", commitId, "src/commit-0.txt"],
           ["Uncommitted changes", "untracked", "src/working-0.txt"],
@@ -1991,7 +2010,8 @@ export const SCENARIOS = [
           const row = await page.until(() => commit(title), title);
           const canvas = viewport.querySelector(".canvas");
           const before = canvas.offsetHeight;
-          const start = parseFloat(row.style.top);
+          const day = row.classList.contains("worktree") ? 0 : 30;
+          const start = parseFloat(row.style.top) - day;
           row.click();
           const id = await page.until(() => row.getAttribute("aria-controls"), `${step}: expanded list`);
           const block = () => document.getElementById(id);
@@ -2005,12 +2025,31 @@ export const SCENARIOS = [
             const height = list.offsetHeight;
             return height > 960 && Math.abs(canvas.offsetHeight - before - height) <= 1 && list;
           }, `${step}: selected file and measured list`);
+          const filter = measured.querySelector('button[aria-label="File Filters"]');
+          filter.click();
+          (await page.until(() => page.all('[role=menuitemcheckbox]', ".txt")[0], "text files")).click();
+          await page.paint();
+          document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          await page.until(() => document.activeElement === filter && filter.innerText === "1", "active file filter");
+          const slot = viewport.getBoundingClientRect().top + day + 13;
           const target = parseFloat(measured.style.top) + 960;
           viewport.scrollTop = target;
           const pinned = await page.until(() => {
             const button = block()?.querySelector(".file-list-title");
-            return Math.abs(viewport.scrollTop - target) <= 1 && button && page.words(button) === title && page.visible(button) && button;
+            return Math.abs(viewport.scrollTop - target) <= 1 && button && page.words(button.querySelector(".sticky-text")) === title && page.visible(button) && button;
           }, `${step}: pinned title at ${target}`);
+          const bar = pinned.parentElement;
+          const box = bar.getBoundingClientRect();
+          const indicator = bar.querySelector("b")?.parentElement;
+          if (box.top !== slot || box.height !== filter.offsetHeight || indicator?.innerText !== "1" ||
+              indicator.closest("button, [tabindex]")) throw new Error(`${step}: invalid pinned indicator`);
+          if (row.classList.contains("worktree")) await checkNewList(bar);
+          for (const selector of ["svg", "b"]) {
+            const original = filter.querySelector(selector).getBoundingClientRect();
+            const copy = indicator.querySelector(selector).getBoundingClientRect();
+            if (original.left !== copy.left || original.top - filter.getBoundingClientRect().top !== copy.top - box.top)
+              throw new Error(`${step}: ${selector} moves when pinned`);
+          }
           pinned.click();
           await page.until(() => {
             const list = block();
@@ -2096,6 +2135,9 @@ export const SCENARIOS = [
         await page.until(() => !block(), "second click closes the working-copy list");
         row.click();
         await page.until(() => file("unstaged", "src/f1.txt") && file("untracked", "tests/new.txt"), "reopening the list expands the groups again");
+        if (block().querySelector(".tools")) throw Error("Two working paths should use a magnifier");
+        row.querySelector(".show-file-filter").click();
+        await page.until(() => block().querySelector(".search-control"), "working copy filter");
         for (const mode of ["List", "Tree"]) {
           await page.click("File list view");
           await page.click(`View as ${mode}`);
@@ -2299,7 +2341,13 @@ export const SCENARIOS = [
           return five?.querySelector(field)?.value === "no matching path" && !five.querySelector(".diff-list-file");
         }, "the five-file filter survived hiding the graph");
         await select("Uncommitted changes");
-        await page.until(() => document.querySelector(`${inline} [aria-label="Working copy"] ${field}`), "the working copy still has its filter");
+        const worktree = await page.until(() => document.querySelector(`${inline} [aria-label="Working copy"]`), "working copy");
+        const worktreeIcon = await page.until(() => document.querySelector(".row.worktree .show-file-filter"), "working copy magnifier");
+        if (worktree.querySelector(field)) throw Error("One working file showed a filter");
+        worktreeIcon.click();
+        const opened = await page.until(() => worktree.querySelector(field), "manual working copy filter");
+        opened.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await page.until(() => !opened.isConnected && document.activeElement.matches(".show-file-filter"), "Escape returns to the magnifier");
       });
     },
   },
