@@ -127,11 +127,15 @@ test("Light: Mirror floating pill and history capsule tokens stay unified across
   assert.match(historyList, /\{#if d\.maskR > 0\}/);
 });
 
-test("The newest commit button stays above the date strip while scrolling", () => {
+test("History layers the open file menu above the newest commit button and date strip", () => {
   const historyList = read("../src/lib/HistoryList.svelte");
+  const files = historyList.match(/\.inline-files\s*\{[^}]*z-index:\s*(\d+)/);
+  const menu = historyList.match(/\.inline-files:has\(:global\(\[role="menu"\]\)\)\s*\{[^}]*z-index:\s*(\d+)/);
   const button = historyList.match(/\.top\s*\{[^}]*z-index:\s*(\d+)/);
   const divider = historyList.match(/\.day-divider\s*\{[^}]*z-index:\s*(\d+)/);
   assert.ok(button && divider && Number(button[1]) > Number(divider[1]));
+  assert.ok(files && Number(files[1]) < Number(divider[1]));
+  assert.ok(menu && Number(menu[1]) > Number(button[1]));
 });
 
 test("History day grouping, compact row time, and auto-tag detection work consistently", () => {

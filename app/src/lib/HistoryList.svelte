@@ -1273,6 +1273,10 @@
     inset-inline: 6px;
     z-index: 2;
   }
+  /* The fixed menu shares the file list's stacking context. */
+  .inline-files:has(:global([role="menu"])) {
+    z-index: 6;
+  }
   .file-list-keep-title {
     position: absolute;
     inset: 0 var(--fl-right-inset) calc(var(--file-list-gap) + var(--fl-gap)) var(--file-list-inset);
