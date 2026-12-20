@@ -294,7 +294,7 @@ pub(crate) async fn revalidate_clone_match(
     if !discoverable_url(url.trim()) {
         return Ok(None);
     }
-    let paths = session
+    let mut paths = session
         .repositories
         .lock()
         .expect("session lock")
@@ -302,17 +302,26 @@ pub(crate) async fn revalidate_clone_match(
         .map(Path::to_path_buf)
         .collect::<Vec<_>>();
     blocking(move || {
-        let known = paths
-            .into_iter()
-            .chain(read_recent(&app).into_iter().map(|repo| PathBuf::from(repo.path)));
-        Ok(revalidate_match(Path::new(&path), url.trim(), known))
+        paths.extend(read_recent(&app).into_iter().map(|repo| PathBuf::from(repo.path)));
+        Ok(revalidate_match(Path::new(&path), url.trim(), paths))
     })
     .await
 }
 
-fn revalidate_match(path: &Path, url: &str, known: impl IntoIterator<Item = PathBuf>) -> Option<String> {
+fn known_clone_folder(folder: &Path, known: &[PathBuf]) -> bool {
+    if known.iter().any(|path| dunce::simplified(path) == folder) {
+        return true;
+    }
+    // Windows may expand an 8.3 name when canonicalizing a repository. Resolve only known paths.
+    cfg!(windows)
+        && known
+            .iter()
+            .any(|path| path.is_absolute() && path.canonicalize().is_ok_and(|full| dunce::simplified(&full) == folder))
+}
+
+fn revalidate_match(path: &Path, url: &str, known: impl AsRef<[PathBuf]>) -> Option<String> {
     let folder = dunce::simplified(path);
-    if !folder.is_absolute() || !known.into_iter().any(|path| dunce::simplified(&path) == folder) {
+    if !folder.is_absolute() || !known_clone_folder(folder, known.as_ref()) {
         return None;
     }
     let canonical = folder.canonicalize().ok()?;
@@ -424,6 +433,19 @@ mod tests {
             {
                 let rows = clone_matches(vec![(legacy.clone(), true)], url, &cancel);
                 assert_eq!(rows[0].path, ordinary);
+                // Open Existing sends the displayed path. The known path may still use an 8.3 name.
+                let selected = Path::new(&rows[0].path);
+                assert_eq!(
+                    revalidate_match(selected, url, [first.clone()]).as_deref(),
+                    Some(ordinary)
+                );
+                let alternate = first.join("nested").join("..");
+                assert_eq!(revalidate_match(selected, url, [alternate]).as_deref(), Some(ordinary));
+                assert_eq!(revalidate_match(selected, url, [second.clone()]), None);
+                assert_eq!(
+                    revalidate_match(selected, "https://other.test/repo.git", [first.clone()]),
+                    None
+                );
                 assert_eq!(
                     revalidate_match(Path::new(legacy_path), url, [first.clone()]).as_deref(),
                     Some(ordinary)
