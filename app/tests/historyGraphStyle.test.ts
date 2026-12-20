@@ -7,6 +7,13 @@ import type { History, Label } from "../src/lib/types.ts";
 
 const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
 
+test("History puts the run link immediately after Summary, outside the commit chain", () => {
+  const panel = read("../src/lib/CommitPanel.svelte");
+  const actions = panel.match(/<div class="commit-actions">([\s\S]*?)<\/div>/)?.[1] ?? "";
+  assert.match(actions, /Summary\s*<\/button>\s*\{@render ciLink\?\.\(\)\}/);
+  assert.match(panel, /<div class="head-chain">\s*<CommitChain /);
+});
+
 test("History pairs only matching branch tips on this commit and keeps other remotes", () => {
   const local: Label = { kind: "local", name: "feature/ui", head: true, color: 2 };
   const remote: Label = { ...local, kind: "remote", name: "origin/feature/ui", head: false };

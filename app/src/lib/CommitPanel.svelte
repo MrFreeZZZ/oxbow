@@ -591,11 +591,11 @@
             <LucideIcon name="align-left" size={16} />
             Summary
           </button>
+          {@render ciLink?.()}
         </div>
         {#if panelActions}<div class="panel-actions">{@render panelActions()}</div>{/if}
       </div>
       <div class="head-chain">
-        {@render ciLink?.()}
         <CommitChain {row} {childIds} {lookup} {onSelect} />
         {#if row.parents.length > 2}
           <div class="more-parents">
@@ -839,6 +839,8 @@
   }
   .commit-actions {
     gap: var(--space-1);
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
   .panel-actions {
     align-items: center;
@@ -860,6 +862,20 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow: hidden;
+  }
+  /* Leave room for the commit chain when the run link and description are both visible. */
+  @container commit-panel (width >= 1190px) {
+    .head:has(:global(.ci-run-link)):has(.message) {
+      grid-template-columns: fit-content(30%) minmax(0, 1fr) minmax(120px, max-content) max-content;
+    }
+    .head:has(:global(.ci-run-link)) .message {
+      max-width: clamp(120px, 70cqw - 850px, 20cqw);
+    }
+  }
+  @container commit-panel (900px <= width < 1190px) {
+    .head:has(:global(.ci-run-link)):has(.message) {
+      grid-template: "meta actions" "chain message" / minmax(0, 1fr) max-content;
+    }
   }
   @container commit-panel (width < 900px) {
     .head {
@@ -1101,6 +1117,10 @@
     align-items: center;
   }
   @container commit-panel (width < 420px) {
+    .commit-actions:has(:global(.ci-run-link)) :global(.button.small) {
+      padding-inline: var(--space-1);
+      gap: var(--space-1);
+    }
     .dhead.all-changes {
       --diff-tool-width: 22px;
       gap: 0;

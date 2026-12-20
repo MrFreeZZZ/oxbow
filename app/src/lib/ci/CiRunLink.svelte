@@ -42,8 +42,11 @@
 </script>
 
 {#if rows.length}
-  <button class="button small" aria-haspopup={rows.length > 1 ? "menu" : undefined}
+  <button class="button small ci-run-link" aria-haspopup={rows.length > 1 ? "menu" : undefined}
     onclick={(event) => choose(event.currentTarget)}>
+    {#if review === undefined}
+      <LucideIcon name={noun === "pipeline" ? "git-graph" : "square-play"} size={16} />
+    {/if}
     {#if rows.length === 1}View {noun} #{rows[0].number}
     {:else}View {noun}s <LucideIcon name="chevron-down" size={12} />{/if}
   </button>
