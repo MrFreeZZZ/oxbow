@@ -3981,17 +3981,15 @@
   .window header.tight.history-search .joined.branch {
     min-width: min-content;
   }
-  .window:not(.mac) header.history-search:not(.tight) .branch :global(.picker) {
-    /* Keep a short branch name visible beside Main Menu. Let search give up space first. */
-    min-width: 90px;
-    contain: inline-size;
-    flex: 1 1 0;
+  .window:not(.mac) header.history-search .branch :global(.picker),
+  .window header.tight.history-search .branch :global(.picker) {
+    /* Width reserves space in the group's min-content size. Size the picker itself
+       to its label so New Branch stays beside it and extra space follows both. */
+    width: 90px;
+    flex-basis: max-content;
   }
   .window header.tight.history-search .branch :global(.picker) {
-    /* Reserve the icon and chevron without letting the branch name set the minimum. */
-    flex: 1 1 0;
-    min-width: 60px;
-    contain: inline-size;
+    width: 60px;
   }
   .joined.steps > button {
     min-width: 32px;

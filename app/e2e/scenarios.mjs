@@ -2535,8 +2535,15 @@ export const SCENARIOS = [
           const height = toolbar.closest(".window.mac:not(.with-repo-tabs)") ? 46 : 44;
           if (toolbar.offsetHeight !== height || field.height !== 30)
             throw new Error(`Unexpected toolbar or search height at ${innerWidth}px`);
-          if (field.width < 200 || picker.getBoundingClientRect().right > field.left)
-            throw new Error(`The branch picker squeezed Search History at ${innerWidth}px`);
+          const create = toolbar.querySelector('button[aria-label="New branch"]');
+          if (innerWidth === 1440 && !create) throw new Error("Missing New Branch next to the branch picker");
+          if (create) {
+            const gap = create.getBoundingClientRect().left - picker.getBoundingClientRect().right;
+            if (Math.abs(gap - 4) > 0.5)
+              throw new Error(`New Branch is ${gap}px from the branch picker at ${innerWidth}px`);
+          }
+          if (field.width < 200 || (create ?? picker).getBoundingClientRect().right > field.left)
+            throw new Error(`The branch controls squeezed Search History at ${innerWidth}px`);
           return { search: midpoint(search), target: (midpoint(editor) + midpoint(fetch)) / 2 };
         };
         for (const [width, name] of [[1440, long], [900, "main"]]) {
