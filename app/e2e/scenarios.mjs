@@ -599,10 +599,11 @@ export const SCENARIOS = [
       const dir = repo(`${ctx.dir}/history-labels`, 1);
       git(dir, "commit", "--allow-empty", "--author=Alexandra Montgomery-Williams von Rosenberg <alex@example.com>", "-m", "Commit 2");
       git(dir, "commit", "--allow-empty", "-m", "Commit 3");
-      write(dir, "file.txt", "latest");
-      git(dir, "add", "file.txt");
+      const file = "validate-documentation-links-and-project-dependencies.txt";
+      write(dir, file, "latest");
+      git(dir, "add", file);
       git(dir, "commit", "-m", "Commit 4");
-      git(dir, "tag", "preview-0123456789abcdef");
+      git(dir, "tag", "preview-0123456789abcdef0123456789abcdef01234567");
       git(dir, "branch", "feature/validate-documentation-links-and-dependencies", "HEAD~2");
       for (let i = 0; i < 6; i++) git(dir, "tag", `preview-1234567890-${i}`, "HEAD~3");
       const app = await ctx.start(dir);
@@ -641,10 +642,17 @@ export const SCENARIOS = [
               throw new Error(`Misplaced labels on commit ${n}`);
           }
           if (!row(1).querySelector(".more") || !row(4).querySelector(".local")) throw new Error("Missing overflow or current branch");
-          for (const n of [2, 4]) {
-            const text = row(n).querySelector(n === 2 ? ".local .pill-text" : ".tag .pill-text");
-            if (width === 760 && text.scrollWidth > text.clientWidth + 1) throw new Error("Label clipped with space available");
-            if (width === 360 && n === 2 && text.scrollWidth <= text.clientWidth) throw new Error("Long branch should truncate");
+          const branch = row(2).querySelector(".local .pill-text");
+          const tag = row(4).querySelector(".tag");
+          const name = "preview-0123456789abcdef0123456789abcdef01234567";
+          if (!tag?.querySelector("svg") || !tag.title.startsWith(name)) throw new Error("Missing tag icon or tooltip");
+          if (width === 360) {
+            if (branch.scrollWidth <= branch.clientWidth) throw new Error("Long branch should truncate");
+            if (tag.textContent.trim() || box(tag).width > 24) throw new Error("Long tag should show just its icon");
+          } else {
+            const text = tag.querySelector(".pill-text");
+            if (text?.textContent !== name || text.scrollWidth > text.clientWidth + 1 || branch.scrollWidth > branch.clientWidth + 1)
+              throw new Error("Label clipped with space available");
           }
         }
         const before = positions(row(2));
@@ -655,6 +663,25 @@ export const SCENARIOS = [
             box(open).right > box(row(2).querySelector(".file-count")).left)
           throw new Error("Open Changes displaced or covered History metadata");
         open.blur();
+        const commit = row(4);
+        commit.click();
+        await page.until(() => commit.getAttribute("aria-expanded") === "true" && commit.querySelector(".tag .pill-text"), "expanded commit tag");
+        if (!document.querySelector("aside .tag-name")?.textContent.startsWith("preview-")) throw new Error("Missing tag in diff");
+        commit.click();
+        await page.until(() => commit.getAttribute("aria-expanded") === "false" && commit.querySelector(".tag") && !commit.querySelector(".tag .pill-text"), "collapsed commit tag");
+        graph.style.width = "760px";
+        const tagText = () => row(4).querySelector(".tag .pill-text");
+        await page.until(tagText, "tag before searching");
+        const search = document.querySelector('input[aria-label="Search history"]');
+        const setSearch = text => {
+          search.value = text;
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        setSearch("path:documentation-links");
+        await page.until(() => row(4)?.querySelector(".found-note")?.textContent.includes("dependencies.txt"), "file match next to tag");
+        if (tagText() || !row(4).querySelector(".tag svg")) throw new Error("Tag should yield to the search match");
+        setSearch("");
+        await page.until(() => !row(4)?.querySelector(".found-note") && tagText(), "tag restored after clearing search");
         graph.style.removeProperty("width");
       });
     },

@@ -785,6 +785,9 @@
   }
   const META_SIZE = 12; // Match --text-small when measuring labels, author, count and time.
   const PILL_GAP = 5;
+  const TAG_ICON_WIDTH = 22; // 10px icon, 5px padding and a 1px border on each side.
+  let hoveredRow = $state<string | null>(null);
+  let focusedAction = $state<string | null>(null);
   /** A capsule's width: its text, padding, border, and an icon or dot for some. */
   const pillWidth = (text: string, weight: number, extra = 0, max = 190) => Math.min(max, Math.ceil(textWidth(text, weight)) + 14 + extra);
   /** Narrower than this, a cut capsule says too little to be worth showing. */
@@ -796,7 +799,7 @@
 
   /** The labels a row shows as capsules, in order, and those folded into "+N". HEAD and the
    *  bisect marks always show; the rest give way from the end. */
-  function fitLabels(row: HistoryRow, pill: BisectPill | undefined): { shown: Label[]; folded: Label[]; last: Label | null; authorLimit?: number } {
+  function fitLabels(row: HistoryRow, pill: BisectPill | undefined, note: string | null): { shown: Label[]; folded: Label[]; last: Label | null; authorLimit?: number; icons?: Set<Label> } {
     const own = row.labels
       .filter((l) => !(l.kind === "remote" && hasLocal(row, l.name.slice(l.name.indexOf("/") + 1))))
       .map((l, i) => ({ l, i }))
@@ -834,6 +837,10 @@
       room -= Math.min(Math.ceil(textWidth(row.authorName, 400, META_SIZE)), authorLimit);
     }
     const shown = new Set(own.filter((l) => l.kind === "head"));
+    // Reserve the search match, its 10px icon and both gaps before showing a tag name.
+    // A long match can still shrink to leave room for the tag icon.
+    const noteWidth = note ? Math.ceil(textWidth(note, 400)) + 10 + 3 + PILL_GAP : 0;
+    let icons: Set<Label> | undefined;
     let used = 0;
     for (let i = 0; i < foldable.length; i++) {
       const l = foldable[i];
@@ -846,6 +853,22 @@
         : Math.max(twin ? 48 : 30, nameWidth + (l.kind === "tag" ? 12 : 14) + extra));
       const rest = foldable.length - i - 1;
       const chip = rest ? moreWidth(rest) : 0;
+      if (l.kind === "tag" && !isExpanded(row.id)) {
+        // Open Changes replaces the 8px separator or takes 26px out of Compact's 56% track.
+        const action = hoveredRow === row.id || focusedAction === row.id;
+        const actionSpace = compact ? Math.ceil(26 * 0.56) : 28 - 8;
+        const available = room - used - chip - PILL_GAP - (action ? actionSpace : 0);
+        const full = nameWidth + TAG_ICON_WIDTH + 3;
+        if (full + noteWidth > available || (compact && full > cap)) {
+          if (available < TAG_ICON_WIDTH) break;
+          (icons ??= new Set()).add(l);
+          shown.add(l);
+          // Keep the remaining labels in +N when this was the last visible capsule.
+          if (used + w + chip > room) break;
+          used += TAG_ICON_WIDTH + PILL_GAP;
+          continue;
+        }
+      }
       if (used + w + chip <= room) {
         shown.add(l);
         used += w;
@@ -859,7 +882,7 @@
     const list = own.filter((l) => shown.has(l));
     const folded = foldable.filter((l) => !shown.has(l));
     if (folded.length === foldable.length) authorLimit = undefined;
-    return { shown: list, folded, last: list.at(-1) ?? null, authorLimit };
+    return { shown: list, folded, last: list.at(-1) ?? null, authorLimit, icons };
   }
 </script>
 
@@ -931,7 +954,8 @@
           {@const picked = row.id === pickedCommit}
           {@const expanded = isExpanded(row.id)}
           {@const pill = pills.get(row.id)}
-          {@const fit = fitLabels(row, pill)}
+          {@const note = row.worktree ? null : foundNote(row)}
+          {@const fit = fitLabels(row, pill, note)}
           <div
             class="row"
             class:compact
@@ -956,6 +980,10 @@
             class:picked
             style:--flash={tint(row.graph.color, "head")}
             style:--ring={lane(row.graph.color)}
+            onmouseenter={() => hoveredRow = row.id}
+            onmouseleave={() => hoveredRow = null}
+            onfocusin={() => focusedAction = row.id}
+            onfocusout={() => focusedAction = null}
             onclick={() => {
               keyboardCommit = row.id;
               graph?.focus({ preventScroll: true });
@@ -988,9 +1016,12 @@
               {#each fit.shown as label (label.kind + label.name)}
                 {@const twin = label.kind === "local" ? remoteTwin(row, label.name) : null}
                 {#if label.kind === "tag"}
-                  <span class="pill tag" class:auto-tag={isAutoTag(label.name)} style:flex-shrink={label === fit.last ? 1 : 0} class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
+                  {@const iconOnly = fit.icons?.has(label)}
+                  <span class="pill tag" class:icon-only={iconOnly} class:auto-tag={isAutoTag(label.name)}
+                    aria-label={iconOnly ? label.name : undefined} style:flex-shrink={!iconOnly && label === fit.last ? 1 : 0}
+                    class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
                     <LucideIcon name="tag" size={10} />
-                    <span class="pill-text">{label.name}</span>
+                    {#if !iconOnly}<span class="pill-text">{label.name}</span>{/if}
                   </span>
                 {:else if label.kind === "stash"}
                   <span class="pill stash" style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:--pill-lane={lane(label.color)}>
@@ -1040,7 +1071,6 @@
                     {/if}
                   </span>
                 </span>
-                {@const note = foundNote(row)}
                 {#if note}
                   <span class="found-note">
                     <LucideIcon name="search" size={10} />
@@ -1911,6 +1941,7 @@
     border-color: color-mix(in srgb, var(--tag-border) 26%, transparent);
     color: color-mix(in srgb, var(--tag-fg) 80%, var(--text2));
   }
+  .pill.tag.icon-only { min-width: 0; }
   /* Not on the remote yet, like an unpushed commit's dashed line. */
   .pill.tag.local {
     border-style: dashed;
