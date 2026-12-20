@@ -1268,6 +1268,6 @@ button.top.key-focus {
   border: 0.5px solid var(--menu-border);
   border-radius: var(--radius-s);
   box-shadow: var(--shadow-pop);
-  font-size: var(--text-caption);
+  font-size: var(--text-body);
   overflow-wrap: anywhere;
 }
