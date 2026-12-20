@@ -115,11 +115,11 @@ export async function exerciseRepositoryProjects(page, paths) {
   await invoke("set_setting", { key, value: null });
   await page.until(hint, "compact hints restored");
   const target = tab(paths.b);
-  target.dispatchEvent(new PointerEvent("pointerenter"));
+  target.dispatchEvent(new PointerEvent("pointerover"));
   const tip = await page.until(() => document.getElementById(target.getAttribute("aria-describedby")), "repository tooltip");
   check(tip.textContent.includes(paths.b.split("/").at(-1)) && tip.textContent.includes("·  main\n" + paths.b),
     "Expected repository name, branch and path");
-  target.dispatchEvent(new PointerEvent("pointerleave"));
+  target.dispatchEvent(new PointerEvent("pointerout"));
   check(!tip.isConnected, "Repository tooltip stayed open on leave");
   checkGlow(tab(paths.c).parentElement);
   check(Math.abs(label().getBoundingClientRect().left - tab(paths.a).parentElement.getBoundingClientRect().right - 6) <= 1,

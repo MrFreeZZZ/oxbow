@@ -89,7 +89,7 @@
 </script>
 
 <div class="picker">
-  <button class="toolbar-control toolbar-picker" class:off={!!busy} onclick={toggle} aria-haspopup="menu" aria-expanded={open} title={busy ?? (open ? undefined : "Check out a branch")}>
+  <button class="toolbar-control toolbar-picker" class:off={!!busy} onclick={toggle} aria-haspopup="menu" aria-expanded={open} data-tooltip={busy ?? (open ? undefined : "Check out a branch")}>
     <LucideIcon name="git-branch" color={head ? lane(colorOf(head)) : lane(NO_BRANCH_COLOR)} />
     <span>{bisecting ?? head ?? (detachedAt ? `Detached at ${detachedAt}` : "No commits")}</span>
     {#if !busy}<LucideIcon name="chevron-down" size={14} color="var(--text2)" />{/if}
@@ -101,7 +101,7 @@
       <label class="search search-control">
         <LucideIcon name="search" size={13} />
         <input bind:this={field} bind:value={query} oninput={() => (active = 0)} onkeydown={onKey} placeholder="Switch to branch…" aria-label="Switch to branch" spellcheck="false" autocomplete="off" />
-      {#if query}<button type="button" class="clear" onclick={() => { query = ""; active = 0; }} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
+      {#if query}<button type="button" class="clear" onclick={() => { query = ""; active = 0; }} aria-label="Clear the filter" data-tooltip="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
       </label>
       <div class="heading">Local branches</div>
       <div class="list">
@@ -114,14 +114,14 @@
             role="menuitemradio"
             aria-checked={current}
             aria-label={branchAccessibleName({ name: b.name, current, tracking, worktree })}
-            title={tracking.title}
+            data-tooltip={tracking.title}
             style:background={current ? tint(color) : i === active && query ? "var(--side-sel)" : undefined}
             onclick={() => pick(b.name)}
             onpointerenter={() => (active = i)}
           >
             <span class="dot" style:background={lane(color)}></span>
             <span class="name" class:bold={current}>{b.name}</span>
-            {#if worktree}<span class="note" title="Checked out in {worktree.name}">in {worktree.name}</span>{/if}
+            {#if worktree}<span class="note" data-tooltip="Checked out in {worktree.name}">in {worktree.name}</span>{/if}
             <BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} />
             {#if tracking.gone}<span class="note">gone</span>{/if}
             <span class="check" style:color={lane(color)}>{#if current}<LucideIcon name="check" size={14} />{/if}</span>

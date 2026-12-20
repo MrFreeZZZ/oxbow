@@ -205,7 +205,7 @@
         partial={counted && !totals ? "Binary counts may be incomplete." : undefined} {filter} onFilter={filterFiles} onFilterCleared={restorePosition} {color}>
         {#snippet header(controls)}
           <div class="file-heading">
-            <button class="diff-list-row diff-list-group diff-list-row-control" data-file-focus="" title="Show all changes"
+            <button class="diff-list-row diff-list-group diff-list-row-control" data-file-focus="" data-tooltip="Show all changes"
               disabled={!files.length} aria-current={path === null ? "true" : undefined}
               onclick={event => rowClick(event, null)} onkeydown={event => activateFile(event, () => onOpen(null), true)}>
               <span class="gtitle" style:color={plate(color)}>{embedded ? "Files" : "All Changes"}</span>
@@ -213,7 +213,7 @@
               {#if totals}
                 <FileLineCounts add={totals.add} del={totals.del} />
               {:else if files.length}
-                <span title="Counting the changed lines">Counting…</span>
+                <span data-tooltip="Counting the changed lines">Counting…</span>
               {/if}
             </button>
             {@render controls()}
@@ -235,7 +235,7 @@
       </FileList>
     </div>
   </div>
-  {#if !stacked}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" style:left={`${filesWidth(width) - 4}px`} onpointerdown={(event) => resizeFiles(event, width)} aria-label="Resize the files"></button>{/if}
+  {#if !stacked}<button class="vertical-splitter" data-tooltip="Drag to resize" tabindex="-1" style:left={`${filesWidth(width) - 4}px`} onpointerdown={(event) => resizeFiles(event, width)} aria-label="Resize the files"></button>{/if}
   <div class="diff" aria-label="Diff">
     {#if !embedded || path === null}
     <div class="dhead diff-toolbar">

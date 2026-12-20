@@ -19,7 +19,6 @@
   import FileListMode from "./FileListMode.svelte";
   import CollapseFilesButton from "./CollapseFilesButton.svelte";
   import Menu, { type MenuEntry } from "./Menu.svelte";
-  import { tooltip } from "./tooltip";
 
   const scope = useRepoScope();
   const { api } = scope;
@@ -318,14 +317,14 @@
 
 {#snippet create()}
   <button class="button mini" aria-disabled={!!disabled}
-    use:tooltip={disabled ?? `Save uncommitted changes from ${ctx.uncommitted} ${ctx.uncommitted === 1 ? "file" : "files"} in a new stash and remove them from your working copy.`}
+    data-tooltip={disabled ?? `Save uncommitted changes from ${ctx.uncommitted} ${ctx.uncommitted === 1 ? "file" : "files"} in a new stash and remove them from your working copy.`}
     onclick={() => { if (!disabled) run(stashRequest(ctx)); }}>
     <LucideIcon name="archive" size={14} />{changeLabel}
   </button>
 {/snippet}
 
 {#snippet recover()}
-  <button class="button mini quiet recover" aria-label="Recover Deleted Stashes…" use:tooltip={"Open Deep Recovery to find and restore deleted stashes."} onclick={onRecover}>
+  <button class="button mini quiet recover" aria-label="Recover Deleted Stashes…" data-tooltip={"Open Deep Recovery to find and restore deleted stashes."} onclick={onRecover}>
     <LucideIcon name="archive-restore" size={14} /><span>Recover<span class="long">&nbsp;Deleted Stashes</span>…</span>
   </button>
 {/snippet}
@@ -374,7 +373,7 @@
     </section>
     {#if !hidden && current && hasTarget()}
       <section class="detail" class:expanded style:width={expanded ? "100%" : panelWidth + "px"} aria-label="Stash details">
-        {#if !expanded}<button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the stash details"></button>{/if}
+        {#if !expanded}<button class="vertical-splitter" data-tooltip="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize the stash details"></button>{/if}
         <StashDetails bind:this={details} row={current} path={visibleTarget?.path ?? null} {base} {here} {version} {comparing} {panelActions}
           onCloseCompare={() => (comparing = false)} check={predictions.get(current.key) ?? null} {checkError} retry={() => retryCheck++}
           onConflict={showConflict} onMenu={openMenu} menuPath={menu?.button ? menu.path : null} menuOpen={!!menu?.button && menu.path === null} />

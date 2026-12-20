@@ -57,7 +57,7 @@
   }
 </script>
 
-<button class="bar-button text-filter" aria-haspopup="menu" aria-expanded={!!anchor} title="Text filters for this tab"
+<button class="bar-button text-filter" aria-haspopup="menu" aria-expanded={!!anchor} data-tooltip="Text filters for this tab"
   onclick={e => anchor = e.currentTarget}>
   <LucideIcon name="sliders-horizontal" size={14} />
   Text

@@ -632,12 +632,12 @@
             style:--lane={k === 1 ? (count ? "var(--orange)" : "var(--green)") : k === 0 ? "var(--conflict-current)" : "var(--conflict-incoming)"}
           >
             <section>
-              <Icon name={k === 1 ? "pencil" : "git-branch"} size={15} /><strong title={k === 1 ? "Result " + target : title} style:color={k === 1 ? plate(colors[0]) : undefined}
+              <Icon name={k === 1 ? "pencil" : "git-branch"} size={15} /><strong data-tooltip={k === 1 ? "Result " + target : title} style:color={k === 1 ? plate(colors[0]) : undefined}
                 >{k === 1 ? "Result " + target : title}</strong
               >
               {#if k !== 1}<span>{roles[k / 2]}</span>{/if}
             </section>
-            {#if k !== 1}<div class="note" title={notes[k / 2]}>{notes[k / 2]}</div>
+            {#if k !== 1}<div class="note" data-tooltip={notes[k / 2]}>{notes[k / 2]}</div>
             {:else if whole}<div class="note">Whole file</div>
             {:else if review}<div class="note">Review text</div>
             {:else if selection}
@@ -742,12 +742,12 @@
                             disabled={!!deleted}
                             class="marker"
                             aria-label="Select conflict {k! + 1}"
-                            title="Double-click or press Enter to edit"
+                            data-tooltip="Double-click or press Enter to edit"
                             onclick={() => selectRow(i)}
                             ondblclick={() => editBlock(i)}
                             onkeydown={(event) => editOnEnter(event, i)}><strong>CONFLICT</strong></button>
                           {#if value}
-                            <button class="combine block-action toolbar-control" title="Combine changes" aria-label="Combine changes for conflict {k! + 1}"
+                            <button class="combine block-action toolbar-control" data-tooltip="Combine changes" aria-label="Combine changes for conflict {k! + 1}"
                               aria-haspopup="dialog" disabled={busy} onclick={(e) => { selectRow(i); loadBase(); preview = { k: k!, value, trigger: e.currentTarget }; }}>
                               <Icon name="git-merge" size={actionSize}/>
                             </button>
@@ -760,7 +760,7 @@
                       <button
                         class="empty-edit"
                         aria-label="Edit empty result at line {item.start}"
-                        title="Double-click or press Enter to edit"
+                        data-tooltip="Double-click or press Enter to edit"
                         onclick={() => (k === null ? editBlock(i) : selectRow(i))}
                         ondblclick={() => editBlock(i)}
                         onkeydown={(event) => editOnEnter(event, i)}
@@ -771,13 +771,13 @@
                         {@const finish = partial(d)}
                         {@const label = finish ? "Mark Resolved" : "Swap Order"}
                         <button class="block-action toolbar-control" class:finish class:swap={!finish}
-                          title={label} aria-label="{label} · Conflict {k + 1}" disabled={busy}
+                          data-tooltip={label} aria-label="{label} · Conflict {k + 1}" disabled={busy}
                           onclick={() => resolveBlock(i, k)}>
                           <Icon name={finish ? "check" : "arrow-left-right"} size={actionSize} />
                         </button>
                       {/if}
                       {#if selection && active === k && item.result.length}
-                        <label class="block-action range-tools" title={"Insert selected lines · " + placement}>
+                        <label class="block-action range-tools" data-tooltip={"Insert selected lines · " + placement}>
                           <Icon name="list-plus" size={actionSize} />
                           <select aria-label="Insert selected lines" bind:value={where}>
                             <option value="end">At end</option>
@@ -794,7 +794,7 @@
                       <div class="inspect">
                         {#each (["History", "Blame"] as const) as action}
                           {@const label = action + " · " + branch + " · Conflict " + (k + 1)}
-                          <button class="toolbar-control" title={label} aria-label={label} data-action={side + action}
+                          <button class="toolbar-control" data-tooltip={label} aria-label={label} data-action={side + action}
                             onclick={(e) => { selectRow(i); inspect(e.currentTarget, side, action); }}>
                             <Icon name={action === "History" ? "history" : "user"} size={actionSize} />
                           </button>
@@ -818,7 +818,7 @@
                           class:fromLeft={left}
                           data-side={side}
                           aria-label={action + " for conflict " + (k + 1)}
-                          title={!d || manual ? action : action + (taken ? " from Result" : " to Result")}
+                          data-tooltip={!d || manual ? action : action + (taken ? " from Result" : " to Result")}
                           onclick={() => toggle(k, side)}
                         >
                           <Icon name={taken || manual ? "x" : left ? "arrow-right" : "arrow-left"} size={actionSize} />
@@ -871,7 +871,7 @@
           ? "Review before staging"
           : "All conflicts resolved"}</strong
     >
-    <button class="button" class:primary={!count} title="Save and Stage" disabled={!!count || busy} onclick={stage}>Save and Stage</button>
+    <button class="button" class:primary={!count} data-tooltip="Save and Stage" disabled={!!count || busy} onclick={stage}>Save and Stage</button>
   {/if}
 </footer>
 

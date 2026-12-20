@@ -839,7 +839,7 @@
         class:current={showingChanges}
         disabled={!changes && !showingChanges}
         onclick={onChanges}
-        title={!changes ? noChangesTitle : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
+        data-tooltip={!changes ? noChangesTitle : changes.unknown ? `Couldn’t read the uncommitted changes: ${errorLine(reads?.changes.error ?? null)}` : changes.conflicted ? `${changes.conflicted} conflicted` : `${changes.staged} staged · ${changes.unstaged} not staged`}
       >
         <LucideIcon name="file-diff" color={changes?.conflicted ? "var(--orange)" : undefined} />
         <span class="grow">Changes</span>
@@ -852,7 +852,7 @@
       </button>
       {#if github.repo && history.head.branch && history.head.branch !== history.trunk}
         {@const branch = history.head.branch}
-        <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch)} title={headPull ? `Pull request #${headPull.number} of ${branch}` : `Open a pull request for ${branch}`}>
+        <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch)} data-tooltip={headPull ? `Pull request #${headPull.number} of ${branch}` : `Open a pull request for ${branch}`}>
           <LucideIcon name="git-pull-request" />
           <span class="grow">Pull Request</span>
           {#if headPull}<span class="meta">#{headPull.number}</span>{/if}
@@ -860,7 +860,7 @@
       {/if}
       {#if github.mrProject && history.head.branch && history.head.branch !== history.trunk}
         {@const branch = history.head.branch}
-        <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch, null, "gitlab")} title={headMr ? `Merge request !${headMr.number} of ${branch}` : `Open a merge request for ${branch}`}>
+        <button class="item" class:current={view === "pull"} onclick={() => onPullRequest(branch, null, "gitlab")} data-tooltip={headMr ? `Merge request !${headMr.number} of ${branch}` : `Open a merge request for ${branch}`}>
           <LucideIcon name="git-pull-request" />
           <span class="grow">Merge Request</span>
           {#if headMr}<span class="meta">!{headMr.number}</span>{/if}
@@ -869,7 +869,7 @@
       {#if github.repo || github.mrProject}
         {@const waiting = github.waiting.length}
         {@const noun = github.repo ? "pull request" : "merge request"}
-        <button class="item" class:current={view === "reviews"} onclick={() => onView("reviews")} title={waiting ? `${waiting} ${noun}${waiting === 1 ? " asks" : "s ask"} for your review` : `Open ${noun}s, yours and others’`}>
+        <button class="item" class:current={view === "reviews"} onclick={() => onView("reviews")} data-tooltip={waiting ? `${waiting} ${noun}${waiting === 1 ? " asks" : "s ask"} for your review` : `Open ${noun}s, yours and others’`}>
           <LucideIcon name="message-square-text" />
           <span class="grow">Reviews</span>
           {#if waiting}<span class="sidebar-count">{waiting}</span>{/if}
@@ -880,33 +880,33 @@
         {@const stale = !!ci.error || ci.summary?.fresh === false}
         {@const updated = ci.updatedAt === null ? ci.error : (stale ? "Stale · " : "") + "Updated " + age({ at: ci.updatedAt, phase: "ready", error: null }, Date.now())}
         {@const failures = [`${counts.failures} latest failures in loaded history`, runListHint(ci.failures), updated].join("\n")}
-        <div class="item ci" class:current={view === "ci"} class:stale title={updated}>
+        <div class="item ci" class:current={view === "ci"} class:stale data-tooltip={updated}>
           <button class="ci-name" onclick={() => onCi("")}>
             <LucideIcon name={ci.target?.provider === "gitlab" ? "git-graph" : "square-play"} />
             <span class="grow">{ci.label}</span>
           </button>
           {#if counts.running}
             <button class="sidebar-count" onclick={() => onCi("running")} aria-label="Show {counts.running} running"
-              title={[`${counts.running} running`, runListHint(ci.runs.filter(r => r.status === "running")), updated].join("\n")}>
+              data-tooltip={[`${counts.running} running`, runListHint(ci.runs.filter(r => r.status === "running")), updated].join("\n")}>
               <Spinner size={12} color="var(--accent-text)" />{counts.running}
             </button>
           {:else if counts.running === null && (ci.summary || ci.error)}
-            <span class="sidebar-count warn" title={updated || "Running count unavailable"}>?</span>
+            <span class="sidebar-count warn" data-tooltip={updated || "Running count unavailable"}>?</span>
           {/if}
           {#if counts.failures}
-            <button class="sidebar-count failure" onclick={() => onCi("latest")} title={failures}
+            <button class="sidebar-count failure" onclick={() => onCi("latest")} data-tooltip={failures}
               aria-label="Show {counts.failures} latest failures in loaded history">
               {#if counts.running === 0}{counts.failures}{:else}<span class="dot"></span>{/if}
             </button>
           {/if}
         </div>
       {/if}
-      <button class="item" class:current={view === "oplog"} onclick={() => onView("oplog")} title="Every step Oxbow ran here, to undo or restore">
+      <button class="item" class:current={view === "oplog"} onclick={() => onView("oplog")} data-tooltip="Every step Oxbow ran here, to undo or restore">
         <LucideIcon name="scroll-text" />
         <span class="grow">Operation Log</span>
         {#if oplog.entries.length}<span class="sidebar-count">{oplog.entries.length}</span>{/if}
       </button>
-      <button class="item" class:current={view === "local"} onclick={() => onView("local")} title="Every version of a file saved lately, by any editor, to compare or restore">
+      <button class="item" class:current={view === "local"} onclick={() => onView("local")} data-tooltip="Every version of a file saved lately, by any editor, to compare or restore">
         <LucideIcon name="file-clock" />
         <span class="grow">Local History</span>
       </button>
@@ -915,7 +915,7 @@
     <SidebarSection label="Branches" setting="oxbow.sidebar.branchesCollapsed"
       oncontextmenu={(e) => open(e, "Branches menu", "branches-heading", [{ kind: "item", label: "New Branch…", icon: menuIcons.newBranch, run: () => run(newBranchRequest(ctx)) }])}>
       {#snippet actions()}
-        <button class="add" onclick={() => run(newBranchRequest(ctx))} aria-label="New branch" title="New Branch…">
+        <button class="add" onclick={() => run(newBranchRequest(ctx))} aria-label="New branch" data-tooltip="New Branch…">
           <LucideIcon name="plus" size={15} />
         </button>
       {/snippet}
@@ -950,7 +950,7 @@
           class:menu-open={menu?.ref === b.ref.name || lens.pointedRef === b.ref.name}
           style:--ring={lane(b.color)}
           style:background={selected || lens.pointedRef === b.ref.name ? tint(b.color, "head") : undefined}
-          title={tracking.title}
+          data-tooltip={tracking.title}
           aria-label={branchAccessibleName({
             name: b.ref.name,
             current: b.ref.name === history.head.branch,
@@ -974,8 +974,8 @@
             {@const wt = worktreeOf(history, b.ref.name)!}
             <LucideIcon name="folder" size={12} color={wt.missing ? "var(--orange)" : "var(--text2)"} />
           {/if}
-          {#if github.openPullOf(b.ref.name) && !head}<span class="meta" title="Pull request #{github.openPullOf(b.ref.name)?.number}">#{github.openPullOf(b.ref.name)?.number}</span>{/if}
-          {#if github.openMergeRequestOf(b.ref.name)}<span class="meta" title="Merge request !{github.openMergeRequestOf(b.ref.name)?.number}">!{github.openMergeRequestOf(b.ref.name)?.number}</span>{/if}
+          {#if github.openPullOf(b.ref.name) && !head}<span class="meta" data-tooltip="Pull request #{github.openPullOf(b.ref.name)?.number}">#{github.openPullOf(b.ref.name)?.number}</span>{/if}
+          {#if github.openMergeRequestOf(b.ref.name)}<span class="meta" data-tooltip="Merge request !{github.openMergeRequestOf(b.ref.name)?.number}">!{github.openMergeRequestOf(b.ref.name)?.number}</span>{/if}
           {#if busy?.branch === b.ref.name}<span class="head busy">{busy.word}</span>{/if}
           {#if tracking.ahead || tracking.behind}
             <span class="sidebar-count"><BranchTrackingCounts ahead={tracking.ahead} behind={tracking.behind} /></span>
@@ -995,7 +995,7 @@
             style:background={view === "history" && sameSidebarRef(s.ref, focused) ? "var(--side-sel)" : undefined}
             onclick={() => (view === "stashes" ? onPickStash(s.ref.target, false, s.info.index) : focus(s.ref))}
             oncontextmenu={(e) => open(e, "Stash menu", s.ref.name, stashMenu(ctx, s.info, run, copy, onPickStash))}
-            title="{s.ref.name}{s.branch ? ` on ${s.branch}` : ''}: {s.title}"
+            data-tooltip="{s.ref.name}{s.branch ? ` on ${s.branch}` : ''}: {s.title}"
           >
             <LucideIcon name="layers" />
             <span class="grow ellipsis">{s.title}</span>
@@ -1013,13 +1013,13 @@
             <LucideIcon name="ellipsis" size={15} />
           </button>
           {#if lfs.ready}
-            <button class="add" onclick={() => run(lfsTrackRequest(null, null))} aria-label="Track files with Git LFS" title="Track Files…">
+            <button class="add" onclick={() => run(lfsTrackRequest(null, null))} aria-label="Track files with Git LFS" data-tooltip="Track Files…">
               <LucideIcon name="plus" size={15} />
             </button>
           {/if}
         {/snippet}
         {#if lfs.ready && lfsMissing}
-          <button class="item lfs" style:--ring="var(--sep)" onclick={() => run(downloadRequest(null, undefined, true))} title="List the files that are only pointers here, and download them">
+          <button class="item lfs" style:--ring="var(--sep)" onclick={() => run(downloadRequest(null, undefined, true))} data-tooltip="List the files that are only pointers here, and download them">
             <LucideIcon name="download" />
             <span class="grow lfs-text">
               <span class="ellipsis pattern">Not downloaded</span>
@@ -1059,7 +1059,7 @@
     {#snippet readNote(part: ReadPart)}
       {@const state = reads?.[part]}
       {#if state && (state.phase === "failed" || state.phase === "stale" || (state.phase === "loading" && state.error))}
-        <div class="read-note" title={state.at === null ? errorLine(state.error) : `Couldn’t read the ${PART_NAMES[part]} again, so this is the list from ${age(state, Date.now())}: ${errorLine(state.error)}`}>
+        <div class="read-note" data-tooltip={state.at === null ? errorLine(state.error) : `Couldn’t read the ${PART_NAMES[part]} again, so this is the list from ${age(state, Date.now())}: ${errorLine(state.error)}`}>
           <LucideIcon name="triangle-alert" size={13} />
           <span class="grow ellipsis">{state.at === null ? "Couldn’t read the list" : `Stale · from ${age(state, Date.now())}`}</span>
           <button class="retry" disabled={state.phase === "loading"} onclick={() => onRetry(part)}>{state.phase === "loading" ? "Reading…" : "Retry"}</button>
@@ -1071,7 +1071,7 @@
       <SidebarSection label="Worktrees" setting="oxbow.sidebar.worktreesCollapsed"
         oncontextmenu={(e) => open(e, "Worktrees menu", "worktrees-heading", [{ kind: "item", label: "New Worktree…", icon: menuIcons.worktree, run: () => run(newWorktreeRequest(ctx, repo.path)) }])}>
         {#snippet actions()}
-          <button class="add" onclick={() => run(newWorktreeRequest(ctx, repo.path))} aria-label="New worktree" title="New Worktree…">
+          <button class="add" onclick={() => run(newWorktreeRequest(ctx, repo.path))} aria-label="New worktree" data-tooltip="New Worktree…">
             <LucideIcon name="plus" size={15} />
           </button>
         {/snippet}
@@ -1088,7 +1088,7 @@
             onclick={() => (wt.missing ? undefined : showWorktree(wt))}
             ondblclick={() => !wt.current && !wt.missing && openWorktree(wt)}
             oncontextmenu={(e) => worktreeMenu(e, wt)}
-            title={worktreeTitle(wt, tracking)}
+            data-tooltip={worktreeTitle(wt, tracking)}
           >
             {#if wt.missing}
               <LucideIcon name="triangle-alert" color="var(--orange)" />
@@ -1126,7 +1126,7 @@
           <button class="add" onclick={submodulesMenu} aria-label="Submodule actions">
             <LucideIcon name="ellipsis" size={15} />
           </button>
-          <button class="add" onclick={() => run(addSubmoduleRequest(submodules, repo.path))} aria-label="Add submodule" title="Add Submodule…">
+          <button class="add" onclick={() => run(addSubmoduleRequest(submodules, repo.path))} aria-label="Add submodule" data-tooltip="Add Submodule…">
             <LucideIcon name="plus" size={15} />
           </button>
         {/snippet}
@@ -1141,7 +1141,7 @@
             onclick={() => onSubmodule(sub.path)}
             ondblclick={() => sub.cloned && openSubmoduleWindow(sub)}
             oncontextmenu={(e) => submoduleMenu(e, sub)}
-            title={sub.cloned ? `${sub.path} · double-click to open its window` : `${sub.path} · not cloned yet`}
+            data-tooltip={sub.cloned ? `${sub.path} · double-click to open its window` : `${sub.path} · not cloned yet`}
           >
             <LucideIcon name="box" color={sub.cloned ? undefined : "var(--text2)"} />
             <span class="grow two-text">
@@ -1161,7 +1161,7 @@
           {@const leads = sharedLeads(lists.own.map((rb) => rb.ref.name.slice(remote.length + 1)))}
           {@const count = lists.own.length + lists.tracked.length}
           {@const expandedRemote = !collapsedRemotes[remote]}
-          <button class="item" oncontextmenu={(e) => serverMenu(e, remote)} onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} title="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
+          <button class="item" oncontextmenu={(e) => serverMenu(e, remote)} onclick={() => (collapsedRemotes[remote] = expandedRemote)} aria-expanded={expandedRemote} data-tooltip="{expandedRemote ? 'Hide' : 'Show'} the branches on {remote}">
             <LucideIcon name="globe" />
             <span class="grow">{remote}</span>
             <LucideIcon name={expandedRemote ? "chevron-down" : "chevron-right"} size={12} color="var(--text2)" />
@@ -1177,7 +1177,7 @@
                 class:menu-open={menu?.ref === rb.ref.name || lens.pointedRef === rb.ref.name}
                 style:--ring={lane(rb.color)}
                 style:background={sameSidebarRef(rb.ref, focused) || lens.pointedRef === rb.ref.name ? tint(rb.color, "head") : undefined}
-                title="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
+                data-tooltip="{rb.ref.name}{rb.author ? ` · ${rb.author}` : ''}{rb.time ? ` · ${shortTime(rb.time)}` : ''}"
                 onclick={() => focus(rb.ref)}
                 oncontextmenu={(e) => remoteMenu(e, rb.ref, rb.author)}
               >
@@ -1190,7 +1190,7 @@
             {/each}
             {@render more(`remote:${remote}`, lists.own)}
             {#if lists.tracked.length}
-              <div class="tracked" title={lists.tracked.join(", ")}><span>Tracked locally</span><span class="sidebar-count">{lists.tracked.length}</span></div>
+              <div class="tracked" data-tooltip={lists.tracked.join(", ")}><span>Tracked locally</span><span class="sidebar-count">{lists.tracked.length}</span></div>
             {/if}
           {/if}
         {/each}
@@ -1203,7 +1203,7 @@
           <button class="add" onclick={tagsMenu} aria-label="Tag actions">
             <LucideIcon name="ellipsis" size={15} />
           </button>
-          <button class="add" onclick={() => run(newTagRequest(ctx))} aria-label="New tag" title="New Tag…">
+          <button class="add" onclick={() => run(newTagRequest(ctx))} aria-label="New tag" data-tooltip="New Tag…">
             <LucideIcon name="plus" size={15} />
           </button>
         {/snippet}
@@ -1222,11 +1222,11 @@
             <LucideIcon name="tag" />
             <span class="grow ellipsis">{t.ref.name}</span>
             {#if comparison && differentTags.has(t.ref.name)}
-              <span class="meta warn" title={comparison.stale ? `Last comparison with ${comparison.remote}` : `Differs from ${comparison.remote}`}>differs</span>
+              <span class="meta warn" data-tooltip={comparison.stale ? `Last comparison with ${comparison.remote}` : `Differs from ${comparison.remote}`}>differs</span>
             {:else if localTags.has(t.ref.name)}
-              <span class="meta" title={comparison?.stale ? `Local at the last comparison with ${comparison.remote}` : `Not on ${history.defaultRemote} yet`}>local</span>
+              <span class="meta" data-tooltip={comparison?.stale ? `Local at the last comparison with ${comparison.remote}` : `Not on ${history.defaultRemote} yet`}>local</span>
             {:else if unknownTags.has(t.ref.name)}
-              <span class="meta" title="Remote tag object not yet confirmed">unknown</span>
+              <span class="meta" data-tooltip="Remote tag object not yet confirmed">unknown</span>
             {/if}
           </button>
         {/each}

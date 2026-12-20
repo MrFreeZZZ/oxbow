@@ -31,7 +31,7 @@
     "data-group": group, "data-path": file.path, oncontextmenu: events.menu,
   }}
   onclick={events.open} onpointerdown={events.drag} onkeydown={events.keyDown} onkeyup={events.keyUp}
-  title={dragging ? undefined : `${file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}${group === "conflicted" ? "" : ` · ${modClick} to select, Shift-click to select a range, drag to ${group === "staged" ? "unstage" : "stage"}`}`}
+  data-tooltip={dragging ? undefined : `${file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}${group === "conflicted" ? "" : ` · ${modClick} to select, Shift-click to select a range, drag to ${group === "staged" ? "unstage" : "stage"}`}`}
 >
   {#snippet checkbox()}
     {#if group !== "conflicted"}
@@ -42,23 +42,23 @@
   {/snippet}
   {#snippet metadata()}
     {#if share}
-      <span class="note partial" title={share.title}>
+      <span class="note partial" data-tooltip={share.title}>
         <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path class="fill" d="M8 2.5a5.5 5.5 0 0 0 0 11z" /></svg>{share.runs} of {share.total}
       </span>
     {/if}
     {#if partialTitle}
-      <span class="note partial" title={partialTitle}>
+      <span class="note partial" data-tooltip={partialTitle}>
         <svg class="icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path class="fill" d="M8 2.5a5.5 5.5 0 0 0 0 11z" /></svg>Partial
       </span>
     {/if}
     {#if file.submodule}
-      <span class="note" title="Another repository in a folder here">Submodule{file.submodule.changed && !file.submodule.moved ? " · changed inside" : ""}</span>
+      <span class="note" data-tooltip="Another repository in a folder here">Submodule{file.submodule.changed && !file.submodule.moved ? " · changed inside" : ""}</span>
     {:else if !counted}
-      <span class="counts mono" title="Counting the changed lines…">…</span>
+      <span class="counts mono" data-tooltip="Counting the changed lines…">…</span>
     {:else if counted.lfs}
-      <span class="note" title="Kept in Git LFS: git stores a small pointer">LFS{counted.newSize !== undefined ? ` · ${bytes(counted.newSize)}` : ""}</span>
+      <span class="note" data-tooltip="Kept in Git LFS: git stores a small pointer">LFS{counted.newSize !== undefined ? ` · ${bytes(counted.newSize)}` : ""}</span>
     {:else if (counted.newSize ?? 0) >= BIG_FILE}
-      <span class="note warn" title="Too big for a git repository: GitHub refuses files over 100 MB">{bytes(counted.newSize!)}</span>
+      <span class="note warn" data-tooltip="Too big for a git repository: GitHub refuses files over 100 MB">{bytes(counted.newSize!)}</span>
     {:else if !counted.binary && !counted.uncounted && file.status !== "conflicted"}
       <FileLineCounts add={counted.additions} del={counted.deletions} trimZero={fileListDefaults.trimZero} />
     {/if}
@@ -67,12 +67,12 @@
     {#if unstaged || events.stageAction}
       <div class="row-actions">
         {#if events.stageAction}
-          <button class="stage-action" disabled={stageBlocked} onclick={events.stageAction} aria-label="{stageLabel}: {file.path}" title={stageLabel}>
+          <button class="stage-action" disabled={stageBlocked} onclick={events.stageAction} aria-label="{stageLabel}: {file.path}" data-tooltip={stageLabel}>
             <LucideIcon name={group === "staged" ? "square-minus" : "square-check"} size={14} />
           </button>
         {/if}
         {#if unstaged}
-          <button class="discard" onclick={events.discard} aria-label="{file.status === 'untracked' ? 'Delete' : 'Discard changes in'} {file.path}" title={file.status === "untracked" ? "Delete this new file" : "Discard changes"}>
+          <button class="discard" onclick={events.discard} aria-label="{file.status === 'untracked' ? 'Delete' : 'Discard changes in'} {file.path}" data-tooltip={file.status === "untracked" ? "Delete this new file" : "Discard changes"}>
             <LucideIcon name="trash-2" size={14} />
           </button>
         {/if}

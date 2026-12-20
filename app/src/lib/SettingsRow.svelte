@@ -92,7 +92,7 @@
   {#if row.swatches && control?.type === "button"}
     <span class="swatches tags">
       {#each row.swatches as item, i (i)}
-        <span class="swatch" style:background={item.color} title={item.label}></span>
+        <span class="swatch" style:background={item.color} data-tooltip={item.label}></span>
       {/each}
     </span>
   {:else}

@@ -236,21 +236,21 @@
   {#snippet metadata(path: string)}
     {@const file = metadataByPath.get(path)}
     {#if file?.onlyBase}
-      <span class="meta mono" title="Only {base}'s newer commits changed it">only on {base}</span>
+      <span class="meta mono" data-tooltip="Only {base}'s newer commits changed it">only on {base}</span>
     {:else if file?.last}
       {@const id = file.last}
-      <button class="sha mono" onclick={() => onPickCommit(id)} title="The latest commit on {target} that changed it">{shortId(id)}</button>
+      <button class="sha mono" onclick={() => onPickCommit(id)} data-tooltip="The latest commit on {target} that changed it">{shortId(id)}</button>
     {/if}
   {/snippet}
 
   {#snippet fileActions(diff: FileDiff)}
-    <button class="toolbar-control" title="Copy File Path" aria-label="Copy File Path"
+    <button class="toolbar-control" data-tooltip="Copy File Path" aria-label="Copy File Path"
       onclick={() => copy?.(diff.file.path, "Copied the file path.")}>
       <LucideIcon name="copy" size={16} />
     </button>
     {#each [-1, 1] as by}
       {@const label = by === -1 ? "Previous File" : "Next File"}
-      <button class="toolbar-control" title={label} aria-label={label} disabled={!pane?.canStep(by)}
+      <button class="toolbar-control" data-tooltip={label} aria-label={label} disabled={!pane?.canStep(by)}
         onclick={() => pane?.stepFile(by === -1 ? -1 : 1, false)}>
         <LucideIcon name={by === -1 ? "chevron-up" : "chevron-down"} size={16} />
       </button>

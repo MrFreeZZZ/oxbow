@@ -136,11 +136,11 @@
 
 <div class="diff-toolbar" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
   {#if path !== null}
-    <button class="back" onclick={() => onOpen(null)} title="Show all changes"><LucideIcon name="chevron-left" size={14} />All Changes</button>
+    <button class="back" onclick={() => onOpen(null)} data-tooltip="Show all changes"><LucideIcon name="chevron-left" size={14} />All Changes</button>
     <div class="step">
-      <button class="bar-button" disabled={position <= 0} title="Previous File" aria-label="Previous File" onclick={() => onOpen(visible[position - 1].path)}><LucideIcon name="chevron-left" size={14} /></button>
+      <button class="bar-button" disabled={position <= 0} data-tooltip="Previous File" aria-label="Previous File" onclick={() => onOpen(visible[position - 1].path)}><LucideIcon name="chevron-left" size={14} /></button>
       File {position + 1} of {visible.length}
-      <button class="bar-button" disabled={position >= visible.length - 1} title="Next File" aria-label="Next File" onclick={() => onOpen(visible[position + 1].path)}><LucideIcon name="chevron-right" size={14} /></button>
+      <button class="bar-button" disabled={position >= visible.length - 1} data-tooltip="Next File" aria-label="Next File" onclick={() => onOpen(visible[position + 1].path)}><LucideIcon name="chevron-right" size={14} /></button>
     </div>
   {:else}
     <DiffSectionHeading label={filtering ? "Matching changes" : "All changes"} expanded={groups.some(g => views[g.status]?.hasExpanded())} disabled={!visible.length} onToggle={foldAll}>

@@ -440,10 +440,10 @@
         <LucideIcon name="search" size={13} />
         <!-- svelte-ignore a11y_autofocus -->
         <input type="search" aria-label="Search settings" disabled={json} placeholder="Search settings" value={model.query} oninput={(event) => search(event.currentTarget.value)} spellcheck="false" autofocus={!initial?.group} />
-        {#if model.query && !json}<button type="button" class="clear" onclick={() => search("")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
+        {#if model.query && !json}<button type="button" class="clear" onclick={() => search("")} aria-label="Clear the filter" data-tooltip="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
       </label>
       <button class="button small changed" aria-label="Changed settings" disabled={json} class:on={model.changedOnly} aria-pressed={model.changedOnly}
-        title="Show settings saved in settings.json" onclick={() => search(model.query, !model.changedOnly)}>Changed</button>
+        data-tooltip="Show settings saved in settings.json" onclick={() => search(model.query, !model.changedOnly)}>Changed</button>
     </div>
     <div class="sections">
       {#each shownSections as section (section.id)}
@@ -491,32 +491,32 @@
           <button class="crumb" onclick={closeRepoFile}>Repository Files</button> <LucideIcon name="chevron-right" size={12} /> <span class="path">{openFile?.path ?? ""}</span>
         </h1>
         {#if openFile?.exists}
-          <button class="folder" onclick={() => api.revealFile(openFile.path).catch((err) => confirm.fail(err))} title={revealLabel} aria-label={revealLabel}>
+          <button class="folder" onclick={() => api.revealFile(openFile.path).catch((err) => confirm.fail(err))} data-tooltip={revealLabel} aria-label={revealLabel}>
             <LucideIcon name="folder-open" size={14} />
           </button>
         {/if}
       {:else if json}
         <div class="json-title">
           <h1 data-tauri-drag-region><LucideIcon name="file-json" size={16} color="var(--icon)" /> settings.json</h1>
-          <button class="folder" onclick={reveal} title="Open Containing Folder" aria-label="Open Containing Folder">
+          <button class="folder" onclick={reveal} data-tooltip="Open Containing Folder" aria-label="Open Containing Folder">
             <LucideIcon name="folder-open" size={14} />
           </button>
-          <span class="json-folder selectable" title={jsonFolder}>{jsonFolder}</span>
+          <span class="json-folder selectable" data-tooltip={jsonFolder}>{jsonFolder}</span>
         </div>
       {:else}
         <h1 data-tauri-drag-region>{model.changedOnly ? "Changed" : searching ? "Search" : labelOf(current)}</h1>
       {/if}
       <span class="spacer" data-tauri-drag-region></span>
       {#if !fileOpen}
-        <button class="button pill" onclick={restoreDefaults} disabled={!customized} title={customized ? "Put every Oxbow setting back to its default. Git’s own settings stay as they are" : "Every Oxbow setting is at its default"}>
+        <button class="button pill" onclick={restoreDefaults} disabled={!customized} data-tooltip={customized ? "Put every Oxbow setting back to its default. Git’s own settings stay as they are" : "Every Oxbow setting is at its default"}>
           <LucideIcon name="rotate-ccw" size={14} color="var(--icon)" />Restore defaults
         </button>
         {#if json}
-          <button class="button pill" onclick={() => (json = false)} title="Back to the Settings window">
+          <button class="button pill" onclick={() => (json = false)} data-tooltip="Back to the Settings window">
             <LucideIcon name="list" size={14} color="var(--icon)" />Open Settings UI
           </button>
         {:else}
-          <button class="button pill" onclick={openJson} disabled={openingJson} title="The same settings as a JSON file">
+          <button class="button pill" onclick={openJson} disabled={openingJson} data-tooltip="The same settings as a JSON file">
             <LucideIcon name="file-json" size={14} color="var(--icon)" />Edit in settings.json
           </button>
         {/if}
@@ -537,7 +537,7 @@
           <p class="problem with-actions" role="alert">
             <span class="grow">Couldn’t save {failedLabel ? `“${failedLabel}”` : prefs.failure.key}, so it is back to how it was. {prefs.failure.error}</span>
             <button class="button small" onclick={() => prefs.retry()}>Try Again</button>
-            <button class="close" onclick={() => (prefs.failure = null)} aria-label="Close" title="Close">
+            <button class="close" onclick={() => (prefs.failure = null)} aria-label="Close" data-tooltip="Close">
               <LucideIcon name="x" size={14} />
             </button>
           </p>
@@ -622,7 +622,7 @@
         />
       {/if}
       {#if searching}
-        <h2><button class="jump" title="Show in section" onclick={() => go(group.section.id, group.key)}>
+        <h2><button class="jump" data-tooltip="Show in section" onclick={() => go(group.section.id, group.key)}>
           <span>{#each highlightTerms(group.title, terms) as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}</span>
           <LucideIcon name="chevron-right" size={14} color="var(--icon)" />
         </button></h2>

@@ -179,15 +179,15 @@
     <code>git config</code>.
   </p>
   <div hidden>
-    <span class="marker" bind:this={foldMarker} title="Fold line"><LucideIcon name="chevron-down" size={13} /></span>
-    <span class="marker" bind:this={unfoldMarker} title="Unfold line"><LucideIcon name="chevron-right" size={13} /></span>
+    <span class="marker" bind:this={foldMarker} data-tooltip="Fold line"><LucideIcon name="chevron-down" size={13} /></span>
+    <span class="marker" bind:this={unfoldMarker} data-tooltip="Unfold line"><LucideIcon name="chevron-right" size={13} /></span>
   </div>
   <div class="code selectable" bind:this={host}></div>
   <div class="json-bar">
     {#if error}
       <span class="error" role="alert">{error}</span>
     {:else if described}
-      <button class="problem-link" class:warn={described.level === "warn"} onclick={() => goTo(described.from, described.to)} title="Go to it">
+      <button class="problem-link" class:warn={described.level === "warn"} onclick={() => goTo(described.from, described.to)} data-tooltip="Go to it">
         Line {lineOf(text, described.from)}: {described.message}{#if checked.problems.length > 1}<span class="more">&nbsp;· {checked.problems.length - 1} more</span>{/if}
       </button>
     {:else}
@@ -195,7 +195,7 @@
     {/if}
     <span class="spacer"></span>
     <button class="button small" disabled={saving || !dirty} onclick={() => ((text = baseline.text), (error = null))}>Revert</button>
-    <button class="button small primary" disabled={saving || !dirty || errors.length > 0} onclick={saveJson} title={errors.length ? "Fix the errors underlined in red to save" : undefined}>Save <span class="keys">{keys("Mod+S")}</span></button>
+    <button class="button small primary" disabled={saving || !dirty || errors.length > 0} onclick={saveJson} data-tooltip={errors.length ? "Fix the errors underlined in red to save" : undefined}>Save <span class="keys">{keys("Mod+S")}</span></button>
   </div>
 </div>
 

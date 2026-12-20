@@ -765,7 +765,7 @@
     {@const no = from + i}
     {@const text = blame!.lines[no - 1].text}
     <div class="row" data-blame-line={no}>
-      <button class="no code-line-number" class:picked={line?.no === no} onclick={() => lineHistory(no)} title="Every change to line {no}">{no}</button>
+      <button class="no code-line-number" class:picked={line?.no === no} onclick={() => lineHistory(no)} data-tooltip="Every change to line {no}">{no}</button>
       <span class="text">{#each paintWithSyntax(text || " ", null, blameCode?.ranges(no, text.length) ?? EMPTY_RANGES, find || null, query.value.matchCase) as piece, k (k)}{@const color = syntaxClass(piece)}{#if color || piece.found}<span class:found={piece.found} data-hit={piece.hit} class={color}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</span>
     </div>
   {/each}
@@ -777,7 +777,7 @@
   {@const on = c.id === selected}
   {@const dim = !!line && !line.ids.includes(c.id)}
   <div class="block" class:on class:dim class:first={block.from === 1} style:background={on ? tint(color) : undefined}>
-    <button class="gutter" onclick={() => select(c.id)} title="{c.summary}\n{c.authorName} · {shortId(c.id)}">
+    <button class="gutter" onclick={() => select(c.id)} data-tooltip="{c.summary}\n{c.authorName} · {shortId(c.id)}">
       <span class="age" style:background={lane(color)} style:opacity={ages(c.time)}></span>
       <span class="mini" style:background={person(c.authorEmail)}>{initials(c.authorName).slice(0, 1)}</span>
       <span class="msg">{c.summary}</span>
@@ -840,8 +840,8 @@
 
 {#snippet versionSide(c: FileCommit, label: string, missing: boolean)}
   <div class="version-side">
-    <span class="byline">{label} · <span class="mono" title={c.id}>{shortId(c.id)}</span></span>
-    <span class="mono version-path" title={c.path}>{c.path}</span>
+    <span class="byline">{label} · <span class="mono" data-tooltip={c.id}>{shortId(c.id)}</span></span>
+    <span class="mono version-path" data-tooltip={c.path}>{c.path}</span>
     {#if c.status === "deleted"}
       <span class="byline">Deleted in this commit</span>
     {:else if missing}
@@ -858,8 +858,8 @@
       <p class="error" role="alert">{error}</p>
     {:else if file}
       <div class="top">
-        <span title={base ?? undefined}>{file.commits.length}{file.more ? "+" : ""} {file.commits.length === 1 ? "change" : "changes"} {base ? `through ${shortId(base)}` : "to this file"}</span>
-        <span class="follows" title="git log --follow">
+        <span data-tooltip={base ?? undefined}>{file.commits.length}{file.more ? "+" : ""} {file.commits.length === 1 ? "change" : "changes"} {base ? `through ${shortId(base)}` : "to this file"}</span>
+        <span class="follows" data-tooltip="git log --follow">
           <LucideIcon name="corner-up-right" size={12} />Follows renames
         </span>
       </div>
@@ -884,7 +884,7 @@
       {/if}
       <div class="list" bind:this={list}>
         {#if saved.length}
-          <div class="savedhead" title="Kept by Local History for a few days: every version saved since the last commit, by any editor">
+          <div class="savedhead" data-tooltip="Kept by Local History for a few days: every version saved since the last commit, by any editor">
             <span>Local History · {saved.length} saved</span>
             {#if saved.length > SAVED_SHOWN}<button onclick={() => (allSaved = !allSaved)}>{allSaved ? "Show Fewer" : `Show All ${saved.length}`}</button>{/if}
           </div>
@@ -956,10 +956,10 @@
           <span class="avatar" style:background={person(pick.authorEmail)}>{initials(pick.authorName)}</span>
           <span class="who">
             <span class="title">{pick.summary}</span>
-            <span class="byline">{pick.authorName} · {relativeTime(pick.time)} · <button class="mono link" onclick={() => copy(pick.id)} title="Copy the SHA">{shortId(pick.id)}</button></span>
+            <span class="byline">{pick.authorName} · {relativeTime(pick.time)} · <button class="mono link" onclick={() => copy(pick.id)} data-tooltip="Copy the SHA">{shortId(pick.id)}</button></span>
           </span>
           <button class="button" onclick={() => blameHere(pick)} disabled={pick.status === "deleted"}>Blame Here</button>
-          <button class="button more" onclick={(e) => changeMenu(e, pick)} aria-label="More for this change" title="File actions">
+          <button class="button more" onclick={(e) => changeMenu(e, pick)} aria-label="More for this change" data-tooltip="File actions">
             <LucideIcon name="ellipsis" size={13} />
           </button>
         </div>
@@ -1012,7 +1012,7 @@
           <button
             class="back"
             aria-disabled={!!openAction.reason}
-            title={openAction.reason}
+            data-tooltip={openAction.reason}
             onclick={() => !openAction.reason && openWorkingFile(path, openLine ?? null)}
           >{openLine ? `Open Line ${openLine} in Editor` : openAction.label}</button>
         {/if}
@@ -1025,7 +1025,7 @@
             class:warn={!!revs.problem}
             aria-pressed={revs.used}
             onclick={() => prefs.set("oxbow.blame.ignoreRevs", !skipRevs)}
-            title={revs.problem
+            data-tooltip={revs.problem
               ? `git couldn’t read ${revs.file}, so no commit is skipped: ${revs.problem}`
               : revs.used
                 ? `Lines of the ${revs.commits === 1 ? "commit" : `${revs.commits} commits`} listed in ${revs.file} (reformatting and the like) go to the commit before. Click to blame them too`
@@ -1040,11 +1040,11 @@
           onclick={() => prefs.set("oxbow.blame.ignoreWhitespace", !blameSpaces)}
           aria-pressed={blameSpaces}
           aria-label="Ignore whitespace"
-          title={blameSpaces ? "A line whose only change was whitespace keeps the commit before it (git blame -w). Click to blame whitespace changes too" : "Ignore whitespace: a line whose only change was whitespace keeps the commit before it (git blame -w)"}
+          data-tooltip={blameSpaces ? "A line whose only change was whitespace keeps the commit before it (git blame -w). Click to blame whitespace changes too" : "Ignore whitespace: a line whose only change was whitespace keeps the commit before it (git blame -w)"}
         >
           <LucideIcon name="space" size={15} />
         </button>
-        {#if blame}<button class="mono cmd" onclick={() => copy(blame!.command)} title="Copy the command">$ git {blame.command.replace(/^git /, "")}</button>{/if}
+        {#if blame}<button class="mono cmd" onclick={() => copy(blame!.command)} data-tooltip="Copy the command">$ git {blame.command.replace(/^git /, "")}</button>{/if}
         <span class="legend">Older <span class="heat">{#each [0.25, 0.45, 0.65, 0.85, 1] as o (o)}<i style:opacity={o}></i>{/each}</span> Newer</span>
       </div>
       {#if blameError}

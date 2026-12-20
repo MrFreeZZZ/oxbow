@@ -63,7 +63,7 @@
   <div class="verdicts" role="radiogroup" aria-label="Verdict">
     {#each VERDICTS as v (v.id)}
       {@const off = (mine && v.id !== "comment") || (approved && v.id === "approve")}
-      <button class="verdict" role="radio" aria-checked={verdict === v.id} disabled={off} title={off ? (mine ? `Not on your own ${session.words.noun}` : "You approved it already") : undefined} onclick={() => session.setVerdict(v.id)}>
+      <button class="verdict" role="radio" aria-checked={verdict === v.id} disabled={off} data-tooltip={off ? (mine ? `Not on your own ${session.words.noun}` : "You approved it already") : undefined} onclick={() => session.setVerdict(v.id)}>
         <span class="radio" class:on={verdict === v.id}></span>
         <span class="words"><span class="label">{v.label}</span><span class="text">{v.text}</span></span>
       </button>
@@ -93,7 +93,7 @@
     {/if}
     <span class="grow"></span>
     <button class="button small" onclick={close}>Cancel</button>
-    <button class="button small primary" disabled={!!problem} title={problem ?? undefined} onclick={() => session.submit(verdict, body)}>Submit Review</button>
+    <button class="button small primary" disabled={!!problem} data-tooltip={problem ?? undefined} onclick={() => session.submit(verdict, body)}>Submit Review</button>
   </div>
 </div>
 

@@ -258,7 +258,7 @@
 </script>
 
 {#snippet caption(label: string, side: Side, kind: "before" | "after")}
-  <span class="cap {kind}" title="{dimensions(side)} · {bytes(side.size)}">{label}</span>
+  <span class="cap {kind}" data-tooltip="{dimensions(side)} · {bytes(side.size)}">{label}</span>
 {/snippet}
 
 <div class="image" bind:this={box} style:min-height={kept && !before && !after ? `${kept}px` : null}>
@@ -278,14 +278,14 @@
         <div class="zoom">
           <div class="segmented" role="group" aria-label="Image size">
             {#each presets as [value, label, title]}
-              <button aria-pressed={frame.zoom === value} {title} onclick={() => preset(value)}>{label}</button>
+              <button aria-pressed={frame.zoom === value} data-tooltip={title} onclick={() => preset(value)}>{label}</button>
             {/each}
           </div>
-          <button class="bar-button" aria-label="Zoom out" title="Zoom out (−)" disabled={frame.scale <= frame.min} onclick={() => step(-1)}>
+          <button class="bar-button" aria-label="Zoom out" data-tooltip="Zoom out (−)" disabled={frame.scale <= frame.min} onclick={() => step(-1)}>
             <LucideIcon name="minus" size={15} />
           </button>
           <output aria-label="Zoom">{percent}%</output>
-          <button class="bar-button" aria-label="Zoom in" title="Zoom in (+)" disabled={frame.scale >= frame.max} onclick={() => step(1)}>
+          <button class="bar-button" aria-label="Zoom in" data-tooltip="Zoom in (+)" disabled={frame.scale >= frame.max} onclick={() => step(1)}>
             <LucideIcon name="plus" size={15} />
           </button>
         </div>

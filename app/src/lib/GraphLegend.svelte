@@ -79,7 +79,7 @@
 </script>
 
 <span class="anchor">
-  <button class="legend-button" class:on={open} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" title="How to Read the Graph">
+  <button class="legend-button" class:on={open} onclick={() => (open = !open)} aria-expanded={open} aria-label="How to read the graph" data-tooltip="How to Read the Graph">
     <LucideIcon name="circle-help" size={15} />
   </button>
   {#if open}
@@ -168,7 +168,7 @@
               <span class="text">{entry.text}</span>
               {#if entry.row}
                 {@const row = entry.row}
-                <button class="example" onclick={() => onShow(row.id)} title="Show in the graph">
+                <button class="example" onclick={() => onShow(row.id)} data-tooltip="Show in the graph">
                   <span class="summary">{row.summary || row.id.slice(0, 7)}</span>
                   <span class="when">{relativeTime(row.time)}</span>
                 </button>

@@ -101,7 +101,7 @@
             {#if recorded.from === "4b825dc642cb6eb9a060e54bf8d69288fbee4904"}
               <span>Empty tree</span>
             {:else}
-              <span>Parent · <span class="mono" title={recorded.from}>{shortId(recorded.from)}</span></span>
+              <span>Parent · <span class="mono" data-tooltip={recorded.from}>{shortId(recorded.from)}</span></span>
             {/if}
             <span>→</span><span>Commit · {@render head(entry.headAfter)}</span>
           {/if}
@@ -170,7 +170,7 @@
           {action} would change no files on disk.
         {/if}</span>
       {/if}
-      <button class="button primary" disabled={!!actions.reason || !comparison.result} title={actions.reason ?? actions.label} onclick={actions.write}>
+      <button class="button primary" disabled={!!actions.reason || !comparison.result} data-tooltip={actions.reason ?? actions.label} onclick={actions.write}>
         {actions.label}
       </button>
     </div>
@@ -178,7 +178,7 @@
 </section>
 
 {#snippet head(value: HeadState)}
-  <span class="mono" title={(value.branch ?? "Detached") + " · " + (value.commit ?? "No commit yet")}>
+  <span class="mono" data-tooltip={(value.branch ?? "Detached") + " · " + (value.commit ?? "No commit yet")}>
     {value.commit ? shortId(value.commit) : "Unborn"}
   </span>
 {/snippet}

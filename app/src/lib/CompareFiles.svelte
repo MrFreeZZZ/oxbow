@@ -73,7 +73,7 @@
       {#if meta?.last}
         {@const sha = meta.last}
         <button class="sha mono" aria-label="Open commit {shortId(sha)}"
-          title={`Latest change on ${meta.onlyBase ? base : target} · ${shortId(sha)}`}
+          data-tooltip={`Latest change on ${meta.onlyBase ? base : target} · ${shortId(sha)}`}
           onclick={() => onCommit(sha)}>{meta.onlyBase ? "Only " + base : shortId(sha)}</button>
       {/if}
     {/snippet}

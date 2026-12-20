@@ -155,7 +155,7 @@
           {@const preview = hit ?? result?.fields[0]}
           {@const group = row.group}
           <button class="entry" id={"entry-" + row.key} class:picked={selected.has(row.key) || row.key === displayKey}
-            data-entry-id={entry.id} data-entry-time={entry.time} title={entry.title + " · " + nameOf(entry.repo)}
+            data-entry-id={entry.id} data-entry-time={entry.time} data-tooltip={entry.title + " · " + nameOf(entry.repo)}
             role="option" aria-selected={selected.has(row.key) || row.key === displayKey} tabindex="-1"
             onclick={event => { pick(entry, event); focus(); }} oncontextmenu={event => context(event, entry)}>
             <span class="summary">

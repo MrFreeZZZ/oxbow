@@ -1213,7 +1213,7 @@
     <span class="path" class:bold={boldFileNames}><span class="dir">{path.dir}</span>{old} <span class="dir">→</span> {path.name}</span>
   {:else}
     {@const fullPath = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-    <span class="path" class:bold={boldFileNames} class:deleted={file.status === "deleted"} title={compactFileHeaders ? fullPath : undefined}>
+    <span class="path" class:bold={boldFileNames} class:deleted={file.status === "deleted"} data-tooltip={compactFileHeaders ? fullPath : undefined}>
       <PathName path={file.path} grow={false} nameFirst={compactFileHeaders} oldName={old} />
     </span>
     {#if !old && file.oldPath}<span class="from">from {file.oldPath}</span>{/if}
@@ -1237,7 +1237,7 @@
   {@const words = wordHighlight && !whole ? partsForLine : null}
   {@const ranges = rangesFor(line, side, text)}
   {@const search = text ? find : null}
-  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else if text}{@render inkText(shownText)}{:else}{shownText}{/if}</span>{#if invisible && !line.noEol}<span class="ending-mark" data-mark={line.cr ? "␍↵" : "↵"}></span>{/if}{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} title="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" title="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
+  <span class="text"><span class="ink"><span class="selection-text diff-ink" data-empty={text ? undefined : ""}>{#if ranges.length || words || search}{@const parts = paintWithSyntax(shownText, words, ranges, search, matchCase)}{#if words}{#each wordRuns(parts) as run, w (w)}{#if run.word}<span class="diff-fragment">{@render codePieces(run.parts, counted)}</span>{:else}{@render codePieces(run.parts, counted)}{/if}{/each}{:else}{@render codePieces(parts, counted)}{/if}{:else if text}{@render inkText(shownText)}{:else}{shownText}{/if}</span>{#if invisible && !line.noEol}<span class="ending-mark" data-mark={line.cr ? "␍↵" : "↵"}></span>{/if}{#if line.cr && own(showEol, diff.file.path)}<span class="cr" class:word={!whole && line.kind !== "context"} data-tooltip="Carriage return: this line ends with CRLF">CR</span>{/if}{#if line.secret}<span class="secret" data-tooltip="Looks like a secret: Oxbow stops the commit until it is unstaged, or you commit anyway. Add oxbow:allow to the line if it is not one."><LucideIcon name="lock" size={11} />{line.secret}</span>{/if}</span></span>{/snippet}
 
 {#snippet pickBox(hunk: Hunk, line: DiffLine, i: number, on: boolean)}
   <button
@@ -1246,7 +1246,7 @@
     role="checkbox"
     aria-checked={on}
     aria-label="{on ? 'Unselect' : 'Select'} line {line.newLine ?? line.oldLine}"
-    title="Pick this line; Shift-click picks a range"
+    data-tooltip="Pick this line; Shift-click picks a range"
     onclick={(e) => picker!.toggle(hunk, i, e.shiftKey)}
   ><CheckboxMark {on} /></button>
 {/snippet}
@@ -1256,7 +1256,7 @@
     <button
       class="plus"
       aria-label="Comment on line {line.kind === 'removed' ? line.oldLine : line.newLine}"
-      title="Comment on this line; drag over more lines, or Shift-click, for several"
+      data-tooltip="Comment on this line; drag over more lines, or Shift-click, for several"
       onpointerdown={(e) => plusDown(e, diff, hunk, i)}
       onclick={(e) => e.detail === 0 && notes!.start(diff, hunk, i, e.shiftKey)}
     ><LucideIcon name="plus" size={12} /></button>
@@ -1272,10 +1272,10 @@
   {@const no = line.newLine}
   {@const destination = editorLine(diff, line)}
   {#if no !== null && destination !== null && openLabel}
-    <button class="no code-line-number opens" tabindex="-1" onclick={() => openFile(diff, destination)} title={`${openLabel} at line ${destination}`}>{no}</button>
+    <button class="no code-line-number opens" tabindex="-1" onclick={() => openFile(diff, destination)} data-tooltip={`${openLabel} at line ${destination}`}>{no}</button>
   {:else}
     {@const mark = no !== null ? lineMarker?.(no) : undefined}
-    <span class="no code-line-number" class:marked={!!mark} style:--origin={mark?.color} title={mark?.title}>{no ?? ""}</span>
+    <span class="no code-line-number" class:marked={!!mark} style:--origin={mark?.color} data-tooltip={mark?.title}>{no ?? ""}</span>
   {/if}
 {/snippet}
 
@@ -1391,7 +1391,7 @@
         : `Show ${STEP} more lines ${step === "up" ? "over the code below" : "under the code above"}`}
       <button class="fold-action" data-context-step={step} onclick={(e) => reveal(e, diff, piece,
         step === "up" ? piece.to - STEP + 1 : piece.from,
-        step === "down" ? piece.from + STEP - 1 : piece.to)} aria-label={more ? title : caption} {title}>
+        step === "down" ? piece.from + STEP - 1 : piece.to)} aria-label={more ? title : caption} data-tooltip={title}>
         {#if more}<LucideIcon name={step === "up" ? "arrow-up" : "arrow-down"} size={11} />{/if}
       </button>
     {/if}
@@ -1408,7 +1408,7 @@
       {@const caption = diff.old ? `Show ${count.toLocaleString()} ${count === 1 ? "Line" : "Lines"}` : label}
       <span class="fold-caption" aria-hidden="true">{caption}</span>
       {#if ready}
-        <button class="fold-action" aria-label={caption} title={diff.old ? undefined : "Show whole file"}
+        <button class="fold-action" aria-label={caption} data-tooltip={diff.old ? undefined : "Show whole file"}
           onclick={(event) => diff.old ? reveal(event, diff, piece) : (expand ?? onToggleWhole)()}></button>
       {/if}
     {:else}
@@ -1466,14 +1466,14 @@
   {#if foldable}
     <svg class="icon chevron" class:shut={isShut} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
   {/if}
-  <span class="diff-list-badge {badge.tone}" role="img" aria-label={badge.title} title={badge.title}>{badge.text}</span>
+  <span class="diff-list-badge {badge.tone}" role="img" aria-label={badge.title} data-tooltip={badge.title}>{badge.text}</span>
   <HistoryIcon path={diff.file.path} />
   {@render name(diff)}
   {#if diff.file.submodule}
     <span class="size">Submodule</span>
   {:else if diff.file.lfs}
     {@const f = diff.file}
-    <span class="mono size" title="Kept in Git LFS">LFS · {f.oldSize !== undefined && f.newSize !== undefined && f.oldSize !== f.newSize ? `${bytes(f.oldSize)} → ${bytes(f.newSize)}` : bytes(f.newSize ?? f.oldSize ?? 0)}</span>
+    <span class="mono size" data-tooltip="Kept in Git LFS">LFS · {f.oldSize !== undefined && f.newSize !== undefined && f.oldSize !== f.newSize ? `${bytes(f.oldSize)} → ${bytes(f.newSize)}` : bytes(f.newSize ?? f.oldSize ?? 0)}</span>
   {:else if diff.file.binary}
     {@const f = diff.file}
     <span class="mono size">{f.oldSize !== undefined && f.newSize !== undefined ? `${bytes(f.oldSize)} → ${bytes(f.newSize)}` : bytes(f.newSize ?? f.oldSize ?? 0)}</span>
@@ -1481,13 +1481,13 @@
     <span class="mono size">mode {diff.file.mode.old} → {diff.file.mode.new}</span>
   {:else}
     {@const countTitle = ignoring ? "Lines changed besides whitespace. The list of files counts every line." : undefined}
-    <span class="mono counts" title={countTitle}>
+    <span class="mono counts" data-tooltip={countTitle}>
       <span class="add">+{diff.file.additions}</span>
       <span class="del">−{diff.file.deletions}</span>
     </span>
   {/if}
   {#if ending}
-    <span class="mono size" title="Line endings in the compared versions: {ending}">{ending}</span>
+    <span class="mono size" data-tooltip="Line endings in the compared versions: {ending}">{ending}</span>
   {/if}
   {#if why && why !== badge.title}<span class="why">· {why}</span>{/if}
 {/snippet}
@@ -1525,7 +1525,7 @@
             onkeydown={onFileMenu ? openMenuWithKey : undefined}
             onclick={(e) => toggle(diff, e)}
             aria-expanded={!isShut}
-            title={`${isShut ? "Show" : "Hide"} the diff. ${mac ? "⌥-click" : "Alt+click"}: every file`}
+            data-tooltip={`${isShut ? "Show" : "Hide"} the diff. ${mac ? "⌥-click" : "Alt+click"}: every file`}
           >
             {@render fileHeading(diff, isShut, why)}
           </button>
@@ -1543,7 +1543,7 @@
         {/if}
         {#if tools && textFilters}<TextFilterMenu />{/if}
         {#if filter && !isShut}
-          <button class="chip" title={filter.paused ? "Resume filters for this file" : "Show the original diff for this file only"}
+          <button class="chip" data-tooltip={filter.paused ? "Resume filters for this file" : "Show the original diff for this file only"}
             onclick={filter.pause}>{filter.paused ? "Resume Filters" : "Original"}</button>
           {#if filter.result && !whole && (filter.expanded || filePieces.some(piece => piece.kind === "folded"))}
             <button class="chip" onclick={filter.expand}>{filter.expanded ? "Hide Unchanged" : "Show All"}</button>
@@ -1552,12 +1552,12 @@
         {#if fileActions}{@render fileActions(diff)}{/if}
         {#if fileContext}
           {#if filePieces.some((piece) => piece.kind === "folded")}
-            <button class="toggle context-action show-all" aria-label="Show All" title="Show All" onclick={(e) => reveal(e, diff)}>
+            <button class="toggle context-action show-all" aria-label="Show All" data-tooltip="Show All" onclick={(e) => reveal(e, diff)}>
               <LucideIcon name="unfold-vertical" size={16} />
             </button>
           {/if}
           {#if fileContext.opened.value}
-            <button class="toggle context-action hide-unchanged" aria-label="Hide Unchanged" title="Hide Unchanged" onclick={(e) => hideUnchanged(e, fileContext)}>
+            <button class="toggle context-action hide-unchanged" aria-label="Hide Unchanged" data-tooltip="Hide Unchanged" onclick={(e) => hideUnchanged(e, fileContext)}>
               <LucideIcon name="fold-vertical" size={16} />
             </button>
           {/if}
@@ -1565,7 +1565,7 @@
         {#if openable && history && (!stashContext || diff.file.status !== "added") && diff.file.status !== "untracked" && !diff.file.submodule}
           <button class="toggle" onclick={() => onFileHistory ? onFileHistory(diff.file)
             : nav.openFile(stashContext ? diff.file.oldPath ?? diff.file.path : diff.file.path, commit)}
-            aria-label="File history" title="File History and Blame">
+            aria-label="File history" data-tooltip="File History and Blame">
             <LucideIcon name="history" size={16} />
           </button>
         {/if}
@@ -1574,7 +1574,7 @@
             class="toggle"
             aria-disabled={!!open.reason}
             aria-label={open.reason ? `${open.label}. ${open.reason}` : open.label}
-            title={open.reason ?? open.label}
+            data-tooltip={open.reason ?? open.label}
             onclick={() => !open.reason && openFile(diff)}
           >
             <LucideIcon name="external-link" size={16} />
@@ -1588,7 +1588,7 @@
             onclick={toggleWhitespace}
             aria-pressed={ignoring}
             aria-label="Ignore whitespace changes"
-            title={ignoring ? "Whitespace changes are left out, so the counts can be lower than in the list of files. Click to show them" : "Leave out changes of whitespace only"}
+            data-tooltip={ignoring ? "Whitespace changes are left out, so the counts can be lower than in the list of files. Click to show them" : "Leave out changes of whitespace only"}
           >
             <!-- The space mark: lit while whitespace changes are left out, as the other toggles are. -->
             <LucideIcon name="space" size={16} />
@@ -1600,7 +1600,7 @@
           onclick={toggleWrap}
           aria-pressed={!wrap}
           aria-label="No wrap"
-          title={withKeys(wrap ? "Don't wrap long lines: they run on and scroll sideways" : "Wrap long lines at the edge", combo("wrap"))}
+          data-tooltip={withKeys(wrap ? "Don't wrap long lines: they run on and scroll sideways" : "Wrap long lines at the edge", combo("wrap"))}
         >
           <LucideIcon name={wrap ? "wrap-text" : "text"} size={16} />
         </button>
@@ -1610,7 +1610,7 @@
           onclick={toggleLayout}
           aria-pressed={split}
           aria-label={split ? "Show unified" : "Show side by side"}
-          title={split ? "Show old and new lines one under the other" : "Show old and new lines side by side"}
+          data-tooltip={split ? "Show old and new lines one under the other" : "Show old and new lines side by side"}
         >
           <LucideIcon name={split ? "columns-2" : "rows-2"} size={16} />
         </button>
@@ -1620,7 +1620,7 @@
           onclick={onToggleWhole}
           aria-pressed={whole}
           aria-label={whole ? "Show changes only" : "Show whole file"}
-          title={whole ? "Show changes only" : "Show whole file"}
+          data-tooltip={whole ? "Show changes only" : "Show whole file"}
         >
           <LucideIcon name={whole ? "fold-vertical" : "unfold-vertical"} size={16} />
         </button>
@@ -1634,7 +1634,7 @@
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             aria-label={`More actions for ${splitPath(diff.file.path).name}`}
-            title="More actions"
+            data-tooltip="More actions"
           >
             <LucideIcon name="ellipsis" size={16} />
           </button>

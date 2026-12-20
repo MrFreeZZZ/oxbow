@@ -2739,13 +2739,13 @@
 />
 
 {#snippet updateButton()}
-  <button class="button small primary update-cta" title={updates.notice.title}
+  <button class="button small primary update-cta" data-tooltip={updates.notice.title}
     aria-label={`${updates.actionLabel}: ${updates.notice.title}. Open Updates settings`}
     onclick={openUpdates}>{updates.actionLabel}</button>
 {/snippet}
 
 {#snippet settingsButton()}
-  <button class="toolbar-control" onclick={() => api.openSettings()} aria-label="Settings" title={withKeys("Settings", combo("settings"))}>
+  <button class="toolbar-control" onclick={() => api.openSettings()} aria-label="Settings" data-tooltip={withKeys("Settings", combo("settings"))}>
     <LucideIcon name="settings" />
   </button>
 {/snippet}
@@ -2759,11 +2759,11 @@
 {#snippet panelActions()}
   <div class="history-view-actions" role="group" aria-label={view === "stashes" ? "Stashes view" : "History view"}>
     <button class="bar-button" aria-label={graphLabel} aria-expanded={!expanded} disabled={detailsChrome.detailsHidden}
-      title={withKeys(graphLabel, combo("expand"))} onclick={toggleExpanded}>
+      data-tooltip={withKeys(graphLabel, combo("expand"))} onclick={toggleExpanded}>
       <LucideIcon name="panel-left" size={15} paneFilled={!expanded} />
     </button>
     <button class="bar-button" aria-label={diffLabel} aria-expanded={!detailsChrome.detailsHidden} disabled={expanded}
-      title={withKeys(diffLabel, combo("details"))} data-history-diff-toggle onclick={toggleHistoryDiff}>
+      data-tooltip={withKeys(diffLabel, combo("details"))} data-history-diff-toggle onclick={toggleHistoryDiff}>
       <LucideIcon name="panel-right" size={15} paneFilled={!detailsChrome.detailsHidden} />
     </button>
   </div>
@@ -2820,16 +2820,16 @@
 {:else}
   <div class="window" bind:this={repoWindow} class:narrow class:mac class:side-shown={sideShown} class:side-hidden={sideHidden && !narrow} class:sliding class:with-repo-tabs={!!tabStrip}
     style:--sidebar-width={`${sidebarWidth}px`}>
-    <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} title={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
+    <button class="toolbar-control side-toggle" onclick={toggleSidebar} aria-label={sideOut ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOut} data-tooltip={withKeys(sideOut ? "Hide Sidebar" : "Show Sidebar", combo("sidebar"))}>
       <LucideIcon name="panel-left" size={16} />
     </button>
     {#if !showConflicts}
       <!-- Right-click Back or Forward to list places in that direction. -->
       <div class="joined steps" role="group" aria-label="Back and Forward">
-        <button class="toolbar-control" onclick={goBack} oncontextmenu={(event) => showPlaces(event, false)} disabled={!stepBack} aria-label={stepBack ? `Back to ${stepBack}` : "Back"} title={withKeys(stepBack ? `Back to ${stepBack}` : "Back", combo("back"))}>
+        <button class="toolbar-control" onclick={goBack} oncontextmenu={(event) => showPlaces(event, false)} disabled={!stepBack} aria-label={stepBack ? `Back to ${stepBack}` : "Back"} data-tooltip={withKeys(stepBack ? `Back to ${stepBack}` : "Back", combo("back"))}>
           <LucideIcon name="chevron-left" size={16} />
         </button>
-        <button class="toolbar-control" onclick={goForward} oncontextmenu={(event) => showPlaces(event, true)} disabled={!stepForward} aria-label={stepForward ? `Forward to ${stepForward}` : "Forward"} title={withKeys(stepForward ? `Forward to ${stepForward}` : "Forward", combo("forward"))}>
+        <button class="toolbar-control" onclick={goForward} oncontextmenu={(event) => showPlaces(event, true)} disabled={!stepForward} aria-label={stepForward ? `Forward to ${stepForward}` : "Forward"} data-tooltip={withKeys(stepForward ? `Forward to ${stepForward}` : "Forward", combo("forward"))}>
           <LucideIcon name="chevron-right" size={16} />
         </button>
       </div>
@@ -2880,7 +2880,7 @@
       onActivity={history.remotes.length && remoteCtx ? showActivity : null}
     />
     {#if sideOut && !sliding}
-      <button class="vertical-splitter sidebar-grip" title="Drag to resize"
+      <button class="vertical-splitter sidebar-grip" data-tooltip="Drag to resize"
         onkeydown={event => {
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
           event.preventDefault();
@@ -2915,7 +2915,7 @@
             <WindowTitle title={titleOf(repo, history)} steps={trailPath} onStep={goTo} />
           {/if}
           {#if !tabStrip}
-            <button class="toolbar-control toolbar-picker repo-picker" onclick={(event) => sidebar?.repoMenu(event)} oncontextmenu={(event) => { event.preventDefault(); void sidebar?.repoMenu(event); }} aria-label={`Repository ${repo.name}`} aria-haspopup="menu" title={`${repo.path}\n${branchCount} ${branchCount === 1 ? "branch" : "branches"}`}>
+            <button class="toolbar-control toolbar-picker repo-picker" onclick={(event) => sidebar?.repoMenu(event)} oncontextmenu={(event) => { event.preventDefault(); void sidebar?.repoMenu(event); }} aria-label={`Repository ${repo.name}`} aria-haspopup="menu" data-tooltip={`${repo.path}\n${branchCount} ${branchCount === 1 ? "branch" : "branches"}`}>
               <LucideIcon name="folder" color={history.trunk ? lane(0) : undefined} />
               <span>{repo.name}</span>
               <LucideIcon name="chevron-down" size={12} />
@@ -2932,7 +2932,7 @@
                   onclick={() => !editorButtonOff && api.openRepositoryInEditor().catch((err) => confirm.fail(err))}
                   aria-disabled={editorButtonOff}
                   aria-label="Open Repository in Editor"
-                  title={folderEditorName ? `Open in ${folderEditorName}`
+                  data-tooltip={folderEditorName ? `Open in ${folderEditorName}`
                     : editorButtonOff ? "No installed editor can open repository folders"
                     : "Open Repository in Editor"}>
                   <LucideIcon name="code-xml" />
@@ -2941,7 +2941,7 @@
               {#if showBranchPicker}
                 <BranchPicker bind:this={branchPicker} {history} {colorOf} onPick={(name) => branchCtx && run(switchRequest(branchCtx, name))} />
                 {#if !narrow}
-                  <button class="toolbar-control" onclick={newBranch} aria-label="New branch" title={history.head.branch ? "New Branch…" : "Create a branch at HEAD…"}>
+                  <button class="toolbar-control" onclick={newBranch} aria-label="New branch" data-tooltip={history.head.branch ? "New Branch…" : "Create a branch at HEAD…"}>
                     <LucideIcon name="git-branch-plus" />
                   </button>
                 {/if}
@@ -2955,7 +2955,7 @@
             </div>
           {/if}
           {#if showConflicts}
-            <button class="toolbar-control" onclick={() => (resolving = false)} title={view === "stashes" ? "Back to Stashes" : "Back to the commit graph"}>
+            <button class="toolbar-control" onclick={() => (resolving = false)} data-tooltip={view === "stashes" ? "Back to Stashes" : "Back to the commit graph"}>
               <LucideIcon name="chevron-left" />{view === "stashes" ? "Stashes" : "History"}
             </button>
           {/if}
@@ -2969,7 +2969,7 @@
               : reflog ? "Search SHA, author or message" : "Search operations, branches or SHA"}
             <div class="search-control log-search">
               <LucideIcon name="search" size={13} />
-              <input bind:this={operationSearch} value={filters.text} aria-label={deep ? placeholder : reflog ? "Search reflog" : "Search operations"} title={withKeys("Find in Operation Log", combo("find"))}
+              <input bind:this={operationSearch} value={filters.text} aria-label={deep ? placeholder : reflog ? "Search reflog" : "Search operations"} data-tooltip={withKeys("Find in Operation Log", combo("find"))}
                 {placeholder} spellcheck="false" autocomplete="off"
                 oninput={e => searchLog(e.currentTarget.value, true)}
                 onkeydown={e => {
@@ -3030,16 +3030,16 @@
               onFix={fixSync}
             />
           {:else if logToolbar}
-            <button class="toolbar-control" aria-label="Reload" title={withKeys("Reload", combo("reload"))} onclick={() => reload()}>
+            <button class="toolbar-control" aria-label="Reload" data-tooltip={withKeys("Reload", combo("reload"))} onclick={() => reload()}>
               <LucideIcon name="refresh-cw" />
             </button>
           {:else if history.head.branch && history.head.commit && !compactHistoryToolbar}
-            <button class="toolbar-control" onclick={publishToGitHub} title="Make a repository on GitHub and push {history.head.branch} there">
+            <button class="toolbar-control" onclick={publishToGitHub} data-tooltip="Make a repository on GitHub and push {history.head.branch} there">
               <LucideIcon name="upload" />
               Publish to GitHub
             </button>
             {#if labSignedIn}
-              <button class="toolbar-control" onclick={publishToGitLab} title="Make a project on GitLab and push {history.head.branch} there">
+              <button class="toolbar-control" onclick={publishToGitLab} data-tooltip="Make a project on GitLab and push {history.head.branch} there">
                 <LucideIcon name="upload" />
                 Publish to GitLab
               </button>
@@ -3050,7 +3050,7 @@
             <button
               class="toolbar-control"
               onclick={() => void (lab ? api.openGitLab(shownPull!.htmlUrl) : api.openGitHub(shownPull!.htmlUrl)).catch(() => {})}
-              title={lab ? "Open the merge request on GitLab" : "Open the pull request on GitHub"}
+              data-tooltip={lab ? "Open the merge request on GitLab" : "Open the pull request on GitHub"}
             >
               <LucideIcon name="external-link" />
               Open on {lab ? "GitLab" : "GitHub"}
@@ -3071,7 +3071,7 @@
               onCompare={compareStep}
               onSeries={seriesOfStep}
             />
-            <button class="toolbar-control" onclick={() => openFixes()} aria-label="Fix a mistake" title={withKeys("Fix a Mistake…", combo("fixMistake"))}>
+            <button class="toolbar-control" onclick={() => openFixes()} aria-label="Fix a mistake" data-tooltip={withKeys("Fix a Mistake…", combo("fixMistake"))}>
               <LucideIcon name="life-buoy" />
             </button>
           </div>
@@ -3087,17 +3087,17 @@
               aria-label={updateInMore ? `More: ${updates.notice.title}` : "More"}
               aria-haspopup="menu"
               aria-expanded={!!moreMenu}
-              title={updateInMore ? updates.notice.title
+              data-tooltip={updateInMore ? updates.notice.title
                 : (view !== "file" && view !== "browse") || showConflicts ? "New Branch, Console, Settings" : "Console, Settings"}
             >
               <LucideIcon name="ellipsis" />
             </button>
           {:else if !narrow}
             <div class="joined" role="group" aria-label="Console and commands">
-              <button class="toolbar-control" onclick={() => api.openConsole()} aria-label="Console" title={withKeys("Console", combo("console"))}>
+              <button class="toolbar-control" onclick={() => api.openConsole()} aria-label="Console" data-tooltip={withKeys("Console", combo("console"))}>
                 <LucideIcon name="square-terminal" />
               </button>
-              <button class="toolbar-control" onclick={() => { nav.quickOpen = false; picker = { kind: "commands", initial: "Custom:" }; }} aria-label="Run Command" title="Run or manage custom commands">
+              <button class="toolbar-control" onclick={() => { nav.quickOpen = false; picker = { kind: "commands", initial: "Custom:" }; }} aria-label="Run Command" data-tooltip="Run or manage custom commands">
                 <LucideIcon name="terminal" />
               </button>
             </div>
@@ -3313,7 +3313,7 @@
                     class:on={focusOnly}
                     aria-pressed={focusOnly}
                     onclick={() => setFocusOnly(!focusOnly)}
-                    title={focusOnly ? "Show All Branches" : `Show only ${history.head.branch ?? "HEAD"}, its upstream and ${history.trunk ?? "its base"}`}
+                    data-tooltip={focusOnly ? "Show All Branches" : `Show only ${history.head.branch ?? "HEAD"}, its upstream and ${history.trunk ?? "its base"}`}
                   >
                     <LucideIcon name="git-branch" size={13} />
                     <span>Current Branch Only</span>
@@ -3330,7 +3330,7 @@
               </div>
             </div>
             {#if cleanWorktree}{@render graphContext()}{/if}
-            {#if history.truncated && !found?.only}<span class="graph-note" title="Latest {history.loaded.toLocaleString()} commits · older ones load as you scroll">Latest {history.loaded.toLocaleString()} commits · scroll for older</span>{/if}
+            {#if history.truncated && !found?.only}<span class="graph-note" data-tooltip="Latest {history.loaded.toLocaleString()} commits · older ones load as you scroll">Latest {history.loaded.toLocaleString()} commits · scroll for older</span>{/if}
           </div>
           {#snippet inlineFiles(row: HistoryRow, viewport: HistoryFilesViewport, title: HistoryFileTitle)}
             {#if row.worktree}
@@ -3373,7 +3373,7 @@
           style:max-width={expanded ? null : panelMaxWidth}
           aria-label="Commit details">
           {#if !expanded}
-            <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
+            <button class="vertical-splitter" data-tooltip="Drag to resize" tabindex="-1" onpointerdown={startResize} aria-label="Resize commit details"></button>
           {/if}
           {#snippet searchNote()}
             {#if offSearch}
@@ -3460,7 +3460,7 @@
               />
             {/if}
             {#each commitPanels as row (row.id)}
-              <CommitPanel alignReplacements fullWidthOneSided {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} localTags={history.localTags} {version}
+              <CommitPanel alignReplacements fullWidthOneSided {row} childIds={childrenOf.get(row.id) ?? []} lookup={(id) => rowsById.get(id)} onSelect={chainJump} trunk={history.trunk} remotes={history.remotes} localTags={history.localTags} {version}
                 panelActions={panelLabel ? undefined : panelActions}
                 searchNote={panelLabel ? undefined : searchNote}
                 inHistory={showInlineFiles && (!focusIds || focusIds.has(row.id) || outsideMatchId === row.id)}

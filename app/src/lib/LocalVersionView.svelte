@@ -89,11 +89,11 @@
     <span class="title">Saved {whenSaved(v.at)}</span>
     <span class="byline">{relativeTime(v.at / 1000)} · {bytes(v.size)} · {what}</span>
   </span>
-  <button class="button" class:on={comparing} aria-pressed={comparing} onclick={() => (comparing = !comparing)} disabled={!v.kept} title={comparing ? "Show what this version changed" : "How the file on disk now differs from this version"}>
+  <button class="button" class:on={comparing} aria-pressed={comparing} onclick={() => (comparing = !comparing)} disabled={!v.kept} data-tooltip={comparing ? "Show what this version changed" : "How the file on disk now differs from this version"}>
     {comparing ? "Show Its Changes" : "Compare with Current"}
   </button>
-  <button class="button" onclick={() => restoreVersion(v)} disabled={!v.kept} title="Put the file on disk back as it was saved; Undo takes it back">Restore…</button>
-  <button class="button more" onclick={openMenu} aria-label="More for this version" title="Restore, Compare, Save As">
+  <button class="button" onclick={() => restoreVersion(v)} disabled={!v.kept} data-tooltip="Put the file on disk back as it was saved; Undo takes it back">Restore…</button>
+  <button class="button more" onclick={openMenu} aria-label="More for this version" data-tooltip="Restore, Compare, Save As">
     <LucideIcon name="ellipsis" size={13} />
   </button>
 </div>

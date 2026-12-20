@@ -14,7 +14,6 @@
   import { useRepoScope } from "./repoScope";
   import { comparisonCounts, mergeStashPages, originalStashFile, stashDiffGroups, stashFiles, stashStatus, type StashRow } from "./stashView";
   import { stashSummary } from "./stashList";
-  import { tooltip } from "./tooltip";
   import type { Comparison, DiffPage, FileChange, FileDiff, StashCheck } from "./types";
 
   let { row, path, base, here, version, comparing, panelActions, onCloseCompare, check, checkError, retry,
@@ -240,19 +239,19 @@
 
 <header>
   <div class="summary">
-    <h2 title={row.stash.title}>{row.stash.title}</h2>
+    <h2 data-tooltip={row.stash.title}>{row.stash.title}</h2>
     <div class="meta">
       {#if row.stash.branch}
-        <span class="branch" style:color={plate(row.color)} style:background={tint(row.color, "head")} title={row.stash.branch}>{row.stash.branch}</span>
+        <span class="branch" style:color={plate(row.color)} style:background={tint(row.color, "head")} data-tooltip={row.stash.branch}>{row.stash.branch}</span>
         {#if row.gone}<span>deleted</span>{/if}
       {/if}
-      <span class="mono" title={row.stash.base}>{shortId(row.stash.base)}</span>
-      {#if base}<span class="subject" title={base}>{base}</span>{/if}
+      <span class="mono" data-tooltip={row.stash.base}>{shortId(row.stash.base)}</span>
+      {#if base}<span class="subject" data-tooltip={base}>{base}</span>{/if}
     </div>
   </div>
   <div class="actions">
     <button class="button primary small" aria-haspopup="menu" aria-expanded={menuOpen}
-      use:tooltip={"Apply, pop or manage this stash."} onclick={(e) => onMenu(e, row)}>
+      data-tooltip={"Apply, pop or manage this stash."} onclick={(e) => onMenu(e, row)}>
       Stash Actions<LucideIcon name="chevron-down" size={14} />
     </button>
     {@render panelActions()}
@@ -265,7 +264,7 @@
   {:else if status === "checking"}
     Checking against {here}…
   {:else if status === "error" || status === "unknown"}
-    <span title={checkError ?? undefined}>Couldn’t predict conflicts on {here}</span>
+    <span data-tooltip={checkError ?? undefined}>Couldn’t predict conflicts on {here}</span>
     <button class="button mini text" onclick={retry}>Retry</button>
   {:else}
     <LucideIcon name="triangle-alert" size={15} />

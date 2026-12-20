@@ -366,7 +366,7 @@
       <button class="pick" class:on role="checkbox" aria-checked={on}
         data-line={pos.number || undefined} style:top={pos.center + "px"}
         aria-label="{on ? 'Unselect' : 'Select'} {label} line {pos.number || pos.index + 1} in conflict {pos.k + 1}"
-        title="Pick this line; Shift-click picks a range"
+        data-tooltip="Pick this line; Shift-click picks a range"
         onclick={e => picker?.toggle(pos.k, pos.index, e.shiftKey)}><CheckboxMark {on} /></button>
     {/if}
   {/each}

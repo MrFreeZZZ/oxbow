@@ -91,24 +91,24 @@
 </script>
 
 <nav aria-label="File conflicts" style:--center={center ? center + "px" : "50%"}>
-  <strong title={path}><HistoryIcon {path} /><PathName {path} nameFirst strong /></strong>
+  <strong data-tooltip={path}><HistoryIcon {path} /><PathName {path} nameFirst strong /></strong>
   <div class="actions" role="group" aria-label="All conflicts in this file">
     {#if mode !== "file"}
       <button class="toolbar-control" aria-label="Prev Conflict"
-        title={withKeys("Previous Unresolved Conflict", combo("previousChange")) + hint}
+        data-tooltip={withKeys("Previous Unresolved Conflict", combo("previousChange")) + hint}
         disabled={!count && (mode !== "blocks" || !marks.length)}
         onclick={(e) => move(-1, e.altKey)}><Icon name="arrow-up" size={18} /></button>
       {#if total}
         <ConflictJump {marks} roles={mode === "text" ? ["Result", roles[1]] : roles} active={position} jump={jumpTo} bind:open={listOpen} />
       {/if}
       <button class="toolbar-control" aria-label="Next Conflict"
-        title={withKeys("Next Unresolved Conflict", combo("nextChange")) + hint}
+        data-tooltip={withKeys("Next Unresolved Conflict", combo("nextChange")) + hint}
         disabled={!count && (mode !== "blocks" || !marks.length)}
         onclick={(e) => move(1, e.altKey)}><Icon name="arrow-down" size={18} /></button>
       <span class="divider"></span>
       <button
         class="toolbar-control"
-        title={base ? "Show Base and Compare" : "No common ancestor for this file"}
+        data-tooltip={base ? "Show Base and Compare" : "No common ancestor for this file"}
         aria-label="Base"
         aria-expanded={showBase && !inspector?.direct}
         disabled={!base}
@@ -125,7 +125,7 @@
             {@const remove = side === deleted}
             <button
               class="toolbar-control"
-              title={remove ? "Delete File" : "Keep File"}
+              aria-label={remove ? "Delete File" : "Keep File"} data-tooltip={remove ? "Delete File" : "Keep File"}
               disabled={!picked.includes(null)}
               onclick={() => apply(side as ConflictSide)}
             >
@@ -135,7 +135,7 @@
         {:else}
           <button
             class="toolbar-control"
-            title="Take {ours} for Unresolved Conflicts"
+            data-tooltip="Take {ours} for Unresolved Conflicts"
             aria-label="Take Current"
             disabled={!picked.includes(null)}
             onclick={() => apply("ours")}><Icon name="arrow-right" size={18} /></button
@@ -143,7 +143,7 @@
           <button
             class="toolbar-control"
             aria-label="Take Both"
-            title="Take Both for Unresolved Conflicts ({ours} first)"
+            data-tooltip="Take Both for Unresolved Conflicts ({ours} first)"
             disabled={!picked.includes(null)}
             onclick={() => apply("both")}
           >
@@ -151,21 +151,21 @@
           </button>
           <button
             class="toolbar-control"
-            title="Take {theirs} for Unresolved Conflicts"
+            data-tooltip="Take {theirs} for Unresolved Conflicts"
             aria-label="Take Incoming"
             disabled={!picked.includes(null)}
             onclick={() => apply("theirs")}><Icon name="arrow-left" size={18} /></button
           >
         {/if}
         <span class="divider"></span>
-        <button class="toolbar-control" title="Undo" disabled={!past} onclick={() => undo(false)}><Icon name="undo-2" size={18} /></button>
-        <button class="toolbar-control" title="Redo" disabled={!future} onclick={() => undo(true)}
+        <button class="toolbar-control" aria-label="Undo" data-tooltip="Undo" disabled={!past} onclick={() => undo(false)}><Icon name="undo-2" size={18} /></button>
+        <button class="toolbar-control" aria-label="Redo" data-tooltip="Redo" disabled={!future} onclick={() => undo(true)}
           ><span class="flip"><Icon name="undo-2" size={18} /></span></button
         >
         <span class="divider"></span>
         <button
           class="toolbar-control"
-          title="Reset File — restore the original conflicts and automatic changes"
+          data-tooltip="Reset File — restore the original conflicts and automatic changes"
           aria-label="Reset File"
           disabled={!dirty}
           onclick={reset}><Icon name="rotate-ccw" size={18} /></button

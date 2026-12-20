@@ -50,11 +50,11 @@
   <div class="job" class:picked>
     <button class="job-main" data-id={job.key.id} aria-current={picked?"true":"false"} onclick={()=>ci.selectJob(job.key)} onkeydown={e=>focusJob(e,job)}>
       <Status status={job.status} raw={job.rawStatus} size={14}/>
-      <span class="grow truncate" title={job.name}>{job.name}</span>
+      <span class="grow truncate" data-tooltip={job.name}>{job.name}</span>
       {#if job.retried}<span class="muted">#{job.key.id}</span>{/if}
       {#if job.allowFailure && job.status==="warning"}<span class="allow-fail">allowed to fail</span>{/if}
       {#if job.deployment || job.status==="waiting"}
-        <span class="approval-pill truncate" style:max-width="50%" title={job.deployment?.environment}>
+        <span class="approval-pill truncate" style:max-width="50%" data-tooltip={job.deployment?.environment}>
           {job.deployment?.rejected?"rejected":job.deployment?.pending ? "approval · "+job.deployment.pending : job.deployment?"approved":"approval"}
           {job.deployment?.environment ?? ""}
         </span>
@@ -67,7 +67,7 @@
       {#if action==="playJob" || action==="cancelJob" || action==="rerunJob" || action==="approve"}
         {@const label = action==="playJob"?"Run":action==="approve"?"Approve":action==="cancelJob"?"Cancel":lab?"Retry":"Re-run"}
         <button class="button mini icon-only job-act" class:always={action==="playJob" || action==="approve"}
-          disabled={!!reason} title={reason || (label+" job")} aria-label={label+" "+job.name} onclick={()=>request(action,detail.summary.key,[job])}>
+          disabled={!!reason} data-tooltip={reason || (label+" job")} aria-label={label+" "+job.name} onclick={()=>request(action,detail.summary.key,[job])}>
           <Icon name={action==="playJob"?"square-play":action==="approve"?"lock-open":action==="cancelJob"?"circle-stop":"rotate-cw"} size={13}/>
         </button>
       {/if}
@@ -92,13 +92,13 @@
           <span class="grow"></span>
         </button>
         {#if manual.length && !ci.pinned}
-          <button class="button mini stage-act" title={reason || "Run manual jobs"} disabled={!!reason} onclick={()=>request("playStage",detail.summary.key,manual)}>
+          <button class="button mini stage-act" data-tooltip={reason || "Run manual jobs"} disabled={!!reason} onclick={()=>request("playStage",detail.summary.key,manual)}>
             <Icon name="square-play" size={12}/>Run stage
           </button>
         {:else if approvals.length}
           {@const approval = approvals[0]}
           <button class="button mini stage-act" disabled={!!approval.reason}
-            title={approval.reason || "Review deployment approval"} onclick={()=>request("approve",detail.summary.key,[approval.job])}>
+            data-tooltip={approval.reason || "Review deployment approval"} onclick={()=>request("approve",detail.summary.key,[approval.job])}>
             <Icon name="lock-open" size={12}/>Approve…
           </button>
         {/if}

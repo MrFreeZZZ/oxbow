@@ -95,7 +95,7 @@
 </script>
 
 {#snippet reveal()}
-  <button type="button" class="bar-button show-file-filter" title="Filter files" aria-label="Show file filter"
+  <button type="button" class="bar-button show-file-filter" data-tooltip="Filter files" aria-label="Show file filter"
     bind:this={button} onclick={(event) => { event.stopPropagation(); void focus(); }}>
     <LucideIcon name="search" size={14} />
   </button>

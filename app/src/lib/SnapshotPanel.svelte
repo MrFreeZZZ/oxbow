@@ -94,7 +94,7 @@
       <span class="count">Compare with Now</span>
       <span class="hint">· {comparison.loading ? "Comparing…" : "snapshot kept " + keptUntil(entry)}</span>
       <span class="grow"></span>
-      <button class="close" onclick={onClose} aria-label="Close the comparison" title="Close (Esc)">
+      <button class="close" onclick={onClose} aria-label="Close the comparison" data-tooltip="Close (Esc)">
         <LucideIcon name="x" size={12} />
       </button>
     </div>
@@ -135,7 +135,7 @@
         </ul>
       {/if}
       <div class="actions">
-        <button class="term" onclick={copyCommand} title="Copy the command" aria-label="Copy {command}">
+        <button class="term" onclick={copyCommand} data-tooltip="Copy the command" aria-label="Copy {command}">
           <span class="prompt">$</span>
           <span class="words"><b style:color="var(--term-git)">git</b> <span style:color="var(--term-sub)">diff</span> <span style:color="var(--term-text)">{shortId(c.from)} {shortId(c.targetId)}</span></span>
           <LucideIcon name={copied ? "check" : "copy"} size={13} color="var(--term-dim)" />
@@ -143,7 +143,7 @@
         <span class="grow"></span>
         <button class="button small" onclick={() => nav.openBrowse((after ? entry.after : entry.before).worktree, "Saved files", null, { snapshot: true })}>Browse Saved Files</button>
         <button class="button small primary" disabled={!comparison.result || !!blocked || oplog.loading || !!confirm.request}
-          title={blocked ?? undefined} onclick={goBack}>{label}…</button>
+          data-tooltip={blocked ?? undefined} onclick={goBack}>{label}…</button>
       </div>
     {/if}
   </div>

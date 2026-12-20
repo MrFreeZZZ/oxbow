@@ -7,7 +7,7 @@
 </script>
 
 {#if run.refType === "tag"}
-  <span class="capsule tag-cap" title={"Tag " + run.refName}><Icon name="tag" size={10}/>{run.refName}</span>
+  <span class="capsule tag-cap" data-tooltip={"Tag " + run.refName}><Icon name="tag" size={10}/>{run.refName}</span>
 {:else if run.refName}
-  <span class="capsule" title={run.refName} style:color={plate(color)} style:background={tint(color, "label")}>{run.refName}</span>
+  <span class="capsule" data-tooltip={run.refName} style:color={plate(color)} style:background={tint(color, "label")}>{run.refName}</span>
 {/if}

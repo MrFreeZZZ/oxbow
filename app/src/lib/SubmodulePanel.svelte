@@ -147,7 +147,7 @@
     {#if id}
       <span class="sha mono">{shortId(id)}{#if extra}<span class="extra"> · {extra}</span>{/if}</span>
       {#if commit}
-        <span class="summary ellipsis" title={commit.summary}>{commit.summary}</span>
+        <span class="summary ellipsis" data-tooltip={commit.summary}>{commit.summary}</span>
         <span class="who">{commit.authorName} · {shortTime(commit.time)}</span>
       {:else if pending}
         <span class="who">Reading…</span>
@@ -166,11 +166,11 @@
   <div class="top">
     <div class="words">
       <h2>{sub.title} <span class="cap">Submodule</span></h2>
-      <p class="sub ellipsis" title={[sub.path, sub.url].filter(Boolean).join(" · ")}>
+      <p class="sub ellipsis" data-tooltip={[sub.path, sub.url].filter(Boolean).join(" · ")}>
         {[sub.path, sub.url, `follows ${followsWord(sub)}`].filter(Boolean).join(" · ")}
       </p>
     </div>
-    <button class="close" onclick={onClose} aria-label="Close" title="Close (Esc)">
+    <button class="close" onclick={onClose} aria-label="Close" data-tooltip="Close (Esc)">
       <LucideIcon name="x" size={12} />
     </button>
   </div>
@@ -191,7 +191,7 @@
     </p>
   {/if}
   {#if unknown !== null && sub.cloned}
-    <p class="note warn" title={unknown}>
+    <p class="note warn" data-tooltip={unknown}>
       <LucideIcon name="triangle-alert" size={14} />
       Couldn’t compare the two commits in the folder’s clone: {errorLine(unknown)}
       <button class="link" disabled={comparing} onclick={() => asked++}>{comparing ? "Reading…" : "Retry"}</button>
@@ -206,7 +206,7 @@
 
   <div class="actions">
     {#each actions as action (action.id)}
-      <button class="button small" class:primary={action.primary} disabled={!!action.off} title={action.off ?? action.about} onclick={() => run(submoduleRequest(action, sub, subs, repoPath))}
+      <button class="button small" class:primary={action.primary} disabled={!!action.off} data-tooltip={action.off ?? action.about} onclick={() => run(submoduleRequest(action, sub, subs, repoPath))}
         >{action.label}</button
       >
     {/each}
@@ -214,7 +214,7 @@
       <button class="button small" onclick={openWindow}>Open in New Window</button>
       <button class="button small" onclick={reveal}>Show in Finder</button>
     {/if}
-    <button class="button small more" onclick={more} aria-label="More actions for {sub.title}" title="More actions">
+    <button class="button small more" onclick={more} aria-label="More actions for {sub.title}" data-tooltip="More actions">
       <LucideIcon name="ellipsis" size={14} />
     </button>
   </div>
@@ -251,7 +251,7 @@
 
   {#if sub.cloned && !pending}
     {#if sub.statusError !== null}
-      <p class="note warn" title={sub.statusError}>
+      <p class="note warn" data-tooltip={sub.statusError}>
         <LucideIcon name="triangle-alert" size={14} />
         {#if sub.changed === null}Couldn’t check for changes inside:{:else}The last check found {sub.changed ? plural(sub.changed, "changed file") : "no changes"} inside; checking again failed:{/if}
         {errorLine(sub.statusError)}

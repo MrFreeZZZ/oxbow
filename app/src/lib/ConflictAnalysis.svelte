@@ -138,9 +138,9 @@
 {#snippet label(s: Version)}
   <div class="label">
     <Icon name={s === "base" ? "layers" : "git-branch"} size={15} />
-    <strong title={names[s]}>{names[s]}</strong>
+    <strong data-tooltip={names[s]}>{names[s]}</strong>
     {#if s === "base" && revisions?.base}
-      <span class="mono sha" title={revisions.base.rev}>{shortId(revisions.base.rev)}</span>
+      <span class="mono sha" data-tooltip={revisions.base.rev}>{shortId(revisions.base.rev)}</span>
     {/if}
   </div>
 {/snippet}
@@ -151,7 +151,7 @@
     <div class="tools">
       {#each views as action}
         <button class="button small text" data-action={s + action}
-          title={unavailable(s) || action + " · " + names[s] + " · " + location(s)}
+          data-tooltip={unavailable(s) || action + " · " + names[s] + " · " + location(s)}
           disabled={!!unavailable(s)} onclick={() => open(s, action)}>
           <Icon name={action === "History" ? "history" : "user"} size={14} />{action}
         </button>
@@ -165,7 +165,7 @@
     {#if inspector}
       <div class="label">
         {#if !inspector.direct}
-          <button class="toolbar-control back" title="Back to Base" onclick={back}><Icon name="arrow-left" size={17} /></button>
+          <button class="toolbar-control back" aria-label="Back to Base" data-tooltip="Back to Base" onclick={back}><Icon name="arrow-left" size={17} /></button>
         {/if}
         {@render label(origin)}
       </div>
@@ -185,7 +185,7 @@
         {/each}
       </div>
     {/if}
-    <button class="toolbar-control close" title="Close (Esc)" aria-label="Close" onclick={close}><Icon name="x" size={17} /></button>
+    <button class="toolbar-control close" data-tooltip="Close (Esc)" aria-label="Close" onclick={close}><Icon name="x" size={17} /></button>
   </div>
   {#if inspector}
     {@const revision = revisions?.[origin]}
@@ -218,10 +218,10 @@
   <div class="foot">
     {#if active >= 0 && total}
       <div class="steps">
-        <button class="toolbar-control" title="Previous conflict, including resolved" disabled={total < 2}
+        <button class="toolbar-control" aria-label="Previous conflict, including resolved" data-tooltip="Previous conflict, including resolved" disabled={total < 2}
           onclick={() => go((active + total - 1) % total)}><Icon name="chevron-left" size={16} /></button>
         <strong aria-live="polite">Conflict {active + 1} of {total}</strong>
-        <button class="toolbar-control" title="Next conflict, including resolved" disabled={total < 2}
+        <button class="toolbar-control" aria-label="Next conflict, including resolved" data-tooltip="Next conflict, including resolved" disabled={total < 2}
           onclick={() => go((active + 1) % total)}><Icon name="chevron-right" size={16} /></button>
       </div>
       <span>{origin === "base" ? "Base" : origin === "ours" ? roles[0] : roles[1]} · {location(origin)}</span>
@@ -235,7 +235,7 @@
           <button class="button small" onclick={() => confirming = false}>Cancel</button>
         {:else if empty}<span>Both sides added lines here</span>{/if}
         <button class="button small primary" disabled={!base || used || busy || baseText == null}
-          title="Use the common ancestor for this conflict only"
+          data-tooltip="Use the common ancestor for this conflict only"
           onclick={() => {
             if ((replacing || empty) && !confirming) confirming = true;
             else useBase?.(active);

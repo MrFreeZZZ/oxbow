@@ -228,7 +228,7 @@
             <span class="dot">
               <LucideIcon name={row.ok ? "check" : "info"} size={10} />
             </span>
-            <span class="env-text" title={row.text}>{row.text}</span>
+            <span class="env-text" data-tooltip={row.text}>{row.text}</span>
             {#if row.action}<button class="env-action" onclick={row.action.run}>{row.action.label}</button>{/if}
           </div>
         {/each}
@@ -259,9 +259,9 @@
         <label class="filter search-control">
           <LucideIcon name="search" size={13} />
           <input bind:value={filter} placeholder="Filter" aria-label="Filter repositories" spellcheck="false" autocomplete="off" />
-          {#if filter}<button type="button" class="clear" onclick={() => { filter = ""; }} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
+          {#if filter}<button type="button" class="clear" onclick={() => { filter = ""; }} aria-label="Clear the filter" data-tooltip="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
         </label>
-        <button class="button icon-only small" onclick={refresh} disabled={busy || loading} aria-label="Refresh repositories" title={busy ? "Refreshing…" : "Refresh local snapshots"}>
+        <button class="button icon-only small" onclick={refresh} disabled={busy || loading} aria-label="Refresh repositories" data-tooltip={busy ? "Refreshing…" : "Refresh local snapshots"}>
           <LucideIcon name="refresh-cw" size={13} />
         </button>
       </div>
@@ -278,10 +278,10 @@
             <span class="folder" style:background={r.missing || !s ? "var(--field)" : tint(s.color, "label")} style:color={r.missing || !s ? "var(--text2)" : plate(s.color)}>
               <LucideIcon name="folder" size={16} />
             </span>
-            <span class="words"><span class="name">{r.name}</span><span class="where" title={r.path}>{tilde(r.path, home)} · {relativeTime(r.opened)}</span></span>
+            <span class="words"><span class="name">{r.name}</span><span class="where" data-tooltip={r.path}>{tilde(r.path, home)} · {relativeTime(r.opened)}</span></span>
             <span class="side">
-              {#if s}<span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} title={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>{/if}
-              <span class="status" class:warn={state.warn} title={state.text}>
+              {#if s}<span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} data-tooltip={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>{/if}
+              <span class="status" class:warn={state.warn} data-tooltip={state.text}>
                 {#if state.warn}<LucideIcon name="triangle-alert" size={11} />{/if}
                 {#each state.parts ?? [state.text] as part, index}
                   {#if index}{" · "}{/if}
@@ -328,13 +328,13 @@
             </div>
             {#if s.operation}<p class="warn">{s.operation}</p>{/if}
             {#if s.conflicts}<p class="warn conflicts"><LucideIcon name="triangle-alert" size={14} />{s.conflicts} conflict{s.conflicts === 1 ? "" : "s"} to resolve</p>{/if}
-            <div class="facts" title={s.upstream ?? "No upstream"}>
+            <div class="facts" data-tooltip={s.upstream ?? "No upstream"}>
               {#each overviewFacts(s) as row (row.id)}
                 <SettingsRow {row} menuOn={false} onMenu={() => {}} editing={null} />
               {/each}
             </div>
             <details class="snapshot">
-              <summary title={`Local read completed ${new Date(selected.checkedAt * 1000).toLocaleString()}`}>Local refs · Checked {checked(selected.checkedAt)}</summary>
+              <summary data-tooltip={`Local read completed ${new Date(selected.checkedAt * 1000).toLocaleString()}`}>Local refs · Checked {checked(selected.checkedAt)}</summary>
               <p>Refresh reads local changes. Open the repository to fetch and check the server.</p>
               <p>Submodule contents and Git filters are excluded from this overview.</p>
               {#if s.fetchedAt}<p>FETCH_HEAD recorded {new Date(s.fetchedAt * 1000).toLocaleString()}; it may cover only some remotes.</p>{/if}
@@ -375,7 +375,7 @@
 {/snippet}
 
 {#snippet branch(s: RepoOverview)}
-  <span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} title={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>
+  <span class="branch" style:background={tint(s.color, "label")} style:color={plate(s.color)} data-tooltip={s.branch ?? s.commit ?? "No commits"}>{s.branch ?? (s.commit ? "Detached HEAD" : "No commits")}</span>
 {/snippet}
 
 {#if menu}<Menu x={menu.x} y={menu.y} label={menu.label} entries={menu.entries} onClose={() => (menu = null)} />{/if}

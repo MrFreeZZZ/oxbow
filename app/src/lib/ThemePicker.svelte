@@ -471,11 +471,11 @@
     onmousedown={event => { if (event.target !== input) event.preventDefault(); }}>
     <div class="top">
       {#if details || page !== "list"}
-        <button class="glyph back" disabled={busy} title="Back" aria-label="Back" onclick={back}><LucideIcon name="arrow-left" size={16} /></button>
+        <button class="glyph back" disabled={busy} data-tooltip="Back" aria-label="Back" onclick={back}><LucideIcon name="arrow-left" size={16} /></button>
       {/if}
       <strong>{title}</strong>
       {#if remote && !details}<span class="provider"><LucideIcon name="globe" size={12} />Open VSX</span>{/if}
-      <button class="glyph exit" disabled={themePreview.accepting && confirming} title="Close (Esc)" aria-label="Close" onclick={closePicker}><LucideIcon name="x" size={15} /></button>
+      <button class="glyph exit" disabled={themePreview.accepting && confirming} data-tooltip="Close (Esc)" aria-label="Close" onclick={closePicker}><LucideIcon name="x" size={15} /></button>
     </div>
     {#if details}
       <ThemePackage bind:this={panel} theme={details} {slot} {summary} {confirming} {chip} {busy} error={error ?? (!remote ? market.error : undefined)} saved={saved.id}
@@ -497,7 +497,7 @@
               aria-expanded="true" aria-autocomplete="list" aria-controls="theme-options"
               aria-activedescendant={picked || actions.some(a => a.id === active) ? "pick-" + active : undefined} autocomplete="off" spellcheck="false" />
             {#if query}
-              <button class="clear" title="Clear search" aria-label="Clear search" onclick={() => filter("")}><LucideIcon name="x" size={13} /></button>
+              <button class="clear" data-tooltip="Clear search" aria-label="Clear search" onclick={() => filter("")}><LucideIcon name="x" size={13} /></button>
             {/if}
           </div>
         </div>
@@ -532,7 +532,7 @@
             {/if}
             <div class="lineup" class:active={theme === picked}>
               <button class="item" id={"pick-" + theme.id} role="option" aria-selected={theme === picked} aria-current={saved.id === theme.id} tabindex="-1"
-                title={[theme.name, info.name, info.publisher, info.source, theme.version].filter(Boolean).join(" · ")}
+                data-tooltip={[theme.name, info.name, info.publisher, info.source, theme.version].filter(Boolean).join(" · ")}
                 onmousemove={e => { if (theme !== picked && (e.movementX || e.movementY)) highlight(theme); }}
                 onclick={() => select(theme)}>
                 {@render chip(theme)}
@@ -540,7 +540,7 @@
                 <span class="hint">{theme.source === "builtin" ? "" : remote ? [info.name, info.publisher].filter(Boolean).join(" · ") : [listing ? info.name : "", info.publisher || (listing ? "" : info.name), info.source, theme.version].filter(Boolean).join(" · ")}</span>
                 {#if saved.id === theme.id}<span class="tick" aria-label="Current theme"><LucideIcon name="check" size={15} /></span>{/if}
               </button>
-              <button class="glyph gear" title={"Manage " + theme.name} aria-label={"Manage " + theme.name}
+              <button class="glyph gear" data-tooltip={"Manage " + theme.name} aria-label={"Manage " + theme.name}
                 tabindex={theme === picked ? 0 : -1} onclick={() => manage(theme)}><LucideIcon name="settings" size={14} /></button>
             </div>
           {:else}

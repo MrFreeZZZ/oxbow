@@ -12,7 +12,7 @@
 {#each schema as field (field.key)}
   {@const value = values[field.key]}
   <div class="field-row">
-    <span class="field-label truncate" title={field.label}>{field.label}{field.required?" *":""}</span>
+    <span class="field-label truncate" data-tooltip={field.label}>{field.label}{field.required?" *":""}</span>
     {#if field.kind === "boolean"}
       <label class="check-row">
         <CheckboxMark on={value==="true"}>

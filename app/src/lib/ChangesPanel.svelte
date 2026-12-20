@@ -1461,9 +1461,9 @@
   <div class="head">
     <div class="heading">
       <h1>
-        <span class="head-title" title={row?.summary}>{row?.summary ?? "Uncommitted changes"}</span>
+        <span class="head-title" data-tooltip={row?.summary}>{row?.summary ?? "Uncommitted changes"}</span>
         {#if branch}
-          <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} title={branch}>
+          <span class="branch" style:color={plate(color)} style:background={tint(color, "head")} style:box-shadow={`inset 0 0 0 1px color-mix(in srgb, ${lane(color)} var(--tint-head-border), transparent)`} data-tooltip={branch}>
             <LucideIcon name="git-branch" size={12} />
             <span class="branch-name">{branch}</span>
           </span>
@@ -1472,7 +1472,7 @@
       {#if headId}
         {@const id = headId}
         <button type="button" class="head-link" disabled={!head} onclick={() => onSelect(id)}
-          title={head ? `${shortId(id)} ${head.summary}` : `${id} is not loaded`}>
+          data-tooltip={head ? `${shortId(id)} ${head.summary}` : `${id} is not loaded`}>
           HEAD <span class="mono">{shortId(id)}</span>
         </button>
       {/if}
@@ -1484,10 +1484,10 @@
           <button role="radio" aria-checked={toolbarSide === "unstaged"} class:on={toolbarSide === "unstaged"} disabled={!!toolbarFile && !openUnstaged}
             onclick={() => showSide("unstaged")}
             aria-describedby={toolbarFile && fileCaption ? fileHelpId : undefined}
-            title={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
+            data-tooltip={!toolbarFile ? "Show unstaged changes" : openUnstaged ? fileCaption ?? "What stays out of the commit" : "Nothing of this file is left out of the commit"}>Unstaged</button>
           <button role="radio" aria-checked={toolbarSide === "staged"} class:on={toolbarSide === "staged"} disabled={!!toolbarFile && !openStaged}
             onclick={() => showSide("staged")}
-            title={!toolbarFile ? "Show the next commit" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
+            data-tooltip={!toolbarFile ? "Show the next commit" : openStaged ? "What goes into the commit" : "Nothing of this file is staged yet"}>Staged</button>
           {#if toolbarFile && fileCaption}<span id={fileHelpId} hidden>{fileCaption}</span>{/if}
         </div>
       {/if}
@@ -1519,7 +1519,7 @@
               {#snippet meta()}
                 <span>{diffFileCount.toLocaleString()}</span>
                 {#if diffLineTotals}
-                  <span title={diffLineTotals.uncounted ? "Some new files still have no line counts" : undefined}>
+                  <span data-tooltip={diffLineTotals.uncounted ? "Some new files still have no line counts" : undefined}>
                     <FileLineCounts add={diffLineTotals.add} del={diffLineTotals.del} />
                   </span>
                 {:else if diffFileCount}
@@ -1531,7 +1531,7 @@
           {#if visibleSections.length}
             <nav class="section-jumps" aria-label="Jump to diff section">
               {#each visibleSections as { key, title, files } (key)}
-                <button class="button mini text" type="button" title={title} onclick={() => jumpToSection(key)}>
+                <button class="button mini text" type="button" data-tooltip={title} onclick={() => jumpToSection(key)}>
                   <span class="jump-name">{title}</span> <span>{files.length.toLocaleString()}</span>
                 </button>
               {/each}

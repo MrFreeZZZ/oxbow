@@ -1,6 +1,5 @@
 <script lang="ts">
   import CheckboxMark from "./CheckboxMark.svelte";
-  import { tooltip } from "./tooltip";
   import LucideIcon from "./LucideIcon.svelte";
   import { useRepoScope } from "./repoScope";
   import { modal } from "./modal";
@@ -480,7 +479,7 @@
                         class:mono={chip.mono}
                         aria-pressed={chip.on}
                         disabled={!!chip.off}
-                        title={chip.off}
+                        data-tooltip={chip.off}
                         onclick={() => !chip.on && confirm.change(chip.pick())}>{chip.label}</button
                       >
                     {/each}
@@ -546,7 +545,7 @@
               <div class="part-group">{item.group}</div>
             {/if}
             <div class="part">
-              <span class="part-words"><span class="part-name" class:mono={!item.words} title={item.name}>{item.name}</span></span>
+              <span class="part-words"><span class="part-name" class:mono={!item.words} data-tooltip={item.name}>{item.name}</span></span>
               <span class="part-state" class:code={item.code} class:wrap={item.wrap}>{item.meta}</span>
             </div>
           {/each}
@@ -569,11 +568,11 @@
               <span class="part-words">
                 <span class="mono part-name">{part.name}</span>
                 {#if part.state === "failed"}
-                  <span class="part-why" title={part.error ?? ""}>{#if part.inner}In <span class="mono">{part.inner.slice(part.name.length + 1)}</span>, its own submodule: {/if}{(request.partWhy ?? errorLine)(part.error ?? "")}</span>
+                  <span class="part-why" data-tooltip={part.error ?? ""}>{#if part.inner}In <span class="mono">{part.inner.slice(part.name.length + 1)}</span>, its own submodule: {/if}{(request.partWhy ?? errorLine)(part.error ?? "")}</span>
                 {/if}
               </span>
               {#if part.state === "started" && part.bytes}
-                <span class="part-state part-bytes" title="{bytes(part.bytes.done)} of {bytes(part.bytes.total)}">
+                <span class="part-state part-bytes" data-tooltip="{bytes(part.bytes.done)} of {bytes(part.bytes.total)}">
                   <span class="part-bar"><span style:width="{part.bytes.total ? Math.min(100, (100 * part.bytes.done) / part.bytes.total) : 0}%"></span></span>
                   {bytes(part.bytes.done)} of {bytes(part.bytes.total)}
                 </span>
@@ -588,7 +587,7 @@
       {#if request.options?.length && confirm.phase === "ask"}
         <div class="options">
           {#each request.options as option (option.label)}
-            <button class="option" use:tooltip={option.tooltip} role="checkbox" aria-checked={option.on} onclick={() => confirm.change(option.toggle())}>
+            <button class="option" data-tooltip={option.tooltip} role="checkbox" aria-checked={option.on} onclick={() => confirm.change(option.toggle())}>
               <CheckboxMark on={option.on} />
               <span class="option-words"><span>{option.label}</span>{#if option.sub}<span class="sub">{option.sub}</span>{/if}</span>
             </button>
@@ -671,7 +670,7 @@
         <div class="bar">
           <span class="light"></span><span class="light"></span><span class="light"></span>
           <span class="where">{request.local || !repo ? "zsh" : `zsh · ${repo}`}</span>
-          <button class="copy" onclick={copy} disabled={!copyCommands.length || guarded} title={guarded ? "This command requires Oxbow’s checks or patch input." : undefined}>
+          <button class="copy" onclick={copy} disabled={!copyCommands.length || guarded} data-tooltip={guarded ? "This command requires Oxbow’s checks or patch input." : undefined}>
             <LucideIcon name="copy" size={11} />
             {copied ? "Copied" : "Copy"}
           </button>
@@ -722,7 +721,7 @@
       {#if running}
         <div class="run">
           <span class="track"><span class="fill" class:busy={confirm.progress === null} style:width="{confirm.progress ?? 30}%"></span></span>
-          <button class="button" onclick={() => confirm.stop()} title={withKeys("Stop", "Escape")}>Stop</button>
+          <button class="button" onclick={() => confirm.stop()} data-tooltip={withKeys("Stop", "Escape")}>Stop</button>
         </div>
       {:else}
         <div class="foot">
@@ -748,7 +747,7 @@
             <span class="note">{failed ? (recovery?.note ?? "Nothing else was run.") : ""}</span>
           {/if}
           {#if failed}
-            <button class="button" onclick={() => confirm.cancel()} title={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
+            <button class="button" onclick={() => confirm.cancel()} data-tooltip={withKeys(recovery?.close ?? "Close", "Escape")}>{recovery?.close ?? "Close"}</button>
             {#if consoleTarget}
               <button class="button" class:primary={!recoveryAction} bind:this={consoleButton} onclick={() => confirm.openConsole()}>Open in Console</button>
             {/if}
@@ -758,8 +757,8 @@
               <button class="button primary" bind:this={goButton} onclick={() => confirm.act()}>{recovery.act.label}</button>
             {/if}
           {:else}
-            <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} title={withKeys("Cancel", "Escape")}>Cancel</button>
-            <button class="button primary" class:danger={request.danger} bind:this={goButton} disabled={!confirm.canGo} title={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
+            <button class="button" bind:this={cancelButton} onclick={() => confirm.cancel()} data-tooltip={withKeys("Cancel", "Escape")}>Cancel</button>
+            <button class="button primary" class:danger={request.danger} bind:this={goButton} disabled={!confirm.canGo} data-tooltip={request.invalid ?? withKeys(request.button, multiline ? "Mod+Enter" : "Enter")} onclick={() => confirm.go()}>{request.button}</button>
           {/if}
         </div>
       {/if}
@@ -785,7 +784,7 @@
       </span>
       <span class="words">{toast.text}</span>
       {#if confirm.toastUndo}<button class="undo" onclick={() => confirm.undo()}>Undo</button>{/if}
-      <button class="close" title="Close" aria-label="Close" onclick={() => confirm.dismiss()}>
+      <button class="close" data-tooltip="Close" aria-label="Close" onclick={() => confirm.dismiss()}>
         <LucideIcon name="x" size={11} />
       </button>
       {#if confirm.toastTime}<span class="time" style:animation-duration="{confirm.toastTime}ms"></span>{/if}

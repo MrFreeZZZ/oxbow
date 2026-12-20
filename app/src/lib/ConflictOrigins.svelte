@@ -74,7 +74,7 @@
             <Icon name="git-commit-horizontal" size={16} />
             <div>
               <strong>{item.summary}</strong>
-              <div class="by" title={commitTimeTooltip(item.time)}>
+              <div class="by" data-tooltip={commitTimeTooltip(item.time)}>
                 <span class="mono">{shortId(item.id)}</span> · {item.authorName} · {shortTime(item.time)}
               </div>
             </div>
@@ -108,11 +108,11 @@
       {/snippet}
       <div class="entry" class:inside>
         {#if inside}
-          <button tabindex={show ? 0 : -1} class="credit" title={description} aria-label="Show history of this conflict" onclick={() => { selected = 0; history(); }}>
+          <button tabindex={show ? 0 : -1} class="credit" data-tooltip={description} aria-label="Show history of this conflict" onclick={() => { selected = 0; history(); }}>
             {@render credit()}
           </button>
         {:else}
-          <div class="credit" title={description}>{@render credit()}</div>
+          <div class="credit" data-tooltip={description}>{@render credit()}</div>
         {/if}
         <span class="lineno mono code-line-number">{n}</span><code class="mono">{line.text}</code>
       </div>

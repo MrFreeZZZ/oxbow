@@ -193,8 +193,8 @@
       <span class="picked">{pickedLine}</span>
       <span class="grow"></span>
       {#if problem && diffs}<WhyNote text={problem} />{/if}
-      <button class="button" onclick={onClose} title={withKeys("Cancel", "Escape")}>Cancel</button>
-      <button class="button primary" disabled={!!problem} title={problem ?? withKeys(button, "Mod+Enter")} onclick={finish}>{button}</button>
+      <button class="button" onclick={onClose} data-tooltip={withKeys("Cancel", "Escape")}>Cancel</button>
+      <button class="button primary" disabled={!!problem} data-tooltip={problem ?? withKeys(button, "Mod+Enter")} onclick={finish}>{button}</button>
     </div>
   </div>
 </div>

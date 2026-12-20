@@ -104,26 +104,26 @@
   <div class="bar">
     <div class="refs">
       <RefPicker label="Base" value={a} subject={subject(a)} other={b} otherId={result?.targetId} {history} {colorOf} onPick={x => change(x, target)} />
-      <button class="toolbar-control" title="Swap" aria-label="Swap Base and Compare" onclick={() => change(target, base)}>
+      <button class="toolbar-control" data-tooltip="Swap" aria-label="Swap Base and Compare" onclick={() => change(target, base)}>
         <LucideIcon name="arrow-left-right" size={16} />
       </button>
       <RefPicker label="Compare" value={b} subject={subject(b)} other={a} otherId={result?.baseId} {history} {colorOf} onPick={y => change(base, y)} />
     </div>
     <div class="segmented" role="radiogroup" aria-label="File comparison mode">
       <button role="radio" disabled={!!result && !result.mergeBase} aria-checked={!tips} onclick={() => change(base, target, "split")}
-        title="Compare the common ancestor with the Compare side (git diff A...B)">From Common Ancestor</button>
+        data-tooltip="Compare the common ancestor with the Compare side (git diff A...B)">From Common Ancestor</button>
       <button role="radio" aria-checked={tips} onclick={() => change(base, target, "tips")}
-        title="Compare the two snapshots directly (git diff A..B)">Tip to Tip</button>
+        data-tooltip="Compare the two snapshots directly (git diff A..B)">Tip to Tip</button>
     </div>
     <div class="terminal">
-      <button class="toolbar-control" bind:this={terminal} disabled={!result} aria-expanded={commands} title="Git Commands" aria-label="Git Commands" onclick={toggleCommands}>
+      <button class="toolbar-control" bind:this={terminal} disabled={!result} aria-expanded={commands} data-tooltip="Git Commands" aria-label="Git Commands" onclick={toggleCommands}>
         <LucideIcon name="square-terminal" size={16} />
       </button>
       {#if commands && result}
         <div class="popup" use:popoverEscape={closeCommands}>
           <strong>Git Commands</strong>
           {#each [result.command, "git log " + quoteGitArg(a + ".." + b) + " --", "git log " + quoteGitArg(b + ".." + a) + " --", "git merge-base " + quoteGitArg(a) + " " + quoteGitArg(b)] as cmd}
-            <button title="Copy {cmd}" onclick={() => { copy(cmd); closeCommands(); }}>
+            <button data-tooltip="Copy {cmd}" onclick={() => { copy(cmd); closeCommands(); }}>
               <span class="mono">{cmd}</span><LucideIcon name="copy" size={14} />
             </button>
           {/each}
@@ -131,11 +131,11 @@
       {/if}
     </div>
     <div class="panes" role="group" aria-label="Compare view">
-      <button class="bar-button" aria-label={listLabel} title={withKeys(listLabel, combo("expand"))} aria-expanded={layout !== "diff"}
+      <button class="bar-button" aria-label={listLabel} data-tooltip={withKeys(listLabel, combo("expand"))} aria-expanded={layout !== "diff"}
         disabled={layout === "list"} onclick={() => layout = layout === "diff" ? "both" : "diff"}>
         <LucideIcon name="panel-left" size={15} paneFilled={layout !== "diff"} />
       </button>
-      <button class="bar-button" aria-label={diffLabel} title={withKeys(diffLabel, combo("details"))} aria-expanded={layout !== "list"}
+      <button class="bar-button" aria-label={diffLabel} data-tooltip={withKeys(diffLabel, combo("details"))} aria-expanded={layout !== "list"}
         disabled={layout === "diff"} onclick={() => layout = layout === "list" ? "both" : "list"}>
         <LucideIcon name="panel-right" size={15} paneFilled={layout !== "list"} />
       </button>
@@ -145,11 +145,11 @@
     <p role="alert">{error} <button class="button small" onclick={() => retry++}>Retry</button></p>
   {:else if result}
     <div class="summary" aria-live="polite">
-      <strong class="cut" title={headline(result)}>{headline(result)}</strong>
+      <strong class="cut" data-tooltip={headline(result)}>{headline(result)}</strong>
       {#if !tips && result.behindCount && !result.aheadCount}
         <button class="tip" onclick={() => change(base, target, "tips")}>Compare Tip to Tip <LucideIcon name="arrow-right" size={13} /></button>
       {:else if result.from !== result.baseId || !result.mergeBase}
-        <span class="range" title="Compared snapshots"><span class="cut">{shortId(result.from)}</span><LucideIcon name="arrow-right" size={13} /><span class="cut">{targetLabel}</span></span>
+        <span class="range" data-tooltip="Compared snapshots"><span class="cut">{shortId(result.from)}</span><LucideIcon name="arrow-right" size={13} /><span class="cut">{targetLabel}</span></span>
       {/if}
     </div>
     {#if result.baseId === result.targetId}

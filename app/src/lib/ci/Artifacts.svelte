@@ -42,7 +42,7 @@
     <div class="artifacts-list">
       {#each entries as item (item.id)}
         <div class="artifact-row">
-          <span class="grow truncate" title={item.job || item.name}>{item.name}</span>
+          <span class="grow truncate" data-tooltip={item.job || item.name}>{item.name}</span>
           <span class="muted">{item.expired ? "Expired" : item.size == null ? "" : item.size < 1048576 ? Math.ceil(item.size/1024)+" KB" : (item.size/1048576).toFixed(1)+" MB"}</span>
           <button class="button mini icon-only" disabled={!!busy || item.expired || !!ci.error} aria-label={"Download "+item.name} onclick={()=>save(item)}>
             {#if busy===item.id}<Spinner/>{:else}<Icon name="download" size={14}/>{/if}

@@ -121,7 +121,7 @@
       <LucideIcon name="search" size={13} />
       <input bind:this={input} bind:value={text} onkeydown={onKey} {placeholder} spellcheck="false" autocomplete="off" aria-label={placeholder} />
       {#if commands}<span class="keys">{shortcut("palette")}</span>{/if}
-      {#if query}<button type="button" class="clear" onclick={() => (text = commands ? ">" : "")} aria-label="Clear the filter" title="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
+      {#if query}<button type="button" class="clear" onclick={() => (text = commands ? ">" : "")} aria-label="Clear the filter" data-tooltip="Clear the filter"><LucideIcon name="x" size={13} /></button>{/if}
     </div>
   </div>
   <div class="list" bind:this={listEl} role="listbox" aria-label={commands ? "Commands" : placeholder}>
@@ -136,7 +136,7 @@
         <button class="item" class:on={i === active} data-index={i} role="option" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => go(row.item)}>
           <span class="label">{#each pieces(row.item, row.hits) as piece, k (k)}<span class:dim={piece.dim} class:hit={piece.hit}>{piece.text}</span>{/each}{#if row.item.detail}<span class="detail">{row.item.detail}</span>{/if}</span>
           {#if first}
-            <span class="combo" title={keys(first)}>
+            <span class="combo" data-tooltip={keys(first)}>
               {#each keys(first).split(" ") as part, k (k)}<kbd>{part}</kbd>{/each}
             </span>
           {/if}

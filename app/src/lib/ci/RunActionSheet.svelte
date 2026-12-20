@@ -132,8 +132,8 @@
       {:else}
         <div>Run all jobs again at this commit?</div>
       {/if}
-      <div class="flex"><RunRef {run}/><code title={run.sha}>{run.sha.slice(0,7)}</code>
-        {#if reference && reference.sha!==run.sha} → <code title={reference.sha}>{reference.sha.slice(0,7)}</code>{/if}
+      <div class="flex"><RunRef {run}/><code data-tooltip={run.sha}>{run.sha.slice(0,7)}</code>
+        {#if reference && reference.sha!==run.sha} → <code data-tooltip={reference.sha}>{reference.sha.slice(0,7)}</code>{/if}
       </div>
     {/if}
     {#if variables}<VariableFields bind:rows/>{/if}

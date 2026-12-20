@@ -68,7 +68,7 @@
           <Avatar login={me} size={22} />
           <button class="reply" onclick={() => (session.editing = { kind: "reply", thread: thread.id, body: "" })}>Reply…</button>
           {#if resolve && thread.node}
-            <button class="button small text" onclick={() => session.resolve(thread)} title={thread.resolved ? "Open the thread again" : `Fold the thread away on ${session.words.name}`}>
+            <button class="button small text" onclick={() => session.resolve(thread)} data-tooltip={thread.resolved ? "Open the thread again" : `Fold the thread away on ${session.words.name}`}>
               <LucideIcon name="circle-check" size={13} />
               {thread.resolved ? "Unresolve" : "Resolve"}
             </button>

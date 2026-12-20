@@ -72,7 +72,7 @@
     <span class="tile"><LucideIcon name="box" size={18} /></span>
     <div class="words">
       <h3>{title}</h3>
-      {#if sub}<p class="sub ellipsis" title={sub}>{sub}</p>{/if}
+      {#if sub}<p class="sub ellipsis" data-tooltip={sub}>{sub}</p>{/if}
     </div>
     {#if move.old || move.new}
       <span class="shas mono">

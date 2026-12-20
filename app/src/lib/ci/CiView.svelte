@@ -150,7 +150,7 @@
           <span class="truncate">{ci.target?.path || "Choose project…"}</span><Icon name="chevron-down" size={12}/>
         </button>
       {:else if ci.target}
-        <span class="project muted truncate" title={ci.target.host+"/"+ci.target.path}>{ci.target.path}</span>
+        <span class="project muted truncate" data-tooltip={ci.target.host+"/"+ci.target.path}>{ci.target.path}</span>
       {/if}
       <span class="grow"></span>
       {#if ci.error && ci.updatedAt}<span class="offline"><Icon name="cloud-off" size={13}/>Updates paused</span>
@@ -159,7 +159,7 @@
         {#if ci.loading}<Spinner size={15}/>{:else}<Icon name="refresh-cw" size={15}/>{/if}
       </button>
       {#if ci.target}
-        <button class="button small" disabled={!!projectBlock(ci,busy) || !ci.updatedAt} title={projectBlock(ci,busy)} onclick={()=>request("new")}>
+        <button class="button small" disabled={!!projectBlock(ci,busy) || !ci.updatedAt} data-tooltip={projectBlock(ci,busy)} onclick={()=>request("new")}>
           <Icon name={lab?"plus":"square-play"} size={14}/>{lab?"New pipeline":"Run workflow"}
         </button>
       {/if}
@@ -190,13 +190,13 @@
           </button>
         {/if}
         {#if count}
-          <button class="button small chip" title="Latest failures in loaded history" class:quiet={filters.status==="latest"} aria-pressed={filters.status==="latest"} onclick={()=>ci.setFilters({status:filters.status==="latest"?"":"latest"})}>
+          <button class="button small chip" data-tooltip="Latest failures in loaded history" class:quiet={filters.status==="latest"} aria-pressed={filters.status==="latest"} onclick={()=>ci.setFilters({status:filters.status==="latest"?"":"latest"})}>
             <span class="fail-dot"></span>Latest failures <span class="chip-n">{count}</span>
           </button>
         {/if}
         {#if Object.values(filters).some(Boolean)}<button class="button small text" onclick={()=>ci.clearFilters()}>Clear</button>{/if}
         <span class="grow"></span>
-        <div class="search-control" title={"Search loaded "+noun}>
+        <div class="search-control" data-tooltip={"Search loaded "+noun}>
           <Icon name="search" size={14}/>
           <input aria-label={"Filter "+noun} placeholder={"Filter "+noun} value={filters.query} oninput={e=>ci.setFilters({query:e.currentTarget.value})}/>
           {#if filters.query}<button aria-label="Clear search" onclick={()=>ci.setFilters({query:""})}><Icon name="x" size={13}/></button>{/if}

@@ -55,7 +55,7 @@
         <Icon name={m.icon} size={15} color="var(--icon)" />
         <span class="what">
           <strong>{m.label}</strong>
-          <span class="sub" title={m.sub}>{m.sub}</span>
+          <span class="sub" data-tooltip={m.sub}>{m.sub}</span>
         </span>
         {#if text}<span class="n">{n.toLocaleString()} {n === 1 ? "match" : "matches"}</span>{/if}
         <code>{m.prefix}</code>

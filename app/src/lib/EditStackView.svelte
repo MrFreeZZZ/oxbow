@@ -769,7 +769,7 @@
       <span class="dim">onto</span>
       <span class="cap" style:background={tint(trunkColor, "label")} style:color={plate(trunkColor)}>{stack.trunk}</span>
       <span class="grow"></span>
-      <button class="button templates" aria-haspopup="menu" title="Plans made in one go: Squash WIP, Fix Messages, Move to Branch" onclick={openTemplates}>
+      <button class="button templates" aria-haspopup="menu" data-tooltip="Plans made in one go: Squash WIP, Fix Messages, Move to Branch" onclick={openTemplates}>
         Templates
         <LucideIcon name="chevron-down" size={12} />
       </button>
@@ -811,7 +811,7 @@
               {#if item.kind === "branch"}
                 {@const movable = item.name !== stack.top}
                 <span class="branch-dot" style:border-color={lane(colorOf(item.name))}></span>
-                <button class="grip" class:hidden={!movable} aria-label="Drag {item.name}" title={movable ? "Drag to move the branch line" : undefined} onpointerdown={(e) => startDrag(e, index)}>
+                <button class="grip" class:hidden={!movable} aria-label="Drag {item.name}" data-tooltip={movable ? "Drag to move the branch line" : undefined} onpointerdown={(e) => startDrag(e, index)}>
                   <LucideIcon name="grip-vertical" size={14} />
                 </button>
                 <span class="branch-label">
@@ -828,7 +828,7 @@
                 {@const hint = fix ? messageNote(subjectOf(item.id)) : null}
                 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                 <div class="row" class:on style:background={on ? tint(color) : undefined} class:tall={!!note || !!hint} onclick={() => (selected = item.id)}>
-                  <button class="grip" aria-label="Drag {c.summary}" title="Drag to move, or ⌥↑ ⌥↓" onpointerdown={(e) => startDrag(e, index)}>
+                  <button class="grip" aria-label="Drag {c.summary}" data-tooltip="Drag to move, or ⌥↑ ⌥↓" onpointerdown={(e) => startDrag(e, index)}>
                     <LucideIcon name="grip-vertical" size={14} />
                   </button>
                   <span
@@ -838,7 +838,7 @@
                     style:background={a === "drop" || folded ? "var(--win)" : lane(color)}
                   ></span>
                   <span class="cells" class:indent={folded}>
-                    <button class="pill act-{a}" aria-haspopup="menu" title={withKeys("Action", combo(ACTIONS.find((x) => x.id === a)!.command))} onclick={(e) => { e.stopPropagation(); openActions(e, item.id); }}>
+                    <button class="pill act-{a}" aria-haspopup="menu" data-tooltip={withKeys("Action", combo(ACTIONS.find((x) => x.id === a)!.command))} onclick={(e) => { e.stopPropagation(); openActions(e, item.id); }}>
                       {ACTIONS.find((x) => x.id === a)?.label}
                       <LucideIcon name="chevron-down" size={12} />
                     </button>
@@ -866,17 +866,17 @@
                       </span>
                     {/if}
                     {#if splitOf(c.id)}
-                      <span class="sha new" title="Made by the split when the stack is rebased">new</span>
+                      <span class="sha new" data-tooltip="Made by the split when the stack is rebased">new</span>
                     {:else}
-                      <span class="sha mono" title={c.pushed ? "Already pushed" : "Not pushed yet"}>{shortId(c.id)}</span>
+                      <span class="sha mono" data-tooltip={c.pushed ? "Already pushed" : "Not pushed yet"}>{shortId(c.id)}</span>
                     {/if}
                     <span class="stat">{c.additions ? `+${c.additions}` : ""}{c.deletions ? ` −${c.deletions}` : ""}</span>
                     {#if on}
                       <span class="moves">
-                        <button aria-label="Move up" title={withKeys("Move Up", combo("stackUp"))} disabled={index <= 1} onclick={(e) => { e.stopPropagation(); move(index, -1); }}>
+                        <button aria-label="Move up" data-tooltip={withKeys("Move Up", combo("stackUp"))} disabled={index <= 1} onclick={(e) => { e.stopPropagation(); move(index, -1); }}>
                           <LucideIcon name="arrow-up" size={12} />
                         </button>
-                        <button aria-label="Move down" title={withKeys("Move Down", combo("stackDown"))} disabled={index >= draft.items.length - 1} onclick={(e) => { e.stopPropagation(); move(index, 1); }}>
+                        <button aria-label="Move down" data-tooltip={withKeys("Move Down", combo("stackDown"))} disabled={index >= draft.items.length - 1} onclick={(e) => { e.stopPropagation(); move(index, 1); }}>
                           <LucideIcon name="arrow-down" size={12} />
                         </button>
                       </span>
@@ -928,7 +928,7 @@
               <svg class="shape" aria-hidden="true" width={stripWidth} height={STRIP_HEIGHT} viewBox="0 0 {stripWidth} {STRIP_HEIGHT}">
                 <path d={s.path} style:fill={s.moves ? tint(color, "bar") : "var(--field)"} style:stroke={s.moves ? `color-mix(in srgb, ${lane(color)} 40%, transparent)` : "transparent"} />
               </svg>
-              <div class="arrow-words" style:left="{s.left}px" style:width="{s.width}px" title="{s.name}: {plural(s.count, "commit")}, {s.moves ? "rewritten" : "unchanged"}">
+              <div class="arrow-words" style:left="{s.left}px" style:width="{s.width}px" data-tooltip="{s.name}: {plural(s.count, "commit")}, {s.moves ? "rewritten" : "unchanged"}">
                 <span class="arrow-name" style:color={s.moves ? plate(color) : undefined}>{s.name}</span>
                 <span class="dim small-text">{plural(s.count, "commit")}</span>
               </div>
@@ -943,9 +943,9 @@
               <div class="branch-row" role="listitem">
                 <span class="branch-line">
                   <span class="cap" style:background={tint(color, "label")} style:color={plate(color)}>{r.name}</span>
-                  <span class="tips mono" title="Tip before → tip after">{r.old}<LucideIcon name="arrow-right" size={14} />{r.next}</span>
+                  <span class="tips mono" data-tooltip="Tip before → tip after">{r.old}<LucideIcon name="arrow-right" size={14} />{r.next}</span>
                   <span class="grow"></span>
-                  <span class="push-badge {r.push.tone}" title={r.push.title}>{r.push.label}</span>
+                  <span class="push-badge {r.push.tone}" data-tooltip={r.push.title}>{r.push.label}</span>
                 </span>
                 <span class="tip-msg">{r.summary}</span>
                 {#if r.pull}
@@ -984,7 +984,7 @@
         {#if done}
           <div class="buttons">
             <button class="button" onclick={undo}>Undo</button>
-            <button class="button" onclick={onSeries} title="Each commit before and after the edit, side by side (git range-diff)">Compare Series</button>
+            <button class="button" onclick={onSeries} data-tooltip="Each commit before and after the edit, side by side (git range-diff)">Compare Series</button>
             <span class="grow"></span>
             <button class="button" onclick={onClose}>Back to History</button>
             {#if done.push.length}
@@ -997,7 +997,7 @@
             <span class="grow"></span>
             {#if !changed}<WhyNote text="Change the plan first" />{/if}
             <button class="button" onclick={cancel}>Cancel</button>
-            <button class="button primary" onclick={start} disabled={!changed || checking} title={changed ? undefined : "Change the plan first"}>
+            <button class="button primary" onclick={start} disabled={!changed || checking} data-tooltip={changed ? undefined : "Change the plan first"}>
               Rebase Stack {#if shortcut("stackRebase")}<span class="key-hint">{shortcut("stackRebase")}</span>{/if}
             </button>
           </div>

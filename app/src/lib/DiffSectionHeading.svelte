@@ -27,7 +27,7 @@
   aria-expanded={expanded}
   aria-describedby={describedBy}
   {disabled}
-  title={title ?? (expanded ? "Collapse all files" : "Expand all files")}
+  data-tooltip={title ?? (expanded ? "Collapse all files" : "Expand all files")}
   onclick={() => onToggle(nextFoldAll(expanded))}
 >
   <svg class="icon chevron" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true">

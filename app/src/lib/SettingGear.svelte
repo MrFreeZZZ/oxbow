@@ -9,7 +9,7 @@
   class="setting-gear"
   class:on
   class:changed
-  title={changed ? "Saved in settings.json" : undefined}
+  data-tooltip={changed ? "Saved in settings.json" : undefined}
   aria-label="More actions for {label}{changed ? ', saved in settings.json' : ''}"
   aria-haspopup="menu"
   aria-expanded={on}

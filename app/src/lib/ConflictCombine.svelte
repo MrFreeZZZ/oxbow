@@ -66,7 +66,7 @@
     <div class="tile"><Icon name="git-merge" size={22} /></div>
     <div class="heading">
       <h2 tabindex="-1" {id}>Combine changes</h2>
-      <div class="subtitle" title={path}>{splitPath(path).name} <span>·</span> Conflict {k + 1}</div>
+      <div class="subtitle" data-tooltip={path}>{splitPath(path).name} <span>·</span> Conflict {k + 1}</div>
     </div>
     <button class="toolbar-control" aria-label="Close preview" onclick={close}><Icon name="x" size={16} /></button>
   </header>
@@ -76,13 +76,13 @@
         <div class="origin">
           <Icon name="git-branch" size={15} />
           <strong>{roles[i]}</strong>
-          <span title={branches[i]}>{branches[i]}</span>
+          <span data-tooltip={branches[i]}>{branches[i]}</span>
         </div>
         <div class="delta mono">
-          <span title={edit.field}>{edit.field}</span>
-          <span class="before" title={edit.before}>{edit.before || "∅"}</span>
+          <span data-tooltip={edit.field}>{edit.field}</span>
+          <span class="before" data-tooltip={edit.before}>{edit.before || "∅"}</span>
           <Icon name="arrow-right" size={15} />
-          <b title={edit.after}>{edit.after || "∅"}</b>
+          <b data-tooltip={edit.after}>{edit.after || "∅"}</b>
         </div>
       </div>
     {/each}

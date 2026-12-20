@@ -99,7 +99,7 @@
   {#if !resolving && op.conflicted}
     <button class="button primary" onclick={onResolve}>Resolve Conflicts</button>
   {:else}
-    <button class="button primary" disabled={op.conflicted > 0} title={op.conflicted ? "Resolve every conflict first" : undefined} onclick={onContinue}>{finish}</button>
+    <button class="button primary" disabled={op.conflicted > 0} data-tooltip={op.conflicted ? "Resolve every conflict first" : undefined} onclick={onContinue}>{finish}</button>
   {/if}
 </section>
 

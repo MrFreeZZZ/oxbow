@@ -95,7 +95,7 @@
         {@render controls?.(entry)}
         <button type="button" class="folder-name tree-folder-label diff-list-row-control"
           data-file-focus={entry.key}
-          aria-expanded={entry.open} aria-label={folderLabel(entry)} title={entry.path}
+          aria-expanded={entry.open} aria-label={folderLabel(entry)} data-tooltip={entry.path}
           onclick={(event) => { event.currentTarget.focus({ preventScroll: true }); onToggle(entry.key); }}
           onkeydown={(event) => folderKey(event, entry)}
           oncontextmenu={(event) => folderMenu(event, entry)}

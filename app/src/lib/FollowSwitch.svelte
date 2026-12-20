@@ -2,7 +2,7 @@
   let { following, onclick, title }: { following: boolean; onclick: () => void; title?: string } = $props();
 </script>
 
-<button class="follow" role="switch" aria-checked={following} {title} {onclick}>
+<button class="follow" role="switch" aria-checked={following} data-tooltip={title} {onclick}>
   Follow <span class="switch" class:on={following}><span class="knob"></span></span>
 </button>
 

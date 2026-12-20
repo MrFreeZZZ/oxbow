@@ -121,10 +121,10 @@
         <span class="stats"><b>+{stats.additions}</b> <em>−{stats.deletions}</em></span>
         <span class="rule"></span>
       {/if}
-      <button class="toolbar-control" title={withKeys("Previous Change", combo("previousChange"))} aria-label="Previous Change"
+      <button class="toolbar-control" data-tooltip={withKeys("Previous Change", combo("previousChange"))} aria-label="Previous Change"
         disabled={total < 2} onclick={() => move(-1)}><Icon name="arrow-up" size={18}/></button>
       <span aria-live="polite">{total ? current + 1 : 0} of {total}</span>
-      <button class="toolbar-control" title={withKeys("Next Change", combo("nextChange"))} aria-label="Next Change"
+      <button class="toolbar-control" data-tooltip={withKeys("Next Change", combo("nextChange"))} aria-label="Next Change"
         disabled={total < 2} onclick={() => move(1)}><Icon name="arrow-down" size={18}/></button>
     </div>
   </header>
@@ -158,7 +158,7 @@
     {/if}
     <span class="spacer"></span>
     <div class="actions">
-      <button class="button" title="Back to Editor (Esc)" onclick={back}><Icon name="arrow-left" size={15}/>Back to Editor</button>
+      <button class="button" data-tooltip="Back to Editor (Esc)" onclick={back}><Icon name="arrow-left" size={15}/>Back to Editor</button>
       <button class="button" class:primary={!pending} disabled={!canStage} onclick={stage}>Save and Stage</button>
     </div>
   </footer>

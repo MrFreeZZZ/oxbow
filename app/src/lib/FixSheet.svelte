@@ -76,7 +76,7 @@
       <span>Opening a recovery view leaves your files and branches unchanged.</span>
     </div>
     <div class="foot">
-      <button class="button" onclick={onClose} title={withKeys("Cancel", "Escape")}>Cancel</button>
+      <button class="button" onclick={onClose} data-tooltip={withKeys("Cancel", "Escape")}>Cancel</button>
     </div>
   </div>
 </div>

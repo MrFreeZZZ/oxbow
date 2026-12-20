@@ -58,7 +58,7 @@
   onfocusin={(e) => { if (open && !root.contains(e.target as Node)) open = false; }} />
 
 <div class="position" bind:this={root}>
-  <button class="toolbar-control" bind:this={trigger} aria-expanded={open} aria-haspopup="menu" title="Jump to Conflict" onclick={toggle}>
+  <button class="toolbar-control" bind:this={trigger} aria-expanded={open} aria-haspopup="menu" data-tooltip="Jump to Conflict" onclick={toggle}>
     <span aria-live="polite" style:min-width={2 * String(entries.length).length + 3.5 + "ch"}>
       {active >= 0 && active < entries.length ? active + 1 : "–"} of {entries.length}
     </span>

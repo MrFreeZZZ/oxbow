@@ -1118,7 +1118,7 @@
     </div>
     <div class="track"><span class="fill" style:width="{seen.length ? (resolved.length / seen.length) * 100 : 0}%"></span></div>
     {#if step && conflicted.length}
-      <button class="button small apply-all" disabled={applying || reviewing} title="In every conflicted file, merge the conflicts where the sides changed different lines; the others stay for you" onclick={applyAll}>
+      <button class="button small apply-all" disabled={applying || reviewing} data-tooltip="In every conflicted file, merge the conflicts where the sides changed different lines; the others stay for you" onclick={applyAll}>
         {applying ? "Merging…" : "Apply Non-Conflicting Changes"}
       </button>
     {/if}
@@ -1133,7 +1133,7 @@
           {@const note = !conflicted.includes(path) ? (group.label === "Resolved" ? "Resolved · staged" : group.label) : conflictNote(path, left, strays)}
           {@const text = [note, !group.disabled && old.has(path) && "old draft", merged && `${merged} merged by Oxbow`].filter(Boolean).join(" · ")}
           {@const ready = group.disabled || left === 0 && !strays}
-          <span class="sub ellipsis" class:green={ready} class:orange={!ready} title={text}>{text}</span>
+          <span class="sub ellipsis" class:green={ready} class:orange={!ready} data-tooltip={text}>{text}</span>
         {/snippet}
       </FileListPane>
     {/key}
@@ -1176,7 +1176,7 @@
             Previous draft · {oldWhen}
             <button class="button small" onclick={() => comparing = !comparing}>{comparing ? "Close Comparison" : "Compare"}</button>
             {#if comparing}
-              <button class="button small" disabled={!!useWhy || !!wholeOnly} title={useWhy ?? undefined} onclick={useOld}>Use as Text</button>
+              <button class="button small" disabled={!!useWhy || !!wholeOnly} data-tooltip={useWhy ?? undefined} onclick={useOld}>Use as Text</button>
               <button class="button small" onclick={dropOld}>Discard Draft</button>
             {/if}
           </div>
@@ -1206,7 +1206,7 @@
           baseText={baseLoaded ? highlightedSides.base?.source.text ?? null : undefined}
           base={file.base} {loadBase} numbers={baseLines} bind:showBase={gridBase} ink={gridInk} draw={drawGrid}>
           {#snippet extras()}
-            {#if draftNote?.kind === "failed"}<span class="orange" title={draftNote.why}>Draft not saved</span>
+            {#if draftNote?.kind === "failed"}<span class="orange" data-tooltip={draftNote.why}>Draft not saved</span>
             {:else if draftNote && hasWork(picked, asText)}<span class="saved">Draft saved</span>{/if}
             {#if !wholeOnly && !deleted}
               {#if gridReady}<button class="button small" onclick={startText}>Edit as Text</button>

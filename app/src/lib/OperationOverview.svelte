@@ -43,15 +43,15 @@
         {#if !sameBranch}{@render branch(after.branch)}{/if}
         {@render commit(after.commit, "after")}
         {#if sha}
-          <button class="button mini icon-only" title="Copy {side.toLowerCase()} SHA" aria-label="Copy {side.toLowerCase()} SHA"
+          <button class="button mini icon-only" data-tooltip="Copy {side.toLowerCase()} SHA" aria-label="Copy {side.toLowerCase()} SHA"
             onclick={() => sha && actions.copy(sha, "Copied the commit SHA.")}><LucideIcon name="copy" size={13} /></button>
         {/if}
       </div>
-      <span class="index" title="Staging area before and after this step">
+      <span class="index" data-tooltip="Staging area before and after this step">
         <LucideIcon name={index === "Index unchanged" ? "circle-check" : index === "Index changed" ? "arrow-left-right" : "circle-alert"} size={16} />
         {index}
       </span>
-      <span class="expiry" title={expires.toLocaleString()}>
+      <span class="expiry" data-tooltip={expires.toLocaleString()}>
         <LucideIcon name="clock" size={16} /> Kept until {expires.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
       </span>
     </div>
@@ -59,7 +59,7 @@
       <div class="refs thin-scroll">
         {#each refs as ref (ref.name)}
           <div class="heads">
-            <span class="ref" title={ref.name}>{ref.name}</span>
+            <span class="ref" data-tooltip={ref.name}>{ref.name}</span>
             {@render commit(ref.before, "before", "New")} → {@render commit(ref.after, "after", "Deleted")}
           </div>
         {/each}
@@ -72,7 +72,7 @@
           {#each [entry.stash.before, entry.stash.after] as records, i}
             <strong>{i ? "After" : "Before"}</strong>
             {#each records as stash}
-              <div><span class="mono" title={stash.id}>{shortId(stash.id)}</span> {stash.message}</div>
+              <div><span class="mono" data-tooltip={stash.id}>{shortId(stash.id)}</span> {stash.message}</div>
             {:else}None{/each}
           {/each}
         </div>
@@ -88,7 +88,7 @@
           {:else}
             <button class="point" aria-current={i === 0 ? "step" : undefined}
               aria-label="{point.title}, {clock.format(point.time * 1000)} · {i ? 'will be undone' : 'restore point'}"
-              title={point.title + " · " + new Date(point.time * 1000).toLocaleString()}
+              data-tooltip={point.title + " · " + new Date(point.time * 1000).toLocaleString()}
               onclick={e => onSelect(point.id, e.currentTarget)}>
               <span class="dot"></span>
               <span class="name">{operationName(point)}</span>
@@ -115,7 +115,7 @@
       {:else if !actions.reason}
         <span>{target.after ? "Restore" : actions.label.replace("…", "")} only changes the stash list. Your files and staging area stay as they are.</span>
       {/if}
-      <button class="button primary" disabled={!!actions.reason} title={actions.reason ?? actions.label} onclick={actions.write}>
+      <button class="button primary" disabled={!!actions.reason} data-tooltip={actions.reason ?? actions.label} onclick={actions.write}>
         {actions.label}
       </button>
     </div>
@@ -124,7 +124,7 @@
 {#snippet branch(name: string | null)}
   {#if name}
     {@const color = colorOf(name)}
-    <span class="chip" style:color={plate(color)} style:background={tint(color, "label")} title={name}>
+    <span class="chip" style:color={plate(color)} style:background={tint(color, "label")} data-tooltip={name}>
       <LucideIcon name="git-branch" size={16} /> <span class="name">{name}</span>
     </span>
   {:else}Detached{/if}
@@ -132,7 +132,7 @@
 
 {#snippet commit(id: string | null, side: string, missing = "Unborn")}
   {#if id}
-    <button class="sha mono" title="Copy {id}" aria-label="Copy {side} SHA {shortId(id)}"
+    <button class="sha mono" data-tooltip="Copy {id}" aria-label="Copy {side} SHA {shortId(id)}"
       onclick={() => actions.copy(id, "Copied the commit SHA.")}>{shortId(id)}</button>
   {:else}{missing}{/if}
 {/snippet}

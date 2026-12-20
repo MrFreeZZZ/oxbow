@@ -120,13 +120,13 @@
   <div class="goto" role="group" aria-label="Go to">
     <span class="lead">Go to</span>
     {#each named.items as item (item.key)}
-      <button class="pill object" onclick={() => onObject?.(item)} title="Show {ONE[item.kind]} {item.name} in History">
+      <button class="pill object" onclick={() => onObject?.(item)} data-tooltip="Show {ONE[item.kind]} {item.name} in History">
         <LucideIcon name={objectIconNames[item.kind]} size={16} color={item.kind === "tags" ? "var(--tag-border)" : "var(--text2)"} />
         <span class="kind">{ONE[item.kind]}</span>
         <span class="name">{item.name}</span>
       </button>
     {/each}
-    <button class="more" onclick={() => onObjects?.()} title="All of them in Go to Branch… ({shortcut('goToBranch')})">
+    <button class="more" onclick={() => onObjects?.()} data-tooltip="All of them in Go to Branch… ({shortcut('goToBranch')})">
       {named.total > named.items.length ? `${named.total - named.items.length} more…` : "Go to Branch…"}
       <kbd>{shortcut("goToBranch")}</kbd>
     </button>
@@ -153,7 +153,7 @@
     {/if}
   </span>
   {#if older && onLoadOlder}
-    <button class="load" onclick={onLoadOlder} disabled={loading} title="Load the history down to the oldest match">
+    <button class="load" onclick={onLoadOlder} disabled={loading} data-tooltip="Load the history down to the oldest match">
       {#if loading}<Spinner />Loading…{:else}Load Them{/if}
     </button>
   {:else if result?.more && !search.author && search.since === "any" && !search.branch}
@@ -177,7 +177,7 @@
   {/if}
   <span class="spacer"></span>
   {#if result}
-    <button class="term" onclick={copyCommand} title="Copy the command" aria-label="Copy {result.command}">
+    <button class="term" onclick={copyCommand} data-tooltip="Copy the command" aria-label="Copy {result.command}">
       <span class="prompt">$</span>
       <span class="words">
         {#each words as w, i (i)}<span class:bold={w.bold} style:color={w.color}>{w.text}</span>{" "}{/each}

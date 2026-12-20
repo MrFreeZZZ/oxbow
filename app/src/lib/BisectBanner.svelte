@@ -121,16 +121,16 @@
       <span class="title">{title}</span>
       <span class="sub">{sub}</span>
     </span>
-    {#if progress}<span class="steps" title={total && !bisect.found ? `About ${plural(total, "step")} for the whole range` : undefined}>{progress}</span>{/if}
+    {#if progress}<span class="steps" data-tooltip={total && !bisect.found ? `About ${plural(total, "step")} for the whole range` : undefined}>{progress}</span>{/if}
     {#if bisect.found || stuck}
       {#if bisect.found}<button class="button" onclick={() => onShow(bisect.found!)}>Show Commit</button>{/if}
-      {#if bisect.report}<button class="button" onclick={() => copy(bisect.report!, "Copied the bisect report.")} title="Copy what the bisect found, its range and every step, as text for an issue or a chat">Copy Report</button>{/if}
-      <button class="button primary" onclick={onFinish} title="Back to {bisect.startIsBranch ? bisect.start : shortId(bisect.start)}">Finish</button>
+      {#if bisect.report}<button class="button" onclick={() => copy(bisect.report!, "Copied the bisect report.")} data-tooltip="Copy what the bisect found, its range and every step, as text for an issue or a chat">Copy Report</button>{/if}
+      <button class="button primary" onclick={onFinish} data-tooltip="Back to {bisect.startIsBranch ? bisect.start : shortId(bisect.start)}">Finish</button>
     {:else}
-      <button class="button" onclick={onStop} title="Stop bisecting and go back to {bisect.startIsBranch ? bisect.start : shortId(bisect.start)}">Stop</button>
-      {#if ready}<button class="button" onclick={onSkip} title={withKeys("Can’t test this commit: skip it", combo("bisectSkip"))}>Skip</button>{/if}
-      <button class="button good" onclick={onGood} title={withKeys(`It works here: mark as ${bisect.termGood}`, combo("bisectGood"))}>{bisect.termGood === "good" ? "Good" : bisect.termGood}</button>
-      <button class="button bad" onclick={onBad} title={withKeys(`It is broken here: mark as ${bisect.termBad}`, combo("bisectBad"))}>{bisect.termBad === "bad" ? "Bad" : bisect.termBad}</button>
+      <button class="button" onclick={onStop} data-tooltip="Stop bisecting and go back to {bisect.startIsBranch ? bisect.start : shortId(bisect.start)}">Stop</button>
+      {#if ready}<button class="button" onclick={onSkip} data-tooltip={withKeys("Can’t test this commit: skip it", combo("bisectSkip"))}>Skip</button>{/if}
+      <button class="button good" onclick={onGood} data-tooltip={withKeys(`It works here: mark as ${bisect.termGood}`, combo("bisectGood"))}>{bisect.termGood === "good" ? "Good" : bisect.termGood}</button>
+      <button class="button bad" onclick={onBad} data-tooltip={withKeys(`It is broken here: mark as ${bisect.termBad}`, combo("bisectBad"))}>{bisect.termBad === "bad" ? "Bad" : bisect.termBad}</button>
     {/if}
   </div>
   {#if rows.length || bisect.output.length}
@@ -138,7 +138,7 @@
       {#if rows.length}
         <div class="journal" aria-label="Steps" bind:this={journalBox}>
           {#each rows as row (row.key)}
-            <button class="step" class:range={!!row.note} onclick={() => onShow(row.commit)} title="Show {shortId(row.commit)} in the graph">
+            <button class="step" class:range={!!row.note} onclick={() => onShow(row.commit)} data-tooltip="Show {shortId(row.commit)} in the graph">
               <span class="at">{row.at}</span>
               <span class="pill {row.kind}">{row.label}</span>
               <span class="mono sha">{shortId(row.commit)}</span>
@@ -153,7 +153,7 @@
           {#each bisect.output as line, i (i)}
             <div class={lineKind(line)}>{line}</div>
           {/each}
-          <button class="copy" onclick={copyLog} title="Copy git bisect log, to replay it with git bisect replay">{copied ? "Copied" : "Copy Log"}</button>
+          <button class="copy" onclick={copyLog} data-tooltip="Copy git bisect log, to replay it with git bisect replay">{copied ? "Copied" : "Copy Log"}</button>
         </div>
       {/if}
     </div>

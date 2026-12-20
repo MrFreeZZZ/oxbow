@@ -589,7 +589,7 @@
     <header data-tauri-drag-region>
       <strong data-tauri-drag-region>Console</strong>
       <button class="toolbar-control toolbar-picker source" aria-haspopup="menu" aria-expanded={popup?.label === "Repository"}
-        title={source.kind === "current" ? "This Repository · " + sourceName : sourceName}
+        data-tooltip={source.kind === "current" ? "This Repository · " + sourceName : sourceName}
         onclick={event => menu(event, "Repository", pickerEntries(), false)}>
         <LucideIcon name="folder" size={16} />
         <span>{sourceName}</span>
@@ -598,7 +598,7 @@
       <span class="spacer" data-tauri-drag-region></span>
       {#if !narrow}{@render field()}{/if}
       <button class="toolbar-control" bind:this={more} aria-haspopup="menu" aria-expanded={popup?.label === "More"}
-        title="More" aria-label="More" onclick={event => menu(event, "More", [
+        data-tooltip="More" aria-label="More" onclick={event => menu(event, "More", [
           { kind: "item", label: "Clear History…", icon: menuIcons.drop, off: clearInProgress || (!allCount && !entries.length), run: askClear },
         ])}>
         <LucideIcon name="circle-ellipsis" size={16} />
@@ -606,7 +606,7 @@
     </header>
     <div class="tools">
       {#if narrow}
-        <button class="toolbar-control toolbar-picker" aria-haspopup="menu" title="Show" onclick={event => menu(event, "Show",
+        <button class="toolbar-control toolbar-picker" aria-haspopup="menu" data-tooltip="Show" onclick={event => menu(event, "Show",
           filters.map(([value, label]) => ({ kind: "item", label, checked: value === filter, run: () => chooseFilter(value) })), false)}>
           {filters.find(([value]) => value === filter)?.[1]}
           <LucideIcon name="chevron-down" size={16} />
@@ -623,7 +623,7 @@
       </button>
       <span class="spacer"></span>
       {#if narrow}{@render field()}{/if}
-      <button class="toolbar-control toolbar-picker" title="View Options" aria-label="View Options" aria-haspopup="menu"
+      <button class="toolbar-control toolbar-picker" data-tooltip="View Options" aria-label="View Options" aria-haspopup="menu"
         aria-expanded={popup?.label === "View Options"} onclick={event => menu(event, "View Options", viewOptions())}>
         <LucideIcon name="sliders-horizontal" size={16} />
       </button>
@@ -647,7 +647,7 @@
       {#if current}
         <div class="inspector">
           {#if !expanded}
-            <button class="vertical-splitter" aria-label="Resize operation details" title="Drag to resize" onpointerdown={resize}
+            <button class="vertical-splitter" aria-label="Resize operation details" data-tooltip="Drag to resize" onpointerdown={resize}
               onkeydown={event => {
                 const keys = narrow ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
                 if (!keys.includes(event.key)) return;

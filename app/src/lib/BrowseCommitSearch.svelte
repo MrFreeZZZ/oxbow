@@ -180,7 +180,7 @@
   {@const selected = picked?.path === hit.path && picked.line === hit.line}
   {@const parts = previewParts(hit.preview)}
   <FileListRow fileKey={hit.key} target={hit} {selected} class="result" strong
-    data-result-path={hit.path} data-result-line={hit.line} title={`${hit.path} · Line ${hit.line}`}
+    data-result-path={hit.path} data-result-line={hit.line} data-tooltip={`${hit.path} · Line ${hit.line}`}
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); onPick(hit, query, matchCase); }}
     onkeydown={event => activateFile(event, () => onPick(hit, query, matchCase), true)}>
     {#snippet metadata()}<span class="number">Line {hit.line}</span>{/snippet}
@@ -204,7 +204,7 @@
       <div class="file-heading">
         <div class="diff-list-row diff-list-group">
           {@render modeControl()}
-          <span class="scope" title="Text files up to 8 MiB">Text files up to 8 MiB</span>
+          <span class="scope" data-tooltip="Text files up to 8 MiB">Text files up to 8 MiB</span>
         </div>
         {@render controls()}
       </div>
@@ -219,7 +219,7 @@
               }
             }} />
           <button class="case" class:on={matchCase} aria-label="Match case" aria-pressed={matchCase}
-            title={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
+            data-tooltip={matchCase ? "Matching letter case" : "Ignoring letter case"} onclick={() => (matchCase = !matchCase)}>Aa</button>
           {#if query}<button type="button" class="clear" onclick={() => { query = ""; input?.focus(); }} aria-label="Clear the search"><LucideIcon name="x" size={13} /></button>{/if}
         </div>
       </div>

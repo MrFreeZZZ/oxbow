@@ -316,11 +316,11 @@
           onkeydown={(event) => cardKey(event, key, index, open)} oncontextmenu={(event) => onMenu(event, item)}>
           <span class="line name">
             <svg class="triangle" class:open viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M5.75 4.5v7L10.25 8Z" /></svg>
-            <strong class="cut" title={s.title}>{s.title}</strong>
+            <strong class="cut" data-tooltip={s.title}>{s.title}</strong>
             <span class="mono ref">{stashName(s)}</span>
           </span>
-          <span class="line stats" title={`${branch} · ${time}${s.untracked ? " · + untracked" : ""}`}>
-            <span class="pill cut" class:gone={item.gone} style:color={plate(item.color)} style:background={tint(item.color, "label")} title={branch}>{s.branch ?? shortId(s.base)}</span>
+          <span class="line stats" data-tooltip={`${branch} · ${time}${s.untracked ? " · + untracked" : ""}`}>
+            <span class="pill cut" class:gone={item.gone} style:color={plate(item.color)} style:background={tint(item.color, "label")} data-tooltip={branch}>{s.branch ?? shortId(s.base)}</span>
             <span class="cut">{time}</span>
             {#if item.files?.untracked.length || (!item.files && s.untracked)}<span class="tag cut">+ untracked</span>{/if}
             {#if summary}
@@ -335,14 +335,14 @@
           </span>
           <span class="line names">
             {#if summary}
-              <span class="cut" title={summary.names.join(", ")}>{summary.names.join(", ")}</span>
+              <span class="cut" data-tooltip={summary.names.join(", ")}>{summary.names.join(", ")}</span>
               {#if summary.more}<span class="more">+{summary.more}</span>{/if}
             {:else}
               <span class="cut">{item.error ? "Couldn’t load files" : "Loading files…"}</span>
             {/if}
           </span>
         </button>
-        <button class="open-changes bar-button" aria-label="Open Changes" title="Open Changes"
+        <button class="open-changes bar-button" aria-label="Open Changes" data-tooltip="Open Changes"
           onkeydown={(event) => actionKey(event, key)}
           onclick={() => onOpen({ id: key, path: null }, false)}>
           <LucideIcon name="file-diff" size={15} />

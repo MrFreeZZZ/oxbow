@@ -844,7 +844,7 @@
             <span class="status" style:background={bg} style:color={fg}>{status.label}</span>
           {/if}
           {#if pr.state !== "merged" && (pr.settings.canPush || mine)}
-          <button class="button icon-only small more" onclick={openMore} aria-label="More" title="More">
+          <button class="button icon-only small more" onclick={openMore} aria-label="More" data-tooltip="More">
             <LucideIcon name="ellipsis" size={13} />
           </button>
           {/if}
@@ -874,13 +874,13 @@
             </span>
           {/if}
         {:else if worktreeLabel && pr.state === "open"}
-          <button class="rewrite keep" onclick={checkOut} title={worktreeLabel === "Open Its Worktree" ? `${pr.head} is checked out in another worktree` : `A working folder of its own with ${w.mark}${pr.number} checked out`}>
+          <button class="rewrite keep" onclick={checkOut} data-tooltip={worktreeLabel === "Open Its Worktree" ? `${pr.head} is checked out in another worktree` : `A working folder of its own with ${w.mark}${pr.number} checked out`}>
             <LucideIcon name="folder-plus" size={14} />
             {worktreeLabel}
           </button>
         {/if}
         {#if rewrite}
-          <button class="rewrite" onclick={openSeries} title="{rewriteText}: each commit before and after, side by side (git range-diff)">
+          <button class="rewrite" onclick={openSeries} data-tooltip="{rewriteText}: each commit before and after, side by side (git range-diff)">
             <LucideIcon name="arrow-left-right" size={14} />
             <span class="rewrite-why">{rewriteText} ·</span> Compare Series
           </button>
@@ -950,7 +950,7 @@
                       <span class="who">{first.author.login}</span><span class="ellipsis">{e.path ? `commented on ${e.path}${e.line ? ` ${spotLabel(e)}` : ""}` : "started a thread"}</span><span class="when">· {relativeTime(e.time)}</span>
                       <span class="grow"></span>
                       {#if review && e.node && pr.state === "open" && signedIn}
-                        <button class="button mini text" onclick={() => review?.resolve(e)} title={e.resolved ? "Open the thread again" : `Fold the thread away on ${w.name}`}>{e.resolved ? "Unresolve" : "Resolve"}</button>
+                        <button class="button mini text" onclick={() => review?.resolve(e)} data-tooltip={e.resolved ? "Open the thread again" : `Fold the thread away on ${w.name}`}>{e.resolved ? "Unresolve" : "Resolve"}</button>
                       {/if}
                       {#if e.resolved !== null || e.outdated}
                         {@const [bg, fg] = toneOf(e.resolved ? "grey" : e.outdated ? "grey" : "warn")}
@@ -978,7 +978,7 @@
                 <span class="commit-dot" style:border-color={lane(colorOf(pr.head))} style:background={lane(colorOf(pr.head))}></span>
                 <span class="commit-text"><span class="ellipsis">{c.summary}</span><span class="sub">{c.author} · {relativeTime(c.time)}</span></span>
                 {#if c.additions !== null}<span class="mono add">+{c.additions}</span><span class="mono del">−{c.deletions}</span>{/if}
-                <button class="mono sha" onclick={() => copy(c.sha)} title="Copy {c.sha}">{shortId(c.sha)}</button>
+                <button class="mono sha" onclick={() => copy(c.sha)} data-tooltip="Copy {c.sha}">{shortId(c.sha)}</button>
               </div>
             {/each}
           </div>
@@ -1150,7 +1150,7 @@
           <div class="group-head"><span class="grow">{lab ? "Pipeline" : "Checks"}</span><span class="tone-{checksSummary.tone}">{checksSummary.text}</span></div>
           {#each pr.checks as ck, i (`${ck.name}\0${i}`)}
             {@const [bg, fg] = toneOf(ck.state === "ok" ? "ok" : ck.state === "fail" ? "bad" : ck.state === "run" || ck.state === "warn" ? "warn" : "grey")}
-            <button class="check" onclick={() => openCheck(ck)} disabled={!opens(ck)} title={opens(ck) ? `Open on ${w.name}` : ck.name}>
+            <button class="check" onclick={() => openCheck(ck)} disabled={!opens(ck)} data-tooltip={opens(ck) ? `Open on ${w.name}` : ck.name}>
               {@render dot(ck.state, bg, fg)}
               <span class="ellipsis grow">{ck.name}{#if ck.detail}<span class="muted">{` · ${ck.detail}`}</span>{/if}</span>
               <span class="when">{ck.state === "run" ? "running" : ck.state === "skip" ? "skipped" : duration(ck.seconds)}</span>
@@ -1202,7 +1202,7 @@
         <span class="grow muted">Merge method</span>
         <span class="segmented" role="radiogroup" aria-label="Merge method">
           {#each methods as m (m.id)}
-            <button role="radio" aria-checked={chosen === m.id} class:on={chosen === m.id} title={m.tip} onclick={() => (method = m.id)}>{m.label}</button>
+            <button role="radio" aria-checked={chosen === m.id} class:on={chosen === m.id} data-tooltip={m.tip} onclick={() => (method = m.id)}>{m.label}</button>
           {/each}
         </span>
       </div>
@@ -1245,7 +1245,7 @@
           </span>
           <div class="steps">{@render restackList(savedLines)}</div>
           <div class="buttons">
-            <button class="button review-action" onclick={forgetRestack} title="Stop showing it; the branches stay as they are">Forget</button>
+            <button class="button review-action" onclick={forgetRestack} data-tooltip="Stop showing it; the branches stay as they are">Forget</button>
             <button class="button primary" disabled={saved.rebasing} onclick={continueRestack}>Continue…</button>
           </div>
         </div>

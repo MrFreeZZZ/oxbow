@@ -152,7 +152,7 @@
 
   <button class="toolbar-control toolbar-picker status" class:open bind:this={trigger}
     onclick={() => (open = !open)} aria-expanded={open} aria-haspopup="dialog"
-    aria-label={warning ? `${label} · ${warning}` : label} title={description}>
+    aria-label={warning ? `${label} · ${warning}` : label} data-tooltip={description}>
     {#if unknown || warning}
       <LucideIcon name="triangle-alert" color="var(--orange)" />
     {:else if iconOnly}
@@ -173,7 +173,7 @@
       <div class="summary">
         {#each parts as part, i (i)}
           {#if i}<span aria-hidden="true">·</span>{/if}
-          <span class:warn={part.warn} title={part.title}>{part.text}</span>
+          <span class:warn={part.warn} data-tooltip={part.title}>{part.text}</span>
         {/each}
       </div>
       <div class="flow">
@@ -185,7 +185,7 @@
           {:else if unknown}
             <span class="n warn">?</span>
             <span class="what">changes not known</span>
-            {#if changesError}<span class="detail warn" title={changesError}>git status failed</span>{/if}
+            {#if changesError}<span class="detail warn" data-tooltip={changesError}>git status failed</span>{/if}
             <button class="button small act" onclick={() => onRetry("changes")}>Retry</button>
           {:else}
             <span class="n" class:zero={!(changes?.unstaged ?? 0)}>{changes?.unstaged ?? 0}</span>
@@ -216,7 +216,7 @@
           {#if noTracking}
             <span class="n warn">?</span>
             <span class="what">upstream not known</span>
-            <span class="detail warn" title={errorLine(reads?.tracking.error ?? null)}>Couldn’t read the upstreams</span>
+            <span class="detail warn" data-tooltip={errorLine(reads?.tracking.error ?? null)}>Couldn’t read the upstreams</span>
             <button class="button small act" disabled={trackingPhase === "loading"} onclick={() => onRetry("tracking")}>{trackingPhase === "loading" ? "Reading…" : "Retry"}</button>
           {:else if t && !t.gone}
             <span class="n" class:zero={!ahead}>{ahead}</span>
@@ -269,8 +269,8 @@
             <span class="detail">{plural(ahead, "commit")} here, {behind} on {upstream}. Pull has to combine them.</span>
           </span>
           <button class="button small act" onclick={then(() => onTheirs(upstream!))}>See Their Commits</button>
-          <button class="button small act" disabled={!!activity.running} onclick={then(() => onPull("merge"))} title="Pull and join both sides with a merge commit">Merge…</button>
-          <button class="button small act" disabled={!!activity.running} onclick={then(() => onPull("rebase"))} title="Pull and replay your commits on top of theirs">Rebase…</button>
+          <button class="button small act" disabled={!!activity.running} onclick={then(() => onPull("merge"))} data-tooltip="Pull and join both sides with a merge commit">Merge…</button>
+          <button class="button small act" disabled={!!activity.running} onclick={then(() => onPull("rebase"))} data-tooltip="Pull and replay your commits on top of theirs">Rebase…</button>
         </div>
       {/if}
 
@@ -282,7 +282,7 @@
               <LucideIcon name="triangle-alert" size={16} color="var(--orange)" />
               <span class="words">
                 <span class="title">Couldn’t read the {PART_NAMES[part]}</span>
-                <span class="detail" title={state.error ?? ""}>{state.phase === "stale" ? `Showing what was there before (${readAgo(state, Date.now()).toLowerCase()}). ` : "Not known, so not shown as none. "}{errorLine(state.error)}</span>
+                <span class="detail" data-tooltip={state.error ?? ""}>{state.phase === "stale" ? `Showing what was there before (${readAgo(state, Date.now()).toLowerCase()}). ` : "Not known, so not shown as none. "}{errorLine(state.error)}</span>
               </span>
               <button class="button small act" disabled={state.phase === "loading"} onclick={() => onRetry(part)}>{state.phase === "loading" ? "Reading…" : "Retry"}</button>
             </div>
@@ -294,7 +294,7 @@
         <div class="remotes">
           <span class="sub">Last fetch</span>
           {#each fetched as f (f.remote)}
-            <div class="remote" title={exact(f.time)}>
+            <div class="remote" data-tooltip={exact(f.time)}>
               <LucideIcon name="clock" size={13} />
               <span class="name">{f.remote}</span>
               {#if activity.running && (activity.running.remote === null || activity.running.remote === f.remote)}

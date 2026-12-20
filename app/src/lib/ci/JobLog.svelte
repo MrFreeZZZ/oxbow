@@ -206,12 +206,12 @@
 <div class="logpane" class:full class:compact-empty={compact} class:auto={!height && !full && !compact}
   bind:this={shell} style:--logsize={height ? height+"px" : "clamp(170px, 32%, 350px)"}>
   {#if !full}
-    <button class="divider" aria-roledescription="separator" title="Resize log" aria-label="Resize log"
+    <button class="divider" aria-roledescription="separator" data-tooltip="Resize log" aria-label="Resize log"
       onpointerdown={resize} onkeydown={resize} ondblclick={()=>height=0}></button>
   {/if}
   <div class="logtools flex">
     {#if full}<Status status={job.status} raw={job.rawStatus}/>{:else}<Icon name="square-terminal" size={15}/>{/if}
-    <strong class="truncate" title={job.name}>{full ? "#"+run.number+" · " : ""}{job.name}</strong>
+    <strong class="truncate" data-tooltip={job.name}>{full ? "#"+run.number+" · " : ""}{job.name}</strong>
     {#if full}
       {@const state = statusPresentation(job.status,job.rawStatus)}
       <span class="state" style:color={"var(--"+state.token+")"}>{state.label}</span>
@@ -219,18 +219,18 @@
     <div class="grow"></div>
     {#if full && !ci.pinned}
       {#if primary==="cancelRun" || primary==="rerunFailed" || primary==="rerunAll" || primary==="runAgain"}
-        <button class="button mini" title={runAction?.reason} disabled={!!runAction?.reason} onclick={()=>request(primary,run.key)}>
+        <button class="button mini" data-tooltip={runAction?.reason} disabled={!!runAction?.reason} onclick={()=>request(primary,run.key)}>
           <Icon name={primary==="cancelRun" ? "circle-stop" : "rotate-cw"} size={13}/>
           {primary==="cancelRun" ? (lab?"Cancel pipeline":"Cancel run") : primary==="rerunFailed" ? (lab?"Retry failed jobs":"Re-run failed jobs") : lab?"Run pipeline again":"Re-run all jobs"}
         </button>
       {/if}
       {#if retryJob}
-        <button class="button mini" title={retryJob.reason} disabled={!!retryJob.reason} onclick={()=>request("rerunJob",run.key,[job])}>
+        <button class="button mini" data-tooltip={retryJob.reason} disabled={!!retryJob.reason} onclick={()=>request("rerunJob",run.key,[job])}>
           <Icon name="rotate-cw" size={13}/>{lab?"Retry job":"Re-run job"}
         </button>
       {/if}
       {#if cancelJob}
-        <button class="button mini" title={cancelJob.reason} disabled={!!cancelJob.reason} onclick={()=>request("cancelJob",run.key,[job])}>
+        <button class="button mini" data-tooltip={cancelJob.reason} disabled={!!cancelJob.reason} onclick={()=>request("cancelJob",run.key,[job])}>
           <Icon name="circle-stop" size={13}/>Cancel job
         </button>
       {/if}
@@ -241,11 +241,11 @@
     {#if all.error>=0 && (full || showJump)}
       <button class="button mini jump-log" onclick={jump}><Icon name="arrow-down" size={13} color="var(--red)"/>Jump to error</button>
     {/if}
-    <button class="button small icon-only" aria-label="Wrap lines" title="Wrap lines" aria-pressed={wrap} onclick={()=>wrap=!wrap}><Icon name="wrap-text" size={15}/></button>
-    <button class="button small icon-only" bind:this={searchButton} aria-label="Find in log" title="Find in log" disabled={!data.text} aria-pressed={searching} onclick={()=>search(!searching)}><Icon name="search" size={15}/></button>
-    <button class="button small icon-only" aria-label="Copy log" title={output?.truncated?"Copy visible log window":step>=0?"Copy step output":"Copy log"} disabled={!data.text} onclick={copy}><Icon name="copy" size={15}/></button>
-    <button class="button small icon-only" aria-label="Save log" title="Save full job log" disabled={!all.text || saving} onclick={save}><Icon name="download" size={15}/></button>
-    <button class="button small icon-only" bind:this={expand} aria-label={full?"Restore log":"Expand log"} title={full?"Restore log":"Expand log"} onclick={toggleFull}><Icon name={full?"minimize-2":"maximize-2"} size={15}/></button>
+    <button class="button small icon-only" aria-label="Wrap lines" data-tooltip="Wrap lines" aria-pressed={wrap} onclick={()=>wrap=!wrap}><Icon name="wrap-text" size={15}/></button>
+    <button class="button small icon-only" bind:this={searchButton} aria-label="Find in log" data-tooltip="Find in log" disabled={!data.text} aria-pressed={searching} onclick={()=>search(!searching)}><Icon name="search" size={15}/></button>
+    <button class="button small icon-only" aria-label="Copy log" data-tooltip={output?.truncated?"Copy visible log window":step>=0?"Copy step output":"Copy log"} disabled={!data.text} onclick={copy}><Icon name="copy" size={15}/></button>
+    <button class="button small icon-only" aria-label="Save log" data-tooltip="Save full job log" disabled={!all.text || saving} onclick={save}><Icon name="download" size={15}/></button>
+    <button class="button small icon-only" bind:this={expand} aria-label={full?"Restore log":"Expand log"} data-tooltip={full?"Restore log":"Expand log"} onclick={toggleFull}><Icon name={full?"minimize-2":"maximize-2"} size={15}/></button>
   </div>
   {#if error}
     <div class="stepbar flex"><span class="muted">{error}</span><button class="button mini text" onclick={()=>retry++}>Retry</button></div>
@@ -279,14 +279,14 @@
           <span>Deployment rejected. A new deployment is required.</span>
         {:else if approve}
           <span>{approve.reason || "Approval required."}</span>
-          <button class="button small quiet" title={approve.reason} disabled={!!approve.reason} onclick={()=>request("approve",run.key,[job])}>
+          <button class="button small quiet" data-tooltip={approve.reason} disabled={!!approve.reason} onclick={()=>request("approve",run.key,[job])}>
             <Icon name="lock-open" size={14}/>Approve deployment…
           </button>
         {:else if play}
           <span>{play.reason || "Ready to run manually."}</span>
           <div class="flex">
-            <button class="button small" title={play.reason} disabled={!!play.reason} onclick={()=>request("playJob",run.key,[job])}>Run job</button>
-            <button class="button small text" title={play.reason} disabled={!!play.reason} onclick={()=>request("variables",run.key,[job])}>With variables…</button>
+            <button class="button small" data-tooltip={play.reason} disabled={!!play.reason} onclick={()=>request("playJob",run.key,[job])}>Run job</button>
+            <button class="button small text" data-tooltip={play.reason} disabled={!!play.reason} onclick={()=>request("variables",run.key,[job])}>With variables…</button>
           </div>
         {:else}
           <span>{job.status==="waiting" ? "Approval required." : "This job can’t be started here."}</span>

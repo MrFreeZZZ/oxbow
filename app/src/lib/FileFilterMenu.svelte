@@ -89,7 +89,7 @@
 </script>
 
 <button type="button" class="options" class:file-filter-active={count > 0} bind:this={anchor}
-  {title} aria-label="File Filters" aria-haspopup="menu" aria-expanded={open}
+  data-tooltip={title} aria-label="File Filters" aria-haspopup="menu" aria-expanded={open}
   onclick={event => {
     event.stopPropagation();
     onOpen?.();

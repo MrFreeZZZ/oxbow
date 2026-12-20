@@ -7,7 +7,7 @@
   const state = $derived(statusPresentation(status, raw));
 </script>
 
-<span class="mark" role="img" aria-label={state.ariaLabel} title={state.ariaLabel} style:color={"var(--" + state.token + ")"}>
+<span class="mark" role="img" aria-label={state.ariaLabel} data-tooltip={state.ariaLabel} style:color={"var(--" + state.token + ")"}>
   {#if status === "running"}<Spinner {size} color="currentColor"/>{:else}<Icon name={state.icon} {size}/>{/if}
   {#if label}{state.label}{/if}
 </span>

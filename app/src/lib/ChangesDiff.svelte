@@ -234,15 +234,15 @@
       <span class="header">{hunk.header}</span>
       <span class="announcement" role="status">{progress ?? ""}</span>
       {#if n}
-        <button class="state picked" disabled={blocked} onclick={() => (sel = null)} title="Clear the picked lines">{n} of {hunk.lines.filter((l) => l.kind !== "context").length} lines</button>
+        <button class="state picked" disabled={blocked} onclick={() => (sel = null)} data-tooltip="Clear the picked lines">{n} of {hunk.lines.filter((l) => l.kind !== "context").length} lines</button>
         {#if side === "unstaged" && hunkChip}
-          <button class="state chip" disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" title="Move the changes of the picked lines to another changelist">
+          <button class="state chip" disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" data-tooltip="Move the changes of the picked lines to another changelist">
             Move<LucideIcon name="chevron-down" size={10} />
           </button>
         {/if}
         {#if side === "unstaged"}
           <button class="button mini text" disabled={blocked} onclick={() => linesAction("discardHunk", d.file.path, hunk)}>Discard {n} {lineWord}</button>
-          <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} title="Put the picked lines aside in a new stash">Stash {n} {lineWord}</button>
+          <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} data-tooltip="Put the picked lines aside in a new stash">Stash {n} {lineWord}</button>
           <button class="button mini quiet" class:pending-label={!!progress} disabled={blocked} onclick={() => linesAction("stageHunk", d.file.path, hunk)}>{progress ?? `Stage ${n} ${lineWord}`}</button>
         {:else}
           <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => linesAction("unstageHunk", d.file.path, hunk)}>{progress ?? `Unstage ${n} ${lineWord}`}</button>
@@ -250,7 +250,7 @@
       {:else}
         {#if side === "unstaged" && hunkChip}
           {@const chip = hunkChip(d, hunk)}
-          <button class="state chip" class:listed={chip.listed} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" title="Move this change to another changelist">
+          <button class="state chip" class:listed={chip.listed} disabled={blocked} onclick={(e) => onHunkChip?.(e, d, hunk)} aria-haspopup="menu" data-tooltip="Move this change to another changelist">
             {chip.label}<LucideIcon name="chevron-down" size={10} />
           </button>
         {:else}
@@ -258,7 +258,7 @@
         {/if}
         {#if side === "unstaged"}
           <button class="button mini text" disabled={blocked} onclick={() => hunkAction("discardHunk", d.file.path, hunk)}>Discard</button>
-          <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} title="Put this hunk aside in a new stash">Stash</button>
+          <button class="button mini text" disabled={blocked} onclick={() => stashLines(d.file.path, hunk)} data-tooltip="Put this hunk aside in a new stash">Stash</button>
           <button class="button mini quiet" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("stageHunk", d.file.path, hunk)}>{progress ?? "Stage Hunk"}</button>
         {:else}
           <button class="button mini text" class:pending-label={!!progress} disabled={blocked} onclick={() => hunkAction("unstageHunk", d.file.path, hunk)}>{progress ?? "Unstage Hunk"}</button>
@@ -275,10 +275,10 @@
     <!-- A submodule's own files are committed in it; here only the commit it is at can be staged. -->
     {#if d.file.submodule?.moved}
       {@const move = d.submodule}
-      {#if move.old}<button class="button mini text" disabled={blocked} onclick={() => act(updateFolderRequest(move))} title="Check out the commit recorded here again">Update to {move.old.slice(0, 7)}</button>{/if}
-      <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} title="Record the commit it is at in the next commit">{progress ?? "Stage"}</button>
+      {#if move.old}<button class="button mini text" disabled={blocked} onclick={() => act(updateFolderRequest(move))} data-tooltip="Check out the commit recorded here again">Update to {move.old.slice(0, 7)}</button>{/if}
+      <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} data-tooltip="Record the commit it is at in the next commit">{progress ?? "Stage"}</button>
     {:else}
-      <button class="button mini text" onclick={() => api.openWindow(d.file.path).catch((err) => confirm.fail(err))} title="Its changes are committed in it">Open in New Window</button>
+      <button class="button mini text" onclick={() => api.openWindow(d.file.path).catch((err) => confirm.fail(err))} data-tooltip="Its changes are committed in it">Open in New Window</button>
     {/if}
   {:else if d.file.status === "conflicted"}
     {#if onResolve}<button class="button mini text" onclick={onResolve}>Resolve Conflicts…</button>{/if}
@@ -288,22 +288,22 @@
     {@const keys = shortcut("stageFile")}
     <!-- A file staged in part has Discard the Rest in the Stage menu: Discard beside Stage the Rest would read as the whole file. -->
     {#if !rest || diffsOf?.kind !== "file"}
-      <button class="button mini text" disabled={blocked} onclick={() => discard([d.file])} title={d.file.status === "untracked" ? "Delete this new file" : rest ? "Throw away the edits not staged; the staged part stays" : "Throw away the edits in this file"}>Discard</button>
+      <button class="button mini text" disabled={blocked} onclick={() => discard([d.file])} data-tooltip={d.file.status === "untracked" ? "Delete this new file" : rest ? "Throw away the edits not staged; the staged part stays" : "Throw away the edits in this file"}>Discard</button>
     {/if}
     {#if diffsOf?.kind === "file"}
       <span class="split">
-        <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} title="{rest ? 'Add the rest of the file to the next commit' : 'Add the whole file to the next commit'}{keys ? ` (${keys})` : ''}">{progress ?? label}</button>
-        <button class="button mini quiet more" disabled={blocked} onclick={(e) => stageMenu(e, d.file, label)} aria-label="More ways to stage" aria-haspopup="menu" title="More ways to stage">
+        <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} data-tooltip="{rest ? 'Add the rest of the file to the next commit' : 'Add the whole file to the next commit'}{keys ? ` (${keys})` : ''}">{progress ?? label}</button>
+        <button class="button mini quiet more" disabled={blocked} onclick={(e) => stageMenu(e, d.file, label)} aria-label="More ways to stage" aria-haspopup="menu" data-tooltip="More ways to stage">
           <LucideIcon name="chevron-down" size={11} />
         </button>
       </span>
     {:else}
-      <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} title={rest ? "Add the rest of the file to the next commit" : "Add the whole file to the next commit"}>{progress ?? label}</button>
+      <button class="button mini quiet" disabled={blocked} onclick={() => stage([d.file])} data-tooltip={rest ? "Add the rest of the file to the next commit" : "Add the whole file to the next commit"}>{progress ?? label}</button>
     {/if}
   {/if}
 {/snippet}
 {#snippet stagedFile(d: FileDiff)}
-  <button class="button mini text" disabled={blocked} onclick={() => unstage([d.file])} title="Take the whole file out of the next commit">{fileFeedback(d.file.path, "staged") ?? "Unstage"}</button>
+  <button class="button mini text" disabled={blocked} onclick={() => unstage([d.file])} data-tooltip="Take the whole file out of the next commit">{fileFeedback(d.file.path, "staged") ?? "Unstage"}</button>
 {/snippet}
 
 {#if !embedded && lastOpen}
@@ -330,7 +330,7 @@
       >
         {#snippet meta()}
           <span class="n">{sideFiles.length.toLocaleString()}</span>
-          {#if sideFiles.length && !counted}<span class="mono" title="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
+          {#if sideFiles.length && !counted}<span class="mono" data-tooltip="Counting the changed lines…">…</span>{:else if sideFiles.length}<span class="mono add">+{sideTotals.add}</span><span class="mono del">−{sideTotals.del}</span>{/if}
         {/snippet}
       </DiffSectionHeading>
       <span id={summaryHelpId} hidden>{help}</span>

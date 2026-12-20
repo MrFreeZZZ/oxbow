@@ -453,7 +453,7 @@
     role="checkbox"
     aria-checked={on}
     aria-label="Viewed"
-    title={viewedTitle(path)}
+    data-tooltip={viewedTitle(path)}
     onclick={(e) => {
       e.stopPropagation();
       setViewed(path, !on);
@@ -476,7 +476,7 @@
       })}>
       {#snippet summary()}
         {#if session.files}
-          <div class="progress" title={session.lab ? "Files ticked Viewed, on this computer" : "Files ticked Viewed, here and on GitHub"}>
+          <div class="progress" data-tooltip={session.lab ? "Files ticked Viewed, on this computer" : "Files ticked Viewed, here and on GitHub"}>
             <span>Viewed {session.viewedCount} of {session.files}</span>
             <span class="bar"><span style:width="{(session.viewedCount * 100) / session.files}%"></span></span>
           </div>
@@ -485,12 +485,12 @@
       {/snippet}
       {#snippet metadata(file)}
         {#if session.dismissed.has(file.path)}
-          <span class="changed" title="Changed since you viewed it">changed</span>
+          <span class="changed" data-tooltip="Changed since you viewed it">changed</span>
         {:else if reviewed && changed?.has(file.path)}
-          <span class="changed" title="Changed since your review started">changed</span>
+          <span class="changed" data-tooltip="Changed since your review started">changed</span>
         {/if}
         {#if talk.get(file.path)}
-          <span class="talk" title="Comments on it"><LucideIcon name="message-square" size={12} />{talk.get(file.path)}</span>
+          <span class="talk" data-tooltip="Comments on it"><LucideIcon name="message-square" size={12} />{talk.get(file.path)}</span>
         {/if}
       {/snippet}
     </FileListPane>

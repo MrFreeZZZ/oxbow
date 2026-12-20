@@ -90,7 +90,6 @@
 </script>
 
 <script lang="ts">
-  import { tooltip } from "./tooltip";
   import HistoryIcon from "./HistoryIcon.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import Menu from "./Menu.svelte";
@@ -345,7 +344,7 @@
       <div class="swatches" role="group" aria-label={entry.label}>
         {#each entry.choices as choice}
           <button type="button" role="menuitemradio" aria-checked={choice.checked} aria-label={choice.label}
-            title={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"clear" in choice}
+            data-tooltip={choice.label} tabindex={choice.checked ? 0 : -1} class="swatch" class:clear={"clear" in choice}
             style:--swatch={"color" in choice ? choice.color : undefined}
             onmouseenter={() => (sub = null)} onclick={() => entry.keepOpen ? choice.run() : choose(choice.run)}>
             {#if "clear" in choice}
@@ -386,7 +385,7 @@
       {@const drop = entry.remove}
       <div class="row" class:removable={drop}>
         <button
-          use:tooltip={entry.tooltip}
+          data-tooltip={entry.tooltip ?? entry.detail}
           role={entry.checked === undefined ? "menuitem" : entry.keepOpen ? "menuitemcheckbox" : "menuitemradio"}
           aria-checked={entry.checked}
           tabindex={anchored ? -1 : undefined}
@@ -417,7 +416,7 @@
           {#if entry.detail}
             <span class="lines">
               <span>{entry.label}</span>
-              <span class="detail" class:warn={entry.warn} title={entry.tooltip ? undefined : entry.detail}>{entry.detail}</span>
+              <span class="detail" class:warn={entry.warn}>{entry.detail}</span>
             </span>
           {:else}
             <span>{entry.label}</span>
@@ -428,7 +427,7 @@
           {/if}
         </button>
         {#if drop}
-          <button class="x" tabindex="-1" aria-label={drop.label} title={drop.label} onclick={() => remove(i, drop.run)}>
+          <button class="x" tabindex="-1" aria-label={drop.label} data-tooltip={drop.label} onclick={() => remove(i, drop.run)}>
             <LucideIcon name="x" size={12} />
           </button>
         {/if}

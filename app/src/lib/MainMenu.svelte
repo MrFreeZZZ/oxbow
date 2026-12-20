@@ -129,7 +129,7 @@
 
 <svelte:window onresize={() => { if (open) close(); }} />
 <button class="toolbar-control" class:update-available={!!update} bind:this={anchor}
-  aria-label="Main Menu" aria-haspopup="menu" aria-expanded={open} title={update ?? withKeys("Main Menu", combo("mainMenu"))}
+  aria-label="Main Menu" aria-haspopup="menu" aria-expanded={open} data-tooltip={update ?? withKeys("Main Menu", combo("mainMenu"))}
   onmousedown={event => event.preventDefault()} onclick={toggle}>
   <span><LucideIcon name="ellipsis" /></span>
 </button>

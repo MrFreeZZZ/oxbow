@@ -1,77 +1,107 @@
-let nextId = 0;
-type Message = string | (() => string);
+import { isImeEscape } from "./shortcuts.ts";
 
-/** Pointing and keyboard focus share one dismissible description, outside clipping panels. */
-export function tooltip(button: HTMLElement, message?: Message) {
-  let tip: HTMLElement | null = null;
+const DELAY = 250;
+const messages = new WeakMap<Element, () => string>();
+
+/** Some descriptions, such as a tab's current branch, are only known at hover time. */
+export function tooltip(node: HTMLElement, read: () => string) {
+  node.dataset.tooltip = "";
+  messages.set(node, read);
+  return {
+    update(next: () => string) { messages.set(node, next); },
+    destroy() { messages.delete(node); },
+  };
+}
+
+function position(tip: HTMLElement, owner: Element) {
+  const rect = owner.getBoundingClientRect();
+  const menu = owner.closest('[role="menu"]')?.getBoundingClientRect();
+  const { width, height } = tip.getBoundingClientRect();
+  let x = rect.left + (rect.width - width) / 2;
+  let y = rect.bottom + 6;
+  if (menu && (menu.left > width + 14 || menu.right + width + 14 < innerWidth)) {
+    x = menu.left > width + 14 ? menu.left - width - 6 : menu.right + 6;
+    y = rect.top;
+  } else if (y + height > innerHeight - 8) y = rect.top - height - 6;
+  tip.style.left = Math.max(8, Math.min(x, innerWidth - width - 8)) + "px";
+  tip.style.top = Math.max(8, Math.min(y, innerHeight - height - 8)) + "px";
+}
+
+/** One timer and description per window, including virtual rows and disabled controls. */
+export function installTooltips() {
+  let owner: Element | null = null;
   let timer: number | undefined;
-  let previous: string | null;
+  const tip = document.createElement("div");
+  tip.className = "action-tooltip";
+  tip.id = "action-tooltip";
+  tip.setAttribute("role", "tooltip");
 
   function hide() {
+    if (!owner) return;
     window.clearTimeout(timer);
-    if (!tip) return;
-    if (previous) button.setAttribute("aria-describedby", previous);
-    else button.removeAttribute("aria-describedby");
-    tip.remove();
-    tip = null;
-    document.removeEventListener("keydown", dismiss, true);
-    window.removeEventListener("scroll", hide, true);
-    window.removeEventListener("resize", hide);
-  }
-  function dismiss(event: KeyboardEvent) {
-    if (event.key !== "Escape" || !tip) return;
-    event.preventDefault();
-    event.stopPropagation();
-    hide();
-  }
-  function show() {
-    if (!message || tip || !button.isConnected) return;
-    const rect = button.getBoundingClientRect();
-    tip = document.createElement("div");
-    tip.className = "action-tooltip";
-    tip.id = `action-tooltip-${++nextId}`;
-    tip.setAttribute("role", "tooltip");
-    tip.textContent = typeof message === "function" ? message() : message;
-    previous = button.getAttribute("aria-describedby");
-    button.setAttribute("aria-describedby", [previous, tip.id].filter(Boolean).join(" "));
-    document.body.append(tip);
-    const menu = button.closest('[role="menu"]')?.getBoundingClientRect();
-    const { width, height } = tip.getBoundingClientRect();
-    let x = rect.left + (rect.width - width) / 2;
-    let y = rect.bottom + 6;
-    if (menu && (menu.left > width + 14 || menu.right + width + 14 < innerWidth)) {
-      x = menu.left > width + 14 ? menu.left - width - 6 : menu.right + 6;
-      y = rect.top;
-    } else if (y + height > innerHeight - 8) y = rect.top - height - 6;
-    tip.style.left = Math.max(8, Math.min(x, innerWidth - width - 8)) + "px";
-    tip.style.top = Math.max(8, Math.min(y, innerHeight - height - 8)) + "px";
-    document.addEventListener("keydown", dismiss, true);
-    window.addEventListener("scroll", hide, true);
-    window.addEventListener("resize", hide);
-  }
-  function schedule() {
-    if (!message) return;
-    window.clearTimeout(timer);
-    timer = window.setTimeout(show, 450);
-  }
-  function focus() {
-    if (button.matches(":focus-visible")) schedule();
-  }
-  const events = { focus, pointerenter: schedule, pointerleave: hide, blur: hide, pointerdown: hide, click: hide };
-  function listen(on: boolean) {
-    for (const [type, fn] of Object.entries(events)) {
-      if (on) button.addEventListener(type, fn);
-      else button.removeEventListener(type, fn);
+    observer.disconnect();
+    if (tip.parentNode) {
+      const ids = owner.getAttribute("aria-describedby")?.split(/\s+/).filter(id => id !== tip.id);
+      if (ids?.length) owner.setAttribute("aria-describedby", ids.join(" "));
+      else owner.removeAttribute("aria-describedby");
+      tip.remove();
     }
+    owner = null;
   }
-  if (message) listen(true);
-  return {
-    update(value?: Message) {
-      if (message === value) return;
-      hide();
-      if (!!value !== !!message) listen(!!value);
-      message = value;
-    },
-    destroy() { hide(); listen(false); },
-  };
+
+  // A virtual row may be removed or reused without sending pointerout.
+  const observer = new MutationObserver(records => {
+    if (!owner?.isConnected || records.some(record => record.type === "attributes")) hide();
+  });
+
+  function show() {
+    if (!owner?.getClientRects().length || owner.closest("[inert]")) return hide();
+    const message = messages.get(owner)?.() ?? owner.getAttribute("data-tooltip");
+    if (!message) return hide();
+    tip.textContent = message;
+    (owner.closest("dialog[open]") ?? document.body).append(tip);
+    const previous = owner.getAttribute("aria-describedby");
+    owner.setAttribute("aria-describedby", [previous, tip.id].filter(Boolean).join(" "));
+    position(tip, owner);
+    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(owner, { attributes: true, attributeFilter: ["data-tooltip"] });
+  }
+
+  function schedule(next: Element | null) {
+    if (owner === next) return;
+    hide();
+    owner = next;
+    if (owner) timer = window.setTimeout(show, DELAY);
+  }
+
+  function target(node: EventTarget | null) {
+    return node instanceof Element ? node.closest("[data-tooltip]") : null;
+  }
+
+  document.addEventListener("pointerover", event => {
+    if (event.buttons || event.pointerType === "touch") return;
+    const next = target(event.target);
+    if (!next || next !== target(event.relatedTarget)) schedule(next);
+  }, true);
+  document.addEventListener("pointerout", event => {
+    if (owner && owner === target(event.target) && owner !== target(event.relatedTarget)) hide();
+  }, true);
+  document.addEventListener("focus", event => {
+    const node = event.target;
+    schedule(node instanceof Element && node.matches("[data-tooltip]:focus-visible") ? node : null);
+  }, true);
+  document.addEventListener("blur", hide, true);
+  document.addEventListener("pointerdown", hide, true);
+  document.addEventListener("click", hide, true);
+  window.addEventListener("blur", hide);
+  window.addEventListener("resize", hide);
+  window.addEventListener("scroll", hide, true);
+  window.addEventListener("keydown", event => {
+    if (!owner || event.key !== "Escape" || isImeEscape(event)) return;
+    if (tip.isConnected) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    hide();
+  }, true);
 }

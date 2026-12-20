@@ -145,7 +145,7 @@ function createDiffTopButton(): HTMLButtonElement {
   button.type = "button";
   button.className = "top diff-top";
   button.setAttribute("aria-label", "Go to the top of the diff");
-  button.title = "Go to the Top of the Diff";
+  button.dataset.tooltip = "Go to the Top of the Diff";
   button.hidden = true;
 
   const ns = "http://www.w3.org/2000/svg";

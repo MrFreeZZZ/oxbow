@@ -87,7 +87,7 @@
       {@const groups = lab ? stages(ci.stagesFor(run)?.jobs ?? []) : []}
       <div class="run" class:picked={!compact && selected} use:watch={run}>
         <button class="run-hit" aria-label={run.title + " · " + statusPresentation(run.status).ariaLabel} aria-current={selected ? "true" : "false"}
-          title={run.title + " · " + duration} onclick={() => ci.selectRun(run.key)} onkeydown={e => navigate(e,i)}></button>
+          data-tooltip={run.title + " · " + duration} onclick={() => ci.selectRun(run.key)} onkeydown={e => navigate(e,i)}></button>
         <span class="summary">
           <span class="flex runline">
             <Status status={run.status} raw={run.rawStatus}/>
@@ -105,7 +105,7 @@
               <span class="mini-stages">
                 {#each groups as group, index}
                   {#if index}<span class="mini-conn"></span>{/if}
-                  <button class="mini-stage-btn" aria-haspopup="menu" aria-label={group.name + " stage"} title={group.name + " · " + group.passed + "/" + group.jobs.length}
+                  <button class="mini-stage-btn" aria-haspopup="menu" aria-label={group.name + " stage"} data-tooltip={group.name + " · " + group.passed + "/" + group.jobs.length}
                     onclick={e => stageMenu(e.currentTarget,run,group)}>
                     <Status status={group.status} size={12}/>
                   </button>

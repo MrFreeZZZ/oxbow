@@ -31,10 +31,10 @@
 </script>
 
 <span class="tools" class:grouped={textFilters} role="group" aria-label="Diff view">
-  <button onclick={() => stepChange(-1)} aria-label="Previous change" title={withKeys("Previous Change", combo("previousChange"))}>
+  <button onclick={() => stepChange(-1)} aria-label="Previous change" data-tooltip={withKeys("Previous Change", combo("previousChange"))}>
     <LucideIcon name="chevron-up" size={15} />
   </button>
-  <button onclick={() => stepChange(1)} aria-label="Next change" title={withKeys("Next Change", combo("nextChange"))}>
+  <button onclick={() => stepChange(1)} aria-label="Next change" data-tooltip={withKeys("Next Change", combo("nextChange"))}>
     <LucideIcon name="chevron-down" size={15} />
   </button>
   <span class="divider" aria-hidden="true"></span>
@@ -47,7 +47,7 @@
       onclick={() => tabFilters.toggle(ignoreSpaces)}
       aria-pressed={ignoring}
       aria-label="Ignore whitespace changes"
-      title={ignoring ? "Whitespace changes are left out, so the counts can be lower than in the list of files. Click to show them" : "Leave out changes of whitespace only"}
+      data-tooltip={ignoring ? "Whitespace changes are left out, so the counts can be lower than in the list of files. Click to show them" : "Leave out changes of whitespace only"}
     >
       <LucideIcon name="space" size={15} />
     </button>
@@ -57,7 +57,7 @@
     onclick={() => prefs.set("oxbow.diff.wrap", !wrap)}
     aria-pressed={!wrap}
     aria-label="No wrap"
-    title={withKeys(wrap ? "Don't wrap long lines: they run on and scroll sideways" : "Wrap long lines at the edge", combo("wrap"))}
+    data-tooltip={withKeys(wrap ? "Don't wrap long lines: they run on and scroll sideways" : "Wrap long lines at the edge", combo("wrap"))}
   >
     <LucideIcon name={wrap ? "wrap-text" : "text"} size={15} />
   </button>
@@ -66,11 +66,11 @@
     onclick={() => prefs.set("oxbow.diff.layout", split ? "unified" : "split")}
     aria-pressed={split}
     aria-label={split ? "Show unified" : "Show side by side"}
-    title={split ? "Show old and new lines one under the other" : "Show old and new lines side by side"}
+    data-tooltip={split ? "Show old and new lines one under the other" : "Show old and new lines side by side"}
   >
     <LucideIcon name={split ? "columns-2" : "rows-2"} size={15} />
   </button>
-  <button class:on={whole} onclick={onToggleWhole} aria-pressed={whole} aria-label={whole ? "Show changes only" : "Show whole file"} title={whole ? "Show changes only" : "Show whole file"}>
+  <button class:on={whole} onclick={onToggleWhole} aria-pressed={whole} aria-label={whole ? "Show changes only" : "Show whole file"} data-tooltip={whole ? "Show changes only" : "Show whole file"}>
     <LucideIcon name={whole ? "fold-vertical" : "unfold-vertical"} size={15} />
   </button>
 </span>

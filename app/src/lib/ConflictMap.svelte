@@ -43,7 +43,7 @@
   }
 </script>
 
-<button class="rail" aria-label="Change map" title={describe(marks[hover] ?? marks[active] ?? marks[0])}
+<button class="rail" aria-label="Change map" data-tooltip={describe(marks[hover] ?? marks[active] ?? marks[0])}
   onmousemove={(e) => hover = nearest(e)} onmouseleave={() => hover = -1} onkeydown={key}
   onclick={(e) => jump(marks[e.detail ? nearest(e) : Math.max(0, active)])}>
   {#each marks as mark, i}

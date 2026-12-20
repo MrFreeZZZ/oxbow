@@ -417,7 +417,7 @@
     <div class="problems" role="list" aria-label="Problems">
       {#each checked.problems as problem, i (i)}
         <div class="problem {problem.level}" class:current={current === problem} role="listitem">
-          <button class="where" onclick={() => goTo(problem)} title={problem.line ? "Go to it" : undefined}>
+          <button class="where" onclick={() => goTo(problem)} data-tooltip={problem.line ? "Go to it" : undefined}>
             <LucideIcon name={problem.level === "error" ? "circle-alert" : "triangle-alert"} size={14} color={problem.level === "error" ? "var(--danger)" : "var(--orange)"} />
             <span class="line-no">{problem.line ? `Line ${problem.line}` : "File"}</span>
             <span class="msg">{#each messageParts(problem.message) as part, j (j)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}</span>
@@ -439,7 +439,7 @@
       {/if}
       <span class="spacer"></span>
       <button class="button small" disabled={!dirty || (!exists && text === file?.text)} onclick={revert}>Revert</button>
-      <button class="button small primary" disabled={!dirty || errors > 0 || !!changed} onclick={() => save()} title={errors ? "Fix the errors underlined in red to save" : undefined}
+      <button class="button small primary" disabled={!dirty || errors > 0 || !!changed} onclick={() => save()} data-tooltip={errors ? "Fix the errors underlined in red to save" : undefined}
         >{exists ? "Save" : "Create"} <span class="keys">{keys("Mod+S")}</span></button
       >
     </div>

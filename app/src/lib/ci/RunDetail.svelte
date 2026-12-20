@@ -80,7 +80,7 @@
     {#if ci.pinned}
       <button class="button small" onclick={()=>ci.showLatestAttempt()}>Latest attempt</button>
     {:else if primary==="cancelRun" || primary==="rerunFailed" || primary==="rerunAll" || primary==="runAgain"}
-      <button class="button small" class:quiet={primary==="rerunFailed"} disabled={!!actions[0]?.reason} title={actions[0]?.reason}
+      <button class="button small" class:quiet={primary==="rerunFailed"} disabled={!!actions[0]?.reason} data-tooltip={actions[0]?.reason}
         onclick={()=>request(primary,run.key)}>
         <Icon name={primary==="cancelRun"?"circle-stop":"rotate-cw"} size={14}/>
         {primary==="cancelRun"?(lab?"Cancel pipeline":"Cancel run"):primary==="rerunFailed"?(lab?"Retry failed jobs":"Re-run failed jobs"):lab?"Run pipeline again":"Re-run all jobs"}
@@ -99,7 +99,7 @@
     {:else}<span>{run.source.replaceAll("_"," ")}{run.actor?" by "+run.actor:""}</span>{/if}
     {#if run.createdAt}<time>{new Date(run.createdAt*1000).toLocaleString()}</time>{/if}
     <span class="flex ref-group"><RunRef {run}/>
-      <button class="sha flex" title="Show commit in History" onclick={()=>openHistory(run.sha)}><Icon name="git-commit-horizontal" size={15}/><code>{run.sha.slice(0,7)}</code></button>
+      <button class="sha flex" data-tooltip="Show commit in History" onclick={()=>openHistory(run.sha)}><Icon name="git-commit-horizontal" size={15}/><code>{run.sha.slice(0,7)}</code></button>
     </span>
   </div>
   {#if ci.detailError}<div class="offline">{ci.detailError}</div>{/if}

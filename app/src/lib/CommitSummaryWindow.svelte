@@ -157,12 +157,12 @@
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); pick(); }}
     onkeydown={event => activateFile(event, pick, true)}>
     {#snippet metadata()}
-      {#if file.origin}<span class="origin ellipsis" title={file.origin}>{file.origin}</span>{/if}
+      {#if file.origin}<span class="origin ellipsis" data-tooltip={file.origin}>{file.origin}</span>{/if}
       {#if file.counts}
         <FileLineCounts add={file.counts.additions} del={file.counts.deletions} trimZero={fileListDefaults.trimZero} />
       {/if}
       {@const badge = changeBadge[file.status]}
-      <span class="diff-list-badge {badge.tone}" title={badge.title}>{badge.text}</span>
+      <span class="diff-list-badge {badge.tone}" data-tooltip={badge.title}>{badge.text}</span>
     {/snippet}
   </FileListRow>
 {/snippet}
@@ -171,7 +171,7 @@
   <header data-tauri-drag-region>
     <div class="title" data-tauri-drag-region>Commit Summary</div>
     {#if summary}
-      <button class="button small sha mono" aria-label="Copy SHA" title="Copy SHA {summary.id}" onclick={() => copy("sha")}>
+      <button class="button small sha mono" aria-label="Copy SHA" data-tooltip="Copy SHA {summary.id}" onclick={() => copy("sha")}>
         {shortId(summary.id)}
         <LucideIcon name={status === "Copied SHA" ? "check" : "copy"} size={14} />
       </button>
@@ -208,7 +208,7 @@
         <div class="publication">
           <span>{context.publication}</span>
           {#if context.url}
-            <button class="commit-link" title={context.url} onclick={openCommitLink}>Open commit in browser <LucideIcon name="arrow-up-right" size={14} /></button>
+            <button class="commit-link" data-tooltip={context.url} onclick={openCommitLink}>Open commit in browser <LucideIcon name="arrow-up-right" size={14} /></button>
           {/if}
         </div>
       </div>

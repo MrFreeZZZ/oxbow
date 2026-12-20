@@ -83,7 +83,7 @@
     <FileList variant="amend" {source} partial="Binary counts may be incomplete." noMatches={!files.length} {total} {filter} {onFilter} {color} collapsed={!expanded}>
       {#snippet header(controls)}
         <div class="heading">
-          <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} title={help} onclick={onToggle}>
+          <button class="button mini text disclosure" type="button" aria-expanded={expanded} disabled={!total} data-tooltip={help} onclick={onToggle}>
             <svg class="icon" class:shut={!expanded} viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M4.5 5.75h7L8 10.25Z" /></svg>
             From last commit <span>{outerMatch || fileFilterActive(filter) ? files.length + " of " : ""}{total.toLocaleString()}</span>
           </button>
@@ -93,7 +93,7 @@
       {@render entries()}
     </FileList>
   {:else}
-    <div class="from-last" title={help}>
+    <div class="from-last" data-tooltip={help}>
       <span class="grow">From last commit</span><span>{total}</span>
     </div>
     {@render entries()}

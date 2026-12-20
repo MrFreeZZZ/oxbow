@@ -316,7 +316,7 @@
   <div class="cap item" class:expanded-capsule={open} class:active={id === c.id} style:--cap-lane={lane(tint)}>
     <div class="card">
       <button class="commit" data-compare-row={c.id} use:observe data-file-focus={historyFileKey(c.id, "")}
-        aria-current={id === c.id && !path ? "true" : undefined} aria-expanded={open} title={c.summary}
+        aria-current={id === c.id && !path ? "true" : undefined} aria-expanded={open} data-tooltip={c.summary}
         onclick={() => activate(c.id)} onkeydown={e => cardKey(e, c.id)}>
         <span class="dot" class:ring={ancestor}></span>
         <span class="words">
@@ -327,7 +327,7 @@
         {#if size != null}<span class="number">{open && data && fileFilterActive(filterOf(c.id)) ? matches.length + " of " : ""}{size} {size === 1 ? "file" : "files"}</span>{/if}
       </button>
       {@render triggers[c.id]?.()}
-      <button class="bar-button open-changes" aria-label={"Open Changes " + shortId(c.id)} title="Open Changes" onclick={() => show(c.id)}><LucideIcon name="file-diff" size={15} /></button>
+      <button class="bar-button open-changes" aria-label={"Open Changes " + shortId(c.id)} data-tooltip="Open Changes" onclick={() => show(c.id)}><LucideIcon name="file-diff" size={15} /></button>
     </div>
     {#if open}
       {#if data && !data.shallowEnd}
@@ -382,7 +382,7 @@
             {#if totals}<FileLineCounts {...totals} />{/if}
           </button>
           {@render triggers[""]?.()}
-          {#if all.length}<button class="bar-button action" aria-label="Open Changes" title="Open Changes" onclick={() => show()} disabled={!summary.length}><LucideIcon name="file-diff" size={15} /></button>{/if}
+          {#if all.length}<button class="bar-button action" aria-label="Open Changes" data-tooltip="Open Changes" onclick={() => show()} disabled={!summary.length}><LucideIcon name="file-diff" size={15} /></button>{/if}
           {#if !hasSearch}{@render tools()}{/if}
         </div>
         {#if expanded.has("") && hasSummaryList}{@render fileList("", all, summary, !!counted, colorOf(targetLabel))}{/if}
@@ -393,7 +393,7 @@
         {@const name = group.side === "base" ? baseLabel : targetLabel}
         <button class="group" aria-expanded={!folded.has(group.side)} onclick={() => { if (!folded.delete(group.side)) folded.add(group.side); }}>
           {@render triangle(!folded.has(group.side))}
-          <strong class="cut" title={name}>Only on {name}</strong><span class="number">{search.trim() ? group.rows.length + " of " : ""}{group.total}</span>
+          <strong class="cut" data-tooltip={name}>Only on {name}</strong><span class="number">{search.trim() ? group.rows.length + " of " : ""}{group.total}</span>
         </button>
         {#if !folded.has(group.side)}
           {#each group.rows as c (c.id)}{@render commit(c, colorOf(name))}{/each}
@@ -406,14 +406,14 @@
     </div>
   </div>
   <section class="panel" aria-label="Changes" style:width={panelWidth + "px"}>
-    <button class="vertical-splitter" aria-label="Resize changes" title="Drag to resize" onpointerdown={onGrip}
+    <button class="vertical-splitter" aria-label="Resize changes" data-tooltip="Drag to resize" onpointerdown={onGrip}
       onkeydown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); onResize(e.key === "ArrowLeft" ? -16 : 16); } }}></button>
     {#if working}
       <WorkingCopyPanel {...working} {color} {version} fullWidthOneSided handleEscape={false} onClose={() => working = null} />
     {:else}
       {#if id}
         <div class="detail"><span class="mono">{shortId(id)}</span><b class="cut">{commits.get(id)?.summary ?? detail?.summary ?? ""}</b>
-          <button class="bar-button action" title="Back to comparison" aria-label="Back to comparison" onclick={() => show()}><LucideIcon name="x" size={14} /></button>
+          <button class="bar-button action" data-tooltip="Back to comparison" aria-label="Back to comparison" onclick={() => show()}><LucideIcon name="x" size={14} /></button>
         </div>
       {/if}
       {#if files.length}

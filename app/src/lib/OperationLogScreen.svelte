@@ -459,22 +459,22 @@
         : oplog.entries.length ? "No matching operations." : oplog.entriesError ? "" : "No recorded steps yet. Git Reflog shows commit and branch moves from other apps."}>
       {#snippet cell(entry, column)}
         {#if column === "time"}
-          <span class="mono" title={date(entry.time)}>{clock.format(entry.time * 1000)}</span>
+          <span class="mono" data-tooltip={date(entry.time)}>{clock.format(entry.time * 1000)}</span>
         {:else if column === "operation"}
           <LucideIcon name={entryIcon(entry)} size={16} color={riskyKinds.has(entry.kind) ? "var(--orange)" : undefined} />
-          {#if entry.failed}<span class="warn" title="Stopped half way">Failed</span>{/if}
-          <span class="truncate" title={entry.title + (entry.detail ? " · " + entry.detail : "")}>
+          {#if entry.failed}<span class="warn" data-tooltip="Stopped half way">Failed</span>{/if}
+          <span class="truncate" data-tooltip={entry.title + (entry.detail ? " · " + entry.detail : "")}>
             {entry.title}{#if entry.detail}<span class="detail"> · {entry.detail}</span>{/if}
           </span>
         {:else if column === "branch"}
           {#if entry.headAfter.branch}
             <LucideIcon name="git-branch" size={16} color={lane(colorOf(branch(entry)))} />
           {/if}
-          <span class="truncate" title={branch(entry)}>{branch(entry)}</span>
+          <span class="truncate" data-tooltip={branch(entry)}>{branch(entry)}</span>
         {:else if column === "head"}
-          <span class="mono" title={entry.headAfter.commit ?? "No commit yet"}>{entry.headAfter.commit?.slice(0, 7) ?? "Unborn"}</span>
+          <span class="mono" data-tooltip={entry.headAfter.commit ?? "No commit yet"}>{entry.headAfter.commit?.slice(0, 7) ?? "Unborn"}</span>
         {:else if column === "snapshot"}
-          <span class="snapshot" class:warn={entry.expires - now < 86400} title={"Expires " + date(entry.expires)}>
+          <span class="snapshot" class:warn={entry.expires - now < 86400} data-tooltip={"Expires " + date(entry.expires)}>
             <LucideIcon name="layers" size={16} />
             {snapshotLabel(entry.expires, now)}
           </span>
@@ -483,7 +483,7 @@
       {#snippet actions(entry)}
         {#if entry === oplog.entries[0] && steps.expanded !== entry.id}
           {@const action = actionsFor(oplog.entries, entry, false)}
-          <button class="button mini undo" disabled={!!action.reason} title={action.reason ?? action.label}
+          <button class="button mini undo" disabled={!!action.reason} data-tooltip={action.reason ?? action.label}
             onclick={action.write}>{action.label}</button>
         {:else}
           <button class="toolbar-control" aria-label="Actions for {entry.title}" aria-haspopup="menu"
@@ -516,7 +516,7 @@
                     {/each}
                   </div>
                   {@const label = zoom ? "Exit expanded view" : "Expand changes"}
-                  <button class="toolbar-control" title={label} aria-label={label} onclick={toggleZoom}>
+                  <button class="toolbar-control" data-tooltip={label} aria-label={label} onclick={toggleZoom}>
                     <LucideIcon name={zoom ? "minimize-2" : "maximize-2"} size={16} />
                   </button>
                 {:else if steps.details === "overview" && entry.rewrites?.length}
@@ -552,7 +552,7 @@
       }}>
         <LucideIcon name="arrow-up" size={16} /> Jump to Latest
       </button>
-      <button class="retention" title="Open Undo history in Settings. Untracked files over 50 MB and files git ignores are not in snapshots."
+      <button class="retention" data-tooltip="Open Undo history in Settings. Untracked files over 50 MB and files git ignores are not in snapshots."
         onclick={() => api.openSettings("undo-history").catch(error => confirm.fail(error))}>
         <LucideIcon name="settings" size={16} />
         {keepDays}-day retention
@@ -584,14 +584,14 @@
 </section>
 
 {#snippet viewButtons()}
-  <button class="toolbar-control toolbar-picker" aria-label="View Options" title="View Options" aria-haspopup="dialog"
+  <button class="toolbar-control toolbar-picker" aria-label="View Options" data-tooltip="View Options" aria-haspopup="dialog"
     bind:this={optionsButton} disabled={!writable} aria-expanded={options} onclick={() => {
       options = !options;
       if (options) void tick().then(() => (dialog?.querySelector<HTMLButtonElement>('[aria-checked="true"]:enabled') ?? dialog)?.focus());
     }}>
     <LucideIcon name="sliders-horizontal" size={16} />
   </button>
-  <button class="toolbar-control" aria-label="More Actions" title="More Actions" aria-haspopup="menu" onclick={e => menu = { anchor: e.currentTarget, entries: oplog.entries }}>
+  <button class="toolbar-control" aria-label="More Actions" data-tooltip="More Actions" aria-haspopup="menu" onclick={e => menu = { anchor: e.currentTarget, entries: oplog.entries }}>
     <LucideIcon name="ellipsis" size={16} />
   </button>
 {/snippet}

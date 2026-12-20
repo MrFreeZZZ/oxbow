@@ -124,16 +124,16 @@
     : log.filters.allMoves ? "No matching moves." : "No lost commits found. Turn off Lost only or open Deep Recovery."}>
   {#snippet cell(entry, column)}
     {#if column === "time"}
-      <span class="mono" title={new Date(entry.time * 1000).toLocaleString()}>{clock.format(entry.time * 1000)}</span>
+      <span class="mono" data-tooltip={new Date(entry.time * 1000).toLocaleString()}>{clock.format(entry.time * 1000)}</span>
     {:else if column === "ref"}
-      <span class="mono" title={entry.selector}>{entry.selector}</span>
+      <span class="mono" data-tooltip={entry.selector}>{entry.selector}</span>
     {:else if column === "action"}
       <LucideIcon name={moveIcon(entry)} size={16} />
-      <span class="truncate" title={entry.message}>{reflogActions[entry.kind] ?? moveText(entry)}</span>
+      <span class="truncate" data-tooltip={entry.message}>{reflogActions[entry.kind] ?? moveText(entry)}</span>
     {:else if column === "commit"}
-      <span class="mono" title={entry.id}>{shortId(entry.id)}</span>
+      <span class="mono" data-tooltip={entry.id}>{shortId(entry.id)}</span>
     {:else}
-      <span class="truncate" title={entry.summary}>{entry.summary}</span>
+      <span class="truncate" data-tooltip={entry.summary}>{entry.summary}</span>
       {#if entry.lost}<span class="lost">Lost</span>{/if}
     {/if}
   {/snippet}
@@ -144,7 +144,7 @@
         <button aria-current={!changes ? "page" : undefined} onclick={() => log.details = "overview"}>Overview</button>
         <button aria-current={changes ? "page" : undefined} onclick={() => log.details = "changes"}>Changes</button>
         {#if !changes}
-          <button class="link" title={entry.id} onclick={() => copy(entry.id, "Copied the commit SHA.")}>
+          <button class="link" data-tooltip={entry.id} onclick={() => copy(entry.id, "Copied the commit SHA.")}>
             <LucideIcon name="copy" size={16} /> Copy SHA
           </button>
         {/if}
@@ -158,8 +158,8 @@
         <div class="summary">
           <h3>{entry.summary}</h3>
           <div class="byline">
-            <span class="mono" title={entry.id}>{shortId(entry.id)}</span> ·
-            <span title={entry.authorEmail}>{entry.authorName || entry.authorEmail}</span> ·
+            <span class="mono" data-tooltip={entry.id}>{shortId(entry.id)}</span> ·
+            <span data-tooltip={entry.authorEmail}>{entry.authorName || entry.authorEmail}</span> ·
             {calendar.format(entry.time * 1000)} at {clock.format(entry.time * 1000)}
           </div>
           <div class="context">
@@ -167,22 +167,22 @@
               {#if entry.parents.length === 1}
                 <div class="point">
                   <span class="dot"></span>
-                  <span class="mono" title={entry.parents[0]}>{shortId(entry.parents[0])}</span>
+                  <span class="mono" data-tooltip={entry.parents[0]}>{shortId(entry.parents[0])}</span>
                   Parent
                 </div>
               {/if}
               <div class="point" class:warn={entry.lost}>
                 <span class="dot"></span>
-                <span class="mono" title={entry.id}>{shortId(entry.id)}</span>
+                <span class="mono" data-tooltip={entry.id}>{shortId(entry.id)}</span>
                 {entry.lost ? "Lost commit" : "Commit"}
               </div>
             </div>
             <div class="note">
-              <div class="move" title={entry.message}><span class="mono">{entry.selector}</span> · {moveText(entry)}</div>
+              <div class="move" data-tooltip={entry.message}><span class="mono">{entry.selector}</span> · {moveText(entry)}</div>
               {#if entry.lost}
                 No branch contains this commit.
                 {#if entry.within}
-                  It’s also in the history of <span class="mono" title={entry.within}>{shortId(entry.within)}</span>.
+                  It’s also in the history of <span class="mono" data-tooltip={entry.within}>{shortId(entry.within)}</span>.
                 {/if}
                 <div>Create a branch to keep {entry.lostCount > 1 ? "all " + entry.lostCount + " commits" : "it"}
                   {branchName ? "without switching away from " + branchName : "without switching"}.</div>
@@ -191,7 +191,7 @@
           </div>
           <div class="buttons">
             {#if entry.expires !== null}
-              <span class="expiry" title="Estimated reflog expiry. Git cleanup may remove lost work.">
+              <span class="expiry" data-tooltip="Estimated reflog expiry. Git cleanup may remove lost work.">
                 <LucideIcon name="clock" size={16} /> Estimated expiry · {calendar.format(entry.expires * 1000)}
               </span>
             {/if}

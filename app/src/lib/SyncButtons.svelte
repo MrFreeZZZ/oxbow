@@ -68,7 +68,7 @@
       aria-label={activity.running ? "Fetching, show Activity" : activity.problem ? "Fetch failed, show Activity" : "Fetch"}
       aria-haspopup="dialog"
       aria-expanded={activity.open}
-      title={activity.running
+      data-tooltip={activity.running
         ? `${activity.running.title} · click for Activity`
         : activity.problem
           ? `${activity.problem.sub} · click for Activity`
@@ -98,7 +98,7 @@
       aria-disabled={!!pullBlock}
       aria-haspopup={pullBlock ? "dialog" : undefined}
       aria-label={t?.behind && !t.rewritten ? `Pull ${t.behind} commits` : "Pull"}
-      title={why === "pull" ? undefined : pullBlock ? `${pullBlock.title} · click for more` : `Pull from ${t?.remote}/${t?.branch}`}
+      data-tooltip={why === "pull" ? undefined : pullBlock ? `${pullBlock.title} · click for more` : `Pull from ${t?.remote}/${t?.branch}`}
     >
       <!-- Old versions of commits rewritten here are nothing to pull. -->
       {#if !compact && t?.behind && !t.rewritten}<span class="count" style:color={lane(color)}>{t.behind}</span>{/if}
@@ -112,7 +112,7 @@
       aria-disabled={!!pushBlock}
       aria-haspopup={pushBlock ? "dialog" : undefined}
       aria-label={t ? (t.ahead ? `Push ${t.ahead} commits` : "Push") : "Publish branch"}
-      title={why === "push" ? undefined : pushBlock ? `${pushBlock.title} · click for more` : t?.rewritten ? `Force push to ${t.remote}/${t.branch}: it has the old versions of commits you rewrote` : t && !t.gone ? `Push to ${t.remote}/${t.branch}` : `Publish ${history.head.branch} to ${remote.remote}`}
+      data-tooltip={why === "push" ? undefined : pushBlock ? `${pushBlock.title} · click for more` : t?.rewritten ? `Force push to ${t.remote}/${t.branch}: it has the old versions of commits you rewrote` : t && !t.gone ? `Push to ${t.remote}/${t.branch}` : `Publish ${history.head.branch} to ${remote.remote}`}
     >
       {#if !compact && t?.ahead}<span class="count" style:color={lane(color)}>{t.ahead}</span>{/if}
       <LucideIcon name="arrow-up" />

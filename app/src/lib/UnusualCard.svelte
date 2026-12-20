@@ -85,7 +85,7 @@
 </script>
 
 {#snippet openButton()}
-  <button class="button small" disabled={!!openAction.reason} title={openAction.reason ?? openAction.label} onclick={openCopy}>{openAction.label}</button>
+  <button class="button small" disabled={!!openAction.reason} data-tooltip={openAction.reason ?? openAction.label} onclick={openCopy}>{openAction.label}</button>
 {/snippet}
 
 <div class="card">

@@ -138,7 +138,7 @@
         {#if column.resize && column.width}
           {@const direction = index < main ? 1 : -1}
           <button class="grip" class:left={direction === -1} aria-label="Resize {column.label}"
-            title="Resize {column.label} with the left and right arrow keys"
+            data-tooltip="Resize {column.label} with the left and right arrow keys"
             onpointerdown={event => {
               if (event.button !== 0 || !event.isPrimary) return;
               event.currentTarget.setPointerCapture(event.pointerId);

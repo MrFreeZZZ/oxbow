@@ -55,7 +55,7 @@
     <LucideIcon name={gone.why === "disk" ? "hard-drive" : "folder-search"} size={26} />
   </span>
   <h2 class="title" id={titleId}>{screen.title}</h2>
-  <div class="path" title={gone.path}>{shown(gone.path)}</div>
+  <div class="path" data-tooltip={gone.path}>{shown(gone.path)}</div>
   <p class="reason">{screen.reason}</p>
 
   {#if screen.facts.length}
@@ -74,9 +74,9 @@
   <div class="buttons">
     {#each buttons as button (button.id)}
       {#if button.id === screen.primary}
-        <button class="button primary" bind:this={first} disabled={busy} title={button.title} onclick={button.run}>{button.label}</button>
+        <button class="button primary" bind:this={first} disabled={busy} data-tooltip={button.title} onclick={button.run}>{button.label}</button>
       {:else}
-        <button class="button" disabled={busy} title={button.title} onclick={button.run}>{button.label}</button>
+        <button class="button" disabled={busy} data-tooltip={button.title} onclick={button.run}>{button.label}</button>
       {/if}
     {/each}
     <button class="button" disabled={busy} onclick={onClose}>Close</button>

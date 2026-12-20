@@ -124,7 +124,7 @@
       spellcheck="false"
       autocomplete="off"
       aria-label={placeholder}
-      title={withKeys(title, combo("find"))}
+      data-tooltip={withKeys(title, combo("find"))}
     />
     {#if active}
       <span class="place" aria-live="polite">
@@ -136,10 +136,10 @@
           None
         {/if}
       </span>
-      <button class="arrow" onclick={() => step(-1)} disabled={!count} aria-label="Previous match" title={withKeys("Previous Match", "Shift+Enter")}>
+      <button class="arrow" onclick={() => step(-1)} disabled={!count} aria-label="Previous match" data-tooltip={withKeys("Previous Match", "Shift+Enter")}>
         <LucideIcon name="chevron-up" size={16} />
       </button>
-      <button class="arrow" onclick={() => step(1)} disabled={!count} aria-label="Next match" title={withKeys("Next Match", "Enter")}>
+      <button class="arrow" onclick={() => step(1)} disabled={!count} aria-label="Next match" data-tooltip={withKeys("Next Match", "Enter")}>
         <LucideIcon name="chevron-down" size={16} />
       </button>
       <button class="clear" onclick={() => clear()} aria-label="Clear search"><LucideIcon name="x" size={14} /></button>

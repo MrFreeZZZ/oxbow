@@ -1,9 +1,42 @@
 // The graph's straight lines come as runs over many rows (see `Run`), apart from each row's own
 // segments. This puts a row's lines back together for drawing.
 
-import type { History, Run, Segment } from "./types";
+import type { History, Label, Run, Segment } from "./types";
 
 export const GRAPH_FIRST_LANE_X = 20;
+
+export type HistoryLabel = Label & { pairedRemote?: string };
+
+function remoteBranch(name: string, remotes: string[]): string {
+  const remote = remotes.find((r) => name.startsWith(r + "/"));
+  return name.slice((remote?.length ?? name.indexOf("/")) + 1);
+}
+
+/** Fit a local tip and its matching remote together. Other remotes keep their own labels. */
+export function historyLabels(labels: Label[], remotes: string[]): HistoryLabel[] {
+  if (!labels.some((l) => l.kind === "local") || !labels.some((l) => l.kind === "remote")) return labels;
+  const pairs = new Map<string, Label>();
+  for (const label of labels) {
+    if (label.kind !== "remote") continue;
+    const branch = remoteBranch(label.name, remotes);
+    if (!pairs.has(branch)) pairs.set(branch, label);
+  }
+  const paired = new Set<Label>();
+  return labels.map((label) => {
+    const remote = label.kind === "local" && pairs.get(label.name);
+    if (!remote) return label;
+    paired.add(remote);
+    return { ...label, pairedRemote: remote.name };
+  }).filter((label) => !paired.has(label));
+}
+
+/** A lane can keep its name below the tip. Only refs on this row get tip badges. */
+export function commitBranch(labels: Label[], branch: string | null, remotes: string[]): HistoryLabel | undefined {
+  const tips = historyLabels(labels, remotes);
+  return tips.find((l) => l.kind === "local" && l.head)
+    ?? tips.find((l) => l.kind === "local" && l.name === branch)
+    ?? tips.find((l) => l.kind === "remote" && (l.name === branch || remoteBranch(l.name, remotes) === branch));
+}
 
 /** Rows per bucket of the run index. */
 const BLOCK = 64;

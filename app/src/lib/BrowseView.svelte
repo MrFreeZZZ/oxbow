@@ -630,7 +630,7 @@
     aria-disabled={submodule || undefined}
     onclick={event => { event.currentTarget.focus({ preventScroll: true }); pick(item); }}
     onkeydown={event => rowKey(event, r)} oncontextmenu={event => rowMenu(event, item)}
-    title={submodule ? `${item.path}: a submodule, another repository's commit` : item.path}>
+    data-tooltip={submodule ? `${item.path}: a submodule, another repository's commit` : item.path}>
     {#snippet metadata()}
       {#if item.size}<span class="size">{bytes(item.size)}</span>{/if}
     {/snippet}
@@ -641,8 +641,8 @@
   <section class="side" aria-label="Files at {shortId(rev)}">
     <div class="top">
       <span class="sha mono">{shortId(rev)}</span>
-      {#if label}<span class="label" title={label}>{label}</span>{/if}
-      <span class="summary" title={row?.summary}>{row?.summary ?? ""}</span>
+      {#if label}<span class="label" data-tooltip={label}>{label}</span>{/if}
+      <span class="summary" data-tooltip={row?.summary}>{row?.summary ?? ""}</span>
     </div>
     {#key rev}
       {#if content}
@@ -707,19 +707,19 @@
 
   <section class="main" style:width={`${panelWidth}px`} style:max-width={panelMaxWidth}
     aria-label={comparing ? "Compare with Working Copy" : (path ?? "File")}>
-    <button class="vertical-splitter" title="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize file tree"></button>
+    <button class="vertical-splitter" data-tooltip="Drag to resize" tabindex="-1" onpointerdown={onGrip} aria-label="Resize file tree"></button>
     {#if path && comparing}
       <WorkingCopyPanel commit={rev} summary={row?.summary ?? null} file={asFile(path)} color={row?.graph.color ?? 0} {version} onClose={() => (comparing = false)} />
     {:else if path}
       {@const where = splitPath(path)}
       <div class="head">
-        <span class="path" title={path}><span class="dir">{where.dir}</span><b>{where.name}</b></span>
+        <span class="path" data-tooltip={path}><span class="dir">{where.dir}</span><b>{where.name}</b></span>
         {#if file}<span class="muted">{bytes(file.size)}{lineCount !== null ? ` · ${lineCount.toLocaleString()} ${lineCount === 1 ? "line" : "lines"}` : ""}</span>{/if}
         <span class="spacer"></span>
-        {#if !snapshot}<button class="button" onclick={() => fileHistory(path)} title="The commits that changed it, from {shortId(rev)} back">
+        {#if !snapshot}<button class="button" onclick={() => fileHistory(path)} data-tooltip="The commits that changed it, from {shortId(rev)} back">
           <LucideIcon name="history" size={13} />File History
         </button>{/if}
-        <button class="button" onclick={() => saveAs(path)} title="Write it somewhere as it is in {shortId(rev)}">Save As…</button>
+        <button class="button" onclick={() => saveAs(path)} data-tooltip="Write it somewhere as it is in {shortId(rev)}">Save As…</button>
       </div>
       {#if fileError}
         <p class="error" role="alert">{fileError}</p>

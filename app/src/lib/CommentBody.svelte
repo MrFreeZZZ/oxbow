@@ -35,7 +35,7 @@
         <span>Suggested change</span>
         <span class="grow"></span>
         {#if onApply}
-          <button class="button mini" disabled={!!applyOff} title={applyOff ?? "Put these lines in your file, uncommitted"} onclick={() => onApply(part)}>Apply Suggestion</button>
+          <button class="button mini" disabled={!!applyOff} data-tooltip={applyOff ?? "Put these lines in your file, uncommitted"} onclick={() => onApply(part)}>Apply Suggestion</button>
         {/if}
       </div>
       <div class="lines selectable">

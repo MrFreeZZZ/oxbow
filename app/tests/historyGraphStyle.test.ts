@@ -1,11 +1,30 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { GRAPH_FIRST_LANE_X, maxPassingColumn } from "../src/lib/graph.ts";
+import { commitBranch, GRAPH_FIRST_LANE_X, historyLabels, maxPassingColumn } from "../src/lib/graph.ts";
 import { commitTimeTooltip, fullDate, historyDayGroup, historyDayLayout, historyRowTime, isAutoTag } from "../src/lib/format.ts";
-import type { History } from "../src/lib/types.ts";
+import type { History, Label } from "../src/lib/types.ts";
 
 const read = (file: string) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
+
+test("History pairs only matching branch tips on this commit and keeps other remotes", () => {
+  const local: Label = { kind: "local", name: "feature/ui", head: true, color: 2 };
+  const remote: Label = { ...local, kind: "remote", name: "origin/feature/ui", head: false };
+  const fork = { ...remote, name: "team/fork/feature/ui" };
+  const tag: Label = { ...local, kind: "tag", head: false };
+  const remotes = ["origin", "team/fork"];
+  const pair = { ...local, pairedRemote: remote.name };
+  assert.deepEqual(historyLabels([local, remote, fork, tag], remotes), [pair, fork, tag]);
+  assert.deepEqual(historyLabels([local, fork], remotes), [{ ...local, pairedRemote: fork.name }]);
+  assert.equal(historyLabels([local, { ...remote, name: "origin/ui" }], remotes).length, 2);
+  assert.deepEqual(commitBranch([local, remote], local.name, remotes), pair);
+  assert.equal(commitBranch([local], local.name, remotes), local);
+  assert.equal(commitBranch([remote, tag], local.name, remotes), remote);
+  assert.equal(commitBranch([remote], remote.name, []), remote);
+  assert.equal(commitBranch([remote], "unrelated", remotes), undefined);
+  assert.equal(commitBranch([tag], local.name, remotes), undefined);
+  assert.equal(commitBranch([], local.name, remotes), undefined);
+});
 
 function makeHistory(rows: { column: number; segments?: { from: number; to: number }[] }[], runs: { first: number; last: number; column: number }[] = []): History {
   return {

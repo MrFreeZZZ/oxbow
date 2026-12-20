@@ -14,7 +14,7 @@
   import { prefs } from "./prefs.svelte";
   import { split, type Found } from "./search.svelte";
   import { bisectPills, bisectRange, type BisectPill } from "./bisect";
-  import { GRAPH_FIRST_LANE_X, maxPassingColumn, segmentsAt } from "./graph";
+  import { GRAPH_FIRST_LANE_X, historyLabels, maxPassingColumn, segmentsAt, type HistoryLabel } from "./graph";
   import { historyIndexAt, historyPosition, historyRowTop, historyScrollTop, type HistoryPosition } from "./backStack";
   import { fileListDefaults } from "./fileListSettings";
   import { HISTORY_FILE_ROW, HISTORY_TITLE_GAP, historyTitleVisible, type HistoryFileTitle, historyFileGeometry, historyFileAt, historyFileTop, registerHistoryFiles, type HistoryFilesViewport } from "./historyFiles";
@@ -743,10 +743,6 @@
       else if (event.key === "Enter") onSelect(id);
     }
   }
-  // A local branch and its copy on a remote at the same commit share one capsule, with a cloud.
-  const hasLocal = (row: HistoryRow, name: string) => row.labels.some((l) => l.kind === "local" && l.name === name);
-  /** The remote branch at the same commit as the local branch `name`, as origin/x for x. */
-  const remoteTwin = (row: HistoryRow, name: string) => row.labels.find((l) => l.kind === "remote" && l.name.slice(l.name.indexOf("/") + 1) === name)?.name ?? null;
 
   // Capsules that don't fit beside the author and time fold into a "+N" chip, instead of being
   // cut down to a letter or two. Widths come from the text in the app's own font, so no row is
@@ -788,10 +784,13 @@
   const TAG_ICON_WIDTH = 22; // 10px icon, 5px padding and a 1px border on each side.
   let hoveredRow = $state<string | null>(null);
   let focusedAction = $state<string | null>(null);
-  /** A capsule's width: its text, padding, border, and an icon or dot for some. */
+  /** A capsule's width: its text, padding, border, and any icon. */
   const pillWidth = (text: string, weight: number, extra = 0, max = 190) => Math.min(max, Math.ceil(textWidth(text, weight)) + 14 + extra);
   /** Narrower than this, a cut capsule says too little to be worth showing. */
   const CUT_MIN = 64;
+  const BRANCH_INSET = 29; // 12px icon, 3px gap and 14px padding with borders.
+  const PAIR_RESERVE = 174; // Let a long author name give way to a short pair of branch names.
+  const branchWidth = (name: string) => Math.ceil(textWidth(name, 400, META_SIZE)) + BRANCH_INSET;
 
   /** Which capsule shows first: the checked-out branch, then the production branch, then the
    *  rest as git lists them. */
@@ -799,32 +798,43 @@
 
   /** The labels a row shows as capsules, in order, and those folded into "+N". HEAD and the
    *  bisect marks always show; the rest give way from the end. */
-  function fitLabels(row: HistoryRow, pill: BisectPill | undefined, note: string | null): { shown: Label[]; folded: Label[]; last: Label | null; authorLimit?: number; icons?: Set<Label> } {
-    const own = row.labels
-      .filter((l) => !(l.kind === "remote" && hasLocal(row, l.name.slice(l.name.indexOf("/") + 1))))
-      .map((l, i) => ({ l, i }))
-      .sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)
-      .map(({ l }) => l);
-    const moreWidth = (n: number) => Math.ceil(textWidth("+" + n, 400, META_SIZE)) + 14 + PILL_GAP;
+  function fitLabels(row: HistoryRow, pill: BisectPill | undefined, note: string | null): {
+    shown: HistoryLabel[];
+    folded: string[];
+    branchCount?: boolean;
+    foldedPair?: HistoryLabel;
+    last: HistoryLabel | null;
+    authorLimit?: number;
+    icons?: Set<Label>;
+  } {
+    const own = historyLabels(row.labels, history.remotes).slice().sort((a, b) => rank(a) - rank(b));
     const foldable = own.filter((l) => l.kind !== "head");
     if (!width || !foldable.length) return { shown: own, folded: [], last: own.at(-1) ?? null };
+    // Only the branch counter includes an icon. Mixed overflow keeps the plain +N.
+    const isBranch = (l: Label) => l.kind === "local" || l.kind === "remote";
+    const moreWidth = (n: number, branches: boolean) => !n ? 0
+      : Math.ceil(textWidth("+" + n, branches ? 500 : 400, META_SIZE)) + (branches ? 22 : 14) + PILL_GAP;
+    const first = foldable[0];
+    const pair = first.pairedRemote;
+    let nonBranches = foldable.filter((l) => !isBranch(l)).length;
+    const labelCount = row.labels.filter((l) => l.kind !== "head").length;
     const content = width - 12 - textStart(row) - 12;
     let room = content;
     let authorLimit: number | undefined;
     const timeText = row.worktree ? "" : historyRowTime(row.time);
     if (compact) {
-      const compactMetaMax = Math.floor(content * 0.56);
+      const compactMetaMax = Math.floor(pair ? Math.min(content * 0.72, 370) : content * 0.56);
       const timeReserve = row.worktree ? 0 : Math.ceil(textWidth(timeText, 400, META_SIZE)) + 12;
       const authorOrWt = row.worktree ? worktreeLine(row.worktree) : row.authorName;
       room = Math.max(0, compactMetaMax - timeReserve - Math.min(72, Math.ceil(textWidth(authorOrWt, 400, row.worktree ? 11 : META_SIZE))) - 10);
     } else if (row.worktree) {
       room -= Math.ceil(textWidth(worktreeLine(row.worktree), 400));
     } else {
-      // Count and time share one column. The filter button occupies a separate track.
+      // The filter button only takes space from the title.
       const count = fileCounts.get(row.id);
       const timeWidth = Math.ceil(textWidth(timeText, 400, META_SIZE));
       const countWidth = count === undefined ? 0 : Math.ceil(textWidth("0".repeat(String(count).length), 400, META_SIZE)) + 15;
-      room -= Math.max(timeWidth, countWidth) + 10 + (filterTriggers?.has(row.id) ? 28 : 0);
+      room -= Math.max(timeWidth, countWidth) + 10;
     }
     if (pill && pill !== "testing") room -= pillWidth(PILL[pill], 600) + PILL_GAP;
     const mark = kin.marks.get(row.id);
@@ -832,8 +842,9 @@
     for (const l of own) if (l.kind === "head") room -= pillWidth(pill === "testing" ? PILL.testing : "HEAD", 600) + PILL_GAP;
     if (!compact && !row.worktree) {
       // Keep the author readable while leaving room for a useful label and any overflow count.
-      const more = foldable.length > 1 ? moreWidth(foldable.length - 1) : 0;
-      authorLimit = Math.max(72, room - CUT_MIN - PILL_GAP - more);
+      const rest = labelCount - (pair ? 2 : 1);
+      const reserve = pair ? Math.min(PAIR_RESERVE, branchWidth(first.name) + PILL_GAP + branchWidth(pair)) : CUT_MIN;
+      authorLimit = Math.max(72, room - reserve - PILL_GAP - moreWidth(rest, nonBranches === 0));
       room -= Math.min(Math.ceil(textWidth(row.authorName, 400, META_SIZE)), authorLimit);
     }
     const shown = new Set(own.filter((l) => l.kind === "head"));
@@ -841,23 +852,35 @@
     // A long match can still shrink to leave room for the tag icon.
     const noteWidth = note ? Math.ceil(textWidth(note, 400)) + 10 + 3 + PILL_GAP : 0;
     let icons: Set<Label> | undefined;
+    let foldedPair: HistoryLabel | undefined;
     let used = 0;
-    for (let i = 0; i < foldable.length; i++) {
-      const l = foldable[i];
-      const twin = l.kind === "local" && !!remoteTwin(row, l.name);
-      const extra = twin || l.kind === "tag" || l.kind === "stash" || l.kind === "remote" ? 13 : l.head ? 9 : 0;
-      const cap = l.kind === "tag" ? (isAutoTag(l.name) ? 108 : 124) : 190;
+    let rest = labelCount;
+    const limited = compact || row.worktree;
+    const action = compact && (hoveredRow === row.id || focusedAction === row.id);
+    const actionSpace = action ? Math.ceil(26 * (pair ? 0.72 : 0.56)) : 0;
+    for (const l of foldable) {
+      const cap = !limited ? Infinity : l.kind === "tag" ? (isAutoTag(l.name) ? 108 : 124) : 190;
       const nameWidth = Math.ceil(textWidth(l.name, 400, META_SIZE));
-      const w = PILL_GAP + (compact || row.worktree
-        ? Math.min(cap, nameWidth + 14 + extra)
-        : Math.max(twin ? 48 : 30, nameWidth + (l.kind === "tag" ? 12 : 14) + extra));
-      const rest = foldable.length - i - 1;
-      const chip = rest ? moreWidth(rest) : 0;
+      const branch = isBranch(l);
+      const inset = branch ? BRANCH_INSET : l.kind === "tag" && !limited ? TAG_ICON_WIDTH + 3 : 27;
+      const localWidth = Math.min(cap, nameWidth + inset);
+      const pairedWidth = l.pairedRemote ? PILL_GAP + branchWidth(l.pairedRemote) : 0;
+      const w = PILL_GAP + localWidth + pairedWidth;
+      rest -= l.pairedRemote ? 2 : 1;
+      if (!branch) nonBranches--;
+      const chip = moreWidth(rest, nonBranches === 0);
+      const available = room - used - chip - PILL_GAP - actionSpace;
+      const remoteWidth = l.pairedRemote ? pairedWidth - PILL_GAP : l.kind === "remote" ? nameWidth + inset : 0;
+      // A remote name is either complete or listed in the counter's tooltip.
+      if (remoteWidth && (remoteWidth > cap || localWidth + pairedWidth + noteWidth > available)) {
+        const remaining = room - used - noteWidth - actionSpace - moreWidth(rest + 1, nonBranches === 0);
+        if (l.pairedRemote && (l === first || remaining >= CUT_MIN + PILL_GAP)) {
+          shown.add(l);
+          foldedPair = l;
+        }
+        break;
+      }
       if (l.kind === "tag" && !isExpanded(row.id)) {
-        // Open Changes takes 28px in Two lines or reduces Compact's 56% track.
-        const action = hoveredRow === row.id || focusedAction === row.id;
-        const actionSpace = compact ? Math.ceil(26 * 0.56) : 28;
-        const available = room - used - chip - PILL_GAP - (action ? actionSpace : 0);
         const full = nameWidth + TAG_ICON_WIDTH + 3;
         if (full + noteWidth > available || (compact && full > cap)) {
           if (available < TAG_ICON_WIDTH) break;
@@ -874,21 +897,22 @@
         used += w;
         continue;
       }
-      // The first capsule that doesn't fit whole is cut with an ellipsis, if enough of it shows.
-      const chipAfter = rest ? chip : 0;
-      if (room - used - chipAfter - PILL_GAP >= CUT_MIN) shown.add(l);
+      if (room - used - chip - PILL_GAP >= CUT_MIN) shown.add(l);
       break;
     }
     const list = own.filter((l) => shown.has(l));
-    const folded = foldable.filter((l) => !shown.has(l));
-    if (folded.length === foldable.length) authorLimit = undefined;
-    return { shown: list, folded, last: list.at(-1) ?? null, authorLimit, icons };
+    const hidden = foldable.filter((l) => !shown.has(l));
+    const folded = hidden.flatMap((l) => l.pairedRemote ? [l.name, l.pairedRemote] : [l.name]);
+    if (foldedPair?.pairedRemote) folded.unshift(foldedPair.pairedRemote);
+    const branchCount = hidden.every(isBranch);
+    if (folded.length === labelCount) authorLimit = undefined;
+    return { shown: list, folded, branchCount, foldedPair, last: list.at(-1) ?? null, authorLimit, icons };
   }
 </script>
 
 {#snippet newList(pinned = false)}
   <button type="button" class="button icon-only small new-list" tabindex={pinned ? 0 : -1}
-    aria-label="New Changelist…" title="New Changelist: a named group of unstaged changes, committed on its own"
+    aria-label="New Changelist…" data-tooltip="New Changelist: a named group of unstaged changes, committed on its own"
     onclick={(event) => {
       event.stopPropagation();
       onNewChangelist();
@@ -968,7 +992,7 @@
             class:keyboard-current={row.id === focusedCommit}
             class:menu-open={menu?.id === row.id}
             role="treeitem"
-            title={compact && !row.worktree ? commitTimeTooltip(row.time) : undefined}
+            data-tooltip={compact && !row.worktree ? commitTimeTooltip(row.time) : undefined}
             id={`${rowId}-history-option-${index}`}
             aria-selected={picked}
             aria-describedby={row.id === outsideMatch?.id ? `${rowId}-outside-match` : undefined}
@@ -995,7 +1019,7 @@
           >
             <span class="top-line">
               {#if row.parents.length > 1 && !row.worktree && !row.labels.some((l) => l.kind === "stash")}
-                <span class="merge-icon" aria-hidden="true" title="Merge commit">
+                <span class="merge-icon" aria-hidden="true" data-tooltip="Merge commit">
                   <LucideIcon name="git-merge" size={12} />
                 </span>
               {/if}
@@ -1012,14 +1036,12 @@
               {#if pill && pill !== "testing"}
                 <span class="pill bisect {pill}">{pill === "found" && history.bisect?.termBad !== "bad" ? `first ${history.bisect?.termBad} commit` : PILL[pill]}</span>
               {/if}
-              <!-- origin/x at the same commit as x rides on x's capsule; the ones with no room are in "+N". -->
               {#each fit.shown as label (label.kind + label.name)}
-                {@const twin = label.kind === "local" ? remoteTwin(row, label.name) : null}
                 {#if label.kind === "tag"}
                   {@const iconOnly = fit.icons?.has(label)}
                   <span class="pill tag" class:icon-only={iconOnly} class:auto-tag={isAutoTag(label.name)}
                     aria-label={iconOnly ? label.name : undefined} style:flex-shrink={!iconOnly && label === fit.last ? 1 : 0}
-                    class:local={history.localTags.includes(label.name)} title={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
+                    class:local={history.localTags.includes(label.name)} data-tooltip={history.localTags.includes(label.name) ? `${label.name} — Not on ${history.defaultRemote} yet` : label.name}>
                     <LucideIcon name="tag" size={10} />
                     {#if !iconOnly}<span class="pill-text">{label.name}</span>{/if}
                   </span>
@@ -1029,25 +1051,33 @@
                     <span class="pill-text">{label.name}</span>
                   </span>
                 {:else if label.kind === "head" && pill === "testing"}
-                  <span class="pill head testing" title="The commit under test"><span class="pill-text">{PILL.testing}</span></span>
+                  <span class="pill head testing" data-tooltip="The commit under test"><span class="pill-text">{PILL.testing}</span></span>
                 {:else if label.kind === "head"}
                   <span class="pill head" style:color={plate(label.color)} style:--pill-lane={lane(label.color)}><span class="pill-text">HEAD</span></span>
-                {:else if label.kind === "remote"}
-                  <span class="pill remote" style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:--pill-lane={lane(label.color)} title={label.name}>
-                    <LucideIcon name="cloud" size={10} />
-                    <span class="pill-text">{label.name}</span>
-                  </span>
                 {:else}
-                  <!-- Only the last capsule gives way, with an ellipsis; the others show whole. -->
-                  <span class="pill local" class:head={label.head} class:twin style:flex-shrink={label === fit.last ? 1 : 0} style:color={plate(label.color)} style:--pill-lane={lane(label.color)} title={twin ? `${label.name}, same as ${twin}` : label.name}>
-                    {#if label.head && !twin}<span class="head-dot" style:background={lane(label.color)}></span>{/if}
-                    {#if twin}<LucideIcon name="cloud" size={10} />{/if}
-                    <span class="pill-text">{label.name}</span>
+                  {@const remote = label.kind === "remote" ? label.name : label.pairedRemote}
+                  {@const foldRemote = label === fit.foldedPair}
+                  <span class="branch-group" class:paired={!!label.pairedRemote} style:flex-shrink={remote && !foldRemote ? 0 : label === fit.last ? 1 : 0}
+                    style:color={plate(label.color)} style:--pill-lane={lane(label.color)}>
+                    {#if label.kind === "local"}
+                      <span class="pill local" class:head={label.head} data-tooltip={`Local: ${label.name}`}>
+                        <LucideIcon name="git-branch" size={12} />
+                        <span class="pill-text">{label.name}</span>
+                      </span>
+                    {/if}
+                    {#if remote && !foldRemote}
+                      <span class="pill remote" data-tooltip={`Remote: ${remote}`}>
+                        <LucideIcon name="cloud" size={12} />
+                        <span class="pill-text">{remote}</span>
+                      </span>
+                    {/if}
                   </span>
                 {/if}
               {/each}
               {#if fit.folded.length}
-                <span class="pill more" title={fit.folded.map((l) => l.name).join("\n")}>+{fit.folded.length}</span>
+                <span class="pill more" class:branch-count={fit.branchCount} data-tooltip={fit.folded.join("\n")} aria-label={fit.folded.join(", ")}>
+                  {#if fit.branchCount}<LucideIcon name="git-branch" size={12} />{/if}+{fit.folded.length}
+                </span>
               {/if}
               {#if row.worktree}
                 {#if row.worktree.unknown}
@@ -1062,7 +1092,7 @@
                 {/if}
               {:else}
                 <span class="byline" class:reserved={fit.authorLimit !== undefined} class:repeat-author={dayLayout.sameAuthorAsPrev[index]}>
-                  {#if kin.marks.has(row.id)}<span class="kin" style:--kin={lane(kin.color)} style:color={plate(kin.color)} title="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span>{/if}
+                  {#if kin.marks.has(row.id)}<span class="kin" style:--kin={lane(kin.color)} style:color={plate(kin.color)} data-tooltip="The selected commit was made on this one">↑ {kin.marks.get(row.id)}</span>{/if}
                   <span class="author" style:max-width={fit.authorLimit === undefined ? undefined : `${fit.authorLimit}px`}>
                     {#if found?.mode === "author"}
                       {#each split(row.authorName, found.text) as piece, k (k)}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
@@ -1081,7 +1111,7 @@
             </span>
             {#if count !== undefined}
               {@const description = count === 1 ? "1 changed file" : `${count} changed files`}
-              <span class="file-count" role="img" title={description} aria-label={description}>
+              <span class="file-count" role="img" data-tooltip={description} aria-label={description}>
                 {count}<LucideIcon name="file" size={12} />
               </span>
             {/if}
@@ -1089,12 +1119,12 @@
               {#if compact}
                 <span class="time-col compact-time">{historyRowTime(row.time)}</span>
               {:else}
-                <span class="time-col meta-time" title={commitTimeTooltip(row.time)}>{historyRowTime(row.time)}</span>
+                <span class="time-col meta-time" data-tooltip={commitTimeTooltip(row.time)}>{historyRowTime(row.time)}</span>
               {/if}
             {/if}
             {#if expanded}{@render filterTriggers?.get(row.id)?.()}{/if}
             <button type="button" class="open-changes bar-button" tabindex="-1"
-              aria-label="Open Changes" title="Open Changes"
+              aria-label="Open Changes" data-tooltip="Open Changes"
               onclick={(event) => {
                 event.stopPropagation();
                 onOpenChanges(row.id);
@@ -1335,7 +1365,7 @@
   {/if}
 
   {#if scrollTop > ROW * 3}
-    <button class="top" onclick={toTop} aria-label="Go to the newest commit" title={withKeys("Go to the Newest Commit", "Home")}>
+    <button class="top" onclick={toTop} aria-label="Go to the newest commit" data-tooltip={withKeys("Go to the Newest Commit", "Home")}>
       <LucideIcon name="arrow-up" size={16} />
     </button>
   {/if}
@@ -1650,6 +1680,12 @@
     min-width: 0;
     margin-left: auto;
   }
+  .row.compact .meta:has(.paired) { max-width: min(72%, 370px); }
+  .row.compact .meta:has(.paired) .byline {
+    flex-shrink: 1.6;
+    min-width: 30px;
+    max-width: 72px;
+  }
   .row.compact.worktree .meta {
     max-width: 64%;
   }
@@ -1683,19 +1719,21 @@
     gap: 2px 0;
   }
   .two-lines .top-line { grid-area: 1 / 1; margin-right: 5px; }
-  .two-lines .meta { grid-area: 2 / 1; margin-right: 5px; }
+  .two-lines .meta { grid-area: 2 / 1 / 3 / 4; margin-right: 5px; }
   .file-count { grid-area: 1 / 4; justify-self: end; }
   .meta-time { grid-area: 2 / 4; justify-self: end; }
   .two-lines :global(.show-file-filter),
   .two-lines .open-changes {
     position: static;
-    grid-row: 1 / 3;
+    grid-row: 1;
     grid-column: 3;
-    width: 24px;
-    height: 24px;
-    margin-right: 4px;
+    height: 20px;
+    justify-self: end;
+    width: 22px;
+    margin-right: 0;
   }
   .two-lines .open-changes { grid-column: 2; }
+  .two-lines :global(.show-file-filter) { margin-left: 4px; }
   .two-lines:not(:hover, :focus-within) .open-changes {
     width: 0;
     padding: 0;
@@ -1710,6 +1748,10 @@
   .row.compact:is(:hover, :focus-within) .compact-time,
   .row.compact:has(:global(.show-file-filter)) .compact-time {
     opacity: 0;
+  }
+  /* Use the hidden time's space for the two branch names beside the filter. */
+  .row.compact:has(:global(.show-file-filter)) .meta:has(.paired) ~ .compact-time {
+    display: none;
   }
   .row:not(.two-lines):is(:hover, :focus-within) {
     padding-right: 38px;
@@ -1822,19 +1864,17 @@
     background: color-mix(in srgb, var(--pill-lane) 22%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill-lane) 52%, transparent);
   }
-  .head-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
   .pill.remote {
     background: transparent;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill-lane) 36%, transparent);
   }
-  .pill.twin {
-    min-width: 48px;
+  .branch-group {
+    display: inline-flex;
+    gap: 5px;
+    min-width: 30px;
   }
+  .branch-group .pill { flex-shrink: 1; }
+  .branch-group .remote { flex-shrink: 0; }
   /* The capsules with no room: "+2", their names in the tooltip. */
   .pill.more {
     flex-shrink: 0;
@@ -1843,8 +1883,31 @@
     box-shadow: inset 0 0 0 1px var(--sep);
     color: var(--text2);
   }
+  .pill.more.branch-count {
+    position: relative;
+    gap: 2px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 3px;
+    color: color-mix(in srgb, var(--text2) 86%, transparent);
+    background: color-mix(in srgb, var(--text2) 11%, transparent);
+    box-shadow: none;
+    font-weight: 500;
+  }
+  .branch-count :global(svg) { stroke-width: 2.2; }
+  .branch-count :global(circle) { fill: currentColor; }
+  .branch-count::before {
+    content: "";
+    position: absolute;
+    top: 2.5px;
+    left: 5px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
+  }
   /* HEAD and the bisect marks are short and say what the row is: they keep their whole word. */
-  .pill.head,
+  .pill.head:not(.local),
   .pill.bisect {
     flex-shrink: 0;
   }
