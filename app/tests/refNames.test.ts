@@ -1,5 +1,22 @@
-import { sharedLeads } from "../src/lib/refNames.ts";
+import { refNamePart, sharedLeads } from "../src/lib/refNames.ts";
 import assert from "node:assert/strict";
+
+// The two truncation boxes can split the name before, at or after the first slash.
+{
+  const names = ["feature/auth_email", "feature/auth_code", "feature/login", "tochka_card", "tochka_pay",
+    "shared-team/ui", "shared-tools", "fix/ui/menu", "cleanup/test", "main"];
+  const leads = sharedLeads(names);
+  for (const name of names) {
+    const cut = leads.get(name)!;
+    const left = refNamePart(name, 0, cut);
+    const right = refNamePart(name, cut, name.length);
+    assert.equal(left.prefix + left.text + right.prefix + right.text, name);
+    assert.equal(left.prefix + right.prefix, name.match(/^[^/]+\//)?.[0] ?? "", name);
+  }
+  assert.equal(leads.get("feature/auth_code"), "feature/auth_".length);
+  assert.equal(leads.get("tochka_pay"), "tochka_".length);
+  assert.equal(leads.get("shared-team/ui"), "shared-".length);
+}
 
 // Names with one long start give it way, cut after its last separator.
 {
