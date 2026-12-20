@@ -1511,7 +1511,7 @@
   <section class="file" use:watchFilter={ready} class:shut={isShut} class:compact={compactFileHeaders} class:next-file={index + 1 < shown.files.length} data-path={diff.file.path} data-diff-expanded={isShut ? undefined : ""}>
     <!-- Only pinned headers cover code. A fixed background on each scrolling bar jitters in WebKit. -->
     {#if comparison === undefined}
-    <header class:background-sticky={!isShut}>
+    <header class:background-sticky={!isShut} class:conflicted={diff.file.status === "conflicted"}>
       <!-- Outlined in the branch color, as the Summary tab is. -->
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
@@ -1881,6 +1881,7 @@
     padding: var(--space-2) 0;
     background: var(--surface-sticky);
   }
+  header.conflicted,
   header:has(.context-action) {
     container-type: inline-size;
   }

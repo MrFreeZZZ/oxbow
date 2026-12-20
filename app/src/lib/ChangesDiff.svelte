@@ -281,7 +281,7 @@
       <button class="button mini text" onclick={() => api.openWindow(d.file.path).catch((err) => confirm.fail(err))} data-tooltip="Its changes are committed in it">Open in New Window</button>
     {/if}
   {:else if d.file.status === "conflicted"}
-    {#if onResolve}<button class="button mini text" onclick={onResolve}>Resolve Conflicts…</button>{/if}
+    {#if onResolve}<button class="button mini resolve-conflicts" onclick={onResolve}>Resolve Conflicts…</button>{/if}
   {:else}
     {@const rest = stagedByPath.has(d.file.path)}
     {@const label = rest ? "Stage the Rest" : "Stage"}
@@ -412,6 +412,18 @@
 {/if}
 
 <style>
+  .button.resolve-conflicts {
+    padding-inline: var(--space-2);
+    border: 1px solid color-mix(in srgb, var(--orange) 34%, transparent);
+    background: color-mix(in srgb, var(--orange-soft) 85%, var(--win));
+    color: color-mix(in srgb, var(--orange) 80%, var(--text));
+    font-weight: 600;
+  }
+  @container (max-width: 400px) {
+    .button.resolve-conflicts {
+      padding-inline: var(--space-1);
+    }
+  }
   /* Stage with its menu on the bar of the open file: two halves of one control. */
   .split {
     display: inline-flex;
