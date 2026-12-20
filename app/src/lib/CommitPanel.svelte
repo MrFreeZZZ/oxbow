@@ -618,7 +618,7 @@
     {#if !inHistory}{@render filesPane()}{/if}
     <div class="diff" aria-label="Diff">
       <div class="header-container">
-        <div class="dhead diff-toolbar" class:all-changes={shownTab === null} class:with-totals={inHistory}>
+        <div class="dhead diff-toolbar" class:all-changes={shownTab === null} class:with-totals={inHistory} class:with-text={variant === "commit"}>
           {#if shownTab === null}
             <div class="heading-slot" style:--file-deletion-width={fileDeletionWidth([], totals?.del)}>
               <DiffSectionHeading
@@ -635,7 +635,6 @@
                 {/snippet}
               </DiffSectionHeading>
             </div>
-            <FoldAll onFold={(fold) => diffView?.setAll(fold)} disabled={shownDiffs.length === 0} />
           {:else}
             {@const at = detail?.files.findIndex((f) => f.path === shownTab) ?? -1}
             <span class="caption grow">
@@ -644,7 +643,11 @@
               </span>
             </span>
           {/if}
-          <DiffTools textFilters={variant === "commit"} {whole} onToggleWhole={() => (whole = !whole)} />
+          {#snippet foldButtons()}
+            <FoldAll onFold={(fold) => diffView?.setAll(fold)} disabled={shownDiffs.length === 0} />
+          {/snippet}
+          <DiffTools textFilters={variant === "commit"} foldButtons={shownTab === null ? foldButtons : undefined}
+            {whole} onToggleWhole={() => (whole = !whole)} />
         </div>
       </div>
       {#if variant === "commit"}<TextFilterNotice />{/if}
@@ -1116,6 +1119,14 @@
     display: flex;
     align-items: center;
   }
+  .all-changes.with-text {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+  .all-changes.with-text .heading-slot { flex-basis: auto; }
+  /* Let flex sizing account for the heading's negative leading margin at the wrap point. */
+  .all-changes.with-text :global(.diff-section-heading) { max-width: none; }
+  .all-changes.with-text :global(.tools) { margin-left: auto; }
   @container commit-panel (width < 420px) {
     .commit-actions:has(:global(.ci-run-link)) :global(.button.small) {
       padding-inline: var(--space-1);
@@ -1128,12 +1139,6 @@
     }
     .all-changes:not(.with-totals) .diff-count {
       display: none;
-    }
-    .all-changes.with-totals {
-      flex-wrap: wrap;
-    }
-    .all-changes.with-totals .heading-slot {
-      flex-basis: 100%;
     }
     .all-changes :global(.label) {
       font-size: var(--text-caption);

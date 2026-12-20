@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Over a diff, once for all its files: Previous and Next Change, then how the diff is drawn.
+  // One toolbar for the entire diff. Keep the variable-width filter count before the icon groups.
   // A file's own bar keeps only what acts on that file.
 
+  import type { Snippet } from "svelte";
   import TextFilterMenu from "./TextFilterMenu.svelte";
   import LucideIcon from "./LucideIcon.svelte";
   import { useTextSelection } from "./textSelection.svelte";
@@ -16,21 +17,33 @@
     onToggleWhole,
     working = false,
     textFilters = false,
+    foldButtons,
   }: {
     whole: boolean;
     onToggleWhole: () => void;
     /** Uncommitted changes: git stages whitespace as it is, so there is no Ignore Whitespace. */
     working?: boolean;
     textFilters?: boolean;
+    foldButtons?: Snippet;
   } = $props();
 
   const tabFilters = useTextSelection();
+  const grouped = $derived(textFilters && !working);
   const split = $derived(prefs.get("oxbow.diff.layout") === "split");
   const wrap = $derived(prefs.get("oxbow.diff.wrap"));
   const ignoring = $derived(!working && tabFilters.ignoring);
 </script>
 
-<span class="tools" class:grouped={textFilters} role="group" aria-label="Diff view">
+{#if !grouped}{@render foldButtons?.()}{/if}
+<span class="tools" class:grouped role="group" aria-label="Diff view">
+  {#if grouped}
+    <TextFilterMenu />
+    <span class="divider" aria-hidden="true"></span>
+    {#if foldButtons}
+      {@render foldButtons()}
+      <span class="divider" aria-hidden="true"></span>
+    {/if}
+  {/if}
   <button onclick={() => stepChange(-1)} aria-label="Previous change" data-tooltip={withKeys("Previous Change", combo("previousChange"))}>
     <LucideIcon name="chevron-up" size={15} />
   </button>
@@ -38,10 +51,7 @@
     <LucideIcon name="chevron-down" size={15} />
   </button>
   <span class="divider" aria-hidden="true"></span>
-  {#if textFilters && !working}
-    <TextFilterMenu />
-    <span class="divider" aria-hidden="true"></span>
-  {:else if !working}
+  {#if !textFilters && !working}
     <button
       class:on={ignoring}
       onclick={() => tabFilters.toggle(ignoreSpaces)}
@@ -82,14 +92,23 @@
     gap: 2px;
     flex-shrink: 0;
   }
-  :global(.fold-all) + .tools.grouped::before {
-    content: "";
-    width: 1px;
-    height: 16px;
-    margin-inline: 2px 6px;
-    background: var(--sep);
+  .grouped :global(.fold-all) { margin-left: 0; }
+  .grouped :global(.text-filter) {
+    font-weight: 550;
+    color: var(--text);
+  }
+  /* Reserve the badge and its gap so the first filter cannot push the toolbar to a new line. */
+  .grouped :global(.text-filter:not(:has(.filter-count))) {
+    margin-inline-start: calc(16px + var(--space-1));
   }
   .grouped .divider { margin-inline: 6px; }
+  @container (width < 380px) {
+    .grouped .divider { margin-inline: 3px; }
+  }
+  @container (width < 330px) {
+    .grouped { gap: 0; }
+    .grouped .divider { margin-inline: 2px; }
+  }
   button {
     width: var(--diff-tool-width, 26px);
     height: 26px;

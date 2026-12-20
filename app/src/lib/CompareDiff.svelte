@@ -178,9 +178,11 @@
         {/each}
       </nav>
     {/if}
-    <FoldAll onFold={foldAll} disabled={!visible.length} />
   {/if}
-  <DiffTools textFilters {whole} onToggleWhole={() => whole = !whole} />
+  {#snippet foldButtons()}
+    <FoldAll onFold={foldAll} disabled={!visible.length} />
+  {/snippet}
+  <DiffTools textFilters foldButtons={path === null ? foldButtons : undefined} {whole} onToggleWhole={() => whole = !whole} />
 </div>
 <TextFilterNotice />
 <div class="scroll diff-paint-contained" class:grouped={groups.length > 1} use:diffScroll={color} role="region" aria-label="Diff" tabindex="-1" bind:this={scroller}>
@@ -222,6 +224,7 @@
   .diff-toolbar, nav, .step, .back, .section-head { display: flex; align-items: center; gap: 6px; }
   .diff-toolbar {
     flex-wrap: wrap;
+    justify-content: flex-end;
     min-height: 34px;
     flex-shrink: 0;
     padding-bottom: var(--space-1);
@@ -231,9 +234,9 @@
   .step { flex: 1; white-space: nowrap; gap: 2px; }
   .back { gap: 4px; padding: 4px 6px 4px 2px; border-radius: var(--radius-s); font-weight: 550; }
   .back:hover { background: var(--side-sel); }
-  nav { flex-wrap: wrap; gap: var(--space-1); margin-left: auto; }
+  .diff-toolbar :global(.diff-section-heading) { margin-right: auto; }
+  nav { flex-wrap: wrap; gap: var(--space-1); }
   nav button { font-size: var(--text-caption); }
-  .diff-toolbar:not(:has(nav)) :global(.fold-all) { margin-left: auto; }
   .section-head { min-height: 22px; padding: 0 var(--diff-file-inset); }
   .diff-section:not(:last-child) { --diff-last-file-bottom: 1px; }
   .diff-section + .diff-section { margin-top: 5px; }
@@ -243,10 +246,8 @@
   @container (max-width: 620px) {
     .diff-toolbar { gap: var(--space-1); }
     nav { order: 1; flex-basis: 100%; }
-    .diff-toolbar :global(.fold-all) { margin-left: auto; }
   }
   @container (max-width: 420px) {
     .diff-toolbar { --diff-tool-width: 22px; }
-    .diff-toolbar :global(.tools) { margin-left: auto; }
   }
 </style>
