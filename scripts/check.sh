@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the checks quietly: each one's full output goes to target/check/<name>.log, and only a
 # one-line summary, or the errors of the checks that failed, reach the terminal.
-#   scripts/check.sh            the checks for what changed since preview (auto)
+#   scripts/check.sh            checks for changes since preview, excluding docs (auto)
 #   scripts/check.sh docs       Markdown, local code map, version pins and changelog
 #   scripts/check.sh ui         Svelte front end: npm test, svelte-check
 #   scripts/check.sh mockups    component lookup, fixtures and portable Svelte previews
@@ -34,15 +34,18 @@ changed_files() {
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ] || [ "${groups[0]}" = auto ]; then
   if files=$(changed_files); then
-    # Most project documentation is ignored by Git and can change on an otherwise clean tree.
-    groups=(docs)
+    groups=()
     grep -qE '^app/(src/|tests/|package|tsconfig|svelte\.config|vite\.config|index\.html)' <<<"$files" && groups+=(ui)
     grep -qE '^(app/mockups/|scripts/mockups\.mjs)' <<<"$files" && groups+=(mockups)
     grep -qE '^(crates/|Cargo\.|rust-toolchain\.toml|rustfmt\.toml)' <<<"$files" && groups+=(core)
     grep -qE '^(app/src-tauri/|Cargo\.|rust-toolchain\.toml|scripts/tauri-mcp[./])' <<<"$files" && groups+=(tauri)
     grep -qE '^(app/src-tauri/update-channels\.json|\.github/workflows/|app/e2e/(commitPerf|diffSyntaxPerf)\.mjs|scripts/(check\.sh|diff-syntax-perf\.|commit-perf\.|release\.|macos-(package|runner)\.|versioning\.|publish-release\.|updater-test\.))' <<<"$files" && groups+=(release)
+    if [ ${#groups[@]} -eq 0 ]; then
+      echo "check: no applicable automatic checks"
+      exit 0
+    fi
   else
-    groups=(all)
+    groups=(ui mockups core tauri release)
   fi
 fi
 
