@@ -22,6 +22,7 @@
   const { api, confirm } = scope;
   const win = getCurrentWindow();
   let anchor = $state<HTMLButtonElement>();
+  export function trigger() { return anchor; }
   let open = $state(false);
   let maximized = $state(false);
   let recentItems = $state.raw<MenuEntry[]>([]);

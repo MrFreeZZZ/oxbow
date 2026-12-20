@@ -4,6 +4,14 @@ import type { CompareCommit, CompareFile, Comparison, FileChange, FileDiff, File
 export type CompareSelection = { id: string; path: string | null };
 export const summarySelection: CompareSelection = { id: "", path: null };
 
+type SnapshotIds = Pick<Comparison, "baseId" | "targetId">;
+
+// Excluded conflicts can change without altering the staged tree.
+export function workingSnapshotChanged(shown: SnapshotIds, excluded: string[], next: SnapshotIds, unmerged: string[]) {
+  return shown.baseId !== next.baseId || shown.targetId !== next.targetId ||
+    excluded.length !== unmerged.length || excluded.some((path, i) => path !== unmerged[i]);
+}
+
 export const showCommitSearch = (count: number) => count >= 5;
 
 // The comparison runs Base → Compare. A rename undone in this direction
@@ -58,4 +66,11 @@ export function originalChange(files: FileChange[], path: string) {
   if (exact) return exact;
   const renamed = files.filter(f => f.status === "renamed" && f.oldPath === path);
   return renamed.length === 1 ? renamed[0] : undefined;
+}
+
+/** Prepare replacement pages before switching a live working comparison to a new tree. */
+export type PreparedDiff = { counts: FileChange[]; diffs: Map<string, FileDiff>; settings: string };
+
+export function workingFileOrigin(file: FileChange, base: string) {
+  return file.status === "added" || file.status === "untracked" ? null : { path: file.oldPath ?? file.path, commit: base };
 }

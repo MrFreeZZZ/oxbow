@@ -15,6 +15,9 @@ use crate::error::{Error, Result};
 use crate::repo::Repo;
 
 mod base;
+mod working;
+
+pub use working::{WorkingComparison, WorkingScope};
 
 pub(crate) fn is_commit_hex(name: &str) -> bool {
     (4..=64).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -100,7 +103,7 @@ impl ScratchObjects {
     }
 }
 
-/// The private object store of a displayed stash comparison.
+/// The private object store of a displayed comparison.
 pub struct Snapshot {
     from: String,
     to: String,
@@ -118,6 +121,10 @@ impl std::fmt::Debug for Snapshot {
 }
 
 impl Snapshot {
+    fn contains(&self, oid: gix::ObjectId) -> bool {
+        gix::odb::loose::Store::at(self.dir.0.path(), oid.kind()).contains(&oid)
+    }
+
     fn local(&self, repo: &Repo) -> gix::Repository {
         let mut local = repo.local();
         local.objects = gix::OdbHandle::new(gix::odb::Cache::from(self.objects.to_handle()), local.object_hash());
@@ -158,22 +165,50 @@ impl Repo {
         (local, snapshot)
     }
 
+    /// Keep a batch alive between the header and content reads, even if its
+    /// view is replaced while a different source in the batch is being read.
+    pub(crate) fn pin_comparison_sources(&self, sources: &[crate::Source]) -> Vec<Arc<Snapshot>> {
+        let mut stores: Vec<_> = self
+            .comparisons
+            .0
+            .lock()
+            .expect("comparisons lock")
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        stores.retain(|snapshot| {
+            sources.iter().any(|source| {
+                let crate::Source::Blob { id } = source else {
+                    return false;
+                };
+                gix::ObjectId::from_hex(id.as_bytes()).is_ok_and(|oid| snapshot.contains(oid))
+            })
+        });
+        stores
+    }
+
     pub(crate) fn comparison_blob(&self, oid: gix::ObjectId) -> Option<(gix::Repository, Arc<Snapshot>)> {
         let stores = self.comparisons.0.lock().expect("comparisons lock").clone();
         let snapshot = stores
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|snapshot| gix::odb::loose::Store::at(snapshot.dir.0.path(), oid.kind()).contains(&oid))?;
+            .find(|snapshot| snapshot.contains(oid))?;
         Some((snapshot.local(self), snapshot))
     }
 
-    pub(crate) fn stash_comparison(
+    pub(crate) fn snapshot_comparison(
         &self,
         from: String,
         to: String,
         command: String,
         dir: ScratchObjects,
     ) -> Result<Comparison> {
+        let comparison = self.prepare_snapshot(from, to, command, dir)?;
+        self.register_snapshot(&comparison);
+        Ok(comparison)
+    }
+
+    fn prepare_snapshot(&self, from: String, to: String, command: String, dir: ScratchObjects) -> Result<Comparison> {
         crate::cli::check_stop()?;
         let objects = gix::odb::at(dir.0.path(), self.local().object_hash())
             .map_err(Error::git)?
@@ -186,11 +221,14 @@ impl Repo {
         });
         let mut result = self.working_copy_comparison(&snapshot.local(self), from, to, command)?;
         crate::cli::check_stop()?;
-        let mut snapshots = self.comparisons.0.lock().expect("comparisons lock");
-        snapshots.retain(|pair| pair.strong_count() > 0);
-        snapshots.push(Arc::downgrade(&snapshot));
         result.snapshot = Some(snapshot);
         Ok(result)
+    }
+
+    fn register_snapshot(&self, comparison: &Comparison) {
+        let mut snapshots = self.comparisons.0.lock().expect("comparisons lock");
+        snapshots.retain(|pair| pair.strong_count() > 0);
+        snapshots.push(Arc::downgrade(comparison.snapshot.as_ref().expect("prepared snapshot")));
     }
 
     /// The comparison of `base` and `target`, its files without line counts: those come with
@@ -506,7 +544,7 @@ fn scratch_objects_live_until_the_last_comparison_reader_finishes() {
             .run_with_input(&objects.command(GitCommand::new(["mktree"])), Some(input.as_bytes()))
             .unwrap();
         let pair = repo
-            .stash_comparison(empty.clone(), tree.stdout.trim().to_owned(), String::new(), objects)
+            .snapshot_comparison(empty.clone(), tree.stdout.trim().to_owned(), String::new(), objects)
             .unwrap();
         (path, pair, blob.parse().unwrap())
     };
@@ -524,9 +562,15 @@ fn scratch_objects_live_until_the_last_comparison_reader_finishes() {
         fresh.comparison_blob(blob).unwrap().0.find_blob(blob).unwrap().data,
         b"data 0"
     );
-    drop(shown);
+    let (other, second_tab, _) = compare(0);
+    let source = crate::Source::Blob { id: blob.to_string() };
+    let reader = fresh.pin_comparison_sources(std::slice::from_ref(&source));
+    drop((shown, second_tab));
     assert!(first.is_dir());
     drop((local, read));
+    assert_eq!(fresh.read_source(&source).unwrap(), b"data 0");
+    drop(reader);
+    assert!(!other.exists());
     assert!(!first.exists());
     assert!(fresh.comparison_blob(blob).is_none());
     assert!(others.iter().all(|(path, _, _)| path.is_dir()));

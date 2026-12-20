@@ -1,3 +1,4 @@
+import { workingChange, type WorkingScope } from "./customComparison";
 import type { RepoScope } from "./repoScope";
 // The history of the window's repository: its first page, reloads (asked for, after an action,
 // after a change outside), older pages as the list scrolls on, and the other folders' states.
@@ -61,6 +62,13 @@ export class HistoryLoader {
   version = $state(0);
   /** Full refreshes reread changelists even when History reuses its working files. */
   changesRevision = $state(0);
+  // A second save can leave the Git status and history page identical.
+  #diskRevision = $state(0);
+  #indexRevision = $state(0);
+
+  comparisonRevision(scope: WorkingScope) {
+    return this.changesRevision + this.#indexRevision + (scope === "allChanges" ? this.#diskRevision : 0);
+  }
   #indexedRows: readonly HistoryRow[] | undefined;
   #rowIndex = new Map<string, HistoryRow>();
 
@@ -216,6 +224,7 @@ export class HistoryLoader {
       this.history = withWorkingChanges(this.history, next);
       if (this.reads) this.reads = { ...this.reads, changes: { phase: "ready", error: null, at: Date.now() } };
       this.#indexSinceOplog = true;
+      this.#indexRevision++;
       this.#worktreePhase = "ready";
       return next.snapshot;
     } catch {
@@ -362,8 +371,6 @@ export class HistoryLoader {
     }
     // This window's own action and the reload after it go first: what they changed is no news.
     while (this.scope.confirm.running || this.#reloads.running) await (this.#reloads.running ?? new Promise((done) => setTimeout(done, 200)));
-    // A reload that began after it sees it already, e.g. the one after an action here.
-    if (this.#readSince > change.at) return;
     if (document.visibilityState === "hidden") {
       const unseen = this.#unseen;
       this.#unseen = unseen ? {
@@ -375,6 +382,10 @@ export class HistoryLoader {
       } : change;
       return;
     }
+    if (workingChange("stagedOnly", change)) this.#indexRevision++;
+    else if (workingChange("allChanges", change)) this.#diskRevision++;
+    // A quiet History read can cover the event without refreshing a working comparison.
+    if (this.#readSince > change.at) return;
     const before = this.history;
     const tickets = this.#session.tickets;
     const mine = tickets.take();

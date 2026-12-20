@@ -9,6 +9,7 @@ use oxbow_core::{CommitDetail, DiffContext, DiffPage, FileDiff, FolderState, His
 use tauri::State;
 
 use crate::CommandResult;
+use crate::session::CandidateCursor;
 use crate::session::{Cached, RepoRequest, Session, at, blocking, current, current_full, read};
 
 fn check_cancel(cancel: &AtomicBool) -> oxbow_core::Result<()> {
@@ -330,6 +331,30 @@ pub(crate) async fn compare_with_working_copy(
         repo.compare_with_working_copy(&commit, &path)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn compare_working_tree(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    base: String,
+    scope: oxbow_core::WorkingScope,
+    lane: String,
+) -> CommandResult<oxbow_core::WorkingComparison> {
+    let repo = current(&session, &window)?;
+    let cancel = session.lane(&window, Some(lane.clone()));
+    let reading = cancel.clone();
+    let mut result = read(&window, at(&repo), "Compare with the working copy", move || {
+        in_lane(&reading, || repo.compare_working_tree(&base, scope))
+    })
+    .await?;
+    if session.slot(&window, |slot| {
+        slot.keep_comparison(&lane, &cancel, &mut result.comparison)
+    }) != Some(true)
+    {
+        return Err(oxbow_core::Error::Cancelled.to_string());
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1073,6 +1098,116 @@ pub(crate) async fn compare_candidates(
         in_lane(&cancel, || repo.compare_candidates(&query))
     })
     .await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CandidatesPage {
+    #[serde(flatten)]
+    page: oxbow_core::CandidatePage,
+    next: Option<String>,
+    search_id: u64,
+}
+
+fn stale_candidates() -> String {
+    "Commit search expired. Reopen the list to refresh it.".to_owned()
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn compare_candidates_page(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    query: String,
+    lane: String,
+    cursor: Option<String>,
+    limit: usize,
+    selected_id: Option<String>,
+    offset: Option<usize>,
+) -> CommandResult<CandidatesPage> {
+    let repo = current(&session, &window)?;
+    let (previous, start, cancel) = if let Some(cursor) = cursor {
+        let (key, position) = cursor.split_once('-').ok_or_else(stale_candidates)?;
+        let id = key.parse().map_err(|_| stale_candidates())?;
+        let start = position.parse().map_err(|_| stale_candidates())?;
+        let previous = session
+            .slot(&window, |slot| slot.candidates(&lane, id, Some(&query)))
+            .flatten()
+            .ok_or_else(stale_candidates)?;
+        (Some(previous.clone()), start, previous.cancel.clone())
+    } else {
+        (None, 0, session.lane(&window, Some(lane.clone())))
+    };
+    let stop = cancel.clone();
+    let result = read(&window, at(&repo), "Find commits to compare", move || {
+        in_lane(&stop, || {
+            let (cursor, start) = if let Some(previous) = previous {
+                if !previous.search.is_current(&repo)? {
+                    return Err(oxbow_core::Error::Git(stale_candidates()));
+                }
+                // Show all can jump directly to any visible row once the total is known.
+                (previous, offset.unwrap_or(start))
+            } else {
+                let search = repo.candidate_search(&query, stop.clone())?;
+                (CandidateCursor::new(query, search, stop.clone()), 0)
+            };
+            let page = cursor.search.page(start, limit.clamp(1, 25), selected_id.as_deref())?;
+            let end = start + page.items.len();
+            let next = page
+                .total
+                .is_none_or(|n| n > end)
+                .then(|| format!("{}-{end}", cursor.id));
+            Ok((
+                CandidatesPage {
+                    page,
+                    next,
+                    search_id: cursor.id,
+                },
+                cursor,
+            ))
+        })
+    })
+    .await;
+    match result {
+        Ok((page, cursor)) => session
+            .slot(&window, |slot| slot.keep_candidates(&lane, cursor))
+            .filter(|kept| *kept)
+            .map(|_| page)
+            .ok_or_else(|| oxbow_core::Error::Cancelled.to_string()),
+        Err(error) => {
+            session.slot(&window, |slot| slot.discard_candidates(&lane, &cancel));
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn compare_candidates_total(
+    window: RepoRequest,
+    session: State<'_, Session>,
+    lane: String,
+    search_id: u64,
+) -> CommandResult<usize> {
+    let repo = current(&session, &window)?;
+    let cursor = session
+        .slot(&window, |slot| slot.candidates(&lane, search_id, None))
+        .flatten()
+        .ok_or_else(stale_candidates)?;
+    let cancel = cursor.cancel.clone();
+    let result = read(&window, at(&repo), "Count matching commits", move || {
+        in_lane(&cursor.cancel, || {
+            let total = cursor.search.total()?;
+            if !cursor.search.is_current(&repo)? {
+                return Err(oxbow_core::Error::Git(stale_candidates()));
+            }
+            Ok(total)
+        })
+    })
+    .await;
+    if result.is_err() {
+        session.slot(&window, |slot| slot.discard_candidates(&lane, &cancel));
+    }
+    result
 }
 
 /// Search the history: messages, code changes, authors or file paths.

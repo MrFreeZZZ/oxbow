@@ -77,6 +77,16 @@ The selection applies to this repository tab. **Save as Default** starts new tab
 
 ## Compare branches and commits
 
+Open **Custom Comparison** next to **New Branch** in the toolbar. In a narrow window, use the menu. Choose a branch, tag or commit on each side, then click **Compare**. Search commits by message, author, email or SHA. The search covers the full history, including commits outside the graph’s current filter.
+
+Choose **Working Copy** on the right to compare the base with tracked files on disk (**All Changes**) or the index (**Staged Only**). A base other than HEAD includes committed differences too. All Changes includes conflict markers on disk. Staged Only lists unresolved paths separately and excludes them from the diff.
+
+Comparisons with a branch or **Working Copy** update automatically. Use **Pause Updates** beside the right picker to keep reading the current diff. A dot on the refresh button indicates that changes are available. Click it or reload the repository (⌘R on macOS, F5 elsewhere) to update once while paused. **Resume Updates** shows the latest changes and turns automatic updates back on. Two fixed commits have no update controls.
+
+**Recent Comparisons** keeps the last five successful comparisons for this working directory across restarts. Select a row to rerun it with current branch tips and working files. Commits stay pinned to their SHA.
+
+Right-click a recent comparison or press Shift+F10 on its row. **Edit Comparison** fills in the form without running it. **Reverse Comparison** runs the same comparison with the sides swapped. This action is unavailable for Working Copy. **Remove from Recent** forgets just that entry. **Clear** removes the entire list for this working directory. Both changes apply to all windows and leave the current comparison open.
+
 In **History**, select the starting commit, then right-click a different commit and choose **Compare with… → Selected Commit**. The first commit becomes **Base** and the one you right-clicked becomes **Compare**.
 
 To pick a branch or tag by name, choose **Compare with… → Branch, Tag or Commit…**. You can combine words from the commit message, the author’s name or email and a SHA prefix in one search. Click **Base** or **Compare** to change either side, or use the arrows between them to swap sides.

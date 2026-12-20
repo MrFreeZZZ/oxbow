@@ -342,6 +342,7 @@
     matchCase = true,
     commit = null,
     onFileHistory,
+    historyFromBase = false,
     history = true,
     stashContext,
     picker = null,
@@ -392,6 +393,7 @@
     /** The commit shown, so File History starts on it. */
     commit?: string | null;
     /** Comparisons can open a different path and commit for each file. */
+    historyFromBase?: boolean;
     onFileHistory?: (file: FileDiff["file"]) => void;
     /** Offer File History; not on File History itself. */
     history?: boolean;
@@ -1563,7 +1565,7 @@
             </button>
           {/if}
         {/if}
-        {#if openable && history && (!stashContext || diff.file.status !== "added") && diff.file.status !== "untracked" && !diff.file.submodule}
+        {#if openable && history && (!(stashContext || historyFromBase) || diff.file.status !== "added") && diff.file.status !== "untracked" && !diff.file.submodule}
           <button class="toggle" onclick={() => onFileHistory ? onFileHistory(diff.file)
             : nav.openFile(stashContext ? diff.file.oldPath ?? diff.file.path : diff.file.path, commit)}
             aria-label="File history" data-tooltip="File History and Blame">

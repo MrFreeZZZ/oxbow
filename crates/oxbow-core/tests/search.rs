@@ -235,3 +235,151 @@ fn comparison_keeps_direct_sha_lookup_outside_branch_history_and_prioritizes_it_
     assert_eq!(found[0].summary, "Unreferenced");
     assert_eq!(repo.compare_candidates(&detached).unwrap()[0].id, detached);
 }
+
+fn import_candidates(count: usize) -> Fixture {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let fx = Fixture::new();
+    let mut child = Command::new("git")
+        .current_dir(fx.path())
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for i in 0..count {
+        let mut message = format!("Row {i}\n\nHidden body");
+        for boundary in [10, 11, 35, 36, 100, 101, 552] {
+            if i < boundary {
+                message.push_str(&format!(" match-{boundary}."));
+            }
+        }
+        writeln!(
+            input,
+            "commit refs/heads/main\ncommitter Alexander <alex@example.com> 1700000000 +0000\ndata {}\n{message}\n",
+            message.len()
+        )
+        .unwrap();
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    fx
+}
+
+fn candidate_ids(repo: &Repo, query: &str) -> Vec<String> {
+    let search = repo.candidate_search(query, Default::default()).unwrap();
+    let mut ids = Vec::new();
+    loop {
+        let page = search
+            .page(ids.len(), if ids.is_empty() { 10 } else { 25 }, None)
+            .unwrap();
+        let limit = if ids.is_empty() { 10 } else { 25 };
+        let len = page.items.len();
+        ids.extend(page.items.into_iter().map(|row| row.id));
+        if len < limit || page.total == Some(ids.len()) {
+            break;
+        }
+    }
+    assert_eq!(search.total().unwrap(), ids.len());
+    ids
+}
+
+#[test]
+fn candidate_pages_cover_every_tip_once() {
+    let mut fx = import_candidates(552);
+    let repo = Repo::open(fx.path()).unwrap();
+    let all = fx.git(&["rev-list", "main"]);
+    let ids: Vec<_> = all.lines().collect();
+    for count in [0, 10, 11, 35, 36, 100, 101, 552] {
+        assert_eq!(candidate_ids(&repo, &format!("match-{count}.")), ids[552 - count..]);
+    }
+    assert_eq!(repo.compare_candidates("hidden").unwrap().len(), 100);
+    let tree = fx.git(&["write-tree"]);
+    let side = fx.git(&["commit-tree", &tree, "-p", ids[10], "-m", "side"]);
+    let merge = fx.git(&["commit-tree", &tree, "-p", ids[0], "-p", &side, "-m", "merge"]);
+    fx.git(&["update-ref", "refs/remotes/origin/other", &merge]);
+    let release = fx.git(&["commit-tree", &tree, "-p", &side, "-m", "release"]);
+    fx.git(&["tag", "-a", "v1", "-m", "tag", &release]);
+    let head = fx.git(&["commit-tree", &tree, "-p", ids[11], "-m", "detached"]);
+    fx.git(&["checkout", "--detach", &head]);
+    let mut expected = fx
+        .git(&["rev-list", "--all", "HEAD"])
+        .lines()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    expected.sort();
+    let mut pages = candidate_ids(&repo, "");
+    if fx.migrate_to_reftable() {
+        assert_eq!(candidate_ids(&Repo::open(fx.path()).unwrap(), ""), pages);
+    }
+    pages.sort();
+    assert_eq!(pages, expected);
+}
+
+#[test]
+fn candidate_search_ignores_graph_filters() {
+    let mut fx = import_candidates(36);
+    let id = fx.git(&["rev-parse", "main~35"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let search = repo
+        .candidate_search("EXAMPLE alexander Hidden", Default::default())
+        .unwrap();
+    assert_eq!(search.page(0, 10, Some(&id)).unwrap().selected.unwrap().id, id);
+    assert_eq!(search.total().unwrap(), 36);
+    assert_eq!(search.page(35, 25, None).unwrap().items[0].id, id);
+    assert!(search.page(0, 10, None).unwrap().items.iter().all(|row| row.id != id));
+    fx.git(&["commit", "--allow-empty", "-m", "moved"]);
+    assert!(!search.is_current(&repo).unwrap());
+}
+
+#[test]
+fn candidate_prefix_checks_the_object_database() {
+    let mut fx = Fixture::new();
+    let tree = fx.git(&["write-tree"]);
+    let one = fx.git(&["commit-tree", &tree, "-m", "Collision 140"]);
+    let two = fx.git(&["commit-tree", &tree, "-m", "Collision 20"]);
+    assert_eq!(one[..4], two[..4]);
+    let prefix = &one[..8];
+    let tip = fx.commit("a", "blob", &format!("Mention {one}"));
+    fx.git(&["branch", prefix, &tip]);
+    let blob = fx.git(&["rev-parse", "HEAD:a"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    for query in [&one[..4], &blob] {
+        let page = repo
+            .candidate_search(query, Default::default())
+            .unwrap()
+            .page(0, 10, None)
+            .unwrap();
+        assert!(page.direct_id.is_none());
+    }
+    assert_eq!(candidate_ids(&repo, prefix), [one.clone(), tip]);
+    assert_eq!(candidate_ids(&repo, &one), [one]);
+}
+
+#[test]
+#[ignore = "manual timing on a large generated repository"]
+fn candidate_search_timing() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    let fx = import_candidates(200_000);
+    let repo = Repo::open(fx.path()).unwrap();
+    let start = Instant::now();
+    let search = repo.candidate_search("", Default::default()).unwrap();
+    let first = search.page(0, 10, None).unwrap();
+    assert_eq!(first.items.len(), 10);
+    eprintln!("first 10 {:?}, count {:?}", start.elapsed(), first.total);
+    assert_eq!(search.total().unwrap(), 200_000);
+    eprintln!("total {:?}", start.elapsed());
+    let last = Instant::now();
+    assert_eq!(search.page(199_975, 25, None).unwrap().items.len(), 25);
+    eprintln!("last page {:?}", last.elapsed());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let search = repo.candidate_search("hidden", cancel.clone()).unwrap();
+    assert!(search.page(0, 10, None).unwrap().total.is_none());
+    let stop = Instant::now();
+    cancel.store(true, Ordering::Relaxed);
+    assert!(matches!(search.total(), Err(oxbow_core::Error::Cancelled)));
+    eprintln!("cancel {:?}", stop.elapsed());
+}

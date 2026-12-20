@@ -4,7 +4,8 @@
   import { stopped } from "./api";
   import { commitFileMenu, copyMenu, fileMenuAnchor, type FileMenu } from "./changesMenu";
   import type { CommitFile } from "./commitFiles";
-  import { compareFiles, compareGroups, compareOrigin, lineTotals, originalChange, showCommitSearch, summarySelection, type CompareSelection } from "./compareView";
+  import type { WorkingScope } from "./customComparison";
+  import { workingFileOrigin, type PreparedDiff, compareFiles, compareGroups, compareOrigin, lineTotals, originalChange, showCommitSearch, summarySelection, type CompareSelection } from "./compareView";
   import { focusFileRow, moveHistoryFileFocus } from "./diffFileNavigation";
   import { canAlignReplacements } from "./diffRows";
   import { fileFilterActive, hasFileFilter, type FileFilterState } from "./fileFilter";
@@ -25,8 +26,9 @@
   import Menu, { type MenuEntry } from "./Menu.svelte";
   import WorkingCopyPanel from "./WorkingCopyPanel.svelte";
 
-  let { comparison, baseLabel, targetLabel, history, colorOf, lookup, canSplit, onSplit,
+  let { comparison, workingScope, excluded, prepared, baseLabel, targetLabel, history, colorOf, lookup, canSplit, onSplit,
     version, layout, panelWidth, onGrip, onResize, onOpen }: {
+    workingScope?: WorkingScope | null; excluded?: boolean; prepared?: PreparedDiff;
     comparison: Comparison; baseLabel: string; targetLabel: string; history: History;
     colorOf: (name: string) => number; lookup: (id: string) => HistoryRow | undefined;
     canSplit: (id: string) => boolean; onSplit: (row: HistoryRow, path: string) => void;
@@ -58,10 +60,10 @@
   let counted = $state.raw<FileChange[]>();
   let epoch = 0;
   const metadata = $derived(new Map(comparison.files.map(f => [f.path, f])));
-  const all = $derived(counted ?? comparison.files);
+  const all = $derived(prepared?.counts ?? counted ?? comparison.files);
   const hasSummaryList = $derived(all.length > 0 || filters.has(""));
   const summary = $derived(compareFiles(all, filterOf("")));
-  const totals = $derived(counted && summary.length ? lineTotals(summary) : null);
+  const totals = $derived((prepared || counted) && summary.length ? lineTotals(summary) : null);
   const groups = $derived(compareGroups(comparison, search));
   const hasSearch = $derived(showCommitSearch(comparison.aheadCount + comparison.behindCount));
   const commits = $derived(new Map([...comparison.ahead, ...comparison.behind,
@@ -74,7 +76,9 @@
   const visible = $derived(id ? compareFiles(files, query) : summary);
   const path = $derived(visible.some(f => f.path === selection.path) ? selection.path : null);
   const color = $derived(colorOf(id === comparison.mergeBase?.id ? id : baseIds.has(id) ? baseLabel : targetLabel));
-  const empty = $derived(comparison.mode === "split" && !comparison.aheadCount
+  const empty = $derived(workingScope
+    ? excluded ? "No other changes to show. Conflicted files are excluded from Staged Only." : "There are no changes to show."
+    : comparison.mode === "split" && !comparison.aheadCount
     ? targetLabel + " is already included in " + baseLabel + "." : "The commits leave no net changes.");
   const { view, attach } = fileListViewport(HISTORY_FILE_ROW, () => listHeight, () => hasSearch ? 42 : 0);
 
@@ -131,7 +135,7 @@
         working = null;
         void focusCard("");
       }
-      if (files.length) api.compareCounts(from, targetId, 0, counts).then(list => {
+      if (files.length && !prepared) api.compareCounts(from, targetId, 0, counts).then(list => {
         if (epoch === token) counted = list;
       }, () => {});
     });
@@ -235,12 +239,26 @@
     else if (file) revealHistoryFile(rows, historyFileKey(id, file));
   }
 
+  export async function prepare(next: Comparison, lane: string, current: () => boolean): Promise<PreparedDiff> {
+    const { from, targetId, files } = next;
+    const [counts, page] = await Promise.all([
+      files.length ? api.compareCounts(from, targetId, 0, lane + "-counts") : [],
+      diff?.prepare(next, lane + "-page", current),
+    ]);
+    return { counts, diffs: page?.diffs ?? new Map(), settings: page?.settings ?? "" };
+  }
+
   function origin(key: string, path: string) {
     const meta = !key && metadata.get(path);
     return meta ? compareOrigin(meta) : { path, commit: key || null };
   }
 
   function openHistory(file: FileChange, source = origin(id, file.path)) {
+    if (workingScope) {
+      const base = workingFileOrigin(file, comparison.baseId);
+      if (base) nav.openFile(base.path, base.commit, { base: base.commit, at: base.commit });
+      return;
+    }
     const commit = source.commit ?? comparison.targetId;
     // HEAD may still have the earlier name, or no version of this file at all.
     const revision = file.status === "renamed" ? { base: commit, at: commit } : undefined;
@@ -261,6 +279,9 @@
         { kind: "item", label: "Open File Diff", icon: "file-diff", run: () => show("", change.path) },
         { kind: "item", label: "Open Changes", icon: "layers", run: () => show() },
       );
+      if (workingScope && workingFileOrigin(change, comparison.baseId)) {
+        entries.push({ kind: "item", label: "File History", icon: "history", run: () => openHistory(change) });
+      }
       if (commit) entries.push({ kind: "item", label: "Open Commit", icon: "git-commit-horizontal",
         detail: shortId(commit) + " " + (commits.get(commit)?.summary ?? ""), run: () => openCommit(commit) });
       entries.push({ kind: "sep" });
@@ -385,7 +406,7 @@
           {#if all.length}<button class="bar-button action" aria-label="Open Changes" data-tooltip="Open Changes" onclick={() => show()} disabled={!summary.length}><LucideIcon name="file-diff" size={15} /></button>{/if}
           {#if !hasSearch}{@render tools()}{/if}
         </div>
-        {#if expanded.has("") && hasSummaryList}{@render fileList("", all, summary, !!counted, colorOf(targetLabel))}{/if}
+        {#if expanded.has("") && hasSummaryList}{@render fileList("", all, summary, !!prepared || !!counted, colorOf(targetLabel))}{/if}
       </div>
       {#if !hasSummaryList}<div class="explain">{empty}</div>{/if}
       {#if search.trim() && !groups.length}<p role="status">No matching commits</p>{/if}
@@ -417,10 +438,10 @@
         </div>
       {/if}
       {#if files.length}
-        <CompareDiff bind:this={diff} {comparison} {id} parent={detail?.parents[0]}
+        <CompareDiff bind:this={diff} {comparison} {workingScope} {prepared} {id} parent={detail?.parents[0]}
           onFileHistory={openHistory} {files} {visible} {path} {color}
-          counted={id ? !!detail?.counted : !!counted} filtering={fileFilterActive(query)} menuPath={menu?.buttonPath ?? null}
-          alignReplacements={id ? canAlignReplacements(lookup(id)) : canAlignReplacements(lookup(comparison.baseId), lookup(comparison.targetId))}
+          counted={id ? !!detail?.counted : !!prepared || !!counted} filtering={fileFilterActive(query)} menuPath={menu?.buttonPath ?? null}
+          alignReplacements={workingScope ? canAlignReplacements(lookup(comparison.baseId)) : id ? canAlignReplacements(lookup(id)) : canAlignReplacements(lookup(comparison.baseId), lookup(comparison.targetId))}
           onOpen={stepTo} onMenu={(e, f) => openMenu(e, f, id)} onClear={() => filter(id, emptyFilter)} />
       {:else}
         <p role="status">{#if id}{@render status(id, detail)}{:else}{empty}{/if}</p>

@@ -86,6 +86,9 @@ pub struct RefInfo {
     pub kind: RefKind,
     /// Commit the ref points at (tags are peeled).
     pub target: String,
+    /// Committer time of the peeled tip when supplied with History.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tip_time: Option<i64>,
     /// For remote branches, the remote's name.
     pub remote: Option<String>,
     /// For local branches, the upstream and how far apart the two are.
@@ -317,6 +320,7 @@ impl Repo {
                 name,
                 kind,
                 target: id.to_string(),
+                tip_time: None,
                 remote,
                 tracking: None,
             });

@@ -332,6 +332,8 @@ struct Node {
 struct Walked {
     /// The tips and where the history stops.
     key: u64,
+    /// Initial queue timestamps include tips not reached by the current page or graph filter.
+    tip_times: Arc<HashMap<ObjectId, i64>>,
     /// In pieces, one for each time the walk went on, so that a copy of the cache costs little.
     pieces: Vec<Arc<Vec<Node>>>,
     /// Where the walk goes on from: the parents of the commits walked that are not walked yet,
@@ -411,6 +413,7 @@ impl<'repo> Resumed<'repo> {
         } else {
             Walked {
                 key,
+                tip_times: Arc::default(),
                 pieces: Vec::new(),
                 next: Vec::new(),
                 ended: tips.is_empty(),
@@ -461,7 +464,9 @@ impl<'repo> Resumed<'repo> {
             for &(time, id) in &self.walked.next {
                 // A tip's time is read as it is taken.
                 let time = if time == i64::MAX {
-                    walk.commits.commit(repo, &id)?.1
+                    let time = walk.commits.commit(repo, &id)?.1;
+                    Arc::make_mut(&mut self.walked.tip_times).insert(id, time);
+                    time
                 } else {
                     time
                 };
@@ -668,6 +673,7 @@ fn same_files(a: &WorkingTree, b: &WorkingTree) -> bool {
 /// The part of [`History`] that comes from walking the commits.
 #[derive(Debug)]
 struct Rows {
+    tip_times: Arc<HashMap<ObjectId, i64>>,
     /// With the row of uncommitted changes on top when there are any, its counts and summary
     /// filled in afresh each time by [`fill_worktree_row`].
     rows: Arc<Vec<HistoryRow>>,
@@ -1238,6 +1244,11 @@ impl Repo {
         };
         asked.comparison_base = comparison_base.clone();
         cache.asked = asked;
+        for reference in &mut refs {
+            reference.tip_time = ObjectId::from_hex(reference.target.as_bytes())
+                .ok()
+                .and_then(|id| built.tip_times.get(&id).copied());
+        }
         Ok(History {
             head,
             comparison_base,
@@ -1635,6 +1646,7 @@ impl Repo {
         let trunk_tip_row = trunk_tip_row.map(|r| r + usize::from(dirty));
 
         Ok(Rows {
+            tip_times: walked.tip_times.clone(),
             rows: Arc::new(rows),
             runs: Arc::new(runs),
             lead_ins: Arc::new(lead_ins),
@@ -2115,6 +2127,7 @@ mod tests {
             name: name.to_owned(),
             kind,
             target: String::new(),
+            tip_time: None,
             remote: (kind == RefKind::Remote).then(|| name.split('/').next().unwrap_or_default().to_owned()),
             tracking: None,
         }

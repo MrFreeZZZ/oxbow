@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import LucideIcon, { type LucideName } from "./LucideIcon.svelte";
-  import { compareRef, isCompareSha } from "./compareRefs";
+  import { compareRef, isCompareSha, newestRefFirst } from "./compareRefs";
   import { shortId, relativeTime, lane } from "./format";
   import { keys } from "./keys";
   import { popoverEscape } from "./popoverEscape";
@@ -17,7 +17,7 @@
     otherId: string;
     summary?: string;
     field?: { label: "Base" | "Compare"; value: string; other: string };
-    onPick: (revision: string) => void;
+    onPick: (revision: string, summary?: string) => void;
     onClose: () => void;
   } = $props();
 
@@ -38,6 +38,7 @@
   let busy = $state(false);
   let problem = $state("");
   let matches = $state.raw<Candidate[]>([]);
+  const sortedRefs = $derived([...history.refs].sort(newestRefFirst));
   const words = $derived(query.trim().toLowerCase().split(/\s+/).filter(Boolean));
   const sha = $derived(words.length === 1 && isCompareSha(words[0]) ? words[0] : null);
 
@@ -60,7 +61,7 @@
         const prefix = sha;
         if (submitSha && prefix && query.trim() === text && document.activeElement === input) {
           const exact = result.filter(row => row.id.startsWith(prefix));
-          if (exact.length === 1 && exact[0].id !== otherId) onPick(exact[0].id);
+          if (exact.length === 1 && exact[0].id !== otherId) onPick(exact[0].id, exact[0].summary);
         }
       } catch (error) {
         if (live && !stopped(error)) problem = String(error);
@@ -79,7 +80,7 @@
   const groups = $derived.by(() => {
     const result: { title: string; items: Item[] }[] = [];
     for (const [kind, title, icon] of [["local", "Branches", "git-branch"], ["remote", "Remote", "cloud"], ["tag", "Tags", "tag"]] as const) {
-      const items = history.refs.filter(r => r.kind === kind && (kind !== "remote" || !r.name.endsWith("/HEAD"))
+      const items = sortedRefs.filter(r => r.kind === kind && (kind !== "remote" || !r.name.endsWith("/HEAD"))
         && words.every(w => r.name.toLowerCase().includes(w)))
         .map(r => {
           const value = compareRef(kind, r.name);
@@ -178,7 +179,7 @@
     event.stopPropagation();
     if (k === "Enter") {
       if (busy && sha && !active) submitSha = true;
-      else if (current) onPick(current.value);
+      else if (current) onPick(current.value, current.row?.summary);
       return;
     }
     if (!options.length) return;
@@ -229,7 +230,7 @@
             class:on={current === item} disabled={item.disabled}
             id={i >= 0 ? listId + "-" + i : undefined} tabindex="-1" class="item" class:commit={!!row}
             data-tooltip={row ? row.summary + " · " + row.authorEmail + " · " + new Date(row.time * 1000).toLocaleString() : item.title}
-            onmousemove={() => { if (i >= 0) { active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value)}>
+            onmousemove={() => { if (i >= 0) { active = item.value; submitSha = false; } }} onmousedown={e => e.preventDefault()} onclick={() => onPick(item.value, item.row?.summary)}>
             <span class="icon" class:tag={item.icon === "tag"} style:color={item.icon === "git-branch" ? lane(0) : undefined}><LucideIcon name={item.icon} size={16} /></span>
             <span class="text">
               <span class="clip">{@render mark(item.title)}</span>

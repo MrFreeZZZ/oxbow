@@ -177,6 +177,7 @@ pub struct FilteredDiff {
 
 impl Repo {
     pub fn filtered_diff(&self, sources: [Source; 2], filters: Filters, stop: &AtomicBool) -> Result<FilteredDiff> {
+        let _snapshots = self.pin_comparison_sources(&sources);
         let rules = filters.replacements()?;
         let read = |source: &Source| {
             check(stop)?;

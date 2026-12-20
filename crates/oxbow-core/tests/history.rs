@@ -1372,3 +1372,40 @@ fn older_pages_of_a_shallow_clone_go_on_past_its_boundary() {
         }
     }
 }
+
+#[test]
+fn comparison_dates_include_tips_beyond_the_loaded_page() {
+    let mut fx = Fixture::new();
+    let old = fx.commit("a", "1", "Oldest");
+    fx.git(&["branch", "aaa"]);
+    fx.git(&["update-ref", "refs/remotes/origin/aaa", &old]);
+    let new = fx.commit("a", "2", "Newest");
+    fx.git(&["tag", "zzz", &new]);
+    fx.git(&["tag", "-a", "aaa", "-m", "New tag on old commit", &old]);
+    let expected = |fx: &mut Fixture, id: &str| fx.git(&["show", "-s", "--format=%ct", id]).parse::<i64>().unwrap();
+    let old_time = expected(&mut fx, &old);
+    let new_time = expected(&mut fx, &new);
+    assert!(old_time < new_time);
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut cache = oxbow_core::HistoryCache::default();
+    let options = HistoryOptions {
+        limit: 1,
+        ..Default::default()
+    };
+    let first = repo.history_with(&options, &mut cache, None).unwrap();
+    assert_eq!(first.rows.len(), 1);
+    let again = repo.history_with(&options, &mut cache, Some(&first.key)).unwrap();
+    assert!(again.same);
+    for history in [&first, &again] {
+        assert_eq!(history.refs.len(), 5);
+        for r in &history.refs {
+            assert_eq!(r.tip_time, Some(if r.target == old { old_time } else { new_time }));
+        }
+    }
+    fx.git(&["update-ref", "refs/remotes/origin/aaa", &new]);
+    let moved = repo.history_with(&options, &mut cache, None).unwrap();
+    assert_eq!(
+        moved.refs.iter().find(|r| r.name == "origin/aaa").unwrap().tip_time,
+        Some(new_time)
+    );
+}

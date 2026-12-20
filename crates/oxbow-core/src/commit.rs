@@ -807,6 +807,7 @@ impl Repo {
     /// [`Repo::read_source`] of a side no bigger than `max` bytes, as a preview takes: a bigger
     /// one is not read, and the error says how big it is.
     pub fn read_source_within(&self, source: &Source, max: u64) -> Result<Vec<u8>> {
+        let _snapshots = self.pin_comparison_sources(std::slice::from_ref(source));
         if let Some(size) = self.source_size(source).filter(|&size| size > max) {
             return Err(Error::Git(format!(
                 "it is {} MB, too big to preview here; Open shows it in its own app",
@@ -831,6 +832,7 @@ impl Repo {
     /// Line counts for a batch of sources, in request order. An unreadable source leaves only
     /// its own count unknown, so other files can still unfold their unchanged lines.
     pub fn source_totals(&self, sources: &[Source]) -> Vec<Option<u32>> {
+        let _snapshots = self.pin_comparison_sources(sources);
         sources
             .iter()
             .map(|source| self.read_lines(source, 1, 0).ok().map(|read| read.total))

@@ -20,6 +20,7 @@ mod overview;
 mod preferences;
 mod pulls;
 mod recent;
+mod recent_comparisons;
 mod repo_files;
 mod repo_projects;
 mod repos;
@@ -233,6 +234,10 @@ fn main() {
             trusted::untrust_repo,
             repos::initial_repo,
             recent::recent_repos,
+            recent_comparisons::recent_comparisons,
+            recent_comparisons::remember_comparison,
+            recent_comparisons::remove_recent_comparison,
+            recent_comparisons::clear_recent_comparisons,
             recent::clone_matches_for_url,
             recent::cancel_clone_matches,
             recent::revalidate_clone_match,
@@ -270,6 +275,7 @@ fn main() {
             history::settle_unpushed,
             history::compare,
             history::compare_with_working_copy,
+            history::compare_working_tree,
             history::compare_stash_with_working_copy,
             history::compare_diff,
             history::compare_diff_page,
@@ -418,6 +424,8 @@ fn main() {
             actions::refresh_remote_tags,
             history::search,
             history::compare_candidates,
+            history::compare_candidates_page,
+            history::compare_candidates_total,
             history::resolve_commit,
             preferences::settings_text,
             preferences::save_settings_text,

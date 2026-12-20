@@ -1,13 +1,12 @@
 // Back and Forward, as in a browser or VS Code: the places visited, each a screen with what was
 // picked on it, so a step back returns to where you were rather than to the commit graph.
 
-import { compareLabel } from "./compareRefs.ts";
+import { comparisonTitle, type CompareLocation } from "./customComparison.ts";
 import { browseTitle, type BrowseLocation } from "./browseTree.ts";
 import type { CiPosition } from "./ci/state.svelte";
 import type { FileMode } from "./nav.svelte";
 import type { Shown } from "./changesView";
 import type { SeriesQuery } from "./series";
-import type { CompareMode } from "./types";
 import { wordsOf, type ForgeKind } from "./forge.ts";
 
 export type HistoryPosition = { id: string; offset: number; inside?: { key?: string; offset: number } };
@@ -23,7 +22,7 @@ export type Place =
   | { view: "stashes"; stash: string | null }
   | { view: "oplog" }
   | { view: "local" }
-  | { view: "compare"; base: string; target: string; mode: CompareMode }
+  | ({ view: "compare" } & CompareLocation)
   | { view: "series"; query: SeriesQuery }
   /** A pull request: of a branch here, or by its number when it is another account's or a fork's;
    *  `forge` "gitlab": the branch's merge request. */
@@ -48,7 +47,7 @@ export function placeKey(p: Place): string {
     case "file":
       return `file\0${p.path}\0${p.base ?? ""}\0${p.line ?? ""}`;
     case "compare":
-      return `compare\0${p.base}\0${p.target}`;
+      return `compare\0${p.base}\0${typeof p.target === "string" ? p.target : "working:" + p.target.scope}`;
     case "series":
       return `series\0${p.query.branch}\0${p.query.old}\0${p.query.new}`;
     case "pull":
@@ -297,7 +296,7 @@ export function detailOfPlace(
     case "file":
       return `${p.path} · ${p.base ? `Through ${p.base.slice(0, 7)} · ` : ""}${p.line || p.mode === "blame" ? "Blame" : "Changes"}`;
     case "compare":
-      return `${compareLabel(p.target)} with ${compareLabel(p.base)}`;
+      return comparisonTitle(p.base, p.target);
     case "series":
       return p.query.branch;
     case "pull":

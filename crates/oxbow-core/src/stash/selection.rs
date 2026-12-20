@@ -179,7 +179,7 @@ impl Repo {
         let saved = self.saved_tree(&store, &selection.saved)?;
         let now = self.selected_tree(&store, &["update-index", "--add", "--remove", "-z", "--stdin"], &input)?;
         let command = GitCommand::new(["diff", &saved, &now]).display();
-        self.stash_comparison(saved, now, command, store)
+        self.snapshot_comparison(saved, now, command, store)
     }
 
     /// Never replace a folder (possibly full of other files) or traverse a

@@ -1,3 +1,4 @@
+import type { ComparisonQuery, WorkingComparison, WorkingScope } from "./customComparison";
 import type { CiTarget, CiSummary, CiPage, CiQuery, RunSummary, RunKey, RunDetail, CiWorkflow, CiJob, JobKey, Artifact, CiFileRef, LogCursor, LogChunk,
   CiRef, WorkflowInput, CiOutcome, CiIntent } from "./ci/types";
 
@@ -67,13 +68,15 @@ import type {
   RepoSummary,
   SearchQuery,
   SearchResult,
-  CompareCommit,
+  CompareCandidate,
+  CompareCandidatesPage,
   Side,
   StashCheck,
   WorkingTree,
   Changelists,
   ChangelistEdit,
   RecentRepo,
+  ComparisonHistory,
   TrustedRepo,
   Gone,
   OverviewRow,
@@ -252,6 +255,12 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   repositoryOverview: (id: string) => invoke<OverviewRow[]>("repository_overview", { id }),
   cancelRepositoryOverview: (id: string) => invoke<void>("cancel_repository_overview", { id }),
   recentRepos: () => invoke<RecentRepo[]>("recent_repos"),
+  recentComparisons: (canonicalPath: string) => invoke<ComparisonHistory>("recent_comparisons", { canonicalPath }),
+  rememberComparison: (canonicalPath: string, query: ComparisonQuery) =>
+    invoke<ComparisonHistory>("remember_comparison", { canonicalPath, query }),
+  removeRecentComparison: (canonicalPath: string, query: ComparisonQuery) =>
+    invoke<ComparisonHistory>("remove_recent_comparison", { canonicalPath, query }),
+  clearRecentComparisons: (canonicalPath: string) => invoke<ComparisonHistory>("clear_recent_comparisons", { canonicalPath }),
   /** With `to`, the repository moved there. */
   forgetRepo: (path: string, to: string | null = null) => invoke<void>("forget_repo", { path, to }),
   goneFolder: (path: string) => invoke<Gone | null>("gone_folder", { path }),
@@ -312,6 +321,8 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   stopReads: (lanes: string[]) => invoke<void>("stop_reads", { lanes }),
   compare: (base: string, target: string, mode: CompareMode) => invoke<Comparison>("compare", { base, target, mode }),
   /** A file of `commit` beside the file on disk. */
+  compareWorkingTree: (base: string, scope: WorkingScope, lane: string) =>
+    invoke<WorkingComparison>("compare_working_tree", { base, scope, lane }),
   compareWithWorkingCopy: (commit: string, path: string) => invoke<Comparison>("compare_with_working_copy", { commit, path }),
   compareStashWithWorkingCopy: (index: number, id: string, path: string | null, lane: string | null = null) =>
     invoke<Comparison>("compare_stash_with_working_copy", { index, id, path, lane }),
@@ -600,7 +611,12 @@ const apiWithInvoke = (invoke: <T>(command: string, args?: Record<string, unknow
   fixState: () => invoke<FixState>("fix_state"),
   compareSnapshot: (id: string, after: boolean) => invoke<SnapshotComparison>("compare_snapshot", { id, after }),
   operationChanges: (id: string, source: OperationSource) => invoke<Comparison>("operation_changes", { id, source }),
-  compareCandidates: (query: string) => invoke<(CompareCommit & { authorEmail: string })[]>("compare_candidates", { query }),
+  compareCandidates: (query: string) => invoke<CompareCandidate[]>("compare_candidates", { query }),
+  compareCandidatesPage: (request: {
+    query: string; lane: string; limit: number; cursor?: string; selectedId?: string; offset?: number;
+  }) => invoke<CompareCandidatesPage>("compare_candidates_page", request),
+  compareCandidatesTotal: (lane: string, searchId: number) =>
+    invoke<number>("compare_candidates_total", { lane, searchId }),
   /** A newer search in the same `lane` stops this one. */
   search: (query: SearchQuery, lane: string | null = null) => invoke<SearchResult>("search", { query, lane }),
   settingsText: () => invoke<string | null>("settings_text"),

@@ -190,9 +190,8 @@ fn scan_one(repo: &crate::Repo) -> Result<Vec<TrustFinding>> {
     Ok(found)
 }
 
-/// A status for a multi-repository overview runs no helpers, even in trusted repositories.
-/// Per-command overrides never change the restrictions of an already open window.
-pub(crate) fn passive_status(dir: &Path) -> Result<(GitCommand, bool)> {
+/// Disable hooks and external filters and return the disabled filter keys.
+pub(crate) fn passive_git(dir: &Path) -> Result<(GitCommand, Vec<String>)> {
     let all = entries(dir, &["system", "global", "local", "worktree", "command"])?;
     let mut args = vec![
         "-c".to_owned(),
@@ -200,18 +199,25 @@ pub(crate) fn passive_status(dir: &Path) -> Result<(GitCommand, bool)> {
         "-c".to_owned(),
         format!("core.hooksPath={}", no_hooks_folder()?.display()),
     ];
-    let mut filters = false;
+    let mut filters = Vec::new();
     for entry in all
         .iter()
         .filter(|e| kind_of(&e.key, &e.value) == Some(TrustKind::Filter))
     {
-        filters = true;
         args.extend(["-c".to_owned(), format!("{}=", entry.key)]);
         if let Some((driver, _)) = entry.key.rsplit_once('.') {
+            filters.push(entry.key.clone());
             args.extend(["-c".to_owned(), format!("{driver}.required=false")]);
         }
     }
-    args.extend(
+    Ok((GitCommand::new(args).env("GIT_NO_LAZY_FETCH", "1"), filters))
+}
+
+/// A status for a multi-repository overview runs no helpers, even in trusted repositories.
+/// Per-command overrides never change the restrictions of an already open window.
+pub(crate) fn passive_status(dir: &Path) -> Result<(GitCommand, bool)> {
+    let (mut command, filters) = passive_git(dir)?;
+    command.args.extend(
         [
             "--no-optional-locks",
             "status",
@@ -224,7 +230,7 @@ pub(crate) fn passive_status(dir: &Path) -> Result<(GitCommand, bool)> {
         ]
         .map(str::to_owned),
     );
-    Ok((GitCommand::new(args).env("GIT_NO_LAZY_FETCH", "1"), filters))
+    Ok((command, !filters.is_empty()))
 }
 
 /// What a setting makes git run, if anything.

@@ -84,3 +84,7 @@ const shown = (over: Partial<Shown> = {}): Shown => ({
   assert.deepEqual([browse(null, "Fix login", true).name, browse(null, "Fix login", true).sub], ["Files at a1b2c3d", "Fix login"]);
   assert.equal(browse(null, null, true).sub, "every file as the commit has it");
 }
+
+assert.equal(windowTitle(shown({
+  screen: "compare", compare: { base: "refs/heads/main", target: { kind: "workingCopy", scope: "allChanges" } },
+})).sub, "Working Copy · All Changes with main");

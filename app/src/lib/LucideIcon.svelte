@@ -19,7 +19,7 @@
     | "git-merge" | "git-graph" | "split" | "file-down" | "cherry" | "rotate-ccw"
     | "git-compare-arrows" | "archive-restore" | "eye-off" | "folder-open" | "database" | "search-code"
     | "key-round" | "cloud-off" | "webhook" | "folder-git-2" | "lock-open" | "log-out"
-    | "log-in" | "pause" | "calendar-days" | "list-ordered" | "lightbulb" | "target"
+    | "log-in" | "pause" | "play" | "calendar-days" | "list-ordered" | "lightbulb" | "target"
     | "list-x" | "activity" | "clock" | "rotate-cw" | "circle-stop"
     | "arrow-left-right" | "corner-up-right" | "file-text" | "circle-dashed" | "circle-alert"
     | "circle-x" | "minimize-2" | "maximize-2" | "sliders-horizontal" | "calendar"
@@ -144,6 +144,7 @@
       "log-out": iconLogOut,
       "log-in": iconLogIn,
       "pause": iconPause,
+      "play": iconPlay,
       "calendar-days": iconCalendarDays,
       "list-ordered": iconListOrdered,
       "lightbulb": iconLightbulb,
@@ -836,6 +837,10 @@
 {#snippet iconPause()}
   <rect x="14" y="4" width="4" height="16" rx="1" />
   <rect x="6" y="4" width="4" height="16" rx="1" />
+{/snippet}
+
+{#snippet iconPlay()}
+  <path d="M7.75 5 18.25 12 7.75 19Z" fill="currentColor" />
 {/snippet}
 
 {#snippet iconCalendarDays()}

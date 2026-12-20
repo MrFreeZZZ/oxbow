@@ -1,3 +1,12 @@
+import type { RefInfo } from "./types";
+
+type Tip = Pick<RefInfo, "name" | "tipTime">;
+
+/** Compare pickers sort before pagination, independently of the visible history page. */
+export function newestRefFirst(a: Tip, b: Tip) {
+  return (b.tipTime ?? -Infinity) - (a.tipTime ?? -Infinity) || a.name.localeCompare(b.name);
+}
+
 // Compare keeps full Git revisions in its query and short names in its controls.
 const prefixes = {
   local: "refs/heads/",

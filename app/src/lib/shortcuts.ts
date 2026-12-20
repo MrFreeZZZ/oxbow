@@ -494,3 +494,6 @@ export function imageZoomKey(event: KeyboardEvent) {
 }
 
 export const saveResolution = (event: KeyboardEvent) => strokeOf(event) === "Mod+S";
+
+/** In the reference picker, toggle regular expression matching. */
+export const referencePattern = "Alt+R";

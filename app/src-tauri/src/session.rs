@@ -268,9 +268,29 @@ impl Drop for RunStop {
     }
 }
 
+pub(crate) struct CandidateCursor {
+    pub(crate) id: u64,
+    pub(crate) search: oxbow_core::CandidateSearch,
+    pub(crate) cancel: Arc<AtomicBool>,
+    query: String,
+}
+
+impl CandidateCursor {
+    pub(crate) fn new(query: String, search: oxbow_core::CandidateSearch, cancel: Arc<AtomicBool>) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Arc::new(Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            query,
+            search,
+            cancel,
+        })
+    }
+}
+
 struct ReadLane {
+    candidates: Option<Arc<CandidateCursor>>,
     cancel: Arc<AtomicBool>,
-    // StashDetails stops this lane when it stops displaying the comparison.
+    // Keep the displayed comparison alive until its view stops the lane.
     snapshot: Option<Arc<oxbow_core::compare::Snapshot>>,
 }
 
@@ -565,6 +585,32 @@ impl Slot {
         Some(lane)
     }
 
+    pub(crate) fn keep_candidates(&mut self, name: &str, cursor: Arc<CandidateCursor>) -> bool {
+        let Some(lane) = self.lanes.get_mut(name) else {
+            return false;
+        };
+        if !Arc::ptr_eq(&lane.cancel, &cursor.cancel) {
+            return false;
+        }
+        lane.candidates = Some(cursor);
+        true
+    }
+
+    pub(crate) fn candidates(&self, name: &str, id: u64, query: Option<&str>) -> Option<Arc<CandidateCursor>> {
+        let cursor = self.lanes.get(name)?.candidates.as_ref()?;
+        (cursor.id == id && query.is_none_or(|q| q == cursor.query)).then(|| cursor.clone())
+    }
+
+    pub(crate) fn discard_candidates(&mut self, name: &str, cancel: &Arc<AtomicBool>) {
+        if self
+            .lanes
+            .get(name)
+            .is_some_and(|lane| Arc::ptr_eq(&lane.cancel, cancel))
+        {
+            self.stop_lane(name);
+        }
+    }
+
     pub(crate) fn keep_comparison(
         &mut self,
         name: &str,
@@ -574,7 +620,7 @@ impl Slot {
         let Some(lane) = self.lanes.get_mut(name) else {
             return false;
         };
-        if !Arc::ptr_eq(&lane.cancel, cancel) {
+        if cancel.load(Ordering::Relaxed) || !Arc::ptr_eq(&lane.cancel, cancel) {
             return false;
         }
         lane.snapshot = result.snapshot.take();
@@ -592,6 +638,7 @@ impl Slot {
         self.lanes.insert(
             lane,
             ReadLane {
+                candidates: None,
                 cancel: cancel.clone(),
                 snapshot: None,
             },
@@ -1888,6 +1935,29 @@ mod tests {
         assert!(warming.cancel.load(Ordering::Relaxed));
     }
 
+    #[test]
+    fn candidate_cursor_is_local_to_query_and_tab() {
+        let repo = repo("candidate-cursor");
+        let mut tab = Slot::default();
+        let other = Slot::default();
+        let cancel = tab.lane("base".into());
+        let search = repo.candidate_search("first", cancel.clone()).unwrap();
+        let cursor = CandidateCursor::new("first".into(), search, cancel.clone());
+        let id = cursor.id;
+        assert!(tab.keep_candidates("base", cursor));
+        assert!(tab.candidates("base", id, Some("first")).is_some());
+        assert!(tab.candidates("base", id, Some("other")).is_none());
+        assert!(tab.candidates("compare", id, None).is_none());
+        assert!(other.candidates("base", id, None).is_none());
+        let compare = tab.lane("compare".into());
+        tab.lane("base".into());
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(!compare.load(Ordering::Relaxed));
+        assert!(tab.candidates("base", id, None).is_none());
+        tab.close();
+        assert!(compare.load(Ordering::Relaxed));
+    }
+
     /// A repository with one commit in a folder of its own.
     fn repo(name: &str) -> Repo {
         let dir = std::env::temp_dir().join(format!("oxbow-slot-{name}-{}", std::process::id()));
@@ -1907,6 +1977,37 @@ mod tests {
         git(&["add", "a.txt"]);
         git(&["commit", "-q", "-m", name]);
         Repo::open(&dir).unwrap()
+    }
+
+    #[test]
+    fn working_comparison_belongs_to_its_lane() {
+        use oxbow_core::WorkingScope::{AllChanges, StagedOnly};
+
+        let repo = repo("working-comparison");
+        let mut slot = Slot::default();
+        slot.open(repo.clone());
+        std::fs::write(repo.workdir().join("a.txt"), "disk").unwrap();
+        let compare = |scope| repo.compare_working_tree("refs/heads/main", scope).unwrap().comparison;
+        let first = slot.lane("view".into());
+        let mut shown = compare(AllChanges);
+        let owner = Arc::downgrade(shown.snapshot.as_ref().unwrap());
+        assert!(slot.keep_comparison("view", &first, &mut shown));
+        let stale = slot.lane("pending".into());
+        let mut late = compare(StagedOnly);
+        let current = slot.lane("pending".into());
+        assert!(!slot.keep_comparison("pending", &stale, &mut late));
+        current.store(true, Ordering::Relaxed);
+        assert!(!slot.keep_comparison("pending", &current, &mut late));
+        assert!(owner.upgrade().is_some());
+        assert_eq!(repo.tree_files(&shown.from, &shown.target_id).unwrap().len(), 1);
+        let last = slot.lane("pending".into());
+        let reader = owner.upgrade().unwrap();
+        slot.close();
+        assert!(!slot.keep_comparison("pending", &last, &mut late));
+        assert!(owner.upgrade().is_some());
+        drop(reader);
+        assert!(owner.upgrade().is_none());
+        std::fs::remove_dir_all(repo.workdir()).unwrap();
     }
 
     #[test]

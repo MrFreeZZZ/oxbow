@@ -11,6 +11,8 @@ export interface RefInfo {
   name: string;
   kind: RefKind;
   target: string;
+  /** Committer time at the tip, including refs outside the loaded graph. */
+  tipTime?: number;
   remote: string | null;
   /** For local branches: the upstream and how far apart the two are. */
   tracking: Tracking | null;
@@ -452,12 +454,27 @@ export interface BlameOptions {
 }
 
 export type CompareMode = "split" | "tips";
+export type ComparisonHistory = {
+  revision: number;
+  items: import("./customComparison").ComparisonQuery[];
+};
 
 export interface CompareCommit {
   id: string;
   summary: string;
   authorName: string;
   time: number;
+}
+
+export type CompareCandidate = CompareCommit & { authorEmail: string };
+
+export interface CompareCandidatesPage {
+  items: CompareCandidate[];
+  selected: CompareCandidate | null;
+  next: string | null;
+  directId: string | null;
+  searchId: number;
+  total: number | null;
 }
 
 export interface CompareFile extends FileChange {

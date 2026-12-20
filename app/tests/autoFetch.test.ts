@@ -1,3 +1,4 @@
+import { workingChange } from "../src/lib/customComparison.ts";
 import { ReadLane } from "../src/lib/reads.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -448,6 +449,7 @@ function historyLoader(
     .replace(/^import .*;\n/gm, "").replace(/export /g, "");
   const js = ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   const globals = {
+    workingChange,
     Reloads,
     $state: Object.assign((value: unknown) => value, { raw: (value: unknown) => value }),
     $derived: (value: unknown) => value,
@@ -1108,4 +1110,26 @@ test("auto-fetch replaces the next interval for a timed retry and keeps it for a
   globals.activity.hasFetch = false;
   t.mock.timers.tick(60_000);
   assert.equal(calls.length, 4);
+});
+
+test("Working comparisons refresh for repeated saves even with unchanged status, staged only for index updates", async () => {
+  const { loader } = historyLoader(async () => ({ ...firstPage, unchanged: true }));
+  const stamps = () => [loader.comparisonRevision("allChanges"), loader.comparisonRevision("stagedOnly")];
+  const at = Date.now() + 100;
+  for (let i = 1; i <= 2; i++) {
+    await loader.outsideChanged({ at: at + i, git: false, files: true, window: null });
+    assert.deepEqual(stamps(), [i, 0]);
+  }
+  await loader.outsideChanged({ at: at + 3, git: true, files: false, window: null });
+  assert.deepEqual(stamps(), [3, 1]);
+  await loader.outsideChanged({ at: at + 4, git: true, files: false, refsOnly: true, window: null });
+  assert.deepEqual(stamps(), [3, 1]);
+});
+
+test("A quiet history read does not swallow an earlier disk event for a working comparison", async () => {
+  const { loader } = historyLoader(async () => ({ ...firstPage, unchanged: true }));
+  await loader.refreshQuietly();
+  const previous = loader.comparisonRevision("allChanges");
+  await loader.outsideChanged({ at: 1, git: false, files: true, window: null });
+  assert.equal(loader.comparisonRevision("allChanges"), previous + 1);
 });

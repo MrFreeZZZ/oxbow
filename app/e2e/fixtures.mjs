@@ -106,3 +106,36 @@ export function submodulesOneFails(dir) {
   fs.renameSync(path.join(src, "lib-c"), `${dir}-gone`);
   return { dir, gone: `${dir}-gone`, source: path.join(src, "lib-c") };
 }
+
+/** One change reverted on disk, one partially staged, one deleted and recreated untracked. */
+export function comparisonRepo(dir) {
+  repo(dir, 36);
+  for (const file of ["partial", "committed", "staged", "unstaged", "revert", "recreated", "conflict", "second"])
+    write(dir, file + ".txt", "base 0\n");
+  write(dir, ".gitignore", "*.ignored\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "Base revision");
+  git(dir, "tag", "v1");
+  git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(dir, "checkout", "-qb", "feature");
+  for (const file of ["partial", "committed", "revert"]) write(dir, file + ".txt", "head 1\n");
+  git(dir, "commit", "-qam", "Feature revision");
+  // The selected main branch is pinned after the first ten rows.
+  for (let i = 1; i <= 9; i++) git(dir, "branch", "extra-" + i);
+  for (const file of ["new-staged", "partial", "revert", "staged"]) write(dir, file + ".txt", "index 2\n");
+  git(dir, "rm", "-q", "recreated.txt");
+  git(dir, "add", "-A");
+  write(dir, "revert.txt", "base 0\n");
+  for (const file of ["partial", "unstaged", "recreated", "new"]) write(dir, file + ".txt", "disk 3\n");
+  write(dir, "secret.ignored", "ignored\n");
+  return dir;
+}
+
+/** Leave the chosen path unmerged without touching the other staged and unstaged changes. */
+export function comparisonConflict(dir, file) {
+  const versions = ["main:partial.txt", "feature:partial.txt", ":partial.txt"];
+  const entries = versions.map((ref, i) => "100644 " + git(dir, "rev-parse", ref) + " " + (i + 1) + "\t" + file);
+  git(dir, "update-index", "--force-remove", "--", file);
+  execFileSync("git", ["update-index", "--index-info"], { cwd: dir, env: ENV, input: entries.join("\n") + "\n" });
+  write(dir, file, "<<<<<<< ours\nhead 1\n=======\nindex 2\n>>>>>>> theirs\n");
+}

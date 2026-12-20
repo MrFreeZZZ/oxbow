@@ -3,7 +3,8 @@
   import { SvelteMap } from "svelte/reactivity";
   import { stopped } from "./api";
   import { changeBadge } from "./changesList";
-  import { compareSections, lineTotals } from "./compareView";
+  import type { WorkingScope } from "./customComparison";
+  import { type PreparedDiff, compareSections, lineTotals } from "./compareView";
   import { quoteGitArg } from "./compareRefs";
   import { diffScroll } from "./diffScroll";
   import { fileDeletionWidth } from "./format";
@@ -18,8 +19,9 @@
   import FoldAll from "./FoldAll.svelte";
   import LucideIcon from "./LucideIcon.svelte";
 
-  let { comparison, id, parent, onFileHistory, files, visible, counted, path, color, filtering, alignReplacements,
+  let { comparison, workingScope, prepared, id, parent, onFileHistory, files, visible, counted, path, color, filtering, alignReplacements,
     menuPath, onOpen, onMenu, onClear }: {
+    workingScope?: WorkingScope | null; prepared?: PreparedDiff;
     comparison: Comparison; id: string; parent?: string; onFileHistory: (file: FileChange) => void;
     files: FileChange[]; visible: FileChange[];
     counted: boolean; path: string | null; color: number; filtering: boolean; alignReplacements: boolean;
@@ -50,10 +52,30 @@
   const totals = $derived(counted ? lineTotals(visible) : null);
   const foldPaths = $derived(selected.map(f => f.path));
   const pageKey = $derived(JSON.stringify([id, comparison.from, comparison.targetId, whole, diffSettings()]));
-  const selectionKey = $derived(JSON.stringify([id, comparison.from, comparison.targetId, path]));
+  const selectionKey = $derived(workingScope ? path : JSON.stringify([id, comparison.from, comparison.targetId, path]));
   let lastKey = "";
 
   export function focusDiff() { scroller?.focus({ preventScroll: true }); }
+
+  export async function prepare(next: Comparison, lane: string, current: () => boolean) {
+    const settings = JSON.stringify([whole, diffSettings()]);
+    const context = whole;
+    const diffs = new Map<string, FileDiff>();
+    const { from, targetId, files } = next;
+    if (path && files.some(f => f.path === path)) {
+      for (const d of await api.compareDiff(from, targetId, path, context, false, lane)) diffs.set(d.file.path, d);
+    } else {
+      // Only replace pages that have already been shown. Unseen files still load on demand.
+      const shown = cache;
+      for (let i = 0; current() && i < files.length; i++) {
+        const name = files[i].path;
+        if ((!shown.has(name) && i > 0) || diffs.has(name)) continue;
+        const page = await api.compareDiffPage(from, targetId, i, 4000, context, lane);
+        for (const d of page.diffs) diffs.set(d.file.path, d);
+      }
+    }
+    return { settings, diffs };
+  }
 
   function readFile(file: string, full: boolean) {
     const lane = full ? FULL : DIFF;
@@ -84,13 +106,15 @@
     }
   }
 
-  $effect(() => {
+  $effect.pre(() => {
     const active = scope.isActive();
     const key = pageKey;
     retry;
     path;
     untrack(() => {
-      if (!active || lastKey !== key) cache = new Map();
+      if (lastKey !== key || (!active && !workingScope)) {
+        cache = prepared && prepared.settings === JSON.stringify([whole, diffSettings()]) ? prepared.diffs : new Map();
+      }
       lastKey = key;
       loading = false;
       error = null;
@@ -130,6 +154,7 @@
     const { path, oldPath } = diff.file;
     const name = (oldPath ? [oldPath, path] : [path]).map(p => quoteGitArg(":(literal)" + p)).join(" ");
     if (id) return parent ? `git diff ${parent} ${id} -- ${name}` : `git show ${id} -- ${name}`;
+    if (workingScope) return comparison.command ? comparison.command + " " + name : null;
     return `git diff ${comparison.from} ${comparison.targetId} -- ${name}`;
   }
 </script>
@@ -179,7 +204,7 @@
           </div>
         {/if}
         {#if group.diffs.length}
-          <DiffView textFilters bind:this={views[group.status]} diffs={group.diffs} fileFolds={folds} {foldPaths} commit={id || null} {onFileHistory}
+          <DiffView textFilters bind:this={views[group.status]} diffs={group.diffs} fileFolds={folds} {foldPaths} commit={id || null} {onFileHistory} historyFromBase={!!workingScope}
             {color} {whole} onToggleWhole={() => whole = !whole} foldable tools={false} compactFileHeaders fullWidthOneSided
             {alignReplacements} {command} {menuPath} onFileMenu={(event, diff) => onMenu(event, diff.file)}
             pending={group.paths.length - group.diffs.length} autoLoad={!loading && !error}

@@ -1,5 +1,6 @@
 mod support;
 
+use oxbow_core::WorkingScope::{AllChanges, StagedOnly};
 use oxbow_core::{CompareMode, Repo};
 use support::Fixture;
 
@@ -470,4 +471,328 @@ fn working_copy_comparison_reports_git_clean_snapshot_endings() {
         repo.working_diff("a.txt", Side::Unstaged, false).unwrap().line_endings,
         Some([Some(Lf), Some(Crlf)])
     );
+}
+
+#[test]
+fn deleted_full_ref_is_not_reinterpreted() {
+    let mut fx = with_remote();
+    fx.git(&["tag", "-a", "aabb", "-m", "annotated"]);
+    fx.git(&["branch", "aabb", "main"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let compare = |base| repo.compare_working_tree(base, StagedOnly);
+    let id = fx.git(&["rev-parse", "HEAD"]);
+    assert_eq!(compare("refs/tags/aabb").unwrap().comparison.base_id, id);
+    assert_eq!(compare(&id[..10]).unwrap().comparison.base_id, id);
+    assert_ne!(compare("refs/heads/aabb").unwrap().comparison.base_id, id);
+    fx.git(&["branch", "-D", "aabb"]);
+    fx.git(&["tag", "refs/heads/aabb"]);
+    for bad in ["refs/heads/aabb", "refs/tags/aabb~1", "HEAD", "main", "refs/stash"] {
+        assert!(compare(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn working_scopes_use_checkout_index() {
+    let mut fx = Fixture::new();
+    fx.write("revert", "0");
+    fx.write("rename", "rename");
+    fx.write("deleted", "old");
+    let base = fx.commit("value", "0", "Base");
+    fx.commit("value", "1", "Head");
+    let repo = Repo::open(fx.path()).unwrap();
+    let expected = fx.git(&["rev-parse", "HEAD^{tree}"]);
+    for scope in [AllChanges, StagedOnly] {
+        let c = repo.compare_working_tree(&base, scope).unwrap().comparison;
+        assert_eq!(c.target_id, expected);
+        assert_eq!(c.files.len(), 1);
+    }
+    fx.write("value", "2");
+    fx.write("revert", "staged");
+    fx.git(&["add", "-u"]);
+    fx.git(&["mv", "rename", "new"]);
+    fx.git(&["rm", "deleted"]);
+    let staged = fx.git(&["write-tree"]);
+    fx.write("deleted", "recreated");
+    fx.write("value", "3");
+    fx.write("revert", "0");
+    fx.write("untracked", "skip");
+    let cached = repo.compare_working_tree(&base, StagedOnly).unwrap();
+    assert_eq!(cached.comparison.target_id, staged);
+    assert_eq!(cached.comparison.command, format!("git diff --cached {base} --"));
+    let c = repo.compare_working_tree(&base, AllChanges).unwrap().comparison;
+    assert_eq!(c.command, format!("git diff {base} --"));
+    assert_eq!(c.from, base);
+    assert_eq!(c.files.len(), 3);
+    assert!(c.files.iter().any(|f| f.file.old_path.as_deref() == Some("rename")));
+    assert!(c.files.iter().all(|f| f.last.is_none()));
+    fx.git(&["add", "-u"]);
+    assert_eq!(c.target_id, fx.git(&["write-tree"]));
+}
+
+#[test]
+fn working_snapshot_is_private() {
+    let mut fx = Fixture::new();
+    let base = fx.commit("file", "base", "Base");
+    fx.write("file", "staged");
+    fx.git(&["add", "-u"]);
+    fx.git(&["update-index", "--split-index"]);
+    fx.write("file", "disk");
+    let repo = Repo::open(fx.path()).unwrap();
+    let state = |fx: &mut Fixture| {
+        let mut files: Vec<_> = std::fs::read_dir(fx.path().join(".git"))
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().contains("index"))
+            .map(|f| {
+                (
+                    f.file_name(),
+                    f.metadata().unwrap().modified().unwrap(),
+                    std::fs::read(f.path()).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        (
+            files,
+            fx.git(&["show-ref"]),
+            fx.git(&["reflog", "--all"]),
+            fx.git(&["count-objects", "-v"]),
+            std::fs::read(fx.path().join("file")).unwrap(),
+        )
+    };
+    let status = fx.git(&["--no-optional-locks", "status", "--short"]);
+    let before = state(&mut fx);
+    let all = repo.compare_working_tree(&base, AllChanges).unwrap();
+    let staged = repo.compare_working_tree(&base, StagedOnly).unwrap();
+    assert_ne!(all.comparison.target_id, staged.comparison.target_id);
+    assert_eq!(before, state(&mut fx));
+    assert_eq!(status, fx.git(&["--no-optional-locks", "status", "--short"]));
+}
+
+#[test]
+fn working_conflicts_exclude_only_unresolved_index_paths() {
+    let mut fx = Fixture::new();
+    let path = if cfg!(windows) {
+        "file [1].txt"
+    } else {
+        "tab\tfile\n*.txt"
+    };
+    let base = fx.commit(path, "base", "Base");
+    let old = fx.git(&["rev-parse", &format!("HEAD:{path}")]);
+    fx.write(path, "theirs");
+    let new = fx.git(&["hash-object", "-w", "--", path]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let entries = [
+        format!("0 {old}\t{path}"),
+        format!("100644 {old} 1\t{path}"),
+        format!("100644 {new} 3\t{path}"),
+        format!("100644 {old} 2\tadded"),
+        format!("100644 {new} 3\tadded"),
+        String::new(),
+    ]
+    .join("\0");
+    repo.run_with_input(
+        &oxbow_core::cli::GitCommand::new(["update-index", "-z", "--index-info"]),
+        Some(entries.as_bytes()),
+    )
+    .unwrap();
+    fx.write(path, "<<<<<<< ours\n=======\n>>>>>>> theirs\n");
+    fx.write("added", "both");
+    let staged = || repo.compare_working_tree(&base, StagedOnly).unwrap();
+    let c = staged();
+    assert_eq!(c.unmerged_paths, ["added", path]);
+    assert!(c.comparison.files.is_empty());
+    assert!(c.comparison.command.is_empty());
+    let disk = repo.compare_working_tree(&base, AllChanges).unwrap();
+    assert!(disk.unmerged_paths.is_empty());
+    assert_eq!(disk.comparison.files.len(), 2);
+    fx.write(path, "resolved");
+    assert_eq!(staged().unmerged_paths.len(), 2);
+    fx.git(&["add", "-u"]);
+    assert!(staged().unmerged_paths.is_empty());
+}
+
+#[test]
+fn working_readers_share_one_snapshot() {
+    use oxbow_core::DiffContext;
+    use std::sync::atomic::AtomicBool;
+
+    let mut fx = Fixture::new();
+    fx.write("text", "base");
+    let base = fx.commit("binary", "base", "Base");
+    let repo = Repo::open(fx.path()).unwrap();
+    let mut owners = Vec::new();
+    for n in 0..6 {
+        std::fs::write(fx.path().join("binary"), [0, n, 255]).unwrap();
+        fx.write("text", &format!("content {n}"));
+        owners.push(repo.compare_working_tree(&base, AllChanges).unwrap().comparison);
+    }
+    fx.git(&["add", "-u"]);
+    let repo = repo.reopen().unwrap();
+    let cancel = AtomicBool::new(false);
+    let to = &owners[0].target_id;
+    assert_eq!(repo.tree_files_with(&base, to, Some(0), &cancel).unwrap().len(), 2);
+    let page = repo
+        .tree_diff_page(&base, to, 0, 100, DiffContext::Compact, &cancel)
+        .unwrap();
+    let binary = page.diffs[0].new.as_ref().unwrap();
+    assert_eq!(repo.source_size(binary), Some(3));
+    assert_eq!(repo.read_source(binary).unwrap(), [0, 0, 255]);
+    let diff = repo.tree_diff(&base, to, Some("text"), DiffContext::Compact).unwrap();
+    let text = diff[0].new.as_ref().unwrap();
+    assert_eq!(repo.read_lines(text, 1, 1).unwrap().lines[0].text, "content 0");
+    repo.filtered_diff(
+        [diff[0].old.clone().unwrap(), text.clone()],
+        Default::default(),
+        &cancel,
+    )
+    .unwrap();
+    drop(owners);
+    assert!(repo.read_source(binary).is_err());
+}
+
+#[test]
+fn working_snapshot_honours_sparse_files_and_index_flags() {
+    let mut fx = Fixture::new();
+    fx.write("outside/tracked", "base");
+    fx.write("inside/unchanged", "base");
+    let base = fx.commit("inside/skip", "base", "Base");
+    fx.git(&["sparse-checkout", "set", "--sparse-index", "inside"]);
+    fx.git(&["update-index", "--assume-unchanged", "inside/unchanged"]);
+    fx.git(&["update-index", "--skip-worktree", "inside/skip"]);
+    fx.write("inside/unchanged", "disk");
+    fx.write("inside/skip", "disk");
+    fx.write("inside/intent", "new");
+    fx.git(&["add", "-N", "inside/intent"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    let c = repo.compare_working_tree(&base, StagedOnly).unwrap();
+    assert!(c.comparison.files.is_empty());
+    let c = repo.compare_working_tree(&base, AllChanges).unwrap();
+    let paths = c
+        .comparison
+        .files
+        .iter()
+        .map(|f| f.file.path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(paths, ["inside/intent", "inside/skip", "inside/unchanged"]);
+}
+
+#[test]
+fn working_snapshot_does_not_run_external_helpers() {
+    let mut fx = Fixture::new();
+    fx.write(".gitattributes", "tracked filter=custom\n");
+    let base = fx.commit("tracked", "base", "Base");
+    fx.write("tracked", "working");
+    fx.git(&["config", "filter.custom.clean", "touch marker; cat"]);
+    fx.git(&["config", "core.fsmonitor", "touch marker;"]);
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(
+        repo.compare_working_tree(&base, StagedOnly)
+            .unwrap()
+            .comparison
+            .files
+            .is_empty()
+    );
+    let error = repo.compare_working_tree(&base, AllChanges).unwrap_err();
+    assert!(error.to_string().contains("external Git filter"), "{error}");
+    assert!(!fx.path().join("marker").exists());
+    let findings = oxbow_core::trust::scan(fx.path()).unwrap();
+    oxbow_core::trust::restrict(fx.path(), &findings).unwrap();
+    assert!(repo.compare_working_tree(&base, AllChanges).is_err());
+    oxbow_core::trust::lift(fx.path());
+    assert!(!fx.path().join("marker").exists());
+    std::fs::remove_file(fx.path().join("tracked")).unwrap();
+    let deleted = repo.compare_working_tree(&base, AllChanges).unwrap();
+    assert_eq!(deleted.comparison.files.len(), 1);
+    assert_eq!(deleted.comparison.files[0].file.status, oxbow_core::FileStatus::Deleted);
+    fx.git(&["config", "--unset", "filter.custom.clean"]);
+    fx.git(&["config", "filter.custom.smudge", "touch marker; cat"]);
+    fx.write("tracked", "working");
+    let modified = repo.compare_working_tree(&base, AllChanges).unwrap();
+    assert_eq!(modified.comparison.files.len(), 1);
+    assert!(!fx.path().join("marker").exists());
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let err = oxbow_core::cli::stoppable(&cancelled, || repo.compare_working_tree(&base, AllChanges));
+    assert!(matches!(err, Err(oxbow_core::Error::Cancelled)));
+}
+
+#[test]
+fn working_snapshot_tracks_hidden_files_and_linked_checkout_index() {
+    let mut fx = Fixture::new();
+    fx.write("tracked", "before");
+    let base = fx.commit("skip", "before", "Base");
+    let worktree = fx.path().parent().unwrap().join("linked");
+    fx.git(&["worktree", "add", "--detach", worktree.to_str().unwrap(), "HEAD"]);
+    let repo = Repo::open(&worktree).unwrap();
+    let git = |args: &[&str]| {
+        repo.run(&oxbow_core::cli::GitCommand::new(args.iter().copied()))
+            .unwrap()
+            .stdout
+            .trim()
+            .to_owned()
+    };
+    std::fs::write(worktree.join("tracked"), "linked").unwrap();
+    git(&["add", "-u"]);
+    let expected = git(&["write-tree"]);
+    git(&["update-index", "--skip-worktree", "skip"]);
+    std::fs::write(worktree.join("skip"), "hidden").unwrap();
+    assert_eq!(
+        repo.compare_working_tree(&base, StagedOnly)
+            .unwrap()
+            .comparison
+            .target_id,
+        expected
+    );
+    assert_eq!(
+        repo.compare_working_tree(&base, AllChanges)
+            .unwrap()
+            .comparison
+            .files
+            .len(),
+        2
+    );
+    assert_eq!(git(&["ls-files", "-v", "skip"]), "S skip");
+}
+
+#[cfg(unix)]
+#[test]
+fn working_snapshot_matches_git_for_line_endings_links_and_modes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let mut fx = Fixture::new();
+    fx.write(".gitattributes", "a.txt text eol=lf\n");
+    fx.write("a.txt", "old\n");
+    fx.write("link", "file");
+    let base = fx.commit("tool", "echo", "Base");
+    fx.write("a.txt", "new\r\n");
+    std::fs::remove_file(fx.path().join("link")).unwrap();
+    symlink("elsewhere", fx.path().join("link")).unwrap();
+    std::fs::set_permissions(fx.path().join("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = Repo::open(fx.path()).unwrap();
+    let c = repo.compare_working_tree(&base, AllChanges).unwrap();
+    fx.git(&["add", "-u"]);
+    assert_eq!(c.comparison.target_id, fx.git(&["write-tree"]));
+}
+
+#[test]
+fn working_snapshot_tracks_gitlink_commit_only() {
+    let mut lib = Fixture::new();
+    lib.commit("lib", "first", "First");
+    let mut fx = Fixture::new();
+    let url = lib.path().display().to_string();
+    fx.git(&["-c", "protocol.file.allow=always", "submodule", "add", &url, "sub"]);
+    let base = fx.commit("root", "base", "Base");
+    fx.write("sub/lib", "next");
+    let repo = Repo::open(fx.path()).unwrap();
+    assert!(
+        repo.compare_working_tree(&base, AllChanges)
+            .unwrap()
+            .comparison
+            .files
+            .is_empty()
+    );
+    fx.git(&["-C", "sub", "commit", "-qam", "Next"]);
+    let c = repo.compare_working_tree(&base, AllChanges).unwrap();
+    assert_eq!(c.comparison.files[0].file.path, "sub");
+    fx.git(&["add", "sub"]);
+    assert_eq!(c.comparison.target_id, fx.git(&["write-tree"]));
 }
