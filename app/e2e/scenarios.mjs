@@ -675,12 +675,14 @@ export const SCENARIOS = [
             const count = box(".file-count");
             const time = box(".meta-time");
             const center = rect => rect.top + rect.height / 2;
-            let right = count.left;
-            for (const selector of expanded ? [".show-file-filter", ".open-changes"] : [".open-changes"]) {
-              const action = box(selector);
-              if (!action.width || Math.abs(center(action) - center(count)) > 1 || action.right > right)
-                throw new Error(`Misplaced ${selector} on expanded=${expanded}`);
-              right = action.left;
+            const action = box(".open-changes");
+            if (!action.width || Math.abs(center(action) - center(count)) > 1 ||
+                action.left > count.left || action.right < box(".plain-file").right)
+              throw new Error("Open Changes should include both the count and the file icon");
+            if (expanded) {
+              const filter = box(".show-file-filter");
+              if (!filter.width || Math.abs(center(filter) - center(count)) > 1 || filter.right > action.left)
+                throw new Error("The filter must stay to the left of Open Changes");
             }
             if (Math.abs(more.right - before.right) > 1 || Math.abs(time.left - more.right - 5) > 1)
               throw new Error("Branch count moved away from the time");
@@ -732,7 +734,7 @@ export const SCENARIOS = [
           if (title.fontSize !== "13px" || title.fontWeight !== (n === 4 ? "700" : "500"))
             throw new Error(`Unexpected History title style on commit ${n}`);
         }
-        const positions = el => [".file-count", ".meta-time"].flatMap(selector => {
+        const positions = el => [".file-count", ".open-changes", ".meta-time"].flatMap(selector => {
           const item = el.querySelector(selector);
           if (getComputedStyle(item).opacity !== "1" || !box(item).width) throw new Error(`Hidden ${selector}`);
           return [box(item).right, box(item).top];
@@ -746,7 +748,8 @@ export const SCENARIOS = [
             const author = meta.querySelector(".author");
             const time = row(n).querySelector(".meta-time");
             const count = row(n).querySelector(".file-count");
-            if (count.textContent.trim() !== (n === 2 || n === 3 ? "0" : "1") || Math.abs(box(time).right - box(count).right) > 1)
+            const fileIcon = row(n).querySelector(".open-changes .plain-file");
+            if (count.textContent.trim() !== (n === 2 || n === 3 ? "0" : "1") || Math.abs(box(time).right - box(fileIcon).right) > 1)
               throw new Error(`Wrong or misaligned file count on commit ${n}`);
             const labels = [...meta.querySelectorAll(".pill")];
             if (Math.abs(box(author).left - box(meta).left) > 1 || Math.abs(box(time).right - box(row(n)).right + 12) > 1)
@@ -773,10 +776,11 @@ export const SCENARIOS = [
         const before = positions(row(2));
         const open = row(2).querySelector(".open-changes");
         open.focus();
-        await page.until(() => getComputedStyle(open).opacity === "1", "Open Changes on focus");
-        if (positions(row(2)).some((value, i) => Math.abs(value - before[i]) > 1) ||
-            box(open).right > box(row(2).querySelector(".file-count")).left)
-          throw new Error("Open Changes displaced or covered History metadata");
+        await page.until(() => getComputedStyle(open.querySelector(".plain-file")).opacity === "0" &&
+          getComputedStyle(open.querySelector(".diff-symbol")).opacity === "1" &&
+          getComputedStyle(open.querySelector(".file-count")).fontWeight === "700", "Open Changes on focus");
+        if (positions(row(2)).some((value, i) => Math.abs(value - before[i]) > 1))
+          throw new Error("Open Changes displaced History metadata");
         open.blur();
         const commit = row(4);
         commit.click();
@@ -857,6 +861,7 @@ export const SCENARIOS = [
           .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
         await page.click("Open Changes");
         await page.until(() => page.button("Commit…"), "commit button");
+        if (document.querySelector(".history .commit-link")) throw new Error("No staged files for the graph Commit button");
         if (page.all(summary).length) throw new Error("Opening Uncommitted changes expanded the commit form");
         await page.until(() => document.querySelector('.history [data-group=unstaged][data-path="src/f1.txt"]'), "loaded worktree list");
         await page.paint();
@@ -1360,11 +1365,25 @@ export const SCENARIOS = [
         await page.paint();
         if (document.querySelector('.history [data-group=staged][data-path="src/f1.txt"] [role="checkbox"]').getAttribute("aria-checked") === "true")
           throw new Error("Selecting the unstaged side changed the staged side");
-        await page.click("Commit…");
+        const workRow = commit("Uncommitted changes");
+        if (!workRow.classList.contains("compact") && workRow.querySelector(".open-changes .file-count")?.textContent.trim() !== "1")
+          throw new Error("Count a partially staged path once");
+        const graphCommit = workRow.querySelector(".commit-link");
+        const initialLeft = graphCommit.getBoundingClientRect().left;
+        graphCommit.click();
         await page.until(() => document.querySelector('[aria-label="Staged changes"]') &&
           document.querySelector('.diff-section:has([aria-label="Staged changes"]) .file-toggle[aria-expanded=true]') &&
           document.querySelector('.diff-section:has([aria-label="Unstaged changes"]) .file-toggle[aria-expanded=false]'), "staged review");
         if (document.activeElement?.getAttribute("aria-label") !== "Commit summary") throw new Error("Commit lost Summary focus");
+        const draft = document.activeElement;
+        draft.value = "Keep the draft";
+        draft.dispatchEvent(new Event("input", { bubbles: true }));
+        document.querySelector('[aria-label="Commit description"]').focus();
+        graphCommit.click();
+        await page.until(() => document.activeElement === draft, "second click returns to Summary");
+        if (draft.value !== "Keep the draft" || !graphCommit.isConnected ||
+            graphCommit.getBoundingClientRect().left !== initialLeft || !isOpen("Uncommitted changes"))
+          throw new Error("Commit changed the draft, button position or expanded row");
         commit("Uncommitted changes").click();
         await page.until(() => !document.querySelector('.history .inline-files [aria-label="Working copy"]'), "second click collapses");
         (await page.until(() => document.querySelector("aside.panel .head-link:enabled"), "working copy HEAD")).click();
@@ -1440,8 +1459,17 @@ export const SCENARIOS = [
           "the next click reopens just that list");
 
         const openChanges = (title) => row(title)?.querySelector('button[aria-label="Open Changes"]');
+        const clickCountPart = async (title, part) => {
+          const button = openChanges(title);
+          if (row(title).classList.contains("compact")) return button.click();
+          const target = await page.until(() => button.querySelector(part), "file count action");
+          const box = target.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          if (hit?.closest("button") !== button) throw new Error(`${part} missed Open Changes`);
+          hit.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        };
         const allChanges = () => document.querySelector("aside .diff-toolbar.all-changes");
-        openChanges("Commit 1").click();
+        await clickCountPart("Commit 1", ".file-count");
         await page.until(() => allChanges() && document.querySelector('aside .diff [data-path="src/f1.txt"]'),
           "the row action opens All Changes for the expanded commit");
         if (!block("Commit 1") || !block("Commit 2") || block("Commit 1").querySelector(".diff-list-group"))
@@ -1450,25 +1478,35 @@ export const SCENARIOS = [
         await page.until(() => files("Commit 1").matches('[aria-current=true]') && !allChanges(), "single-file diff");
         row("Commit 1").click();
         await page.until(() => !block("Commit 1"), "the list is collapsed again");
-        openChanges("Commit 1").click();
+        await clickCountPart("Commit 1", ".plain-file");
         await page.until(allChanges, "the row action opens All Changes for the collapsed commit");
         if (block("Commit 1") || !block("Commit 2"))
           throw new Error("Open Changes changed the expanded commit lists");
 
         const workingOverview = () => document.querySelector('aside .all-diffs [aria-label="Unstaged changes"]') &&
           document.querySelector('aside .all-diffs [aria-label="Staged changes"]');
-        openChanges(worktree).click();
+        await clickCountPart(worktree, ".file-count");
         await page.until(() => selected(worktree) && workingOverview(), "the closed working copy opens both diff sections");
         if (block(worktree) || !block("Commit 2"))
           throw new Error("Open Changes changed the expanded lists from a closed working copy");
         row(worktree).click();
         (await page.until(copyFile, "working copy file in the reopened list")).click();
         await page.until(() => copyFile().matches('[aria-current=true]') && !workingOverview(), "working-copy single-file diff");
-        openChanges(worktree).click();
+        await clickCountPart(worktree, ".plain-file");
         await page.until(() => workingOverview() && copyFile() && !copyFile().matches('[aria-current=true]'),
           "the open working copy returns to both diff sections");
         if (!block("Commit 2") || block("Commit 1"))
           throw new Error("Open Changes changed the expanded commit lists from an open working copy");
+        row(worktree).click();
+        await page.until(() => !block(worktree), "working copy closed before Commit");
+        openChanges("Commit 2").click();
+        await page.until(() => selected("Commit 2"), "another diff before Commit");
+        const button = row(worktree).querySelector(".commit-link");
+        const left = button.getBoundingClientRect().left;
+        button.click();
+        await page.until(() => document.activeElement?.getAttribute("aria-label") === "Commit summary", "Commit from the graph");
+        if (block(worktree) || !block("Commit 2") || button.getBoundingClientRect().left !== left)
+          throw new Error("Opening Commit shifted the button or toggled a list");
       });
     },
   },

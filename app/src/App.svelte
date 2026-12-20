@@ -351,6 +351,14 @@
     historyRestore = { id, selection: id === WORKTREE_ID ? { overview: true } : null };
   }
 
+  /** Reopening the form only returns focus to Summary. Keep the file and graph selection. */
+  async function commitFromHistory() {
+    if (onChanges) showDetails();
+    else showHistoryChanges(WORKTREE_ID);
+    await tick();
+    changesPanel?.openCommit();
+  }
+
   function toggleHistoryFiles(id: string, activate: boolean) {
     if (!openFiles.delete(id)) openFiles.add(id);
     if (!activate) return;
@@ -3454,6 +3462,7 @@
               onSelect={select}
               onToggle={toggleHistoryFiles}
               onOpenChanges={showHistoryChanges}
+              onCommit={commitFromHistory}
               onNewChangelist={createChangelist}
               expandedIds={openFiles}
               {filterTriggers}
